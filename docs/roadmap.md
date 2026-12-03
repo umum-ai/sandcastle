@@ -78,9 +78,16 @@ The whole product lives in one repository (`root`).
    at admission counts as start 1 of its seq; the tick is 5 minutes by default
    and a few seconds on the local stand (set by `stack-up`); a mid-apply kill
    that leaves a container created but not in state may end `failed` with
-   OpenTofu's error; a stuck receipt resumed after a later command on the same
-   staging was admitted does not override it (it ends `superseded`); a lease
-   written by milestone 2 is judged by the same liveness check.
+   OpenTofu's error; a resumed stuck receipt is admitted as a command arriving
+   now (the journal's conditional write orders it; dropping stale receipts is
+   the watermark's, milestone 10); a lease written by milestone 2 (no link to
+   its process) is held while a converge process of this instance for that
+   staging is alive, and free otherwise; the stand's tick is set at
+   `stack-up` by an environment variable; a start reserved but never spawned
+   is free again after a bounded window; the execution that carries on from
+   one seq to a newer one counts as the newer seq's first start; no crate
+   reads, takes or releases OpenTofu's state lock and the journal's `applies`
+   stays `null`.
 5. Builds and bundles: two-service fixture, build index with claims (build only
    what changed), asset bundles as OCI artifacts, destroy from the recorded
    bundle, TTL expiry, release N destroys N-1's staging;
