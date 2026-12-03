@@ -32,7 +32,9 @@ variable "host" {
 }
 
 resource "docker_container" "hello" {
-  name  = "sandcastle-${var.instance}-${var.name}-hello"
+  # `.` occurs in neither the instance key nor a staging name, so no two
+  # (instance, name) pairs give the same container name.
+  name  = "sandcastle-${var.instance}.${var.name}-hello"
   image = var.images.hello
   env   = ["SANDCASTLE_SHA=${var.refs.hello}"]
 

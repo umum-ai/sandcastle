@@ -256,16 +256,13 @@ impl Inventory for DockerInventory {
 /// The host at which ports the Docker daemon publishes answer from this
 /// machine: `127.0.0.1` on a plain Linux daemon, another name when the daemon
 /// runs in a VM (Docker Desktop, OrbStack). Found by publishing one probe
-/// container labelled with the instance's key.
+/// container labelled with the instance's key. The container gets no name of
+/// ours: it is found and removed only by the ID its creation returns.
 pub fn published_host(instance: &str) -> Result<String> {
     const IMAGE: &str = "busybox:1.37";
-    let name = format!("sandcastle-{instance}-probe");
-    let _ = docker(&["rm", "-f", &name]);
-    docker(&[
+    let id = docker(&[
         "run",
         "-d",
-        "--name",
-        &name,
         "--label",
         &format!("{INSTANCE_LABEL}={instance}"),
         "-p",
@@ -274,9 +271,11 @@ pub fn published_host(instance: &str) -> Result<String> {
         "sh",
         "-c",
         "mkdir -p /www && echo ok > /www/ok && exec httpd -f -p 8080 -h /www",
-    ])?;
+    ])?
+    .trim()
+    .to_string();
     let found = (|| {
-        let mapping = docker(&["port", &name, "8080/tcp"])?;
+        let mapping = docker(&["port", &id, "8080/tcp"])?;
         let port = mapping
             .lines()
             .next()
@@ -303,7 +302,7 @@ pub fn published_host(instance: &str) -> Result<String> {
         }
         bail!("no host answers on the port the probe container publishes")
     })();
-    let _ = docker(&["rm", "-f", &name]);
+    let _ = docker(&["rm", "-f", &id]);
     found
 }
 

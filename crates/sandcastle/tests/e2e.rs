@@ -69,6 +69,7 @@ struct Stack {
 }
 
 impl Stack {
+    /// A stack whose EPIC_ID is `t<pid>-<test>`.
     fn up(test: &str) -> Stack {
         let key = format!("t{}-{test}", std::process::id());
         let mut stack = Stack {
@@ -116,6 +117,11 @@ impl Stack {
 
     fn get(&self, key: &str) -> &str {
         &self.out[key]
+    }
+
+    /// The instance key the stack derived from its EPIC_ID.
+    fn instance(&self) -> &str {
+        self.get("SANDCASTLE_INSTANCE")
     }
 
     fn data_dir(&self) -> PathBuf {
@@ -197,7 +203,7 @@ impl Stack {
             "destroyed"
         );
         assert_eq!(answer(url), None);
-        assert!(containers(&self.key, Some(name)).is_empty());
+        assert!(containers(self.instance(), Some(name)).is_empty());
     }
 }
 
@@ -246,6 +252,7 @@ fn create_survives_a_serve_restart_and_destroy_removes_it() {
     for phase in ["resolve", "build", "apply", "probe"] {
         assert!(block["phases"][phase].is_number(), "{phase}: {block:#}");
     }
+    assert_eq!(block["phases"].get("migrate"), Some(&Value::Null));
     stack.destroy("demo", block["urls"]["hello"].as_str().unwrap());
 }
 
@@ -282,6 +289,7 @@ fn a_broken_build_fails_with_an_excerpt() {
     let error = &block["error"];
     assert_eq!(error["step"], "build");
     assert!(!error["message"].as_str().unwrap().is_empty());
+    assert_eq!(error.get("links"), Some(&Value::Null));
     assert!(
         error["excerpt"]
             .as_str()
@@ -329,11 +337,43 @@ fn stack_scripts_are_idempotent_and_isolated() {
     drop(down);
     assert_eq!(answer(&health), None);
     assert_eq!(answer(&my_url), None);
-    assert!(containers(&first.key, None).is_empty());
+    assert!(containers(first.instance(), None).is_empty());
     assert!(!data_dir.exists());
     let ps = Command::new("ps").args(["-eo", "args"]).output().unwrap();
     let marker = format!("--data-dir {} ", data_dir.display());
     assert!(!String::from_utf8_lossy(&ps.stdout).contains(&marker));
     let sha = theirs["composition"]["hello"]["sha"].as_str().unwrap();
     assert_eq!(answer(&their_url).as_deref(), Some(sha));
+}
+
+#[test]
+fn distinct_epic_ids_share_no_data_dir_and_no_container_name() {
+    // `k_x` and `k-x` both reduce to `k-x` by character alone.
+    let odd = Stack::up("k_x");
+    let plain = Stack::up("k-x");
+    let short = Stack::up("k");
+    assert_ne!(odd.instance(), plain.instance());
+    assert_ne!(odd.data_dir(), plain.data_dir());
+    assert_ne!(
+        odd.get("SANDCASTLE_MCP_URL"),
+        plain.get("SANDCASTLE_MCP_URL")
+    );
+
+    // Instance `…-k-x` with `demo` and instance `…-k` with `x-demo` once gave
+    // the same container name.
+    let one = plain.create("demo", &[]);
+    let two = short.create("x-demo", &[]);
+    let one = plain.ready("demo", one);
+    let two = short.ready("x-demo", two);
+
+    let health = format!("{}/v1/health", plain.get("SANDCASTLE_REST_URL"));
+    let odd_health = format!("{}/v1/health", odd.get("SANDCASTLE_REST_URL"));
+    drop(odd);
+    assert_eq!(answer(&odd_health), None);
+    assert!(answer(&health).is_some());
+    for block in [&one, &two] {
+        let sha = block["composition"]["hello"]["sha"].as_str().unwrap();
+        let url = block["urls"]["hello"].as_str().unwrap();
+        assert_eq!(answer(url).as_deref(), Some(sha), "{url}");
+    }
 }

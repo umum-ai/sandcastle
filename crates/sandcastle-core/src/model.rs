@@ -33,7 +33,8 @@ pub struct Failure {
     pub step: String,
     pub message: String,
     pub excerpt: Option<String>,
-    pub links: Vec<String>,
+    /// Later milestone: always null.
+    pub links: Option<Vec<String>>,
 }
 
 /// `sandcastle-result/v1`. Fields of later milestones are always present and null.
@@ -47,8 +48,9 @@ pub struct ResultBlock {
     pub composition: BTreeMap<String, Pin>,
     pub digest: Option<Value>,
     pub urls: BTreeMap<String, String>,
-    /// Seconds per step of the run that produced this block.
-    pub phases: BTreeMap<String, f64>,
+    /// Seconds per step of the run that produced this block; `migrate` (a
+    /// later milestone) is present and null.
+    pub phases: BTreeMap<String, Option<f64>>,
     pub builds: Option<Value>,
     pub error: Option<Failure>,
     pub approval: Option<Value>,
@@ -66,7 +68,7 @@ impl ResultBlock {
             composition,
             digest: None,
             urls: BTreeMap::new(),
-            phases: BTreeMap::new(),
+            phases: BTreeMap::from([("migrate".into(), None)]),
             builds: None,
             error: None,
             approval: None,

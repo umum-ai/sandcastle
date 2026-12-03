@@ -29,6 +29,9 @@ It prints `SANDCASTLE_REST_URL`, `SANDCASTLE_MCP_URL` (streamable HTTP MCP),
 `overrides: ["hello=<branch or SHA>"]`), `get_staging`, `wait_staging`
 (`name`, `seq`, `timeout` in seconds), `destroy_staging`.
 `EPIC_ID=mine ./scripts/stack-down.sh` removes the instance, its stagings and
-its data directory. Without `EPIC_ID` the key is `local`.
+its data directory. Without `EPIC_ID` the key is `local`; an `EPIC_ID` outside
+`[a-z0-9][a-z0-9-]*` (40 characters at most) is stripped to those characters
+and gets `_` and a hash of the whole ID appended, so distinct IDs never share a
+key.
 
 License: [Apache-2.0](LICENSE).

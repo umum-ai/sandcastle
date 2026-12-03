@@ -34,7 +34,7 @@ fn fail(step: &str, message: impl ToString, excerpt: Option<String>) -> Failure 
         step: step.into(),
         message: message.to_string(),
         excerpt,
-        links: vec![],
+        links: None,
     }
 }
 
@@ -82,7 +82,7 @@ impl Converge<'_> {
         let started = Instant::now();
         let outcome = body(block);
         let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-        block.phases.insert(step.into(), seconds);
+        block.phases.insert(step.into(), Some(seconds));
         self.record(block)
             .map_err(|e| fail(step, format!("cannot record progress: {e:#}"), None))?;
         outcome
