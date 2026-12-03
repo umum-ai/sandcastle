@@ -84,24 +84,105 @@ pub enum Op {
     Down,
 }
 
-/// What the last command asked for.
+/// What the last admitted command asked for, its refs pinned (PRD §7.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Desired {
     pub seq: u64,
     pub op: Op,
-    /// Service → requested ref (branch or SHA); services absent here take the default branch.
-    pub overrides: BTreeMap<String, String>,
+    /// Service → requested ref and the commit SHA it resolved to at admission.
+    pub composition: BTreeMap<String, Pin>,
+    /// The infra stack repository's commit SHA, pinned at admission.
+    pub stack: Option<String>,
+    /// The request id of the command's receipt.
+    pub receipt: String,
+    /// Later milestone: always null.
+    pub digests: Option<Value>,
 }
 
-/// `journal/<name>`: the desired state and the block describing the last run.
+/// What executions observed: the result block of `seq` and the step running now.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Observed {
+    #[serde(flatten)]
+    pub result: ResultBlock,
+    pub step: Option<String>,
+    /// Later milestone: always null.
+    pub starts: Option<Value>,
+}
+
+/// The execution holding a staging.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Lease {
+    pub execution: String,
+}
+
+/// `journal/<name>`: the whole in-flight state of one staging (PRD §7.2).
+/// Fields of later milestones are present and null.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Journal {
     pub desired: Desired,
-    pub result: ResultBlock,
+    pub observed: Observed,
+    pub lease: Option<Lease>,
+    /// Seq → the seq that replaced it before it reached its terminal status.
+    pub superseded: BTreeMap<u64, u64>,
+    pub applies: Option<Value>,
+    pub bundles: Option<Value>,
+    pub watermark: Option<Value>,
+    pub expires_at: Option<Value>,
+    pub release: Option<Value>,
+}
+
+impl Journal {
+    /// True while the desired seq has no terminal observed status.
+    pub fn needs_work(&self) -> bool {
+        let block = &self.observed.result;
+        !(block.seq == self.desired.seq && block.status.is_terminal())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Handle {
     pub name: String,
     pub seq: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptState {
+    Received,
+    Admitted,
+    Rejected,
+    Superseded,
+    Done,
+}
+
+/// `receipts/<request-id>`: one per command, written first (PRD §7.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub actor: String,
+    /// `mcp` (later: `api`, `cli`, `comment`).
+    pub surface: String,
+    /// Later milestone: always null.
+    pub basis: Option<Value>,
+    pub op: Op,
+    pub name: String,
+    /// Service → ref as the command asked for it.
+    pub requested: BTreeMap<String, String>,
+    pub issued_at: String,
+    pub state: ReceiptState,
+    /// Once admitted (or settled).
+    pub handle: Option<Handle>,
+    /// Once rejected.
+    pub refusal: Option<String>,
+    /// Once superseded: the seq that replaced the handle's.
+    pub superseded_by: Option<u64>,
+    /// Later milestone (the mirrored reply comment): always null.
+    pub reply: Option<Value>,
+}
+
+/// What `get` and `wait` answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reply {
+    pub result: ResultBlock,
+    pub step: Option<String>,
+    pub superseded_by: Option<u64>,
 }

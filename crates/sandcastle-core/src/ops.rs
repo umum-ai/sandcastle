@@ -1,46 +1,77 @@
-//! The core operations behind every surface: they write the desired state to
-//! the Store and start an execution; reads come from the Store only.
+//! The core operations behind every surface (PRD §6.1, §7.4). A command
+//! writes its receipt first, pins its refs (admission), CASes the journal and
+//! starts an execution; reads come from the Store only.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
+use sandcastle_github::GitHub;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use crate::config::Config;
-use crate::model::{Desired, Handle, Journal, Op, ResultBlock};
+use crate::model::{
+    Desired, Handle, Journal, Observed, Op, Pin, Receipt, ReceiptState, Reply, ResultBlock, Status,
+};
 use crate::provider::{Conflict, Executor, Store};
 
-fn key(name: &str) -> String {
+/// How long a repeat waits for the original call to admit or reject.
+const RECEIVED_WAIT: Duration = Duration::from_secs(30);
+
+fn journal_key(name: &str) -> String {
     format!("journal/{name}")
 }
 
-pub fn load(store: &dyn Store, name: &str) -> Result<Option<(Journal, u64)>> {
-    match store.get(&key(name))? {
+fn receipt_key(id: &str) -> String {
+    format!("receipts/{id}")
+}
+
+fn read<T: DeserializeOwned>(store: &dyn Store, key: &str) -> Result<Option<(T, u64)>> {
+    match store.get(key)? {
         Some((bytes, generation)) => Ok(Some((serde_json::from_slice(&bytes)?, generation))),
         None => Ok(None),
     }
 }
 
-/// Read-modify-write of `journal/<name>`, retried while it loses a generation race.
-/// `change` returns `None` to leave the journal as it is.
-pub fn update(
+/// Read-modify-write of one key, retried while it loses a generation race.
+/// `change` returns `None` to leave the value as it is.
+fn cas<T: Serialize + DeserializeOwned>(
     store: &dyn Store,
-    name: &str,
-    mut change: impl FnMut(Option<Journal>) -> Result<Option<Journal>>,
-) -> Result<Option<Journal>> {
+    key: &str,
+    mut change: impl FnMut(Option<T>) -> Result<Option<T>>,
+) -> Result<Option<T>> {
     loop {
-        let (current, generation) = match load(store, name)? {
-            Some((journal, generation)) => (Some(journal), generation),
+        let (current, generation) = match read(store, key)? {
+            Some((value, generation)) => (Some(value), generation),
             None => (None, 0),
         };
         let Some(next) = change(current)? else {
             return Ok(None);
         };
-        match store.put(&key(name), &serde_json::to_vec_pretty(&next)?, generation) {
+        match store.put(key, &serde_json::to_vec_pretty(&next)?, generation) {
             Ok(_) => return Ok(Some(next)),
             Err(e) if e.is::<Conflict>() => continue,
             Err(e) => return Err(e),
         }
     }
+}
+
+pub fn load(store: &dyn Store, name: &str) -> Result<Option<Journal>> {
+    Ok(read(store, &journal_key(name))?.map(|(journal, _)| journal))
+}
+
+/// Read-modify-write of `journal/<name>`; `change` returns `None` to leave it.
+pub fn update(
+    store: &dyn Store,
+    name: &str,
+    change: impl FnMut(Option<Journal>) -> Result<Option<Journal>>,
+) -> Result<Option<Journal>> {
+    cas(store, &journal_key(name), change)
+}
+
+pub fn receipt(store: &dyn Store, id: &str) -> Result<Option<Receipt>> {
+    Ok(read(store, &receipt_key(id))?.map(|(receipt, _)| receipt))
 }
 
 /// Names: lowercase `[a-z][a-z0-9-]*`, 2–29 characters (PRD §6.1).
@@ -78,79 +109,400 @@ pub fn parse_overrides(config: &Config, overrides: &[String]) -> Result<BTreeMap
     Ok(parsed)
 }
 
-fn command(
+/// A command refused for what it asks (an unknown ref, a staging that does
+/// not exist); stored in its receipt and given again to every repeat.
+#[derive(Debug)]
+pub struct Refusal(pub String);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// Request ids: `[a-z0-9_-]{1,64}`; lowercase only, so ids stay distinct on
+/// case-insensitive filesystems.
+pub fn check_request_id(id: &str) -> Result<()> {
+    let valid = (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    if !valid {
+        bail!("invalid request id {id:?}: [a-z0-9_-], 1-64 characters");
+    }
+    Ok(())
+}
+
+/// The given request id once checked, or a new one of the same form.
+pub fn request_id(given: Option<&str>) -> Result<String> {
+    match given {
+        Some(id) => check_request_id(id).map(|()| id.to_string()),
+        None => Ok(uuid::Uuid::new_v4().simple().to_string()),
+    }
+}
+
+/// One call of create or destroy, as a surface received it.
+pub struct Request {
+    pub id: Option<String>,
+    /// The account the caller authenticated as.
+    pub actor: String,
+    pub surface: String,
+    pub name: String,
+    pub overrides: Vec<String>,
+}
+
+/// The handle of an admitted command and the request id it is known by.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Accepted {
+    #[serde(flatten)]
+    pub handle: Handle,
+    pub request_id: String,
+}
+
+fn new_receipt(request: &Request, op: Op, requested: BTreeMap<String, String>) -> Receipt {
+    Receipt {
+        actor: request.actor.clone(),
+        surface: request.surface.clone(),
+        basis: None,
+        op,
+        name: request.name.clone(),
+        requested,
+        issued_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        state: ReceiptState::Received,
+        handle: None,
+        refusal: None,
+        superseded_by: None,
+        reply: None,
+    }
+}
+
+/// Writes the receipt if the id is new (`None`). For an id seen before: the
+/// original's handle, or its refusal; while it is still being admitted, waits
+/// for it, bounded.
+fn receive(store: &dyn Store, id: &str, receipt: &Receipt) -> Result<Option<Handle>> {
+    match store.put(&receipt_key(id), &serde_json::to_vec_pretty(receipt)?, 0) {
+        Ok(_) => return Ok(None),
+        Err(e) if e.is::<Conflict>() => {}
+        Err(e) => return Err(e),
+    }
+    let deadline = Instant::now() + RECEIVED_WAIT;
+    loop {
+        let stored = self::receipt(store, id)?.context("the receipt vanished")?;
+        match stored.state {
+            ReceiptState::Received if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // shortcut: a receipt stuck in `received` (serve died mid-admission) stays so; the reconciler resumes it (milestone 3).
+            ReceiptState::Received => {
+                bail!("request {id} is still being admitted; try again later")
+            }
+            ReceiptState::Rejected => {
+                return Err(Refusal(stored.refusal.unwrap_or_default()).into());
+            }
+            _ => {
+                return stored
+                    .handle
+                    .map(Some)
+                    .context("a settled receipt without a handle");
+            }
+        }
+    }
+}
+
+/// Moves a receipt to `to`, conditional on its generation; a no-op where it
+/// already went past: admitted and rejected follow only received, done and
+/// superseded follow only received or admitted and never replace each other.
+fn advance(
     store: &dyn Store,
-    executor: &dyn Executor,
+    id: &str,
+    to: ReceiptState,
+    fill: impl Fn(&mut Receipt),
+) -> Result<()> {
+    use ReceiptState::*;
+    cas(store, &receipt_key(id), |current: Option<Receipt>| {
+        let Some(mut receipt) = current else {
+            return Ok(None);
+        };
+        let open = match to {
+            Admitted | Rejected => receipt.state == Received,
+            Done | Superseded => matches!(receipt.state, Received | Admitted),
+            Received => false,
+        };
+        if !open {
+            return Ok(None);
+        }
+        receipt.state = to;
+        fill(&mut receipt);
+        Ok(Some(receipt))
+    })?;
+    Ok(())
+}
+
+pub(crate) fn mark_admitted(store: &dyn Store, id: &str, handle: &Handle) -> Result<()> {
+    advance(store, id, ReceiptState::Admitted, |r| {
+        r.handle = Some(handle.clone())
+    })
+}
+
+/// The receipt's seq reached its terminal status while it was desired.
+pub fn mark_done(store: &dyn Store, id: &str, handle: &Handle) -> Result<()> {
+    advance(store, id, ReceiptState::Done, |r| {
+        r.handle.get_or_insert_with(|| handle.clone());
+    })
+}
+
+/// The receipt's seq was replaced by `by` (its direct successor) first.
+pub fn mark_superseded(store: &dyn Store, id: &str, handle: &Handle, by: u64) -> Result<()> {
+    advance(store, id, ReceiptState::Superseded, |r| {
+        r.handle.get_or_insert_with(|| handle.clone());
+        r.superseded_by = Some(by);
+    })
+}
+
+/// Rejects the receipt and returns its refusal as the call's error.
+fn refuse<T>(store: &dyn Store, id: &str, refusal: String) -> Result<T> {
+    advance(store, id, ReceiptState::Rejected, |r| {
+        r.refusal = Some(refusal.clone())
+    })?;
+    Err(Refusal(refusal).into())
+}
+
+/// What a create pinned at admission.
+pub(crate) struct Pinned {
+    pub composition: BTreeMap<String, Pin>,
+    pub stack: String,
+    /// Seconds the resolve took.
+    pub resolve: f64,
+}
+
+/// Resolves every ref (overrides, default branches, the stack repository's
+/// default branch) to a commit SHA.
+fn pin(config: &Config, github: &GitHub, overrides: &BTreeMap<String, String>) -> Result<Pinned> {
+    let started = Instant::now();
+    let mut composition = BTreeMap::new();
+    for (service, spec) in &config.services {
+        let requested = match overrides.get(service) {
+            Some(git_ref) => git_ref.clone(),
+            None => github.default_branch(&spec.repo).context(service.clone())?,
+        };
+        let sha = github
+            .resolve(&spec.repo, &requested)
+            .context(service.clone())?;
+        composition.insert(
+            service.clone(),
+            Pin {
+                requested,
+                sha: Some(sha),
+            },
+        );
+    }
+    let repo = &config.stack.repo;
+    let stack = github
+        .default_branch(repo)
+        .and_then(|branch| github.resolve(repo, &branch))
+        .context("stack")?;
+    Ok(Pinned {
+        composition,
+        stack,
+        resolve: (started.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+    })
+}
+
+/// CASes the journal to the next seq, keeping the lease and noting the
+/// desired it replaces as superseded if that had not reached its terminal
+/// status; then settles that one's receipt. A destroy without a journal is
+/// refused.
+pub(crate) fn enter(
+    store: &dyn Store,
+    id: &str,
     name: &str,
-    next: impl Fn(Option<&Journal>) -> Result<(Op, BTreeMap<String, String>, ResultBlock)>,
+    op: Op,
+    pinned: Option<&Pinned>,
 ) -> Result<Handle> {
+    let mut replaced = None;
     let journal = update(store, name, |current| {
         let seq = current.as_ref().map_or(0, |j| j.desired.seq) + 1;
-        let (op, overrides, mut result) = next(current.as_ref())?;
-        result.seq = seq;
+        let (composition, stack, resolve) = match (pinned, &current) {
+            (Some(p), _) => (
+                p.composition.clone(),
+                Some(p.stack.clone()),
+                Some(p.resolve),
+            ),
+            (None, Some(j)) => (j.desired.composition.clone(), j.desired.stack.clone(), None),
+            (None, None) => return Err(Refusal(format!("no staging named {name}")).into()),
+        };
+        let mut result = ResultBlock::converging(name, seq, composition.clone());
+        if let Some(seconds) = resolve {
+            result.phases.insert("resolve".into(), Some(seconds));
+        }
+        let (lease, mut superseded) = match &current {
+            Some(j) => (j.lease.clone(), j.superseded.clone()),
+            None => (None, BTreeMap::new()),
+        };
+        if let Some(j) = current.as_ref().filter(|j| j.needs_work()) {
+            superseded.insert(j.desired.seq, seq);
+        }
+        replaced = current;
         Ok(Some(Journal {
-            desired: Desired { seq, op, overrides },
-            result,
+            desired: Desired {
+                seq,
+                op,
+                composition,
+                stack,
+                receipt: id.into(),
+                digests: None,
+            },
+            observed: Observed {
+                result,
+                step: None,
+                starts: None,
+            },
+            lease,
+            superseded,
+            applies: None,
+            bundles: None,
+            watermark: None,
+            expires_at: None,
+            release: None,
         }))
     })?
-    .expect("update always writes here");
+    .context("admission wrote no journal")?;
     let seq = journal.desired.seq;
-    executor.start(&[
-        "--name".into(),
-        name.into(),
-        "--seq".into(),
-        seq.to_string(),
-    ])?;
+    if let Some(previous) = replaced.filter(Journal::needs_work) {
+        let handle = Handle {
+            name: name.into(),
+            seq: previous.desired.seq,
+        };
+        mark_superseded(store, &previous.desired.receipt, &handle, seq)?;
+    }
     Ok(Handle {
         name: name.into(),
         seq,
     })
 }
 
+/// Admission after the receipt is written: the journal, the receipt, an execution.
+fn admit(
+    store: &dyn Store,
+    executor: &dyn Executor,
+    id: &str,
+    name: &str,
+    op: Op,
+    pinned: Option<&Pinned>,
+) -> Result<Accepted> {
+    let handle = match enter(store, id, name, op, pinned) {
+        Ok(handle) => handle,
+        Err(e) => match e.downcast::<Refusal>() {
+            Ok(Refusal(refusal)) => return refuse(store, id, refusal),
+            Err(e) => return Err(e),
+        },
+    };
+    mark_admitted(store, id, &handle)?;
+    executor.start(&[
+        "--name".into(),
+        name.into(),
+        "--seq".into(),
+        handle.seq.to_string(),
+    ])?;
+    Ok(Accepted {
+        handle,
+        request_id: id.into(),
+    })
+}
+
+/// Blocking: resolves refs through the GitHub client.
 pub fn create(
     store: &dyn Store,
     executor: &dyn Executor,
+    github: &GitHub,
     config: &Config,
-    name: &str,
-    overrides: &[String],
-) -> Result<Handle> {
-    check_name(name)?;
-    let overrides = parse_overrides(config, overrides)?;
-    command(store, executor, name, |_| {
-        Ok((
-            Op::Up,
-            overrides.clone(),
-            ResultBlock::converging(name, 0, BTreeMap::new()),
-        ))
-    })
-}
-
-pub fn destroy(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<Handle> {
-    check_name(name)?;
-    command(store, executor, name, |current| {
-        let Some(current) = current else {
-            bail!("no staging named {name}");
-        };
-        Ok((
-            Op::Down,
-            current.desired.overrides.clone(),
-            ResultBlock::converging(name, 0, current.result.composition.clone()),
-        ))
-    })
-}
-
-pub fn get(store: &dyn Store, name: &str) -> Result<ResultBlock> {
-    match load(store, name)? {
-        Some((journal, _)) => Ok(journal.result),
-        None => bail!("no staging named {name}"),
+    request: &Request,
+) -> Result<Accepted> {
+    let id = request_id(request.id.as_deref())?;
+    check_name(&request.name)?;
+    let overrides = parse_overrides(config, &request.overrides)?;
+    let receipt = new_receipt(request, Op::Up, overrides.clone());
+    if let Some(handle) = receive(store, &id, &receipt)? {
+        return Ok(Accepted {
+            handle,
+            request_id: id,
+        });
     }
+    let pinned = match pin(config, github, &overrides) {
+        Ok(pinned) => pinned,
+        Err(e) => return refuse(store, &id, format!("{e:#}")),
+    };
+    admit(store, executor, &id, &request.name, Op::Up, Some(&pinned))
 }
 
-/// The current block, and whether the run of `seq` (or a later one) is terminal.
-pub fn settled(store: &dyn Store, name: &str, seq: u64) -> Result<(ResultBlock, bool)> {
-    let block = get(store, name)?;
-    let done = block.seq > seq || (block.seq == seq && block.status.is_terminal());
-    Ok((block, done))
+pub fn destroy(store: &dyn Store, executor: &dyn Executor, request: &Request) -> Result<Accepted> {
+    let id = request_id(request.id.as_deref())?;
+    check_name(&request.name)?;
+    let receipt = new_receipt(request, Op::Down, BTreeMap::new());
+    if let Some(handle) = receive(store, &id, &receipt)? {
+        return Ok(Accepted {
+            handle,
+            request_id: id,
+        });
+    }
+    admit(store, executor, &id, &request.name, Op::Down, None)
+}
+
+/// The reply for `seq` (`None` for get) and whether a wait on it is over: its
+/// run reached its terminal status, a later one was admitted after that, or
+/// it was superseded.
+pub fn status(store: &dyn Store, name: &str, seq: Option<u64>) -> Result<(Reply, bool)> {
+    let Some(journal) = load(store, name)? else {
+        bail!("no staging named {name}");
+    };
+    let superseded_by = seq.and_then(|seq| journal.superseded.get(&seq).copied());
+    let block = journal.observed.result;
+    let over = superseded_by.is_some()
+        || seq
+            .is_some_and(|seq| block.seq > seq || (block.seq == seq && block.status.is_terminal()));
+    Ok((
+        Reply {
+            result: block,
+            step: journal.observed.step,
+            superseded_by,
+        },
+        over,
+    ))
+}
+
+pub fn get(store: &dyn Store, name: &str) -> Result<Reply> {
+    status(store, name, None).map(|(reply, _)| reply)
+}
+
+/// One live staging as `list` shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Summary {
+    pub name: String,
+    pub seq: u64,
+    pub status: Status,
+    pub composition: BTreeMap<String, Pin>,
+}
+
+/// The stagings not destroyed, by name.
+pub fn list(store: &dyn Store) -> Result<Vec<Summary>> {
+    let mut live = Vec::new();
+    for key in store.list("journal")? {
+        let Some((journal, _)) = read::<Journal>(store, &key)? else {
+            continue;
+        };
+        let block = journal.observed.result;
+        if block.status != Status::Destroyed {
+            live.push(Summary {
+                name: block.name,
+                seq: block.seq,
+                status: block.status,
+                composition: block.composition,
+            });
+        }
+    }
+    Ok(live)
 }
 
 #[cfg(test)]
@@ -196,5 +548,214 @@ mod tests {
             Config::parse("version: 1\nrepos: []\nstack: {repo: o/infra, path: s}\nservices: {}\n")
                 .is_err()
         );
+    }
+
+    use crate::converge::{record, take_lease};
+    use crate::model::ReceiptState::*;
+    use crate::provider::mem::{MemStore, Starts};
+
+    fn pinned(sha: &str) -> Pinned {
+        Pinned {
+            composition: BTreeMap::from([(
+                "hello".into(),
+                Pin {
+                    requested: "main".into(),
+                    sha: Some(sha.into()),
+                },
+            )]),
+            stack: "stack-sha".into(),
+            resolve: 0.1,
+        }
+    }
+
+    fn receipt_of(id: &str, name: &str, op: Op) -> Receipt {
+        let request = Request {
+            id: Some(id.into()),
+            actor: "sandcastle-dev".into(),
+            surface: "mcp".into(),
+            name: name.into(),
+            overrides: vec![],
+        };
+        new_receipt(&request, op, BTreeMap::new())
+    }
+
+    /// A command through receipt and admission.
+    fn command(
+        store: &MemStore,
+        starts: &Starts,
+        id: &str,
+        op: Op,
+        pin: Option<&Pinned>,
+    ) -> Result<Handle> {
+        let receipt = receipt_of(id, "demo", op);
+        if let Some(handle) = receive(store, id, &receipt)? {
+            return Ok(handle);
+        }
+        admit(store, starts, id, "demo", op, pin).map(|accepted| accepted.handle)
+    }
+
+    fn state(store: &MemStore, id: &str) -> Receipt {
+        receipt(store, id).unwrap().unwrap()
+    }
+
+    fn handle(seq: u64) -> Handle {
+        Handle {
+            name: "demo".into(),
+            seq,
+        }
+    }
+
+    /// What the holder records at the end of `seq`'s run.
+    fn finish(store: &MemStore, status: Status) -> bool {
+        let mut block = load(store, "demo").unwrap().unwrap().observed.result;
+        block.status = status;
+        record(store, &block, None, true).unwrap()
+    }
+
+    #[test]
+    fn request_ids() {
+        for good in ["a", "retry-1_x", &"z".repeat(64)] {
+            assert!(check_request_id(good).is_ok(), "{good}");
+        }
+        for bad in ["", &"z".repeat(65), "Abc", "a.b", "a/b", "../x", "a b"] {
+            assert!(check_request_id(bad).is_err(), "{bad}");
+        }
+        let generated = request_id(None).unwrap();
+        assert!(check_request_id(&generated).is_ok(), "{generated}");
+        assert_ne!(generated, request_id(None).unwrap());
+    }
+
+    #[test]
+    fn a_repeat_returns_the_first_outcome() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        let first = command(&store, &starts, "same", Op::Up, Some(&pinned("one"))).unwrap();
+        let again = command(&store, &starts, "same", Op::Up, Some(&pinned("two"))).unwrap();
+        assert_eq!((first.clone(), again), (handle(1), handle(1)));
+        assert_eq!(starts.0.lock().unwrap().len(), 1);
+        let stored = state(&store, "same");
+        assert_eq!((stored.state, stored.handle), (Admitted, Some(first)));
+        assert_eq!(stored.actor, "sandcastle-dev");
+
+        // A refusal is stored and given again; nothing is admitted.
+        let receipt = receipt_of("ghost", "ghost", Op::Down);
+        assert!(receive(&store, "ghost", &receipt).unwrap().is_none());
+        let refused = admit(&store, &starts, "ghost", "ghost", Op::Down, None).unwrap_err();
+        let again = receive(&store, "ghost", &receipt).unwrap_err();
+        assert!(refused.is::<Refusal>() && again.is::<Refusal>());
+        assert_eq!(refused.to_string(), "no staging named ghost");
+        assert_eq!(again.to_string(), refused.to_string());
+        assert_eq!(state(&store, "ghost").state, Rejected);
+        assert!(load(&store, "ghost").unwrap().is_none());
+        assert_eq!(starts.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn receipts_settle_by_the_journal() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        assert!(take_lease(&store, "demo", "holder").unwrap().is_some());
+
+        // B reaches the journal; its own receipt is still `received`.
+        assert!(
+            receive(&store, "b", &receipt_of("b", "demo", Op::Up))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            enter(&store, "b", "demo", Op::Up, Some(&pinned("b"))).unwrap(),
+            handle(2)
+        );
+        let a = state(&store, "a");
+        assert_eq!(
+            (a.state, a.handle, a.superseded_by),
+            (Superseded, Some(handle(1)), Some(2))
+        );
+        assert_eq!(state(&store, "b").state, Received);
+
+        // The destroy supersedes B, which gets its handle from the journal.
+        assert_eq!(
+            command(&store, &starts, "d", Op::Down, None).unwrap(),
+            handle(3)
+        );
+        let b = state(&store, "b");
+        assert_eq!(
+            (b.state, b.handle.clone(), b.superseded_by),
+            (Superseded, Some(handle(2)), Some(3))
+        );
+        // A late `admitted` write and a `done` change nothing.
+        mark_admitted(&store, "b", &handle(2)).unwrap();
+        mark_done(&store, "b", &handle(2)).unwrap();
+        assert_eq!(state(&store, "b"), b);
+
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert_eq!(journal.superseded, BTreeMap::from([(1, 2), (2, 3)]));
+        assert_eq!(
+            journal.desired.composition["hello"].sha.as_deref(),
+            Some("b")
+        );
+        assert_eq!(journal.lease.unwrap().execution, "holder");
+
+        // The holder's write for seq 1 is refused; the destroy finishes.
+        let mut stale = journal.observed.result.clone();
+        stale.seq = 1;
+        assert!(!record(&store, &stale, Some("build"), false).unwrap());
+        assert!(finish(&store, Status::Destroyed));
+        mark_done(&store, "d", &handle(3)).unwrap();
+        mark_superseded(&store, "d", &handle(3), 4).unwrap();
+        let d = state(&store, "d");
+        assert_eq!((d.state, d.superseded_by), (Done, None));
+        assert!(load(&store, "demo").unwrap().unwrap().lease.is_none());
+
+        let (reply, over) = status(&store, "demo", Some(1)).unwrap();
+        assert_eq!((reply.superseded_by, over), (Some(2), true));
+        assert_eq!(reply.result.seq, 3);
+        let (reply, over) = status(&store, "demo", Some(3)).unwrap();
+        assert_eq!((reply.superseded_by, over), (None, true));
+        assert_eq!(get(&store, "demo").unwrap().superseded_by, None);
+    }
+
+    #[test]
+    fn a_seq_finished_before_the_next_was_admitted_is_not_superseded() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        take_lease(&store, "demo", "holder").unwrap().unwrap();
+        assert!(finish(&store, Status::Ready));
+        mark_done(&store, "a", &handle(1)).unwrap();
+        command(&store, &starts, "d", Op::Down, None).unwrap();
+        assert_eq!(state(&store, "a").state, Done);
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert!(journal.superseded.is_empty());
+        // The destroy keeps the pins of the staging it removes.
+        assert_eq!(
+            journal.desired.composition["hello"].sha.as_deref(),
+            Some("a")
+        );
+        let (reply, over) = status(&store, "demo", Some(1)).unwrap();
+        assert_eq!((reply.superseded_by, over), (None, true));
+        assert_eq!(list(&store).unwrap()[0].seq, 2);
+        take_lease(&store, "demo", "holder").unwrap().unwrap();
+        assert!(finish(&store, Status::Destroyed));
+        assert!(list(&store).unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_execution_holds_a_staging() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        assert!(take_lease(&store, "demo", "first").unwrap().is_some());
+        assert!(take_lease(&store, "demo", "second").unwrap().is_none());
+        assert!(finish(&store, Status::Ready));
+
+        // A delayed execution finds the terminal status of its seq: zero steps,
+        // and the journal stays as it is.
+        let before = load(&store, "demo").unwrap();
+        assert!(take_lease(&store, "demo", "late").unwrap().is_none());
+        assert_eq!(load(&store, "demo").unwrap(), before);
+
+        // A newer command needs work again.
+        command(&store, &starts, "b", Op::Up, Some(&pinned("b"))).unwrap();
+        let journal = take_lease(&store, "demo", "next").unwrap().unwrap();
+        assert_eq!(journal.desired.seq, 2);
+        assert_eq!(starts.0.lock().unwrap().len(), 2);
     }
 }

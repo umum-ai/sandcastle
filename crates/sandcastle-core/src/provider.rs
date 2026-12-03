@@ -24,6 +24,8 @@ pub trait Store: Send + Sync {
     /// Writes only if the current generation is `if_generation` (0 = absent);
     /// fails with [`Conflict`] otherwise. Returns the new generation.
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64>;
+    /// The keys directly under `dir` (`dir/<part>`), sorted.
+    fn list(&self, dir: &str) -> Result<Vec<String>>;
 }
 
 pub trait Executor: Send + Sync {
@@ -59,4 +61,57 @@ pub trait StateBackend: Send + Sync {
 /// and the owning instance's key).
 pub trait Inventory: Send + Sync {
     fn labelled(&self, name: &str) -> Result<Vec<String>>;
+}
+
+/// An in-memory [`Store`] and an [`Executor`] that only records, for unit tests.
+#[cfg(test)]
+pub(crate) mod mem {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Default)]
+    pub struct MemStore(pub Mutex<BTreeMap<String, (Vec<u8>, u64)>>);
+
+    impl Store for MemStore {
+        fn get(&self, key: &str) -> Result<Option<(Vec<u8>, u64)>> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+
+        fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64> {
+            let mut map = self.0.lock().unwrap();
+            let current = map.get(key).map_or(0, |(_, generation)| *generation);
+            if current != if_generation {
+                return Err(Conflict.into());
+            }
+            map.insert(key.into(), (value.to_vec(), current + 1));
+            Ok(current + 1)
+        }
+
+        fn list(&self, dir: &str) -> Result<Vec<String>> {
+            let prefix = format!("{dir}/");
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|key| {
+                    key.strip_prefix(&prefix)
+                        .is_some_and(|rest| !rest.contains('/'))
+                })
+                .cloned()
+                .collect())
+        }
+    }
+
+    #[derive(Default)]
+    pub struct Starts(pub Mutex<Vec<Vec<String>>>);
+
+    impl Executor for Starts {
+        fn start(&self, args: &[String]) -> Result<()> {
+            self.0.lock().unwrap().push(args.to_vec());
+            Ok(())
+        }
+    }
 }

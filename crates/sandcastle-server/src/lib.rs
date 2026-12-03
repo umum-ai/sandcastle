@@ -1,6 +1,7 @@
 //! `serve`: `/v1/health` and the MCP server at `/mcp` (rmcp, streamable HTTP,
 //! stateless) behind a bearer-token check. No staging state lives here: every
-//! tool writes to or reads from the Store.
+//! tool writes to or reads from the Store; create and destroy are admitted
+//! (receipt, refs pinned, journal) before they answer.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +33,10 @@ pub struct App {
     pub config: Config,
     /// The bearer token `/mcp` accepts.
     pub token: String,
+    /// The account the token stands for: the receipts' actor.
+    pub actor: String,
+    /// Base URL of the GitHub REST API, for admission.
+    pub github_url: String,
 }
 
 pub async fn serve(listener: tokio::net::TcpListener, app: Arc<App>) -> std::io::Result<()> {
@@ -93,6 +98,17 @@ struct CreateArgs {
     /// Composition overrides `svc=ref`, ref being a branch or a commit SHA.
     #[serde(default)]
     overrides: Vec<String>,
+    /// Makes retries idempotent: [a-z0-9_-], 1-64 characters. A repeat returns
+    /// the first call's handle (or refusal). Generated when absent.
+    request_id: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct DestroyArgs {
+    /// Staging name.
+    name: String,
+    /// As for create_staging.
+    request_id: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -127,51 +143,82 @@ impl Mcp {
         Mcp { app }
     }
 
+    /// Runs a blocking core operation off the async workers.
+    async fn blocking<T: serde::Serialize + Send + 'static>(
+        &self,
+        op: impl FnOnce(&App) -> anyhow::Result<T> + Send + 'static,
+    ) -> Result<CallToolResult, ErrorData> {
+        let app = self.app.clone();
+        let value = tokio::task::spawn_blocking(move || op(&app))
+            .await
+            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+            .map_err(invalid)?;
+        structured(value)
+    }
+
+    fn request(&self, id: Option<String>, name: String, overrides: Vec<String>) -> ops::Request {
+        ops::Request {
+            id,
+            actor: self.app.actor.clone(),
+            surface: "mcp".into(),
+            name,
+            overrides,
+        }
+    }
+
     #[tool(
-        description = "Create or update a staging. Returns its handle (name, seq) at once; \
-        follow it with wait_staging."
+        description = "Create or update a staging. Resolves every ref to a commit SHA before \
+        answering (an unknown ref is refused), then returns its handle (name, seq) and \
+        request_id; follow it with wait_staging. The latest command for a name wins."
     )]
     async fn create_staging(
         &self,
         Parameters(args): Parameters<CreateArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let app = &self.app;
-        let handle = ops::create(
-            app.store.as_ref(),
-            app.executor.as_ref(),
-            &app.config,
-            &args.name,
-            &args.overrides,
-        )
-        .map_err(invalid)?;
-        structured(handle)
+        let request = self.request(args.request_id, args.name, args.overrides);
+        self.blocking(move |app| {
+            let github = sandcastle_github::GitHub::new(&app.github_url);
+            ops::create(
+                app.store.as_ref(),
+                app.executor.as_ref(),
+                &github,
+                &app.config,
+                &request,
+            )
+        })
+        .await
     }
 
     #[tool(
-        description = "Destroy a staging. Returns its handle (name, seq) at once; \
-        follow it with wait_staging."
+        description = "Destroy a staging. Returns its handle (name, seq) and request_id at \
+        once; follow it with wait_staging."
     )]
     async fn destroy_staging(
         &self,
-        Parameters(args): Parameters<NameArgs>,
+        Parameters(args): Parameters<DestroyArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let app = &self.app;
-        let handle =
-            ops::destroy(app.store.as_ref(), app.executor.as_ref(), &args.name).map_err(invalid)?;
-        structured(handle)
+        let request = self.request(args.request_id, args.name, vec![]);
+        self.blocking(move |app| ops::destroy(app.store.as_ref(), app.executor.as_ref(), &request))
+            .await
     }
 
-    #[tool(description = "The current sandcastle-result/v1 block of a staging.")]
+    #[tool(
+        description = "The current state of a staging: {result: the sandcastle-result/v1 \
+        block, step: the step running now or null, superseded_by: null}."
+    )]
     async fn get_staging(
         &self,
         Parameters(args): Parameters<NameArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        structured(ops::get(self.app.store.as_ref(), &args.name).map_err(invalid)?)
+        self.blocking(move |app| ops::get(app.store.as_ref(), &args.name))
+            .await
     }
 
     #[tool(
         description = "Wait until the run of a handle's seq is terminal (ready, failed, \
-        destroyed) or the timeout passes; returns the sandcastle-result/v1 block either way."
+        destroyed), a newer command replaced it, or the timeout passes. Returns {result: the \
+        current sandcastle-result/v1 block, step, superseded_by: the seq that replaced this \
+        one before it finished, or null}."
     )]
     async fn wait_staging(
         &self,
@@ -183,13 +230,25 @@ impl Mcp {
             .min(MAX_WAIT);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let (block, done) =
-                ops::settled(self.app.store.as_ref(), &args.name, args.seq).map_err(invalid)?;
-            if done || tokio::time::Instant::now() >= deadline {
-                return structured(block);
+            let (reply, over) = ops::status(self.app.store.as_ref(), &args.name, Some(args.seq))
+                .map_err(invalid)?;
+            if over || tokio::time::Instant::now() >= deadline {
+                return structured(reply);
             }
             tokio::time::sleep(POLL.min(deadline - tokio::time::Instant::now())).await;
         }
+    }
+
+    #[tool(
+        description = "The live (not destroyed) stagings, failed ones included: \
+        {stagings: [{name, seq, status, composition}]}."
+    )]
+    async fn list_stagings(&self) -> Result<CallToolResult, ErrorData> {
+        self.blocking(|app| {
+            ops::list(app.store.as_ref())
+                .map(|stagings| serde_json::json!({ "stagings": stagings }))
+        })
+        .await
     }
 }
 
@@ -197,7 +256,10 @@ impl Mcp {
     name = "sandcastle",
     instructions = "Sandcastle creates throwaway stagings. create_staging returns a handle at \
         once; wait_staging on its seq returns the sandcastle-result/v1 block (status ready with \
-        urls, or failed with error.step, message and excerpt). destroy_staging tears it down."
+        urls, or failed with error.step, message and excerpt) under `result`. Pass a request_id \
+        to make a retry safe. The latest command for a name wins: a wait on a replaced seq \
+        returns at once with superseded_by. destroy_staging tears it down; list_stagings shows \
+        the live ones."
 )]
 impl ServerHandler for Mcp {}
 

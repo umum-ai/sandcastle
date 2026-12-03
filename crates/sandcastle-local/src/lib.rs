@@ -21,7 +21,8 @@ use sandcastle_core::provider::{
 pub const INSTANCE_LABEL: &str = "sandcastle-instance";
 
 /// Filesystem store: one file per key, its generation in `<key>.gen`, writes
-/// by atomic rename under an exclusive lock on `<key>.lock`.
+/// by atomic rename under an exclusive lock on `<key>.lock`. Keys hold no
+/// `.`, so no key is ever one of these side files.
 pub struct FsStore {
     root: PathBuf,
 }
@@ -34,7 +35,7 @@ impl FsStore {
     fn path(&self, key: &str) -> Result<PathBuf> {
         if key
             .split('/')
-            .any(|part| part.is_empty() || part.starts_with('.'))
+            .any(|part| part.is_empty() || part.contains('.'))
         {
             bail!("invalid store key {key:?}");
         }
@@ -98,6 +99,24 @@ impl Store for FsStore {
             (if_generation + 1).to_string().as_bytes(),
         )?;
         Ok(if_generation + 1)
+    }
+
+    fn list(&self, dir: &str) -> Result<Vec<String>> {
+        let entries = match std::fs::read_dir(self.path(dir)?) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut keys = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let part = entry.file_name().to_string_lossy().into_owned();
+            if !part.contains('.') && entry.file_type()?.is_file() {
+                keys.push(format!("{dir}/{part}"));
+            }
+        }
+        keys.sort();
+        Ok(keys)
     }
 }
 
@@ -325,6 +344,23 @@ mod tests {
         assert_eq!(store.put("journal/a", b"two", 1).unwrap(), 2);
         assert_eq!(store.get("journal/a").unwrap(), Some((b"two".to_vec(), 2)));
         assert!(store.get("../x").is_err());
+        assert!(store.get("journal/a.gen").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn store_lists_the_keys_of_a_directory() {
+        let root = std::env::temp_dir().join(format!("sandcastle-list-{}", std::process::id()));
+        let store = FsStore::new(root.clone());
+        assert!(store.list("journal").unwrap().is_empty());
+        store.put("journal/b", b"b", 0).unwrap();
+        store.put("journal/a", b"a", 0).unwrap();
+        store.put("journal/a", b"a2", 1).unwrap();
+        store.put("receipts/x", b"x", 0).unwrap();
+        store.put("journal/deep/c", b"c", 0).unwrap();
+        // Side files (`.gen`, `.lock`) and subdirectories are not keys.
+        assert_eq!(store.list("journal").unwrap(), ["journal/a", "journal/b"]);
+        assert_eq!(store.list("receipts").unwrap(), ["receipts/x"]);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

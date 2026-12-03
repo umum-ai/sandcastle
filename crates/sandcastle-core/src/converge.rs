@@ -1,17 +1,19 @@
-//! One converge execution for one staging and seq (PRD §7.3, skeleton steps):
-//! resolve → build → apply → probe for `up`; destroy → verify for `down`.
+//! One converge execution for one staging (PRD §7.3, steps of this
+//! milestone): build → apply → probe for `up`; destroy → verify for `down`.
+//! It holds the staging's lease, re-reads the journal between steps and
+//! restarts from the top on a newer desired seq; the latest command wins.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use sandcastle_github::GitHub;
 use sandcastle_iac::Tofu;
 use serde_json::{Value, json};
 
 use crate::config::Config;
-use crate::model::{Failure, Journal, Op, Pin, ResultBlock, Status};
+use crate::model::{Desired, Failure, Handle, Journal, Lease, Observed, Op, ResultBlock, Status};
 use crate::ops;
 use crate::provider::{BuildRequest, Builder, Inventory, StateBackend, Store};
 
@@ -38,54 +40,112 @@ fn fail(step: &str, message: impl ToString, excerpt: Option<String>) -> Failure 
     }
 }
 
-impl Converge<'_> {
-    pub fn run(&self, name: &str, seq: u64) -> Result<()> {
-        let Some((journal, _)) = ops::load(self.store, name)? else {
-            anyhow::bail!("no staging named {name}");
-        };
-        if journal.desired.seq != seq {
-            // A newer command owns the staging now.
-            return Ok(());
-        }
-        let mut block = journal.result.clone();
-        let outcome = match journal.desired.op {
-            Op::Up => self.up(name, &journal, &mut block),
-            Op::Down => self.down(name, &mut block),
-        };
-        if let Err(failure) = outcome {
-            block.status = Status::Failed;
-            block.error = Some(failure);
-        }
-        self.record(&block)
-    }
+/// Why a run ended before recording its terminal status.
+enum Stop {
+    Failed(Failure),
+    /// A newer seq is desired: the run is abandoned after its current step.
+    Superseded,
+}
 
-    /// Writes the block unless a newer command has replaced it.
-    fn record(&self, block: &ResultBlock) -> Result<()> {
-        ops::update(self.store, &block.name, |current| {
-            Ok(current
-                .filter(|journal| journal.result.seq == block.seq)
-                .map(|journal| Journal {
+impl From<Failure> for Stop {
+    fn from(failure: Failure) -> Stop {
+        Stop::Failed(failure)
+    }
+}
+
+/// Takes the lease for `me` if no execution holds it and the desired seq has
+/// no terminal status yet; the journal then. `None`: nothing for `me` to do.
+pub(crate) fn take_lease(store: &dyn Store, name: &str, me: &str) -> Result<Option<Journal>> {
+    ops::update(store, name, |current| {
+        Ok(current
+            .filter(|journal| journal.lease.is_none() && journal.needs_work())
+            .map(|journal| Journal {
+                lease: Some(Lease {
+                    execution: me.into(),
+                }),
+                ..journal
+            }))
+    })
+}
+
+/// Writes `block` as observed, with the running step, while its seq is still
+/// desired; `finished` also releases the lease in the same write. False when
+/// a newer seq replaced it.
+pub(crate) fn record(
+    store: &dyn Store,
+    block: &ResultBlock,
+    step: Option<&str>,
+    finished: bool,
+) -> Result<bool> {
+    let written = ops::update(store, &block.name, |current| {
+        Ok(current
+            .filter(|journal| journal.desired.seq == block.seq)
+            .map(|journal| Journal {
+                observed: Observed {
                     result: block.clone(),
-                    ..journal
-                }))
-        })?;
-        Ok(())
+                    step: step.map(String::from),
+                    starts: None,
+                },
+                lease: if finished {
+                    None
+                } else {
+                    journal.lease.clone()
+                },
+                ..journal
+            }))
+    })?;
+    Ok(written.is_some())
+}
+
+impl Converge<'_> {
+    pub fn run(&self, name: &str) -> Result<()> {
+        let me = uuid::Uuid::new_v4().simple().to_string();
+        let Some(mut journal) = take_lease(self.store, name, &me)? else {
+            eprintln!("converge {name}: another execution holds it, or nothing is left to do");
+            return Ok(());
+        };
+        loop {
+            let desired = journal.desired.clone();
+            let handle = Handle {
+                name: name.into(),
+                seq: desired.seq,
+            };
+            let mut block = journal.observed.result.clone();
+            let outcome = match desired.op {
+                Op::Up => self.up(name, &desired, &mut block),
+                Op::Down => self.down(name, &mut block),
+            };
+            if let Err(Stop::Failed(failure)) = outcome {
+                block.status = Status::Failed;
+                block.error = Some(failure);
+            }
+            if block.status.is_terminal() && record(self.store, &block, None, true)? {
+                return ops::mark_done(self.store, &desired.receipt, &handle);
+            }
+            eprintln!("converge {name}: seq {} was superseded", desired.seq);
+            ops::mark_superseded(self.store, &desired.receipt, &handle, desired.seq + 1)?;
+            journal = ops::load(self.store, name)?.context("the journal vanished")?;
+        }
     }
 
-    /// Runs one step, recording its duration and then the block.
+    /// Records that `step` runs (unless a newer seq is desired), runs it and
+    /// notes its duration.
     fn step<T>(
         &self,
         block: &mut ResultBlock,
         step: &str,
         body: impl FnOnce(&mut ResultBlock) -> Result<T, Failure>,
-    ) -> Result<T, Failure> {
+    ) -> Result<T, Stop> {
+        match record(self.store, block, Some(step), false) {
+            Ok(true) => {}
+            Ok(false) => return Err(Stop::Superseded),
+            Err(e) => return Err(fail(step, format!("cannot record progress: {e:#}"), None).into()),
+        }
         let started = Instant::now();
         let outcome = body(block);
         let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
         block.phases.insert(step.into(), Some(seconds));
-        self.record(block)
-            .map_err(|e| fail(step, format!("cannot record progress: {e:#}"), None))?;
-        outcome
+        outcome.map_err(Stop::Failed)
     }
 
     fn staging_dir(&self, name: &str) -> PathBuf {
@@ -98,40 +158,15 @@ impl Converge<'_> {
             .join(&self.config.stack.path)
     }
 
-    fn up(&self, name: &str, journal: &Journal, block: &mut ResultBlock) -> Result<(), Failure> {
+    /// Builds, applies and probes the composition pinned at admission.
+    fn up(&self, name: &str, desired: &Desired, block: &mut ResultBlock) -> Result<(), Stop> {
         let config = self.config;
-        let stack_sha = self.step(block, "resolve", |block| {
-            for (service, spec) in &config.services {
-                let requested = match journal.desired.overrides.get(service) {
-                    Some(git_ref) => git_ref.clone(),
-                    None => self
-                        .github
-                        .default_branch(&spec.repo)
-                        .map_err(|e| fail("resolve", format!("{e:#}"), None))?,
-                };
-                let sha = self
-                    .github
-                    .resolve(&spec.repo, &requested)
-                    .map_err(|e| fail("resolve", format!("{service}: {e:#}"), None))?;
-                block.composition.insert(
-                    service.clone(),
-                    Pin {
-                        requested,
-                        sha: Some(sha),
-                    },
-                );
-            }
-            let repo = &config.stack.repo;
-            self.github
-                .default_branch(repo)
-                .and_then(|branch| self.github.resolve(repo, &branch))
-                .map_err(|e| fail("resolve", format!("stack: {e:#}"), None))
-        })?;
-        let refs: BTreeMap<String, String> = block
+        let refs: BTreeMap<String, String> = desired
             .composition
             .iter()
             .map(|(service, pin)| (service.clone(), pin.sha.clone().unwrap_or_default()))
             .collect();
+        let stack_sha = desired.stack.clone().unwrap_or_default();
 
         let src = self.staging_dir(name).join("src");
         let images = self.step(block, "build", |_| {
@@ -191,7 +226,7 @@ impl Converge<'_> {
         Ok(())
     }
 
-    fn down(&self, name: &str, block: &mut ResultBlock) -> Result<(), Failure> {
+    fn down(&self, name: &str, block: &mut ResultBlock) -> Result<(), Stop> {
         let dir = self.stack_dir(name);
         self.step(block, "destroy", |_| {
             if dir.exists() {

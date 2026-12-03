@@ -1145,12 +1145,14 @@ name = "sandcastle-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "reqwest",
  "sandcastle-github",
  "sandcastle-iac",
  "serde",
  "serde_json",
  "serde_yaml",
+ "uuid",
 ]
 
 [[package]]
@@ -1191,6 +1193,7 @@ dependencies = [
  "axum",
  "rmcp",
  "sandcastle-core",
+ "sandcastle-github",
  "schemars",
  "serde",
  "serde_json",

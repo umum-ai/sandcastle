@@ -2,8 +2,9 @@
 //! `stack-up` and the tests start (`fake-github`, `published-host`).
 //!
 //! Data directory layout: `config.yaml` (PRD §12), `token` (the bearer token
-//! `/mcp` accepts), `store/`, `state/` (tofu state), `work/` (checkouts and
-//! tofu working directories), `run/` (pids of live executions), `logs/`,
+//! `/mcp` accepts), `store/` (`journal/<name>`, `receipts/<request-id>`),
+//! `state/` (tofu state), `work/` (checkouts and tofu working directories),
+//! `run/` (pids of live executions), `logs/`,
 //! `github/` (the fake GitHub's repositories), `serve.addr` and `github.addr`
 //! (where each listens, written once it answers).
 
@@ -72,7 +73,8 @@ enum Cmd {
         #[arg(long, default_value = "127.0.0.1:0")]
         listen: SocketAddr,
     },
-    /// Run one converge execution for a staging's seq.
+    /// Run one converge execution for a staging, started for a seq (any
+    /// newer desired seq is converged too).
     Converge {
         #[command(flatten)]
         instance: Instance,
@@ -115,6 +117,12 @@ async fn main() -> Result<()> {
                 .trim()
                 .to_string();
             anyhow::ensure!(!token.is_empty(), "the token file is empty");
+            let config = instance.config()?;
+            let actor = config
+                .allow
+                .first()
+                .cloned()
+                .context("the config's `allow` names no account for the token")?;
             let app = Arc::new(sandcastle_server::App {
                 store: Box::new(instance.store()),
                 executor: Box::new(ChildExecutor {
@@ -123,8 +131,10 @@ async fn main() -> Result<()> {
                     run: instance.data_dir.join("run"),
                     logs: instance.data_dir.join("logs"),
                 }),
-                config: instance.config()?,
+                config,
                 token,
+                actor,
+                github_url: instance.github_url.clone(),
             });
             let listener = tokio::net::TcpListener::bind(listen).await?;
             write_addr(
@@ -164,6 +174,7 @@ async fn main() -> Result<()> {
 }
 
 fn converge(instance: &Instance, name: &str, seq: u64) -> Result<()> {
+    eprintln!("converge {name}: started for seq {seq}");
     let config = instance.config()?;
     Converge {
         store: &instance.store(),
@@ -179,5 +190,5 @@ fn converge(instance: &Instance, name: &str, seq: u64) -> Result<()> {
         tofu: &Tofu::from_env()?,
         work: instance.data_dir.join("work"),
     }
-    .run(name, seq)
+    .run(name)
 }

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
@@ -139,15 +139,40 @@ impl Stack {
         request.send().unwrap()
     }
 
-    /// Calls an MCP tool; its structured result.
-    fn call(&self, tool: &str, arguments: Value) -> Value {
+    /// Calls an MCP tool; the whole JSON-RPC reply.
+    fn rpc(&self, tool: &str, arguments: Value) -> Value {
         let body = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": tool, "arguments": arguments },
         });
         let response = self.post_mcp(Some(self.get("SANDCASTLE_TOKEN")), &body);
         assert_eq!(response.status(), 200);
-        let reply: Value = response.json().unwrap();
+        response.json().unwrap()
+    }
+
+    /// Calls an MCP tool that must refuse; the error's message.
+    fn call_err(&self, tool: &str, arguments: Value) -> String {
+        let reply = self.rpc(tool, arguments);
+        let message = match &reply["error"]["message"] {
+            Value::String(message) => message.clone(),
+            _ => {
+                assert_eq!(
+                    reply["result"]["isError"], true,
+                    "{tool} did not fail: {reply}"
+                );
+                reply["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            }
+        };
+        assert!(!message.is_empty(), "{reply}");
+        message
+    }
+
+    /// Calls an MCP tool; its structured result.
+    fn call(&self, tool: &str, arguments: Value) -> Value {
+        let reply = self.rpc(tool, arguments);
         let result = &reply["result"];
         assert!(
             result.is_object() && result["isError"] != json!(true),
@@ -165,11 +190,89 @@ impl Stack {
         handle["seq"].as_u64().unwrap()
     }
 
-    fn wait(&self, name: &str, seq: u64, timeout: u64) -> Value {
+    /// The whole reply of wait_staging: `{result, step, superseded_by}`.
+    fn wait_reply(&self, name: &str, seq: u64, timeout: u64) -> Value {
         self.call(
             "wait_staging",
             json!({ "name": name, "seq": seq, "timeout": timeout }),
         )
+    }
+
+    /// The result block wait_staging returns.
+    fn wait(&self, name: &str, seq: u64, timeout: u64) -> Value {
+        self.wait_reply(name, seq, timeout)["result"].clone()
+    }
+
+    /// The whole reply of get_staging.
+    fn reply(&self, name: &str) -> Value {
+        self.call("get_staging", json!({ "name": name }))
+    }
+
+    /// The result block get_staging returns.
+    fn staging(&self, name: &str) -> Value {
+        self.reply(name)["result"].clone()
+    }
+
+    fn list(&self) -> Value {
+        self.call("list_stagings", json!({}))["stagings"].clone()
+    }
+
+    /// Polls get_staging until the staging's run is inside a step.
+    fn in_step(&self, name: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let reply = self.reply(name);
+            if reply["step"].is_string() {
+                return reply;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name} never ran a step: {reply:#}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The request ids of the instance's receipts.
+    fn receipts(&self) -> Vec<String> {
+        let dir = self.data_dir().join("store/receipts");
+        let mut ids: Vec<String> = match std::fs::read_dir(dir) {
+            Ok(entries) => entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| !name.contains('.'))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        ids.sort();
+        ids
+    }
+
+    /// Polls a receipt until it reaches `state`; the receipt.
+    fn receipt(&self, id: &str, state: &str) -> Value {
+        let path = self.data_dir().join("store/receipts").join(id);
+        let deadline = Instant::now() + Duration::from_secs(600);
+        loop {
+            let receipt: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            if receipt["state"] == state {
+                return receipt;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{id} never became {state}: {receipt:#}"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// Runs git on the fake GitHub's repository of the fixture `hello`.
+    fn git(&self, args: &[&str]) {
+        let git_dir = self.data_dir().join("github").join(REPO).join(".git");
+        let status = Command::new("git")
+            .arg(format!("--git-dir={}", git_dir.display()))
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
     }
 
     fn sha(&self, git_ref: &str) -> String {
@@ -198,10 +301,7 @@ impl Stack {
         let seq = handle["seq"].as_u64().unwrap();
         let block = self.wait(name, seq, 600);
         assert_eq!(block["status"], "destroyed", "{block:#}");
-        assert_eq!(
-            self.call("get_staging", json!({ "name": name }))["status"],
-            "destroyed"
-        );
+        assert_eq!(self.staging(name)["status"], "destroyed");
         assert_eq!(answer(url), None);
         assert!(containers(self.instance(), Some(name)).is_empty());
     }
@@ -238,7 +338,7 @@ fn create_survives_a_serve_restart_and_destroy_removes_it() {
     stack.out = stack.script("stack-up.sh");
 
     let block = stack.ready("demo", seq);
-    assert_eq!(stack.call("get_staging", json!({ "name": "demo" })), block);
+    assert_eq!(stack.staging("demo"), block);
     assert_eq!(block["schema"], "sandcastle-result/v1");
     assert_eq!(block["name"], "demo");
     assert_eq!(
@@ -376,4 +476,269 @@ fn distinct_epic_ids_share_no_data_dir_and_no_container_name() {
         let url = block["urls"]["hello"].as_str().unwrap();
         assert_eq!(answer(url).as_deref(), Some(sha), "{url}");
     }
+}
+
+/// Every receipt field of milestone 2, and those of later milestones null.
+fn check_receipt(receipt: &Value, op: &str, name: &str, seq: u64) {
+    assert_eq!(receipt["actor"], "sandcastle-dev", "{receipt:#}");
+    assert_eq!(receipt["surface"], "mcp");
+    assert_eq!(receipt["op"], op);
+    assert_eq!(receipt["handle"], json!({ "name": name, "seq": seq }));
+    assert!(receipt["requested"].is_object(), "{receipt:#}");
+    assert!(receipt["issued_at"].as_str().unwrap().ends_with('Z'));
+    for later in ["basis", "reply"] {
+        assert_eq!(receipt.get(later), Some(&Value::Null), "{later}");
+    }
+}
+
+#[test]
+fn request_ids_make_commands_idempotent() {
+    let stack = Stack::up("ids");
+    let long = "a".repeat(65);
+    for bad in ["", long.as_str(), "Upper", "a.b", "a/b"] {
+        for tool in ["create_staging", "destroy_staging"] {
+            let error = stack.call_err(tool, json!({ "name": "demo", "request_id": bad }));
+            assert!(error.contains("request id"), "{bad:?}: {error}");
+        }
+    }
+    assert!(stack.receipts().is_empty());
+    stack.call_err("get_staging", json!({ "name": "demo" }));
+
+    let args = json!({ "name": "demo", "request_id": "create-1" });
+    let first = stack.call("create_staging", args.clone());
+    // A repeat returns the first handle, also with other arguments.
+    let again = stack.call(
+        "create_staging",
+        json!({ "name": "demo", "request_id": "create-1", "overrides": ["hello=feature"] }),
+    );
+    assert_eq!(first, again);
+    assert_eq!(first["request_id"], "create-1");
+    let seq = first["seq"].as_u64().unwrap();
+    assert_eq!(stack.staging("demo")["seq"], seq);
+    assert_eq!(stack.receipts(), ["create-1"]);
+    let block = stack.ready("demo", seq);
+    assert_eq!(stack.call("create_staging", args), first);
+    let receipt = stack.receipt("create-1", "done");
+    check_receipt(&receipt, "up", "demo", seq);
+    assert_eq!(receipt["requested"], json!({}));
+    assert_eq!(receipt["superseded_by"], Value::Null);
+    assert_eq!(receipt["refusal"], Value::Null);
+
+    // Two overlapping calls with one request id admit once.
+    let twin = json!({ "name": "twin", "overrides": ["hello=feature"], "request_id": "twin-1" });
+    let (one, two) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| stack.call("create_staging", twin.clone()));
+        let two = scope.spawn(|| stack.call("create_staging", twin.clone()));
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    assert_eq!(one, two);
+    assert_eq!(one["seq"], 1);
+    assert_eq!(stack.staging("twin")["seq"], 1);
+    let receipt = stack.receipt("twin-1", "done");
+    check_receipt(&receipt, "up", "twin", 1);
+    assert_eq!(receipt["requested"], json!({ "hello": "feature" }));
+
+    // The same destroy twice: one handle, the seq does not move.
+    let destroy = json!({ "name": "demo", "request_id": "destroy-1" });
+    let first = stack.call("destroy_staging", destroy.clone());
+    let again = stack.call("destroy_staging", destroy.clone());
+    assert_eq!(first, again);
+    assert_eq!(first["seq"], seq + 1);
+    assert_eq!(stack.staging("demo")["seq"], seq + 1);
+    assert_eq!(stack.wait("demo", seq + 1, 600)["status"], "destroyed");
+    assert_eq!(stack.call("destroy_staging", destroy), first);
+    assert_eq!(stack.staging("demo")["seq"], seq + 1);
+    check_receipt(&stack.receipt("destroy-1", "done"), "down", "demo", seq + 1);
+    assert_eq!(answer(block["urls"]["hello"].as_str().unwrap()), None);
+
+    // Without a request id the server makes one.
+    let generated = stack.call("destroy_staging", json!({ "name": "twin" }));
+    let id = generated["request_id"].as_str().unwrap();
+    assert!(
+        !id.is_empty()
+            && id.len() <= 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'),
+        "{id}"
+    );
+    stack.wait("twin", 2, 600);
+    check_receipt(&stack.receipt(id, "done"), "down", "twin", 2);
+    let mut expected = vec!["create-1", "destroy-1", "twin-1", id];
+    expected.sort();
+    assert_eq!(stack.receipts(), expected);
+}
+
+#[test]
+fn refs_are_pinned_at_admission() {
+    let stack = Stack::up("pins");
+    let main = stack.sha("main");
+    let feature = stack.sha("feature");
+    let journal = stack.data_dir().join("store/journal/late");
+
+    let late = json!({ "name": "late", "overrides": ["hello=late"], "request_id": "late-1" });
+    let refused = stack.call_err("create_staging", late.clone());
+    assert!(refused.contains("late"), "{refused}");
+    let unknown = "0123456789abcdef0123456789abcdef01234567";
+    let error = stack.call_err(
+        "create_staging",
+        json!({ "name": "late", "overrides": [format!("hello={unknown}")], "request_id": "sha-1" }),
+    );
+    assert!(error.contains(unknown), "{error}");
+    stack.call_err("get_staging", json!({ "name": "late" }));
+    assert!(!journal.exists());
+    let receipt = stack.receipt("sha-1", "rejected");
+    assert_eq!(receipt["refusal"], error);
+    assert_eq!(receipt["actor"], "sandcastle-dev");
+
+    // The branch exists now; the refused request id still gives its refusal.
+    stack.git(&["branch", "late", "main"]);
+    assert_eq!(stack.sha("late"), main);
+    assert_eq!(stack.call_err("create_staging", late), refused);
+    assert!(!journal.exists());
+    assert_eq!(stack.receipt("late-1", "rejected")["refusal"], refused);
+
+    // Pinned at admission: moving the branch right after changes nothing.
+    stack.git(&["branch", "moving", "main"]);
+    let seq = stack.create("moving", &["hello=moving"]);
+    let early = stack.staging("moving");
+    assert_eq!(early["seq"], seq);
+    assert_eq!(
+        early["composition"]["hello"],
+        json!({ "requested": "moving", "sha": main })
+    );
+    assert!(early["phases"]["resolve"].is_number(), "{early:#}");
+    stack.git(&["branch", "-f", "moving", &feature]);
+    assert_eq!(stack.sha("moving"), feature);
+    // An unknown ref leaves an existing staging as it is.
+    stack.call_err(
+        "create_staging",
+        json!({ "name": "moving", "overrides": ["hello=nowhere"] }),
+    );
+    assert_eq!(stack.staging("moving")["seq"], seq);
+    let block = stack.ready("moving", seq);
+    assert_eq!(block["composition"]["hello"]["sha"], main.as_str());
+}
+
+#[test]
+fn create_create_destroy_ends_destroyed() {
+    let stack = Stack::up("ccd");
+    let a = stack.call(
+        "create_staging",
+        json!({ "name": "demo", "request_id": "a" }),
+    );
+    let in_step = stack.in_step("demo");
+    assert_eq!(in_step["result"]["seq"], a["seq"]);
+    let b = stack.call(
+        "create_staging",
+        json!({ "name": "demo", "overrides": ["hello=feature"], "request_id": "b" }),
+    );
+    let d = stack.call(
+        "destroy_staging",
+        json!({ "name": "demo", "request_id": "d" }),
+    );
+    let (a_seq, b_seq, d_seq) = (
+        a["seq"].as_u64().unwrap(),
+        b["seq"].as_u64().unwrap(),
+        d["seq"].as_u64().unwrap(),
+    );
+    assert_eq!((b_seq, d_seq), (a_seq + 1, a_seq + 2));
+
+    let started = Instant::now();
+    let waited = stack.wait_reply("demo", a_seq, 600);
+    assert!(started.elapsed() < Duration::from_secs(5), "{waited:#}");
+    assert_eq!(waited["superseded_by"], b_seq);
+
+    let block = stack.wait("demo", d_seq, 600);
+    assert_eq!(block["status"], "destroyed", "{block:#}");
+    assert!(containers(stack.instance(), Some("demo")).is_empty());
+    let receipt = stack.receipt("a", "superseded");
+    assert_eq!(receipt["superseded_by"], b_seq);
+    check_receipt(&receipt, "up", "demo", a_seq);
+    let receipt = stack.receipt("b", "superseded");
+    assert_eq!(receipt["superseded_by"], d_seq);
+    check_receipt(&receipt, "up", "demo", b_seq);
+    check_receipt(&stack.receipt("d", "done"), "down", "demo", d_seq);
+    assert_eq!(
+        stack.call(
+            "create_staging",
+            json!({ "name": "demo", "overrides": ["hello=feature"], "request_id": "b" }),
+        ),
+        b
+    );
+    assert_eq!(stack.wait_reply("demo", b_seq, 1)["superseded_by"], d_seq);
+}
+
+#[test]
+fn create_create_ends_ready_at_the_second() {
+    let stack = Stack::up("cc");
+    let feature = stack.sha("feature");
+    let a = stack.create("demo", &[]);
+    stack.in_step("demo");
+    let b = stack.create("demo", &["hello=feature"]);
+    let block = stack.ready("demo", b);
+    assert_eq!(block["composition"]["hello"]["sha"], feature.as_str());
+    assert_eq!(containers(stack.instance(), Some("demo")).len(), 1);
+    let waited = stack.wait_reply("demo", a, 1);
+    assert_eq!(waited["superseded_by"], b);
+    assert_eq!(waited["result"], block);
+}
+
+#[test]
+fn parallel_stagings_are_listed_and_destroyed_independently() {
+    let stack = Stack::up("list");
+    assert_eq!(stack.list(), json!([]));
+    let (one, two) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| stack.create("one", &[]));
+        let two = scope.spawn(|| stack.create("two", &["hello=feature"]));
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    let broken = stack.call(
+        "create_staging",
+        json!({ "name": "broken", "overrides": ["hello=broken-build"], "request_id": "broken-1" }),
+    );
+    let one = stack.ready("one", one);
+    let two = stack.ready("two", two);
+    let failed = stack.wait("broken", broken["seq"].as_u64().unwrap(), 600);
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    check_receipt(&stack.receipt("broken-1", "done"), "up", "broken", 1);
+
+    let entry = |block: &Value| {
+        json!({
+            "name": block["name"], "seq": block["seq"],
+            "status": block["status"], "composition": block["composition"],
+        })
+    };
+    assert_eq!(
+        stack.list(),
+        json!([entry(&failed), entry(&one), entry(&two)])
+    );
+
+    stack.destroy("one", one["urls"]["hello"].as_str().unwrap());
+    let two_url = two["urls"]["hello"].as_str().unwrap();
+    let two_sha = two["composition"]["hello"]["sha"].as_str().unwrap();
+    assert_eq!(answer(two_url).as_deref(), Some(two_sha));
+    assert_eq!(stack.staging("two")["status"], "ready");
+    assert_eq!(stack.list(), json!([entry(&failed), entry(&two)]));
+    stack.destroy("two", two_url);
+    assert_eq!(stack.list(), json!([entry(&failed)]));
+}
+
+#[test]
+fn a_destroyed_name_is_created_again() {
+    let stack = Stack::up("again");
+    let first = stack.create("demo", &[]);
+    let block = stack.ready("demo", first);
+    stack.destroy("demo", block["urls"]["hello"].as_str().unwrap());
+    let waited = stack.wait_reply("demo", first, 1);
+    assert_eq!(waited["superseded_by"], Value::Null);
+    assert_eq!(waited["result"]["status"], "destroyed");
+
+    let second = stack.create("demo", &[]);
+    assert_eq!(second, first + 2);
+    stack.ready("demo", second);
+    let waited = stack.wait_reply("demo", first, 1);
+    assert_eq!(waited["superseded_by"], Value::Null);
+    assert_eq!(waited["result"]["seq"], second);
+    assert_eq!(containers(stack.instance(), Some("demo")).len(), 1);
 }

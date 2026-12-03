@@ -13,6 +13,9 @@ pub struct Config {
     /// Everything sandcastle may fetch.
     #[serde(default)]
     pub repos: Vec<String>,
+    /// The accounts allowed to call; the local bearer token stands for the first.
+    #[serde(default)]
+    pub allow: Vec<String>,
     /// Passed to the IaC run; only `TF_VAR_*` keys are honoured (PRD §11.1).
     #[serde(default)]
     pub env: BTreeMap<String, String>,

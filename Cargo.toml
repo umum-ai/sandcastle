@@ -15,6 +15,7 @@ sandcastle-iac = { path = "crates/sandcastle-iac" }
 sandcastle-local = { path = "crates/sandcastle-local" }
 sandcastle-server = { path = "crates/sandcastle-server" }
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["now"] }
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
@@ -27,3 +28,4 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
 tar = "0.4"
 tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
