@@ -30,19 +30,37 @@ The whole product lives in one repository (`root`).
    - Not yet checked by QA: MCP calls without the required `Accept` header,
      creating a staging again after it was destroyed.
 
+2. **Durable commands** (passed, QA run 1, 14/14). Receipts and request ids
+   (idempotent create/destroy, malformed ids refused without writes, a
+   rejection replays the same refusal), refs pinned at admission, journal
+   `desired`/`observed`, one execution per staging (lease), the latest command
+   wins with `superseded` recorded for `wait`, parallel stagings,
+   `list_stagings`; milestone 1 journals are read and rewritten.
+   Learned:
+   - Still unrecovered: a dead converge (lease held forever, no expiry) and an
+     admission interrupted between receipt and journal (receipt stays
+     `received`) — the whole of milestone 3.
+   - Open for later, found by QA, not blocking: a request id reused with other
+     arguments silently returns its first handle (decide with REST
+     `Idempotency-Key`, milestone 8); default refs are absent from a receipt's
+     `requested`; `wait` on a seq not yet issued returns the current block;
+     refusals come back as JSON-RPC errors, not tool results (milestone 5);
+     destroy leaves empty state and work directories (store and state must be
+     empty, milestone 4).
+   - Not yet checked by QA: a branch moved in the window before build.
+
 ## Ahead
 
-2. **Durable commands** (next): receipts and request ids (idempotent retries),
-   refs pinned at admission, journal `desired`/`observed` per PRD §7.2, one
-   execution per staging (lease), supersession — the latest command wins,
-   parallel stagings, `list_stagings`.
-3. Recovery: lease liveness, reconciler, three starts per seq, fault injection
-   at every boundary, automatic release of a dead apply's lock.
+3. **Recovery** (next): lease liveness, reconciler (tick and `sandcastle
+   reconcile`), stuck receipts resumed, three starts per seq, fault injection
+   at the boundaries that exist now, a dead apply's lock released.
 4. Builds and bundles: two-service fixture, build index with claims (build only
    what changed), asset bundles as OCI artifacts, destroy from the recorded
-   bundle, TTL expiry, release N destroys N-1's staging.
+   bundle, TTL expiry, release N destroys N-1's staging;
+   fault injection at claim→build submit.
 5. Failure reporting: migrations, probes with `contains`, `needs_attention`,
-   events and the `logs` operation, failures over MCP with excerpts and links.
+   events and the `logs` operation, failures over MCP with excerpts and links;
+   fault injection mid-migration.
 6. Trust and approvals: component digests, `awaiting_approval`, approve by
    comment/CLI only, `approve-config`, `validate`.
 7. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM and
