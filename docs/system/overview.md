@@ -1,0 +1,42 @@
+# Overview
+
+Sandcastle creates, reports and destroys throwaway stagings composed of chosen
+refs of several repositories: it resolves refs to commits, builds images,
+applies the adopter's OpenTofu stack, probes it and reports a result block
+(PRD §6.6). The full product is [../PRD.md](../PRD.md); this page is the shape
+every part relies on.
+
+## One repository, one workspace
+
+All of it is one Cargo workspace (PRD §7.1): `sandcastle-core` (model, converge,
+the provider traits of §8), `sandcastle-github` (everything GitHub),
+`sandcastle-iac` (running tofu), `sandcastle-local` (the local adapter),
+`sandcastle-server` (REST and MCP on axum, rmcp mounted at `/mcp`),
+`sandcastle-gcp` (later) and the binary `sandcastle`.
+
+## Invariants
+
+- `sandcastle serve` keeps no staging state in memory: a command writes the
+  desired state to the Store and starts a `sandcastle converge` execution
+  through the Executor; `get` and `wait` read the Store. Killing `serve` loses
+  nothing.
+- The core sees the cloud only through the traits of PRD §8; the local adapter
+  implements them with a filesystem store, child processes and `buildx` on the
+  local Docker daemon.
+- GitHub is reached only through `sandcastle-github`, at a configurable base
+  URL. Locally and in tests that URL is the fake GitHub server, which speaks the
+  shape of the GitHub REST API for what it serves, so the real client replaces
+  nothing above it.
+- The stack contract (PRD §9.1) is the only thing sandcastle knows about a
+  staging's infrastructure: inputs `name`, `images`, `refs`; output
+  `sandcastle` with `urls` and `probes`; every resource labelled
+  `sandcastle=<name>`. Destroy is verified by that label.
+
+## The local instance
+
+`stack-up` / `stack-down` (in `t3.json`, PRD §13) start and stop, in the
+background, `serve` with the local adapter and the fake GitHub serving fixture
+repositories shipped in the repository, with a configuration in the PRD §12
+shape written at start. `stack-up` prints the REST base URL, the MCP URL, a
+ready bearer token for an allowed account and the fake GitHub URL. The same
+pieces are what the acceptance tests inside `cargo test` start.
