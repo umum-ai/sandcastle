@@ -1,0 +1,4 @@
+[tools]
+rust = { version = "1.100.0", components = "rustfmt,clippy" }
+opentofu = "1.13.11"
+"github:docker/buildx" = { version = "0.39.1", bin = "buildx" }

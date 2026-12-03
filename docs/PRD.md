@@ -3,8 +3,8 @@
 Status: draft 2, decision-complete · Owner: umum-ai · License: Apache-2.0
 
 This document is the goal of the build. Every decision needed to build the
-product is taken here; §17 lists the few facts the first milestone must confirm
-by experiment, with the fallback for each.
+product is taken here; §17 lists the facts checked before the build and the
+is what was verified before the build and what it settled.
 
 ## 1. Problem
 
@@ -275,7 +275,7 @@ The core depends only on these traits; an adapter implements all of them.
 |---|---|---|---|
 | `Store` | get / put-if-generation / create-if-absent / list / delete | Cloud Storage (generation preconditions) | filesystem with atomic rename + lock file |
 | `Executor` | start a converge execution with args; liveness; terminal state | Cloud Run job executions | child processes |
-| `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit, registry cache) | `docker buildx` |
+| `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit, registry cache) | standalone `buildx` against the local Docker daemon |
 | `Registry` | artifact exists by digest; push/pull OCI artifacts; delete | Artifact Registry | local OCI registry container |
 | `Secrets` | read a named secret | Secret Manager | env file |
 | `StateBackend` | backend config for a state prefix; read lock (id, generation); release lock by generation | `gcs` backend | `local` backend |
@@ -438,7 +438,7 @@ cloud:
   gcp: {project: acme-staging, region: europe-west1,
         images: europe-west1-docker.pkg.dev/acme-staging/sandcastle,
         cache: europe-west1-docker.pkg.dev/acme-staging/sandcastle-cache}
-iac: {binary: tofu, version: 1.11.2}
+iac: {binary: tofu, version: 1.13.11}
 allow: [alice, acme-agent]
 limits: {stagings: 6, ttl: 72h}
 repos: [acme/infra, acme/api, acme/web]   # everything sandcastle may fetch
@@ -475,7 +475,9 @@ escapes), and the stack contract offline.
   | OAuth / JWT | `jsonwebtoken` |
   | CLI, config, logs | `clap`, `serde` + `serde_yaml`/`serde_json`, `tracing` |
   | HTTP client | `reqwest` (rustls) |
-- Local development builds only for the developer's host target.
+- Local development builds only for the developer's host target. Tools are
+  pinned in `mise.toml` (Rust, OpenTofu, `buildx`); CI installs the same with
+  the mise action. Docker is the only tool expected on the machine.
 - CI on the public repository (GitHub-hosted runners, free for public repos):
   - every push/PR: `cargo fmt --check`, `cargo clippy -- -D warnings`,
     `cargo test` (including the acceptance suite on the local adapter);
@@ -566,22 +568,29 @@ Run in CI on the local adapter unless marked GCP.
     stack, and the adapter contract tests.
 14. The adopting project spends no GitHub Actions minutes.
 
-## 17. Facts the first milestone confirms
+## 17. Verified facts and the decisions they settle
 
-Each item has a fallback that does not change the design.
+Checked before the build (2026-12-04) against crate sources and official docs.
 
-| Fact | Fallback |
-|---|---|
-| `rmcp` implements the skills extension (`skills/list`, `skills/get`) | implement the two methods over resources in the server |
-| `rmcp` server-side auth hooks (401 challenge, PRM, token validation) | axum middleware in front of the MCP service (the SDK's documented approach) |
-| Google Cloud crates expose Run `jobs.run` overrides, Build list filter by tag, IAM `generateAccessToken`, Storage read/delete preconditions | call those REST endpoints with `reqwest` + `google-cloud-auth` |
-| `oci-client` pushes artifacts with custom media types | push the manifest and blobs through its lower-level calls, or REST against the registry |
-| `octocrab` installation tokens with repository and permission scoping | call `POST /app/installations/{id}/access_tokens` directly |
-| Cloud Run job executions keep their image digest | record the digest in the journal and refuse a mismatch |
-| Cloud Build: find a build by tag right after a lost response | wait one polling interval longer before re-claiming |
-| BuildKit registry cache works under the builder identity | build without cache export, rely on the build index |
-| GitHub App delivery log redelivery endpoint | resume from receipts only; document that a delivery lost before the receipt needs the command repeated |
-| Destroy from a restored bundle for a provider that reads local asset files | keep assets inside the bundle |
+| Fact | Status | Consequence for the build |
+|---|---|---|
+| `rmcp` 3.12 implements SEP-2640 skills (`SkillCatalog`, `skills/list`, `skills/get`, feature `skills-fs` serving a directory of `SKILL.md` skills) | verified in source | serve `skills/` through `SkillCatalog`; no custom methods |
+| `rmcp` server-side auth | not provided (client-side only) | axum middleware in front of `StreamableHttpService`: 401 + `WWW-Authenticate`, PRM endpoint, token validation; the identity reaches tools through the request `Parts` the service already passes into handler extensions |
+| `google-cloud-run-v2`: `jobs.run` overrides `args`, `env`, `task_count`, `timeout`; executions expose `completion_time`, `conditions`, counts | verified in source and docs | executor started with overrides; liveness from the execution |
+| Cloud Run: per-run execution labels | not settable (output-only) | the run id travels as an env override; duplicates need no detection — a second execution loses the lease CAS and exits |
+| Cloud Run: running execution keeps its image after a job update | not documented | the job's image is always set **by digest** (bootstrap and upgrades), so the question does not arise |
+| `google-cloud-build-v1`: `tags`, `service_account`, `results.images[].digest`, `log_url`, list `filter` | verified in source; tag filter documented in the console docs | claims use an attempt tag; the exact `filter` string (`tags="<tag>"`) is covered by the adapter's contract test |
+| Cloud Build: build visible to list immediately after create | not documented | after a lost submit response, wait one polling interval before re-claiming (§9.3) |
+| Cloud Build: `buildx` with `--cache-to type=registry` | no official sample; official Dataflow sample runs `buildx create --driver docker-container` in a build step | the GCP builder uses that pattern; if the cache export fails, build without cache export and rely on the build index |
+| `google-cloud-iam-credentials-v1::generate_access_token` | verified in source | builder package tokens minted per build |
+| `google-cloud-storage`: `if_generation_match` on write, update, delete (0 = create-only) | verified in source | the `Store` trait maps 1:1 |
+| `octocrab` installation tokens accept `repositories`/`repository_ids` but not `permissions` | verified in source | scoped installation tokens via a direct `POST /app/installations/{id}/access_tokens` (the API accepts `repositories`, `repository_ids`, `permissions`; one-hour lifetime) |
+| `oci-client` push with a custom config media type and `artifact_type` | verified in source | asset bundles pushed as OCI artifacts with `oci-client` |
+| GitHub App deliveries: list (`cursor`), get, redeliver (`POST /app/hook/deliveries/{id}/attempts`), App JWT; no automatic redelivery; three days of history | verified in docs | reconciler redelivery as designed; its 5-minute tick is far inside the window |
+| GitHub App user authorization supports PKCE (`S256`); user tokens 8 h, refresh tokens 6 months when expiring tokens are enabled | verified in docs | upstream leg of the OAuth flow (§11.2) uses PKCE; the App is created with expiring user tokens |
+| Git refs update with `force: false` rejects non-fast-forward; merge commits via `POST /git/commits` with two parents | verified in docs | roots apply flow (§14) as designed |
+| OpenTofu GCS backend: lock created with does-not-exist precondition; lock id = object generation; unlock deletes with generation match | verified in OpenTofu source | automatic release of a dead execution's lock (§10) is a generation-matched delete |
+| Development machine toolchain | `cargo` was not active and `tofu` / `buildx` were missing | pinned in `mise.toml`: Rust 1.100.0 (rustfmt, clippy), OpenTofu 1.13.11, standalone `buildx` 0.39.1 (works without the docker CLI plugin; verified exporting a `FROM scratch` stage with `--output type=local`) |
 
 ## 18. Roadmap (suggested; the build may reshape it)
 
