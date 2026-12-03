@@ -1,0 +1,20 @@
+[package]
+name = "sandcastle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+sandcastle-core.workspace = true
+sandcastle-github.workspace = true
+sandcastle-iac.workspace = true
+sandcastle-local.workspace = true
+sandcastle-server.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+serde_json.workspace = true

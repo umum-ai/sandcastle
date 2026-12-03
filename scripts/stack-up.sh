@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Starts a local sandcastle instance in the background: the fake GitHub serving
+# fixtures/github and `sandcastle serve` with the local adapter. Keyed by
+# EPIC_ID (default key `local`); safe to run again. Prints, one per line:
+# SANDCASTLE_REST_URL, SANDCASTLE_MCP_URL, SANDCASTLE_TOKEN,
+# SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR, SANDCASTLE_INSTANCE.
+set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/instance.sh"
+cd "$ROOT"
+
+log() { echo "stack-up: $*" >&2; }
+BIN="$ROOT/target/debug/sandcastle"
+
+if [ ! -x "$BIN" ] || [ -n "$(find crates Cargo.toml Cargo.lock -type f -newer "$BIN" -print -quit)" ]; then
+  log "building sandcastle"
+  cargo build --quiet -p sandcastle >&2
+fi
+
+# Child processes (converge, tofu, buildx) run outside the repository, where
+# mise shims do not resolve: hand them absolute paths.
+tool() { mise which "$1" 2>/dev/null || command -v "$1"; }
+export SANDCASTLE_TOFU SANDCASTLE_BUILDX
+SANDCASTLE_TOFU="$(tool tofu)"
+SANDCASTLE_BUILDX="$(tool buildx)"
+
+mkdir -p "$DATA/logs"
+
+# Starts "$@" detached from this shell, its pid in $DATA/$name.pid.
+start() {
+  local name="$1"
+  shift
+  rm -f "$DATA/$name.addr"
+  if command -v setsid >/dev/null; then
+    setsid "$@" </dev/null >>"$DATA/logs/$name.log" 2>&1 &
+  else
+    nohup "$@" </dev/null >>"$DATA/logs/$name.log" 2>&1 &
+  fi
+  echo $! >"$DATA/$name.pid"
+}
+
+# Waits until $DATA/$1.addr exists, then until `curl` with the rest of the
+# arguments prints the expected HTTP status ($2) for the URL built from it.
+wait_answer() {
+  local name="$1" want="$2" path="$3" code=""
+  for _ in $(seq 1 300); do
+    if [ -f "$DATA/$name.addr" ]; then
+      code="$(curl -s -o /dev/null -w '%{http_code}' -X "${4:-GET}" "http://$(cat "$DATA/$name.addr")$path" || true)"
+      [ "$code" = "$want" ] && return 0
+    fi
+    ours "$DATA/$name.pid" || { log "$name exited; see $DATA/logs/$name.log"; tail -n 20 "$DATA/logs/$name.log" >&2; exit 1; }
+    sleep 0.2
+  done
+  log "$name does not answer (last status: ${code:-none}); see $DATA/logs/$name.log"
+  exit 1
+}
+
+if ! ours "$DATA/github.pid"; then
+  log "starting the fake GitHub"
+  start github "$BIN" fake-github --data-dir "$DATA" --fixtures "$ROOT/fixtures/github"
+fi
+wait_answer github 200 /repos/sandcastle-fixtures/hello
+GITHUB_URL="http://$(cat "$DATA/github.addr")"
+
+if [ ! -f "$DATA/token" ]; then
+  (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$DATA/token")
+fi
+
+if [ ! -f "$DATA/config.yaml" ]; then
+  log "writing the configuration"
+  HOST="$("$BIN" published-host --instance "$KEY")"
+  cat >"$DATA/config.yaml.tmp" <<EOF
+version: 1
+cloud:
+  adapter: local
+iac: {binary: tofu, version: 1.13.11}
+allow: [sandcastle-dev]
+limits: {stagings: 6, ttl: 72h}
+repos: [sandcastle-fixtures/infra, sandcastle-fixtures/hello]
+env:
+  TF_VAR_instance: "$KEY"
+  TF_VAR_host: "$HOST"
+stack: {repo: sandcastle-fixtures/infra, path: stack}
+services:
+  hello: {repo: sandcastle-fixtures/hello, build: {dockerfile: Dockerfile}}
+roots: []
+EOF
+  mv "$DATA/config.yaml.tmp" "$DATA/config.yaml"
+fi
+
+if ! ours "$DATA/serve.pid"; then
+  log "starting serve"
+  start serve "$BIN" serve --data-dir "$DATA" --instance "$KEY" --github-url "$GITHUB_URL"
+fi
+wait_answer serve 200 /v1/health
+wait_answer serve 401 /mcp POST
+REST_URL="http://$(cat "$DATA/serve.addr")"
+
+echo "SANDCASTLE_REST_URL=$REST_URL"
+echo "SANDCASTLE_MCP_URL=$REST_URL/mcp"
+echo "SANDCASTLE_TOKEN=$(cat "$DATA/token")"
+echo "SANDCASTLE_GITHUB_URL=$GITHUB_URL"
+echo "SANDCASTLE_DATA_DIR=$DATA"
+echo "SANDCASTLE_INSTANCE=$KEY"

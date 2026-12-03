@@ -1,0 +1,120 @@
+//! Running OpenTofu on a prepared working directory.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+/// A failed IaC run: what failed and the last lines of the tool's output.
+#[derive(Debug)]
+pub struct Failure {
+    pub message: String,
+    pub excerpt: String,
+}
+
+pub struct Tofu {
+    binary: String,
+    plugin_cache: PathBuf,
+}
+
+const EXCERPT_LINES: usize = 30;
+
+/// The last `n` lines of a tool's output.
+pub fn tail(output: &str, n: usize) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+impl Tofu {
+    /// The binary is `SANDCASTLE_TOFU` (default `tofu` on PATH); providers come
+    /// from one shared plugin cache, `TF_PLUGIN_CACHE_DIR` or
+    /// `~/.cache/sandcastle/tofu-plugins`.
+    pub fn from_env() -> std::io::Result<Tofu> {
+        let binary = std::env::var("SANDCASTLE_TOFU").unwrap_or_else(|_| "tofu".into());
+        let plugin_cache = match std::env::var_os("TF_PLUGIN_CACHE_DIR") {
+            Some(dir) => PathBuf::from(dir),
+            None => PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".cache/sandcastle/tofu-plugins"),
+        };
+        std::fs::create_dir_all(&plugin_cache)?;
+        Ok(Tofu {
+            binary,
+            plugin_cache,
+        })
+    }
+
+    /// Writes the backend and the tfvars next to the stack's files in `dir`.
+    pub fn prepare(
+        dir: &Path,
+        backend: &str,
+        settings: &BTreeMap<String, String>,
+        tfvars: &Value,
+    ) -> std::io::Result<()> {
+        let backend = json!({ "terraform": { "backend": { backend: settings } } });
+        std::fs::write(
+            dir.join("sandcastle_backend.tf.json"),
+            serde_json::to_vec_pretty(&backend)?,
+        )?;
+        std::fs::write(
+            dir.join("sandcastle.auto.tfvars.json"),
+            serde_json::to_vec_pretty(tfvars)?,
+        )
+    }
+
+    /// `init` + `apply`; returns the stack's `sandcastle` output.
+    pub fn apply(&self, dir: &Path, env: &BTreeMap<String, String>) -> Result<Value, Failure> {
+        self.run(dir, env, &["init", "-input=false"])?;
+        self.run(dir, env, &["apply", "-auto-approve", "-input=false"])?;
+        let output = self.run(dir, env, &["output", "-json", "sandcastle"])?;
+        serde_json::from_str(&output).map_err(|e| Failure {
+            message: format!("the stack's `sandcastle` output is not JSON: {e}"),
+            excerpt: tail(&output, EXCERPT_LINES),
+        })
+    }
+
+    pub fn destroy(&self, dir: &Path, env: &BTreeMap<String, String>) -> Result<(), Failure> {
+        self.run(dir, env, &["init", "-input=false"])?;
+        self.run(dir, env, &["destroy", "-auto-approve", "-input=false"])?;
+        Ok(())
+    }
+
+    fn run(
+        &self,
+        dir: &Path,
+        env: &BTreeMap<String, String>,
+        args: &[&str],
+    ) -> Result<String, Failure> {
+        let output = Command::new(&self.binary)
+            .arg(format!("-chdir={}", dir.display()))
+            .arg(args[0])
+            .arg("-no-color")
+            .args(&args[1..])
+            .envs(env.iter().filter(|(key, _)| key.starts_with("TF_VAR_")))
+            .env("TF_PLUGIN_CACHE_DIR", &self.plugin_cache)
+            .env("TF_IN_AUTOMATION", "1")
+            .output()
+            .map_err(|e| Failure {
+                message: format!("cannot run {}: {e}", self.binary),
+                excerpt: String::new(),
+            })?;
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        if output.status.success() {
+            return Ok(stdout);
+        }
+        let all = format!("{stdout}{}", String::from_utf8_lossy(&output.stderr));
+        Err(Failure {
+            message: format!("tofu {} failed ({})", args[0], output.status),
+            excerpt: tail(&all, EXCERPT_LINES),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tail_keeps_the_last_lines() {
+        assert_eq!(super::tail("a\nb\nc\n", 2), "b\nc");
+        assert_eq!(super::tail("a", 5), "a");
+    }
+}
