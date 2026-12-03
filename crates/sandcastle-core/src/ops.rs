@@ -171,4 +171,30 @@ mod tests {
             assert!(check_name(bad).is_err(), "{bad}");
         }
     }
+
+    #[test]
+    fn overrides() {
+        let config = Config::parse(
+            "version: 1\ncloud: {adapter: local}\nrepos: [o/infra, o/hello]\n\
+             stack: {repo: o/infra, path: stack}\n\
+             services: {hello: {repo: o/hello, build: {dockerfile: Dockerfile}}}\n",
+        )
+        .unwrap();
+        let parsed = parse_overrides(&config, &["hello=feature/x".into()]).unwrap();
+        assert_eq!(parsed["hello"], "feature/x");
+        for bad in [
+            "hello",
+            "web=main",
+            "hello=",
+            "hello=-x",
+            "hello=a b",
+            "hello=a;b",
+        ] {
+            assert!(parse_overrides(&config, &[bad.into()]).is_err(), "{bad}");
+        }
+        assert!(
+            Config::parse("version: 1\nrepos: []\nstack: {repo: o/infra, path: s}\nservices: {}\n")
+                .is_err()
+        );
+    }
 }

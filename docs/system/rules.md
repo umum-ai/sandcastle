@@ -25,7 +25,11 @@ to a later milestone is present and `null`.
   gives; it never relies on the shim from an outside directory.
 - `buildx` is the standalone binary; `docker buildx` (the CLI plugin) does not
   work here. Docker itself is on the machine; published container ports are
-  reachable from the host.
+  reachable from the host, but not always at `127.0.0.1`: when the daemon
+  runs in a VM (OrbStack here, Docker Desktop) they answer at
+  `host.docker.internal`. `sandcastle published-host` finds the host by
+  publishing a probe container; `stack-up` hands it to the stack as
+  `TF_VAR_host`.
 - OpenTofu providers come from the network: point every `tofu init` at one
   shared plugin cache (`TF_PLUGIN_CACHE_DIR`) so a staging does not download
   them again.
