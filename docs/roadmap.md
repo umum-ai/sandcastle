@@ -13,19 +13,34 @@ The whole product lives in one repository (`root`).
 
 ## Done
 
-(none yet)
+1. **Skeleton** (passed, QA run 1, 12/12). Workspace, local adapter (filesystem
+   store, child-process executor, `buildx`), fake GitHub with fixture repos,
+   `stack-up`/`stack-down` keyed by `EPIC_ID`, MCP `create_staging`,
+   `destroy_staging`, `get_staging`, `wait_staging` behind a bearer token; a
+   one-service staging is resolved, built, applied with OpenTofu, probed and
+   destroyed; two local stacks run side by side.
+   Learned:
+   - The journal is still a simplified `desired` + result block; refs resolve
+     inside converge, not at admission; there are no receipts or lease.
+   - A destroy concurrent with an unfinished create can fail (no latest-wins
+     yet) — closed by milestone 2.
+   - A dead or never-started converge leaves a staging in `converging` —
+     closed by milestone 3 (recovery).
+   - Service URLs use `host.docker.internal`; it must resolve where they are used.
+   - Not yet checked by QA: MCP calls without the required `Accept` header,
+     creating a staging again after it was destroyed.
 
 ## Ahead
 
-1. **Skeleton** (in progress): workspace, local adapter, fake GitHub,
-   `stack-up`; one MCP call creates a one-service staging (resolve, build,
-   apply, probe), `get`/`wait` report it, `destroy` removes it.
-2. Durable commands: receipts, idempotency keys, journal seq, latest wins,
-   parallel stagings, `list`.
-3. Recovery: leases, reconciler, three starts per seq, fault injection at every
-   boundary, automatic release of a dead apply's lock.
-4. Builds and bundles: build index with claims, asset bundles as OCI artifacts,
-   destroy from the recorded bundle, TTL expiry, release N destroys N-1's staging.
+2. **Durable commands** (next): receipts and request ids (idempotent retries),
+   refs pinned at admission, journal `desired`/`observed` per PRD §7.2, one
+   execution per staging (lease), supersession — the latest command wins,
+   parallel stagings, `list_stagings`.
+3. Recovery: lease liveness, reconciler, three starts per seq, fault injection
+   at every boundary, automatic release of a dead apply's lock.
+4. Builds and bundles: two-service fixture, build index with claims (build only
+   what changed), asset bundles as OCI artifacts, destroy from the recorded
+   bundle, TTL expiry, release N destroys N-1's staging.
 5. Failure reporting: migrations, probes with `contains`, `needs_attention`,
    events and the `logs` operation, failures over MCP with excerpts and links.
 6. Trust and approvals: component digests, `awaiting_approval`, approve by
@@ -33,8 +48,8 @@ The whole product lives in one repository (`root`).
 7. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM and
    `WWW-Authenticate` on `/mcp`, `allow` re-checked on every call.
 8. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
-   place, basis resolution and mirroring, bot/fork/edit refusal, webhook
-   redelivery.
+   place, basis resolution and mirroring, watermark against redelivered old
+   commands, bot/fork/edit refusal, webhook redelivery, TLS.
 9. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
 10. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
     tests. Open: the owner provides a GCP test project and credentials
@@ -47,3 +62,10 @@ The whole product lives in one repository (`root`).
 ## Owner's decisions
 
 All product decisions are in [PRD.md](PRD.md) (decision-complete, §17).
+
+Agent choices from milestone 1, not yet confirmed by the owner (they stand
+unless corrected): token in `<data>/token`; default instance key `local`
+(also for `EPIC_ID=local`), non-canonical ids get a hash suffix; fixture owner
+`sandcastle-fixtures`; container label `sandcastle-instance`; stack variables
+`TF_VAR_instance`, `TF_VAR_host`; results carry `schema`, phase timings in
+seconds; stateless JSON MCP responses; TLS deferred to real GitHub integration.
