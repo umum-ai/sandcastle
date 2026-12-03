@@ -11,9 +11,15 @@ cd "$ROOT"
 log() { echo "stack-up: $*" >&2; }
 BIN="$ROOT/target/debug/sandcastle"
 
-if [ ! -x "$BIN" ] || [ -n "$(find crates Cargo.toml Cargo.lock -type f -newer "$BIN" -print -quit)" ]; then
+# Tests do not go into the binary, so a newer test file is no reason to build.
+if [ ! -x "$BIN" ] || [ -n "$(find crates Cargo.toml Cargo.lock -name tests -prune -o -type f -newer "$BIN" -print -quit)" ]; then
   log "building sandcastle"
-  cargo build --quiet -p sandcastle >&2
+  # Through mise, so the pinned toolchain builds it whatever cargo PATH finds first.
+  if command -v mise >/dev/null; then
+    mise x -- cargo build --quiet -p sandcastle >&2
+  else
+    cargo build --quiet -p sandcastle >&2
+  fi
 fi
 
 # Child processes (converge, tofu, buildx) run outside the repository, where
@@ -47,7 +53,9 @@ wait_answer() {
       code="$(curl -s -o /dev/null -w '%{http_code}' -X "${4:-GET}" "http://$(cat "$DATA/$name.addr")$path" || true)"
       [ "$code" = "$want" ] && return 0
     fi
-    ours "$DATA/$name.pid" || { log "$name exited; see $DATA/logs/$name.log"; tail -n 20 "$DATA/logs/$name.log" >&2; exit 1; }
+    # Alive is enough here: just after start the pid may still be the shell's
+    # fork, whose command line does not name the data directory yet.
+    kill -0 "$(cat "$DATA/$name.pid")" 2>/dev/null || { log "$name exited; see $DATA/logs/$name.log"; tail -n 20 "$DATA/logs/$name.log" >&2; exit 1; }
     sleep 0.2
   done
   log "$name does not answer (last status: ${code:-none}); see $DATA/logs/$name.log"
