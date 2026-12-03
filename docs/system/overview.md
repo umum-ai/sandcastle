@@ -25,6 +25,26 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   the journal between steps and restarts from the top on a newer command; the
   latest command wins (PRD §7.3). Executions of different stagings run in
   parallel.
+- A lease names its execution, and the Executor says whether that execution is
+  still alive. A lease whose holder is dead is free, for admission and for the
+  reconciler alike; a live holder is never taken over or doubled. A start is
+  reserved in the journal (by a conditional write) before its process is
+  spawned, so two starters never both win.
+- The reconciler (PRD §7.5) is what makes a crash recover with nobody acting:
+  one pass resumes receipts stuck in `received` and starts an execution for
+  every journal that still needs work and has no live lease holder, from the
+  refs pinned at admission (never re-resolved), at most three starts per seq
+  (`observed.starts`), then `failed` saying it crashed repeatedly; a new
+  command starts its seq's count again. It runs on a tick inside `serve`
+  (5 minutes by default, seconds on the local stand), at `serve` start, and on
+  demand as `sandcastle reconcile`. Concurrent passes never start two
+  executions for one staging.
+- A receipt is decided once: whoever resumes it (the request itself, its retry
+  or the reconciler) follows the one decision recorded for it, so a replay
+  never admits what was refused or refuses what was admitted.
+- Sandcastle never touches OpenTofu's state lock (until milestone 7): a whole
+  process group killed takes its `tofu` with it, and the local backend's lock
+  dies with that process.
 - The core sees the cloud only through the traits of PRD §8; the local adapter
   implements them with a filesystem store, child processes and `buildx` on the
   local Docker daemon.

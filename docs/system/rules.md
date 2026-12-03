@@ -13,6 +13,13 @@ to a later milestone is present and `null`.
 - `cargo test` includes the acceptance tests on the local adapter (PRD §13,
   §16); they use the real Docker daemon, `buildx` and `tofu` of the machine.
   They are not skipped or ignored to make `ci` pass.
+- Fault injection: named kill points exist only in test and debug builds
+  (`cfg(debug_assertions)`); a release build (`cargo build --release`) contains
+  none. A test that kills an execution does it at a named kill point or by a
+  signal to the execution's whole process group (so no `tofu` or `buildx`
+  descendant lives on); a test of a `serve` restart may kill `serve` alone. It
+  then waits on the state it expects (polling with a deadline), never on a
+  fixed sleep.
 - Commits follow Conventional Commits (`type(scope): description`).
 
 ## Tools on this machine (verified)

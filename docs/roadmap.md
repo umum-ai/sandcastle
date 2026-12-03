@@ -68,10 +68,19 @@ The whole product lives in one repository (`root`).
 
 ## Ahead
 
-4. **Recovery without lock release** (next): lease liveness, reconciler
-   (tick, at `serve` start, `sandcastle reconcile`), stuck receipts resumed,
-   three starts per seq, kill points at the boundaries that exist now (whole
-   process group killed).
+4. **Recovery without lock release** (in progress): lease liveness,
+   reconciler (tick, at `serve` start, `sandcastle reconcile`), stuck receipts
+   resumed, three starts per seq, kill points at the boundaries that exist now
+   (whole process group killed). Out of it: a dead or orphaned apply's state
+   lock (milestone 7), `needs_attention` (6), webhook redelivery and the
+   watermark (10), builds index and bundles, TTL (5).
+   Architect's choices for it, not yet confirmed by the owner: the start made
+   at admission counts as start 1 of its seq; the tick is 5 minutes by default
+   and a few seconds on the local stand (set by `stack-up`); a mid-apply kill
+   that leaves a container created but not in state may end `failed` with
+   OpenTofu's error; a stuck receipt resumed after a later command on the same
+   staging was admitted does not override it (it ends `superseded`); a lease
+   written by milestone 2 is judged by the same liveness check.
 5. Builds and bundles: two-service fixture, build index with claims (build only
    what changed), asset bundles as OCI artifacts, destroy from the recorded
    bundle, TTL expiry, release N destroys N-1's staging;
