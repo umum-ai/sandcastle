@@ -70,7 +70,9 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 - A destroyed staging leaves only its journal (with the `destroyed` result),
   its receipts and the build index: no labelled resource, no state, no working
   directory, no bundle of it. State is removed only after it was verified
-  empty.
+  empty; bundles are deleted only after that, and the write of `destroyed`
+  clears the journal's bundle names. A destroy that finds a named bundle
+  gone and the state empty or absent only verifies and finishes the cleanup.
 - The core sees the cloud only through the traits of PRD §8; the local adapter
   implements them with a filesystem store, child processes and `buildx` on the
   local Docker daemon.
