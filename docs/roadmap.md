@@ -42,9 +42,9 @@ The whole product lives in one repository (`root`).
      `received`) — the whole of milestone 4.
    - Open for later, found by QA, not blocking: a request id reused with other
      arguments silently returns its first handle (decide with REST
-     `Idempotency-Key`, milestone 10); default refs are absent from a receipt's
+     `Idempotency-Key`, milestone 11); default refs are absent from a receipt's
      `requested`; `wait` on a seq not yet issued returns the current block;
-     refusals come back as JSON-RPC errors, not tool results (milestone 6);
+     refusals come back as JSON-RPC errors, not tool results (milestone 7);
      destroy leaves empty state and work directories (store and state must be
      empty, milestone 5).
    - Not yet checked by QA: a branch moved in the window before build.
@@ -63,60 +63,57 @@ The whole product lives in one repository (`root`).
      off. The local backend's `fcntl` lock dies with its process, so a kill of
      the whole process group needs no release; an orphaned apply is the case
      that does.
-   - Leaves open: everything of milestone 3; milestone 4 redoes it without
-     the lock release.
+   - Leaves open: everything of milestone 3; milestone 4 redid it without
+     the lock release (closed). The lock release is milestone 8.
+
+4. **Recovery without lock release** (passed, QA run 1, 17/17). Lease
+   liveness, the reconciler (tick, at `serve` start, `sandcastle reconcile`),
+   stuck receipts resumed and decided once, three starts per seq then
+   `failed`, kill points at every boundary that exists (whole process group
+   killed), `starts` in `get`/`wait`; milestone 1–2 data still read. No crate
+   touches OpenTofu's state lock; the journal's `applies` stays `null`.
+   Learned:
+   - Known narrow races, accepted for now: a start may go uncounted when both
+     launcher and child die before recording it; a launcher paused past its
+     15 s reservation may spawn a stale child (it still loses the lease check
+     before any staging work). Exact start counts are not relied on there.
+   - A mid-apply kill that leaves a container created but not in state may end
+     `failed` (container name in use); QA did not meet it. It belongs to
+     milestone 8 (a dead apply) and to `needs_attention` (milestone 7).
+   - The README's way to move a fixture branch fails on the checked-out
+     branch (`git update-ref refs/heads/main <sha>` works); the stand's
+     address changes on restart; `scripts/reconcile.sh` needs the stand's
+     `EPIC_ID`.
 
 ## Ahead
 
-4. **Recovery without lock release** (in progress; built, awaiting QA):
-   lease liveness,
-   reconciler (tick, at `serve` start, `sandcastle reconcile`), stuck receipts
-   resumed, three starts per seq, kill points at the boundaries that exist now
-   (whole process group killed). Out of it: a dead or orphaned apply's state
-   lock (milestone 7), `needs_attention` (6), webhook redelivery and the
-   watermark (10), builds index and bundles, TTL (5).
-   Architect's choices for it, not yet confirmed by the owner: the start made
-   at admission counts as start 1 of its seq; the tick is 5 minutes by default
-   and a few seconds on the local stand (set by `stack-up`); a mid-apply kill
-   that leaves a container created but not in state may end `failed` with
-   OpenTofu's error that the staging's container already exists; a resumed
-   stuck receipt that never entered the journal is admitted as a command
-   arriving now (dropping stale receipts is the watermark's, milestone 10),
-   one that entered it keeps its seq; a receipt keeps the arguments as given,
-   so a resume validates what the original call saw; a lease written by
-   milestone 2 (no link to its process) is held while a converge process of
-   this instance for that staging is alive, found by its process and not only
-   by its pid file, and free otherwise; the stand's tick is set at
-   `stack-up` by an environment variable; a start reserved but never spawned
-   is free again after a bounded window and does not count as a start; the
-   execution that carries on from
-   one seq to a newer one counts as the newer seq's first start; no crate
-   reads, takes or releases OpenTofu's state lock and the journal's `applies`
-   stays `null`.
-5. Builds and bundles: two-service fixture, build index with claims (build only
-   what changed), asset bundles as OCI artifacts, destroy from the recorded
-   bundle, TTL expiry, release N destroys N-1's staging;
-   fault injection at claim→build submit; destroy leaves no empty state or
-   work directories.
-6. Failure reporting: migrations, probes with `contains`, `needs_attention`,
+5. **Builds and bundles** (next): two-service fixture, build index with
+   claims (build only what changed, identical trees build once), kill at
+   claim→build submit recovered, bundles recorded, destroy from the recorded
+   bundle, destroy leaves no state, work directory or bundle behind.
+6. Assets and lifetime: asset bundles as OCI artifacts (local registry), TTL
+   expiry queued by the reconciler, release N destroys release N-1's staging
+   with the binary version it was created with.
+7. Failure reporting: migrations, probes with `contains`, `needs_attention`,
    events and the `logs` operation, failures over MCP with excerpts and links
-   (refusals as tool results); fault injection mid-migration.
-7. A dead apply's lock: `StateBackend` lock read and release by generation,
+   (refusals as tool results); kill mid-migration.
+8. A dead apply's lock: `StateBackend` lock read and release by generation,
    released only when proven the dead attempt's; an orphaned apply; an unknown
    writer's lock ends `needs_attention`.
-8. Trust and approvals: component digests, `awaiting_approval`, approve by
+9. Trust and approvals: component digests, `awaiting_approval`, approve by
    comment/CLI only, `approve-config`, `validate`, `unlock`.
-9. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM and
-   `WWW-Authenticate` on `/mcp`, `allow` re-checked on every call.
-10. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
+10. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM
+    and `WWW-Authenticate` on `/mcp`, `allow` re-checked on every call.
+11. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
     place, basis resolution and mirroring, watermark against redelivered old
-    commands, bot/fork/edit refusal, webhook redelivery, TLS.
-11. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
-12. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
+    commands, bot/fork/edit refusal, webhook redelivery, TLS. Open: a request
+    id reused with other arguments (decide with `Idempotency-Key`).
+12. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
+13. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
     tests. Open: the owner provides a GCP test project and credentials
     (`SANDCASTLE_GCP_TEST_PROJECT`) — ask when planning this milestone.
-13. Long-lived infrastructure roots (§14).
-14. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr),
+14. Long-lived infrastructure roots (§14).
+15. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr),
     documentation complete, first `v*` release. Open: publishing rights to
     `umum-ai/sandcastle` and `ghcr.io/umum-ai` — ask when planning it.
 
@@ -150,7 +147,11 @@ read as `observed` = its result, the pins taken from the result's
 composition, `receipt` null (only there), and is rewritten in the new shape
 by the next command.
 
-Agent choices from milestone 4, not yet confirmed by the owner: the lease is
+Agent choices from milestone 4, not yet confirmed by the owner: the start
+made at admission counts as start 1 of its seq; a resumed stuck receipt that
+never entered the journal is admitted as a command arriving now, one that
+entered it keeps its seq; a milestone-2 lease is held while a converge
+process of this instance for that staging is alive; the lease is
 `{execution, reserved_ms, counted}`: reserved (with its time) by a
 conditional write before the spawn; right before the spawn the launcher
 renews it by a second conditional write, which fails (and nothing is
