@@ -25,7 +25,7 @@ The whole product lives in one repository (`root`).
    - A destroy concurrent with an unfinished create can fail (no latest-wins
      yet) — closed by milestone 2.
    - A dead or never-started converge leaves a staging in `converging` —
-     closed by milestone 3 (recovery).
+     closed by milestone 4 (recovery).
    - Service URLs use `host.docker.internal`; it must resolve where they are used.
    - Not yet checked by QA: MCP calls without the required `Accept` header,
      creating a staging again after it was destroyed.
@@ -39,41 +39,63 @@ The whole product lives in one repository (`root`).
    Learned:
    - Still unrecovered: a dead converge (lease held forever, no expiry) and an
      admission interrupted between receipt and journal (receipt stays
-     `received`) — the whole of milestone 3.
+     `received`) — the whole of milestone 4.
    - Open for later, found by QA, not blocking: a request id reused with other
      arguments silently returns its first handle (decide with REST
-     `Idempotency-Key`, milestone 8); default refs are absent from a receipt's
+     `Idempotency-Key`, milestone 10); default refs are absent from a receipt's
      `requested`; `wait` on a seq not yet issued returns the current block;
-     refusals come back as JSON-RPC errors, not tool results (milestone 5);
+     refusals come back as JSON-RPC errors, not tool results (milestone 6);
      destroy leaves empty state and work directories (store and state must be
-     empty, milestone 4).
+     empty, milestone 5).
    - Not yet checked by QA: a branch moved in the window before build.
+
+3. **Recovery** (not done: epic cancelled in review round 2, not merged).
+   Its work is on the unmerged branch `epic/0d872037` (lease liveness by
+   `/proc/*/environ`, reconciler pass and tick, `sandcastle reconcile`, stuck
+   receipts decided once by CAS, three starts per seq, kill points in debug
+   builds, e2e kill tests). Review reproduced two lock failures: a second
+   OpenTofu acquired the state lock while an orphaned apply (its converge
+   parent killed) still ran, and a fallback took a lock the killed attempt
+   never recorded. Its agent choices are not adopted.
+   Learned:
+   - Releasing a dead apply's state lock grew the epic out of size: sandcastle
+     taking the lock itself, `fcntl` locks, a new store layout. It is split
+     off. The local backend's `fcntl` lock dies with its process, so a kill of
+     the whole process group needs no release; an orphaned apply is the case
+     that does.
+   - Leaves open: everything of milestone 3; milestone 4 redoes it without
+     the lock release.
 
 ## Ahead
 
-3. **Recovery** (next): lease liveness, reconciler (tick and `sandcastle
-   reconcile`), stuck receipts resumed, three starts per seq, fault injection
-   at the boundaries that exist now, a dead apply's lock released.
-4. Builds and bundles: two-service fixture, build index with claims (build only
+4. **Recovery without lock release** (next): lease liveness, reconciler
+   (tick, at `serve` start, `sandcastle reconcile`), stuck receipts resumed,
+   three starts per seq, kill points at the boundaries that exist now (whole
+   process group killed).
+5. Builds and bundles: two-service fixture, build index with claims (build only
    what changed), asset bundles as OCI artifacts, destroy from the recorded
    bundle, TTL expiry, release N destroys N-1's staging;
-   fault injection at claim→build submit.
-5. Failure reporting: migrations, probes with `contains`, `needs_attention`,
-   events and the `logs` operation, failures over MCP with excerpts and links;
-   fault injection mid-migration.
-6. Trust and approvals: component digests, `awaiting_approval`, approve by
-   comment/CLI only, `approve-config`, `validate`.
-7. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM and
+   fault injection at claim→build submit; destroy leaves no empty state or
+   work directories.
+6. Failure reporting: migrations, probes with `contains`, `needs_attention`,
+   events and the `logs` operation, failures over MCP with excerpts and links
+   (refusals as tool results); fault injection mid-migration.
+7. A dead apply's lock: `StateBackend` lock read and release by generation,
+   released only when proven the dead attempt's; an orphaned apply; an unknown
+   writer's lock ends `needs_attention`.
+8. Trust and approvals: component digests, `awaiting_approval`, approve by
+   comment/CLI only, `approve-config`, `validate`, `unlock`.
+9. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM and
    `WWW-Authenticate` on `/mcp`, `allow` re-checked on every call.
-8. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
-   place, basis resolution and mirroring, watermark against redelivered old
-   commands, bot/fork/edit refusal, webhook redelivery, TLS.
-9. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
-10. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
+10. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
+    place, basis resolution and mirroring, watermark against redelivered old
+    commands, bot/fork/edit refusal, webhook redelivery, TLS.
+11. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
+12. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
     tests. Open: the owner provides a GCP test project and credentials
     (`SANDCASTLE_GCP_TEST_PROJECT`) — ask when planning this milestone.
-11. Long-lived infrastructure roots (§14).
-12. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr),
+13. Long-lived infrastructure roots (§14).
+14. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr),
     documentation complete, first `v*` release. Open: publishing rights to
     `umum-ai/sandcastle` and `ghcr.io/umum-ai` — ask when planning it.
 
@@ -98,7 +120,7 @@ also GitHub unreachable) rejects the receipt for good; a repeat of a request
 id still `received` waits up to 30 s; admission writes `observed` as the new
 seq's `converging` block (so `get` shows the pins at once) and the journal
 keeps `superseded: {seq: by}` for `wait`; the lease is `{execution: <random
-id>}` and never expires before milestone 3; Store keys hold no `.`; the receipt
+id>}` and never expires before recovery (milestone 4); Store keys hold no `.`; the receipt
 is written before the name and overrides are checked, and a failed check
 rejects it like an unknown ref (its `requested` keeps a malformed override
 `svc` with ref `""`); admission starts an execution only when the journal it
