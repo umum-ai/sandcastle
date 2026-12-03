@@ -1,6 +1,10 @@
 # Sandcastle — Product Requirements
 
-Status: draft 1 · Owner: umum-ai · License: Apache-2.0
+Status: draft 2, decision-complete · Owner: umum-ai · License: Apache-2.0
+
+This document is the goal of the build. Every decision needed to build the
+product is taken here; §17 lists the few facts the first milestone must confirm
+by experiment, with the fallback for each.
 
 ## 1. Problem
 
@@ -11,316 +15,435 @@ person or an AI coding agent needs a real environment: images built from those
 exact commits, infrastructure applied, the database migrated, health checked,
 and the whole thing torn down when nobody needs it any more.
 
-The existing options do not fit a small team:
-
-- Hosted preview-environment platforms (Bunnyshell, Release, Signadot, Shipyard,
-  Northflank, Qovery) are paid, mostly Kubernetes-only, and keep you on their
-  infrastructure.
+- Hosted preview platforms (Bunnyshell, Release, Signadot, Shipyard, Northflank,
+  Qovery) are paid, mostly Kubernetes-only, and keep you on their infrastructure.
 - Open-source preview tools (PullPreview, Preevy, Coolify, Dokploy, Okteto,
-  Argo CD's PR generator) handle one repository, a VM, or a Kubernetes cluster.
-  None composes several repositories by ref.
+  Argo CD's PR generator) handle one repository, a VM, or a Kubernetes cluster;
+  none composes several repositories by ref.
 - IaC pull-request tools (Atlantis, Digger) apply Terraform but do not build,
   compose, migrate, probe or expire anything.
-- Gluing it together on GitHub Actions burns the 2,000 private-repo minutes of
-  the Free plan within days once agents use it, and waiting on other runs
-  across repositories is fragile.
+- Gluing it together on GitHub Actions burns the private-repo minutes of the
+  Free plan within days once agents use it.
 
 ## 2. Goals
 
 1. Create, update and destroy an ephemeral staging composed of chosen refs of
-   several repositories, from one GitHub comment.
-2. AI agents are first-class users: the same comment interface, a structured
-   machine-readable result, safe concurrent use by several agents.
-3. Survive crashes and upgrades of the tool itself in the middle of a deploy,
-   with no manual lock clearing.
-4. Different stagings run in parallel; commands for one staging serialize, and
-   the latest command wins.
-5. Spend no GitHub Actions minutes; build only what changed.
-6. Run as a self-hosted instance per project; the project owns its cloud,
-   state and credentials.
-7. Replace Digger-style plan/apply for long-lived infrastructure roots (second
-   milestone), so a project needs one tool, not two.
+   several repositories, through one API reachable as MCP, CLI and GitHub
+   comments.
+2. AI agents are first-class: an agent talks to sandcastle directly over MCP,
+   gets the result and, when something fails, the failure itself (which step,
+   the error, log excerpts, links) — with no GitHub round trip.
+3. Survive crashes and upgrades of the tool in the middle of a deploy with no
+   manual lock clearing.
+4. Different stagings run in parallel; commands for one staging serialize and the
+   latest wins.
+5. Spend no GitHub Actions minutes of the adopting project; build only what
+   changed.
+6. Self-hosted: each project runs its own instance in its own cloud account.
+7. Cloud-agnostic core: the cloud is an adapter. Google Cloud is the first
+   adapter; others (e.g. AWS) can be added without touching the core.
+8. Replace Digger-style plan/apply for long-lived infrastructure roots, so a
+   project needs one tool.
 
 ## 3. Non-goals
 
-- A PaaS, a dashboard, a database-as-a-service or a secrets manager.
-- Kubernetes or VM runtimes inside the tool. What a staging consists of is the
-  adopter's OpenTofu stack; the tool passes it images and refs.
-- Production deployment or promotion of staging images to production.
-- An HTTP API besides GitHub comments (until someone needs it).
-- Supporting Terraform beyond letting it be selected (see §9.3).
+- A PaaS, a web dashboard, a database service or a secrets manager.
+- Runtimes inside the tool: what a staging consists of is the adopter's OpenTofu
+  stack.
+- Production deployment, or promoting staging artifacts to production.
+- Cloud adapters other than Google Cloud and the local test adapter.
+- Maintaining Terraform support beyond letting it be selected (§12).
 
-## 4. Users and core scenarios
+## 4. Users
 
-- **Developer**: comments `sandcastle create api=#76` on an issue; gets a status
-  comment with URLs within minutes; `sandcastle destroy` when done.
-- **AI agent**: does the same through the GitHub API (or the CLI), parses the
-  result block, runs its tests against the URLs, and leaves the TTL to clean up.
-- **Approver** (a human): approves changes to privileged infrastructure code and
-  to the tool's configuration with one comment.
-- **Operator** (whoever installs the instance): follows the installation guide
-  once; afterwards changes behaviour only through the config file in git.
+- **Agent** — creates a staging over MCP, waits for it, tests against its URLs,
+  reads failures, destroys it or leaves it to the TTL.
+- **Developer** — the same from a GitHub comment or the CLI.
+- **Approver** (a human) — approves changes to privileged infrastructure code and
+  to the configuration.
+- **Operator** — installs an instance once, then changes behaviour only through
+  the config file in git.
 
 ## 5. Product shape
 
-### 5.1 The public project
+- Public repository `umum-ai/sandcastle`, Apache-2.0, written in Rust.
+- One binary `sandcastle`: `serve` (API + MCP + GitHub webhooks), `converge`
+  (the deploy executor), `reconcile` (one reconciler pass), and the CLI
+  subcommands.
+- The repository's CI publishes release binaries (macOS arm64, Linux x86_64,
+  Linux arm64) and a public multi-arch image `ghcr.io/umum-ai/sandcastle`.
+- An instance = the image deployed into the adopter's cloud by the bootstrap
+  module of the chosen adapter (`bootstrap/gcp`), plus the adopter's own GitHub
+  App. A human applies the bootstrap once; sandcastle never manages its own
+  infrastructure.
 
-- Repository `umum-ai/sandcastle`, Apache-2.0.
-- One Go binary, `sandcastle`, with three entry points: `serve` (the GitHub App),
-  `converge` (the deploy executor) and the CLI.
-- CI on the public repository builds, tests and publishes a public multi-arch
-  image `ghcr.io/umum-ai/sandcastle:<version>` and signed release binaries.
-- The repository ships the `bootstrap/gcp` OpenTofu module that creates an
-  instance, plus an example stack.
+## 6. Interfaces
 
-### 5.2 An instance
+All three surfaces call the same core operations with the same authorization;
+there is no behaviour available in one and missing in another, except approvals
+(humans only, §11.1).
 
-Each adopting project runs its own instance in its own Google Cloud project:
+### 6.1 Core operations
 
-- its own GitHub App (created through GitHub's App manifest flow);
-- the published image deployed as a Cloud Run service and a Cloud Run job;
-- its buckets, service accounts and secrets, created by `bootstrap/gcp`, which a
-  human applies once. Sandcastle never manages its own infrastructure.
-
-## 6. User-facing surface
-
-### 6.1 Commands (a comment of its own, on an issue or pull request)
-
-| Command | Who | Effect |
+| Operation | Input | Output |
 |---|---|---|
-| `sandcastle create [name] [svc=ref …]` | allow | create, or converge an existing staging to the new composition |
-| `sandcastle destroy [name]` | allow | destroy |
-| `sandcastle status [name]` | allow | current state |
-| `sandcastle list` | allow | live stagings of this instance |
-| `sandcastle approve <id>` | approvers | approve the pending infrastructure code shown in a status comment |
-| `sandcastle approve-config <id>` | approvers | activate a new config revision |
-| `sandcastle unlock <name> <lock-id>` | approvers | last-resort lock release (see §8) |
-| `sandcastle apply <plan-set-id>` | approvers | milestone 2: apply a long-lived root |
+| create | name, composition overrides (`svc → ref`), optional basis (`owner/repo#N`), optional request id | staging handle (name, seq) |
+| destroy | name, optional request id | handle |
+| get | name | state, result block, current step, last error |
+| wait | name, seq, timeout ≤ 15 min | the state once terminal or at timeout |
+| logs | name, seq | structured events and failure excerpts, links to full logs |
+| list | — | live stagings |
+| approve | approval id | (approvers only) |
+| approve-config | config id | (approvers only) |
+| unlock | name, lock id | (approvers only) |
+| apply-root | plan-set id | (approvers only, §14) |
 
-`ref` is `#<PR>`, a branch or a commit SHA. The name defaults to one derived
-from the issue or PR (the *basis*). Not provided on purpose: `cancel` (destroy
-or a new create does it), `recreate` (destroy + create), `--reset-db`.
+`ref` is `#<PR>`, a branch or a commit SHA. Not provided on purpose: cancel
+(destroy or a new create), recreate (destroy + create), database reset.
 
-### 6.2 Composition resolution
+**Composition resolution**, per service, fixed order: explicit override > open
+PRs linked to the basis (newest per repository) > a branch named like the basis
+PR's branch > the default branch. Without a basis only overrides and default
+branches apply. Refs resolve to commit SHAs once, at admission. Fork PRs are
+refused; ambiguity is an error.
 
-Fixed order per service: explicit `svc=ref` > open PRs linked to the basis
-(newest per repository) > a branch with the same name as the basis PR > the
-default branch. Refs are resolved to commit SHAs once, at admission. PRs from
-forks are refused; ambiguity is an error, not a guess.
+**Names**: lowercase `[a-z][a-z0-9-]*`, 2–29 characters. Without a name, the
+basis gives one (`<repo>-<number>`). A name with a basis is bound to that basis;
+another basis cannot address it.
 
-### 6.3 Status comment and result
+### 6.2 REST API
 
-Every command gets one reply comment, edited in place as the run progresses.
-It ends with a fenced, versioned `sandcastle-result/v1` block (schema compiled
-into the release):
+`/v1/stagings`, `/v1/stagings/{name}`, `/v1/stagings/{name}/wait`,
+`/v1/stagings/{name}/logs`, `/v1/approvals/{id}`, `/v1/config/{id}`, JSON over
+HTTPS, plus `/v1/health` and the OAuth endpoints (§11.2). Requests carry
+`Authorization: Bearer <sandcastle token>` and an optional `Idempotency-Key`.
+
+### 6.3 MCP server
+
+A remote MCP server on the same service: protocol version 2026-07-28 (with the
+SDK's compatibility for 2025-11-25 clients), streamable HTTP at `/mcp`, built on
+`rmcp` mounted into the axum router.
+
+- **Tools**: `create_staging`, `destroy_staging`, `get_staging`,
+  `wait_staging`, `get_staging_logs`, `list_stagings` — the core operations
+  except the approver-only ones.
+- **Skills**: the server implements the official skills extension
+  `io.modelcontextprotocol/skills` (SEP-2640): it declares the extension in
+  `server/discover`, answers `skills/list` and `skills/get`, and serves each
+  skill file as a resource `skill://<skill>/<file>` in the Agent Skills format
+  (`SKILL.md`). Served skills: `use-sandcastle` (request, wait, read results,
+  react to each failure kind, clean up) and `adopt-sandcastle` (§15). Client
+  support for the extension is still thin, so the same guidance is condensed
+  into the server's `instructions`, and the skill directories ship under
+  `skills/` in the repository. If `rmcp` lacks the extension's methods, the
+  server implements them itself (two methods over resources).
+- Failures come back in the tool result: the step, the error, the last lines of
+  the failing tool (build, tofu, migration, probe), and links.
+- Authorization: §11.2.
+
+### 6.4 CLI
+
+`sandcastle create|destroy|status|wait|logs|list|approve|approve-config|unlock`
+against an instance URL; `sandcastle login` obtains a token (browser flow, or
+exchange of `gh auth token` with `--github-token`) and stores it per instance;
+`SANDCASTLE_TOKEN` overrides. Plus `sandcastle validate` (config, stack contract, trust rules — offline)
+and `sandcastle serve|converge|reconcile` for the service itself.
+
+### 6.5 GitHub App
+
+Comments of their own on an issue or PR, starting with `sandcastle`:
+`sandcastle create [name] [svc=ref …]`, `destroy`, `status`, `list`, `approve
+<id>`, `approve-config <id>`, `unlock <name> <lock-id>`, `apply <plan-set-id>`.
+The issue or PR is the basis. Each command gets one reply comment, edited in
+place, ending with the result block. A staging created over MCP or the CLI with a
+basis also mirrors its status to a comment on the basis.
+
+### 6.6 Result block
+
+Versioned `sandcastle-result/v1`, schema compiled into the release, returned by
+`get`/`wait` and rendered in comments:
 
 ```yaml
-slug: si-0214
-status: ready            # ready | failed | destroyed
-basis: acme/platform#214
+name: api-76
+seq: 3
+status: ready            # converging | ready | failed | awaiting_approval | needs_attention | destroyed
+basis: acme/platform#214 # or null
 composition:
   api: {requested: "#76", sha: 3f9c…}
   web: {requested: main, sha: 81aa…}
 digest: 95700604398d
 urls: {web: https://…, api: https://…}
 phases: {resolve: 2, build: 140, apply: 95, migrate: 12, probe: 20}
-builds: [https://console.cloud.google.com/cloud-build/builds/…]
-error: null
+builds: [https://…]
+error: null              # {step, message, excerpt, links} when failed
+approval: null           # {id, components: [{repo, path, diff_url}]} when awaiting_approval
+expires_at: 2026-12-07T10:00:00Z
 ```
-
-*Awaiting approval* and *needs attention* render as `failed` with the reason in
-`error`.
-
-### 6.4 CLI (milestone 2)
-
-`sandcastle create --issue org/repo#N api=#76` posts the comment as the calling
-GitHub user and tails its reply. One authorization path, and the audit trail
-stays in the issue. Agents without an issue open one.
 
 ## 7. Architecture
 
 ```
-GitHub ──webhook──▶ sandcastle-app (Cloud Run service, scale to zero)
-                      │ verify, authorize, resolve, record, reply
-                      ▼
-                    GCS records ◀──────────────┐
-                      │ start                  │ journal, bundles, index
-                      ▼                        │
-                    sandcastle-run (Cloud Run job, one execution per staging)
-                      ├─▶ Cloud Build (images and asset bundles)
-                      ├─▶ tofu (or terraform) apply/destroy, state in GCS
-                      ├─▶ migration jobs inside the staging
-                      └─▶ HTTP probes
-Cloud Scheduler ──every 5 min──▶ sandcastle-app /reconcile
+MCP / REST / CLI ─┐
+GitHub webhooks ──┼─▶ sandcastle serve  (stateless; scale to zero)
+Scheduler tick ───┘     │ authorize · resolve · record · start · report
+                        ▼
+                  Store (object store with compare-and-swap)
+                        ▲
+                        │ journal · bundles · build index · events
+                  sandcastle converge  (one execution per staging)
+                        ├─▶ Builder    (images, asset bundles)
+                        ├─▶ IaC runner (tofu | terraform, remote state)
+                        ├─▶ migration jobs inside the staging
+                        └─▶ HTTP probes
 ```
 
-### 7.1 Components
+### 7.1 Crates (Cargo workspace)
 
-- **sandcastle-app** — receives webhooks, authorizes, resolves refs, writes
-  records, posts replies, starts executions, and runs the reconciler. The only
-  holder of the GitHub App private key. Hands the executor short-lived
-  installation tokens: read-only contents on the configured repositories, and
-  issue write on the basis repository.
-- **sandcastle-run** — one execution converges one staging. No automatic
-  retries in the job itself; the reconciler is the only retry mechanism.
-- **Cloud Build** — builds images and static asset bundles with BuildKit and a
-  shared registry cache. The executor uploads the source tarball fetched at the
-  pinned SHA; no GitHub credential enters the build.
-- **Storage** — three buckets: TRUST (approvals and the active config pointer;
-  only the app writes it), CONTROL (receipts and journals), STAGING (OpenTofu
-  state, bundles, build index).
+| Crate | Holds |
+|---|---|
+| `sandcastle-core` | domain model, records, converge loop, trust, resolution, the provider traits (§8) |
+| `sandcastle-github` | GitHub App auth, webhooks, comments, repository contents |
+| `sandcastle-iac` | running tofu/terraform, bundles, backend config, lock inspection |
+| `sandcastle-gcp` | the Google Cloud adapter |
+| `sandcastle-local` | the local adapter (tests, development, `stack-up`) |
+| `sandcastle-server` | REST, MCP, webhooks, reconciler entry |
+| `sandcastle` | the binary and CLI |
 
-### 7.2 Durable records
+### 7.2 Durable records (in the Store; every write conditional on generation)
 
-All writes are conditional on the object generation (compare-and-swap).
-
-- `receipts/<comment-id>` — one per command: actor, basis, requested refs,
-  state (received | admitted | rejected | superseded | done), reply comment id.
-  Written first; every reply is reconciled from it. Replies carry a hidden
-  marker so a reply whose creation response was lost is found, not duplicated.
-- `journal/<slug>` — the whole in-flight state of one staging:
-  - `desired`: seq, op (up | down), pinned SHAs, component digests, receipt;
-  - `observed`: seq, status, current step, phase timings, outputs, error,
-    starts for this seq;
-  - `lease`: the execution converging it;
-  - `applies[]`: every apply attempt with its execution and outcome
-    (running | ok | failed);
-  - `bundles`: last good and pending;
-  - `watermark`: the newest admitted command, so a stale command can never be
-    replayed as the newest;
-  - `expires_at`, tool release.
-- `builds/<key>` — the build index: artifact digest and build link.
-- `bundles/<digest>` — everything needed to re-apply or destroy (§7.4).
-- `trust/<component-digest>` and `config/current`.
+- `receipts/<request-id>` — one per command: actor, surface (mcp | api | cli |
+  comment), basis, requested refs, `issued_at`, state (received | admitted |
+  rejected | superseded | done), reply comment id when mirrored. Written first.
+  The request id is the comment id for comments and the idempotency key (or a
+  server-generated id) otherwise.
+- `journal/<name>` — the whole in-flight state of one staging: `desired` (seq,
+  op up|down, pinned SHAs, component digests, receipt), `observed` (seq, status,
+  step, phase timings, outputs, error, starts for this seq), `lease` (the
+  execution), `applies[]` (apply id, execution, bundle, outcome
+  running|ok|failed), `bundles` (last good, pending), `watermark` (latest
+  admitted `issued_at`), `expires_at`, release.
+- `events/<name>/<seq>` — bounded structured event log of a run (steps,
+  failures with excerpts, links); `logs` reads it.
+- `builds/<key>` — build index: artifact digest, build link.
+- `bundles/<digest>` — what re-apply and destroy need (§9.4).
+- `trust/<component-digest>`, `config/current` — in a separate, app-only area.
 
 ### 7.3 Converge
 
 A command only changes `desired`. An execution:
 
 1. takes the lease (re-entrant for itself; exits if another live execution holds it);
-2. checks trust (§9.1) — untrusted code stops the run at *awaiting approval*;
-3. builds what is missing (§7.5);
+2. checks trust (§11.1) — untrusted code stops the run at `awaiting_approval`;
+3. builds what is missing (§9.3);
 4. writes the bundle, marks it pending, records the apply attempt as running;
 5. applies; marks the attempt ok or failed;
-6. runs the migration jobs the stack declares (always; migrations are required
-   to be replay-safe — their own history table and lock);
+6. runs the migration jobs the stack declares, always (migrations must be
+   replay-safe: their own history table and lock);
 7. probes until healthy or the deadline;
 8. records the terminal status and releases the lease in one write, then
-   updates the reply.
+   reports to every surface that asked (mirror comment, waiting MCP/API calls).
 
 Between steps it re-reads the journal. A newer command makes it finish the
 current step (never interrupting an apply or a migration), mark the older
-command superseded, and start again from step 1. Destroy (`op=down`) skips the
-trust check and the current composition entirely: it uses the recorded bundle,
-then verifies that the state is empty and that no resources labelled with the
-slug remain.
+receipt superseded, and restart from step 1. Destroy skips trust and the current
+composition: it uses the recorded bundle, then verifies that the state is empty
+and no resources labelled with the staging name remain.
 
-### 7.4 Bundles
+### 7.4 Admission
 
-A bundle is exactly the files of the approved components, the tfvars (image and
-asset digests), and the IaC binary name and version. Assets are referenced by
-digest and pulled again when needed. A bundle never depends on a branch still
-existing, and destroy always runs with the binary version the staging was
-created with. Retained bundles and live journals pin their artifacts against
-cleanup.
+Verify (webhook signature, or bearer token §11.2) → write the receipt → reply
+(202 / MCP result / comment). Then, in the same request when possible, otherwise
+from the reconciler: authorize → resolve → compute component digests → CAS the
+journal (`desired.seq + 1`, watermark) → supersede the older pending receipt →
+start an execution if no live one holds the lease. A receipt whose `issued_at` is
+older than the journal's watermark is stale and superseded, so a redelivered old
+command can never become the newest.
 
-### 7.5 Builds
+### 7.5 Reconciler (every 5 minutes, and on demand)
+
+Redeliver failed GitHub webhook deliveries from the App's delivery log; resume
+receipts stuck in `received`; start an execution for every journal with
+`desired.seq ≠ observed.seq` and no live lease holder (three starts per seq,
+then `failed`); queue `down` for expired TTLs and closed bases (once); publish
+unpublished replies; sweep unreferenced artifacts older than twice the TTL.
+
+## 8. Cloud adapter
+
+The core depends only on these traits; an adapter implements all of them.
+
+| Trait | Responsibility | GCP | Local |
+|---|---|---|---|
+| `Store` | get / put-if-generation / create-if-absent / list / delete | Cloud Storage (generation preconditions) | filesystem with atomic rename + lock file |
+| `Executor` | start a converge execution with args; liveness; terminal state | Cloud Run job executions | child processes |
+| `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit, registry cache) | `docker buildx` |
+| `Registry` | artifact exists by digest; push/pull OCI artifacts; delete | Artifact Registry | local OCI registry container |
+| `Secrets` | read a named secret | Secret Manager | env file |
+| `StateBackend` | backend config for a state prefix; read lock (id, generation); release lock by generation | `gcs` backend | `local` backend |
+| `Identity` | short-lived credentials for the IaC run and the builder | metadata server / ADC | none |
+
+Scheduling (the 5-minute tick) and the service deployment belong to the
+adapter's bootstrap module, not to a trait. A new adapter (e.g. AWS: S3 with
+conditional writes, ECS/Fargate tasks or CodeBuild, ECR, Secrets Manager, `s3`
+backend) is a new crate plus a new bootstrap module.
+
+## 9. Deploy mechanics
+
+### 9.1 Stack contract
+
+The adopter's stack is an OpenTofu root module in their infrastructure
+repository. It references service modules by literal relative path
+`../svc/<name>` (the bundle layout). Inputs: `name`, `images{svc}` (digests),
+`assets{svc}` (local paths), `refs{svc}` (commit SHAs). Output:
+
+```hcl
+output "sandcastle" {
+  value = {
+    urls    = { web = "https://…", api = "https://…" }
+    migrate = ["api-76-migrate"]                       # jobs, in order
+    probes  = [{ url = "https://…/health", status = [200],
+                 contains = var.refs.api, timeout = "10s" }]
+  }
+}
+```
+
+Relations between services — URLs, environment wiring, per-staging databases,
+DNS — live in the stack; each service declares its own probes there. Every
+resource the stack creates carries the label `sandcastle=<name>` where the
+provider supports labels (used by teardown verification).
+
+### 9.2 IaC runner
+
+`iac: {binary: tofu | terraform, version}`; default `tofu` at the version shipped
+in the image. Other versions are downloaded with checksum verification. Terraform
+works through the same runner; it is supported, not maintained.
+
+### 9.3 Builds
 
 - Key = hash of the build context's git tree, the Dockerfile, the target, the
-  build arguments (after `{slug}` templating), the output kind and the builder
+  build arguments (after `{name}` templating), the output kind and the builder
   version. Floating base-image tags are accepted drift.
-- A cache hit is only a `builds/<key>` entry written by the executor. Registry
-  tags are never trusted.
-- A miss is claimed with a conditional create of `builds/<key>`; the claimant
-  submits one Cloud Build tagged with its attempt id; other stagings needing the
-  same key wait for it. A lost submit response is recovered by the attempt tag.
-- The commit SHA reaches the service at runtime (as a module input), never as a
-  build argument, so identical contents are built once.
-- Static assets: a Dockerfile stage exported with `--output type=local` and
-  pushed as an OCI artifact; pulled into a local directory before apply.
-- A sweeper deletes artifacts older than twice the TTL that nothing references.
-- The shared build cache is one trust domain for all stagings — accepted; staging
-  artifacts are never promoted to production.
+- A hit is only a `builds/<key>` entry written by the executor; registry tags are
+  never trusted.
+- A miss is claimed with create-if-absent on `builds/<key>`; the claimant submits
+  one build tagged with its attempt id; others needing the key wait for it. A
+  lost submit response is recovered by the tag.
+- The commit SHA reaches services at runtime (module input `refs`), never as a
+  build argument, so identical contents build once.
+- Asset bundles: a Dockerfile stage exported with `--output type=local` and pushed
+  as an OCI artifact, pulled into a local directory before apply.
+- One shared build cache for all stagings: one trust domain, accepted; staging
+  artifacts are never promoted.
 
-## 8. Failure and restart behaviour
+### 9.4 Bundles
 
-Nothing lives in process memory. Every situation below is recovered
-automatically unless it says otherwise.
+A bundle is exactly the files of the approved components, the tfvars (image and
+asset digests), and the IaC binary and version. Assets are referenced by digest
+and pulled again when needed. A bundle never depends on a branch still existing;
+destroy runs with the binary version the staging was created with. Retained
+bundles and live journals pin their artifacts against the sweeper.
+
+## 10. Failure and restart behaviour
+
+Nothing lives in process memory. Everything below recovers automatically unless
+stated otherwise.
 
 | Situation | Behaviour |
 |---|---|
-| The app crashes or is redeployed | Running executions are separate jobs and are unaffected. Webhooks that failed while it was down are redelivered by the reconciler from GitHub's delivery log; receipts make redelivery idempotent. |
-| The executor dies (OOM, node loss, timeout, image update) | The journal shows `desired.seq ≠ observed.seq` with a dead lease holder; the reconciler starts a new execution, which converges from the top. |
-| …during a build | The build runs in Cloud Build and continues; the new execution finds it by attempt tag or the finished artifact in the index. |
-| …during apply | The attempt is `running` with a terminal execution. Only the executor's service account can write staging state (enforced by IAM), so the lock belongs to a dead execution: it is released automatically after checking its generation, and the same pending bundle is applied again. A resource created but not yet recorded ends in *needs attention* with the resource and the import command. The executor stops the IaC binary gracefully ten minutes before the job timeout so this stays rare. |
-| …during migration | The migration job runs on its own; the new execution waits for it or reruns it (replay-safe by requirement). |
-| …during probes or reporting | Repeated; the reply is re-rendered from the journal. |
-| A failed apply | Does not wedge the staging: the next command applies its own bundle; the failed bundle stays as a destroy source until a later apply succeeds. |
-| A new release mid-deploy | The running execution finishes on its image; the next one converges from the current state. The journal schema only grows; destroy uses the bundle's recorded binary version. |
-| Repeated crashes | Three starts for one seq → `failed`, loudly in the reply. A new command retries. |
-| Truly ambiguous outcome | *needs attention* with exactly what to inspect; cleared by a new command from an approver. `unlock` remains as a last resort when an unknown writer holds the lock. |
+| `serve` crashes or is redeployed | Executions are separate and unaffected. MCP/API callers retry with the same idempotency key; `wait` resumes from the journal. Failed GitHub deliveries are redelivered by the reconciler; receipts make it idempotent. |
+| The executor dies (OOM, node loss, timeout, image update) | `desired.seq ≠ observed.seq` with a dead lease holder; the reconciler starts a new execution, which converges from the top. |
+| …during a build | The build continues in the builder; the new execution finds it by tag or its artifact in the index. |
+| …during apply | The attempt is `running` with a terminal execution. Only the executor's identity can write staging state (enforced by the adapter's IAM), so the lock belongs to a dead execution: released automatically after checking its generation, and the same pending bundle is applied again. A resource created but not yet in state ends in `needs_attention` with the resource and the import command. The executor stops the IaC binary gracefully ten minutes before its own timeout so this stays rare. |
+| …during migration | The migration job runs on; the new execution waits for it or reruns it. |
+| …during probes or reporting | Repeated; replies re-rendered from the journal. |
+| A failed apply | Does not wedge the staging: the next command applies its own bundle; the failed bundle remains a destroy source until a later apply succeeds. |
+| A new release mid-deploy | The running execution finishes on its image; the next converges from the current state. The journal schema only grows; destroy uses the bundle's binary version. |
+| Repeated crashes | Three starts for one seq → `failed`, reported. A new command retries. |
+| Truly ambiguous outcome | `needs_attention` with what to inspect; cleared by a new command from an approver. `unlock` is the last resort when an unknown writer holds the lock. |
 
-## 9. Security and trust
+## 11. Security and trust
 
-### 9.1 Who may run what
+### 11.1 Who may run what
 
-- `allow` (humans and agent accounts) may create, destroy and inspect stagings.
-  Only comments from accounts with write access to the basis repository count;
-  bot comments and edits are ignored; fork PRs are refused.
-- **Service code** runs only in the build context (Cloud Build, builder account)
-  and in the staging's runtime context (runtime account). Any allowed PR may
-  supply it.
-- **Infrastructure code** runs with deployer rights, so it runs only when a human
-  approved its exact content. A *component* is an IaC entry directory (the stack,
-  or a service's module directory) with its local module closure, its remote
-  modules (only from repositories listed in the config, pinned to a commit), and
-  the provider lock. Its digest covers contents, role, paths and dependency
-  edges. A component is trusted when `trust/<digest>` exists. There is no
-  "matches the default branch" shortcut: on GitHub Free nothing stops an agent
-  from merging to main. One approval covers every staging using that content.
-- The status comment lists untrusted components with links to their diffs and an
-  approval id (16 hex of the pending manifest digest); `approve <id>` succeeds
-  only if the pending manifest is still the one shown. Waiting stagings restart
-  automatically after approval.
-- Only approved files are materialized in a bundle, so approved code cannot read
-  unapproved files from the same repository.
+- `allow` (humans and agent accounts) may create, destroy and read stagings.
+- **Service code** runs only in the build context (builder identity) and the
+  staging's runtime context (runtime identity); any allowed request may supply it.
+- **Infrastructure code** runs with deployer rights, so only content a human
+  approved runs. A *component* is an IaC entry directory (the stack, or a
+  service's module directory) with its local module closure, its remote modules
+  (only from repositories listed in the config, pinned to a commit) and its
+  provider lock. Its digest covers contents, role, paths and dependency edges. A
+  component is trusted when `trust/<digest>` exists. No "matches the default
+  branch" shortcut. One approval covers every staging using that content.
+- `awaiting_approval` lists the untrusted components with diff links and an
+  approval id (16 hex of the pending manifest digest). `approve <id>` succeeds
+  only if the pending manifest is still the one shown; waiting stagings restart
+  automatically.
+- Approvals and `approve-config` are accepted only from approvers, only through
+  the GitHub comment or the CLI — never through MCP, so an agent holding a
+  human's token cannot approve by tool call.
+- Only approved files are materialized in a bundle.
+- Config changes take effect only after `approve-config <id>`; approvers are set
+  at install time in the service's environment, not in the config. Environment
+  passed to the IaC run is limited to `TF_VAR_*` and a closed list of provider
+  credentials.
 
-### 9.2 Configuration trust
+### 11.2 Authentication
 
-The config file lives in a control repository chosen at install time. Changes
-take effect only after `approve-config <id>`; until then every reply shows
-"config pending". Approvers are set at install time in the app's environment,
-not in the config. Environment variables passed to the IaC run are limited to
-`TF_VAR_*` and a closed list of provider credentials.
+Identity is a GitHub account everywhere.
 
-### 9.3 Identities
+- Comments: the comment author, from a signature-verified webhook; must have
+  write access to the basis repository; bot comments and edits are ignored; fork
+  PRs refused.
+- REST, MCP, CLI: **sandcastle's own access tokens**, audience-bound to the
+  instance URL. The MCP spec forbids an MCP server from accepting tokens issued
+  for someone else, so a raw GitHub token is never a bearer here. The service
+  is its own OAuth 2.1 authorization server with GitHub as the upstream identity
+  provider:
+  - interactive (MCP clients, `sandcastle login`): authorization code + PKCE;
+    `/authorize` redirects to the GitHub App's user authorization, the callback
+    resolves the GitHub account, and the service issues its token. Protected
+    Resource Metadata (RFC 9728) and a `WWW-Authenticate` challenge on `/mcp`;
+    clients identify with Client ID Metadata Documents, with pre-registration
+    as the fallback (dynamic registration is deprecated in the spec and not
+    offered);
+  - headless agents and CI: token exchange (RFC 8693) at `/oauth/token` — the
+    caller presents a GitHub token of its account once and receives a
+    sandcastle token; the GitHub token is used only to identify the account and
+    is never stored;
+  - tokens: signed JWTs (key in the adapter's secret store), one hour, with
+    refresh tokens for the interactive flow; the account is re-checked against
+    `allow` / approvers on every request.
 
-| Account | Can | Cannot |
+### 11.3 Identities (GCP adapter)
+
+| Identity | Can | Cannot |
 |---|---|---|
-| app | start the job, read the App key, write TRUST and CONTROL | touch staging resources |
-| deployer (job) | everything the stack needs in the project, STAGING bucket, Cloud Build submit, act as builder and runtime, read listed secrets | write TRUST (IAM condition), read the App key; it has no workload-identity bindings, so no workflow can impersonate it |
-| builder | read uploaded sources, push images and cache, read package registries | anything else |
+| service | start executions, read the App key, write the app-only area and records | touch staging resources |
+| deployer (executor) | everything the stack needs in the project, staging state and bundles, submit builds, act as builder and runtime, read listed secrets | write the trust area (IAM condition), read the App key; no workload-identity bindings, so no workflow can impersonate it |
+| builder | read uploaded sources, push artifacts and cache, read package registries | anything else |
 | runtime | what the application needs; runs migrations | deploy |
 
-The deployer is deliberately powerful; that is why it is a separate service that
-runs only approved code. Long-lived roots (milestone 2) get their own plan and
-apply accounts and bucket.
+The deployer is deliberately powerful; that is why it is a separate identity that
+runs only approved code.
 
-## 10. Configuration
+## 12. Configuration
 
-One file in the control repository, active through `config/current`:
+One file in a control repository chosen at install time, active through
+`config/current`:
 
 ```yaml
 version: 1
-gcp: {project: acme-staging, region: europe-west1,
-      images: europe-west1-docker.pkg.dev/acme-staging/sandcastle,
-      cache: europe-west1-docker.pkg.dev/acme-staging/sandcastle-cache}
-iac: {binary: tofu, version: 1.11.2}      # or terraform — supported, not maintained
+cloud:
+  adapter: gcp
+  gcp: {project: acme-staging, region: europe-west1,
+        images: europe-west1-docker.pkg.dev/acme-staging/sandcastle,
+        cache: europe-west1-docker.pkg.dev/acme-staging/sandcastle-cache}
+iac: {binary: tofu, version: 1.11.2}
 allow: [alice, acme-agent]
 limits: {stagings: 6, ttl: 72h}
 repos: [acme/infra, acme/api, acme/web]   # everything sandcastle may fetch
 env: {TF_VAR_cloudflare_account_id: "…"}
-env_secrets: {CLOUDFLARE_API_TOKEN: sm:cf-staging-token}
+env_secrets: {CLOUDFLARE_API_TOKEN: cf-staging-token}
 build_secrets: {pkg_token: builder-access-token}
 read_state: [gs://acme-tf-state/foundation]
 stack: {repo: acme/infra, path: stacks/staging}
@@ -329,80 +452,144 @@ services:
         build: {dockerfile: Dockerfile, secrets: [pkg_token]}}
   web: {repo: acme/web, module: deploy/terraform,
         build: {dockerfile: Dockerfile, target: assets, output: assets,
-                args: {PUBLIC_URL: "https://{slug}.staging.acme.dev"}}}
-roots: []                                  # milestone 2
+                args: {PUBLIC_URL: "https://{name}.staging.acme.dev"}}}
+roots: []                                  # §14
 ```
 
-**Stack contract.** The stack references service modules by literal relative
-path `../svc/<name>` (the bundle layout). Inputs: `slug`, `images{svc}`,
-`assets{svc}` (local paths), `refs{svc}` (commit SHAs). Output:
+`sandcastle validate` checks the schema, the trust rules (allowed sources, no
+escapes), and the stack contract offline.
 
-```hcl
-output "sandcastle" {
-  value = {
-    urls    = { web = "https://…", api = "https://…" }
-    migrate = ["si-0214-api-migrate"]                  # jobs, in order
-    probes  = [{ url = "https://…/health", status = [200],
-                 contains = var.refs.api, timeout = "10s" }]
-  }
-}
-```
+## 13. Build, release and engineering
 
-Relations between services — URLs, environment wiring, per-staging databases,
-DNS — live in the stack. Each service declares its own probes there.
+- Rust stable, edition 2024, MSRV 1.92 (set by the Google Cloud crates).
+  Dependencies (versions current on 2026-12-04; take the latest compatible at
+  build time):
 
-## 11. Long-lived infrastructure roots (milestone 2, replaces Digger)
+  | Need | Crate |
+  |---|---|
+  | async, HTTP server | `tokio`, `axum` 0.8 |
+  | MCP | `rmcp` 3.x (`server`, `transport-streamable-http-server`) |
+  | GitHub | `octocrab` 0.55 (`jwt`) for App auth and REST; webhook HMAC with `hmac` + `sha2` + constant-time compare |
+  | Google Cloud | `google-cloud-storage`, `google-cloud-run-v2`, `google-cloud-build-v1`, `google-cloud-secretmanager-v1`, `google-cloud-iam-credentials-v1`, `google-cloud-artifactregistry-v1`, `google-cloud-auth` (official SDK, GA) |
+  | OCI artifacts | `oci-client` |
+  | OAuth / JWT | `jsonwebtoken` |
+  | CLI, config, logs | `clap`, `serde` + `serde_yaml`/`serde_json`, `tracing` |
+  | HTTP client | `reqwest` (rustls) |
+- Local development builds only for the developer's host target.
+- CI on the public repository (GitHub-hosted runners, free for public repos):
+  - every push/PR: `cargo fmt --check`, `cargo clippy -- -D warnings`,
+    `cargo test` (including the acceptance suite on the local adapter);
+  - release matrix: `aarch64-apple-darwin`, `x86_64-unknown-linux-musl`,
+    `aarch64-unknown-linux-musl` (native runners, no emulation);
+  - image: `linux/amd64` + `linux/arm64`, binary + default `tofu`, published to
+    `ghcr.io/umum-ai/sandcastle:<version>` and `:<sha>`;
+  - a `v*` tag publishes a GitHub Release with binaries and checksums.
+- `t3.json` script `ci` runs the same checks locally.
+- Tests: unit tests in each crate; the acceptance suite (§16) runs the real
+  converge loop against `sandcastle-local` and a fake GitHub server, with
+  fault-injection points (kill at a named boundary) built into test builds. GCP
+  adapter contract tests run only when `SANDCASTLE_GCP_TEST_PROJECT` is set.
+- `scripts/stack-up.sh` / `scripts/stack-down.sh` (named `stack-up` /
+  `stack-down` in `t3.json`) start and stop a local instance — `serve` with the
+  local adapter and the fake GitHub — in the background and return. Everything
+  they create is keyed by `EPIC_ID` when set (ports, data directory), so two
+  stacks run side by side. `stack-up` prints the REST and MCP URLs, a ready
+  test token for an allowed account and one for an approver, and the fake
+  GitHub's URL for posting comments.
 
-- Roots are selected by changed paths and include patterns and ordered by
+## 14. Long-lived infrastructure roots (replaces Digger)
+
+- Roots are selected by changed paths and include patterns, ordered by
   `depends_on`.
 - Any plan of changed infrastructure code needs approval bound to the PR's head
   and base; a push invalidates it.
-- The app creates the merge commit itself, plans it, shows head, base and the
+- The service creates the merge commit itself, plans it, shows head, base and the
   plan-set id; `apply <plan-set-id>` applies exactly that plan, then advances the
-  base branch to the merge commit with a fast-forward-only update. If the base
-  moved, the result is *applied, not merged* and a re-plan is required.
+  base branch to the merge commit with a fast-forward-only update (a separate
+  installation token with contents write on root repositories, never given to
+  the executor). If the base moved: `applied_unmerged`, re-plan required.
   Dependent roots are planned after their upstream apply and approved separately.
-- A manual merge of an unapplied change turns the commit red and is recorded in
-  a pinned drift issue; a nightly plan reports drift. Locks of roots are never
-  released automatically (humans run IaC there too).
+- A manual merge of an unapplied change turns the commit red and is recorded in a
+  pinned drift issue; a nightly plan reports drift. Root locks are never released
+  automatically.
 
-## 12. Documentation deliverables
+## 15. Documentation and skills
 
-- **Install guide**: prerequisites, `bootstrap/gcp`, creating the App with the
-  manifest flow, first config and its approval, a smoke staging.
-- **Configuration reference**: every key, validation rules, `sandcastle validate`.
-- **Writing a stack**: the module contract, assets, migrations, probes, labels
-  for teardown verification, an example stack.
-- **Commands and result format**: for humans and for agents.
-- **Operations**: failure behaviour (§8), upgrades, needs-attention playbook,
-  costs and limits.
-- **Security model**: §9 in full, including the accepted risks.
+Shipped in the repository (`docs/`, `skills/`) and published with each release:
 
-## 13. Milestones
+- **Install guide** (for humans): prerequisites, `bootstrap/gcp`, creating the
+  GitHub App through the manifest flow, first config and its approval, a smoke
+  staging.
+- **Adoption skill** (`skills/adopt-sandcastle`, for agents): how to connect a
+  project. It separates what the agent does (write the stack and its output
+  contract, add asset stages to Dockerfiles, label resources, write the config,
+  run `validate`, open the PRs) from what only a human can do (cloud account and
+  billing, applying the bootstrap, creating and installing the App, choosing
+  approvers, approving the first config and the first IaC), and tells the agent
+  to ask the human for exactly those, in that order.
+- **Usage skill** (`skills/use-sandcastle`, also served over MCP): request,
+  wait, read results, react to each failure kind, clean up.
+- **Configuration reference**, **Writing a stack** (with an example stack for the
+  GCP adapter), **Commands and result format**, **Operations** (§10, upgrades,
+  the needs-attention playbook, costs), **Security model** (§11 with the accepted
+  risks), **Writing a cloud adapter** (§8).
 
-- **M0 — spike (half a day of experiments)**: Cloud Run job executions pin the
-  image digest; execution liveness via the API; finding a Cloud Build by tag
-  after a lost response; BuildKit registry cache as the builder account; minting
-  a short-lived token inside a build step; destroying from a restored bundle;
-  redelivering App webhooks.
-- **M1 — MVP**: §6.1–6.3, §7, §8, §9, §10, bootstrap module, `validate`, public
-  CI and image, install guide and stack guide.
-- **M2**: long-lived roots (§11), CLI, GitHub Deployments, `sandcastle init`
-  (manifest flow helper), `sandcastle doctor` (resources outside state).
+## 16. Acceptance criteria
 
-## 14. Acceptance criteria for M1
+Run in CI on the local adapter unless marked GCP.
 
-- Fault injection at each boundary — receipt→journal, journal→reply, claim→build
-  submit, mid-apply kill, mid-migration kill — recovers without manual action.
-- Two agents creating different stagings concurrently both succeed; two commands
-  for one staging end with the latest composition.
-- A staging created by release N is destroyed by release N+1 after its TTL.
-- A PR changing only a local module of the stack waits for approval.
-- A command from a non-allowed account, a bot or a fork PR changes nothing.
-- Zero GitHub Actions minutes used by the instance.
+1. An agent creates a two-service staging over MCP, `wait`s, gets `ready` with
+   URLs that answer; destroys it; the store and state are empty afterwards.
+2. The same through REST, the CLI and a GitHub comment, with the comment edited
+   in place.
+3. A failing build, apply, migration and probe each come back over MCP with the
+   step, an excerpt and links.
+4. Kill at each boundary — receipt→journal, journal→reply, claim→build submit,
+   mid-apply, mid-migration — recovers without manual action; mid-apply kill
+   releases the lock automatically.
+5. Two agents creating different stagings concurrently both succeed; three
+   commands for one staging end with the latest composition.
+6. A staging created by release N is destroyed by release N+1 after its TTL.
+7. A change only to a local module of the stack waits for approval; approval over
+   MCP is refused; approval by comment restarts it.
+8. Requests from a non-allowed account, a bot, an edited comment or a fork PR
+   change nothing.
+9. A redelivered old command never overrides a newer one.
+10. `validate` rejects a remote module from an unlisted repository, an unpinned
+    ref, and a local path escaping the repository.
+11. `/mcp` answers an unauthenticated call with a `WWW-Authenticate` challenge
+    pointing to the protected resource metadata; a raw GitHub token is rejected;
+    a token from the exchange or the browser flow works and is re-checked
+    against `allow` on each call.
+12. An MCP client lists and reads both skills through the skills extension.
+13. (GCP) The acceptance scenario 1 against a real project with the example
+    stack, and the adapter contract tests.
+14. The adopting project spends no GitHub Actions minutes.
 
-## 15. Open questions
+## 17. Facts the first milestone confirms
 
-- Is Cloud Run + Cloud Build the only control-plane target for M1? (Assumed yes;
-  the stack itself can target any provider.)
-- Command word: `sandcastle` only, or also a configurable alias?
+Each item has a fallback that does not change the design.
+
+| Fact | Fallback |
+|---|---|
+| `rmcp` implements the skills extension (`skills/list`, `skills/get`) | implement the two methods over resources in the server |
+| `rmcp` server-side auth hooks (401 challenge, PRM, token validation) | axum middleware in front of the MCP service (the SDK's documented approach) |
+| Google Cloud crates expose Run `jobs.run` overrides, Build list filter by tag, IAM `generateAccessToken`, Storage read/delete preconditions | call those REST endpoints with `reqwest` + `google-cloud-auth` |
+| `oci-client` pushes artifacts with custom media types | push the manifest and blobs through its lower-level calls, or REST against the registry |
+| `octocrab` installation tokens with repository and permission scoping | call `POST /app/installations/{id}/access_tokens` directly |
+| Cloud Run job executions keep their image digest | record the digest in the journal and refuse a mismatch |
+| Cloud Build: find a build by tag right after a lost response | wait one polling interval longer before re-claiming |
+| BuildKit registry cache works under the builder identity | build without cache export, rely on the build index |
+| GitHub App delivery log redelivery endpoint | resume from receipts only; document that a delivery lost before the receipt needs the command repeated |
+| Destroy from a restored bundle for a provider that reads local asset files | keep assets inside the bundle |
+
+## 18. Roadmap (suggested; the build may reshape it)
+
+1. Skeleton: workspace, CI, local adapter, fake GitHub, `stack-up`, the converge
+   loop end to end with one service and a trivial stack, MCP `create`/`get`/`wait`.
+2. Full core: receipts, journal semantics, supersession, reconciler, failure
+   handling and fault injection, trust and approvals, builds and bundles.
+3. All surfaces: REST, CLI, GitHub App comments and mirroring, skills.
+4. GCP adapter and `bootstrap/gcp`, example stack, GCP acceptance.
+5. Long-lived roots.
+6. Documentation complete, first release.

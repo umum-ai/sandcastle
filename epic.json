@@ -1,0 +1,8 @@
+{
+  "repos": {
+    "root": {
+      "path": ".",
+      "about": "sandcastle: the whole product in one Rust workspace — core, cloud adapters (gcp, local), GitHub App, REST, MCP, CLI, bootstrap modules, docs and skills"
+    }
+  }
+}

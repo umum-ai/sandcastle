@@ -1,0 +1,7 @@
+{
+  "scripts": [
+    { "name": "ci", "command": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace" },
+    { "name": "stack-up", "command": "./scripts/stack-up.sh" },
+    { "name": "stack-down", "command": "./scripts/stack-down.sh" }
+  ]
+}
