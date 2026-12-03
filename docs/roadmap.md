@@ -68,7 +68,8 @@ The whole product lives in one repository (`root`).
 
 ## Ahead
 
-4. **Recovery without lock release** (in progress): lease liveness,
+4. **Recovery without lock release** (in progress; built, awaiting QA):
+   lease liveness,
    reconciler (tick, at `serve` start, `sandcastle reconcile`), stuck receipts
    resumed, three starts per seq, kill points at the boundaries that exist now
    (whole process group killed). Out of it: a dead or orphaned apply's state
@@ -148,3 +149,36 @@ wrote holds no lease; a journal in milestone 1's shape `{desired, result}` is
 read as `observed` = its result, the pins taken from the result's
 composition, `receipt` null (only there), and is rewritten in the new shape
 by the next command.
+
+Agent choices from milestone 4, not yet confirmed by the owner: the lease is
+`{execution, reserved_ms, counted}`: reserved (with its time) by a
+conditional write before the spawn; the start is counted by the execution
+itself when it takes the lease (`counted` = the seq it counted for), so a
+reservation never spawned counts nothing, and it is free again after 15 s
+untaken. The local executor marks an execution's processes with
+`SANDCASTLE_EXECUTION=<id>` and `SANDCASTLE_EXECUTION_OF=<data dir>` and finds
+them in `/proc` (Linux only); a milestone-2 lease is held by a live process
+with the arguments `converge … --data-dir <data> … --name <name>`; the `run/`
+pid files are gone, and `stack-down` finds converge groups by the marker and
+by those arguments. A receipt keeps `overrides` as given and records its
+decision to admit as `pinned` (by a conditional write while `received`)
+before the journal is written; a refusal is recorded as `rejected` the same
+way; the journal keeps `receipts: {seq: request id}` to settle a receipt that
+entered it. A repeat of a request id still `received` no longer waits 30 s:
+it resumes the receipt itself, as a pass does; a pass resumes every
+`received` receipt, also one an original call is still working on. A
+duplicated override is refused (milestone 2 let the last one win). `get` and
+`wait` answer `starts` beside `step`. A seq that crashed repeatedly fails
+with `error.step` the step its last start died in and the message "the
+execution crashed repeatedly: 3 starts of seq N died before it finished".
+`serve --reconcile-every` (seconds, default 300); `stack-up` passes
+`SANDCASTLE_RECONCILE_EVERY` (default 3). `sandcastle reconcile` prints
+`started <name> seq <seq> start <n>`, `resumed receipt <id>: …` and
+`failed …` lines, or `started nothing`, and exits non-zero when the pass met
+an error. Kill points are armed by `<data>/faults/<point>` (`kill N` or
+`hold N`), released by removing `<point>.held`, logged in
+`<data>/faults/hits`; a seventh point, `journal-receipt` (after the journal
+write, before the receipt is settled), serves the test of a receipt replaced
+before it was settled. The local store keeps a key as a symbolic link
+`<key>` → `<key>.<generation>`, swapped by one rename. The release check
+looks for the text only the armed kill-point code carries.

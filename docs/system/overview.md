@@ -68,4 +68,8 @@ background, `serve` with the local adapter and the fake GitHub serving fixture
 repositories shipped in the repository, with a configuration in the PRD §12
 shape written at start. `stack-up` prints the REST base URL, the MCP URL, a
 ready bearer token for an allowed account and the fake GitHub URL. The same
-pieces are what the acceptance tests inside `cargo test` start.
+pieces are what the acceptance tests inside `cargo test` start. `stack-up`
+gives `serve` its reconciler tick from `SANDCASTLE_RECONCILE_EVERY` (a few
+seconds by default); `scripts/reconcile.sh` runs one `sandcastle reconcile`
+pass against the stand's data. Kill points (debug builds only) are armed by
+files under `<data>/faults/` (README).
