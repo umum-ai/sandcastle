@@ -1353,6 +1353,43 @@ fn a_start_whose_launcher_died_before_the_spawn_is_made_later() {
 }
 
 #[test]
+fn a_pass_delayed_past_its_window_starts_nothing_once_replaced() {
+    let stack = Stack::up_with("klate", Some(3600));
+    stack.arm("probe", "kill 1");
+    let seq = stack.create("demo", &[]);
+    gone(stack.hit("probe", 1).0);
+    // One pass holds between its reservation and the spawn ...
+    stack.arm("reserve-spawn", "hold 1");
+    /// Releases the hold when the test fails, so the scope can join.
+    struct Unhold(PathBuf);
+    impl Drop for Unhold {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    std::thread::scope(|scope| {
+        let _unhold = Unhold(stack.faults().join("reserve-spawn.held"));
+        let late = scope.spawn(|| stack.pass());
+        stack.hit("reserve-spawn", 1);
+        // ... past its window: another pass replaces it, its converge holds.
+        stack.arm("probe", "hold 1");
+        let line = format!("started demo seq {seq} start 2");
+        until("a second pass to start demo", 120, || {
+            stack.pass().contains(&line).then_some(())
+        });
+        let (converge, _) = stack.hit("probe", 2);
+        stack.release("reserve-spawn");
+        let out = late.join().unwrap();
+        assert!(!out.contains("started demo"), "{out}");
+        assert_eq!(stack.converges("demo"), [converge]);
+    });
+    assert_eq!(stack.executions("demo", seq), 2);
+    stack.release("probe");
+    stack.ready("demo", seq);
+    assert_eq!(stack.starts("demo"), 2);
+}
+
+#[test]
 fn a_converge_outlives_a_serve_only_kill() {
     let mut stack = Stack::up("kserveonly");
     stack.arm("probe", "hold 1");

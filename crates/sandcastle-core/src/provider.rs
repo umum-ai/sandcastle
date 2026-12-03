@@ -113,7 +113,7 @@ pub(crate) mod mem {
     }
 
     /// Records the starts (execution, arguments); an execution is alive while
-    /// it is in `live` (and `converging` answers for every name).
+    /// it is in `live`, from its start (and `converging` answers for every name).
     #[derive(Default)]
     pub struct Starts {
         pub started: Mutex<Vec<(String, Vec<String>)>>,
@@ -147,6 +147,7 @@ pub(crate) mod mem {
                 .lock()
                 .unwrap()
                 .push((execution.into(), args.to_vec()));
+            self.set_alive(execution, true);
             Ok(())
         }
 

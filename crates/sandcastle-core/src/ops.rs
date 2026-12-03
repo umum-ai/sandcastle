@@ -360,6 +360,12 @@ pub(crate) fn enter(
         if let Some(j) = current.as_ref().filter(|j| j.needs_work()) {
             superseded.insert(j.desired.seq, seq);
         }
+        // A milestone-2 journal names only its desired receipt: keep its seq.
+        if let Some(j) = &current
+            && let Some(previous) = &j.desired.receipt
+        {
+            receipts.insert(j.desired.seq, previous.clone());
+        }
         receipts.insert(seq, id.to_string());
         replaced = current;
         Ok(Some(Journal {

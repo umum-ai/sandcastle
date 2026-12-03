@@ -108,6 +108,11 @@ pub fn start(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<O
         }
         _ => {
             fault::point("reserve-spawn", None);
+            // A launcher delayed past its window may have lost the reservation:
+            // spawn only while it is still ours, renewing the window for the spawn.
+            if !renew(store, name, &me)? {
+                return Ok(None);
+            }
             executor.start(
                 &me,
                 &[
@@ -119,9 +124,52 @@ pub fn start(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<O
                     me.clone(),
                 ],
             )?;
+            // Counted once spawned, also when it dies before taking the lease.
+            if let Some(counted) = ops::update(store, name, |current| {
+                Ok(current
+                    .filter(|j| j.lease.as_ref().is_some_and(|l| l.execution == me))
+                    .and_then(|mut j| count(&mut j).then_some(j)))
+            })? && let Some(Action::Started { seq, start }) = &mut action
+            {
+                (*seq, *start) = (counted.desired.seq, counted.observed.starts);
+            }
         }
     }
     Ok(action)
+}
+
+/// Counts the holder of `journal`'s lease as a start of the desired seq,
+/// once per seq; false if it was counted already or nothing is left to do.
+pub(crate) fn count(journal: &mut Journal) -> bool {
+    let seq = journal.desired.seq;
+    let needs_work = journal.needs_work();
+    match journal.lease.as_mut() {
+        Some(lease) if needs_work && lease.counted != Some(seq) => {
+            lease.counted = Some(seq);
+            journal.observed.starts += 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Renews `me`'s reservation of `name` right before its spawn; false if it
+/// is no longer `me`'s or its window ran out.
+fn renew(store: &dyn Store, name: &str, me: &str) -> Result<bool> {
+    let window = START_WINDOW.as_millis() as u64;
+    let written = ops::update(store, name, |current| {
+        Ok(current.and_then(|mut journal| {
+            let lease = journal.lease.as_mut()?;
+            let reserved = lease.reserved_ms?;
+            let mine = lease.execution == me && lease.counted.is_none();
+            if !mine || now_ms() >= reserved.saturating_add(window) {
+                return None;
+            }
+            lease.reserved_ms = Some(now_ms());
+            Some(journal)
+        }))
+    })?;
+    Ok(written.is_some())
 }
 
 /// What one pass did, one line per action.
@@ -309,22 +357,69 @@ mod tests {
     fn a_reservation_never_spawned_is_free_after_the_window_and_counts_nothing() {
         let (store, starts) = (MemStore::default(), Starts::default());
         command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
-        let never = starts.last();
+        starts.set_alive(&starts.last(), false);
+        // A launcher reserved `never` and died before spawning it.
+        let reserve = |at: u64| {
+            update(&store, "demo", |journal| {
+                Ok(journal.map(|mut j| {
+                    j.lease = Some(Lease::reserved("never", at));
+                    j
+                }))
+            })
+            .unwrap()
+        };
+        reserve(now_ms());
         assert!(run_pass(&store, &starts).is_empty());
-        // The launcher died before spawning it; the window passes.
+        let window = START_WINDOW.as_millis() as u64;
+        reserve(now_ms() - window - 1);
+        assert_eq!(run_pass(&store, &starts), ["started demo seq 1 start 2"]);
+        // Its launcher, late after all, spawns nothing; spawned anyway, it does nothing.
+        assert!(!renew(&store, "demo", "never").unwrap());
+        assert!(take(&store, "demo", "never").unwrap().is_none());
+        hold(&store, &starts);
+        assert_eq!((starts.count(), starts_of(&store)), (2, 2));
+    }
+
+    #[test]
+    fn a_launcher_past_its_window_spawns_nothing() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        starts.set_alive(&starts.last(), false);
+        let window = START_WINDOW.as_millis() as u64;
         update(&store, "demo", |journal| {
             Ok(journal.map(|mut j| {
-                let window = START_WINDOW.as_millis() as u64;
-                j.lease.as_mut().unwrap().reserved_ms = Some(now_ms() - window - 1);
+                j.lease = Some(Lease::reserved("late", now_ms() - window - 1));
                 j
             }))
         })
         .unwrap();
-        assert_eq!(run_pass(&store, &starts), ["started demo seq 1 start 1"]);
-        // Spawned late after all: its reservation was replaced, it does nothing.
-        assert!(take(&store, "demo", &never).unwrap().is_none());
-        hold(&store, &starts);
-        assert_eq!(starts_of(&store), 1);
+        // Expired but not replaced yet: it does not spawn.
+        assert!(!renew(&store, "demo", "late").unwrap());
+        // Replaced: the replacing reservation renews, the late one never does.
+        assert_eq!(run_pass(&store, &starts), ["started demo seq 1 start 2"]);
+        assert!(!renew(&store, "demo", "late").unwrap());
+        assert_eq!(starts.count(), 2);
+    }
+
+    #[test]
+    fn a_spawned_execution_that_dies_before_taking_the_lease_counts() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        for n in 1..=3 {
+            // Spawned and counted; it dies before it takes the lease.
+            assert_eq!(starts_of(&store), n);
+            starts.set_alive(&starts.last(), false);
+            let lines = run_pass(&store, &starts);
+            if n < 3 {
+                assert_eq!(lines, [format!("started demo seq 1 start {}", n + 1)]);
+            } else {
+                assert_eq!(
+                    lines,
+                    ["failed demo seq 1: the execution crashed repeatedly (3 starts)"]
+                );
+            }
+        }
+        assert_eq!(starts.count(), 3);
     }
 
     #[test]
@@ -400,6 +495,47 @@ mod tests {
         let refused = resume(&store, &starts, &github(), &config(), "g").unwrap_err();
         assert_eq!(refused.to_string(), "no staging named ghost");
         assert_eq!(load(&store, "ghost").unwrap().unwrap().desired.seq, 1);
+    }
+
+    #[test]
+    fn a_milestone_2_desired_receipt_keeps_its_seq_when_replaced() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        // Milestone 2: `x` entered at seq 1, its converge ran to the end, the
+        // admission died before settling it; the journal names only `x`.
+        let mut x = receipt_of("x", "demo", Op::Up);
+        x.pinned = Some(pinned("x"));
+        store
+            .put("receipts/x", &serde_json::to_vec(&x).unwrap(), 0)
+            .unwrap();
+        assert_eq!(enter(&store, "x", "demo", Op::Up, &pinned("x")).unwrap(), 1);
+        start(&store, &starts, "demo").unwrap();
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Ready));
+        let (bytes, generation) = store.get("journal/demo").unwrap().unwrap();
+        let mut journal: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        journal.as_object_mut().unwrap().remove("receipts");
+        store
+            .put(
+                "journal/demo",
+                &serde_json::to_vec(&journal).unwrap(),
+                generation,
+            )
+            .unwrap();
+
+        command(&store, &starts, "y", Op::Up, Some(&pinned("y"))).unwrap();
+        assert_eq!(
+            resume(&store, &starts, &github(), &config(), "x")
+                .unwrap()
+                .accepted
+                .handle,
+            handle(1)
+        );
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert_eq!(journal.desired.seq, 2);
+        assert_eq!(
+            journal.desired.composition["hello"].sha.as_deref(),
+            Some("y")
+        );
     }
 
     #[test]

@@ -56,7 +56,8 @@ impl From<Failure> for Stop {
 
 /// Takes the lease reserved for `me` (re-entrant) while the desired seq has
 /// no terminal status yet, counting this execution as a start of the desired
-/// seq the first time it takes it for that seq; the journal then. `None`:
+/// seq unless it was counted for that seq (by its launcher, or before); the
+/// journal then. `None`:
 /// the lease is not `me`'s (its reservation was replaced, or it never was),
 /// or nothing is left to do (the lease is then released).
 pub(crate) fn take(store: &dyn Store, name: &str, me: &str) -> Result<Option<Journal>> {
@@ -66,12 +67,10 @@ pub(crate) fn take(store: &dyn Store, name: &str, me: &str) -> Result<Option<Jou
         else {
             return Ok(None);
         };
-        let seq = journal.desired.seq;
         if !journal.needs_work() {
             journal.lease = None;
-        } else if let Some(lease) = journal.lease.as_mut().filter(|l| l.counted != Some(seq)) {
-            lease.counted = Some(seq);
-            journal.observed.starts += 1;
+        } else {
+            crate::reconcile::count(&mut journal);
         }
         Ok(Some(journal))
     })?;

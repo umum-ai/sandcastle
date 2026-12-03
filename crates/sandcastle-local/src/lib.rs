@@ -573,6 +573,69 @@ mod tests {
     }
 
     #[test]
+    fn a_converge_dying_before_it_takes_the_lease_uses_up_its_starts() {
+        use sandcastle_core::model::{Desired, Journal, Observed, Op, ResultBlock};
+        use sandcastle_core::reconcile::{Action, start};
+        let root = std::env::temp_dir().join(format!("sandcastle-early-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = FsStore::new(root.join("store"));
+        let journal = Journal {
+            desired: Desired {
+                seq: 1,
+                op: Op::Up,
+                composition: Default::default(),
+                stack: None,
+                receipt: None,
+                digests: None,
+            },
+            observed: Observed {
+                result: ResultBlock::converging("demo", 1, Default::default()),
+                step: None,
+                starts: 0,
+            },
+            lease: None,
+            superseded: Default::default(),
+            receipts: Default::default(),
+            applies: None,
+            bundles: None,
+            watermark: None,
+            expires_at: None,
+            release: None,
+        };
+        sandcastle_core::ops::update(&store, "demo", |_| Ok(Some(journal.clone()))).unwrap();
+        // A real child that exits at once, as one whose config does not load.
+        let executor = ChildExecutor {
+            exe: "/bin/false".into(),
+            logs: root.join("logs"),
+            ..executor(&root.to_string_lossy())
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut actions = vec![];
+        while actions.len() < 4 {
+            assert!(Instant::now() < deadline, "{actions:?}");
+            match start(&store, &executor, "demo").unwrap() {
+                Some(action) => actions.push(action),
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+        let started = |start| Action::Started { seq: 1, start };
+        assert_eq!(
+            actions,
+            [
+                started(1),
+                started(2),
+                started(3),
+                Action::Failed { seq: 1 }
+            ]
+        );
+        let journal = sandcastle_core::ops::load(&store, "demo").unwrap().unwrap();
+        assert_eq!(journal.observed.starts, 3);
+        let error = journal.observed.result.error.unwrap();
+        assert!(error.message.contains("crashed repeatedly"), "{error:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_live_legacy_converge_without_a_pid_file_holds_a_milestone_2_lease() {
         let data = format!("/tmp/sandcastle-legacy-{}", std::process::id());
         // The arguments milestone 2 gave a converge, and no marker in its environment.

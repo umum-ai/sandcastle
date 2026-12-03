@@ -152,10 +152,17 @@ by the next command.
 
 Agent choices from milestone 4, not yet confirmed by the owner: the lease is
 `{execution, reserved_ms, counted}`: reserved (with its time) by a
-conditional write before the spawn; the start is counted by the execution
-itself when it takes the lease (`counted` = the seq it counted for), so a
-reservation never spawned counts nothing, and it is free again after 15 s
-untaken. The local executor marks an execution's processes with
+conditional write before the spawn; right before the spawn the launcher
+renews it by a second conditional write, which fails (and nothing is
+spawned) when its 15 s window ran out or another start replaced it. The
+start is counted (`counted` = the seq it counted for, once per seq) by the
+launcher right after the spawn, so an execution that dies before it takes the
+lease still uses up a start, and by the execution itself when it takes the
+lease (a carry-on to a newer seq, or a launcher that died after the spawn);
+a reservation never spawned counts nothing and is free again after 15 s
+untaken. Admission keeps the seq of the desired receipt it replaces in
+`receipts`, so a milestone-2 journal (which names only `desired.receipt`)
+loses no unsettled receipt's seq. The local executor marks an execution's processes with
 `SANDCASTLE_EXECUTION=<id>` and `SANDCASTLE_EXECUTION_OF=<data dir>` and finds
 them in `/proc` (Linux only); a milestone-2 lease is held by a live process
 with the arguments `converge … --data-dir <data> … --name <name>`; the `run/`
