@@ -69,3 +69,15 @@ unless corrected): token in `<data>/token`; default instance key `local`
 `sandcastle-fixtures`; container label `sandcastle-instance`; stack variables
 `TF_VAR_instance`, `TF_VAR_host`; results carry `schema`, phase timings in
 seconds; stateless JSON MCP responses; TLS deferred to real GitHub integration.
+
+Agent choices from milestone 2, not yet confirmed by the owner: the local
+token's actor is the first entry of `allow`; a server-generated request id is
+a UUID v4 in 32 hex digits; create/destroy answer `{name, seq, request_id}`;
+`list_stagings` answers `{stagings: [...]}` (MCP structured content is an
+object); a receipt also records `op`, `name`, `handle`, `refusal` and
+`superseded_by`; any failure to resolve a ref at admission (an unknown ref,
+also GitHub unreachable) rejects the receipt for good; a repeat of a request
+id still `received` waits up to 30 s; admission writes `observed` as the new
+seq's `converging` block (so `get` shows the pins at once) and the journal
+keeps `superseded: {seq: by}` for `wait`; the lease is `{execution: <random
+id>}` and never expires before milestone 3; Store keys hold no `.`.
