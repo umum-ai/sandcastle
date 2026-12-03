@@ -16,10 +16,15 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 
 ## Invariants
 
-- `sandcastle serve` keeps no staging state in memory: a command writes the
-  desired state to the Store and starts a `sandcastle converge` execution
-  through the Executor; `get` and `wait` read the Store. Killing `serve` loses
-  nothing.
+- `sandcastle serve` keeps no staging state in memory: a command writes its
+  receipt first, resolves every ref to a commit SHA (admission), then writes
+  the pinned desired state to the journal in the Store and starts a
+  `sandcastle converge` execution through the Executor; `get` and `wait` read
+  the Store. Killing `serve` loses nothing.
+- One execution per staging: an execution holds the staging's lease, re-reads
+  the journal between steps and restarts from the top on a newer command; the
+  latest command wins (PRD §7.3). Executions of different stagings run in
+  parallel.
 - The core sees the cloud only through the traits of PRD §8; the local adapter
   implements them with a filesystem store, child processes and `buildx` on the
   local Docker daemon.
