@@ -93,8 +93,9 @@ pub struct Desired {
     pub composition: BTreeMap<String, Pin>,
     /// The infra stack repository's commit SHA, pinned at admission.
     pub stack: Option<String>,
-    /// The request id of the command's receipt.
-    pub receipt: String,
+    /// The request id of the command's receipt; null in a journal written
+    /// before receipts existed (milestone 1).
+    pub receipt: Option<String>,
     /// Later milestone: always null.
     pub digests: Option<Value>,
 }
@@ -116,8 +117,11 @@ pub struct Lease {
 }
 
 /// `journal/<name>`: the whole in-flight state of one staging (PRD §7.2).
-/// Fields of later milestones are present and null.
+/// Fields of later milestones are present and null. Reads also take the
+/// milestone 1 shape `{desired: {seq, op, overrides}, result}` (PRD §10: the
+/// schema grows compatibly); the next write stores the current shape.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Journal {
     pub desired: Desired,
     pub observed: Observed,
@@ -129,6 +133,55 @@ pub struct Journal {
     pub watermark: Option<Value>,
     pub expires_at: Option<Value>,
     pub release: Option<Value>,
+}
+
+impl Serialize for Journal {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Journal::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Journal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = Value::deserialize(deserializer)?;
+        if value.get("observed").is_some() {
+            return Journal::deserialize(value).map_err(D::Error::custom);
+        }
+        #[derive(Deserialize)]
+        struct OldDesired {
+            seq: u64,
+            op: Op,
+        }
+        #[derive(Deserialize)]
+        struct Old {
+            desired: OldDesired,
+            result: ResultBlock,
+        }
+        let old = Old::deserialize(value).map_err(D::Error::custom)?;
+        Ok(Journal {
+            desired: Desired {
+                seq: old.desired.seq,
+                op: old.desired.op,
+                composition: old.result.composition.clone(),
+                stack: None,
+                receipt: None,
+                digests: None,
+            },
+            observed: Observed {
+                result: old.result,
+                step: None,
+                starts: None,
+            },
+            lease: None,
+            superseded: BTreeMap::new(),
+            applies: None,
+            bundles: None,
+            watermark: None,
+            expires_at: None,
+            release: None,
+        })
+    }
 }
 
 impl Journal {

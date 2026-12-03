@@ -119,11 +119,12 @@ impl Converge<'_> {
                 block.status = Status::Failed;
                 block.error = Some(failure);
             }
+            let receipt = desired.receipt.as_deref().unwrap_or_default();
             if block.status.is_terminal() && record(self.store, &block, None, true)? {
-                return ops::mark_done(self.store, &desired.receipt, &handle);
+                return ops::mark_done(self.store, receipt, &handle);
             }
             eprintln!("converge {name}: seq {} was superseded", desired.seq);
-            ops::mark_superseded(self.store, &desired.receipt, &handle, desired.seq + 1)?;
+            ops::mark_superseded(self.store, receipt, &handle, desired.seq + 1)?;
             journal = ops::load(self.store, name)?.context("the journal vanished")?;
         }
     }

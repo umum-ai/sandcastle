@@ -80,4 +80,11 @@ also GitHub unreachable) rejects the receipt for good; a repeat of a request
 id still `received` waits up to 30 s; admission writes `observed` as the new
 seq's `converging` block (so `get` shows the pins at once) and the journal
 keeps `superseded: {seq: by}` for `wait`; the lease is `{execution: <random
-id>}` and never expires before milestone 3; Store keys hold no `.`.
+id>}` and never expires before milestone 3; Store keys hold no `.`; the receipt
+is written before the name and overrides are checked, and a failed check
+rejects it like an unknown ref (its `requested` keeps a malformed override
+`svc` with ref `""`); admission starts an execution only when the journal it
+wrote holds no lease; a journal in milestone 1's shape `{desired, result}` is
+read as `observed` = its result, the pins taken from the result's
+composition, `receipt` null (only there), and is rewritten in the new shape
+by the next command.

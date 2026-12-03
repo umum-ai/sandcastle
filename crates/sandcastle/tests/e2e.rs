@@ -512,6 +512,10 @@ fn request_ids_make_commands_idempotent() {
         json!({ "name": "demo", "request_id": "create-1", "overrides": ["hello=feature"] }),
     );
     assert_eq!(first, again);
+    // Also with arguments that fail the checks: the id is settled first.
+    let invalid =
+        json!({ "name": "Demo", "request_id": "create-1", "overrides": ["old-service=main"] });
+    assert_eq!(stack.call("create_staging", invalid), first);
     assert_eq!(first["request_id"], "create-1");
     let seq = first["seq"].as_u64().unwrap();
     assert_eq!(stack.staging("demo")["seq"], seq);
@@ -523,6 +527,23 @@ fn request_ids_make_commands_idempotent() {
     assert_eq!(receipt["requested"], json!({}));
     assert_eq!(receipt["superseded_by"], Value::Null);
     assert_eq!(receipt["refusal"], Value::Null);
+
+    // A new command failing the checks with a valid id: one rejected receipt,
+    // the journal unchanged, the same refusal for a valid replay.
+    let journal = stack.data_dir().join("store/journal/demo");
+    let before = std::fs::read(&journal).unwrap();
+    let bad = json!({ "name": "demo", "request_id": "bad-1", "overrides": ["old-service=main"] });
+    let refused = stack.call_err("create_staging", bad);
+    assert!(refused.contains("unknown service"), "{refused}");
+    let again = stack.call_err(
+        "create_staging",
+        json!({ "name": "demo", "request_id": "bad-1" }),
+    );
+    assert_eq!(again, refused);
+    let receipt = stack.receipt("bad-1", "rejected");
+    assert_eq!(receipt["actor"], "sandcastle-dev");
+    assert_eq!(receipt["requested"], json!({ "old-service": "main" }));
+    assert_eq!(std::fs::read(&journal).unwrap(), before);
 
     // Two overlapping calls with one request id admit once.
     let twin = json!({ "name": "twin", "overrides": ["hello=feature"], "request_id": "twin-1" });
@@ -564,7 +585,7 @@ fn request_ids_make_commands_idempotent() {
     );
     stack.wait("twin", 2, 600);
     check_receipt(&stack.receipt(id, "done"), "down", "twin", 2);
-    let mut expected = vec!["create-1", "destroy-1", "twin-1", id];
+    let mut expected = vec!["bad-1", "create-1", "destroy-1", "twin-1", id];
     expected.sort();
     assert_eq!(stack.receipts(), expected);
 }
@@ -595,6 +616,10 @@ fn refs_are_pinned_at_admission() {
     stack.git(&["branch", "late", "main"]);
     assert_eq!(stack.sha("late"), main);
     assert_eq!(stack.call_err("create_staging", late), refused);
+    // Also with arguments that would fail the checks.
+    let invalid =
+        json!({ "name": "late", "overrides": ["old-service=main"], "request_id": "late-1" });
+    assert_eq!(stack.call_err("create_staging", invalid), refused);
     assert!(!journal.exists());
     assert_eq!(stack.receipt("late-1", "rejected")["refusal"], refused);
 
@@ -741,4 +766,33 @@ fn a_destroyed_name_is_created_again() {
     assert_eq!(waited["superseded_by"], Value::Null);
     assert_eq!(waited["result"]["seq"], second);
     assert_eq!(containers(stack.instance(), Some("demo")).len(), 1);
+}
+
+#[test]
+fn a_milestone_1_journal_stays_usable() {
+    let stack = Stack::up("legacy");
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    // The journal as milestone 1 wrote it: `{desired: {seq, op, overrides}, result}`.
+    let old = json!({
+        "desired": { "seq": seq, "op": "up", "overrides": {} },
+        "result": block,
+    });
+    let journal = stack.data_dir().join("store/journal/demo");
+    std::fs::write(&journal, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+
+    assert_eq!(stack.staging("demo"), block);
+    let waited = stack.wait_reply("demo", seq, 1);
+    assert_eq!(
+        (&waited["result"], &waited["superseded_by"]),
+        (&block, &Value::Null)
+    );
+    let listed = stack.list();
+    assert_eq!(listed[0]["seq"], seq, "{listed:#}");
+    assert_eq!(listed[0]["status"], "ready");
+
+    stack.destroy("demo", block["urls"]["hello"].as_str().unwrap());
+    assert_eq!(stack.staging("demo")["seq"], seq + 1);
+    assert_eq!(stack.list(), json!([]));
+    assert!(containers(stack.instance(), Some("demo")).is_empty());
 }

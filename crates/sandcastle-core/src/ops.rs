@@ -221,6 +221,9 @@ fn advance(
     fill: impl Fn(&mut Receipt),
 ) -> Result<()> {
     use ReceiptState::*;
+    if id.is_empty() {
+        return Ok(()); // a desired from a journal written before receipts
+    }
     cas(store, &receipt_key(id), |current: Option<Receipt>| {
         let Some(mut receipt) = current else {
             return Ok(None);
@@ -313,14 +316,15 @@ fn pin(config: &Config, github: &GitHub, overrides: &BTreeMap<String, String>) -
 /// CASes the journal to the next seq, keeping the lease and noting the
 /// desired it replaces as superseded if that had not reached its terminal
 /// status; then settles that one's receipt. A destroy without a journal is
-/// refused.
+/// refused. True with the handle when the written journal kept a lease: its
+/// holder picks the new seq up, so no execution is to be started.
 pub(crate) fn enter(
     store: &dyn Store,
     id: &str,
     name: &str,
     op: Op,
     pinned: Option<&Pinned>,
-) -> Result<Handle> {
+) -> Result<(Handle, bool)> {
     let mut replaced = None;
     let journal = update(store, name, |current| {
         let seq = current.as_ref().map_or(0, |j| j.desired.seq) + 1;
@@ -351,7 +355,7 @@ pub(crate) fn enter(
                 op,
                 composition,
                 stack,
-                receipt: id.into(),
+                receipt: Some(id.into()),
                 digests: None,
             },
             observed: Observed {
@@ -375,12 +379,17 @@ pub(crate) fn enter(
             name: name.into(),
             seq: previous.desired.seq,
         };
-        mark_superseded(store, &previous.desired.receipt, &handle, seq)?;
+        let receipt = previous.desired.receipt.as_deref().unwrap_or_default();
+        mark_superseded(store, receipt, &handle, seq)?;
     }
-    Ok(Handle {
-        name: name.into(),
-        seq,
-    })
+    let held = journal.lease.is_some();
+    Ok((
+        Handle {
+            name: name.into(),
+            seq,
+        },
+        held,
+    ))
 }
 
 /// Admission after the receipt is written: the journal, the receipt, an execution.
@@ -392,20 +401,22 @@ fn admit(
     op: Op,
     pinned: Option<&Pinned>,
 ) -> Result<Accepted> {
-    let handle = match enter(store, id, name, op, pinned) {
-        Ok(handle) => handle,
+    let (handle, held) = match enter(store, id, name, op, pinned) {
+        Ok(entered) => entered,
         Err(e) => match e.downcast::<Refusal>() {
             Ok(Refusal(refusal)) => return refuse(store, id, refusal),
             Err(e) => return Err(e),
         },
     };
     mark_admitted(store, id, &handle)?;
-    executor.start(&[
-        "--name".into(),
-        name.into(),
-        "--seq".into(),
-        handle.seq.to_string(),
-    ])?;
+    if !held {
+        executor.start(&[
+            "--name".into(),
+            name.into(),
+            "--seq".into(),
+            handle.seq.to_string(),
+        ])?;
+    }
     Ok(Accepted {
         handle,
         request_id: id.into(),
@@ -421,15 +432,27 @@ pub fn create(
     request: &Request,
 ) -> Result<Accepted> {
     let id = request_id(request.id.as_deref())?;
-    check_name(&request.name)?;
-    let overrides = parse_overrides(config, &request.overrides)?;
-    let receipt = new_receipt(request, Op::Up, overrides.clone());
+    let requested = request
+        .overrides
+        .iter()
+        .map(|item| {
+            let (service, git_ref) = item.split_once('=').unwrap_or((item, ""));
+            (service.to_string(), git_ref.to_string())
+        })
+        .collect();
+    let receipt = new_receipt(request, Op::Up, requested);
     if let Some(handle) = receive(store, &id, &receipt)? {
         return Ok(Accepted {
             handle,
             request_id: id,
         });
     }
+    let checked =
+        check_name(&request.name).and_then(|()| parse_overrides(config, &request.overrides));
+    let overrides = match checked {
+        Ok(overrides) => overrides,
+        Err(e) => return refuse(store, &id, format!("{e:#}")),
+    };
     let pinned = match pin(config, github, &overrides) {
         Ok(pinned) => pinned,
         Err(e) => return refuse(store, &id, format!("{e:#}")),
@@ -439,13 +462,15 @@ pub fn create(
 
 pub fn destroy(store: &dyn Store, executor: &dyn Executor, request: &Request) -> Result<Accepted> {
     let id = request_id(request.id.as_deref())?;
-    check_name(&request.name)?;
     let receipt = new_receipt(request, Op::Down, BTreeMap::new());
     if let Some(handle) = receive(store, &id, &receipt)? {
         return Ok(Accepted {
             handle,
             request_id: id,
         });
+    }
+    if let Err(e) = check_name(&request.name) {
+        return refuse(store, &id, format!("{e:#}"));
     }
     admit(store, executor, &id, &request.name, Op::Down, None)
 }
@@ -663,7 +688,7 @@ mod tests {
         );
         assert_eq!(
             enter(&store, "b", "demo", Op::Up, Some(&pinned("b"))).unwrap(),
-            handle(2)
+            (handle(2), true)
         );
         let a = state(&store, "a");
         assert_eq!(
@@ -677,6 +702,8 @@ mod tests {
             command(&store, &starts, "d", Op::Down, None).unwrap(),
             handle(3)
         );
+        // The lease is held: the holder picks the destroy up, nothing is started.
+        assert_eq!(starts.0.lock().unwrap().len(), 1);
         let b = state(&store, "b");
         assert_eq!(
             (b.state, b.handle.clone(), b.superseded_by),
@@ -757,5 +784,116 @@ mod tests {
         let journal = take_lease(&store, "demo", "next").unwrap().unwrap();
         assert_eq!(journal.desired.seq, 2);
         assert_eq!(starts.0.lock().unwrap().len(), 2);
+    }
+
+    fn config() -> Config {
+        Config::parse(
+            "version: 1\ncloud: {adapter: local}\nrepos: [o/infra, o/hello]\n\
+             stack: {repo: o/infra, path: stack}\n\
+             services: {hello: {repo: o/hello, build: {dockerfile: Dockerfile}}}\n",
+        )
+        .unwrap()
+    }
+
+    fn request(id: &str, name: &str, overrides: &[&str]) -> Request {
+        Request {
+            id: Some(id.into()),
+            actor: "sandcastle-dev".into(),
+            surface: "mcp".into(),
+            name: name.into(),
+            overrides: overrides.iter().map(|o| o.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_receipt_comes_before_every_check_of_the_arguments() {
+        let (store, starts, config) = (MemStore::default(), Starts::default(), config());
+        // Nothing here reaches GitHub: every call is settled by its receipt or its arguments.
+        let github = GitHub::new("http://127.0.0.1:9");
+        let create = |id: &str, name: &str, overrides: &[&str]| {
+            super::create(
+                &store,
+                &starts,
+                &github,
+                &config,
+                &request(id, name, overrides),
+            )
+        };
+        let accepted = command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        // An admitted id gives its handle, also for arguments that would fail.
+        assert_eq!(create("a", "demo", &["web=main"]).unwrap().handle, accepted);
+        assert_eq!(create("a", "Bad", &[]).unwrap().handle, accepted);
+
+        // A new id with bad arguments leaves one rejected receipt and no journal change.
+        let before = load(&store, "demo").unwrap();
+        let refused = create("bad", "demo", &["web=main", "hello"]).unwrap_err();
+        assert!(refused.is::<Refusal>(), "{refused:#}");
+        assert!(refused.to_string().contains("unknown service"), "{refused}");
+        let stored = state(&store, "bad");
+        assert_eq!(stored.state, Rejected);
+        assert_eq!(
+            stored.requested,
+            BTreeMap::from([("web".into(), "main".into()), ("hello".into(), "".into())])
+        );
+        // Its replay, with valid arguments now, gives the same refusal.
+        let again = create("bad", "demo", &[]).unwrap_err();
+        assert_eq!(again.to_string(), refused.to_string());
+        let down = |id: &str, name: &str| super::destroy(&store, &starts, &request(id, name, &[]));
+        let refused = down("bad-name", "Bad").unwrap_err();
+        assert!(refused.to_string().contains("invalid name"), "{refused}");
+        assert_eq!(state(&store, "bad-name").state, Rejected);
+        assert_eq!(
+            down("bad-name", "demo").unwrap_err().to_string(),
+            refused.to_string()
+        );
+        assert_eq!(load(&store, "demo").unwrap(), before);
+        assert_eq!(starts.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_milestone_1_journal_stays_usable() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        let mut block = ResultBlock::converging(
+            "demo",
+            4,
+            BTreeMap::from([(
+                "hello".into(),
+                Pin {
+                    requested: "main".into(),
+                    sha: Some("abc".into()),
+                },
+            )]),
+        );
+        block.status = Status::Ready;
+        block.urls.insert("hello".into(), "http://x".into());
+        let old = serde_json::json!({
+            "desired": { "seq": 4, "op": "up", "overrides": {} },
+            "result": block,
+        });
+        store
+            .put(&journal_key("demo"), &serde_json::to_vec(&old).unwrap(), 0)
+            .unwrap();
+
+        let reply = get(&store, "demo").unwrap();
+        assert_eq!((reply.result.clone(), reply.step), (block.clone(), None));
+        let (waited, over) = status(&store, "demo", Some(4)).unwrap();
+        assert_eq!(
+            (waited.result.seq, waited.superseded_by, over),
+            (4, None, true)
+        );
+        assert_eq!(list(&store).unwrap()[0].status, Status::Ready);
+
+        // The destroy admits at the next seq, starts an execution and keeps the pins.
+        assert_eq!(
+            command(&store, &starts, "d", Op::Down, None).unwrap(),
+            handle(5)
+        );
+        assert_eq!(starts.0.lock().unwrap().len(), 1);
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert_eq!(journal.desired.composition, block.composition);
+        assert!(journal.superseded.is_empty());
+        take_lease(&store, "demo", "holder").unwrap().unwrap();
+        assert!(finish(&store, Status::Destroyed));
+        assert!(list(&store).unwrap().is_empty());
     }
 }
