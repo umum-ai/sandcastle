@@ -45,6 +45,26 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 - Sandcastle never touches OpenTofu's state lock (until milestone 7): a whole
   process group killed takes its `tofu` with it, and the local backend's lock
   dies with that process.
+- Builds (PRD §9.3, from milestone 5): an image is keyed by the content it is
+  built from (the context's git tree, Dockerfile, target, build arguments,
+  builder version), never by the commit. `builds/<key>` names either a claim
+  (the claimant's execution and attempt, written create-if-absent) or a hit
+  (the image, written only after the build succeeded). A claim is taken over,
+  by a conditional write, only when the Executor says its execution is dead;
+  whoever needs a claimed key waits for it and never builds it twice. The
+  local adapter's image digest is the Docker image id (`sha256:…`), the
+  builder version the output of `buildx version`.
+- Bundles (PRD §9.4, from milestone 5): before apply, converge records in the
+  Store exactly what destroy and re-apply need (stack and service module files
+  as applied, tfvars, IaC binary and version); the journal's `bundles` names
+  the last good and the pending one. Destroy unpacks the recorded bundle into
+  a fresh directory and runs it against the staging's state; it never reads
+  the current branches or a working directory, except for a journal written
+  before bundles existed. It runs the IaC version the bundle names and fails
+  rather than run another one (downloading versions is later).
+- A destroyed staging leaves only its journal (with the `destroyed` result),
+  its receipts and the build index: no labelled resource, no state, no working
+  directory, no bundle of it.
 - The core sees the cloud only through the traits of PRD §8; the local adapter
   implements them with a filesystem store, child processes and `buildx` on the
   local Docker daemon.
