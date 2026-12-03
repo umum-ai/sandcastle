@@ -4,7 +4,7 @@ Status: draft 2, decision-complete · Owner: umum-ai · License: Apache-2.0
 
 This document is the goal of the build. Every decision needed to build the
 product is taken here; §17 lists the facts checked before the build and the
-is what was verified before the build and what it settled.
+decisions they settled.
 
 ## 1. Problem
 
