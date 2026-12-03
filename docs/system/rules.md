@@ -40,6 +40,12 @@ to a later milestone is present and `null`.
   containers) is keyed by `EPIC_ID` when it is set, so two stacks run side by
   side; every test keys what it creates by an id of its own, so tests run in
   parallel and with a stack up.
+- The Docker daemon is shared by every stack and test, and staging names repeat
+  across them (two stacks may each have a `demo`). So every resource a stack
+  creates carries, besides `sandcastle=<name>`, the key of the instance that
+  owns it (the stack's `EPIC_ID` or the test's id), in its label and in its
+  name; teardown verification and cleanup select by both, never by the staging
+  name alone.
 - A test leaves nothing running behind it, also when it fails.
 
 ## Never

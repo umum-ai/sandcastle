@@ -30,7 +30,9 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 - The stack contract (PRD §9.1) is the only thing sandcastle knows about a
   staging's infrastructure: inputs `name`, `images`, `refs`; output
   `sandcastle` with `urls` and `probes`; every resource labelled
-  `sandcastle=<name>`. Destroy is verified by that label.
+  `sandcastle=<name>`, plus the key of the owning instance, which reaches the
+  stack through the config's `env` (`TF_VAR_…`), not through new inputs.
+  Destroy is verified by both labels.
 
 ## The local instance
 
