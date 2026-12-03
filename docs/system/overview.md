@@ -47,7 +47,7 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   dies with that process.
 - Builds (PRD §9.3, from milestone 5): an image is keyed by the content it is
   built from (the context's git tree, Dockerfile, target, build arguments,
-  builder version), never by the commit. `builds/<key>` names either a claim
+  output kind, builder version), never by the commit. `builds/<key>` names either a claim
   (the claimant's execution and attempt, written create-if-absent) or a hit
   (the image, written only after the build succeeded). A claim is taken over,
   by a conditional write, only when the Executor says its execution is dead;
@@ -57,14 +57,20 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 - Bundles (PRD §9.4, from milestone 5): before apply, converge records in the
   Store exactly what destroy and re-apply need (stack and service module files
   as applied, tfvars, IaC binary and version); the journal's `bundles` names
-  the last good and the pending one. Destroy unpacks the recorded bundle into
-  a fresh directory and runs it against the staging's state; it never reads
+  the last good and the pending one. A command never drops those names;
+  pending becomes last good when its apply succeeds, and a failed pending
+  stays a destroy source until a later apply succeeds. A service module is
+  taken from the service's repository at its pinned SHA (config
+  `services.<svc>.module`) and laid out at `svc/<svc>` beside the stack, as
+  PRD §9.1 references it. Destroy unpacks the pending bundle, else the last
+  good one, into a fresh directory and runs it against the staging's state; it never reads
   the current branches or a working directory, except for a journal written
   before bundles existed. It runs the IaC version the bundle names and fails
   rather than run another one (downloading versions is later).
 - A destroyed staging leaves only its journal (with the `destroyed` result),
   its receipts and the build index: no labelled resource, no state, no working
-  directory, no bundle of it.
+  directory, no bundle of it. State is removed only after it was verified
+  empty.
 - The core sees the cloud only through the traits of PRD §8; the local adapter
   implements them with a filesystem store, child processes and `buildx` on the
   local Docker daemon.
