@@ -12,7 +12,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ServerCapabilities, ServerConfig};
+use rmcp::model::CallToolResult;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -193,16 +193,13 @@ impl Mcp {
     }
 }
 
-#[tool_handler]
-impl ServerHandler for Mcp {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "Sandcastle creates throwaway stagings. create_staging returns a handle at once; \
-             wait_staging on its seq returns the sandcastle-result/v1 block (status ready with \
-             urls, or failed with error.step, message and excerpt). destroy_staging tears it down.",
-        )
-    }
-}
+#[tool_handler(
+    name = "sandcastle",
+    instructions = "Sandcastle creates throwaway stagings. create_staging returns a handle at \
+        once; wait_staging on its seq returns the sandcastle-result/v1 block (status ready with \
+        urls, or failed with error.step, message and excerpt). destroy_staging tears it down."
+)]
+impl ServerHandler for Mcp {}
 
 #[cfg(test)]
 mod tests {
