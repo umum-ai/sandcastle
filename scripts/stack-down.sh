@@ -24,10 +24,26 @@ stop() {
   done
 }
 
+# The process groups of this instance's converge executions: every process
+# carrying SANDCASTLE_EXECUTION_OF=$DATA (a converge and its tofu/buildx), and
+# converges of milestone 2 by their arguments. A converge leads its group.
+converge_groups() {
+  local dir pid
+  for dir in /proc/[0-9]*; do
+    pid="${dir#/proc/}"
+    if tr '\0' '\n' <"$dir/environ" 2>/dev/null | grep -qxF "SANDCASTLE_EXECUTION_OF=$DATA" ||
+      tr '\0' ' ' <"$dir/cmdline" 2>/dev/null | grep -qF -- " converge --data-dir $DATA "; then
+      ps -o pgid= -p "$pid" 2>/dev/null || true
+    fi
+  done | tr -d ' ' | sort -u
+}
+
 if [ -d "$DATA" ]; then
   # serve first, so it starts nothing new; then executions; then GitHub.
   stop "$DATA/serve.pid"
-  stop "$DATA"/run/converge-*.pid
+  for group in $(converge_groups); do
+    kill -KILL -- "-$group" 2>/dev/null || true
+  done
   stop "$DATA/github.pid"
 fi
 

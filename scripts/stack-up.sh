@@ -4,6 +4,8 @@
 # EPIC_ID (default key `local`); safe to run again. Prints, one per line:
 # SANDCASTLE_REST_URL, SANDCASTLE_MCP_URL, SANDCASTLE_TOKEN,
 # SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR, SANDCASTLE_INSTANCE.
+# SANDCASTLE_RECONCILE_EVERY (seconds, default 3) is the reconciler tick of the
+# serve it starts; a serve already running keeps the tick it started with.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/instance.sh"
 cd "$ROOT"
@@ -97,7 +99,8 @@ fi
 
 if ! ours "$DATA/serve.pid"; then
   log "starting serve"
-  start serve "$BIN" serve --data-dir "$DATA" --instance "$KEY" --github-url "$GITHUB_URL"
+  start serve "$BIN" serve --data-dir "$DATA" --instance "$KEY" --github-url "$GITHUB_URL" \
+    --reconcile-every "${SANDCASTLE_RECONCILE_EVERY:-3}"
 fi
 wait_answer serve 200 /v1/health
 wait_answer serve 401 /mcp POST

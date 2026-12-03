@@ -3,6 +3,8 @@
 
 pub mod config;
 pub mod converge;
+pub mod fault;
 pub mod model;
 pub mod ops;
 pub mod provider;
+pub mod reconcile;

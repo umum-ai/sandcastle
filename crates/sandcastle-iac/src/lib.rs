@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -16,6 +16,9 @@ pub struct Failure {
 pub struct Tofu {
     binary: String,
     plugin_cache: PathBuf,
+    /// Called with the subcommand (`init`, `apply`, …) and the pid of each
+    /// tofu child once it runs, before it is waited for.
+    spawned: fn(&str, u32),
 }
 
 const EXCERPT_LINES: usize = 30;
@@ -41,7 +44,17 @@ impl Tofu {
         Ok(Tofu {
             binary,
             plugin_cache,
+            spawned: |_, _| {},
         })
+    }
+
+    /// Calls `hook` with the subcommand and the pid of each tofu child once
+    /// it runs (the kill points of fault injection).
+    pub fn on_spawn(self, hook: fn(&str, u32)) -> Tofu {
+        Tofu {
+            spawned: hook,
+            ..self
+        }
     }
 
     /// Writes the backend and the tfvars next to the stack's files in `dir`.
@@ -85,7 +98,11 @@ impl Tofu {
         env: &BTreeMap<String, String>,
         args: &[&str],
     ) -> Result<String, Failure> {
-        let output = Command::new(&self.binary)
+        let cannot = |e: std::io::Error| Failure {
+            message: format!("cannot run {}: {e}", self.binary),
+            excerpt: String::new(),
+        };
+        let child = Command::new(&self.binary)
             .arg(format!("-chdir={}", dir.display()))
             .arg(args[0])
             .arg("-no-color")
@@ -93,11 +110,13 @@ impl Tofu {
             .envs(env.iter().filter(|(key, _)| key.starts_with("TF_VAR_")))
             .env("TF_PLUGIN_CACHE_DIR", &self.plugin_cache)
             .env("TF_IN_AUTOMATION", "1")
-            .output()
-            .map_err(|e| Failure {
-                message: format!("cannot run {}: {e}", self.binary),
-                excerpt: String::new(),
-            })?;
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(cannot)?;
+        (self.spawned)(args[0], child.id());
+        let output = child.wait_with_output().map_err(cannot)?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         if output.status.success() {
             return Ok(stdout);

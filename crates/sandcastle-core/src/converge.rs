@@ -13,7 +13,8 @@ use sandcastle_iac::Tofu;
 use serde_json::{Value, json};
 
 use crate::config::Config;
-use crate::model::{Desired, Failure, Handle, Journal, Lease, Observed, Op, ResultBlock, Status};
+use crate::fault;
+use crate::model::{Desired, Failure, Handle, Journal, Observed, Op, ResultBlock, Status};
 use crate::ops;
 use crate::provider::{BuildRequest, Builder, Inventory, StateBackend, Store};
 
@@ -53,38 +54,51 @@ impl From<Failure> for Stop {
     }
 }
 
-/// Takes the lease for `me` if no execution holds it and the desired seq has
-/// no terminal status yet; the journal then. `None`: nothing for `me` to do.
-pub(crate) fn take_lease(store: &dyn Store, name: &str, me: &str) -> Result<Option<Journal>> {
-    ops::update(store, name, |current| {
-        Ok(current
-            .filter(|journal| journal.lease.is_none() && journal.needs_work())
-            .map(|journal| Journal {
-                lease: Some(Lease {
-                    execution: me.into(),
-                }),
-                ..journal
-            }))
-    })
+/// Takes the lease reserved for `me` (re-entrant) while the desired seq has
+/// no terminal status yet, counting this execution as a start of the desired
+/// seq the first time it takes it for that seq; the journal then. `None`:
+/// the lease is not `me`'s (its reservation was replaced, or it never was),
+/// or nothing is left to do (the lease is then released).
+pub(crate) fn take(store: &dyn Store, name: &str, me: &str) -> Result<Option<Journal>> {
+    let journal = ops::update(store, name, |current| {
+        let Some(mut journal) =
+            current.filter(|j| j.lease.as_ref().is_some_and(|l| l.execution == me))
+        else {
+            return Ok(None);
+        };
+        let seq = journal.desired.seq;
+        if !journal.needs_work() {
+            journal.lease = None;
+        } else if let Some(lease) = journal.lease.as_mut().filter(|l| l.counted != Some(seq)) {
+            lease.counted = Some(seq);
+            journal.observed.starts += 1;
+        }
+        Ok(Some(journal))
+    })?;
+    Ok(journal.filter(|j| j.lease.is_some()))
 }
 
 /// Writes `block` as observed, with the running step, while its seq is still
-/// desired; `finished` also releases the lease in the same write. False when
-/// a newer seq replaced it.
+/// desired and `me` holds the lease; `finished` also releases the lease in
+/// the same write. False when a newer seq replaced it or the lease is lost.
 pub(crate) fn record(
     store: &dyn Store,
+    me: &str,
     block: &ResultBlock,
     step: Option<&str>,
     finished: bool,
 ) -> Result<bool> {
     let written = ops::update(store, &block.name, |current| {
         Ok(current
-            .filter(|journal| journal.desired.seq == block.seq)
+            .filter(|journal| {
+                journal.desired.seq == block.seq
+                    && journal.lease.as_ref().is_some_and(|l| l.execution == me)
+            })
             .map(|journal| Journal {
                 observed: Observed {
                     result: block.clone(),
                     step: step.map(String::from),
-                    starts: None,
+                    starts: journal.observed.starts,
                 },
                 lease: if finished {
                     None
@@ -98,34 +112,40 @@ pub(crate) fn record(
 }
 
 impl Converge<'_> {
-    pub fn run(&self, name: &str) -> Result<()> {
-        let me = uuid::Uuid::new_v4().simple().to_string();
-        let Some(mut journal) = take_lease(self.store, name, &me)? else {
-            eprintln!("converge {name}: another execution holds it, or nothing is left to do");
-            return Ok(());
-        };
+    /// Runs as execution `me`, whose start was reserved in the journal.
+    pub fn run(&self, name: &str, me: &str) -> Result<()> {
         loop {
+            let Some(journal) = take(self.store, name, me)? else {
+                eprintln!("converge {name}: the lease is not {me}'s, or nothing is left to do");
+                return Ok(());
+            };
             let desired = journal.desired.clone();
             let handle = Handle {
                 name: name.into(),
                 seq: desired.seq,
             };
+            eprintln!(
+                "converge {name}: seq {} start {}",
+                desired.seq, journal.observed.starts
+            );
             let mut block = journal.observed.result.clone();
             let outcome = match desired.op {
-                Op::Up => self.up(name, &desired, &mut block),
-                Op::Down => self.down(name, &mut block),
+                Op::Up => self.up(name, me, &desired, &mut block),
+                Op::Down => self.down(name, me, &mut block),
             };
             if let Err(Stop::Failed(failure)) = outcome {
                 block.status = Status::Failed;
                 block.error = Some(failure);
             }
             let receipt = desired.receipt.as_deref().unwrap_or_default();
-            if block.status.is_terminal() && record(self.store, &block, None, true)? {
+            if block.status.is_terminal() && record(self.store, me, &block, None, true)? {
                 return ops::mark_done(self.store, receipt, &handle);
             }
-            eprintln!("converge {name}: seq {} was superseded", desired.seq);
-            ops::mark_superseded(self.store, receipt, &handle, desired.seq + 1)?;
-            journal = ops::load(self.store, name)?.context("the journal vanished")?;
+            let now = ops::load(self.store, name)?.context("the journal vanished")?;
+            if now.desired.seq > desired.seq {
+                eprintln!("converge {name}: seq {} was superseded", desired.seq);
+                ops::mark_superseded(self.store, receipt, &handle, desired.seq + 1)?;
+            }
         }
     }
 
@@ -133,11 +153,12 @@ impl Converge<'_> {
     /// notes its duration.
     fn step<T>(
         &self,
+        me: &str,
         block: &mut ResultBlock,
         step: &str,
         body: impl FnOnce(&mut ResultBlock) -> Result<T, Failure>,
     ) -> Result<T, Stop> {
-        match record(self.store, block, Some(step), false) {
+        match record(self.store, me, block, Some(step), false) {
             Ok(true) => {}
             Ok(false) => return Err(Stop::Superseded),
             Err(e) => return Err(fail(step, format!("cannot record progress: {e:#}"), None).into()),
@@ -160,7 +181,13 @@ impl Converge<'_> {
     }
 
     /// Builds, applies and probes the composition pinned at admission.
-    fn up(&self, name: &str, desired: &Desired, block: &mut ResultBlock) -> Result<(), Stop> {
+    fn up(
+        &self,
+        name: &str,
+        me: &str,
+        desired: &Desired,
+        block: &mut ResultBlock,
+    ) -> Result<(), Stop> {
         let config = self.config;
         let refs: BTreeMap<String, String> = desired
             .composition
@@ -170,7 +197,7 @@ impl Converge<'_> {
         let stack_sha = desired.stack.clone().unwrap_or_default();
 
         let src = self.staging_dir(name).join("src");
-        let images = self.step(block, "build", |_| {
+        let images = self.step(me, block, "build", |_| {
             let mut images = BTreeMap::new();
             for (service, spec) in &config.services {
                 let context = src.join(service);
@@ -196,7 +223,7 @@ impl Converge<'_> {
         })?;
 
         let dir = self.stack_dir(name);
-        let output = self.step(block, "apply", |_| {
+        let output = self.step(me, block, "apply", |_| {
             checkout(
                 self.github,
                 &config.stack.repo,
@@ -217,7 +244,8 @@ impl Converge<'_> {
         })?;
         block.urls = serde_json::from_value(output["urls"].clone()).unwrap_or_default();
 
-        self.step(block, "probe", |_| {
+        self.step(me, block, "probe", |_| {
+            fault::point("probe", None);
             for probe in output["probes"].as_array().into_iter().flatten() {
                 probe_until_healthy(probe)?;
             }
@@ -227,9 +255,9 @@ impl Converge<'_> {
         Ok(())
     }
 
-    fn down(&self, name: &str, block: &mut ResultBlock) -> Result<(), Stop> {
+    fn down(&self, name: &str, me: &str, block: &mut ResultBlock) -> Result<(), Stop> {
         let dir = self.stack_dir(name);
-        self.step(block, "destroy", |_| {
+        self.step(me, block, "destroy", |_| {
             if dir.exists() {
                 self.tofu
                     .destroy(&dir, &self.config.env)

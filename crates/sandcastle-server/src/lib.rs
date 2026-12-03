@@ -19,8 +19,8 @@ use rmcp::transport::streamable_http_server::{
 };
 use rmcp::{ErrorData, ServerHandler, tool, tool_handler, tool_router};
 use sandcastle_core::config::Config;
-use sandcastle_core::ops;
 use sandcastle_core::provider::{Executor, Store};
+use sandcastle_core::{ops, reconcile};
 use serde::Deserialize;
 
 /// The longest `wait_staging` may block (PRD §6.1).
@@ -37,6 +37,19 @@ pub struct App {
     pub actor: String,
     /// Base URL of the GitHub REST API, for admission.
     pub github_url: String,
+}
+
+impl App {
+    /// One reconciler pass (PRD §7.5) over this instance's Store.
+    pub fn reconcile(&self) -> anyhow::Result<reconcile::Report> {
+        let github = sandcastle_github::GitHub::new(&self.github_url);
+        reconcile::pass(
+            self.store.as_ref(),
+            self.executor.as_ref(),
+            &github,
+            &self.config,
+        )
+    }
 }
 
 pub async fn serve(listener: tokio::net::TcpListener, app: Arc<App>) -> std::io::Result<()> {
@@ -198,13 +211,23 @@ impl Mcp {
         Parameters(args): Parameters<DestroyArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let request = self.request(args.request_id, args.name, vec![]);
-        self.blocking(move |app| ops::destroy(app.store.as_ref(), app.executor.as_ref(), &request))
-            .await
+        self.blocking(move |app| {
+            let github = sandcastle_github::GitHub::new(&app.github_url);
+            ops::destroy(
+                app.store.as_ref(),
+                app.executor.as_ref(),
+                &github,
+                &app.config,
+                &request,
+            )
+        })
+        .await
     }
 
     #[tool(
         description = "The current state of a staging: {result: the sandcastle-result/v1 \
-        block, step: the step running now or null, superseded_by: null}."
+        block, step: the step running now or null, starts: the executions started for its \
+        seq, superseded_by: null}."
     )]
     async fn get_staging(
         &self,
@@ -217,7 +240,7 @@ impl Mcp {
     #[tool(
         description = "Wait until the run of a handle's seq is terminal (ready, failed, \
         destroyed), a newer command replaced it, or the timeout passes. Returns {result: the \
-        current sandcastle-result/v1 block, step, superseded_by: the seq that replaced this \
+        current sandcastle-result/v1 block, step, starts, superseded_by: the seq that replaced this \
         one before it finished, or null}."
     )]
     async fn wait_staging(

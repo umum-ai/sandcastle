@@ -106,14 +106,44 @@ pub struct Observed {
     #[serde(flatten)]
     pub result: ResultBlock,
     pub step: Option<String>,
-    /// Later milestone: always null.
-    pub starts: Option<Value>,
+    /// Executions spawned for `seq` (each counted by the execution itself
+    /// when it takes the lease); a new command starts a fresh count. Null in
+    /// a journal of milestones 1–2 reads as 0.
+    #[serde(default, deserialize_with = "null_default")]
+    pub starts: u64,
 }
 
-/// The execution holding a staging.
+/// `null` (or absent, with `#[serde(default)]`) reads as the default.
+fn null_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+/// The execution holding a staging, reserved in the journal before its
+/// process is spawned (PRD §7.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Lease {
     pub execution: String,
+    /// When the start was reserved, in milliseconds since the Unix epoch;
+    /// null only in a lease of milestone 2 (no link to its process).
+    #[serde(default)]
+    pub reserved_ms: Option<u64>,
+    /// The seq whose start the execution counted when it took the lease;
+    /// null while it is reserved and not yet taken.
+    #[serde(default)]
+    pub counted: Option<u64>,
+}
+
+impl Lease {
+    /// A start reserved for `execution` now, not yet taken.
+    pub fn reserved(execution: &str, now_ms: u64) -> Lease {
+        Lease {
+            execution: execution.into(),
+            reserved_ms: Some(now_ms),
+            counted: None,
+        }
+    }
 }
 
 /// `journal/<name>`: the whole in-flight state of one staging (PRD §7.2).
@@ -128,6 +158,12 @@ pub struct Journal {
     pub lease: Option<Lease>,
     /// Seq → the seq that replaced it before it reached its terminal status.
     pub superseded: BTreeMap<u64, u64>,
+    /// Seq → the request id of the receipt that entered the journal at it:
+    /// what a resumed receipt is settled by, also once a later command won.
+    /// Absent in journals of milestones 1–2 (only `desired.receipt` is known).
+    #[serde(default)]
+    pub receipts: BTreeMap<u64, String>,
+    /// Milestone 7: always null.
     pub applies: Option<Value>,
     pub bundles: Option<Value>,
     pub watermark: Option<Value>,
@@ -171,10 +207,11 @@ impl<'de> Deserialize<'de> for Journal {
             observed: Observed {
                 result: old.result,
                 step: None,
-                starts: None,
+                starts: 0,
             },
             lease: None,
             superseded: BTreeMap::new(),
+            receipts: BTreeMap::new(),
             applies: None,
             bundles: None,
             watermark: None,
@@ -189,6 +226,17 @@ impl Journal {
     pub fn needs_work(&self) -> bool {
         let block = &self.observed.result;
         !(block.seq == self.desired.seq && block.status.is_terminal())
+    }
+
+    /// The seq at which the receipt `id` entered this journal, if it did.
+    pub fn seq_of(&self, id: &str) -> Option<u64> {
+        if self.desired.receipt.as_deref() == Some(id) {
+            return Some(self.desired.seq);
+        }
+        self.receipts
+            .iter()
+            .find(|(_, receipt)| *receipt == id)
+            .map(|(seq, _)| *seq)
     }
 }
 
@@ -208,6 +256,16 @@ pub enum ReceiptState {
     Done,
 }
 
+/// What admission pinned for a create; empty for a destroy.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pinned {
+    pub composition: BTreeMap<String, Pin>,
+    /// The infra stack repository's commit SHA.
+    pub stack: Option<String>,
+    /// Seconds the resolve took.
+    pub resolve: Option<f64>,
+}
+
 /// `receipts/<request-id>`: one per command, written first (PRD §7.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Receipt {
@@ -220,6 +278,18 @@ pub struct Receipt {
     pub name: String,
     /// Service → ref as the command asked for it.
     pub requested: BTreeMap<String, String>,
+    /// The overrides exactly as given, so a resume checks what the original
+    /// call checked; absent in receipts of milestone 2 (rebuilt from
+    /// `requested`).
+    #[serde(default)]
+    pub overrides: Option<Vec<String>>,
+    /// The decision to admit, recorded (by a conditional write while
+    /// `received`) before the journal is written: what a create pinned, empty
+    /// for a destroy. Whoever resumes the receipt follows it; a refusal is
+    /// recorded instead as `rejected`. Absent until decided, and in receipts
+    /// of milestone 2.
+    #[serde(default)]
+    pub pinned: Option<Pinned>,
     pub issued_at: String,
     pub state: ReceiptState,
     /// Once admitted (or settled).
@@ -237,5 +307,7 @@ pub struct Receipt {
 pub struct Reply {
     pub result: ResultBlock,
     pub step: Option<String>,
+    /// Executions started for the current seq.
+    pub starts: u64,
     pub superseded_by: Option<u64>,
 }

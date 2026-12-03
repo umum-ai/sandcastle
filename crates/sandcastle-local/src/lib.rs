@@ -20,9 +20,15 @@ use sandcastle_core::provider::{
 /// The Docker label carrying the owning instance's key, beside `sandcastle=<name>`.
 pub const INSTANCE_LABEL: &str = "sandcastle-instance";
 
-/// Filesystem store: one file per key, its generation in `<key>.gen`, writes
-/// by atomic rename under an exclusive lock on `<key>.lock`. Keys hold no
-/// `.`, so no key is ever one of these side files.
+/// Filesystem store. A key is a symbolic link to `<key>.<generation>`, the
+/// file holding its value: a write puts the value in the next generation's
+/// file, then swaps the link by an atomic rename, under an exclusive lock on
+/// `<key>.lock` (which dies with its writer). Value and generation change in
+/// that one rename, so a writer killed at any point leaves the key as it was
+/// or as written, never a value under a stale generation. Keys hold no `.`,
+/// so no key is ever a side file. A key of milestones 1–2 (a plain file, its
+/// generation in `<key>.gen`) is read as such and becomes a link at its next
+/// write.
 pub struct FsStore {
     root: PathBuf,
 }
@@ -59,46 +65,81 @@ fn sibling(path: &Path, extension: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn read_generation(path: &Path) -> Result<u64> {
-    match std::fs::read_to_string(sibling(path, "gen")) {
-        Ok(text) => Ok(text.trim().parse()?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+/// The generation of the value at `path` and the file holding it; `None`
+/// when the key is absent.
+fn current(path: &Path) -> Result<Option<(u64, PathBuf)>> {
+    match std::fs::read_link(path) {
+        Ok(target) => {
+            let generation = target
+                .extension()
+                .and_then(|ext| ext.to_str()?.parse().ok())
+                .with_context(|| {
+                    format!("store link {} -> {}", path.display(), target.display())
+                })?;
+            Ok(Some((generation, path.with_file_name(target))))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        // A plain file: a key of milestones 1–2.
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+            let generation = match std::fs::read_to_string(sibling(path, "gen")) {
+                Ok(text) => text.trim().parse()?,
+                // Its writer died between the value and its first generation.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 1,
+                Err(e) => return Err(e.into()),
+            };
+            Ok(Some((generation, path.to_path_buf())))
+        }
         Err(e) => Err(e.into()),
     }
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = sibling(path, "tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
 }
 
 impl Store for FsStore {
     fn get(&self, key: &str) -> Result<Option<(Vec<u8>, u64)>> {
         let path = self.path(key)?;
-        if !path.exists() {
-            return Ok(None);
+        loop {
+            let Some((generation, file)) = current(&path)? else {
+                return Ok(None);
+            };
+            if file == path {
+                // A plain file: its writer changed value and `.gen` apart.
+                let lock = Self::lock(&path)?;
+                lock.lock_shared()?;
+                if let Some((generation, _)) = current(&path)?.filter(|(_, f)| *f == path) {
+                    return Ok(Some((std::fs::read(&path)?, generation)));
+                }
+                continue;
+            }
+            match std::fs::read(&file) {
+                Ok(bytes) => return Ok(Some((bytes, generation))),
+                // A write in between removed the file read: read again.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
         }
-        let lock = Self::lock(&path)?;
-        lock.lock_shared()?;
-        let generation = read_generation(&path)?;
-        Ok(Some((std::fs::read(&path)?, generation)))
     }
 
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64> {
         let path = self.path(key)?;
         let lock = Self::lock(&path)?;
         lock.lock()?;
-        if read_generation(&path)? != if_generation {
+        let before = current(&path)?;
+        if before.as_ref().map_or(0, |(generation, _)| *generation) != if_generation {
             return Err(Conflict.into());
         }
-        write_atomic(&path, value)?;
-        write_atomic(
-            &sibling(&path, "gen"),
-            (if_generation + 1).to_string().as_bytes(),
-        )?;
-        Ok(if_generation + 1)
+        let next = if_generation + 1;
+        let file = sibling(&path, &next.to_string());
+        let mut out = File::create(&file)?;
+        std::io::Write::write_all(&mut out, value)?;
+        out.sync_all()?;
+        let link = sibling(&path, "link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(file.file_name().context("store file name")?, &link)?;
+        std::fs::rename(&link, &path)?;
+        if let Some((_, old)) = before.filter(|(_, old)| *old != path) {
+            let _ = std::fs::remove_file(old);
+        }
+        let _ = std::fs::remove_file(sibling(&path, "gen"));
+        Ok(next)
     }
 
     fn list(&self, dir: &str) -> Result<Vec<String>> {
@@ -111,7 +152,8 @@ impl Store for FsStore {
         for entry in entries {
             let entry = entry?;
             let part = entry.file_name().to_string_lossy().into_owned();
-            if !part.contains('.') && entry.file_type()?.is_file() {
+            let kind = entry.file_type()?;
+            if !part.contains('.') && (kind.is_symlink() || kind.is_file()) {
                 keys.push(format!("{dir}/{part}"));
             }
         }
@@ -120,20 +162,60 @@ impl Store for FsStore {
     }
 }
 
-/// Starts `sandcastle converge` as a child process in its own process group,
-/// so it outlives `serve`. Its pid goes to `<run>/converge-<pid>.pid` while it
-/// runs, its output to `<logs>/`.
+/// The environment variable naming the execution a process belongs to; every
+/// process of an execution inherits it from the converge.
+pub const EXECUTION_ENV: &str = "SANDCASTLE_EXECUTION";
+/// The environment variable naming the data directory of the instance an
+/// execution belongs to (`stack-down` finds the executions by it).
+pub const DATA_DIR_ENV: &str = "SANDCASTLE_EXECUTION_OF";
+
+/// The pids of the processes for which `test(cmdline, environ)` holds; the
+/// fields are `\0`-separated as in `/proc`. Processes gone, not ours
+/// (unreadable) or zombies (empty) are skipped.
+// shortcut: reads /proc, so Linux only; read `ps -E` output when the local adapter supports macOS.
+pub fn processes(test: impl Fn(&[u8], &[u8]) -> bool) -> Result<Vec<u32>> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").context("list /proc")? {
+        let entry = entry?;
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        let (Ok(cmdline), Ok(environ)) = (
+            std::fs::read(entry.path().join("cmdline")),
+            std::fs::read(entry.path().join("environ")),
+        ) else {
+            continue;
+        };
+        if !cmdline.is_empty() && test(&cmdline, &environ) {
+            found.push(pid);
+        }
+    }
+    Ok(found)
+}
+
+fn fields(bytes: &[u8]) -> Vec<&[u8]> {
+    bytes.split(|b| *b == 0).collect()
+}
+
+/// Starts `sandcastle converge` as a child process in its own process group
+/// (so it outlives `serve`, and its pid is its group's id), with
+/// `SANDCASTLE_EXECUTION=<execution>` and `SANDCASTLE_EXECUTION_OF=<data>` in
+/// its environment, which its descendants (`tofu`, `buildx`) inherit; its
+/// output goes to `<logs>/converge-<name>-<seq>-<execution>.log`. An
+/// execution is alive while any process carrying its marker lives: nothing is
+/// recorded by the launcher, so a launcher that died, a restarted `serve` or a
+/// reused pid change nothing.
 pub struct ChildExecutor {
     pub exe: PathBuf,
-    /// Arguments every execution gets after `converge` (data dir, instance, …).
+    /// Arguments every execution gets after `converge`: `--data-dir <data>`
+    /// first, then the instance and the GitHub URL.
     pub base_args: Vec<String>,
-    pub run: PathBuf,
+    pub data_dir: PathBuf,
     pub logs: PathBuf,
 }
 
 impl Executor for ChildExecutor {
-    fn start(&self, args: &[String]) -> Result<()> {
-        std::fs::create_dir_all(&self.run)?;
+    fn start(&self, execution: &str, args: &[String]) -> Result<()> {
         std::fs::create_dir_all(&self.logs)?;
         let label: Vec<&str> = args
             .iter()
@@ -145,20 +227,38 @@ impl Executor for ChildExecutor {
             .arg("converge")
             .args(&self.base_args)
             .args(args)
+            .env(EXECUTION_ENV, execution)
+            .env(DATA_DIR_ENV, &self.data_dir)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
             .process_group(0)
             .spawn()
             .with_context(|| format!("start {}", self.exe.display()))?;
-        let pid_file = self.run.join(format!("converge-{}.pid", child.id()));
-        std::fs::write(&pid_file, child.id().to_string())?;
         // Reap it while we live; if we die first, init does.
         std::thread::spawn(move || {
             let _ = child.wait();
-            let _ = std::fs::remove_file(pid_file);
         });
         Ok(())
+    }
+
+    fn alive(&self, execution: &str) -> Result<bool> {
+        let marker = format!("{EXECUTION_ENV}={execution}");
+        Ok(!processes(|_, environ| fields(environ).contains(&marker.as_bytes()))?.is_empty())
+    }
+
+    fn converging(&self, name: &str) -> Result<bool> {
+        let data_dir = self.data_dir.to_string_lossy();
+        let pairs = [
+            ["--data-dir".as_bytes(), data_dir.as_bytes()],
+            ["--name".as_bytes(), name.as_bytes()],
+        ];
+        Ok(!processes(|cmdline, _| {
+            let args = fields(cmdline);
+            args.contains(&b"converge".as_slice())
+                && pairs.iter().all(|pair| args.windows(2).any(|w| w == pair))
+        })?
+        .is_empty())
     }
 }
 
@@ -190,13 +290,19 @@ impl Builder for BuildxBuilder {
         if let Some(target) = &request.target {
             command.args(["--target", target]);
         }
-        let output = command
+        let cannot = |e: std::io::Error| BuildFailure {
+            message: format!("cannot run {}: {e}", self.binary),
+            excerpt: String::new(),
+        };
+        let child = command
             .arg(&request.context)
-            .output()
-            .map_err(|e| BuildFailure {
-                message: format!("cannot run {}: {e}", self.binary),
-                excerpt: String::new(),
-            })?;
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(cannot)?;
+        sandcastle_core::fault::point("build", Some(child.id()));
+        let output = child.wait_with_output().map_err(cannot)?;
         let log = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),
@@ -362,5 +468,129 @@ mod tests {
         assert_eq!(store.list("journal").unwrap(), ["journal/a", "journal/b"]);
         assert_eq!(store.list("receipts").unwrap(), ["receipts/x"]);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_writer_killed_mid_write_leaves_the_conditional_write_holding() {
+        let root = std::env::temp_dir().join(format!("sandcastle-crash-{}", std::process::id()));
+        let store = FsStore::new(root.clone());
+        assert_eq!(store.put("journal/a", b"one", 0).unwrap(), 1);
+        // A writer died after writing generation 2's value, before the swap.
+        std::fs::write(root.join("journal/a.2"), b"half").unwrap();
+        std::fs::write(root.join("journal/a.link"), b"").unwrap();
+        assert_eq!(store.get("journal/a").unwrap(), Some((b"one".to_vec(), 1)));
+        assert_eq!(store.list("journal").unwrap(), ["journal/a"]);
+        // The next writer completes generation 2; a stale write on 1 fails.
+        assert_eq!(store.put("journal/a", b"two", 1).unwrap(), 2);
+        assert!(
+            store
+                .put("journal/a", b"stale", 1)
+                .unwrap_err()
+                .is::<Conflict>()
+        );
+        assert_eq!(store.get("journal/a").unwrap(), Some((b"two".to_vec(), 2)));
+        assert!(!root.join("journal/a.1").exists());
+        // A create that died before its swap left no key: it can be created once.
+        std::fs::write(root.join("journal/b.1"), b"half").unwrap();
+        assert_eq!(store.get("journal/b").unwrap(), None);
+        assert_eq!(store.put("journal/b", b"b", 0).unwrap(), 1);
+        assert!(
+            store
+                .put("journal/b", b"again", 0)
+                .unwrap_err()
+                .is::<Conflict>()
+        );
+        // The path of a key reads as its plain JSON value.
+        assert_eq!(std::fs::read(root.join("journal/b")).unwrap(), b"b");
+        // A key of milestones 1-2 (plain file + `.gen`) keeps its generation.
+        std::fs::write(root.join("journal/old"), b"old").unwrap();
+        std::fs::write(root.join("journal/old.gen"), b"4").unwrap();
+        assert_eq!(
+            store.get("journal/old").unwrap(),
+            Some((b"old".to_vec(), 4))
+        );
+        assert!(
+            store
+                .put("journal/old", b"x", 3)
+                .unwrap_err()
+                .is::<Conflict>()
+        );
+        assert_eq!(store.put("journal/old", b"new", 4).unwrap(), 5);
+        assert_eq!(
+            store.get("journal/old").unwrap(),
+            Some((b"new".to_vec(), 5))
+        );
+        assert!(!root.join("journal/old.gen").exists());
+        assert_eq!(
+            store.list("journal").unwrap(),
+            ["journal/a", "journal/b", "journal/old"]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn executor(data_dir: &str) -> ChildExecutor {
+        ChildExecutor {
+            exe: "/bin/true".into(),
+            base_args: vec![],
+            data_dir: data_dir.into(),
+            logs: std::env::temp_dir(),
+        }
+    }
+
+    /// Kills the process group `pid` leads, reaps it and waits (bounded)
+    /// until `gone` holds.
+    fn kill_group(mut child: std::process::Child, gone: impl Fn() -> bool) {
+        let group = format!("-{}", child.id());
+        assert!(
+            Command::new("kill")
+                .args(["-KILL", "--", &group])
+                .status()
+                .unwrap()
+                .success()
+        );
+        child.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !gone() {
+            assert!(Instant::now() < deadline, "still alive");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn an_execution_is_alive_while_a_process_carries_its_marker() {
+        let execution = format!("t{}-alive", std::process::id());
+        // Started by nobody this adapter knows; no pid record anywhere.
+        let child = Command::new("sh")
+            .args(["-c", "sleep 60 & wait"])
+            .env(EXECUTION_ENV, &execution)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let executor = executor("/nowhere");
+        assert!(executor.alive(&execution).unwrap());
+        assert!(!executor.alive(&format!("{execution}-other")).unwrap());
+        kill_group(child, || !executor.alive(&execution).unwrap());
+    }
+
+    #[test]
+    fn a_live_legacy_converge_without_a_pid_file_holds_a_milestone_2_lease() {
+        let data = format!("/tmp/sandcastle-legacy-{}", std::process::id());
+        // The arguments milestone 2 gave a converge, and no marker in its environment.
+        let child = Command::new("sh")
+            .args(["-c", "sleep 60; true", "converge", "--data-dir", &data])
+            .args(["--instance", "k", "--github-url", "http://x"])
+            .args(["--name", "demo", "--seq", "3"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let ours = executor(&data);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ours.converging("demo").unwrap() {
+            assert!(Instant::now() < deadline, "the legacy converge is not seen");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!ours.converging("other").unwrap());
+        assert!(!executor("/tmp/elsewhere").converging("demo").unwrap());
+        kill_group(child, || !ours.converging("demo").unwrap());
     }
 }

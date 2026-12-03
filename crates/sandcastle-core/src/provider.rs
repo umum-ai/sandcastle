@@ -29,9 +29,16 @@ pub trait Store: Send + Sync {
 }
 
 pub trait Executor: Send + Sync {
-    /// Starts one `sandcastle converge` execution with these arguments; returns
-    /// once it is started, not when it ends.
-    fn start(&self, args: &[String]) -> Result<()>;
+    /// Starts the execution `execution` of `sandcastle converge` with these
+    /// arguments; returns once it is spawned, not when it ends.
+    fn start(&self, execution: &str, args: &[String]) -> Result<()>;
+    /// True while any process of the execution lives (the converge or a
+    /// descendant of it); false once it ended or if it never started.
+    fn alive(&self, execution: &str) -> Result<bool>;
+    /// True while a converge process of this instance for staging `name`
+    /// lives, found from the process itself: what holds a lease of
+    /// milestone 2, which names no process.
+    fn converging(&self, name: &str) -> Result<bool>;
 }
 
 pub struct BuildRequest {
@@ -105,13 +112,50 @@ pub(crate) mod mem {
         }
     }
 
+    /// Records the starts (execution, arguments); an execution is alive while
+    /// it is in `live` (and `converging` answers for every name).
     #[derive(Default)]
-    pub struct Starts(pub Mutex<Vec<Vec<String>>>);
+    pub struct Starts {
+        pub started: Mutex<Vec<(String, Vec<String>)>>,
+        pub live: Mutex<std::collections::BTreeSet<String>>,
+        pub converging: Mutex<bool>,
+    }
+
+    impl Starts {
+        pub fn count(&self) -> usize {
+            self.started.lock().unwrap().len()
+        }
+
+        /// The execution id of the last start.
+        pub fn last(&self) -> String {
+            self.started.lock().unwrap().last().unwrap().0.clone()
+        }
+
+        pub fn set_alive(&self, execution: &str, alive: bool) {
+            let mut live = self.live.lock().unwrap();
+            if alive {
+                live.insert(execution.into());
+            } else {
+                live.remove(execution);
+            }
+        }
+    }
 
     impl Executor for Starts {
-        fn start(&self, args: &[String]) -> Result<()> {
-            self.0.lock().unwrap().push(args.to_vec());
+        fn start(&self, execution: &str, args: &[String]) -> Result<()> {
+            self.started
+                .lock()
+                .unwrap()
+                .push((execution.into(), args.to_vec()));
             Ok(())
+        }
+
+        fn alive(&self, execution: &str) -> Result<bool> {
+            Ok(self.live.lock().unwrap().contains(execution))
+        }
+
+        fn converging(&self, _name: &str) -> Result<bool> {
+            Ok(*self.converging.lock().unwrap())
         }
     }
 }

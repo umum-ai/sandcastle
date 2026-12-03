@@ -1,16 +1,17 @@
-//! The `sandcastle` binary: `serve`, `converge`, and the local pieces
-//! `stack-up` and the tests start (`fake-github`, `published-host`).
+//! The `sandcastle` binary: `serve`, `converge`, `reconcile`, and the local
+//! pieces `stack-up` and the tests start (`fake-github`, `published-host`).
 //!
 //! Data directory layout: `config.yaml` (PRD §12), `token` (the bearer token
 //! `/mcp` accepts), `store/` (`journal/<name>`, `receipts/<request-id>`),
 //! `state/` (tofu state), `work/` (checkouts and tofu working directories),
-//! `run/` (pids of live executions), `logs/`,
+//! `logs/`, `faults/` (armed kill points, debug builds only),
 //! `github/` (the fake GitHub's repositories), `serve.addr` and `github.addr`
 //! (where each listens, written once it answers).
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand};
@@ -62,6 +63,34 @@ impl Instance {
     fn store(&self) -> FsStore {
         FsStore::new(self.data_dir.join("store"))
     }
+
+    /// Starts converge executions as child processes of this binary.
+    fn executor(&self) -> Result<ChildExecutor> {
+        Ok(ChildExecutor {
+            exe: std::env::current_exe()?,
+            base_args: self.base_args(),
+            data_dir: self.data_dir.clone(),
+            logs: self.data_dir.join("logs"),
+        })
+    }
+
+    /// The pieces a reconciler pass needs.
+    fn app(&self, token: String) -> Result<sandcastle_server::App> {
+        let config = self.config()?;
+        let actor = config
+            .allow
+            .first()
+            .cloned()
+            .context("the config's `allow` names no account for the token")?;
+        Ok(sandcastle_server::App {
+            store: Box::new(self.store()),
+            executor: Box::new(self.executor()?),
+            config,
+            token,
+            actor,
+            github_url: self.github_url.clone(),
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -72,9 +101,13 @@ enum Cmd {
         instance: Instance,
         #[arg(long, default_value = "127.0.0.1:0")]
         listen: SocketAddr,
+        /// Seconds between reconciler passes; one also runs at start.
+        #[arg(long, default_value_t = 300)]
+        reconcile_every: u64,
     },
     /// Run one converge execution for a staging, started for a seq (any
-    /// newer desired seq is converged too).
+    /// newer desired seq is converged too) as the execution its start
+    /// reserved.
     Converge {
         #[command(flatten)]
         instance: Instance,
@@ -82,6 +115,16 @@ enum Cmd {
         name: String,
         #[arg(long)]
         seq: u64,
+        #[arg(long)]
+        execution: String,
+    },
+    /// Run one reconciler pass against a data directory: resume stuck
+    /// receipts, start an execution for every staging that needs one. Prints
+    /// what it started (`started <name> seq <seq> start <n>`) or `started
+    /// nothing`.
+    Reconcile {
+        #[command(flatten)]
+        instance: Instance,
     },
     /// Serve the fixture repositories in the shape of the GitHub REST API.
     FakeGithub {
@@ -111,44 +154,46 @@ fn write_addr(path: &Path, addr: SocketAddr) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     match Cli::parse().command {
-        Cmd::Serve { instance, listen } => {
+        Cmd::Serve {
+            instance,
+            listen,
+            reconcile_every,
+        } => {
+            sandcastle_core::fault::init(&instance.data_dir, false);
             let token = std::fs::read_to_string(instance.data_dir.join("token"))
                 .context("read the token file of the data directory")?
                 .trim()
                 .to_string();
             anyhow::ensure!(!token.is_empty(), "the token file is empty");
-            let config = instance.config()?;
-            let actor = config
-                .allow
-                .first()
-                .cloned()
-                .context("the config's `allow` names no account for the token")?;
-            let app = Arc::new(sandcastle_server::App {
-                store: Box::new(instance.store()),
-                executor: Box::new(ChildExecutor {
-                    exe: std::env::current_exe()?,
-                    base_args: instance.base_args(),
-                    run: instance.data_dir.join("run"),
-                    logs: instance.data_dir.join("logs"),
-                }),
-                config,
-                token,
-                actor,
-                github_url: instance.github_url.clone(),
-            });
+            let app = Arc::new(instance.app(token)?);
             let listener = tokio::net::TcpListener::bind(listen).await?;
             write_addr(
                 &instance.data_dir.join("serve.addr"),
                 listener.local_addr()?,
             )?;
+            tokio::spawn(reconcile_ticks(
+                app.clone(),
+                Duration::from_secs(reconcile_every),
+            ));
             sandcastle_server::serve(listener, app).await?;
         }
         Cmd::Converge {
             instance,
             name,
             seq,
+            execution,
         } => {
-            tokio::task::spawn_blocking(move || converge(&instance, &name, seq)).await??;
+            sandcastle_core::fault::init(&instance.data_dir, true);
+            tokio::task::spawn_blocking(move || converge(&instance, &name, seq, &execution))
+                .await??;
+        }
+        Cmd::Reconcile { instance } => {
+            sandcastle_core::fault::init(&instance.data_dir, false);
+            let report =
+                tokio::task::spawn_blocking(move || instance.app(String::new())?.reconcile())
+                    .await??;
+            print!("{report}");
+            anyhow::ensure!(report.errors.is_empty(), "the pass met errors");
         }
         Cmd::FakeGithub {
             fixtures,
@@ -173,8 +218,22 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn converge(instance: &Instance, name: &str, seq: u64) -> Result<()> {
-    eprintln!("converge {name}: started for seq {seq}");
+/// A reconciler pass at once, then one every `every`, for as long as `serve` runs.
+async fn reconcile_ticks(app: Arc<sandcastle_server::App>, every: Duration) {
+    loop {
+        let pass = app.clone();
+        match tokio::task::spawn_blocking(move || pass.reconcile()).await {
+            Ok(Ok(report)) if report.lines.is_empty() && report.errors.is_empty() => {}
+            Ok(Ok(report)) => eprint!("reconcile: {report}"),
+            Ok(Err(e)) => eprintln!("reconcile: {e:#}"),
+            Err(e) => eprintln!("reconcile: {e}"),
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+fn converge(instance: &Instance, name: &str, seq: u64, execution: &str) -> Result<()> {
+    eprintln!("converge {name}: execution {execution} started for seq {seq}");
     let config = instance.config()?;
     Converge {
         store: &instance.store(),
@@ -187,8 +246,9 @@ fn converge(instance: &Instance, name: &str, seq: u64) -> Result<()> {
         },
         config: &config,
         github: &GitHub::new(&instance.github_url),
-        tofu: &Tofu::from_env()?,
+        tofu: &Tofu::from_env()?
+            .on_spawn(|step, pid| sandcastle_core::fault::point(step, Some(pid))),
         work: instance.data_dir.join("work"),
     }
-    .run(name)
+    .run(name, execution)
 }
