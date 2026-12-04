@@ -196,7 +196,13 @@ async fn ready_shows_urls_phases_and_composition_through_get_and_wait() {
         .collect();
     assert_eq!(
         phases,
-        [("apply", 7), ("build", 10), ("probe", 0), ("resolve", 0)]
+        [
+            ("apply", 7),
+            ("build", 10),
+            ("migrate", 2),
+            ("probe", 0),
+            ("resolve", 0)
+        ]
     );
 }
 
@@ -306,9 +312,17 @@ async fn a_matching_answer_after_the_deadline_does_not_make_the_staging_ready() 
 
 #[tokio::test]
 async fn a_failing_build_or_apply_ends_failed_with_its_step_and_message() {
-    for (step, message) in [
-        ("build", "Dockerfile:3: unknown instruction"),
-        ("apply", "Error: port is already allocated"),
+    for (step, message, cause) in [
+        (
+            "build",
+            "buildx build failed",
+            "Dockerfile:3: unknown instruction",
+        ),
+        (
+            "apply",
+            "tofu apply failed",
+            "Error: port is already allocated",
+        ),
     ] {
         let h = Harness::new();
         let fail = if step == "build" {
@@ -316,7 +330,7 @@ async fn a_failing_build_or_apply_ends_failed_with_its_step_and_message() {
         } else {
             &h.iac.fail
         };
-        *fail.lock().unwrap() = Some(message.into());
+        *fail.lock().unwrap() = Some(cause.into());
         h.create("demo", json!({})).await.unwrap();
         h.converge().run("demo", 1).await.unwrap();
         let result = block(h.wait("demo", 1, 0).await.unwrap());
@@ -326,6 +340,8 @@ async fn a_failing_build_or_apply_ends_failed_with_its_step_and_message() {
             (error.step.as_str(), error.message.as_str()),
             (step, message)
         );
+        assert!(error.excerpt.ends_with(cause), "{}", error.excerpt);
+        assert_eq!(error.links.len(), 1);
         if step == "build" {
             assert!(h.iac.applies.lock().unwrap().is_empty());
         }
@@ -346,8 +362,8 @@ async fn wait_returns_at_the_terminal_status() {
     };
     let (result, ()) = tokio::join!(wait, converge);
     assert_eq!(block(result).status, Status::Ready);
-    // 17s of two builds and the apply, then the next poll.
-    assert_eq!(h.now() - start, Duration::from_secs(18));
+    // 19s of two builds, the apply and the migration, then the next poll.
+    assert_eq!(h.now() - start, Duration::from_secs(20));
 }
 
 #[tokio::test]

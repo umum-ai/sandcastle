@@ -1,11 +1,11 @@
-//! The local Executor, Builder, Prober and remnant check.
+//! The local Executor, Builder, migration jobs, Prober and remnant check.
 
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use sandcastle_core::{
     process::{Cmd, Launcher},
-    providers::{BuildRequest, Builder, Executor, ProbeResponse, Prober, Remnants},
+    providers::{BuildRequest, Builder, Executor, Jobs, Logged, ProbeResponse, Prober, Remnants},
 };
 
 /// Starts `sandcastle converge` as a child process of `serve`.
@@ -88,12 +88,16 @@ impl Buildx {
 
 #[async_trait]
 impl Builder for Buildx {
-    async fn build(&self, request: &BuildRequest) -> anyhow::Result<String> {
-        self.launcher
+    async fn build(&self, request: &BuildRequest) -> anyhow::Result<Logged<String>> {
+        let out = self
+            .launcher
             .run(&self.command(request))
             .await?
             .check("buildx build")?;
-        Ok(self.tag(request))
+        Ok(Logged {
+            value: self.tag(request),
+            output: out.combined(),
+        })
     }
 }
 
@@ -140,6 +144,50 @@ impl Remnants for DockerRemnants {
     }
 }
 
+/// Runs a migration job: the container the stack created stopped under the
+/// job's name, carrying both labels of the staging, is started and awaited
+/// (`docker start --attach` exits with the container's status and prints
+/// what this run of it wrote).
+pub struct DockerJobs {
+    pub launcher: Arc<dyn Launcher>,
+    pub binary: String,
+    pub instance: String,
+}
+
+impl DockerJobs {
+    fn remnants(&self) -> DockerRemnants {
+        DockerRemnants {
+            launcher: self.launcher.clone(),
+            binary: self.binary.clone(),
+            instance: self.instance.clone(),
+        }
+    }
+
+    pub fn command(&self, job: &str) -> Cmd {
+        Cmd::new(&self.binary).args(["start", "--attach", job])
+    }
+}
+
+#[async_trait]
+impl Jobs for DockerJobs {
+    async fn run(&self, name: &str, job: &str) -> anyhow::Result<String> {
+        // Only a container of this staging and instance: a stack cannot make
+        // a job of another staging's container.
+        if !self.remnants().containers(name).await?.iter().any(|c| c == job) {
+            anyhow::bail!(
+                "migration job {job}: no container of that name labelled sandcastle={name}, sandcastle-instance={}",
+                self.instance
+            );
+        }
+        let out = self
+            .launcher
+            .run(&self.command(job))
+            .await?
+            .check(&format!("migration job {job}"))?;
+        Ok(out.combined())
+    }
+}
+
 /// GETs a probe's URL. It has no timer of its own: the core bounds each
 /// attempt on the injected clock and drops it at the bound.
 pub struct HttpProber(reqwest::Client);
@@ -165,7 +213,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use sandcastle_core::process::Output;
+    use sandcastle_core::process::{Output, ToolFailed};
 
     struct Never;
 
@@ -224,6 +272,111 @@ mod tests {
                 "{{.Names}}"
             ]
         );
+    }
+
+    /// Answers `docker ps` with the job's container and `docker start` with
+    /// output on both streams and the exit status given; a build likewise.
+    struct Scripted(std::sync::Mutex<Vec<Cmd>>, bool);
+
+    #[async_trait]
+    impl Launcher for Scripted {
+        async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
+            self.0.lock().unwrap().push(cmd.clone());
+            if cmd.args[0] == "ps" {
+                return Ok(Output {
+                    success: true,
+                    stdout: "sandcastle_epic-a_demo_hello_migrate\nsandcastle_epic-a_demo_web\n".into(),
+                    stderr: String::new(),
+                });
+            }
+            Ok(Output {
+                success: self.1,
+                stdout: format!("EARLY-STDOUT\n{}", "step\n".repeat(50)),
+                stderr: "LATE-STDERR\n".into(),
+            })
+        }
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<()> {
+            unreachable!()
+        }
+    }
+
+    fn jobs(success: bool) -> (Arc<Scripted>, DockerJobs) {
+        let launcher = Arc::new(Scripted(Default::default(), success));
+        let jobs = DockerJobs {
+            launcher: launcher.clone(),
+            binary: "docker".into(),
+            instance: "epic-a".into(),
+        };
+        (launcher, jobs)
+    }
+
+    const JOB: &str = "sandcastle_epic-a_demo_hello_migrate";
+
+    #[tokio::test]
+    async fn a_job_is_its_labelled_container_started_and_awaited() {
+        let (launcher, jobs) = jobs(true);
+        let output = jobs.run("demo", JOB).await.unwrap();
+        assert!(output.starts_with("EARLY-STDOUT\n") && output.ends_with("step\nLATE-STDERR\n"));
+        let cmds = launcher.0.lock().unwrap();
+        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds[0].args, DockerRemnants {
+            launcher: launcher.clone(),
+            binary: "docker".into(),
+            instance: "epic-a".into(),
+        }.command("demo").args);
+        assert_eq!(cmds[1].program, PathBuf::from("docker"));
+        assert_eq!(cmds[1].args, ["start", "--attach", JOB]);
+    }
+
+    #[tokio::test]
+    async fn a_job_that_exits_non_zero_fails_with_its_whole_output() {
+        let (_, jobs) = jobs(false);
+        let e = jobs.run("demo", JOB).await.unwrap_err();
+        let failed = e.downcast_ref::<ToolFailed>().unwrap();
+        assert_eq!(failed.message, format!("migration job {JOB} failed"));
+        assert!(failed.output.starts_with("EARLY-STDOUT\n"));
+        assert!(failed.output.ends_with("LATE-STDERR\n"));
+    }
+
+    #[tokio::test]
+    async fn a_job_without_its_labelled_container_is_not_started() {
+        let (launcher, jobs) = jobs(true);
+        let e = jobs.run("demo", "sandcastle_epic-b_demo_hello_migrate").await.unwrap_err();
+        assert!(e.to_string().contains("no container"), "{e}");
+        assert_eq!(launcher.0.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_build_returns_its_whole_output_stdout_then_stderr() {
+        let request = BuildRequest {
+            name: "demo".into(),
+            seq: 1,
+            service: "hello".into(),
+            context: "/ctx".into(),
+            dockerfile: "Dockerfile".into(),
+            args: BTreeMap::new(),
+        };
+        for success in [true, false] {
+            let buildx = Buildx {
+                launcher: Arc::new(Scripted(Default::default(), success)),
+                binary: "buildx".into(),
+                instance: "epic-a".into(),
+            };
+            let output = match buildx.build(&request).await {
+                Ok(built) => {
+                    assert_eq!(built.value, buildx.tag(&request));
+                    built.output
+                }
+                Err(e) => {
+                    let failed = e.downcast_ref::<ToolFailed>().unwrap();
+                    assert_eq!(failed.message, "buildx build failed");
+                    failed.output.clone()
+                }
+            };
+            assert!(output.starts_with("EARLY-STDOUT\n"), "{output}");
+            assert!(output.ends_with("LATE-STDERR\n"));
+            assert_eq!(output.matches("step").count(), 50);
+        }
     }
 
     const SHA: &str = "3f9c2a6d0e1b4c5f8a7d6e5c4b3a29180716f5e4";

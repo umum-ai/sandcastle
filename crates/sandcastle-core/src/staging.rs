@@ -37,10 +37,15 @@ pub struct Pinned {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StagingError {
-    /// The step that failed: `resolve`, `start`, `build`, `apply`, `probe`
-    /// or `destroy`.
+    /// The step that failed: `resolve`, `start`, `build`, `apply`,
+    /// `migrate`, `probe` or `destroy`.
     pub step: String,
     pub message: String,
+    /// The end of the failing tool's output, at most 40 lines and 4 KiB; for
+    /// a probe, the URL checked and what it last got. Empty where no tool ran.
+    pub excerpt: String,
+    /// Links to the failing tool's full output.
+    pub links: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -54,7 +59,8 @@ pub struct ResultBlock {
     pub composition: BTreeMap<String, Pinned>,
     /// Service → URL, from the stack's `sandcastle` output.
     pub urls: BTreeMap<String, String>,
-    /// Phase → whole seconds it took (`resolve`, `build`, `apply`, `probe`).
+    /// Phase → whole seconds it took (`resolve`, `build`, `apply`, `migrate`,
+    /// `probe`, `destroy`).
     pub phases: BTreeMap<String, u64>,
     pub error: Option<StagingError>,
     /// When the staging's create expires (its time plus `limits.ttl`), RFC3339 UTC.

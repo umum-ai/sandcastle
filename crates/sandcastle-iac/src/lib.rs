@@ -9,8 +9,8 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 pub use sandcastle_core::config::parse_duration;
 use sandcastle_core::{
-    process::{Cmd, Launcher},
-    providers::{ApplyRequest, IacRunner, Probe, StackOutput},
+    process::{Cmd, Launcher, ToolFailed},
+    providers::{ApplyRequest, IacRunner, Logged, Probe, StackOutput},
 };
 use serde_json::Value;
 
@@ -45,14 +45,15 @@ impl Tofu {
         self.state_dir.join(format!("{name}.tfstate"))
     }
 
-    /// `init`, then `verb` (apply or destroy) with the state and the inputs.
-    async fn run(&self, request: &ApplyRequest, verb: &str) -> anyhow::Result<String> {
+    /// `init`, then `verb` (apply or destroy) with the state and the inputs;
+    /// returns the state argument and the output of both.
+    async fn run(&self, request: &ApplyRequest, verb: &str) -> anyhow::Result<(String, String)> {
         std::fs::create_dir_all(&self.state_dir)?;
         std::fs::create_dir_all(&self.plugin_cache)?;
         let inputs = &request.inputs;
         let state = format!("-state={}", self.state_file(&inputs.name).display());
         let init = self.cmd(request, &["init", "-input=false", "-no-color"]);
-        self.launcher.run(&init).await?.check("tofu init")?;
+        let init = self.launcher.run(&init).await?.check("tofu init")?;
         let run = self
             .cmd(
                 request,
@@ -68,11 +69,17 @@ impl Tofu {
                 "-var".into(),
                 format!("refs={}", json(&inputs.refs)),
             ]);
-        self.launcher
-            .run(&run)
-            .await?
-            .check(&format!("tofu {verb}"))?;
-        Ok(state)
+        let init = init.combined();
+        let ran = self.launcher.run(&run).await?;
+        let output = format!("{init}{}", ran.combined());
+        if !ran.success {
+            return Err(ToolFailed {
+                message: format!("tofu {verb} failed"),
+                output,
+            }
+            .into());
+        }
+        Ok((state, output))
     }
 }
 
@@ -83,15 +90,27 @@ fn json(map: &BTreeMap<String, String>) -> String {
 
 #[async_trait]
 impl IacRunner for Tofu {
-    async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<StackOutput> {
-        let state = self.run(request, "apply").await?;
-        let output = self.cmd(request, &["output", "-json", "-no-color", &state]);
-        let output = self.launcher.run(&output).await?.check("tofu output")?;
-        parse_output(&output.stdout)
+    async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
+        let (state, output) = self.run(request, "apply").await?;
+        // `tofu output -json` prints sensitive values: its output is read
+        // here and never kept, a failure included.
+        let read = self.cmd(request, &["output", "-json", "-no-color", &state]);
+        let read = self.launcher.run(&read).await.and_then(|o| {
+            anyhow::ensure!(o.success, "tofu output -json failed");
+            parse_output(&o.stdout)
+        });
+        match read {
+            Ok(value) => Ok(Logged { value, output }),
+            Err(e) => Err(ToolFailed {
+                message: format!("{e:#}"),
+                output,
+            }
+            .into()),
+        }
     }
 
-    async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<()> {
-        self.run(request, "destroy").await.map(drop)
+    async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
+        self.run(request, "destroy").await.map(|(_, output)| output)
     }
 
     /// `tofu state list` prints one resource address per line; it reads the
@@ -147,6 +166,10 @@ pub fn parse_output(text: &str) -> anyhow::Result<StackOutput> {
         Value::Null => BTreeMap::new(),
         urls => serde_json::from_value(urls.clone()).context("sandcastle.urls")?,
     };
+    let migrate = match &value["migrate"] {
+        Value::Null => Vec::new(),
+        jobs => serde_json::from_value(jobs.clone()).context("sandcastle.migrate")?,
+    };
     let mut probes = Vec::new();
     for probe in value["probes"].as_array().into_iter().flatten() {
         let url = probe["url"].as_str().context("a probe without url")?;
@@ -169,7 +192,11 @@ pub fn parse_output(text: &str) -> anyhow::Result<StackOutput> {
             timeout,
         });
     }
-    Ok(StackOutput { urls, probes })
+    Ok(StackOutput {
+        urls,
+        migrate,
+        probes,
+    })
 }
 
 #[cfg(test)]
@@ -180,20 +207,30 @@ mod tests {
 
     use super::*;
 
-    /// Records each command and answers `output -json` with the fixture.
+    /// Records each command and answers `output -json` with the fixture;
+    /// `init` and the verb print a line each, and the verb in `fail` fails
+    /// with a long output on both streams.
     #[derive(Default)]
-    struct Recorder(Mutex<Vec<Cmd>>);
+    struct Recorder(Mutex<Vec<Cmd>>, Option<&'static str>);
 
     #[async_trait]
     impl Launcher for Recorder {
         async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
             self.0.lock().unwrap().push(cmd.clone());
+            let verb = cmd.args.get(1).map_or("", String::as_str);
+            if Some(verb) == self.1 {
+                return Ok(Output {
+                    success: false,
+                    stdout: format!("EARLY-STDOUT\n{}", "progress\n".repeat(100)),
+                    stderr: "Error: container exited immediately\nLATE-STDERR\n".into(),
+                });
+            }
             let stdout = if cmd.args.iter().any(|a| a == "output") {
                 FIXTURE.into()
             } else if cmd.args.first().is_some_and(|a| a == "state") {
                 "docker_container.hello\ndocker_container.web\n".into()
             } else {
-                String::new()
+                format!("tofu {verb} ran\n")
             };
             Ok(Output {
                 success: true,
@@ -214,12 +251,12 @@ mod tests {
   "sandcastle": {
     "sensitive": false,
     "type": ["object", {
-      "migrate": ["tuple", []],
+      "migrate": ["tuple", ["string", "string"]],
       "probes": ["tuple", [["object", {"contains": "string", "status": ["tuple", ["number"]], "timeout": "string", "url": "string"}]]],
       "urls": ["object", {"hello": "string"}]
     }],
     "value": {
-      "migrate": [],
+      "migrate": ["demo-migrate", "demo-seed"],
       "probes": [{"contains": "3f9c", "status": [200, 204], "timeout": "1m30s", "url": "http://localhost:49153/health"}],
       "urls": {"hello": "http://localhost:49153"}
     }
@@ -230,6 +267,7 @@ mod tests {
     fn the_output_fixture_gives_urls_and_probes() {
         let output = parse_output(FIXTURE).unwrap();
         assert_eq!(output.urls["hello"], "http://localhost:49153");
+        assert_eq!(output.migrate, ["demo-migrate", "demo-seed"]);
         assert_eq!(
             output.probes,
             [Probe {
@@ -316,7 +354,9 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let tofu = tofu(launcher.clone(), data.path());
         let output = tofu.apply(&request()).await.unwrap();
-        assert_eq!(output.urls["hello"], "http://localhost:49153");
+        assert_eq!(output.value.urls["hello"], "http://localhost:49153");
+        // the init and apply runs' output, never that of `output -json`
+        assert_eq!(output.output, "tofu init ran\ntofu apply ran\n");
 
         let cmds = launcher.0.lock().unwrap();
         let verbs: Vec<&str> = cmds.iter().map(|c| c.args[1].as_str()).collect();
@@ -343,5 +383,39 @@ mod tests {
                 r#"refs={"hello":"3f9c"}"#,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_returns_its_whole_output_stdout_then_stderr() {
+        for verb in ["apply", "destroy"] {
+            let launcher = Arc::new(Recorder(Mutex::default(), Some(verb)));
+            let data = tempfile::tempdir().unwrap();
+            let tofu = tofu(launcher.clone(), data.path());
+            let e = if verb == "apply" {
+                tofu.apply(&request()).await.unwrap_err()
+            } else {
+                tofu.destroy(&request()).await.unwrap_err()
+            };
+            let failed = e.downcast_ref::<ToolFailed>().unwrap();
+            assert_eq!(failed.message, format!("tofu {verb} failed"));
+            assert!(
+                failed.output.starts_with("tofu init ran\nEARLY-STDOUT\n"),
+                "{}",
+                failed.output
+            );
+            assert!(failed.output.ends_with("exited immediately\nLATE-STDERR\n"));
+            assert_eq!(failed.output.matches("progress").count(), 100);
+        }
+        // a failing init stops the run with init's output
+        let launcher = Arc::new(Recorder(Mutex::default(), Some("init")));
+        let data = tempfile::tempdir().unwrap();
+        let e = tofu(launcher.clone(), data.path())
+            .apply(&request())
+            .await
+            .unwrap_err();
+        let failed = e.downcast_ref::<ToolFailed>().unwrap();
+        assert_eq!(failed.message, "tofu init failed");
+        assert!(failed.output.starts_with("EARLY-STDOUT\n"));
+        assert_eq!(launcher.0.lock().unwrap().len(), 1);
     }
 }

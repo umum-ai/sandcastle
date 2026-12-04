@@ -1,5 +1,6 @@
 //! The MCP tools. Errors a caller can fix come back as a tool result with
-//! `isError: true` and the text `<code>: <message>`; codes: `invalid_name`,
+//! `isError: true` and the text `<code>: <message>`. Links to full outputs
+//! are recorded as paths and answered under the server's base URL. Codes: `invalid_name`,
 //! `already_exists`, `unknown_service`, `unresolved_ref`, `not_found`, `busy`,
 //! `invalid_timeout`, `github`, `internal`.
 
@@ -10,8 +11,9 @@ use rmcp::{
     schemars, tool, tool_router,
 };
 use sandcastle_core::{
+    events::{StagingLogs, What},
     ops::Ops,
-    staging::{DestroyHandle, Handle, Live, MAX_WAIT_SECONDS, ResultBlock},
+    staging::{DestroyHandle, Handle, Live, MAX_WAIT_SECONDS, ResultBlock, StagingError},
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +35,13 @@ pub struct GetStaging {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct DestroyStaging {
     pub name: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct GetStagingLogs {
+    pub name: String,
+    /// The seq whose run to read: a create's or a destroy's.
+    pub seq: u64,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -57,11 +66,32 @@ fn max_wait() -> u64 {
 #[derive(Clone)]
 pub struct Tools {
     ops: Arc<Ops>,
+    base: Arc<str>,
 }
 
 impl Tools {
-    pub fn new(ops: Arc<Ops>) -> Self {
-        Self { ops }
+    pub fn new(ops: Arc<Ops>, base: &str) -> Self {
+        Self {
+            ops,
+            base: base.into(),
+        }
+    }
+
+    fn links(&self, links: &mut [String]) {
+        for link in links {
+            link.insert_str(0, &self.base);
+        }
+    }
+
+    fn error(&self, error: &mut Option<StagingError>) {
+        if let Some(error) = error {
+            self.links(&mut error.links);
+        }
+    }
+
+    fn result(&self, mut result: ResultBlock) -> Json<ResultBlock> {
+        self.error(&mut result.error);
+        Json(result)
     }
 }
 
@@ -110,7 +140,28 @@ impl Tools {
         &self,
         Parameters(GetStaging { name }): Parameters<GetStaging>,
     ) -> Result<Json<ResultBlock>, String> {
-        self.ops.get(&name).map(Json).map_err(|e| e.to_string())
+        self.ops
+            .get(&name)
+            .map(|r| self.result(r))
+            .map_err(|e| e.to_string())
+    }
+
+    #[tool(
+        description = "The events log of one run of a staging (the seq of a create or a destroy): each step's start and end with its duration and links to its tools' full output, the failure with its excerpt and links, and the end of the run. A run still converging shows the steps so far."
+    )]
+    async fn get_staging_logs(
+        &self,
+        Parameters(GetStagingLogs { name, seq }): Parameters<GetStagingLogs>,
+    ) -> Result<Json<StagingLogs>, String> {
+        let mut logs = self.ops.logs(&name, seq).map_err(|e| e.to_string())?;
+        for event in &mut logs.events {
+            match &mut event.what {
+                What::Ended { links, .. } => self.links(links),
+                What::Failed(error) => self.links(&mut error.links),
+                _ => {}
+            }
+        }
+        Ok(Json(logs))
     }
 
     #[tool(
@@ -127,7 +178,7 @@ impl Tools {
         self.ops
             .wait(&name, seq, timeout_seconds)
             .await
-            .map(Json)
+            .map(|r| self.result(r))
             .map_err(|e| e.to_string())
     }
 }

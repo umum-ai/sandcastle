@@ -9,6 +9,14 @@ use serde::{Deserialize, Serialize};
 
 pub type Result<T> = anyhow::Result<T>;
 
+/// What a tool run gave, with its whole output (stdout, then stderr). A run
+/// that fails returns a [`crate::process::ToolFailed`] carrying its output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Logged<T> {
+    pub value: T,
+    pub output: String,
+}
+
 /// The part of GitHub the core reads.
 #[async_trait]
 pub trait GitHub: Send + Sync {
@@ -41,7 +49,7 @@ pub struct BuildRequest {
 #[async_trait]
 pub trait Builder: Send + Sync {
     /// Builds the image and returns the reference the stack runs it by.
-    async fn build(&self, request: &BuildRequest) -> Result<String>;
+    async fn build(&self, request: &BuildRequest) -> Result<Logged<String>>;
 }
 
 /// The inputs of the stack contract (PRD §9.1).
@@ -66,6 +74,8 @@ pub struct ApplyRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StackOutput {
     pub urls: BTreeMap<String, String>,
+    /// The migration jobs to run after the apply, in order.
+    pub migrate: Vec<String>,
     pub probes: Vec<Probe>,
 }
 
@@ -82,9 +92,12 @@ pub struct Probe {
 
 #[async_trait]
 pub trait IacRunner: Send + Sync {
-    async fn apply(&self, request: &ApplyRequest) -> Result<StackOutput>;
-    /// Destroys what the stack applied with the same module and inputs.
-    async fn destroy(&self, request: &ApplyRequest) -> Result<()>;
+    /// Applies the stack; the output is the IaC run's, never that of a
+    /// command that prints sensitive values (`tofu output -json`).
+    async fn apply(&self, request: &ApplyRequest) -> Result<Logged<StackOutput>>;
+    /// Destroys what the stack applied with the same module and inputs;
+    /// returns the IaC run's output.
+    async fn destroy(&self, request: &ApplyRequest) -> Result<String>;
     /// The resource addresses the staging's state still holds (none when it
     /// has no state).
     async fn state(&self, name: &str) -> Result<Vec<String>>;
@@ -97,6 +110,15 @@ pub trait IacRunner: Send + Sync {
 #[async_trait]
 pub trait Remnants: Send + Sync {
     async fn containers(&self, name: &str) -> Result<Vec<String>>;
+}
+
+/// Runs the migration jobs a stack declares (PRD §8 `Jobs`).
+#[async_trait]
+pub trait Jobs: Send + Sync {
+    /// Runs the job `job` of the staging `name` to its end and returns its
+    /// whole output; a job that does not succeed returns a
+    /// [`crate::process::ToolFailed`] with its output.
+    async fn run(&self, name: &str, job: &str) -> Result<String>;
 }
 
 pub struct ProbeResponse {

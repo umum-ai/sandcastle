@@ -37,15 +37,37 @@ pub struct Output {
 }
 
 impl Output {
-    /// The output, or an error naming the command with the end of its stderr.
+    /// The whole output: stdout, then stderr.
+    pub fn combined(&self) -> String {
+        let sep = if self.stdout.is_empty() || self.stdout.ends_with('\n') {
+            ""
+        } else {
+            "\n"
+        };
+        format!("{}{sep}{}", self.stdout, self.stderr)
+    }
+
+    /// The output, or a [`ToolFailed`] naming the command with its whole
+    /// output.
     pub fn check(self, what: &str) -> anyhow::Result<Self> {
         if self.success {
             return Ok(self);
         }
-        let lines: Vec<&str> = self.stderr.trim_end().lines().collect();
-        let tail = lines[lines.len().saturating_sub(20)..].join("\n");
-        anyhow::bail!("{what} failed: {tail}")
+        Err(ToolFailed {
+            message: format!("{what} failed"),
+            output: self.combined(),
+        }
+        .into())
     }
+}
+
+/// A tool run that failed, with its whole output (stdout, then stderr): the
+/// core keeps the output and shows its end as the failure's excerpt.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct ToolFailed {
+    pub message: String,
+    pub output: String,
 }
 
 #[async_trait]

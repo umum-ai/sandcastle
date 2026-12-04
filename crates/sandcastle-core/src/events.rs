@@ -1,0 +1,199 @@
+//! The events log of one run of a seq, `events/<name>/<seq>` (PRD §7.2): each
+//! step's start and end with its duration and the links to its tool runs, the
+//! failure with its excerpt and links, and the end of the run; at most
+//! 256 KiB (PRD §6.6).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    staging::{StagingError, Status},
+    store::{Store, StoreError},
+};
+
+/// The most an events log holds, serialized.
+pub const EVENTS_LIMIT: usize = 256 * 1024;
+
+pub fn events_key(name: &str, seq: u64) -> String {
+    format!("events/{name}/{seq}")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Event {
+    /// RFC3339 UTC.
+    pub at: String,
+    #[serde(flatten)]
+    pub what: What,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum What {
+    /// A step started; a `migrate` step names its job.
+    Started {
+        step: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<String>,
+    },
+    /// A step ended, with how long it took and the links to its tool runs.
+    Ended {
+        step: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<String>,
+        duration_ms: u64,
+        links: Vec<String>,
+    },
+    /// The run failed.
+    Failed(StagingError),
+    /// The run ended with its terminal status.
+    Finished { status: Status },
+    /// Step events were dropped here to keep the log within its bound.
+    Truncated { dropped: u64 },
+}
+
+/// What `logs` answers: the events log of one seq, in order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StagingLogs {
+    pub name: String,
+    pub seq: u64,
+    pub events: Vec<Event>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventLog {
+    pub events: Vec<Event>,
+}
+
+fn size(event: &Event) -> usize {
+    serde_json::to_vec(event).map_or(0, |v| v.len()) + 1
+}
+
+impl EventLog {
+    fn to_vec(&self) -> Vec<u8> {
+        serde_json::to_vec(self).expect("an events log serializes")
+    }
+
+    /// Drops the oldest step events after the first one, behind one mark,
+    /// until the log fits in `limit`; failures, the end of the run and the
+    /// last two events stay.
+    fn bound(&mut self, limit: usize) {
+        let mut total = self.to_vec().len();
+        while total > limit {
+            if !matches!(self.events.get(1), Some(e) if matches!(e.what, What::Truncated { .. }))
+            {
+                let at = self.events[0].at.clone();
+                let mark = Event {
+                    at,
+                    what: What::Truncated { dropped: 0 },
+                };
+                total += size(&mark);
+                self.events.insert(1.min(self.events.len()), mark);
+            }
+            let last = self.events.len().saturating_sub(2);
+            let Some(i) = (2..last).find(|&i| {
+                matches!(
+                    self.events[i].what,
+                    What::Started { .. } | What::Ended { .. }
+                )
+            }) else {
+                break;
+            };
+            total -= size(&self.events.remove(i));
+            let mark = &mut self.events[1];
+            total -= size(mark);
+            if let What::Truncated { dropped } = &mut mark.what {
+                *dropped += 1;
+            }
+            total += size(mark);
+        }
+    }
+}
+
+fn parse(key: &str, value: &[u8]) -> Result<EventLog, StoreError> {
+    serde_json::from_slice(value).map_err(|e| StoreError::Io(format!("{key}: {e}")))
+}
+
+/// The log of a seq; `None` when nothing was written for it yet.
+pub fn read(store: &dyn Store, name: &str, seq: u64) -> Result<Option<EventLog>, StoreError> {
+    let key = events_key(name, seq);
+    store.get(&key)?.map(|r| parse(&key, &r.value)).transpose()
+}
+
+/// Appends to the log of a seq, created if absent, with compare-and-swap.
+pub fn append(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    events: &[Event],
+) -> Result<(), StoreError> {
+    let key = events_key(name, seq);
+    loop {
+        let (generation, mut log) = match store.get(&key)? {
+            Some(r) => (r.generation, parse(&key, &r.value)?),
+            None => (0, EventLog::default()),
+        };
+        log.events.extend_from_slice(events);
+        let mut value = log.to_vec();
+        if value.len() > EVENTS_LIMIT {
+            log.bound(EVENTS_LIMIT);
+            value = log.to_vec();
+        }
+        match store.put(&key, &value, generation) {
+            Ok(_) => return Ok(()),
+            Err(StoreError::Conflict(_)) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(n: usize) -> Event {
+        Event {
+            at: "t".into(),
+            what: What::Ended {
+                step: "migrate".into(),
+                job: Some(format!("job-{n}-{}", "x".repeat(100))),
+                duration_ms: 1,
+                links: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn a_log_past_its_bound_drops_middle_step_events_behind_one_mark() {
+        let mut log = EventLog::default();
+        log.events.extend((0..100).map(step));
+        let end = [
+            Event {
+                at: "t".into(),
+                what: What::Failed(StagingError {
+                    step: "migrate".into(),
+                    message: "job-99 failed".into(),
+                    excerpt: "boom".into(),
+                    links: vec!["/logs/a/1/x".into()],
+                }),
+            },
+            Event {
+                at: "t".into(),
+                what: What::Finished {
+                    status: Status::Failed,
+                },
+            },
+        ];
+        log.events.extend(end.clone());
+        log.bound(4096);
+        assert!(log.to_vec().len() <= 4096);
+        assert_eq!(log.events[0], step(0));
+        let What::Truncated { dropped } = log.events[1].what else {
+            panic!("{:?}", log.events[1]);
+        };
+        let kept = log.events.len() - 2;
+        assert_eq!(dropped as usize + kept, 102);
+        assert_eq!(log.events[log.events.len() - 2..], end);
+        // the steps kept are the latest
+        assert_eq!(log.events[log.events.len() - 3], step(99));
+    }
+}

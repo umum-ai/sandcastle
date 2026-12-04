@@ -1148,6 +1148,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "getrandom",
  "schemars",
  "serde",
  "serde_json",

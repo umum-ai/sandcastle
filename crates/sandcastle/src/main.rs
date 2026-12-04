@@ -17,7 +17,7 @@ use sandcastle_core::{
 use sandcastle_github::HttpGitHub;
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
-    adapters::{Buildx, DockerRemnants, HttpProber, LocalExecutor},
+    adapters::{Buildx, DockerJobs, DockerRemnants, HttpProber, LocalExecutor},
     process::SystemLauncher,
     store::FsStore,
 };
@@ -40,7 +40,8 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
     },
-    /// Run one staging's execution: build, apply, probe (started by `serve`).
+    /// Run one staging's execution: build, apply, migrate, probe (started by
+    /// `serve`).
     Converge {
         #[arg(long)]
         config: PathBuf,
@@ -100,7 +101,10 @@ impl Local {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let (router, listen) = match Cli::parse().command {
+    // The router is made once the listener is bound: serve's links name the
+    // address it listens on.
+    type MakeRouter = Box<dyn FnOnce(&str) -> axum::Router>;
+    let (router, listen): (MakeRouter, SocketAddr) = match Cli::parse().command {
         Command::Serve { config, listen } => {
             let config = std::path::absolute(&config)?;
             let local = Local::load(&config)?;
@@ -121,7 +125,10 @@ async fn main() -> anyhow::Result<()> {
                 let ops = ops.clone();
                 async move { ops.expire_periodically().await }
             });
-            (sandcastle_server::router(ops), listen)
+            (
+                Box::new(move |base| sandcastle_server::router(ops, base)),
+                listen,
+            )
         }
         Command::Converge { config, name, seq } => {
             let local = Local::load(&config)?;
@@ -135,6 +142,11 @@ async fn main() -> anyhow::Result<()> {
                 builder: Arc::new(Buildx {
                     launcher: local.launcher.clone(),
                     binary: "buildx".into(),
+                    instance: instance.clone(),
+                }),
+                jobs: Arc::new(DockerJobs {
+                    launcher: local.launcher.clone(),
+                    binary: "docker".into(),
                     instance: instance.clone(),
                 }),
                 remnants: Arc::new(DockerRemnants {
@@ -161,15 +173,19 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::FakeGithub { repos, listen } => {
             let repos = sandcastle_local::fake_github::Repos::load(&repos)?;
-            (sandcastle_local::fake_github::router(repos), listen)
+            (
+                Box::new(move |_: &str| sandcastle_local::fake_github::router(repos)),
+                listen,
+            )
         }
     };
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("binding {listen}"))?;
+    let addr = listener.local_addr()?;
     // stack-up binds port 0 and reads the port the system chose from this line.
-    eprintln!("listening on {}", listener.local_addr()?);
-    axum::serve(listener, router)
+    eprintln!("listening on {addr}");
+    axum::serve(listener, router(&format!("http://{addr}")))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

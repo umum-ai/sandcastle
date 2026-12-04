@@ -1,14 +1,23 @@
 //! The core operations (PRD §6.1) the surfaces call, and the converge run
 //! (PRD §7.3) of one staging, in the part this milestone needs.
 
-use std::{collections::BTreeMap, fmt, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use crate::{
     clock::Clock,
     config::Config,
+    events::{self, Event, StagingLogs, What},
+    logs,
+    process::ToolFailed,
     providers::{
-        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Probe, Prober, Remnants,
-        StackInputs,
+        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Jobs, Probe, Prober,
+        Remnants, StackInputs, StackOutput,
     },
     staging::{
         AppliedFrom, DestroyHandle, Handle, JOURNALS, Journal, Live, MAX_WAIT_SECONDS, Op, Pinned,
@@ -120,6 +129,10 @@ fn secs(d: Duration) -> u64 {
     d.as_secs()
 }
 
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// What `serve` does: admit commands and read the records.
 pub struct Ops {
     pub config: Arc<Config>,
@@ -201,6 +214,30 @@ impl Ops {
         if !put(&*self.store, name, &journal, generation)? {
             return Err(exists());
         }
+        let step = || "resolve".to_owned();
+        events::append(
+            &*self.store,
+            name,
+            seq,
+            &[
+                Event {
+                    at: rfc3339(started),
+                    what: What::Started {
+                        step: step(),
+                        job: None,
+                    },
+                },
+                Event {
+                    at: rfc3339(created),
+                    what: What::Ended {
+                        step: step(),
+                        job: None,
+                        duration_ms: millis(created - started),
+                        links: Vec::new(),
+                    },
+                },
+            ],
+        )?;
         self.start(name, seq).await?;
         Ok(Handle {
             name: name.into(),
@@ -211,7 +248,13 @@ impl Ops {
     /// One start, no retry: a launch that fails ends the seq at `start`.
     async fn start(&self, name: &str, seq: u64) -> Result<(), OpError> {
         if let Err(e) = self.executor.start(name, seq).await {
-            fail(&*self.store, name, "start", &e)?;
+            let error = StagingError {
+                step: "start".into(),
+                message: format!("{e:#}"),
+                excerpt: String::new(),
+                links: Vec::new(),
+            };
+            fail(&*self.store, &*self.clock, name, seq, error)?;
         }
         Ok(())
     }
@@ -337,6 +380,35 @@ impl Ops {
         }
     }
 
+    /// The events log of a seq of the staging, as far as its run has got.
+    pub fn logs(&self, name: &str, seq: u64) -> Result<StagingLogs, OpError> {
+        let Some((_, journal)) = read(&*self.store, name)? else {
+            return Err(err("not_found", format!("no staging {name}")));
+        };
+        let last = journal.result.seq;
+        if seq == 0 || seq > last {
+            return Err(err(
+                "not_found",
+                format!("staging {name} has no seq {seq}; its seqs are 1 to {last}"),
+            ));
+        }
+        let events = events::read(&*self.store, name, seq)?.map_or_else(Vec::new, |l| l.events);
+        Ok(StagingLogs {
+            name: name.into(),
+            seq,
+            events,
+        })
+    }
+
+    /// The full output a link's path names (`/logs/<name>/<seq>/<id>`), or
+    /// `None` for a path no record has.
+    pub fn output(&self, name: &str, seq: &str, id: &str) -> Result<Option<Vec<u8>>, OpError> {
+        let Some(key) = logs::key_of(name, seq, id) else {
+            return Ok(None);
+        };
+        Ok(self.store.get(&key)?.map(|r| r.value))
+    }
+
     /// The result block once the seq is terminal, or the current one when
     /// `timeout_seconds` pass on the clock.
     pub async fn wait(
@@ -367,30 +439,58 @@ impl Ops {
     }
 }
 
+/// Ends a seq as failed: the failure and the end of the run in its events
+/// log, then the journal.
 fn fail(
     store: &dyn Store,
+    clock: &dyn Clock,
     name: &str,
-    step: &str,
-    error: &anyhow::Error,
+    seq: u64,
+    error: StagingError,
 ) -> Result<Journal, StoreError> {
+    let at = rfc3339(clock.now());
+    events::append(
+        store,
+        name,
+        seq,
+        &[
+            Event {
+                at: at.clone(),
+                what: What::Failed(error.clone()),
+            },
+            Event {
+                at,
+                what: What::Finished {
+                    status: Status::Failed,
+                },
+            },
+        ],
+    )?;
     update(store, name, |journal| {
         journal.result.status = Status::Failed;
-        journal.result.error = Some(StagingError {
-            step: step.into(),
-            message: format!("{error:#}"),
-        });
+        journal.result.error = Some(error.clone());
     })
 }
 
-/// What one `converge` execution does for a staging: build, apply, probe,
-/// record the terminal status. It never resolves a ref: it works from the
-/// SHAs recorded at admission.
+/// A probe that did not hold by its deadline: its excerpt and every attempt.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct ProbeFailed {
+    message: String,
+    excerpt: String,
+    attempts: String,
+}
+
+/// What one `converge` execution does for a staging: build, apply, migrate,
+/// probe, record the terminal status. It never resolves a ref: it works from
+/// the SHAs recorded at admission.
 pub struct Converge {
     pub config: Arc<Config>,
     pub store: Arc<dyn Store>,
     pub github: Arc<dyn GitHub>,
     pub builder: Arc<dyn Builder>,
     pub iac: Arc<dyn IacRunner>,
+    pub jobs: Arc<dyn Jobs>,
     pub remnants: Arc<dyn Remnants>,
     pub prober: Arc<dyn Prober>,
     pub clock: Arc<dyn Clock>,
@@ -410,137 +510,163 @@ impl Converge {
                 journal.result.status
             );
         }
-        let work = self.work.join(name).join(seq.to_string());
-        let outcome = match journal.op {
-            Op::Up => self
-                .steps(&journal, &work)
-                .await
-                .map(|urls| (Status::Ready, urls)),
-            Op::Down => self
-                .phase(name, "destroy", self.destroy(&journal, &work))
-                .await
-                .map(|()| (Status::Destroyed, BTreeMap::new())),
+        let run = Run {
+            c: self,
+            work: self.work.join(name).join(seq.to_string()),
+            journal,
+            links: Mutex::default(),
+            firsts: Mutex::default(),
         };
-        let result = match outcome {
-            Ok((status, urls)) => update(&*self.store, name, |j| {
-                j.result.status = status;
-                j.result.urls = urls.clone();
-            })?,
-            Err((step, e)) => fail(&*self.store, name, step, &e)?,
+        let outcome = match run.journal.op {
+            Op::Up => run.up().await.map(|()| Status::Ready),
+            Op::Down => run
+                .step("destroy", None, run.destroy())
+                .await
+                .map(|()| Status::Destroyed),
         };
-        Ok(result.result)
+        let journal = match outcome {
+            Ok(status) => {
+                run.event(What::Finished { status })?;
+                update(&*self.store, name, |j| {
+                    j.result.status = status;
+                    if status == Status::Destroyed {
+                        j.result.urls.clear();
+                    }
+                })?
+            }
+            Err(error) => fail(&*self.store, &*self.clock, name, seq, error)?,
+        };
+        Ok(journal.result)
+    }
+}
+
+/// One run of a seq: the journal it started from and what its steps share.
+struct Run<'a> {
+    c: &'a Converge,
+    journal: Journal,
+    work: PathBuf,
+    /// The links of the current step's tool runs.
+    links: Mutex<Vec<String>>,
+    /// When each step first started: a `migrate` step runs once per job.
+    firsts: Mutex<BTreeMap<String, Duration>>,
+}
+
+impl Run<'_> {
+    fn name(&self) -> &str {
+        &self.journal.result.name
     }
 
-    /// Destroys what the staging was applied from (the stack at its recorded
-    /// SHA, with the recorded inputs), then verifies that its state holds no
-    /// resource and that no container labelled for it remains. Only then it
-    /// removes its working directories, sources and state.
-    async fn destroy(&self, journal: &Journal, work: &std::path::Path) -> anyhow::Result<()> {
-        let name = &journal.result.name;
-        // The IaC destroy runs only for what its state manages: an apply that
-        // failed before writing state (at init, say) left nothing to destroy,
-        // and a destroy would fail the same way.
-        let mut attempt = None;
-        if let Some(applied) = &journal.applied
-            && !self.iac.state(name).await?.is_empty()
-        {
-            let root = work.join("stack");
-            let request = ApplyRequest {
-                dir: root.join(&applied.stack.path),
-                inputs: applied.inputs.clone(),
-                env: applied.env.clone(),
-            };
-            let run = async {
-                self.fetch(&applied.stack.repo, &applied.stack.sha, &root)
-                    .await?;
-                self.iac.destroy(&request).await
-            };
-            // A failed attempt is reported with what remains after it.
-            attempt = run.await.err();
-        }
-        let mut remains = Vec::new();
-        let state = self.iac.state(name).await?;
-        if !state.is_empty() {
-            remains.push(format!("in the IaC state: {}", state.join(", ")));
-        }
-        let containers = self.remnants.containers(name).await?;
-        if !containers.is_empty() {
-            remains.push(format!(
-                "containers labelled sandcastle={name}: {}",
-                containers.join(", ")
-            ));
-        }
-        // Both checks decide: an attempt that failed yet left nothing
-        // behind still destroyed the staging.
-        if !remains.is_empty() {
-            let failed = attempt.map_or(String::new(), |e| {
-                format!("; the IaC destroy failed: {e:#}")
-            });
-            anyhow::bail!(
-                "{name} is not destroyed; remaining {}{failed}",
-                remains.join("; ")
-            );
-        }
-        self.iac.remove_state(name).await?;
-        match std::fs::remove_dir_all(self.work.join(name)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+    fn event(&self, what: What) -> Result<(), StoreError> {
+        let at = rfc3339(self.c.clock.now());
+        let (name, seq) = (self.name(), self.journal.result.seq);
+        events::append(&*self.c.store, name, seq, &[Event { at, what }])
+    }
+
+    /// Keeps a tool run's full output; its link goes to the current step.
+    fn keep(&self, output: &str) -> Result<String, StoreError> {
+        let link = logs::keep(&*self.c.store, self.name(), self.journal.result.seq, output)?;
+        self.links.lock().unwrap().push(link.clone());
+        Ok(link)
+    }
+
+    /// The failure of a step: the failing tool's output kept, its end as the
+    /// excerpt; where no tool wrote anything, the diagnostic stands for it.
+    fn failure(&self, step: &str, e: &anyhow::Error) -> StagingError {
+        let message = format!("{e:#}");
+        let (output, excerpt) = match (e.downcast_ref::<ToolFailed>(), e.downcast_ref()) {
+            (Some(t), _) if !t.output.trim().is_empty() => (t.output.clone(), logs::excerpt(&t.output)),
+            (_, Some(ProbeFailed { excerpt, attempts, .. })) => (attempts.clone(), excerpt.clone()),
+            _ => (message.clone(), logs::excerpt(&message)),
+        };
+        let links = match self.keep(&output) {
+            Ok(link) => vec![link],
+            Err(e) => {
+                eprintln!("keeping the output of {step}: {e}");
+                Vec::new()
+            }
+        };
+        StagingError {
+            step: step.into(),
+            message,
+            excerpt,
+            links,
         }
     }
 
-    async fn steps(
+    /// Runs one step between its start and end events and records how long
+    /// its phase took; its error is the step's failure.
+    async fn step<T>(
         &self,
-        journal: &Journal,
-        work: &std::path::Path,
-    ) -> Result<BTreeMap<String, String>, (&'static str, anyhow::Error)> {
-        let name = &journal.result.name;
-        let images = self.phase(name, "build", self.build(journal, work)).await?;
-        let output = self
-            .phase(name, "apply", self.apply(journal, work, images))
-            .await?;
-        self.phase(name, "probe", self.probe_all(&output.probes))
-            .await?;
-        Ok(output.urls)
-    }
-
-    /// Runs one phase and records how long it took; its error carries the step.
-    async fn phase<T>(
-        &self,
-        name: &str,
-        step: &'static str,
+        step: &str,
+        job: Option<&str>,
         run: impl Future<Output = anyhow::Result<T>>,
-    ) -> Result<T, (&'static str, anyhow::Error)> {
-        let started = self.clock.now();
-        let outcome = run.await;
-        let took = secs(self.clock.now() - started);
-        update(&*self.store, name, |j| {
-            j.result.phases.insert(step.into(), took);
+    ) -> Result<T, StagingError> {
+        let started = self.c.clock.now();
+        let job = job.map(str::to_owned);
+        let first = *self
+            .firsts
+            .lock()
+            .unwrap()
+            .entry(step.into())
+            .or_insert(started);
+        let begun = self.event(What::Started {
+            step: step.into(),
+            job: job.clone(),
+        });
+        let outcome = match begun {
+            Ok(()) => run.await,
+            Err(e) => Err(e.into()),
+        };
+        let now = self.c.clock.now();
+        let outcome = outcome.map_err(|e| self.failure(step, &e));
+        let links = std::mem::take(&mut *self.links.lock().unwrap());
+        let recorded = update(&*self.c.store, self.name(), |j| {
+            j.result.phases.insert(step.into(), secs(now - first));
         })
-        .map_err(|e| (step, e.into()))?;
-        outcome.map_err(|e| (step, e))
+        .and_then(|_| {
+            self.event(What::Ended {
+                step: step.into(),
+                job,
+                duration_ms: millis(now - started),
+                links,
+            })
+        });
+        match (outcome, recorded) {
+            (Err(failure), _) => Err(failure),
+            (Ok(_), Err(e)) => Err(self.failure(step, &e.into())),
+            (Ok(value), Ok(())) => Ok(value),
+        }
     }
 
-    async fn fetch(&self, repo: &str, sha: &str, dest: &std::path::Path) -> anyhow::Result<()> {
+    async fn up(&self) -> Result<(), StagingError> {
+        let images = self.step("build", None, self.build()).await?;
+        let output = self.step("apply", None, self.apply(images)).await?;
+        for job in &output.migrate {
+            self.step("migrate", Some(job), self.migrate(job)).await?;
+        }
+        self.step("probe", None, self.probe_all(&output.probes))
+            .await
+    }
+
+    async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
         if dest.exists() {
             std::fs::remove_dir_all(dest)?;
         }
         std::fs::create_dir_all(dest)?;
-        self.github.fetch(repo, sha, dest).await
+        self.c.github.fetch(repo, sha, dest).await
     }
 
-    async fn build(
-        &self,
-        journal: &Journal,
-        work: &std::path::Path,
-    ) -> anyhow::Result<BTreeMap<String, String>> {
+    async fn build(&self) -> anyhow::Result<BTreeMap<String, String>> {
+        let journal = &self.journal;
         let mut images = BTreeMap::new();
         for (svc, pinned) in &journal.result.composition {
             let service = self
+                .c
                 .config
                 .services
                 .get(svc)
                 .ok_or_else(|| anyhow::anyhow!("service {svc} is no longer in the config"))?;
-            let context = work.join("src").join(svc);
+            let context = self.work.join("src").join(svc);
             self.fetch(&service.repo, &pinned.sha, &context).await?;
             let request = BuildRequest {
                 name: journal.result.name.clone(),
@@ -550,21 +676,20 @@ impl Converge {
                 dockerfile: service.build.dockerfile.clone(),
                 args: BTreeMap::new(),
             };
-            images.insert(svc.clone(), self.builder.build(&request).await?);
+            let built = self.c.builder.build(&request).await?;
+            self.keep(&built.output)?;
+            images.insert(svc.clone(), built.value);
         }
         Ok(images)
     }
 
-    async fn apply(
-        &self,
-        journal: &Journal,
-        work: &std::path::Path,
-        images: BTreeMap<String, String>,
-    ) -> anyhow::Result<crate::providers::StackOutput> {
+    /// Applies the stack and records its URLs, which stay when a later step
+    /// fails.
+    async fn apply(&self, images: BTreeMap<String, String>) -> anyhow::Result<StackOutput> {
+        let journal = &self.journal;
         let stack = &journal.stack;
-        let root = work.join("stack");
+        let root = self.work.join("stack");
         self.fetch(&stack.repo, &stack.sha, &root).await?;
-        let dir = root.join(&stack.path);
         let refs = journal
             .result
             .composition
@@ -572,14 +697,14 @@ impl Converge {
             .map(|(svc, pinned)| (svc.clone(), pinned.sha.clone()))
             .collect();
         let request = ApplyRequest {
-            dir,
+            dir: root.join(&stack.path),
             inputs: StackInputs {
                 name: journal.result.name.clone(),
                 images,
                 assets: BTreeMap::new(),
                 refs,
             },
-            env: self.config.env.clone(),
+            env: self.c.config.env.clone(),
         };
         let applied = AppliedFrom {
             stack: stack.clone(),
@@ -588,10 +713,22 @@ impl Converge {
         };
         // Recorded before the apply runs, so that a partly applied staging
         // can be destroyed.
-        update(&*self.store, &journal.result.name, |j| {
+        update(&*self.c.store, self.name(), |j| {
             j.applied = Some(applied.clone());
         })?;
-        self.iac.apply(&request).await
+        let applied = self.c.iac.apply(&request).await?;
+        self.keep(&applied.output)?;
+        let output = applied.value;
+        update(&*self.c.store, self.name(), |j| {
+            j.result.urls = output.urls.clone();
+        })?;
+        Ok(output)
+    }
+
+    async fn migrate(&self, job: &str) -> anyhow::Result<()> {
+        let output = self.c.jobs.run(self.name(), job).await?;
+        self.keep(&output)?;
+        Ok(())
     }
 
     async fn probe_all(&self, probes: &[Probe]) -> anyhow::Result<()> {
@@ -603,36 +740,54 @@ impl Converge {
 
     /// Tries the probe until its condition holds or its timeout passes. Each
     /// attempt is bounded on the clock too, so a pending request cannot carry
-    /// the probe past its deadline.
+    /// the probe past its deadline. Every attempt is kept as the probe's
+    /// output.
     async fn probe(&self, probe: &Probe) -> anyhow::Result<()> {
-        let deadline = self.clock.now() + probe.timeout;
+        let clock = &self.c.clock;
+        let deadline = clock.now() + probe.timeout;
+        let mut attempts = String::new();
         loop {
-            let bound = PROBE_ATTEMPT.min(deadline.saturating_sub(self.clock.now()));
+            let at = rfc3339(clock.now());
+            let bound = PROBE_ATTEMPT.min(deadline.saturating_sub(clock.now()));
             let attempt = tokio::select! {
                 biased;
-                () = self.clock.sleep(bound) => None,
-                answer = self.prober.get(&probe.url) => Some(answer),
+                () = clock.sleep(bound) => None,
+                answer = self.c.prober.get(&probe.url) => Some(answer),
             };
-            let last = match attempt {
-                None => format!("no answer within {}s", bound.as_secs()),
-                Some(Ok(r)) if !probe.status.contains(&r.status) => format!("status {}", r.status),
+            let (last, body) = match attempt {
+                None => (format!("no answer within {}s", bound.as_secs()), String::new()),
+                Some(Ok(r)) if !probe.status.contains(&r.status) => {
+                    (format!("status {}", r.status), r.body)
+                }
                 Some(Ok(r)) => match &probe.contains {
                     Some(needle) if !r.body.contains(needle.as_str()) => {
-                        format!("status {}, body without {needle:?}", r.status)
+                        (format!("status {}, body without {needle:?}", r.status), r.body)
                     }
                     // an answer that arrives at or after the deadline is too late
-                    _ if self.clock.now() < deadline => return Ok(()),
-                    _ => "a matching answer after the deadline".into(),
+                    _ if clock.now() < deadline => {
+                        attempts.push_str(&format!("{at} GET {}: status {}\n{}\n", probe.url, r.status, r.body));
+                        self.keep(&attempts)?;
+                        return Ok(());
+                    }
+                    _ => (
+                        format!("status {}, a matching answer after the deadline", r.status),
+                        r.body,
+                    ),
                 },
-                Some(Err(e)) => format!("{e:#}"),
+                Some(Err(e)) => (format!("{e:#}"), String::new()),
             };
-            let now = self.clock.now();
+            attempts.push_str(&format!("{at} GET {}: {last}\n", probe.url));
+            if !body.is_empty() {
+                attempts.push_str(&body);
+                attempts.push('\n');
+            }
+            let now = clock.now();
             if now < deadline {
-                self.clock.sleep(POLL.min(deadline - now)).await;
+                clock.sleep(POLL.min(deadline - now)).await;
             }
             // at the deadline the last attempt's failure stands: no new attempt could still count
-            if self.clock.now() >= deadline {
-                anyhow::bail!(
+            if clock.now() >= deadline {
+                let message = format!(
                     "{} did not answer {:?}{} within {}s; last: {last}",
                     probe.url,
                     probe.status,
@@ -642,7 +797,82 @@ impl Converge {
                         .map_or(String::new(), |c| format!(" containing {c:?}")),
                     probe.timeout.as_secs()
                 );
+                let excerpt = logs::probe_excerpt(&format!("GET {}\n{last}", probe.url), &body);
+                return Err(ProbeFailed {
+                    message,
+                    excerpt,
+                    attempts,
+                }
+                .into());
             }
+        }
+    }
+
+    /// Destroys what the staging was applied from (the stack at its recorded
+    /// SHA, with the recorded inputs), then verifies that its state holds no
+    /// resource and that no container labelled for it remains. Only then it
+    /// removes its working directories, sources and state. The run history
+    /// (events and full outputs) stays.
+    async fn destroy(&self) -> anyhow::Result<()> {
+        let journal = &self.journal;
+        let name = self.name();
+        let iac = &self.c.iac;
+        // The IaC destroy runs only for what its state manages: an apply that
+        // failed before writing state (at init, say) left nothing to destroy,
+        // and a destroy would fail the same way.
+        let (mut output, mut attempt) = (None, None);
+        if let Some(applied) = &journal.applied
+            && !iac.state(name).await?.is_empty()
+        {
+            let root = self.work.join("stack");
+            let request = ApplyRequest {
+                dir: root.join(&applied.stack.path),
+                inputs: applied.inputs.clone(),
+                env: applied.env.clone(),
+            };
+            let run = async {
+                self.fetch(&applied.stack.repo, &applied.stack.sha, &root)
+                    .await?;
+                iac.destroy(&request).await
+            };
+            // A failed attempt is reported with what remains after it.
+            match run.await {
+                Ok(o) => output = Some(o),
+                Err(e) => {
+                    output = e.downcast_ref::<ToolFailed>().map(|t| t.output.clone());
+                    attempt = Some(format!("{e:#}"));
+                }
+            }
+        }
+        let mut remains = Vec::new();
+        let state = iac.state(name).await?;
+        if !state.is_empty() {
+            remains.push(format!("in the IaC state: {}", state.join(", ")));
+        }
+        let containers = self.c.remnants.containers(name).await?;
+        if !containers.is_empty() {
+            remains.push(format!(
+                "containers labelled sandcastle={name}: {}",
+                containers.join(", ")
+            ));
+        }
+        // Both checks decide: an attempt that failed yet left nothing
+        // behind still destroyed the staging.
+        if !remains.is_empty() {
+            let failed = attempt.map_or(String::new(), |e| format!("; the IaC destroy failed: {e}"));
+            let message = format!("{name} is not destroyed; remaining {}{failed}", remains.join("; "));
+            return Err(match output {
+                Some(output) => ToolFailed { message, output }.into(),
+                None => anyhow::anyhow!(message),
+            });
+        }
+        if let Some(output) = output.or(attempt) {
+            self.keep(&output)?;
+        }
+        iac.remove_state(name).await?;
+        match std::fs::remove_dir_all(self.c.work.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
         }
     }
 }

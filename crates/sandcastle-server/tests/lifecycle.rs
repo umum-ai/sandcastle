@@ -1,6 +1,7 @@
 //! Destroy, list and TTL expiry over MCP (PRD §6.1, §6.6, §7.3, §7.5): a
 //! `down` at the next seq runs from what the staging was applied from,
-//! verifies that nothing of it remains and leaves only its journal; the
+//! verifies that nothing of it remains and leaves only its journal and run
+//! history; the
 //! expiry check `serve` runs queues one automatic `down` per create.
 
 mod common;
@@ -28,12 +29,13 @@ fn failed_at_destroy(result: &ResultBlock, remnant: &str) {
 }
 
 #[tokio::test]
-async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal() {
+async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_history() {
     let h = Harness::new();
     h.ready("demo", json!({"web": "feature"})).await;
     let state = h.data.path().join("state/demo.tfstate");
     assert!(state.exists() && h.work().join("demo/1/src/web").exists());
-    assert_eq!(h.docker.labelled("demo", "test").len(), 2);
+    // both services and the migration job
+    assert_eq!(h.docker.labelled("demo", "test").len(), 3);
 
     let handle = h.destroy("demo").await.unwrap();
     assert_eq!(
@@ -78,7 +80,14 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal() {
     assert!(!state.exists());
     assert!(!h.work().join("demo").exists());
     let keys: Vec<String> = h.store.dump().into_keys().collect();
-    assert_eq!(keys, ["journal/demo"]);
+    let (history, rest): (Vec<&String>, Vec<&String>) = keys
+        .iter()
+        .partition(|k| k.starts_with("events/") || k.starts_with("logs/"));
+    assert_eq!(rest, ["journal/demo"]);
+    assert!(history.contains(&&"events/demo/1".to_owned()));
+    assert!(history.contains(&&"events/demo/2".to_owned()));
+    // builds, apply, migration, probes and destroy each kept their output
+    assert_eq!(history.len() - 2, 7);
     assert_eq!(
         block(h.get("demo").await.unwrap()).status,
         Status::Destroyed
@@ -172,8 +181,10 @@ async fn a_failed_iac_destroy_names_what_remains_and_keeps_the_files() {
     h.ready("demo", json!({})).await;
     *h.iac.init.lock().unwrap() = Some("Error: Failed to install provider".into());
     let result = h.destroyed("demo").await;
+    let excerpt = &result.error.as_ref().unwrap().excerpt;
+    assert!(excerpt.ends_with("Failed to install provider"), "{excerpt}");
     for remnant in [
-        "Failed to install provider",
+        "tofu init failed",
         "docker_container.hello",
         "docker_container.web",
         "sandcastle_test_demo_hello",
@@ -432,7 +443,7 @@ async fn destroy_and_expiry_on_one_instance_leave_the_other_alone() {
     a.ready("demo", json!({})).await;
     let b_ready = b.ready("demo", json!({})).await;
     let b_containers = docker.labelled("demo", "epic-b");
-    assert_eq!(b_containers.len(), 2);
+    assert_eq!(b_containers.len(), 3);
     let b_store = b.store.dump();
 
     // An explicit destroy on a sees only a's containers.

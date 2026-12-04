@@ -1,8 +1,8 @@
 //! The acceptance harness: the real MCP handler and core on an in-memory
 //! Store, a clock the test moves, and recording doubles for GitHub, the
-//! Executor, the Builder, the IaC runner, the remnant check and the probes'
-//! targets. The IaC runner, the remnant check and the targets share a Docker
-//! daemon double, which two harnesses (two instances) may share too. Each
+//! Executor, the Builder, the IaC runner, the migration jobs, the remnant
+//! check and the probes' targets. The IaC runner, the jobs, the remnant check
+//! and the targets share a Docker daemon double, which two harnesses (two instances) may share too. Each
 //! double does what its real counterpart is documented to do, and nothing more.
 #![allow(dead_code)] // each test file uses part of it
 
@@ -20,9 +20,10 @@ use sandcastle_core::{
     clock::{Clock, ManualClock},
     config::Config,
     ops::{Converge, Ops},
+    process::ToolFailed,
     providers::{
-        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Probe, ProbeResponse,
-        Prober, Remnants, StackOutput,
+        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Jobs, Logged, Probe,
+        ProbeResponse, Prober, Remnants, StackOutput,
     },
     staging::{ResultBlock, Status},
     store::MemStore,
@@ -32,6 +33,9 @@ use tokio::sync::{Notify, oneshot};
 use tower::ServiceExt;
 
 pub const TOKEN: &str = "good-token";
+
+/// The URL the router is told it is reached at; links start with it.
+pub const BASE: &str = "http://sandcastle.test:8080";
 
 /// The config of instance `{instance}`: two services, a TTL of 2m and an
 /// expiry check every 30s.
@@ -64,6 +68,8 @@ pub struct FakeGitHub {
     branches: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     commits: Mutex<Vec<String>>,
     pub fetches: Mutex<Vec<(String, String)>>,
+    /// Every fetch fails with this message, as a dropped connection does.
+    pub fetch_fails: Mutex<Option<String>>,
 }
 
 impl FakeGitHub {
@@ -104,6 +110,9 @@ impl GitHub for FakeGitHub {
     /// The tree at a SHA: a file `COMMIT` naming it, and the stack's root
     /// module under `stack/` in the stack repository.
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
+        if let Some(message) = self.fetch_fails.lock().unwrap().clone() {
+            anyhow::bail!(message);
+        }
         anyhow::ensure!(
             self.commits.lock().unwrap().iter().any(|c| c == sha),
             "404 {sha}"
@@ -175,25 +184,39 @@ pub struct Built {
     pub commit: String,
 }
 
+/// `buildx build`: prints its steps; with `fail` it fails printing that
+/// output instead; with `launch` it cannot be started at all and prints
+/// nothing.
 pub struct FakeBuilder {
     clock: Arc<ManualClock>,
     pub builds: Mutex<Vec<Built>>,
     pub fail: Mutex<Option<String>>,
+    pub launch: Mutex<Option<String>>,
 }
 
 #[async_trait]
 impl Builder for FakeBuilder {
-    async fn build(&self, request: &BuildRequest) -> anyhow::Result<String> {
+    async fn build(&self, request: &BuildRequest) -> anyhow::Result<Logged<String>> {
+        if let Some(message) = self.launch.lock().unwrap().clone() {
+            anyhow::bail!(message);
+        }
         let commit = std::fs::read_to_string(request.context.join("COMMIT"))?;
         self.builds.lock().unwrap().push(Built {
             request: request.clone(),
             commit: commit.clone(),
         });
         self.clock.advance(Duration::from_secs(5));
-        if let Some(message) = self.fail.lock().unwrap().clone() {
-            anyhow::bail!(message);
+        if let Some(output) = self.fail.lock().unwrap().clone() {
+            return Err(ToolFailed {
+                message: "buildx build failed".into(),
+                output,
+            }
+            .into());
         }
-        Ok(format!("image-of-{}", commit.rsplit('@').next().unwrap()))
+        Ok(Logged {
+            value: format!("image-of-{}", commit.rsplit('@').next().unwrap()),
+            output: format!("#1 building {}\n#2 DONE\n", request.service),
+        })
     }
 }
 
@@ -207,6 +230,8 @@ pub struct Container {
     pub service: String,
     /// What its page shows as `sha:` (the stack's `SANDCASTLE_SHA`).
     pub sha: String,
+    /// 0 for a container created stopped (a migration job), which publishes
+    /// nothing.
     pub port: u16,
 }
 
@@ -244,6 +269,24 @@ impl FakeDocker {
             port,
         });
         format!("http://localhost:{port}")
+    }
+
+    /// Creates a container stopped, labelled for a staging and an instance.
+    pub fn create(&self, name: &str, staging: &str, instance: &str) {
+        let mut containers = self.containers.lock().unwrap();
+        containers.retain(|c| c.name != name);
+        containers.push(Container {
+            name: name.into(),
+            staging: staging.into(),
+            instance: instance.into(),
+            service: "job".into(),
+            sha: String::new(),
+            port: 0,
+        });
+    }
+
+    pub fn has(&self, name: &str, staging: &str, instance: &str) -> bool {
+        self.labelled(staging, instance).iter().any(|c| c == name)
     }
 
     pub fn remove(&self, name: &str) {
@@ -288,12 +331,16 @@ pub struct Applied {
 
 /// The IaC runner on the local backend, running the demo stack against the
 /// Docker double: apply runs one container per service, named and labelled
-/// from the staging name and the instance (`TF_VAR_instance` of its env), and
-/// records each in `<state>/<name>.tfstate` (one address per line); destroy
-/// removes the containers its state holds and empties it. With `fail` the apply
-/// stops after its first container. With `leave` destroy leaves that address
-/// in the state. With `init` both fail before they touch anything, as `tofu
-/// init` does when a provider cannot be installed.
+/// from the staging name and the instance (`TF_VAR_instance` of its env),
+/// then creates each job of `jobs` as a stopped labelled container named the
+/// same way and declares it in `migrate`, and records each in
+/// `<state>/<name>.tfstate` (one address per line); destroy removes the
+/// containers its state holds and empties it. Each prints a line per
+/// resource. With `fail` the apply stops after its first container, failing
+/// with that line. With `leave` destroy leaves that address in the state;
+/// with `destroy_fails` destroy removes everything and still fails. With
+/// `init` both fail before they touch anything, as `tofu init` does when a
+/// provider cannot be installed.
 pub struct FakeIac {
     clock: Arc<ManualClock>,
     docker: Arc<FakeDocker>,
@@ -302,7 +349,18 @@ pub struct FakeIac {
     pub destroys: Mutex<Vec<Applied>>,
     pub fail: Mutex<Option<String>>,
     pub leave: Mutex<Option<String>>,
+    pub destroy_fails: Mutex<Option<String>>,
     pub init: Mutex<Option<String>>,
+    /// The migration jobs, by resource name; the demo stack has one.
+    pub jobs: Mutex<Vec<String>>,
+}
+
+fn tool_failed(message: &str, output: String) -> anyhow::Error {
+    ToolFailed {
+        message: message.into(),
+        output,
+    }
+    .into()
 }
 
 impl FakeIac {
@@ -323,7 +381,10 @@ impl FakeIac {
 
     fn init(&self) -> anyhow::Result<()> {
         match self.init.lock().unwrap().clone() {
-            Some(message) => anyhow::bail!(message),
+            Some(message) => Err(tool_failed(
+                "tofu init failed",
+                format!("Initializing provider plugins...\n{message}\n"),
+            )),
             None => Ok(()),
         }
     }
@@ -338,28 +399,34 @@ impl FakeIac {
 
 #[async_trait]
 impl IacRunner for FakeIac {
-    async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<StackOutput> {
+    async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
         self.applies.lock().unwrap().push(Self::saw(request)?);
         self.init()?;
         self.clock.advance(Duration::from_secs(7));
         let inputs = &request.inputs;
+        let instance = &request.env["TF_VAR_instance"];
         let mut state = self.state(&inputs.name).await?;
         let mut output = StackOutput::default();
+        let mut log = String::from("Initializing provider plugins...\n");
+        let mut add = |state: &mut Vec<String>, address: String| -> anyhow::Result<()> {
+            log.push_str(&format!("{address}: Creation complete\n"));
+            if !state.contains(&address) {
+                state.push(address);
+            }
+            self.write_state(&inputs.name, state)
+        };
         for (svc, sha) in &inputs.refs {
             let url = self.docker.run(
                 &Self::container(request, svc),
                 &inputs.name,
-                &request.env["TF_VAR_instance"],
+                instance,
                 svc,
                 sha,
             );
-            let address = format!("docker_container.{svc}");
-            if !state.contains(&address) {
-                state.push(address);
-            }
-            self.write_state(&inputs.name, &state)?;
+            add(&mut state, format!("docker_container.{svc}"))?;
             if let Some(message) = self.fail.lock().unwrap().clone() {
-                anyhow::bail!(message);
+                log.push_str(&format!("{message}\n"));
+                return Err(tool_failed("tofu apply failed", log));
             }
             output.probes.push(Probe {
                 url: format!("{url}/"),
@@ -369,19 +436,37 @@ impl IacRunner for FakeIac {
             });
             output.urls.insert(svc.clone(), url);
         }
-        Ok(output)
+        for job in self.jobs.lock().unwrap().clone() {
+            let container = Self::container(request, &job);
+            self.docker.create(&container, &inputs.name, instance);
+            add(&mut state, format!("docker_container.{job}"))?;
+            output.migrate.push(container);
+        }
+        log.push_str("Apply complete!\n");
+        Ok(Logged {
+            value: output,
+            output: log,
+        })
     }
 
-    async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<()> {
+    async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
         self.destroys.lock().unwrap().push(Self::saw(request)?);
         self.init()?;
+        let mut log = String::new();
         for address in self.state(&request.inputs.name).await? {
             if let Some(svc) = address.strip_prefix("docker_container.") {
                 self.docker.remove(&Self::container(request, svc));
+                log.push_str(&format!("{address}: Destruction complete\n"));
             }
         }
         let left: Vec<String> = self.leave.lock().unwrap().iter().cloned().collect();
-        self.write_state(&request.inputs.name, &left)
+        self.write_state(&request.inputs.name, &left)?;
+        if let Some(message) = self.destroy_fails.lock().unwrap().clone() {
+            log.push_str(&format!("{message}\n"));
+            return Err(tool_failed("tofu destroy failed", log));
+        }
+        log.push_str("Destroy complete!\n");
+        Ok(log)
     }
 
     async fn state(&self, name: &str) -> anyhow::Result<Vec<String>> {
@@ -397,6 +482,49 @@ impl IacRunner for FakeIac {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
+    }
+}
+
+/// `docker start --attach` of a job's container on the daemon double: only a
+/// container of the staging and instance; it prints `outputs[job]` (by
+/// default a line saying what it migrated) and exits as given there. A run
+/// takes 2s on the clock and records how many probe requests came before it.
+pub struct FakeJobs {
+    clock: Arc<ManualClock>,
+    docker: Arc<FakeDocker>,
+    targets: Arc<FakeTargets>,
+    instance: String,
+    pub runs: Mutex<Vec<(String, usize)>>,
+    pub outputs: Mutex<BTreeMap<String, (bool, String)>>,
+}
+
+impl FakeJobs {
+    pub fn jobs(&self) -> Vec<String> {
+        self.runs.lock().unwrap().iter().map(|r| r.0.clone()).collect()
+    }
+}
+
+#[async_trait]
+impl Jobs for FakeJobs {
+    async fn run(&self, name: &str, job: &str) -> anyhow::Result<String> {
+        anyhow::ensure!(
+            self.docker.has(job, name, &self.instance),
+            "migration job {job}: no container of that name labelled sandcastle={name}"
+        );
+        let probes = self.targets.calls.lock().unwrap().len();
+        self.runs.lock().unwrap().push((job.into(), probes));
+        self.clock.advance(Duration::from_secs(2));
+        let (success, output) = self
+            .outputs
+            .lock()
+            .unwrap()
+            .get(job)
+            .cloned()
+            .unwrap_or_else(|| (true, format!("migrated {job}: 1 applied\n")));
+        if !success {
+            return Err(tool_failed(&format!("migration job {job} failed"), output));
+        }
+        Ok(output)
     }
 }
 
@@ -467,6 +595,7 @@ pub struct Harness {
     pub executor: Arc<FakeExecutor>,
     pub builder: Arc<FakeBuilder>,
     pub iac: Arc<FakeIac>,
+    pub jobs: Arc<FakeJobs>,
     pub docker: Arc<FakeDocker>,
     pub targets: Arc<FakeTargets>,
     pub config: Arc<Config>,
@@ -514,14 +643,31 @@ impl Harness {
             clock: clock.clone(),
         });
         let data = tempfile::tempdir().unwrap();
+        let targets = Arc::new(FakeTargets {
+            clock: clock.clone(),
+            docker: docker.clone(),
+            answers: Default::default(),
+            calls: Default::default(),
+            takes: Default::default(),
+            hang: Default::default(),
+        });
         Self {
             instance: instance.into(),
-            router: sandcastle_server::router(ops.clone()),
+            router: sandcastle_server::router(ops.clone(), BASE),
             ops,
             builder: Arc::new(FakeBuilder {
                 clock: clock.clone(),
                 builds: Default::default(),
                 fail: Default::default(),
+                launch: Default::default(),
+            }),
+            jobs: Arc::new(FakeJobs {
+                clock: clock.clone(),
+                docker: docker.clone(),
+                targets: targets.clone(),
+                instance: instance.into(),
+                runs: Default::default(),
+                outputs: Default::default(),
             }),
             iac: Arc::new(FakeIac {
                 clock: clock.clone(),
@@ -531,16 +677,11 @@ impl Harness {
                 destroys: Default::default(),
                 fail: Default::default(),
                 leave: Default::default(),
+                destroy_fails: Default::default(),
                 init: Default::default(),
+                jobs: Mutex::new(vec!["hello_migrate".into()]),
             }),
-            targets: Arc::new(FakeTargets {
-                clock: clock.clone(),
-                docker: docker.clone(),
-                answers: Default::default(),
-                calls: Default::default(),
-                takes: Default::default(),
-                hang: Default::default(),
-            }),
+            targets,
             docker,
             clock,
             store,
@@ -564,6 +705,7 @@ impl Harness {
             github: self.github.clone(),
             builder: self.builder.clone(),
             iac: self.iac.clone(),
+            jobs: self.jobs.clone(),
             remnants: Arc::new(FakeRemnants {
                 docker: self.docker.clone(),
                 instance: self.instance.clone(),
@@ -661,6 +803,27 @@ impl Harness {
             json!({"name": name, "seq": seq, "timeout_seconds": timeout}),
         )
         .await
+    }
+
+    pub async fn logs(&self, name: &str, seq: u64) -> Result<Value, String> {
+        self.call("get_staging_logs", json!({"name": name, "seq": seq}))
+            .await
+    }
+
+    /// GETs a link without a token: its status, content type and body.
+    pub async fn open(&self, link: &str) -> (u16, String, String) {
+        let path = link
+            .strip_prefix(BASE)
+            .unwrap_or_else(|| panic!("{link} is not under {BASE}"));
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .map_or(String::new(), |v| v.to_str().unwrap().to_owned());
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, content_type, String::from_utf8(body.to_vec()).unwrap())
     }
 
     pub fn advance(&self, secs: u64) {
