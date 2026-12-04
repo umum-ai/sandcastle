@@ -234,12 +234,18 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   staging in it counts for the limit, is listed, gets its `failed`/`finished`
   events like every terminal result (settled by the next reader when its
   writer died) and leaves it on the next command of any allowed caller
-  (approvers only from milestone 14). An asset artifact missing from the
-  registry: an up rebuilds it (a hit whose artifact is gone is built again)
-  and goes on; a run that needs it and cannot rebuild it (a destroy, from
-  its bundle) ends `needs_attention`, its `error` naming the service, the
-  digest and what to do (create the staging again, which pushes the same
-  artifact, then destroy it).
+  (approvers only from milestone 14). The reconciler queues nothing for a
+  staging in it: no retry, and no expiry destroy even when its expiry
+  passes (the next command of a person decides; a create sets a new
+  expiry). A `wait` on its seq after a later command answers
+  `needs_attention` with its error, as for `failed`. An asset artifact
+  missing from the registry: an up rebuilds it (a hit whose artifact is
+  gone is built again) and goes on; a run that needs it and cannot rebuild
+  it (a destroy, from its bundle) ends `needs_attention`, its `error`
+  naming the service, the digest and what to do: create the staging again
+  with the refs of the up that recorded that bundle (named in the error
+  when they were not the defaults), which pushes the same artifact, then
+  destroy it.
 - The journal and receipts only grow: what an earlier milestone wrote is
   always read (PRD §10, a new release mid-deploy).
 - A destroyed staging leaves only its journal (with the `destroyed` result),
