@@ -103,10 +103,14 @@ The whole product lives in one repository (`root`).
 
 ## Ahead
 
-6. Lifetime: `expires_at` from `limits.ttl`, expired stagings destroyed once by
-   the reconciler, destroy with the IaC version the bundle recorded
-   (other versions downloaded with checksum verification); a staging created
-   by milestone 5's build is destroyed by milestone 6's after its TTL.
+6. Lifetime, in two parts (split for the size of one run).
+   Part 1: `expires_at` from `limits.ttl`, expired stagings destroyed once by
+   the reconciler (crash-safe, never by a stale expiry), a staging created by
+   milestone 5's build destroyed by this build after its TTL.
+   Part 2: apply with the configured `iac` version, destroy with the IaC
+   version the bundle recorded (other versions downloaded with checksum
+   verification and cached); a staging created with one version destroyed
+   with it after the configuration moved to another.
 7. Assets: asset stages exported as OCI artifacts into a local registry
    (`Registry` trait), `assets{svc}` paths in the stack, asset digests in the
    bundle and pulled again for destroy; the sweeper of unreferenced artifacts
