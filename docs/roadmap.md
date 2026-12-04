@@ -42,9 +42,9 @@ The whole product lives in one repository (`root`).
      `received`) — the whole of milestone 4.
    - Open for later, found by QA, not blocking: a request id reused with other
      arguments silently returns its first handle (decide with REST
-     `Idempotency-Key`, milestone 12); default refs are absent from a receipt's
+     `Idempotency-Key`, milestone 13); default refs are absent from a receipt's
      `requested`; `wait` on a seq not yet issued returns the current block;
-     refusals come back as JSON-RPC errors, not tool results (milestone 8);
+     refusals come back as JSON-RPC errors, not tool results (milestone 9);
      destroy leaves empty state and work directories (store and state must be
      empty, milestone 5).
    - Not yet checked by QA: a branch moved in the window before build.
@@ -64,7 +64,7 @@ The whole product lives in one repository (`root`).
      the whole process group needs no release; an orphaned apply is the case
      that does.
    - Leaves open: everything of milestone 3; milestone 4 redid it without
-     the lock release (closed). The lock release is milestone 9.
+     the lock release (closed). The lock release is milestone 10.
 
 4. **Recovery without lock release** (passed, QA run 1, 17/17). Lease
    liveness, the reconciler (tick, at `serve` start, `sandcastle reconcile`),
@@ -79,7 +79,7 @@ The whole product lives in one repository (`root`).
      before any staging work). Exact start counts are not relied on there.
    - A mid-apply kill that leaves a container created but not in state may end
      `failed` (container name in use); QA did not meet it. It belongs to
-     milestone 9 (a dead apply) and to `needs_attention` (milestone 8).
+     milestone 10 (a dead apply) and to `needs_attention` (milestone 9).
    - The README's way to move a fixture branch fails on the checked-out
      branch (`git update-ref refs/heads/main <sha>` works); the stand's
      address changes on restart; `scripts/reconcile.sh` needs the stand's
@@ -93,52 +93,63 @@ The whole product lives in one repository (`root`).
    Learned:
    - The bundle already records the IaC binary and version, but the runner
      always uses the one `tofu` it was given: destroy with the recorded
-     version is milestone 6.
+     version is milestone 7 (milestone 6 part 2).
    - The result's top-level `digest` is still `null` (per-service digests are
-     in `builds`); it is the composition digest of trust (milestone 10).
+     in `builds`); it is the composition digest of trust (milestone 11).
    - The shared Docker daemon fails an image list while another build loads or
      deletes an image; applies retry that one error.
    - Store directories also hold version and lock files: a listing shows more
      files than keys.
 
+6. **Lifetime, part 1** (passed, QA run 1, 10/10). `expires_at` from
+   `limits.ttl` (default `72h`), set and extended by creates; the reconciler
+   queues one destroy per expiry (receipt `expire+<name>+<ms>`, actor
+   `sandcastle`), crash-safe and never by a stale expiry; failed expiry
+   destroys keep their expiry; milestone-5 journals get an expiry; a staging
+   created by milestone 5's build destroyed by this build after its TTL.
+   Learned:
+   - Part 2 (IaC version selection, verified downloads and cache, destroy with
+     the bundle's version) is unbuilt: destroy still refuses a bundle recorded
+     with another OpenTofu version. It is milestone 7.
+   - Found by QA, not blocking: `wait` on a seq never issued times out
+     silently (with milestone 9's `wait` fixes). Not yet checked by QA:
+     receipt recovery across a `serve` restart.
+
 ## Ahead
 
-6. Lifetime, in two parts (split for the size of one run).
-   Part 1: `expires_at` from `limits.ttl`, expired stagings destroyed once by
-   the reconciler (crash-safe, never by a stale expiry), a staging created by
-   milestone 5's build destroyed by this build after its TTL.
-   Part 2: apply with the configured `iac` version, destroy with the IaC
-   version the bundle recorded (other versions downloaded with checksum
-   verification and cached); a staging created with one version destroyed
-   with it after the configuration moved to another.
-7. Assets: asset stages exported as OCI artifacts into a local registry
+7. IaC versions (milestone 6, part 2): apply with the configured `iac`
+   version, other versions downloaded with checksum verification and cached,
+   destroy with the version the bundle recorded. Terraform stays untested
+   until milestone 17.
+8. Assets: asset stages exported as OCI artifacts into a local registry
    (`Registry` trait), `assets{svc}` paths in the stack, asset digests in the
    bundle and pulled again for destroy; the sweeper of unreferenced artifacts
    older than twice the TTL.
-8. Failure reporting: migrations, probes with `contains`, `needs_attention`,
+9. Failure reporting: migrations, probes with `contains`, `needs_attention`,
    events and the `logs` operation, failures over MCP with excerpts and links
    (refusals as tool results), the `limits.stagings` refusal; kill
-   mid-migration.
-9. A dead apply's lock: `StateBackend` lock read and release by generation,
-   released only when proven the dead attempt's; an orphaned apply; an unknown
-   writer's lock ends `needs_attention`.
-10. Trust and approvals: component digests (the result's `digest`),
+   mid-migration; `wait` on a seq not issued answers at once.
+10. A dead apply's lock: `StateBackend` lock read and release by generation,
+    released only when proven the dead attempt's; an orphaned apply; an unknown
+    writer's lock ends `needs_attention`.
+11. Trust and approvals: component digests (the result's `digest`),
     `awaiting_approval`, approve by comment/CLI only, `approve-config`,
     `validate`, `unlock`.
-11. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM
+12. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM
     and `WWW-Authenticate` on `/mcp`, `allow` re-checked on every call.
-12. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
+13. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
     place, basis resolution and mirroring, expiry on a closed basis, watermark
     against redelivered old commands, bot/fork/edit refusal, webhook
     redelivery, TLS. Open: a request id reused with other arguments (decide
     with `Idempotency-Key`).
-13. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
-14. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
+14. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
+15. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
     tests. Open: the owner provides a GCP test project and credentials
     (`SANDCASTLE_GCP_TEST_PROJECT`) — ask when planning this milestone.
-15. Long-lived infrastructure roots (§14).
-16. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr),
-    documentation complete, first `v*` release. Open: publishing rights to
+16. Long-lived infrastructure roots (§14).
+17. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr,
+    the default `tofu` in the image), a Terraform smoke test, documentation
+    complete, first `v*` release. Open: publishing rights to
     `umum-ai/sandcastle` and `ghcr.io/umum-ai` — ask when planning it.
 
 ## Owner's decisions
@@ -255,7 +266,7 @@ Agent choices from milestone 6, part 1, not yet confirmed by the owner:
 `limits.ttl` is a positive whole number and one unit of `s`, `m`, `h` or `d`
 (`90s`, `2m`, `72h`; at most `3650d`); anything else fails the config with
 an error naming `limits.ttl`; a config without `limits` (or `ttl`) gets
-`72h`; `limits.stagings` is parsed and read by nothing (milestone 8).
+`72h`; `limits.stagings` is parsed and read by nothing (milestone 9).
 `expires_at` is written like `issued_at` (ISO 8601 UTC with milliseconds,
 `Z`), so a legacy expiry is exactly `issued_at` + TTL. A create's admission
 time is that of its journal write; a destroy keeps the journal's
