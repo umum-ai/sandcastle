@@ -24,8 +24,9 @@ None yet.
    `create_staging` / `get_staging` / `wait_staging` with local bearer tokens;
    one service (`hello`) built with `buildx`, applied with `tofu` and the Docker
    provider, probed for its SHA. Learned:
-   - creating an existing name is refused and seq is always 1 until supersession
-     (milestone 4);
+   - in the skeleton, creating an existing name was refused and seq was always 1;
+     milestone 2 continues a destroyed staging's journal at the next seq, and
+     supersession of a live staging comes with milestone 4;
    - staging images run by tag, not digest (digests come with build keys,
      milestone 6);
    - published ports are reached as `host.docker.internal` by default;
@@ -37,8 +38,9 @@ None yet.
 
 ## Ahead
 
-2. Destroy, two services and TTL expiry: scenario 1 whole, store and state empty
-   after destroy.
+2. Destroy, two services and TTL expiry: scenario 1 whole; after destroy the IaC
+   state is empty, no labelled container runs, and the store keeps only the
+   staging's journal, showing `destroyed`.
 3. Failures over MCP: migrations, the events log and `get_staging_logs`; a failing
    build, apply, migration and probe come back with step, excerpt and links.
 4. Admission and concurrency: receipts, idempotency keys, seq and watermark,
