@@ -799,9 +799,15 @@ mod tests {
         assert_eq!(std::fs::read(out.join("index.html")).unwrap(), b"page");
         assert_eq!(std::fs::read(out.join("css/page.css")).unwrap(), b"body {}");
         assert!(out.join("empty").symlink_metadata().unwrap().is_dir());
-        assert_eq!(std::fs::read_link(out.join("style.css")).unwrap(), Path::new("css/page.css"));
+        assert_eq!(
+            std::fs::read_link(out.join("style.css")).unwrap(),
+            Path::new("css/page.css")
+        );
         assert_eq!(std::fs::read(out.join("style.css")).unwrap(), b"body {}");
-        assert_eq!(std::fs::read_link(out.join("out")).unwrap(), Path::new("/etc"));
+        assert_eq!(
+            std::fs::read_link(out.join("out")).unwrap(),
+            Path::new("/etc")
+        );
         for bad in ["", "sha256:abc", &format!("sha256:{}", "A".repeat(64))] {
             assert!(check_digest(bad).is_err(), "{bad}");
         }
