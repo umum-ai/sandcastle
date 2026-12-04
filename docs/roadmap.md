@@ -42,7 +42,7 @@ The whole product lives in one repository (`root`).
      `received`) — the whole of milestone 4.
    - Open for later, found by QA, not blocking: a request id reused with other
      arguments silently returns its first handle (decide with REST
-     `Idempotency-Key`, milestone 13); default refs are absent from a receipt's
+     `Idempotency-Key`, milestone 14); default refs are absent from a receipt's
      `requested`; `wait` on a seq not yet issued returns the current block;
      refusals come back as JSON-RPC errors, not tool results (milestone 9);
      destroy leaves empty state and work directories (store and state must be
@@ -93,9 +93,9 @@ The whole product lives in one repository (`root`).
    Learned:
    - The bundle already records the IaC binary and version, but the runner
      always uses the one `tofu` it was given: destroy with the recorded
-     version is milestone 7 (milestone 6 part 2).
+     version is milestone 7 (milestone 6 part 2; closed).
    - The result's top-level `digest` is still `null` (per-service digests are
-     in `builds`); it is the composition digest of trust (milestone 11).
+     in `builds`); it is the composition digest of trust (milestone 12).
    - The shared Docker daemon fails an image list while another build loads or
      deletes an image; applies retry that one error.
    - Store directories also hold version and lock files: a listing shows more
@@ -110,44 +110,63 @@ The whole product lives in one repository (`root`).
    Learned:
    - Part 2 (IaC version selection, verified downloads and cache, destroy with
      the bundle's version) is unbuilt: destroy still refuses a bundle recorded
-     with another OpenTofu version. It is milestone 7.
+     with another OpenTofu version. It is milestone 7 (closed).
    - Found by QA, not blocking: `wait` on a seq never issued times out
      silently (with milestone 9's `wait` fixes). Not yet checked by QA:
      receipt recovery across a `serve` restart.
 
+7. **IaC versions** (milestone 6, part 2; passed, QA run 1, 23/23). Apply
+   with the configured `iac` version, destroy with the one the bundle
+   recorded; other versions downloaded from the instance's release source,
+   checked against the release's `SHA256SUMS`, cached in the instance's
+   data and re-verified before every spawn; the result and the converge log
+   name the binary and version used; milestone-6 bundles still destroyed.
+   Learned:
+   - A corrupted cache entry fails every run of that version until it is
+     removed by hand; it should be replaced by a fresh verified download.
+   - A failed expiry destroy is not retried: after the cause is gone it needs
+     a manual `destroy_staging` (milestone 9, with `needs_attention`).
+   - Failed stagings seemed not to count toward a staging limit; the PRD does
+     not say whether they should (decide with the `limits.stagings` refusal,
+     milestone 9).
+   - Not yet checked by QA: the final status of a reconcile destroy through
+     `get_staging` (QA saw its log and the containers gone, `serve` stopped).
+
 ## Ahead
 
-7. IaC versions (milestone 6, part 2): apply with the configured `iac`
-   version, other versions downloaded with checksum verification and cached,
-   destroy with the version the bundle recorded. Terraform stays untested
-   until milestone 17.
-8. Assets: asset stages exported as OCI artifacts into a local registry
-   (`Registry` trait), `assets{svc}` paths in the stack, asset digests in the
-   bundle and pulled again for destroy; the sweeper of unreferenced artifacts
-   older than twice the TTL.
+8. Assets: an asset stage exported with `--output type=local`, pushed as an
+   OCI artifact into a local registry (`Registry` trait), pulled into a local
+   directory and passed as `assets{svc}`; asset digests in the bundle, pulled
+   again for destroy. Build arguments (`{name}` templating) and the sweeper
+   are left out.
 9. Failure reporting: migrations, probes with `contains`, `needs_attention`,
    events and the `logs` operation, failures over MCP with excerpts and links
-   (refusals as tool results), the `limits.stagings` refusal; kill
-   mid-migration; `wait` on a seq not issued answers at once.
+   (refusals as tool results), the `limits.stagings` refusal (open: do
+   failed stagings count?); kill mid-migration; `wait` on a seq not issued
+   answers at once; a failed expiry destroy retried.
 10. A dead apply's lock: `StateBackend` lock read and release by generation,
     released only when proven the dead attempt's; an orphaned apply; an unknown
     writer's lock ends `needs_attention`.
-11. Trust and approvals: component digests (the result's `digest`),
+11. Housekeeping: the sweeper of unreferenced artifacts (assets and images)
+    older than twice the TTL, pinned by retained bundles and live journals;
+    a corrupted IaC cache entry replaced by a fresh download; build
+    arguments with `{name}` templating and `build_secrets`.
+12. Trust and approvals: component digests (the result's `digest`),
     `awaiting_approval`, approve by comment/CLI only, `approve-config`,
     `validate`, `unlock`.
-12. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM
+13. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM
     and `WWW-Authenticate` on `/mcp`, `allow` re-checked on every call.
-13. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
+14. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
     place, basis resolution and mirroring, expiry on a closed basis, watermark
     against redelivered old commands, bot/fork/edit refusal, webhook
     redelivery, TLS. Open: a request id reused with other arguments (decide
     with `Idempotency-Key`).
-14. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
-15. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
+15. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
+16. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
     tests. Open: the owner provides a GCP test project and credentials
     (`SANDCASTLE_GCP_TEST_PROJECT`) — ask when planning this milestone.
-16. Long-lived infrastructure roots (§14).
-17. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr,
+17. Long-lived infrastructure roots (§14).
+18. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr,
     the default `tofu` in the image), a Terraform smoke test, documentation
     complete, first `v*` release. Open: publishing rights to
     `umum-ai/sandcastle` and `ghcr.io/umum-ai` — ask when planning it.
