@@ -197,12 +197,14 @@ module is `deploy/` in its repository and is part of the build context's
 tree (a module change rebuilds the image). The build key is the SHA-256 of
 `{tree, dockerfile, target, args: {}, output: "image", builder}` with
 `builder` the whole `buildx version` line; `builds/<key>` is
-`{"claim": {execution, attempt, name, seq}}` or `{"hit": {image, log,
-attempt, name, seq}}`, and `built` vs `reused` is decided by the hit's
+`{"claim": {execution, attempt, name, seq}}`, `{"hit": {image, log,
+attempt, name, seq}}` or `{"failed": {attempt, log}}`, and `built` vs `reused` is decided by the hit's
 `name` and `seq`. An attempt is a random UUID; the image is tagged
 `sandcastle-build:<instance>.<attempt>` and `stack-down` removes those tags.
-A failed build deletes its claim (`Store::delete`), so waiters and the next
-create build again; a waiter polls every 0.5 s for at most an hour and logs
+A failed build replaces its claim with `failed` by a conditional write (a
+deleted key would restart its generation, and a waiter's stale read of the
+failed claim could then take over the next live one), so waiters and the
+next create claim and build again; a waiter polls every 0.5 s for at most an hour and logs
 `waiting for build <key>` once per claim attempt. Build logs are
 `<data>/logs/build-<key>-<attempt>.log`. The result's `builds` is an object
 `{service: {digest, status: built|reused, log}}` (PRD §6.6 sketches a list
@@ -214,9 +216,10 @@ holding digests. The IaC identity is the binary's file name and the version
 `tofu version -json` reports. Destroy unpacks into `<work>/<name>/destroy`;
 a milestone-4 staging is destroyed from `<work>/<name>/infra/<path>` only
 when its backend file is there; state emptiness is read from the local state
-file's `resources`. `FsStore::delete` removes the key's link, value and lock
-file (a locker re-checks that the lock file it holds is still the key's).
+file's `resources`. `Store::delete` removes a whole namespace (`bundles/<name>`, every file
+in it, also the value file a cut-short delete left behind its key).
 `tofu apply` is run up to three times, one second apart, when it fails with
-the docker provider's `unable to list Docker images` (the containerd image
+the docker provider's `unable to list Docker images` for a `content digest`
+that is not found (the containerd image
 store fails a list while another build or stack-down loads or deletes an
 image on the shared daemon); any other apply failure is final at once.

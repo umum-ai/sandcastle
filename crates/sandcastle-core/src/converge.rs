@@ -455,9 +455,7 @@ impl Converge<'_> {
                     _ => Err(e),
                 })
                 .map_err(|e| fail("destroy", format!("remove working files: {e}"), None))?;
-            for key in self.store.list(&bundle::dir(name)).map_err(failed)? {
-                self.store.delete(&key).map_err(failed)?;
-            }
+            self.store.delete(&bundle::dir(name)).map_err(failed)?;
             self.state.remove(name).map_err(failed)
         })?;
         block.urls.clear();

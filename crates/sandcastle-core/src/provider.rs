@@ -26,8 +26,9 @@ pub trait Store: Send + Sync {
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64>;
     /// The keys directly under `dir` (`dir/<part>`), sorted.
     fn list(&self, dir: &str) -> Result<Vec<String>>;
-    /// Removes the key if present.
-    fn delete(&self, key: &str) -> Result<()>;
+    /// Removes `dir` and every key under it, with every file the store keeps
+    /// there (also what a delete cut short left behind); absent is no error.
+    fn delete(&self, dir: &str) -> Result<()>;
 }
 
 pub trait Executor: Send + Sync {
@@ -123,8 +124,12 @@ pub(crate) mod mem {
                 .collect())
         }
 
-        fn delete(&self, key: &str) -> Result<()> {
-            self.0.lock().unwrap().remove(key);
+        fn delete(&self, dir: &str) -> Result<()> {
+            let prefix = format!("{dir}/");
+            self.0
+                .lock()
+                .unwrap()
+                .retain(|key, _| key != dir && !key.starts_with(&prefix));
             Ok(())
         }
     }

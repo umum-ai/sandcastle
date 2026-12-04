@@ -29,12 +29,13 @@ const EXCERPT_LINES: usize = 30;
 /// Failures of a shared Docker daemon that a later run does not meet: the
 /// docker provider lists every image before it creates a container, and with
 /// the containerd image store that list fails while another party (another
-/// staging's build, a stack-down) loads or deletes an image.
-const TRANSIENT: &[&str] = &["unable to list Docker images"];
+/// staging's build, a stack-down) loads or deletes an image: the daemon then
+/// answers NotFound for a content digest. Every part must be in the excerpt.
+const TRANSIENT: &[&str] = &["unable to list Docker images", "content digest"];
 const APPLY_ATTEMPTS: u32 = 3;
 
 fn transient(failure: &Failure) -> bool {
-    TRANSIENT.iter().any(|t| failure.excerpt.contains(t))
+    TRANSIENT.iter().all(|t| failure.excerpt.contains(t))
 }
 
 /// The last `n` lines of a tool's output.
@@ -190,7 +191,12 @@ mod tests {
         };
         assert!(super::transient(&failure(
             "Error: Unable to create container with image sha256:93: unable to list Docker \
-             images: Error response from daemon: rpc error: code = NotFound"
+             images: Error response from daemon: rpc error: code = NotFound desc = content \
+             digest sha256:1f: not found"
+        )));
+        assert!(!super::transient(&failure(
+            "Error: Unable to create container with image sha256:93: unable to list Docker \
+             images: Cannot connect to the Docker daemon"
         )));
         assert!(!super::transient(&failure(
             "Error: Conflict. The container name is already in use"

@@ -347,11 +347,8 @@ impl Stack {
         let data = self.data_dir();
         assert!(!data.join("state").join(name).exists(), "state of {name}");
         assert!(!data.join("work").join(name).exists(), "work dir of {name}");
-        assert_eq!(
-            self.bundles(name),
-            Vec::<String>::new(),
-            "bundles of {name}"
-        );
+        let bundles = data.join("store/bundles").join(name);
+        assert!(!bundles.exists(), "bundle files of {name} in {bundles:?}");
         let journal: Value =
             serde_json::from_slice(&std::fs::read(data.join("store/journal").join(name)).unwrap())
                 .unwrap();
@@ -541,19 +538,24 @@ fn a_broken_build_fails_with_an_excerpt() {
         "{error:#}"
     );
 
-    // No hit: the next create builds the key again, under a log of its own.
+    // No hit, only a failed attempt: the next create builds the key again,
+    // under a log of its own.
     let message = error["message"].as_str().unwrap();
     let log = message.rsplit("log ").next().unwrap();
     let key = key_of(log);
     assert_eq!(stack.build_logs(&key), [log]);
     let index = stack.data_dir().join("store/builds").join(&key);
-    assert!(!index.exists(), "a failed build is in the index");
+    let failed = |index: &std::path::Path| {
+        let entry: Value = serde_json::from_slice(&std::fs::read(index).unwrap()).unwrap();
+        assert!(entry.get("failed").is_some(), "{entry:#}");
+    };
+    failed(&index);
     let again = stack.create("broken", &["hello=broken-build"]);
     let block = stack.wait("broken", again, 600);
     assert_eq!(block["status"], "failed", "{block:#}");
     assert_eq!(block["error"]["step"], "build");
     assert_eq!(stack.build_logs(&key).len(), 2);
-    assert!(!index.exists());
+    failed(&index);
 }
 
 #[test]
@@ -1919,7 +1921,8 @@ fn a_destroy_cut_short_after_its_cleanup_finishes_and_the_name_lives_again() {
     let seq = stack.create("demo", &[]);
     let block = stack.ready("demo", seq);
     let bundles = stack.journal("demo")["bundles"].clone();
-    assert!(bundles["last_good"].is_string(), "{bundles:#}");
+    let digest = bundles["last_good"].as_str().unwrap().to_string();
+    let archive = std::fs::read(data.join("store/bundles/demo").join(&digest)).unwrap();
     stack.destroy("demo", block["urls"]["hello"].as_str().unwrap());
     let receipts = stack.receipts();
     assert_eq!(receipts.len(), 2);
@@ -1936,7 +1939,11 @@ fn a_destroy_cut_short_after_its_cleanup_finishes_and_the_name_lives_again() {
     assert_eq!(builds.len(), 2);
 
     // As a destroy killed after deleting its bundles, before writing
-    // `destroyed`, leaves it: the bundle named, gone, its execution dead.
+    // `destroyed`, leaves it: the bundle named, its key gone but its value
+    // file left (a delete cut short), its execution dead.
+    let leftover = data.join("store/bundles/demo");
+    std::fs::create_dir_all(&leftover).unwrap();
+    std::fs::write(leftover.join(format!("{digest}.1")), &archive).unwrap();
     let mut journal = stack.journal("demo");
     let down = journal["desired"]["seq"].clone();
     journal["observed"]["status"] = json!("converging");

@@ -1,6 +1,7 @@
 //! The build index (PRD §9.3): `builds/<key>` in the Store names either a
-//! claim (the execution and attempt building the key) or a hit (the image,
-//! written only after its build succeeded). A miss is claimed by a
+//! claim (the execution and attempt building the key), a hit (the image,
+//! written only after its build succeeded) or a failed attempt (claimed again
+//! like a miss). A miss is claimed by a
 //! create-if-absent write; others needing the key wait for the claimant's
 //! hit, and take a claim over (by a conditional write) only once the
 //! Executor reports its execution dead.
@@ -63,6 +64,11 @@ pub enum Entry {
         name: String,
         seq: u64,
     },
+    /// The last attempt's build failed: no image, the next one needing the
+    /// key claims it again. Written over the claim rather than deleting it,
+    /// so the key's generation never repeats and a stale read of the failed
+    /// claim cannot take over a later live one.
+    Failed { attempt: String, log: String },
 }
 
 /// What a seq got for one service.
@@ -176,6 +182,7 @@ impl Index<'_> {
                     // Dead (or this execution's own, from before): taken over.
                     *generation
                 }
+                Some((Entry::Failed { .. }, generation)) => *generation,
                 None => 0,
             };
             let attempt = uuid::Uuid::new_v4().simple().to_string();
@@ -198,11 +205,11 @@ impl Index<'_> {
                 Ok(image) => image,
                 Err(failed) => {
                     // No hit: the next one needing the key builds it again.
-                    if let Ok(Some((Entry::Claim { attempt: a, .. }, _))) = self.read(key)
-                        && a == attempt
-                    {
-                        let _ = self.store.delete(&format!("builds/{key}"));
-                    }
+                    let entry = Entry::Failed {
+                        attempt,
+                        log: log.to_string_lossy().into_owned(),
+                    };
+                    let _ = self.write(key, &entry, claimed);
                     return Err(failed);
                 }
             };
@@ -308,11 +315,93 @@ mod tests {
             })
         });
         assert_eq!(failed.unwrap_err().message, "no");
-        assert!(store.get("builds/k").unwrap().is_none());
+        let (bytes, generation) = store.get("builds/k").unwrap().unwrap();
+        let entry: Entry = serde_json::from_slice(&bytes).unwrap();
+        assert!(matches!(entry, Entry::Failed { .. }), "{entry:?}");
+        assert_eq!(generation, 2);
         let built = index(&store, &executor, "e2", "demo", 2)
             .image("k", |_, _| Ok("sha256:x".into()))
             .unwrap();
         assert!(built.built.is_some());
+    }
+
+    /// Serves its first read of a key from before: a waiter that read the
+    /// claim of an attempt which has failed since.
+    struct Stale<'a> {
+        store: &'a MemStore,
+        first: Mutex<Option<(Vec<u8>, u64)>>,
+    }
+
+    impl Store for Stale<'_> {
+        fn get(&self, key: &str) -> Result<Option<(Vec<u8>, u64)>> {
+            match self.first.lock().unwrap().take() {
+                Some(old) => Ok(Some(old)),
+                None => self.store.get(key),
+            }
+        }
+        fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64> {
+            self.store.put(key, value, if_generation)
+        }
+        fn list(&self, dir: &str) -> Result<Vec<String>> {
+            self.store.list(dir)
+        }
+        fn delete(&self, dir: &str) -> Result<()> {
+            self.store.delete(dir)
+        }
+    }
+
+    #[test]
+    fn a_stale_read_of_a_failed_claim_does_not_take_over_the_next_one() {
+        let (store, executor) = (MemStore::default(), Starts::default());
+        // e1 claims and fails (it is dead once its converge ended).
+        let fail = |_: &str, _: &Path| {
+            Err(BuildFailure {
+                message: "no".into(),
+                excerpt: String::new(),
+            })
+        };
+        let stale = Mutex::new(None);
+        index(&store, &executor, "e1", "demo", 1)
+            .image("k", |attempt, log| {
+                *stale.lock().unwrap() = store.get("builds/k").unwrap();
+                fail(attempt, log)
+            })
+            .unwrap_err();
+        // e2 claims the key again and builds, alive.
+        executor.set_alive("e2", true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let owner = scope.spawn(|| {
+                index(&store, &executor, "e2", "demo", 2)
+                    .image("k", |_, _| {
+                        tx.send(()).unwrap();
+                        std::thread::sleep(Duration::from_millis(700));
+                        Ok("sha256:x".into())
+                    })
+                    .unwrap()
+            });
+            rx.recv().unwrap();
+            // e3 acts on its read of e1's claim: e1 is dead, but e2 holds it.
+            let waiter = Stale {
+                store: &store,
+                first: Mutex::new(stale.lock().unwrap().take()),
+            };
+            let image = Index {
+                store: &waiter,
+                executor: &executor,
+                logs: Path::new("/logs"),
+                me: "e3",
+                name: "other",
+                seq: 1,
+            }
+            .image("k", |_, _| {
+                panic!("built a key claimed by a live execution")
+            })
+            .unwrap();
+            let built = owner.join().unwrap();
+            assert_eq!((image.digest.as_str(), image.built), ("sha256:x", None));
+            assert!(built.built.is_some());
+        });
     }
 
     #[test]

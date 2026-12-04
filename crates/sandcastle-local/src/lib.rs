@@ -50,8 +50,8 @@ impl FsStore {
     }
 
     /// The key's lock file, locked (shared or exclusive). A delete removes
-    /// the lock file under the lock: a waiter that got the lock of a removed
-    /// file locks the current one instead.
+    /// lock files: a waiter that got the lock of a removed file locks the
+    /// current one instead.
     fn lock(path: &Path, exclusive: bool) -> Result<File> {
         let lock = sibling(path, "lock");
         loop {
@@ -175,21 +175,13 @@ impl Store for FsStore {
         Ok(keys)
     }
 
-    fn delete(&self, key: &str) -> Result<()> {
-        let path = self.path(key)?;
-        if !path.parent().is_some_and(Path::exists) {
-            return Ok(());
+    fn delete(&self, dir: &str) -> Result<()> {
+        // Nothing writes under `dir` meanwhile (a staging's bundles change
+        // only under its lease), so no key lock is taken.
+        match std::fs::remove_dir_all(self.path(dir)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
         }
-        let _lock = Self::lock(&path, true)?;
-        if let Some((_, file)) = current(&path)? {
-            std::fs::remove_file(&path)?;
-            if file != path {
-                std::fs::remove_file(file)?;
-            }
-        }
-        let _ = std::fs::remove_file(sibling(&path, "gen"));
-        let _ = std::fs::remove_file(sibling(&path, "lock"));
-        Ok(())
     }
 }
 
@@ -533,32 +525,22 @@ mod tests {
     }
 
     #[test]
-    fn a_deleted_key_is_gone_and_can_be_created_again() {
+    fn a_deleted_namespace_is_gone_with_what_a_cut_delete_left() {
         let root = std::env::temp_dir().join(format!("sandcastle-delete-{}", std::process::id()));
         let store = FsStore::new(root.clone());
-        store.delete("bundles/demo/a").unwrap();
+        store.delete("bundles/demo").unwrap();
         store.put("bundles/demo/a", b"one", 0).unwrap();
         store.put("bundles/demo/a", b"two", 1).unwrap();
         store.put("bundles/demo/b", b"b", 0).unwrap();
-        store.delete("bundles/demo/a").unwrap();
+        store.put("bundles/other/a", b"o", 0).unwrap();
+        // A delete cut short: the key unlinked, its value file left.
+        std::fs::remove_file(root.join("bundles/demo/b")).unwrap();
+        assert_eq!(store.list("bundles/demo").unwrap(), ["bundles/demo/a"]);
+        store.delete("bundles/demo").unwrap();
+        assert!(!root.join("bundles/demo").exists());
         assert_eq!(store.get("bundles/demo/a").unwrap(), None);
-        assert_eq!(store.list("bundles/demo").unwrap(), ["bundles/demo/b"]);
-        assert!(
-            store
-                .put("bundles/demo/a", b"x", 2)
-                .unwrap_err()
-                .is::<Conflict>()
-        );
+        assert_eq!(store.list("bundles/other").unwrap(), ["bundles/other/a"]);
         assert_eq!(store.put("bundles/demo/a", b"new", 0).unwrap(), 1);
-        store.delete("bundles/demo/a").unwrap();
-        store.delete("bundles/demo/b").unwrap();
-        // Nothing of the keys is left beside them.
-        assert_eq!(
-            std::fs::read_dir(root.join("bundles/demo"))
-                .unwrap()
-                .count(),
-            0
-        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

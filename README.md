@@ -73,7 +73,8 @@ Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   of the context's git tree, the Dockerfile, target, build arguments, output
   kind and `buildx version`; no commit, no service name). It holds
   `{"claim": {execution, attempt, name, seq}}` while a build runs, then
-  `{"hit": {image, log, attempt, name, seq}}`; a failed build leaves no entry.
+  `{"hit": {image, log, attempt, name, seq}}`; a failed build leaves
+  `{"failed": {attempt, log}}`, which the next create claims and builds again.
   Build images are tagged `sandcastle-build:<instance>.<attempt>`.
 - **Build logs**: `$DATA/logs/build-<key>-<attempt>.log`, one per build
   attempt, holding the `buildx` output: `ls "$DATA"/logs/build-<key>-*` lists
