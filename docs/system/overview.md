@@ -127,7 +127,11 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 - Migrations (PRD §7.3 step 6, milestone 9): the stack's output
   `sandcastle.migrate` names jobs, in order, that the stack itself creates
   inside the staging (labelled like every resource of it) and that apply does
-  not run. After every successful apply of an up, also when nothing changed,
+  not run; a job's storage (its history) is a resource of the staging too,
+  labelled and keyed by the instance in its name, and teardown verification
+  looks for every kind of labelled resource the adapter creates (locally:
+  containers and volumes), not only containers. The adapter acts only on a
+  job that carries both labels of this staging and instance. After every successful apply of an up, also when nothing changed,
   converge runs each job in order and waits for it, then probes; a job that
   fails ends the run `failed` with `error.step = "migrate"` and the jobs after
   it do not run. A job is replay-safe by its own history, so running it again
@@ -147,18 +151,22 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 - Run events and logs (PRD §7.2, §6.1 `logs`, milestone 9): each seq of a
   staging keeps a bounded structured event log, `events/<name>/<seq>` in the
   Store, appended by the execution as it goes (a later start of the same seq
-  appends to it), so a restart of `serve` or of the converge loses nothing
+  appends to it; the reconciler appends the failure it records itself, as
+  after three dead starts), so a restart of `serve` or of the converge loses nothing
   written. The full output of a tool that failed (a build, `tofu`, a
-  migration job, a probe's attempts) is kept in the Store under the staging,
-  bounded too, never only in a data directory: `serve` reads both from the
+  migration job, a probe's attempts) is kept whole in the Store under the
+  staging and seq (only the events are bounded), never only in a data directory: `serve` reads both from the
   Store and has no data directory of its own in the cloud. A build log shared
   between stagings by its build key is copied there, so every log belongs to
   one staging. A failure's `links` point at those logs on `serve`, over HTTP
   under the same bearer token as `/mcp`; the record keeps them independent of
-  `serve`'s address, an answer renders them absolute. A destroy that ends
-  `destroyed` removes the staging's events and logs, of every seq and its
-  own, with its bundles: its links then answer not found, and its seqs have
-  no logs to read.
+  `serve`'s address, an answer renders them absolute. They are kept until a
+  destroy ends `destroyed` (a destroy superseded by a newer command removes
+  none), then removed, of every seq and the destroy's own: its links answer
+  not found and its seqs have no logs to read, also when removal was cut
+  short and also after a later create of the same name. A seq the journal
+  issued whose run wrote nothing yet (or a seq of an earlier milestone) has
+  an empty log, not an unknown one.
 - The journal and receipts only grow: what an earlier milestone wrote is
   always read (PRD §10, a new release mid-deploy).
 - A destroyed staging leaves only its journal (with the `destroyed` result),
