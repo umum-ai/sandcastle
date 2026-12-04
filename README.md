@@ -10,7 +10,7 @@ edited in place (or straight back to the agent, failures included).
 Sandcastle is a Rust service and GitHub App you run yourself: this repository publishes the
 image, and each project installs its own instance in its own cloud account (Google Cloud first; the cloud is an adapter). Nothing runs on GitHub Actions minutes.
 
-Status: IaC versions (roadmap milestone 7). The product requirements are in
+Status: assets (roadmap milestone 8). The product requirements are in
 [docs/PRD.md](docs/PRD.md), the order of work in [docs/roadmap.md](docs/roadmap.md).
 
 ## Local instance

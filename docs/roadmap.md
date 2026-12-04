@@ -42,9 +42,9 @@ The whole product lives in one repository (`root`).
      `received`) — the whole of milestone 4.
    - Open for later, found by QA, not blocking: a request id reused with other
      arguments silently returns its first handle (decide with REST
-     `Idempotency-Key`, milestone 14); default refs are absent from a receipt's
+     `Idempotency-Key`, milestone 15); default refs are absent from a receipt's
      `requested`; `wait` on a seq not yet issued returns the current block;
-     refusals come back as JSON-RPC errors, not tool results (milestone 9);
+     refusals come back as JSON-RPC errors, not tool results (milestone 10);
      destroy leaves empty state and work directories (store and state must be
      empty, milestone 5).
    - Not yet checked by QA: a branch moved in the window before build.
@@ -64,7 +64,7 @@ The whole product lives in one repository (`root`).
      the whole process group needs no release; an orphaned apply is the case
      that does.
    - Leaves open: everything of milestone 3; milestone 4 redid it without
-     the lock release (closed). The lock release is milestone 10.
+     the lock release (closed). The lock release is milestone 11.
 
 4. **Recovery without lock release** (passed, QA run 1, 17/17). Lease
    liveness, the reconciler (tick, at `serve` start, `sandcastle reconcile`),
@@ -79,7 +79,7 @@ The whole product lives in one repository (`root`).
      before any staging work). Exact start counts are not relied on there.
    - A mid-apply kill that leaves a container created but not in state may end
      `failed` (container name in use); QA did not meet it. It belongs to
-     milestone 10 (a dead apply) and to `needs_attention` (milestone 9).
+     milestone 11 (a dead apply) and to `needs_attention` (milestone 10).
    - The README's way to move a fixture branch fails on the checked-out
      branch (`git update-ref refs/heads/main <sha>` works); the stand's
      address changes on restart; `scripts/reconcile.sh` needs the stand's
@@ -95,7 +95,7 @@ The whole product lives in one repository (`root`).
      always uses the one `tofu` it was given: destroy with the recorded
      version is milestone 7 (milestone 6 part 2; closed).
    - The result's top-level `digest` is still `null` (per-service digests are
-     in `builds`); it is the composition digest of trust (milestone 12).
+     in `builds`); it is the composition digest of trust (milestone 13).
    - The shared Docker daemon fails an image list while another build loads or
      deletes an image; applies retry that one error.
    - Store directories also hold version and lock files: a listing shows more
@@ -112,7 +112,7 @@ The whole product lives in one repository (`root`).
      the bundle's version) is unbuilt: destroy still refuses a bundle recorded
      with another OpenTofu version. It is milestone 7 (closed).
    - Found by QA, not blocking: `wait` on a seq never issued times out
-     silently (with milestone 9's `wait` fixes). Not yet checked by QA:
+     silently (with milestone 10's `wait` fixes). Not yet checked by QA:
      receipt recovery across a `serve` restart.
 
 7. **IaC versions** (milestone 6, part 2; passed, QA run 1, 23/23). Apply
@@ -125,48 +125,65 @@ The whole product lives in one repository (`root`).
    - A corrupted cache entry fails every run of that version until it is
      removed by hand; it should be replaced by a fresh verified download.
    - A failed expiry destroy is not retried: after the cause is gone it needs
-     a manual `destroy_staging` (milestone 9, with `needs_attention`).
+     a manual `destroy_staging` (milestone 10, with `needs_attention`).
    - Failed stagings seemed not to count toward a staging limit; the PRD does
      not say whether they should (decide with the `limits.stagings` refusal,
-     milestone 9).
+     milestone 10).
    - Not yet checked by QA: the final status of a reconcile destroy through
      `get_staging` (QA saw its log and the containers gone, `serve` stopped).
 
+8. **Assets** (passed, QA run 1, 22/22). `build.output: assets`: a
+   Dockerfile stage exported with `--output type=local`, pushed as an OCI
+   artifact to the stand's own registry (`Registry` trait), reused by its
+   recorded digest, pulled into a local directory and passed as
+   `assets{svc}` for apply and pulled again from the bundle for destroy;
+   third fixture service `page` (a static page beside the image services);
+   milestone-7 stands and bundles unchanged.
+   Learned:
+   - A staging whose recorded artifact was deleted from the registry can be
+     neither applied nor destroyed and may leave resources running: it needs
+     a way out (`needs_attention` with what to do, milestone 10; the
+     sweeper must never cause it, milestone 12).
+   - The README's status header still names milestone 7; a restarted
+     registry may get another port, and URLs change on updates.
+   - The QA browser runs headless Chromium (T3 preview is blocked by
+     AppArmor on the host; `sudo t3 browser setup` would enable it).
+
 ## Ahead
 
-8. Assets: an asset stage exported with `--output type=local`, pushed as an
-   OCI artifact into a local registry (`Registry` trait), pulled into a local
-   directory and passed as `assets{svc}`; asset digests in the bundle, pulled
-   again for destroy. Build arguments (`{name}` templating) and the sweeper
-   are left out.
-9. Failure reporting: migrations, probes with `contains`, `needs_attention`,
-   events and the `logs` operation, failures over MCP with excerpts and links
-   (refusals as tool results), the `limits.stagings` refusal (open: do
-   failed stagings count?); kill mid-migration; `wait` on a seq not issued
-   answers at once; a failed expiry destroy retried.
-10. A dead apply's lock: `StateBackend` lock read and release by generation,
+9. Migrations and run logs: the stack's `migrate` jobs run after apply on
+   every converge (replay-safe), probes check `contains`, each run keeps
+   its events, `get_staging_logs` over MCP, failures of build, apply,
+   migration and probe carry step, excerpt and links to full logs; kill
+   mid-migration recovers.
+10. Failures as answers: refusals as MCP tool results, `needs_attention`
+    (with what to do; a missing asset artifact, a container left outside
+    state), the `limits.stagings` refusal (open: do failed stagings
+    count?), `wait` on a seq not issued answers at once, a failed expiry
+    destroy retried.
+11. A dead apply's lock: `StateBackend` lock read and release by generation,
     released only when proven the dead attempt's; an orphaned apply; an unknown
     writer's lock ends `needs_attention`.
-11. Housekeeping: the sweeper of unreferenced artifacts (assets and images)
+12. Housekeeping: the sweeper of unreferenced artifacts (assets and images)
     older than twice the TTL, pinned by retained bundles and live journals;
     a corrupted IaC cache entry replaced by a fresh download; build
     arguments with `{name}` templating and `build_secrets`.
-12. Trust and approvals: component digests (the result's `digest`),
+13. Trust and approvals: component digests (the result's `digest`),
     `awaiting_approval`, approve by comment/CLI only, `approve-config`,
     `validate`, `unlock`.
-13. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM
+14. Authentication: OAuth 2.1 server (PKCE browser flow, token exchange), PRM
     and `WWW-Authenticate` on `/mcp`, `allow` re-checked on every call.
-14. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
+15. All surfaces: full REST, CLI with `login`, GitHub App comments edited in
     place, basis resolution and mirroring, expiry on a closed basis, watermark
     against redelivered old commands, bot/fork/edit refusal, webhook
     redelivery, TLS. Open: a request id reused with other arguments (decide
     with `Idempotency-Key`).
-15. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
-16. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
+16. Skills over MCP (`use-sandcastle`, `adopt-sandcastle`) and `skills/`.
+17. GCP adapter, `bootstrap/gcp`, example stack, GCP acceptance and contract
     tests. Open: the owner provides a GCP test project and credentials
     (`SANDCASTLE_GCP_TEST_PROJECT`) — ask when planning this milestone.
-17. Long-lived infrastructure roots (§14).
-18. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr,
+18. Long-lived infrastructure roots (§14).
+19. Release: CI on GitHub (checks, release matrix, multi-arch image on ghcr,
     the default `tofu` in the image), a Terraform smoke test, documentation
     complete, first `v*` release. Open: publishing rights to
     `umum-ai/sandcastle` and `ghcr.io/umum-ai` — ask when planning it.
@@ -285,7 +302,7 @@ Agent choices from milestone 6, part 1, not yet confirmed by the owner:
 `limits.ttl` is a positive whole number and one unit of `s`, `m`, `h` or `d`
 (`90s`, `2m`, `72h`; at most `3650d`); anything else fails the config with
 an error naming `limits.ttl`; a config without `limits` (or `ttl`) gets
-`72h`; `limits.stagings` is parsed and read by nothing (milestone 9).
+`72h`; `limits.stagings` is parsed and read by nothing (milestone 10).
 `expires_at` is written like `issued_at` (ISO 8601 UTC with milliseconds,
 `Z`), so a legacy expiry is exactly `issued_at` + TTL. A create's admission
 time is that of its journal write; a destroy keeps the journal's
