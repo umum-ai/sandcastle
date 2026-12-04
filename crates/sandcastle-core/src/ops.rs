@@ -455,6 +455,7 @@ fn decide(
 /// now plus the configured TTL; a destroy keeps it. A receipt queued for
 /// `expiry` enters only while the journal still holds that expiry, else it
 /// is refused naming it. The seq of `id`.
+#[cfg(test)]
 pub(crate) fn enter(
     store: &dyn Store,
     config: &Config,
@@ -463,6 +464,37 @@ pub(crate) fn enter(
     op: Op,
     pinned: &Pinned,
     expiry: Option<&str>,
+) -> Result<u64> {
+    admit(store, config, id, name, op, pinned, expiry, false)
+}
+
+/// A create of a new name reached the journal write without a place under
+/// `limits.stagings` (the name was not new when it looked): it takes one
+/// first.
+#[derive(Debug)]
+struct Unseated;
+
+impl std::fmt::Display for Unseated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a create of a new name holds no place under limits.stagings")
+    }
+}
+
+impl std::error::Error for Unseated {}
+
+/// [`enter`]; a create that would start a new life (no journal, or a
+/// destroyed one) while `limits.stagings` is set enters only `seated`
+/// (holding a place, [`take_seat`]), else fails with [`Unseated`].
+#[allow(clippy::too_many_arguments)]
+fn admit(
+    store: &dyn Store,
+    config: &Config,
+    id: &str,
+    name: &str,
+    op: Op,
+    pinned: &Pinned,
+    expiry: Option<&str>,
+    seated: bool,
 ) -> Result<u64> {
     let mut found = None;
     let mut replaced = None;
@@ -474,6 +506,9 @@ pub(crate) fn enter(
         found = current.as_ref().and_then(|j| j.seq_of(id));
         if found.is_some() {
             return Ok(None);
+        }
+        if op == Op::Up && !seated && config.limits.stagings.is_some() && is_new(current.as_ref()) {
+            return Err(Unseated.into());
         }
         let now = current.as_ref().and_then(|j| j.expires_at.as_deref());
         if let Some(expiry) = expiry
@@ -571,6 +606,94 @@ pub(crate) fn enter(
         mark_superseded(store, receipt, &handle, seq)?;
     }
     Ok(seq)
+}
+
+/// The places under `limits.stagings` held by creates of new names between
+/// their decision and their journal write: request id → name.
+const SEATS: &str = "seats/stagings";
+
+/// No staging lives under the name: no journal, or a destroyed one.
+fn is_new(journal: Option<&Journal>) -> bool {
+    journal.is_none_or(|j| j.observed.result.status == Status::Destroyed)
+}
+
+/// The staging takes a place under `limits.stagings`: it is not destroyed
+/// and no destroy of it is admitted and not yet ended (a destroy that ended
+/// `failed` takes it again).
+fn counts(journal: &Journal) -> bool {
+    journal.observed.result.status != Status::Destroyed
+        && !(journal.desired.op == Op::Down && journal.needs_work())
+}
+
+/// A held place still stands: its receipt is `received` and has not
+/// entered the journal of its name (else that journal counts, or not, by
+/// itself, and a rejected or dead receipt holds nothing).
+fn seat_stands(store: &dyn Store, id: &str, name: &str) -> Result<bool> {
+    let received = receipt(store, id)?.is_some_and(|r| r.state == ReceiptState::Received);
+    Ok(received && load(store, name)?.and_then(|j| j.seq_of(id)).is_none())
+}
+
+/// Takes a place under `limits.stagings` for receipt `id`'s create of
+/// `name` when the limit is set and the name is new; true when it holds
+/// one. The count (the stagings that count and the places others hold) and
+/// the place are one conditional write on [`SEATS`], so of two creates
+/// competing for the last place exactly one gets it. Refused (a
+/// [`Refusal`]) when the limit is reached, naming it and those stagings.
+/// A place stands while its receipt is `received` and outside the journal:
+/// whoever resumes the receipt (a retry, a pass) carries it on.
+fn take_seat(store: &dyn Store, config: &Config, id: &str, name: &str) -> Result<bool> {
+    let Some(limit) = config.limits.stagings else {
+        return Ok(false);
+    };
+    if !is_new(load(store, name)?.as_ref()) {
+        return Ok(false);
+    }
+    cas(store, SEATS, |current: Option<BTreeMap<String, String>>| {
+        let mut seats = BTreeMap::new();
+        for (held, seat) in current.unwrap_or_default() {
+            if held == id {
+                return Ok(None); // a resumed receipt keeps its place
+            }
+            if seat_stands(store, &held, &seat)? {
+                seats.insert(held, seat);
+            }
+        }
+        let mut counted = std::collections::BTreeSet::new();
+        for key in store.list("journal")? {
+            let other = key.trim_start_matches("journal/");
+            if other != name && load(store, other)?.is_some_and(|j| counts(&j)) {
+                counted.insert(other.to_string());
+            }
+        }
+        counted.extend(seats.values().filter(|seat| *seat != name).cloned());
+        if counted.len() as u64 >= limit {
+            let names = counted.into_iter().collect::<Vec<_>>().join(", ");
+            return Err(Refusal(match limit {
+                0 => format!("{name} is a new staging and limits.stagings is 0: none is admitted"),
+                _ => format!(
+                    "{name} is a new staging and limits.stagings is {limit}: the stagings that count \
+                     toward it are {names}"
+                ),
+            })
+            .into());
+        }
+        seats.insert(id.into(), name.into());
+        Ok(Some(seats))
+    })?;
+    Ok(true)
+}
+
+/// Gives back the place receipt `id` held, once its create is in the journal.
+fn leave_seat(store: &dyn Store, id: &str) -> Result<()> {
+    cas(store, SEATS, |current: Option<BTreeMap<String, String>>| {
+        Ok(current
+            .filter(|seats| seats.contains_key(id))
+            .map(|mut seats| {
+                seats.remove(id);
+                seats
+            }))
+    })?;
+    Ok(())
 }
 
 /// What resuming a receipt gave: its handle, and what it started, if anything.
@@ -671,8 +794,23 @@ pub fn resume(
         };
         fault::point("receipt-journal", None);
         let expiry = receipt.expiry.as_deref();
-        let seq = match enter(store, config, id, &name, receipt.op, &pinned, expiry) {
+        let seated = match receipt.op {
+            Op::Up => take_seat(store, config, id, &name),
+            Op::Down => Ok(false),
+        };
+        let entered = seated.and_then(|seated| {
+            let seq = admit(
+                store, config, id, &name, receipt.op, &pinned, expiry, seated,
+            )?;
+            if seated {
+                leave_seat(store, id)?;
+            }
+            Ok(seq)
+        });
+        let seq = match entered {
             Ok(seq) => seq,
+            // The name became new since it looked: take a place first.
+            Err(e) if e.is::<Unseated>() => continue,
             // Recorded as the receipt's one decision; the loop returns it.
             Err(e) => {
                 let refusal = e.downcast::<Refusal>()?;
@@ -721,19 +859,23 @@ pub fn destroy(
     command(store, executor, github, config, request, Op::Down)
 }
 
-/// The result block of a journal, carrying its `expires_at` unless destroyed.
+/// The result block of a journal, carrying its `expires_at` unless
+/// destroyed, its failure without local paths (also one an earlier build
+/// recorded with them).
 fn block_of(journal: Journal) -> ResultBlock {
     let mut block = journal.observed.result;
     block.expires_at = match block.status {
         Status::Destroyed => None,
         _ => journal.expires_at,
     };
+    block.error = block.error.map(Failure::without_paths);
     block
 }
 
-/// The reply for `seq` (`None` for get) and whether a wait on it is over: its
-/// run reached its terminal status, a later one was admitted after that, or
-/// it was superseded.
+/// The reply for `seq` (`None` for get) and whether a wait on it is over.
+/// The current seq is answered from the journal's block, over once its
+/// status is terminal. An older seq is answered at once by [`older`]; a
+/// seq never issued is refused.
 pub fn status(
     store: &dyn Store,
     config: &Config,
@@ -743,21 +885,77 @@ pub fn status(
     let Some(journal) = load_stamped(store, config, name)? else {
         bail!("no staging named {name}");
     };
-    let superseded_by = seq.and_then(|seq| journal.superseded.get(&seq).copied());
+    if let Some(seq) = seq.filter(|seq| *seq != journal.desired.seq) {
+        return older(store, &journal, seq).map(|reply| (reply, true));
+    }
     let (step, starts) = (journal.observed.step.clone(), journal.observed.starts);
     let block = block_of(journal);
-    let over = superseded_by.is_some()
-        || seq
-            .is_some_and(|seq| block.seq > seq || (block.seq == seq && block.status.is_terminal()));
+    let over = seq.is_some_and(|seq| block.seq == seq && block.status.is_terminal());
     Ok((
         Reply {
             result: block,
             step,
             starts,
-            superseded_by,
+            superseded_by: None,
         },
         over,
     ))
+}
+
+/// The terminal status and failure the events of one seq record for its
+/// last run (from its last `start`): its `finished` event and, failed, the
+/// `failed` event before it; none without a `finished` event.
+fn recorded(events: &[serde_json::Value]) -> Option<(Status, Option<Failure>)> {
+    let start = events.iter().rposition(|e| e["event"] == "start");
+    let run = &events[start.map_or(0, |n| n + 1)..];
+    let finished = run.iter().rposition(|e| e["event"] == "finished")?;
+    let status: Status = serde_json::from_value(run[finished]["status"].clone()).ok()?;
+    let error = run[..finished]
+        .iter()
+        .rev()
+        .find(|e| status == Status::Failed && e["event"] == "failed")
+        .and_then(|e| serde_json::from_value::<Failure>(e.clone()).ok())
+        .map(Failure::without_paths);
+    Some((status, error))
+}
+
+/// The answer for `seq`, older than `journal`'s current one, of its own
+/// outcome: superseded (`superseded_by` the seq `journal.superseded`
+/// records, admission's record), else the terminal status and failure its
+/// events record. Its block carries the name, the seq, that status and
+/// that failure only (the journal keeps no older block: composition, urls
+/// and builds are empty, `expires_at` null); `starts` counts its `start`
+/// events. A superseded seq's status is `converging`: it never ended.
+/// Refused for a seq never issued, one of a life a destroy ended, and one
+/// whose outcome neither records (written before milestone 9).
+fn older(store: &dyn Store, journal: &Journal, seq: u64) -> Result<Reply> {
+    let (name, current) = (&journal.observed.result.name, journal.desired.seq);
+    if seq == 0 || seq > current {
+        bail!("{name} was never issued seq {seq}: its seqs are 1 to {current}");
+    }
+    if seq <= journal.life_ended() {
+        bail!(
+            "seq {seq} of {name} belongs to a life a destroy ended: there is nothing to wait for"
+        );
+    }
+    let log = events::read(store, name, seq)?;
+    let mut result = ResultBlock::converging(name, seq, BTreeMap::new());
+    let superseded_by = journal.superseded.get(&seq).copied();
+    if superseded_by.is_none() {
+        let Some((status, error)) = recorded(&log.events) else {
+            bail!(
+                "the outcome of seq {seq} of {name} is not recorded (it ran before milestone 9 \
+                 kept run events); its current seq is {current}"
+            );
+        };
+        (result.status, result.error) = (status, error);
+    }
+    Ok(Reply {
+        result,
+        step: None,
+        starts: log.events.iter().filter(|e| e["event"] == "start").count() as u64,
+        superseded_by,
+    })
 }
 
 pub fn get(store: &dyn Store, config: &Config, name: &str) -> Result<Reply> {
@@ -796,9 +994,15 @@ pub fn logs(store: &dyn Store, name: &str, seq: Option<u64>) -> Result<Logs> {
     if seq <= journal.life_ended() {
         bail!("seq {seq} of {name} belongs to a life a destroy ended: its logs are gone");
     }
-    let log = events::read(store, name, seq)?;
+    let mut log = events::read(store, name, seq)?;
+    // A failure an earlier build recorded with a local path is shown without.
+    for event in log.events.iter_mut().filter(|e| e["event"] == "failed") {
+        if let Some(message) = event["message"].as_str() {
+            event["message"] = crate::model::without_paths(message).into();
+        }
+    }
     let error = if block.seq == seq && block.status == Status::Failed {
-        block.error.clone()
+        block.error.clone().map(Failure::without_paths)
     } else {
         let failed = log
             .events
@@ -1072,6 +1276,26 @@ pub(crate) mod tests {
         );
         assert_eq!(journal.lease.unwrap().execution, holder);
 
+        // Waits on the replaced seqs answer at once with admission's record,
+        // each its own seq; the current one waits; seq 4 was never issued.
+        for (seq, by) in [(1, 2), (2, 3)] {
+            let (reply, over) = status(&store, &config(), "demo", Some(seq)).unwrap();
+            assert_eq!((reply.superseded_by, over), (Some(by), true));
+            assert_eq!(
+                (reply.result.seq, reply.result.status),
+                (seq, Status::Converging)
+            );
+        }
+        let (reply, over) = status(&store, &config(), "demo", Some(3)).unwrap();
+        assert_eq!(
+            (reply.result.seq, reply.superseded_by, over),
+            (3, None, false)
+        );
+        for never in [0, 4] {
+            let refused = status(&store, &config(), "demo", Some(never)).unwrap_err();
+            assert!(refused.to_string().contains("never issued"), "{refused}");
+        }
+
         // The holder's write for seq 1 is refused; the destroy finishes.
         let mut stale = journal.observed.result.clone();
         stale.seq = 1;
@@ -1083,12 +1307,19 @@ pub(crate) mod tests {
         assert_eq!((d.state, d.superseded_by), (Done, None));
         assert!(load(&store, "demo").unwrap().unwrap().lease.is_none());
 
-        let (reply, over) = status(&store, &config(), "demo", Some(1)).unwrap();
-        assert_eq!((reply.superseded_by, over), (Some(2), true));
-        assert_eq!(reply.result.seq, 3);
+        // The destroy ended the life of seqs 1 and 2: nothing to wait for.
+        for seq in [1, 2] {
+            let refused = status(&store, &config(), "demo", Some(seq)).unwrap_err();
+            assert!(refused.to_string().contains("a destroy ended"), "{refused}");
+        }
         let (reply, over) = status(&store, &config(), "demo", Some(3)).unwrap();
         assert_eq!((reply.superseded_by, over), (None, true));
+        assert_eq!(reply.result.status, Status::Destroyed);
         assert_eq!(get(&store, &config(), "demo").unwrap().superseded_by, None);
+        // Also the destroy's own seq, once a create started a new life.
+        command(&store, &starts, "e", Op::Up, Some(&pinned("e"))).unwrap();
+        let refused = status(&store, &config(), "demo", Some(3)).unwrap_err();
+        assert!(refused.to_string().contains("a destroy ended"), "{refused}");
     }
 
     #[test]
@@ -1207,6 +1438,168 @@ pub(crate) mod tests {
         );
         assert_eq!(load(&store, "demo").unwrap(), before);
         assert_eq!(starts.count(), 1);
+    }
+
+    /// The config with `limits.stagings: limit`.
+    fn limited(limit: u64) -> Config {
+        Config::parse(&format!(
+            "version: 1\ncloud: {{adapter: local}}\nrepos: [o/infra, o/hello]\n\
+             stack: {{repo: o/infra, path: stack}}\n\
+             services: {{hello: {{repo: o/hello, build: {{dockerfile: Dockerfile}}}}}}\n\
+             limits: {{stagings: {limit}}}\n"
+        ))
+        .unwrap()
+    }
+
+    /// Receipt `id` of `op` on `name`, decided (a create pinned), resumed
+    /// under `config`: its seq, or the refusal.
+    fn admit_as(store: &MemStore, config: &Config, id: &str, name: &str, op: Op) -> Result<u64> {
+        let mut receipt = receipt_of(id, name, op);
+        receipt.pinned = Some(match op {
+            Op::Up => pinned(id),
+            Op::Down => Pinned::default(),
+        });
+        receive(store, id, &receipt)?;
+        resume(store, &Starts::default(), &github(), config, id).map(|r| r.accepted.handle.seq)
+    }
+
+    /// Records `status` as the result of `name`'s current seq.
+    fn ended(store: &MemStore, name: &str, status: Status) {
+        update(store, name, |journal| {
+            Ok(journal.map(|mut journal| {
+                journal.observed.result.status = status;
+                journal
+            }))
+        })
+        .unwrap();
+    }
+
+    fn refusal(result: Result<u64>) -> String {
+        let error = result.unwrap_err();
+        assert!(error.is::<Refusal>(), "{error:#}");
+        error.to_string()
+    }
+
+    #[test]
+    fn the_staging_limit_counts_what_may_hold_resources() {
+        let (store, config) = (MemStore::default(), limited(2));
+        admit_as(&store, &config, "a", "alpha", Op::Up).unwrap();
+        admit_as(&store, &config, "b", "beta", Op::Up).unwrap();
+        ended(&store, "alpha", Status::Ready);
+        ended(&store, "beta", Status::Failed);
+
+        // A new name is refused naming the limit and both; nothing written.
+        let refused = refusal(admit_as(&store, &config, "c", "gamma", Op::Up));
+        assert!(refused.contains("limits.stagings is 2"), "{refused}");
+        assert!(refused.contains("alpha, beta"), "{refused}");
+        assert_eq!(state(&store, "c").state, Rejected);
+        assert!(load(&store, "gamma").unwrap().is_none());
+        // Its replay gives the same refusal.
+        assert_eq!(
+            refusal(
+                resume(&store, &Starts::default(), &github(), &config, "c")
+                    .map(|r| r.accepted.handle.seq)
+            ),
+            refused
+        );
+        // An update is never refused.
+        assert_eq!(admit_as(&store, &config, "a2", "alpha", Op::Up).unwrap(), 2);
+
+        // An admitted destroy frees the place; it is the third name's.
+        assert_eq!(
+            admit_as(&store, &config, "bd", "beta", Op::Down).unwrap(),
+            2
+        );
+        assert_eq!(admit_as(&store, &config, "c2", "gamma", Op::Up).unwrap(), 1);
+        // A destroy that ended failed takes it again, and is named.
+        ended(&store, "beta", Status::Failed);
+        let refused = refusal(admit_as(&store, &config, "d", "delta", Op::Up));
+        assert!(refused.contains("alpha, beta, gamma"), "{refused}");
+        // A destroyed name is new again; a destroy is never refused.
+        assert_eq!(
+            admit_as(&store, &config, "bd2", "beta", Op::Down).unwrap(),
+            3
+        );
+        ended(&store, "beta", Status::Destroyed);
+        let refused = refusal(admit_as(&store, &config, "b3", "beta", Op::Up));
+        assert!(refused.contains("alpha, gamma"), "{refused}");
+        assert!(
+            store
+                .get(SEATS)
+                .unwrap()
+                .is_none_or(|(seats, _)| seats == b"{}")
+        );
+
+        // 0 admits no new name; updates and destroys go on.
+        let none = limited(0);
+        let refused = refusal(admit_as(&store, &none, "e", "epsilon", Op::Up));
+        assert!(
+            refused.contains("limits.stagings is 0: none is admitted"),
+            "{refused}"
+        );
+        assert_eq!(admit_as(&store, &none, "a3", "alpha", Op::Up).unwrap(), 3);
+        assert_eq!(admit_as(&store, &none, "ad", "alpha", Op::Down).unwrap(), 4);
+        // No limit: no refusal.
+        assert_eq!(
+            admit_as(&store, &super::tests::config(), "e2", "epsilon", Op::Up).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn of_creates_competing_for_the_last_place_exactly_one_is_admitted() {
+        for round in 0..20 {
+            let (store, config) = (MemStore::default(), limited(2));
+            admit_as(&store, &config, "a", "alpha", Op::Up).unwrap();
+            let names = ["nb", "nc", "nd", "ne"];
+            let outcomes: Vec<_> = std::thread::scope(|scope| {
+                let calls: Vec<_> = names
+                    .iter()
+                    .map(|name| {
+                        let (store, config) = (&store, &config);
+                        scope.spawn(move || admit_as(store, config, name, name, Op::Up))
+                    })
+                    .collect();
+                calls.into_iter().map(|call| call.join().unwrap()).collect()
+            });
+            let won: Vec<_> = names
+                .iter()
+                .zip(&outcomes)
+                .filter(|(_, outcome)| outcome.is_ok())
+                .map(|(name, _)| *name)
+                .collect();
+            assert_eq!(won.len(), 1, "round {round}: {outcomes:?}");
+            for outcome in outcomes.into_iter().filter(|o| o.is_err()) {
+                let refused = refusal(outcome);
+                assert!(refused.contains(&format!("alpha, {}", won[0])), "{refused}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_place_held_by_a_dead_admitter_is_carried_on_or_given_back() {
+        let (store, config) = (MemStore::default(), limited(1));
+        // The admitter of x took the place and died before its journal write.
+        let mut receipt = receipt_of("x", "xray", Op::Up);
+        receipt.pinned = Some(pinned("x"));
+        receive(&store, "x", &receipt).unwrap();
+        assert!(take_seat(&store, &config, "x", "xray").unwrap());
+        let refused = refusal(admit_as(&store, &config, "y", "yankee", Op::Up));
+        assert!(refused.contains("are xray"), "{refused}");
+        // Whoever resumes x (a retry, a pass) carries it on with its place.
+        assert_eq!(admit_as(&store, &config, "x", "xray", Op::Up).unwrap(), 1);
+        assert_eq!(store.get(SEATS).unwrap().unwrap().0, b"{}");
+        // A place whose receipt was rejected holds nothing.
+        admit_as(&store, &config, "xd", "xray", Op::Down).unwrap();
+        let mut receipt = receipt_of("z", "zulu", Op::Up);
+        receipt.pinned = Some(pinned("z"));
+        receive(&store, "z", &receipt).unwrap();
+        assert!(take_seat(&store, &config, "z", "zulu").unwrap());
+        mark_rejected(&store, "z", "refused").unwrap();
+        assert_eq!(
+            admit_as(&store, &config, "w", "whiskey", Op::Up).unwrap(),
+            1
+        );
     }
 
     #[test]

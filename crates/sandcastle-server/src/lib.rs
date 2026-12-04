@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::CallToolResult;
+use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -207,16 +207,23 @@ struct WaitArgs {
     timeout: Option<u64>,
 }
 
-fn invalid(e: anyhow::Error) -> ErrorData {
-    ErrorData::invalid_params(format!("{e:#}"), None)
+/// A refusal, or a failure to serve a call that got past the protocol: a
+/// tool result with `isError: true` and its message, never a JSON-RPC error.
+fn refused(message: impl std::fmt::Display) -> Result<CallToolResult, ErrorData> {
+    Ok(CallToolResult::error(vec![ContentBlock::text(
+        message.to_string(),
+    )]))
 }
 
 /// The structured answer, its links absolute for `base`.
 fn rendered(value: impl serde::Serialize, base: Option<&str>) -> Result<CallToolResult, ErrorData> {
-    let mut value =
-        serde_json::to_value(value).map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
-    absolute(&mut value, base);
-    Ok(CallToolResult::structured(value))
+    match serde_json::to_value(value) {
+        Ok(mut value) => {
+            absolute(&mut value, base);
+            Ok(CallToolResult::structured(value))
+        }
+        Err(e) => refused(e),
+    }
 }
 
 #[tool_router]
@@ -240,11 +247,11 @@ impl Mcp {
         op: impl FnOnce(&App) -> anyhow::Result<T> + Send + 'static,
     ) -> Result<CallToolResult, ErrorData> {
         let app = self.app.clone();
-        let value = tokio::task::spawn_blocking(move || op(&app))
-            .await
-            .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
-            .map_err(invalid)?;
-        rendered(value, base.as_deref())
+        match tokio::task::spawn_blocking(move || op(&app)).await {
+            Ok(Ok(value)) => rendered(value, base.as_deref()),
+            Ok(Err(e)) => refused(format!("{e:#}")),
+            Err(e) => refused(e),
+        }
     }
 
     fn request(&self, id: Option<String>, name: String, overrides: Vec<String>) -> ops::Request {
@@ -355,13 +362,17 @@ impl Mcp {
             .min(MAX_WAIT);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let (reply, over) = ops::status(
-                self.app.store.as_ref(),
-                &self.app.config,
-                &args.name,
-                Some(args.seq),
-            )
-            .map_err(invalid)?;
+            let app = self.app.clone();
+            let name = args.name.clone();
+            let status = tokio::task::spawn_blocking(move || {
+                ops::status(app.store.as_ref(), &app.config, &name, Some(args.seq))
+            })
+            .await;
+            let (reply, over) = match status {
+                Ok(Ok(status)) => status,
+                Ok(Err(e)) => return refused(format!("{e:#}")),
+                Err(e) => return refused(e),
+            };
             if over || tokio::time::Instant::now() >= deadline {
                 return rendered(reply, base(&parts).as_deref());
             }

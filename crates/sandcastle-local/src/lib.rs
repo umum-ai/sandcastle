@@ -406,10 +406,8 @@ impl Builder for BuildxBuilder {
         let excerpt = sandcastle_iac::tail(&output, BUILD_EXCERPT_LINES);
         if !status.success() {
             return Err(BuildFailure {
-                message: format!(
-                    "buildx build failed ({status}); log {}",
-                    request.log.display()
-                ),
+                // The whole output is linked from the failure, not named by path.
+                message: format!("buildx build failed ({status})"),
                 excerpt,
                 output,
             });

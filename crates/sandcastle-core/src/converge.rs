@@ -230,6 +230,8 @@ impl Converge<'_> {
             };
             if let Err(Stop::Failed(mut failure)) = outcome {
                 failure.excerpt = failure.excerpt.as_deref().map(events::bounded);
+                // A caller cannot use a local path: its links lead to the logs.
+                failure.message = crate::model::without_paths(&failure.message);
                 self.event(&block, "failed", serde_json::to_value(&failure)?);
                 block.status = Status::Failed;
                 block.error = Some(failure);
@@ -384,7 +386,7 @@ impl Converge<'_> {
             let tfvars = json!({ "name": name, "images": images, "refs": refs });
             let prepare = |tfvars: &Value| {
                 Tofu::prepare(&dir, &backend, &settings, tfvars)
-                    .map_err(|e| fail("apply", format!("prepare {}: {e}", dir.display()), None))
+                    .map_err(|e| fail("apply", format!("prepare the stack directory: {e}"), None))
             };
             // The bundle holds no local asset path: they are given after it.
             prepare(&tfvars)?;

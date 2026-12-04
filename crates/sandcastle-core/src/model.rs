@@ -40,6 +40,51 @@ pub struct Failure {
     pub links: Option<Vec<String>>,
 }
 
+impl Failure {
+    /// The failure, its message without local paths ([`without_paths`]).
+    pub fn without_paths(self) -> Failure {
+        Failure {
+            message: without_paths(&self.message),
+            ..self
+        }
+    }
+}
+
+/// What a failure message shows of a local path.
+const LOCAL_PATH: &str = "<local path>";
+
+/// `message` without the absolute paths it names (a path of the instance's
+/// data or work directory is of no use to a caller: a failure's links lead
+/// to its logs). A path is a word starting with `/` with at least two
+/// components, at the start or after a space, `(`, `[`, `,`, `=` or a
+/// quote, up to a space, a quote, `)`, `]`, `,`, `;` or `:` (so a URL is
+/// kept); it is shown as `<local path>`. Milestone 9's build message ended
+/// `; log <its build log>`: that is dropped whole.
+pub fn without_paths(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    let mut before: Option<char> = None;
+    while let Some(c) = rest.chars().next() {
+        let opens = before.is_none_or(|b| b.is_whitespace() || "([,=\"'".contains(b));
+        if c == '/' && opens {
+            let end = rest
+                .find(|c: char| c.is_whitespace() || "\"')],;:".contains(c))
+                .unwrap_or(rest.len());
+            let word = &rest[..end];
+            if word.len() > 1 && !word.starts_with("//") && word[1..].contains('/') {
+                out.push_str(LOCAL_PATH);
+                rest = &rest[end..];
+                before = Some('>');
+                continue;
+            }
+        }
+        out.push(c);
+        before = Some(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out.replace(&format!("; log {LOCAL_PATH}"), "")
+}
+
 /// `sandcastle-result/v1`. Fields of later milestones are always present and null.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResultBlock {
@@ -379,4 +424,43 @@ pub struct Reply {
     /// Executions started for the current seq.
     pub starts: u64,
     pub superseded_by: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_paths;
+
+    #[test]
+    fn failure_messages_lose_local_paths_and_keep_urls() {
+        for (message, shown) in [
+            (
+                "hello: buildx build failed (exit status: 1); log /home/u/data/logs/build-k-a.log",
+                "hello: buildx build failed (exit status: 1)",
+            ),
+            (
+                "prepare /d/work/demo/infra/stack: No such file or directory",
+                "prepare <local path>: No such file or directory",
+            ),
+            (
+                "bundle: read \"/d/work/demo/destroy\" failed (/d/x/y)",
+                "bundle: read \"<local path>\" failed (<local path>)",
+            ),
+            (
+                "cannot run /d/iac-cache/1.2.3/tofu",
+                "cannot run <local path>",
+            ),
+            ("dest=/d/work/x", "dest=<local path>"),
+            (
+                "http://host.docker.internal:4100/health never became healthy",
+                "http://host.docker.internal:4100/health never became healthy",
+            ),
+            (
+                "unknown ref feature/x of o/hello",
+                "unknown ref feature/x of o/hello",
+            ),
+            ("a / b and /single", "a / b and /single"),
+        ] {
+            assert_eq!(without_paths(message), shown, "{message}");
+        }
+    }
 }
