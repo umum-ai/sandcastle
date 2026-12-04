@@ -25,6 +25,8 @@ pub trait Store: Send + Sync {
     /// Writes `value` if the record's generation is `if_generation` (0: only
     /// if absent) and returns the new generation.
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError>;
+    /// Every key that starts with `prefix`, sorted.
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError>;
 }
 
 /// The in-memory Store of the acceptance tests.
@@ -54,6 +56,15 @@ impl Store for MemStore {
         records.insert(key.into(), Versioned { generation, value });
         Ok(generation)
     }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        let records = self.0.lock().unwrap();
+        Ok(records
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect())
+    }
 }
 
 /// The contract every Store passes; each adapter's tests run it.
@@ -81,6 +92,15 @@ pub fn contract(store: &dyn Store) {
     assert_eq!(store.put("journal/ab", b"", 0).unwrap(), 1);
     assert_eq!(store.get("journal/ab").unwrap().unwrap().value, b"");
     assert_eq!(store.get("journal/a").unwrap().unwrap().generation, 2);
+    // Listing enumerates the keys under a prefix, sorted.
+    assert_eq!(store.put("other/b", b"", 0).unwrap(), 1);
+    assert_eq!(store.list("journal/").unwrap(), ["journal/a", "journal/ab"]);
+    assert_eq!(store.list("journal/ab").unwrap(), ["journal/ab"]);
+    assert_eq!(
+        store.list("").unwrap(),
+        ["journal/a", "journal/ab", "other/b"]
+    );
+    assert!(store.list("none/").unwrap().is_empty());
 }
 
 #[cfg(test)]

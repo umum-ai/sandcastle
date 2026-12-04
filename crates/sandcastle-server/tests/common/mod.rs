@@ -1,12 +1,14 @@
 //! The acceptance harness: the real MCP handler and core on an in-memory
 //! Store, a clock the test moves, and recording doubles for GitHub, the
-//! Executor, the Builder, the IaC runner and the probes' targets. Each double
-//! does what its real counterpart is documented to do, and nothing more.
+//! Executor, the Builder, the IaC runner, the remnant check and the probes'
+//! targets. The IaC runner, the remnant check and the targets share a Docker
+//! daemon double, which two harnesses (two instances) may share too. Each
+//! double does what its real counterpart is documented to do, and nothing more.
 #![allow(dead_code)] // each test file uses part of it
 
 use std::{
     collections::BTreeMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -20,27 +22,35 @@ use sandcastle_core::{
     ops::{Converge, Ops},
     providers::{
         ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Probe, ProbeResponse,
-        Prober, StackOutput,
+        Prober, Remnants, StackOutput,
     },
-    staging::ResultBlock,
+    staging::{ResultBlock, Status},
     store::MemStore,
 };
 use serde_json::{Value, json};
+use tokio::sync::{Notify, oneshot};
 use tower::ServiceExt;
 
 pub const TOKEN: &str = "good-token";
 
+/// The config of instance `{instance}`: two services, a TTL of 2m and an
+/// expiry check every 30s.
 pub const CONFIG: &str = r#"
 version: 1
-cloud: {adapter: local, local: {instance: test, data: /nonexistent}}
+cloud: {adapter: local, local: {instance: {instance}, data: /nonexistent}}
 allow: [demo-agent]
 tokens: {demo-agent: good-token, someone-else: other-token}
 github: {url: "http://127.0.0.1:1"}
-env: {TF_VAR_instance: test, TF_VAR_host: localhost}
+env: {TF_VAR_instance: {instance}, TF_VAR_host: localhost}
 stack: {repo: demo/infra, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
+  web: {repo: demo/web, build: {dockerfile: Dockerfile}}
+limits: {ttl: 2m, expiry_interval: 30s}
 "#;
+
+pub const TTL: u64 = 120;
+pub const INTERVAL: u64 = 30;
 
 pub fn sha(seed: &str) -> String {
     let hex: String = seed.bytes().map(|b| format!("{b:02x}")).collect();
@@ -106,10 +116,31 @@ impl GitHub for FakeGitHub {
     }
 }
 
+/// A start to hold (name, seq) and the channel that releases it.
+pub type Hold = ((String, u64), oneshot::Receiver<()>);
+
+/// Records each start. A start can be held: the start of `hold`'s name and
+/// seq signals `held` and returns only once the test sends on its channel.
 #[derive(Default)]
 pub struct FakeExecutor {
     pub starts: Mutex<Vec<(String, u64)>>,
     pub fail: Mutex<Option<String>>,
+    pub hold: Mutex<Option<Hold>>,
+    pub held: Notify,
+}
+
+impl FakeExecutor {
+    pub fn starts(&self) -> Vec<(String, u64)> {
+        self.starts.lock().unwrap().clone()
+    }
+
+    /// Holds the next start of `name` at `seq`; sending on the returned
+    /// channel lets it return.
+    pub fn hold(&self, name: &str, seq: u64) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        *self.hold.lock().unwrap() = Some(((name.into(), seq), wait));
+        release
+    }
 }
 
 #[async_trait]
@@ -119,6 +150,20 @@ impl Executor for FakeExecutor {
             anyhow::bail!(message);
         }
         self.starts.lock().unwrap().push((name.into(), seq));
+        let held = {
+            let mut hold = self.hold.lock().unwrap();
+            match hold.take() {
+                Some((key, wait)) if key == (name.to_owned(), seq) => Some(wait),
+                other => {
+                    *hold = other;
+                    None
+                }
+            }
+        };
+        if let Some(wait) = held {
+            self.held.notify_one();
+            let _ = wait.await;
+        }
         Ok(())
     }
 }
@@ -152,41 +197,218 @@ impl Builder for FakeBuilder {
     }
 }
 
-/// What an apply saw: the request and the root module it was given.
+/// A container of the Docker daemon double.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Container {
+    pub name: String,
+    /// Its labels `sandcastle` and `sandcastle-instance`.
+    pub staging: String,
+    pub instance: String,
+    pub service: String,
+    /// What its page shows as `sha:` (the stack's `SANDCASTLE_SHA`).
+    pub sha: String,
+    pub port: u16,
+}
+
+/// One Docker daemon: containers with labels, each publishing a port from
+/// 49153 up that answers its page on `http://localhost:<port>/`.
+#[derive(Default)]
+pub struct FakeDocker {
+    pub containers: Mutex<Vec<Container>>,
+    ports: Mutex<u16>,
+    /// Service → a SHA its containers show instead of their own.
+    pub shows: Mutex<BTreeMap<String, String>>,
+}
+
+impl FakeDocker {
+    /// Runs a container (replacing one of the same name); returns its URL.
+    pub fn run(
+        &self,
+        name: &str,
+        staging: &str,
+        instance: &str,
+        service: &str,
+        sha: &str,
+    ) -> String {
+        let mut ports = self.ports.lock().unwrap();
+        let port = 49153 + *ports;
+        *ports += 1;
+        let mut containers = self.containers.lock().unwrap();
+        containers.retain(|c| c.name != name);
+        containers.push(Container {
+            name: name.into(),
+            staging: staging.into(),
+            instance: instance.into(),
+            service: service.into(),
+            sha: sha.into(),
+            port,
+        });
+        format!("http://localhost:{port}")
+    }
+
+    pub fn remove(&self, name: &str) {
+        self.containers.lock().unwrap().retain(|c| c.name != name);
+    }
+
+    /// `docker ps -a` filtered on both labels: the containers' names.
+    pub fn labelled(&self, staging: &str, instance: &str) -> Vec<String> {
+        let containers = self.containers.lock().unwrap();
+        containers
+            .iter()
+            .filter(|c| c.staging == staging && c.instance == instance)
+            .map(|c| c.name.clone())
+            .collect()
+    }
+
+    pub fn all(&self) -> Vec<Container> {
+        self.containers.lock().unwrap().clone()
+    }
+
+    /// The page a published port answers, as the demo services write it.
+    fn page(&self, url: &str) -> Option<String> {
+        let port: u16 = url
+            .strip_prefix("http://localhost:")?
+            .trim_end_matches('/')
+            .parse()
+            .ok()?;
+        let containers = self.containers.lock().unwrap();
+        let c = containers.iter().find(|c| c.port == port)?;
+        let shows = self.shows.lock().unwrap();
+        let sha = shows.get(&c.service).unwrap_or(&c.sha);
+        Some(format!("{} from main\nsha: {sha}\n", c.service))
+    }
+}
+
+/// What an apply or a destroy saw: the request and the root module it was given.
 #[derive(Debug, Clone)]
 pub struct Applied {
     pub request: ApplyRequest,
     pub module: String,
 }
 
+/// The IaC runner on the local backend, running the demo stack against the
+/// Docker double: apply runs one container per service, named and labelled
+/// from the staging name and the instance (`TF_VAR_instance` of its env), and
+/// records each in `<state>/<name>.tfstate` (one address per line); destroy
+/// removes the containers its state holds and empties it. With `fail` the apply
+/// stops after its first container. With `leave` destroy leaves that address
+/// in the state.
 pub struct FakeIac {
     clock: Arc<ManualClock>,
+    docker: Arc<FakeDocker>,
+    pub state_dir: PathBuf,
     pub applies: Mutex<Vec<Applied>>,
-    pub output: Mutex<StackOutput>,
+    pub destroys: Mutex<Vec<Applied>>,
     pub fail: Mutex<Option<String>>,
+    pub leave: Mutex<Option<String>>,
+}
+
+impl FakeIac {
+    fn file(&self, name: &str) -> PathBuf {
+        self.state_dir.join(format!("{name}.tfstate"))
+    }
+
+    fn write_state(&self, name: &str, addresses: &[String]) -> anyhow::Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        let text: String = addresses.iter().map(|a| format!("{a}\n")).collect();
+        Ok(std::fs::write(self.file(name), text)?)
+    }
+
+    fn container(request: &ApplyRequest, svc: &str) -> String {
+        let instance = &request.env["TF_VAR_instance"];
+        format!("sandcastle_{instance}_{}_{svc}", request.inputs.name)
+    }
+
+    fn saw(request: &ApplyRequest) -> anyhow::Result<Applied> {
+        Ok(Applied {
+            request: request.clone(),
+            module: std::fs::read_to_string(request.dir.join("main.tf"))?,
+        })
+    }
 }
 
 #[async_trait]
 impl IacRunner for FakeIac {
     async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<StackOutput> {
-        let module = std::fs::read_to_string(request.dir.join("main.tf"))?;
-        self.applies.lock().unwrap().push(Applied {
-            request: request.clone(),
-            module,
-        });
+        self.applies.lock().unwrap().push(Self::saw(request)?);
         self.clock.advance(Duration::from_secs(7));
-        if let Some(message) = self.fail.lock().unwrap().clone() {
-            anyhow::bail!(message);
+        let inputs = &request.inputs;
+        let mut state = self.state(&inputs.name).await?;
+        let mut output = StackOutput::default();
+        for (svc, sha) in &inputs.refs {
+            let url = self.docker.run(
+                &Self::container(request, svc),
+                &inputs.name,
+                &request.env["TF_VAR_instance"],
+                svc,
+                sha,
+            );
+            let address = format!("docker_container.{svc}");
+            if !state.contains(&address) {
+                state.push(address);
+            }
+            self.write_state(&inputs.name, &state)?;
+            if let Some(message) = self.fail.lock().unwrap().clone() {
+                anyhow::bail!(message);
+            }
+            output.probes.push(Probe {
+                url: format!("{url}/"),
+                status: vec![200],
+                contains: Some(sha.clone()),
+                timeout: Duration::from_secs(30),
+            });
+            output.urls.insert(svc.clone(), url);
         }
-        Ok(self.output.lock().unwrap().clone())
+        Ok(output)
+    }
+
+    async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<()> {
+        self.destroys.lock().unwrap().push(Self::saw(request)?);
+        for address in self.state(&request.inputs.name).await? {
+            if let Some(svc) = address.strip_prefix("docker_container.") {
+                self.docker.remove(&Self::container(request, svc));
+            }
+        }
+        let left: Vec<String> = self.leave.lock().unwrap().iter().cloned().collect();
+        self.write_state(&request.inputs.name, &left)
+    }
+
+    async fn state(&self, name: &str) -> anyhow::Result<Vec<String>> {
+        match std::fs::read_to_string(self.file(name)) {
+            Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    async fn remove_state(&self, name: &str) -> anyhow::Result<()> {
+        match std::fs::remove_file(self.file(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 }
 
-/// The probes' targets: each URL answers what the test set, else refuses
-/// the connection. An answer takes `takes` on the clock; with `hang` no
-/// answer ever comes.
+/// `docker ps -a` on the daemon double, filtered on both labels.
+pub struct FakeRemnants {
+    docker: Arc<FakeDocker>,
+    instance: String,
+}
+
+#[async_trait]
+impl Remnants for FakeRemnants {
+    async fn containers(&self, name: &str) -> anyhow::Result<Vec<String>> {
+        Ok(self.docker.labelled(name, &self.instance))
+    }
+}
+
+/// The probes' targets: a URL the test set answers that; else the Docker
+/// double's container publishing its port answers its page; else the
+/// connection is refused. An answer takes `takes` on the clock; with `hang`
+/// no answer ever comes.
 pub struct FakeTargets {
     pub clock: Arc<ManualClock>,
+    docker: Arc<FakeDocker>,
     pub answers: Mutex<BTreeMap<String, (u16, String)>>,
     pub calls: Mutex<Vec<String>>,
     pub takes: Mutex<Duration>,
@@ -208,63 +430,83 @@ impl Prober for FakeTargets {
             std::future::pending::<()>().await;
         }
         self.clock.advance(*self.takes.lock().unwrap());
-        match self.answers.lock().unwrap().get(url) {
-            Some((status, body)) => Ok(ProbeResponse {
+        if let Some((status, body)) = self.answers.lock().unwrap().get(url) {
+            return Ok(ProbeResponse {
                 status: *status,
                 body: body.clone(),
-            }),
+            });
+        }
+        match self.docker.page(url) {
+            Some(body) => Ok(ProbeResponse { status: 200, body }),
             None => anyhow::bail!("connection refused: {url}"),
         }
     }
 }
 
-pub const PUBLISHED: &str = "http://localhost:49153";
-pub const PROBED: &str = "http://127.0.0.1:49153/health";
+/// Where a fresh daemon double publishes the first staging's services.
+pub const HELLO_URL: &str = "http://localhost:49153";
+pub const HELLO_PROBE: &str = "http://localhost:49153/";
+pub const WEB_URL: &str = "http://localhost:49154";
 
 pub struct Harness {
+    pub instance: String,
     pub clock: Arc<ManualClock>,
     pub store: Arc<MemStore>,
     pub github: Arc<FakeGitHub>,
     pub executor: Arc<FakeExecutor>,
     pub builder: Arc<FakeBuilder>,
     pub iac: Arc<FakeIac>,
+    pub docker: Arc<FakeDocker>,
     pub targets: Arc<FakeTargets>,
     pub config: Arc<Config>,
+    pub ops: Arc<Ops>,
     pub router: Router,
-    pub work: tempfile::TempDir,
+    /// The data directory: `work/` and `state/`.
+    pub data: tempfile::TempDir,
 }
 
 impl Harness {
-    /// `demo/hello` with `main` and `feature`, `demo/infra` with `main`; the
-    /// stack declares the URL `PUBLISHED` and a probe of `PROBED` for 200
-    /// with `main`'s SHA in the body, within 30s.
+    /// Instance `test` on a Docker double of its own.
     pub fn new() -> Self {
+        Self::with("test", Arc::default())
+    }
+
+    /// `demo/hello` with `main` and `feature`, `demo/web` with `main`,
+    /// `feature` and `broken`, `demo/infra` with `main`; the demo stack on
+    /// the IaC double runs each service in a container of `docker`.
+    pub fn with(instance: &str, docker: Arc<FakeDocker>) -> Self {
         let clock = Arc::new(ManualClock::new(Duration::from_secs(1_800_000_000)));
         let github = Arc::new(FakeGitHub::default());
-        github.set_branch("demo/hello", "main", &sha("hello-main"));
-        github.set_branch("demo/hello", "feature", &sha("hello-feature"));
-        github.set_branch("demo/infra", "main", &sha("infra-main"));
-        let config = Arc::new(Config::from_yaml(CONFIG).unwrap());
+        for (repo, branch) in [
+            ("hello", "main"),
+            ("hello", "feature"),
+            ("web", "main"),
+            ("web", "feature"),
+            ("web", "broken"),
+            ("infra", "main"),
+        ] {
+            github.set_branch(
+                &format!("demo/{repo}"),
+                branch,
+                &sha(&format!("{repo}-{branch}")),
+            );
+        }
+        let config = Config::from_yaml(&CONFIG.replace("{instance}", instance)).unwrap();
+        let config = Arc::new(config);
         let store = Arc::new(MemStore::default());
         let executor = Arc::new(FakeExecutor::default());
-        let ops = Ops {
+        let ops = Arc::new(Ops {
             config: config.clone(),
             store: store.clone(),
             github: github.clone(),
             executor: executor.clone(),
             clock: clock.clone(),
-        };
-        let output = StackOutput {
-            urls: BTreeMap::from([("hello".into(), PUBLISHED.into())]),
-            probes: vec![Probe {
-                url: PROBED.into(),
-                status: vec![200],
-                contains: Some(sha("hello-main")),
-                timeout: Duration::from_secs(30),
-            }],
-        };
+        });
+        let data = tempfile::tempdir().unwrap();
         Self {
-            router: sandcastle_server::router(Arc::new(ops)),
+            instance: instance.into(),
+            router: sandcastle_server::router(ops.clone()),
+            ops,
             builder: Arc::new(FakeBuilder {
                 clock: clock.clone(),
                 builds: Default::default(),
@@ -272,24 +514,33 @@ impl Harness {
             }),
             iac: Arc::new(FakeIac {
                 clock: clock.clone(),
+                docker: docker.clone(),
+                state_dir: data.path().join("state"),
                 applies: Default::default(),
-                output: Mutex::new(output),
+                destroys: Default::default(),
                 fail: Default::default(),
+                leave: Default::default(),
             }),
             targets: Arc::new(FakeTargets {
                 clock: clock.clone(),
+                docker: docker.clone(),
                 answers: Default::default(),
                 calls: Default::default(),
                 takes: Default::default(),
                 hang: Default::default(),
             }),
+            docker,
             clock,
             store,
             github,
             executor,
             config,
-            work: tempfile::tempdir().unwrap(),
+            data,
         }
+    }
+
+    pub fn work(&self) -> PathBuf {
+        self.data.path().join("work")
     }
 
     /// The execution the Executor double was asked to start, run in the
@@ -301,10 +552,49 @@ impl Harness {
             github: self.github.clone(),
             builder: self.builder.clone(),
             iac: self.iac.clone(),
+            remnants: Arc::new(FakeRemnants {
+                docker: self.docker.clone(),
+                instance: self.instance.clone(),
+            }),
             prober: self.targets.clone(),
             clock: self.clock.clone(),
-            work: self.work.path().into(),
+            work: self.work(),
         }
+    }
+
+    pub async fn run(&self, name: &str, seq: u64) -> ResultBlock {
+        self.converge().run(name, seq).await.unwrap()
+    }
+
+    /// Starts the expiry check `serve` runs, on this harness's clock.
+    pub fn serve_expiry(&self) -> tokio::task::JoinHandle<()> {
+        let ops = self.ops.clone();
+        tokio::spawn(async move { ops.expire_periodically().await })
+    }
+
+    /// With the expiry check sleeping: one interval passes, and the check
+    /// runs and sleeps again.
+    pub async fn tick(&self) {
+        self.clock.until_sleeping(1).await;
+        self.advance(INTERVAL);
+        self.clock.until_sleeping(1).await;
+    }
+
+    /// Creates a staging and runs its execution to `ready`.
+    pub async fn ready(&self, name: &str, overrides: Value) -> ResultBlock {
+        let handle = self.create(name, overrides).await.unwrap();
+        let seq = handle["seq"].as_u64().unwrap();
+        let result = self.run(name, seq).await;
+        assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+        result
+    }
+
+    /// Destroys a staging over MCP and runs the `down` to its end.
+    pub async fn destroyed(&self, name: &str) -> ResultBlock {
+        let handle = self.destroy(name).await.unwrap();
+        let seq = handle["seq"].as_u64().unwrap();
+        self.run(name, seq).await;
+        block(self.wait(name, seq, 0).await.unwrap())
     }
 
     pub async fn send(&self, request: Request<Body>) -> (u16, String) {
@@ -338,6 +628,19 @@ impl Harness {
 
     pub async fn get(&self, name: &str) -> Result<Value, String> {
         self.call("get_staging", json!({"name": name})).await
+    }
+
+    pub async fn destroy(&self, name: &str) -> Result<Value, String> {
+        self.call("destroy_staging", json!({"name": name})).await
+    }
+
+    pub async fn list(&self) -> Result<Value, String> {
+        self.call("list_stagings", json!({})).await
+    }
+
+    /// The current seq of a staging, from `get_staging`.
+    pub async fn seq(&self, name: &str) -> u64 {
+        block(self.get(name).await.unwrap()).seq
     }
 
     pub async fn wait(&self, name: &str, seq: u64, timeout: u64) -> Result<Value, String> {

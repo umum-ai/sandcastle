@@ -17,7 +17,7 @@ use sandcastle_core::{
 use sandcastle_github::HttpGitHub;
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
-    adapters::{Buildx, HttpProber, LocalExecutor},
+    adapters::{Buildx, DockerRemnants, HttpProber, LocalExecutor},
     process::SystemLauncher,
     store::FsStore,
 };
@@ -31,7 +31,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve `/v1/health` and the MCP server at `/mcp`.
+    /// Serve `/v1/health` and the MCP server at `/mcp`, and run the expiry
+    /// check every `limits.expiry_interval`.
     Serve {
         /// The instance config file (PRD §12).
         #[arg(long)]
@@ -109,14 +110,18 @@ async fn main() -> anyhow::Result<()> {
                 config,
                 logs: local.data.join("logs"),
             };
-            let ops = Ops {
+            let ops = Arc::new(Ops {
                 config: local.config,
                 store: local.store,
                 github: local.github,
                 executor: Arc::new(executor),
                 clock: Arc::new(SystemClock),
-            };
-            (sandcastle_server::router(Arc::new(ops)), listen)
+            });
+            tokio::spawn({
+                let ops = ops.clone();
+                async move { ops.expire_periodically().await }
+            });
+            (sandcastle_server::router(ops), listen)
         }
         Command::Converge { config, name, seq } => {
             let local = Local::load(&config)?;
@@ -130,6 +135,11 @@ async fn main() -> anyhow::Result<()> {
                 builder: Arc::new(Buildx {
                     launcher: local.launcher.clone(),
                     binary: "buildx".into(),
+                    instance: instance.clone(),
+                }),
+                remnants: Arc::new(DockerRemnants {
+                    launcher: local.launcher.clone(),
+                    binary: "docker".into(),
                     instance,
                 }),
                 iac: Arc::new(Tofu {

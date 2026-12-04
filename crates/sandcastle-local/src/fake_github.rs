@@ -293,6 +293,14 @@ mod tests {
         );
         sha("/repos/demo/infra/commits/main").await;
 
+        let mut web = Vec::new();
+        for branch in ["main", "feature", "broken"] {
+            web.push(sha(&format!("/repos/demo/web/branches/{branch}")).await);
+        }
+        web.sort();
+        web.dedup();
+        assert_eq!(web.len(), 3, "{web:?}");
+
         assert_eq!(
             get("/repos/demo/hello/commits/nope").await.0,
             StatusCode::UNPROCESSABLE_ENTITY

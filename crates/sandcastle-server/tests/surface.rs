@@ -1,5 +1,5 @@
 //! Pins the shape of the ways in: health without a token, `/mcp` behind the
-//! bearer check, the three tools over MCP 2026-07-28.
+//! bearer check, the five tools over MCP 2026-07-28.
 
 mod common;
 
@@ -23,7 +23,7 @@ async fn mcp_refuses_a_missing_or_foreign_token() {
 }
 
 #[tokio::test]
-async fn mcp_lists_the_three_tools() {
+async fn mcp_lists_the_five_tools() {
     let harness = Harness::new();
     let (status, body) = harness
         .send(mcp(Some(TOKEN), "tools/list", json!({})))
@@ -37,5 +37,14 @@ async fn mcp_lists_the_three_tools() {
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["create_staging", "get_staging", "wait_staging"]);
+    assert_eq!(
+        names,
+        [
+            "create_staging",
+            "destroy_staging",
+            "get_staging",
+            "list_stagings",
+            "wait_staging"
+        ]
+    );
 }

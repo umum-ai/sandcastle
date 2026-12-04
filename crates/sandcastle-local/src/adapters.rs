@@ -1,11 +1,11 @@
-//! The local Executor, Builder and Prober.
+//! The local Executor, Builder, Prober and remnant check.
 
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use sandcastle_core::{
     process::{Cmd, Launcher},
-    providers::{BuildRequest, Builder, Executor, ProbeResponse, Prober},
+    providers::{BuildRequest, Builder, Executor, ProbeResponse, Prober, Remnants},
 };
 
 /// Starts `sandcastle converge` as a child process of `serve`.
@@ -97,6 +97,49 @@ impl Builder for Buildx {
     }
 }
 
+/// Lists the containers of the local Docker daemon, running or not, that
+/// carry both `sandcastle=<name>` and `sandcastle-instance=<instance>`. Images
+/// carry the same labels and are not remnants: `docker ps` lists none.
+pub struct DockerRemnants {
+    pub launcher: Arc<dyn Launcher>,
+    pub binary: String,
+    pub instance: String,
+}
+
+impl DockerRemnants {
+    pub fn command(&self, name: &str) -> Cmd {
+        // Docker matches a container only when every `label` filter holds.
+        Cmd::new(&self.binary).args([
+            "ps".into(),
+            "--all".into(),
+            "--filter".into(),
+            format!("label=sandcastle={name}"),
+            "--filter".into(),
+            format!("label=sandcastle-instance={}", self.instance),
+            "--format".into(),
+            "{{.Names}}".into(),
+        ])
+    }
+}
+
+#[async_trait]
+impl Remnants for DockerRemnants {
+    async fn containers(&self, name: &str) -> anyhow::Result<Vec<String>> {
+        let out = self
+            .launcher
+            .run(&self.command(name))
+            .await?
+            .check("docker ps")?;
+        Ok(out
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+}
+
 /// GETs a probe's URL. It has no timer of its own: the core bounds each
 /// attempt on the injected clock and drops it at the bound.
 pub struct HttpProber(reqwest::Client);
@@ -134,6 +177,53 @@ mod tests {
         async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<()> {
             unreachable!()
         }
+    }
+
+    /// Answers every command with `docker ps`'s output for two containers.
+    struct Ps(std::sync::Mutex<Vec<Cmd>>);
+
+    #[async_trait]
+    impl Launcher for Ps {
+        async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
+            self.0.lock().unwrap().push(cmd.clone());
+            Ok(Output {
+                success: true,
+                stdout: "sandcastle_epic-a_demo_web\nsandcastle_epic-a_demo_hello\n".into(),
+                stderr: String::new(),
+            })
+        }
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_remnant_check_lists_containers_by_both_labels() {
+        let launcher = Arc::new(Ps(Default::default()));
+        let remnants = DockerRemnants {
+            launcher: launcher.clone(),
+            binary: "docker".into(),
+            instance: "epic-a".into(),
+        };
+        assert_eq!(
+            remnants.containers("demo").await.unwrap(),
+            ["sandcastle_epic-a_demo_web", "sandcastle_epic-a_demo_hello"]
+        );
+        let cmds = launcher.0.lock().unwrap();
+        assert_eq!(cmds[0].program, PathBuf::from("docker"));
+        assert_eq!(
+            cmds[0].args,
+            [
+                "ps",
+                "--all",
+                "--filter",
+                "label=sandcastle=demo",
+                "--filter",
+                "label=sandcastle-instance=epic-a",
+                "--format",
+                "{{.Names}}"
+            ]
+        );
     }
 
     const SHA: &str = "3f9c2a6d0e1b4c5f8a7d6e5c4b3a29180716f5e4";

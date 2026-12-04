@@ -18,7 +18,7 @@ use rmcp::transport::streamable_http_server::{
 };
 use sandcastle_core::{config::Config, ops::Ops};
 
-pub use mcp::{CreateStaging, GetStaging, Tools, WaitStaging};
+pub use mcp::{CreateStaging, DestroyStaging, GetStaging, Stagings, Tools, WaitStaging};
 
 /// The GitHub account a request was authenticated as; handlers read it from
 /// the request extensions.

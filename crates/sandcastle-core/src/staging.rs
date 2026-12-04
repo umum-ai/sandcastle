@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::providers::StackInputs;
+
 /// The longest a `wait` may block (PRD §6.1).
 pub const MAX_WAIT_SECONDS: u64 = 15 * 60;
 
@@ -21,6 +23,7 @@ pub enum Status {
     Converging,
     Ready,
     Failed,
+    Destroyed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -33,7 +36,8 @@ pub struct Pinned {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StagingError {
-    /// The step that failed: `resolve`, `start`, `build`, `apply` or `probe`.
+    /// The step that failed: `resolve`, `start`, `build`, `apply`, `probe`
+    /// or `destroy`.
     pub step: String,
     pub message: String,
 }
@@ -52,6 +56,26 @@ pub struct ResultBlock {
     /// Phase → whole seconds it took (`resolve`, `build`, `apply`, `probe`).
     pub phases: BTreeMap<String, u64>,
     pub error: Option<StagingError>,
+    /// When the staging's create expires (its time plus `limits.ttl`), RFC3339 UTC.
+    pub expires_at: String,
+}
+
+/// What `destroy` answers: the handle of the admitted `down` (status
+/// `converging`), or of a staging already destroyed (status `destroyed`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DestroyHandle {
+    pub name: String,
+    pub seq: u64,
+    pub status: Status,
+}
+
+/// One live staging, as `list` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Live {
+    pub name: String,
+    pub seq: u64,
+    pub status: Status,
+    pub expires_at: String,
 }
 
 pub const RESULT_VERSION: &str = "sandcastle-result/v1";
@@ -63,11 +87,38 @@ impl Status {
 }
 
 /// The record of one staging in the Store, `journal/<name>` (PRD §7.2, the
-/// part this milestone needs): what is shown, and the stack it is applied from.
+/// part this milestone needs): what is shown, the command of the current seq,
+/// the stack it is applied from, and its expiry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
     pub result: ResultBlock,
+    /// The command of the current seq.
+    pub op: Op,
+    /// The stack repository at the current create's admission.
     pub stack: StackPin,
+    /// When the current create expires, seconds since the epoch.
+    pub expires: u64,
+    /// The expiry check queued the current create's automatic `down`; it
+    /// queues one per create.
+    pub expired: bool,
+    /// What the stack was last applied from, recorded before the apply runs:
+    /// a destroy runs from it, never from the current branches.
+    pub applied: Option<AppliedFrom>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Op {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedFrom {
+    pub stack: StackPin,
+    pub inputs: StackInputs,
+    /// The environment the IaC runner was given (the config's `env`).
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,8 +129,30 @@ pub struct StackPin {
     pub sha: String,
 }
 
+pub const JOURNALS: &str = "journal/";
+
 pub fn journal_key(name: &str) -> String {
-    format!("journal/{name}")
+    format!("{JOURNALS}{name}")
+}
+
+/// Seconds since the epoch as RFC3339 UTC, `2026-12-07T10:00:00Z`.
+pub fn rfc3339(secs: u64) -> String {
+    // Days to the civil date (H. Hinnant's `civil_from_days`).
+    let z = (secs / 86_400) as i64 + 719_468;
+    let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let s = secs % 86_400;
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
+    )
 }
 
 /// PRD §6.1: lowercase `[a-z][a-z0-9-]*`, 2–29 characters.
@@ -93,7 +166,15 @@ pub fn valid_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_name;
+    use super::{rfc3339, valid_name};
+
+    #[test]
+    fn times_are_rfc3339_utc() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(rfc3339(1_800_000_000), "2027-01-15T08:00:00Z");
+        assert_eq!(rfc3339(4_102_444_799), "2099-12-31T23:59:59Z");
+    }
 
     #[test]
     fn names_follow_prd_6_1() {

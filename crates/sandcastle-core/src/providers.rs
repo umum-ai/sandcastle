@@ -5,6 +5,7 @@
 use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 
 pub type Result<T> = anyhow::Result<T>;
 
@@ -44,7 +45,7 @@ pub trait Builder: Send + Sync {
 }
 
 /// The inputs of the stack contract (PRD §9.1).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackInputs {
     pub name: String,
     pub images: BTreeMap<String, String>,
@@ -82,6 +83,20 @@ pub struct Probe {
 #[async_trait]
 pub trait IacRunner: Send + Sync {
     async fn apply(&self, request: &ApplyRequest) -> Result<StackOutput>;
+    /// Destroys what the stack applied with the same module and inputs.
+    async fn destroy(&self, request: &ApplyRequest) -> Result<()>;
+    /// The resource addresses the staging's state still holds (none when it
+    /// has no state).
+    async fn state(&self, name: &str) -> Result<Vec<String>>;
+    /// Removes the staging's state.
+    async fn remove_state(&self, name: &str) -> Result<()>;
+}
+
+/// What the stack may have left of a staging outside its state: the
+/// containers of this instance labelled `sandcastle=<name>` (PRD §9.1).
+#[async_trait]
+pub trait Remnants: Send + Sync {
+    async fn containers(&self, name: &str) -> Result<Vec<String>>;
 }
 
 pub struct ProbeResponse {

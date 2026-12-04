@@ -1,6 +1,7 @@
 //! Running the stack with tofu (PRD §9.2) on the local backend: one state
 //! file per staging, the §9.1 inputs as variables, the config's `env` as the
-//! environment, and the `sandcastle` output read back.
+//! environment, and the `sandcastle` output read back; destroy with the same
+//! module and inputs, and the state's resources listed with `state list`.
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
@@ -39,37 +40,23 @@ impl Tofu {
         );
         cmd
     }
-}
 
-fn json(map: &BTreeMap<String, String>) -> String {
-    // A JSON object of strings is also an HCL object, as `-var` reads it.
-    serde_json::to_string(map).expect("a map of strings serializes")
-}
+    fn state_file(&self, name: &str) -> PathBuf {
+        self.state_dir.join(format!("{name}.tfstate"))
+    }
 
-#[async_trait]
-impl IacRunner for Tofu {
-    async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<StackOutput> {
+    /// `init`, then `verb` (apply or destroy) with the state and the inputs.
+    async fn run(&self, request: &ApplyRequest, verb: &str) -> anyhow::Result<String> {
         std::fs::create_dir_all(&self.state_dir)?;
         std::fs::create_dir_all(&self.plugin_cache)?;
         let inputs = &request.inputs;
-        let state = format!(
-            "-state={}",
-            self.state_dir
-                .join(format!("{}.tfstate", inputs.name))
-                .display()
-        );
+        let state = format!("-state={}", self.state_file(&inputs.name).display());
         let init = self.cmd(request, &["init", "-input=false", "-no-color"]);
         self.launcher.run(&init).await?.check("tofu init")?;
-        let apply = self
+        let run = self
             .cmd(
                 request,
-                &[
-                    "apply",
-                    "-auto-approve",
-                    "-input=false",
-                    "-no-color",
-                    &state,
-                ],
+                &[verb, "-auto-approve", "-input=false", "-no-color", &state],
             )
             .args([
                 "-var".into(),
@@ -81,10 +68,70 @@ impl IacRunner for Tofu {
                 "-var".into(),
                 format!("refs={}", json(&inputs.refs)),
             ]);
-        self.launcher.run(&apply).await?.check("tofu apply")?;
+        self.launcher
+            .run(&run)
+            .await?
+            .check(&format!("tofu {verb}"))?;
+        Ok(state)
+    }
+}
+
+fn json(map: &BTreeMap<String, String>) -> String {
+    // A JSON object of strings is also an HCL object, as `-var` reads it.
+    serde_json::to_string(map).expect("a map of strings serializes")
+}
+
+#[async_trait]
+impl IacRunner for Tofu {
+    async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<StackOutput> {
+        let state = self.run(request, "apply").await?;
         let output = self.cmd(request, &["output", "-json", "-no-color", &state]);
         let output = self.launcher.run(&output).await?.check("tofu output")?;
         parse_output(&output.stdout)
+    }
+
+    async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<()> {
+        self.run(request, "destroy").await.map(drop)
+    }
+
+    /// `tofu state list` prints one resource address per line; it reads the
+    /// state file alone, so it runs in the state directory, where no module is.
+    async fn state(&self, name: &str) -> anyhow::Result<Vec<String>> {
+        let file = self.state_file(name);
+        if !file.exists() {
+            return Ok(Vec::new());
+        }
+        let mut list = Cmd::new(&self.binary).args([
+            "state".into(),
+            "list".into(),
+            "-no-color".into(),
+            format!("-state={}", file.display()),
+        ]);
+        list.env.insert("TF_IN_AUTOMATION".into(), "1".into());
+        list.dir = Some(self.state_dir.clone());
+        let out = self.launcher.run(&list).await?.check("tofu state list")?;
+        Ok(out
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// The state file and the backup tofu keeps beside it.
+    async fn remove_state(&self, name: &str) -> anyhow::Result<()> {
+        let file = self.state_file(name);
+        let backup = PathBuf::from(format!("{}.backup", file.display()));
+        for path in [file, backup] {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(e).with_context(|| format!("removing {}", path.display()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -143,6 +190,8 @@ mod tests {
             self.0.lock().unwrap().push(cmd.clone());
             let stdout = if cmd.args.iter().any(|a| a == "output") {
                 FIXTURE.into()
+            } else if cmd.args.first().is_some_and(|a| a == "state") {
+                "docker_container.hello\ndocker_container.web\n".into()
             } else {
                 String::new()
             };
@@ -193,17 +242,8 @@ mod tests {
         assert!(parse_output(r#"{"other": {"value": 1}}"#).is_err());
     }
 
-    #[tokio::test]
-    async fn apply_passes_the_stack_inputs_and_the_config_env() {
-        let launcher = Arc::new(Recorder::default());
-        let data = tempfile::tempdir().unwrap();
-        let tofu = Tofu {
-            launcher: launcher.clone(),
-            binary: "tofu".into(),
-            state_dir: data.path().join("state"),
-            plugin_cache: data.path().join("plugins"),
-        };
-        let request = ApplyRequest {
+    fn request() -> ApplyRequest {
+        ApplyRequest {
             dir: "/work/stack/stack".into(),
             inputs: StackInputs {
                 name: "demo".into(),
@@ -212,8 +252,70 @@ mod tests {
                 refs: BTreeMap::from([("hello".into(), "3f9c".into())]),
             },
             env: BTreeMap::from([("TF_VAR_instance".into(), "epic-a".into())]),
-        };
-        let output = tofu.apply(&request).await.unwrap();
+        }
+    }
+
+    fn tofu(launcher: Arc<Recorder>, data: &Path) -> Tofu {
+        Tofu {
+            launcher,
+            binary: "tofu".into(),
+            state_dir: data.join("state"),
+            plugin_cache: data.join("plugins"),
+        }
+    }
+
+    #[tokio::test]
+    async fn destroy_runs_with_the_apply_inputs_and_state_lists_the_state() {
+        let launcher = Arc::new(Recorder::default());
+        let data = tempfile::tempdir().unwrap();
+        let tofu = tofu(launcher.clone(), data.path());
+        // No state file: nothing is listed and tofu does not run.
+        assert!(tofu.state("demo").await.unwrap().is_empty());
+        assert!(launcher.0.lock().unwrap().is_empty());
+
+        tofu.destroy(&request()).await.unwrap();
+        let state = tofu.state_dir.join("demo.tfstate");
+        std::fs::write(&state, "{}").unwrap();
+        std::fs::write(tofu.state_dir.join("demo.tfstate.backup"), "{}").unwrap();
+        std::fs::write(tofu.state_dir.join("demo-2.tfstate"), "{}").unwrap();
+        assert_eq!(
+            tofu.state("demo").await.unwrap(),
+            ["docker_container.hello", "docker_container.web"]
+        );
+
+        let cmds = launcher.0.lock().unwrap().clone();
+        let state_arg = format!("-state={}", state.display());
+        let destroy = &cmds[1];
+        assert_eq!(cmds[0].args[1], "init");
+        assert_eq!(
+            destroy.args[..3],
+            ["-chdir=/work/stack/stack", "destroy", "-auto-approve"]
+        );
+        assert!(destroy.args.contains(&state_arg));
+        assert!(destroy.args.contains(&"name=demo".to_owned()));
+        assert!(
+            destroy
+                .args
+                .contains(&r#"refs={"hello":"3f9c"}"#.to_owned())
+        );
+        assert_eq!(destroy.env["TF_VAR_instance"], "epic-a");
+        let list = &cmds[2];
+        assert_eq!(list.args, ["state", "list", "-no-color", &state_arg]);
+        assert_eq!(list.dir.as_deref(), Some(tofu.state_dir.as_path()));
+
+        tofu.remove_state("demo").await.unwrap();
+        assert!(!state.exists());
+        assert!(!tofu.state_dir.join("demo.tfstate.backup").exists());
+        assert!(tofu.state_dir.join("demo-2.tfstate").exists());
+        tofu.remove_state("demo").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn apply_passes_the_stack_inputs_and_the_config_env() {
+        let launcher = Arc::new(Recorder::default());
+        let data = tempfile::tempdir().unwrap();
+        let tofu = tofu(launcher.clone(), data.path());
+        let output = tofu.apply(&request()).await.unwrap();
         assert_eq!(output.urls["hello"], "http://localhost:49153");
 
         let cmds = launcher.0.lock().unwrap();

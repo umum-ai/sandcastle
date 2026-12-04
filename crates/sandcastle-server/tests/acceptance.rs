@@ -1,4 +1,4 @@
-//! The skeleton's behaviour over MCP: create resolves and pins refs, one
+//! Create over MCP: create resolves and pins the refs of both services, one
 //! execution builds, applies and probes from the pinned SHAs, and get/wait
 //! return the result block (PRD §6.1, §6.6, §7.3, §9).
 
@@ -6,7 +6,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Harness, PROBED, PUBLISHED, block, sha};
+use common::{HELLO_PROBE, HELLO_URL, Harness, TTL, WEB_URL, block, sha};
 use sandcastle_core::staging::Status;
 use serde_json::json;
 
@@ -20,12 +20,82 @@ async fn a_plain_create_pins_main_and_starts_one_execution() {
 
     let result = block(h.get("demo").await.unwrap());
     assert_eq!(result.status, Status::Converging);
-    let hello = &result.composition["hello"];
-    assert_eq!(
-        (hello.requested.as_str(), hello.sha.as_str()),
-        ("main", sha("hello-main").as_str())
-    );
+    for svc in ["hello", "web"] {
+        let pinned = &result.composition[svc];
+        assert_eq!(
+            (pinned.requested.as_str(), pinned.sha.as_str()),
+            ("main", sha(&format!("{svc}-main")).as_str())
+        );
+    }
     assert_eq!(*h.executor.starts.lock().unwrap(), [("demo".to_owned(), 1)]);
+}
+
+#[tokio::test]
+async fn two_services_with_one_override_reach_ready_with_distinct_shas_and_an_expiry() {
+    let h = Harness::new();
+    let created = h.now().as_secs();
+    let handle = h.create("demo", json!({"web": "feature"})).await.unwrap();
+    assert_eq!(handle, json!({"name": "demo", "seq": 1}));
+    assert_eq!(created, 1_800_000_000); // 2027-01-15T08:00:00Z
+    let converging = block(h.get("demo").await.unwrap());
+    assert_eq!(converging.expires_at, "2027-01-15T08:02:00Z"); // + the TTL of 2m
+    assert_eq!(TTL, 120);
+
+    h.run("demo", 1).await;
+    let result = block(h.wait("demo", 1, 0).await.unwrap());
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    let pins: Vec<(&str, &str, &str)> = result
+        .composition
+        .iter()
+        .map(|(svc, p)| (svc.as_str(), p.requested.as_str(), p.sha.as_str()))
+        .collect();
+    let (hello, web) = (sha("hello-main"), sha("web-feature"));
+    assert_eq!(
+        pins,
+        [
+            ("hello", "main", hello.as_str()),
+            ("web", "feature", web.as_str())
+        ]
+    );
+    assert_ne!(hello, web);
+    assert_eq!(result.urls["hello"], HELLO_URL);
+    assert_eq!(result.urls["web"], WEB_URL);
+    assert_eq!(result.urls.len(), 2);
+    assert_eq!(result.expires_at, "2027-01-15T08:02:00Z");
+    // Each service's probe found that service's own SHA on its page.
+    let calls = h.targets.calls.lock().unwrap().clone();
+    assert_eq!(calls, [format!("{HELLO_URL}/"), format!("{WEB_URL}/")]);
+}
+
+#[tokio::test]
+async fn a_service_showing_a_sha_other_than_its_pinned_one_keeps_the_staging_from_ready() {
+    let h = Harness::new();
+    h.create("demo", json!({"web": "feature"})).await.unwrap();
+    // hello shows its SHA; web shows main's, not the feature SHA it is pinned to.
+    h.docker
+        .shows
+        .lock()
+        .unwrap()
+        .insert("web".into(), sha("web-main"));
+    let converge = h.converge();
+    let run = async { converge.run("demo", 1).await.unwrap() };
+    let tick = async {
+        loop {
+            h.clock.until_sleeping(1).await;
+            h.advance(1);
+        }
+    };
+    let result = tokio::select! { r = run => r, () = tick => unreachable!() };
+    assert_eq!(result.status, Status::Failed);
+    let error = result.error.unwrap();
+    assert_eq!(error.step, "probe");
+    assert!(
+        error.message.contains(WEB_URL) && error.message.contains(&sha("web-feature")),
+        "{}",
+        error.message
+    );
+    let calls = h.targets.calls.lock().unwrap();
+    assert_eq!(calls.iter().filter(|u| u.starts_with(HELLO_URL)).count(), 1);
 }
 
 #[tokio::test]
@@ -69,14 +139,14 @@ async fn converge_works_from_the_pinned_shas_after_the_branches_move() {
         .set_branch(HELLO, "feature", &sha("hello-feature-2"));
     h.github
         .set_branch("demo/infra", "main", &sha("infra-main-2"));
-    h.targets.answer(PROBED, 200, &sha("hello-main"));
 
     let result = h.converge().run("demo", 1).await.unwrap();
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
 
     let builds = h.builder.builds.lock().unwrap().clone();
-    assert_eq!(builds.len(), 1);
+    assert_eq!(builds.len(), 2);
     assert_eq!(builds[0].commit, format!("{HELLO}@{feature}"));
+    assert_eq!(builds[1].commit, format!("demo/web@{}", sha("web-main")));
     assert_eq!(builds[0].request.service, "hello");
     assert_eq!(builds[0].request.dockerfile, "Dockerfile");
     assert!(
@@ -97,6 +167,7 @@ async fn converge_works_from_the_pinned_shas_after_the_branches_move() {
     assert_eq!(inputs.images["hello"], format!("image-of-{feature}"));
     assert!(inputs.assets.is_empty());
     assert_eq!(inputs.refs["hello"], feature);
+    assert_eq!(inputs.refs["web"], sha("web-main"));
     assert_eq!(apply.request.env, h.config.env);
     assert_eq!(apply.request.env["TF_VAR_instance"], "test");
 }
@@ -109,18 +180,13 @@ async fn ready_shows_urls_phases_and_composition_through_get_and_wait() {
         block(h.get("demo").await.unwrap()).status,
         Status::Converging
     );
-    h.targets.answer(
-        PROBED,
-        200,
-        &format!("hello from main\nsha: {}", sha("hello-main")),
-    );
     h.converge().run("demo", 1).await.unwrap();
 
     let got = h.get("demo").await.unwrap();
     assert_eq!(h.wait("demo", 1, 60).await.unwrap(), got);
     let result = block(got);
     assert_eq!(result.status, Status::Ready);
-    assert_eq!(result.urls["hello"], PUBLISHED);
+    assert_eq!(result.urls["hello"], HELLO_URL);
     assert_eq!(result.composition["hello"].sha, sha("hello-main"));
     assert_eq!(result.error, None);
     let phases: Vec<(&str, u64)> = result
@@ -130,7 +196,7 @@ async fn ready_shows_urls_phases_and_composition_through_get_and_wait() {
         .collect();
     assert_eq!(
         phases,
-        [("apply", 7), ("build", 5), ("probe", 0), ("resolve", 0)]
+        [("apply", 7), ("build", 10), ("probe", 0), ("resolve", 0)]
     );
 }
 
@@ -138,8 +204,7 @@ async fn ready_shows_urls_phases_and_composition_through_get_and_wait() {
 async fn a_probe_with_the_wrong_body_keeps_the_staging_converging_until_it_holds() {
     let h = Harness::new();
     h.create("demo", json!({})).await.unwrap();
-    h.targets.answer(PROBED, 200, "starting");
-    h.targets.answer(PUBLISHED, 200, &sha("hello-main"));
+    h.targets.answer(HELLO_PROBE, 200, "starting");
     let converge = h.converge();
     let run = async { converge.run("demo", 1).await.unwrap() };
     let watch = async {
@@ -153,22 +218,23 @@ async fn a_probe_with_the_wrong_body_keeps_the_staging_converging_until_it_holds
         }
         h.clock.until_sleeping(1).await;
         h.targets
-            .answer(PROBED, 200, &format!("sha: {}", sha("hello-main")));
+            .answer(HELLO_PROBE, 200, &format!("sha: {}", sha("hello-main")));
         h.advance(1);
     };
     let (result, ()) = tokio::join!(run, watch);
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
     assert_eq!(result.phases["probe"], 4);
     let calls = h.targets.calls.lock().unwrap();
-    assert_eq!(calls.len(), 5);
-    assert!(calls.iter().all(|url| url == PROBED));
+    assert_eq!(calls.len(), 6);
+    assert!(calls[..5].iter().all(|url| url == HELLO_PROBE));
+    assert_eq!(calls[5], format!("{WEB_URL}/"));
 }
 
 #[tokio::test]
 async fn a_probe_that_never_holds_fails_at_its_deadline() {
     let h = Harness::new();
     h.create("demo", json!({})).await.unwrap();
-    h.targets.answer(PROBED, 503, "");
+    h.targets.answer(HELLO_PROBE, 503, "");
     let converge = h.converge();
     let run = async { converge.run("demo", 1).await.unwrap() };
     let started = std::cell::Cell::new(None);
@@ -188,7 +254,7 @@ async fn a_probe_that_never_holds_fails_at_its_deadline() {
     let error = result.error.unwrap();
     assert_eq!(error.step, "probe");
     assert!(
-        error.message.contains(PROBED) && error.message.contains("503"),
+        error.message.contains(HELLO_PROBE) && error.message.contains("503"),
         "{}",
         error.message
     );
@@ -226,8 +292,6 @@ async fn a_probe_still_pending_at_its_deadline_fails_the_staging_there() {
 async fn a_matching_answer_after_the_deadline_does_not_make_the_staging_ready() {
     let h = Harness::new();
     h.create("demo", json!({})).await.unwrap();
-    h.targets
-        .answer(PROBED, 200, &format!("sha: {}", sha("hello-main")));
     *h.targets.takes.lock().unwrap() = Duration::from_secs(31);
     let result = h.converge().run("demo", 1).await.unwrap();
     assert_eq!(result.status, Status::Failed);
@@ -273,7 +337,6 @@ async fn a_failing_build_or_apply_ends_failed_with_its_step_and_message() {
 async fn wait_returns_at_the_terminal_status() {
     let h = Harness::new();
     h.create("demo", json!({})).await.unwrap();
-    h.targets.answer(PROBED, 200, &sha("hello-main"));
     let start = h.now();
     let wait = async { h.wait("demo", 1, 900).await.unwrap() };
     let converge = async {
@@ -283,8 +346,8 @@ async fn wait_returns_at_the_terminal_status() {
     };
     let (result, ()) = tokio::join!(wait, converge);
     assert_eq!(block(result).status, Status::Ready);
-    // 12s of build and apply, then the next poll.
-    assert_eq!(h.now() - start, Duration::from_secs(13));
+    // 17s of two builds and the apply, then the next poll.
+    assert_eq!(h.now() - start, Duration::from_secs(18));
 }
 
 #[tokio::test]

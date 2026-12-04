@@ -1,6 +1,6 @@
 //! The MCP tools. Errors a caller can fix come back as a tool result with
 //! `isError: true` and the text `<code>: <message>`; codes: `invalid_name`,
-//! `already_exists`, `unknown_service`, `unresolved_ref`, `not_found`,
+//! `already_exists`, `unknown_service`, `unresolved_ref`, `not_found`, `busy`,
 //! `invalid_timeout`, `github`, `internal`.
 
 use std::{collections::BTreeMap, sync::Arc};
@@ -11,9 +11,9 @@ use rmcp::{
 };
 use sandcastle_core::{
     ops::Ops,
-    staging::{Handle, MAX_WAIT_SECONDS, ResultBlock},
+    staging::{DestroyHandle, Handle, Live, MAX_WAIT_SECONDS, ResultBlock},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateStaging {
@@ -28,6 +28,17 @@ pub struct CreateStaging {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct GetStaging {
     pub name: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DestroyStaging {
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct Stagings {
+    /// Every staging that is not destroyed.
+    pub stagings: Vec<Live>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -70,6 +81,30 @@ impl Tools {
             .map_err(|e| e.to_string())
     }
 
+    #[tool(
+        description = "Destroy a ready or failed staging: returns its handle with the next seq (status converging); wait_staging on that seq ends at destroyed or failed. A converging staging is refused with busy; a destroyed one is answered with its current seq and status destroyed, and nothing starts."
+    )]
+    async fn destroy_staging(
+        &self,
+        Parameters(DestroyStaging { name }): Parameters<DestroyStaging>,
+    ) -> Result<Json<DestroyHandle>, String> {
+        self.ops
+            .destroy(&name)
+            .await
+            .map(Json)
+            .map_err(|e| e.to_string())
+    }
+
+    #[tool(
+        description = "The live stagings (converging, ready or failed; never destroyed), each with name, seq, status and expires_at."
+    )]
+    async fn list_stagings(&self) -> Result<Json<Stagings>, String> {
+        self.ops
+            .list()
+            .map(|stagings| Json(Stagings { stagings }))
+            .map_err(|e| e.to_string())
+    }
+
     #[tool(description = "The result block of the staging's latest seq.")]
     async fn get_staging(
         &self,
@@ -79,7 +114,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Wait until the staging's seq is terminal (ready or failed) and return its result block; at the timeout, return the current one."
+        description = "Wait until the staging's seq is terminal (ready, failed or destroyed) and return its result block; at the timeout, return the current one."
     )]
     async fn wait_staging(
         &self,

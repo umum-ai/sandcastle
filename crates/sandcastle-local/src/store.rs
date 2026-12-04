@@ -79,6 +79,33 @@ impl Store for FsStore {
         fs::rename(&temp, &path).map_err(io)?;
         Ok(generation)
     }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        let mut keys = Vec::new();
+        walk(&self.root, "", &mut keys)?;
+        keys.retain(|k| k.starts_with(prefix));
+        keys.sort();
+        Ok(keys)
+    }
+}
+
+/// Every record file under `dir` as its key; the lock and temporary files
+/// (`.`-names, which no key holds) are skipped.
+fn walk(dir: &Path, prefix: &str, keys: &mut Vec<String>) -> Result<(), StoreError> {
+    for entry in fs::read_dir(dir).map_err(io)? {
+        let entry = entry.map_err(io)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let key = format!("{prefix}{name}");
+        if entry.file_type().map_err(io)?.is_dir() {
+            walk(&entry.path(), &format!("{key}/"), keys)?;
+        } else {
+            keys.push(key);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

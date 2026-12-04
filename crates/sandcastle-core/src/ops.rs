@@ -7,12 +7,13 @@ use crate::{
     clock::Clock,
     config::Config,
     providers::{
-        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Probe, Prober,
+        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Probe, Prober, Remnants,
         StackInputs,
     },
     staging::{
-        Handle, Journal, MAX_WAIT_SECONDS, Pinned, RESULT_VERSION, ResultBlock, StackPin,
-        StagingError, Status, journal_key, valid_name,
+        AppliedFrom, DestroyHandle, Handle, JOURNALS, Journal, Live, MAX_WAIT_SECONDS, Op, Pinned,
+        RESULT_VERSION, ResultBlock, StackPin, StagingError, Status, journal_key, rfc3339,
+        valid_name,
     },
     store::{Store, StoreError},
 };
@@ -27,7 +28,7 @@ pub const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError {
     /// `invalid_name`, `already_exists`, `unknown_service`, `unresolved_ref`,
-    /// `not_found`, `invalid_timeout`, `github` or `internal`.
+    /// `not_found`, `busy`, `invalid_timeout`, `github` or `internal`.
     pub code: &'static str,
     pub message: String,
 }
@@ -79,6 +80,42 @@ fn update(
     }
 }
 
+/// Writes `journal` if the record is still at `generation`; `false` when
+/// another write came first.
+fn put(
+    store: &dyn Store,
+    name: &str,
+    journal: &Journal,
+    generation: u64,
+) -> Result<bool, StoreError> {
+    let value = serde_json::to_vec(journal).expect("a journal serializes");
+    match store.put(&journal_key(name), &value, generation) {
+        Ok(_) => Ok(true),
+        Err(StoreError::Conflict(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+impl Journal {
+    /// Turns the record into the `down` of the next seq.
+    fn down(&mut self) {
+        self.result.seq += 1;
+        self.result.status = Status::Converging;
+        self.result.error = None;
+        self.result.phases.clear();
+        self.op = Op::Down;
+    }
+
+    /// Past its `expires_at`, terminal, not destroyed, and its create has not
+    /// had its automatic `down` yet. A converging staging waits until it is
+    /// terminal.
+    fn expired_at(&self, now: u64) -> bool {
+        now >= self.expires
+            && !self.expired
+            && matches!(self.result.status, Status::Ready | Status::Failed)
+    }
+}
+
 fn secs(d: Duration) -> u64 {
     d.as_secs()
 }
@@ -93,8 +130,9 @@ pub struct Ops {
 }
 
 impl Ops {
-    /// Resolves every ref to a SHA once, records the staging (seq 1) and
-    /// starts its one execution. A refusal writes nothing and starts nothing.
+    /// Resolves every ref to a SHA once, records the staging (seq 1, or the
+    /// next seq of a destroyed one) and starts its one execution. A refusal
+    /// writes nothing and starts nothing.
     pub async fn create(
         &self,
         name: &str,
@@ -115,9 +153,12 @@ impl Ops {
                 format!("no service {svc} in the config"),
             ));
         }
-        if read(&*self.store, name)?.is_some() {
-            return Err(err("already_exists", format!("staging {name} exists")));
-        }
+        let exists = || err("already_exists", format!("staging {name} exists"));
+        let (generation, seq) = match read(&*self.store, name)? {
+            None => (0, 1),
+            Some((g, j)) if j.result.status == Status::Destroyed => (g, j.result.seq + 1),
+            Some(_) => return Err(exists()),
+        };
 
         let started = self.clock.now();
         let mut composition = BTreeMap::new();
@@ -137,7 +178,8 @@ impl Ops {
             sha: self.resolve(&stack.repo, &branch).await?,
         };
 
-        let seq = 1;
+        let created = self.clock.now();
+        let expires = (created + self.config.limits.ttl).as_secs();
         let journal = Journal {
             result: ResultBlock {
                 version: RESULT_VERSION.into(),
@@ -146,27 +188,127 @@ impl Ops {
                 status: Status::Converging,
                 composition,
                 urls: BTreeMap::new(),
-                phases: BTreeMap::from([("resolve".into(), secs(self.clock.now() - started))]),
+                phases: BTreeMap::from([("resolve".into(), secs(created - started))]),
                 error: None,
+                expires_at: rfc3339(expires),
             },
+            op: Op::Up,
             stack,
+            expires,
+            expired: false,
+            applied: None,
         };
-        let value = serde_json::to_vec(&journal).expect("a journal serializes");
-        match self.store.put(&journal_key(name), &value, 0) {
-            Ok(_) => {}
-            Err(StoreError::Conflict(_)) => {
-                return Err(err("already_exists", format!("staging {name} exists")));
-            }
-            Err(e) => return Err(e.into()),
+        if !put(&*self.store, name, &journal, generation)? {
+            return Err(exists());
         }
-        // One start, no retry: a launch that fails ends the staging.
-        if let Err(e) = self.executor.start(name, seq).await {
-            fail(&*self.store, name, "start", &e)?;
-        }
+        self.start(name, seq).await?;
         Ok(Handle {
             name: name.into(),
             seq,
         })
+    }
+
+    /// One start, no retry: a launch that fails ends the seq at `start`.
+    async fn start(&self, name: &str, seq: u64) -> Result<(), OpError> {
+        if let Err(e) = self.executor.start(name, seq).await {
+            fail(&*self.store, name, "start", &e)?;
+        }
+        Ok(())
+    }
+
+    /// Admits a `down` at the next seq of a ready or failed staging and starts
+    /// its execution. A converging staging is refused (`busy`) and a destroyed
+    /// one answered as it is; neither writes nor starts anything.
+    pub async fn destroy(&self, name: &str) -> Result<DestroyHandle, OpError> {
+        loop {
+            let Some((generation, mut journal)) = read(&*self.store, name)? else {
+                return Err(err("not_found", format!("no staging {name}")));
+            };
+            let handle = |journal: &Journal| DestroyHandle {
+                name: name.into(),
+                seq: journal.result.seq,
+                status: journal.result.status,
+            };
+            match journal.result.status {
+                Status::Converging => {
+                    return Err(err(
+                        "busy",
+                        format!(
+                            "staging {name} seq {} is converging; destroy it once it is ready or failed",
+                            journal.result.seq
+                        ),
+                    ));
+                }
+                Status::Destroyed => return Ok(handle(&journal)),
+                Status::Ready | Status::Failed => {}
+            }
+            journal.down();
+            if put(&*self.store, name, &journal, generation)? {
+                self.start(name, journal.result.seq).await?;
+                return Ok(handle(&journal));
+            }
+        }
+    }
+
+    /// The live stagings: every one not destroyed.
+    pub fn list(&self) -> Result<Vec<Live>, OpError> {
+        let mut live = Vec::new();
+        for key in self.store.list(JOURNALS)? {
+            let Some((_, journal)) = read(&*self.store, &key[JOURNALS.len()..])? else {
+                continue;
+            };
+            let r = journal.result;
+            if r.status != Status::Destroyed {
+                live.push(Live {
+                    name: r.name,
+                    seq: r.seq,
+                    status: r.status,
+                    expires_at: r.expires_at,
+                });
+            }
+        }
+        Ok(live)
+    }
+
+    /// The expiry check `serve` runs (PRD §7.5): every `limits.expiry_interval`
+    /// on the clock, one automatic `down` per create past its `expires_at`.
+    pub async fn expire_periodically(&self) {
+        loop {
+            self.clock.sleep(self.config.limits.expiry_interval).await;
+            if let Err(e) = self.expire().await {
+                eprintln!("expiry check: {e}");
+            }
+        }
+    }
+
+    async fn expire(&self) -> Result<(), OpError> {
+        let now = self.clock.now().as_secs();
+        let mut due = Vec::new();
+        for key in self.store.list(JOURNALS)? {
+            let name = &key[JOURNALS.len()..];
+            if let Some((generation, journal)) = read(&*self.store, name)?
+                && journal.expired_at(now)
+            {
+                due.push((name.to_owned(), generation, journal));
+            }
+        }
+        for (name, mut generation, mut journal) in due {
+            // The write is conditional on the generation read: on a conflict
+            // the record is read and judged again, never destroyed by name.
+            while journal.expired_at(now) {
+                journal.expired = true;
+                journal.down();
+                if put(&*self.store, &name, &journal, generation)? {
+                    self.start(&name, journal.result.seq).await?;
+                    break;
+                }
+                let Some(again) = read(&*self.store, &name)? else {
+                    break;
+                };
+                (generation, journal) = again;
+            }
+        }
+        Ok(())
     }
 
     async fn default_branch(&self, repo: &str) -> Result<String, OpError> {
@@ -249,9 +391,10 @@ pub struct Converge {
     pub github: Arc<dyn GitHub>,
     pub builder: Arc<dyn Builder>,
     pub iac: Arc<dyn IacRunner>,
+    pub remnants: Arc<dyn Remnants>,
     pub prober: Arc<dyn Prober>,
     pub clock: Arc<dyn Clock>,
-    /// Scratch space for the fetched sources.
+    /// Scratch space for the fetched sources: `<work>/<name>/<seq>/`.
     pub work: PathBuf,
 }
 
@@ -268,14 +411,64 @@ impl Converge {
             );
         }
         let work = self.work.join(name).join(seq.to_string());
-        let result = match self.steps(&journal, &work).await {
-            Ok(urls) => update(&*self.store, name, |j| {
-                j.result.status = Status::Ready;
+        let outcome = match journal.op {
+            Op::Up => self
+                .steps(&journal, &work)
+                .await
+                .map(|urls| (Status::Ready, urls)),
+            Op::Down => self
+                .phase(name, "destroy", self.destroy(&journal, &work))
+                .await
+                .map(|()| (Status::Destroyed, BTreeMap::new())),
+        };
+        let result = match outcome {
+            Ok((status, urls)) => update(&*self.store, name, |j| {
+                j.result.status = status;
                 j.result.urls = urls.clone();
             })?,
             Err((step, e)) => fail(&*self.store, name, step, &e)?,
         };
         Ok(result.result)
+    }
+
+    /// Destroys what the staging was applied from (the stack at its recorded
+    /// SHA, with the recorded inputs), then verifies that its state holds no
+    /// resource and that no container labelled for it remains. Only then it
+    /// removes its working directories, sources and state.
+    async fn destroy(&self, journal: &Journal, work: &std::path::Path) -> anyhow::Result<()> {
+        let name = &journal.result.name;
+        // Nothing was ever applied: there is nothing for the IaC to destroy.
+        if let Some(applied) = &journal.applied {
+            let root = work.join("stack");
+            self.fetch(&applied.stack.repo, &applied.stack.sha, &root)
+                .await?;
+            let request = ApplyRequest {
+                dir: root.join(&applied.stack.path),
+                inputs: applied.inputs.clone(),
+                env: applied.env.clone(),
+            };
+            self.iac.destroy(&request).await?;
+        }
+        let mut remains = Vec::new();
+        let state = self.iac.state(name).await?;
+        if !state.is_empty() {
+            remains.push(format!("in the IaC state: {}", state.join(", ")));
+        }
+        let containers = self.remnants.containers(name).await?;
+        if !containers.is_empty() {
+            remains.push(format!(
+                "containers labelled sandcastle={name}: {}",
+                containers.join(", ")
+            ));
+        }
+        if !remains.is_empty() {
+            anyhow::bail!("{name} is not destroyed; remaining {}", remains.join("; "));
+        }
+        self.iac.remove_state(name).await?;
+        match std::fs::remove_dir_all(self.work.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     async fn steps(
@@ -371,6 +564,16 @@ impl Converge {
             },
             env: self.config.env.clone(),
         };
+        let applied = AppliedFrom {
+            stack: stack.clone(),
+            inputs: request.inputs.clone(),
+            env: request.env.clone(),
+        };
+        // Recorded before the apply runs, so that a partly applied staging
+        // can be destroyed.
+        update(&*self.store, &journal.result.name, |j| {
+            j.applied = Some(applied.clone());
+        })?;
         self.iac.apply(&request).await
     }
 
