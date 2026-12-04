@@ -76,9 +76,11 @@ check_release_source() {
 }
 
 # True when $1 is a SANDCASTLE_EXPIRY_RETRY the stand takes: whole seconds,
-# from 1, at most 10 digits (no leading zero).
+# from 1, at most 10 digits (no leading zero). Matched on the whole value, so
+# an empty or multi-line one is refused (grep -x would match one line of it).
 check_expiry_retry() {
-  printf '%s' "$1" | LC_ALL=C grep -Eqx '[1-9][0-9]{0,9}'
+  local LC_ALL=C
+  [[ $1 =~ ^[1-9][0-9]{0,9}$ ]]
 }
 
 # The expiry retry base of the stand's serve (seconds): the one kept in

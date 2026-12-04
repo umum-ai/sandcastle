@@ -27,6 +27,8 @@ if [ -n "${SANDCASTLE_STAGINGS+set}" ]; then
   STAGINGS="$(stagings_value "$SANDCASTLE_STAGINGS")" ||
     { log "SANDCASTLE_STAGINGS=$SANDCASTLE_STAGINGS is not a whole number or none"; exit 1; }
 fi
+[ -z "${SANDCASTLE_EXPIRY_RETRY+set}" ] || check_expiry_retry "$SANDCASTLE_EXPIRY_RETRY" ||
+  { log "SANDCASTLE_EXPIRY_RETRY=$SANDCASTLE_EXPIRY_RETRY is not a whole number of seconds from 1"; exit 1; }
 
 if [ -n "${SANDCASTLE_TTL:-}" ]; then
   check_ttl "$SANDCASTLE_TTL" || { log "SANDCASTLE_TTL=$SANDCASTLE_TTL is not a duration like 90s, 2m, 72h or 3d"; exit 1; }
@@ -45,8 +47,6 @@ fi
 
 [ -z "${SANDCASTLE_RELEASE_SOURCE:-}" ] || check_release_source "$SANDCASTLE_RELEASE_SOURCE" ||
   { log "SANDCASTLE_RELEASE_SOURCE=$SANDCASTLE_RELEASE_SOURCE is not public, fake, unreachable or an http(s) URL"; exit 1; }
-[ -z "${SANDCASTLE_EXPIRY_RETRY:-}" ] || check_expiry_retry "$SANDCASTLE_EXPIRY_RETRY" ||
-  { log "SANDCASTLE_EXPIRY_RETRY=$SANDCASTLE_EXPIRY_RETRY is not a whole number of seconds from 1"; exit 1; }
 if [ -n "${SANDCASTLE_IAC_VERSION:-}" ]; then
   "$ROOT/scripts/set-iac.sh"
 fi

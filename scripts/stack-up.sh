@@ -69,8 +69,9 @@ SOURCE="${SANDCASTLE_RELEASE_SOURCE:-}"
   { log "SANDCASTLE_RELEASE_SOURCE=$SOURCE is not public, fake, unreachable or an http(s) URL"; exit 1; }
 IAC_VERSION="${SANDCASTLE_IAC_VERSION:-1.13.11}"
 check_yaml_value "$IAC_VERSION" || { log "SANDCASTLE_IAC_VERSION has a quote, backslash or control character"; exit 1; }
-RETRY="${SANDCASTLE_EXPIRY_RETRY:-}"
-[ -z "$RETRY" ] || check_expiry_retry "$RETRY" ||
+# Unset keeps the stored base; set (also empty) is a value to check.
+RETRY="${SANDCASTLE_EXPIRY_RETRY-}"
+[ -z "${SANDCASTLE_EXPIRY_RETRY+set}" ] || check_expiry_retry "$RETRY" ||
   { log "SANDCASTLE_EXPIRY_RETRY=$RETRY is not a whole number of seconds from 1"; exit 1; }
 case "${SANDCASTLE_ASSETS:-}" in "" | none) ;; *) log "SANDCASTLE_ASSETS=$SANDCASTLE_ASSETS is not none"; exit 1 ;; esac
 case "${SANDCASTLE_FIXTURES:-}" in "" | milestone-8) ;; *) log "SANDCASTLE_FIXTURES=$SANDCASTLE_FIXTURES is not milestone-8"; exit 1 ;; esac
