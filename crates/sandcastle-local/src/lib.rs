@@ -467,7 +467,9 @@ async fn oci(reference: &oci_client::Reference) -> oci_client::Client {
 
 type Tar = tar::Builder<flate2::write::GzEncoder<Vec<u8>>>;
 
-/// Adds the files under `dir` as `<prefix><name>`, sorted.
+/// Adds what is under `dir` as `<prefix><name>`, sorted: directories (empty
+/// ones too) as directories, symlinks as symlinks (never followed, so nothing
+/// outside `dir` is read).
 fn add_files(tar: &mut Tar, dir: &Path, prefix: &str) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .with_context(|| format!("read {}", dir.display()))?
@@ -475,7 +477,8 @@ fn add_files(tar: &mut Tar, dir: &Path, prefix: &str) -> Result<()> {
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-        if entry.path().is_dir() {
+        if entry.file_type()?.is_dir() {
+            tar.append_dir(&name, entry.path())?;
             add_files(tar, &entry.path(), &format!("{name}/"))?;
         } else {
             tar.append_path_with_name(entry.path(), &name)?;
@@ -489,6 +492,7 @@ fn pack_files(dir: &Path) -> Result<Vec<u8>> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let mut tar = tar::Builder::new(gz);
     tar.mode(tar::HeaderMode::Deterministic);
+    tar.follow_symlinks(false);
     add_files(&mut tar, dir, "")?;
     Ok(tar.into_inner()?.finish()?)
 }
@@ -781,6 +785,10 @@ mod tests {
         std::fs::create_dir_all(files.join("css")).unwrap();
         std::fs::write(files.join("index.html"), "page").unwrap();
         std::fs::write(files.join("css/page.css"), "body {}").unwrap();
+        std::fs::create_dir_all(files.join("empty")).unwrap();
+        std::os::unix::fs::symlink("css/page.css", files.join("style.css")).unwrap();
+        // A link out of the export is kept as a link, never read.
+        std::os::unix::fs::symlink("/etc", files.join("out")).unwrap();
         let layer = pack_files(&files).unwrap();
         // Other times, same contents: the same bytes, so the same artifact.
         std::thread::sleep(Duration::from_millis(1100));
@@ -790,6 +798,10 @@ mod tests {
         unpack_files(&layer, &out).unwrap();
         assert_eq!(std::fs::read(out.join("index.html")).unwrap(), b"page");
         assert_eq!(std::fs::read(out.join("css/page.css")).unwrap(), b"body {}");
+        assert!(out.join("empty").symlink_metadata().unwrap().is_dir());
+        assert_eq!(std::fs::read_link(out.join("style.css")).unwrap(), Path::new("css/page.css"));
+        assert_eq!(std::fs::read(out.join("style.css")).unwrap(), b"body {}");
+        assert_eq!(std::fs::read_link(out.join("out")).unwrap(), Path::new("/etc"));
         for bad in ["", "sha256:abc", &format!("sha256:{}", "A".repeat(64))] {
             assert!(check_digest(bad).is_err(), "{bad}");
         }
