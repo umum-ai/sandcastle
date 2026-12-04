@@ -317,6 +317,20 @@ provider supports labels (used by teardown verification).
 in the image. Other versions are downloaded with checksum verification. Terraform
 works through the same runner; it is supported, not maintained.
 
+- The binary that runs is chosen per run: an apply by the config read for that
+  converge, a destroy by the binary and version recorded in the staging's bundle
+  (§9.4). Without `iac`, or at the default binary's own version, the default
+  binary runs and nothing is downloaded.
+- Another version is fetched from its release (archive and the release's
+  `SHA256SUMS`), checked against the published SHA-256 before it is ever run, and
+  cached in the instance's data, published only once verified; a later run of
+  that version downloads nothing. A failed download or a mismatch fails the run
+  with the version and the cause; nothing is applied and no other version is
+  ever used instead.
+- The release source is a setting of the instance, not of the adopter's config,
+  so a mirror (or a test's local server) can stand in for the public releases.
+- The result and the converge log name the binary and version a run used.
+
 ### 9.3 Builds
 
 - Key = hash of the build context's git tree, the Dockerfile, the target, the
