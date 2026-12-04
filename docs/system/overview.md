@@ -127,8 +127,9 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   is queued again by a later pass at a growing interval (its base in seconds
   from `SANDCASTLE_EXPIRY_RETRY`, read by `serve` and `sandcastle reconcile`
   alike, default 300: the first retry that long after the failed attempt
-  ended, doubling with each failure, at most 6 hours; the stand passes a few
-  seconds), each attempt
+  ended (its `finished` event, or the `issued_at` of its receipt when its
+  result has no events, as written before milestone 9), doubling with each
+  failure, at most 6 hours; the stand passes a few seconds), each attempt
   its own receipt (written create-if-absent, its id outside the request id
   syntax, so two passes never queue one attempt twice), seq, events and logs,
   until one ends `destroyed`. A retry enters the journal only by the
@@ -237,15 +238,17 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   (approvers only from milestone 14). The reconciler queues nothing for a
   staging in it: no retry, and no expiry destroy even when its expiry
   passes (the next command of a person decides; a create sets a new
-  expiry). A `wait` on its seq after a later command answers
+  expiry); an expiry receipt not yet admitted (written before the staging
+  reached it) is rejected by the conditional write that finds the staging
+  `needs_attention`. A `wait` on its seq after a later command answers
   `needs_attention` with its error, as for `failed`. An asset artifact
   missing from the registry: an up rebuilds it (a hit whose artifact is
   gone is built again) and goes on; a run that needs it and cannot rebuild
   it (a destroy, from its bundle) ends `needs_attention`, its `error`
   naming the service, the digest and what to do: create the staging again
-  with the refs of the up that recorded that bundle (named in the error
-  when they were not the defaults), which pushes the same artifact, then
-  destroy it.
+  with that service pinned to the commit its bundle records (`svc=<sha>`,
+  named in the error, so a branch moved since changes nothing), which
+  pushes the same artifact, then destroy it.
 - The journal and receipts only grow: what an earlier milestone wrote is
   always read (PRD §10, a new release mid-deploy).
 - A destroyed staging leaves only its journal (with the `destroyed` result),
