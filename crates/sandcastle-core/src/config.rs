@@ -33,8 +33,8 @@ pub struct Config {
     iac: Option<serde_yaml::Value>,
 }
 
-/// `limits` (PRD §12): `ttl` from milestone 6; `stagings` is read by nothing
-/// yet (milestone 8).
+/// `limits` (PRD §12): `ttl` from milestone 6; `stagings` from milestone 10
+/// (none: no limit), enforced at the admission of a create of a new name.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Limits {
     #[serde(default)]
