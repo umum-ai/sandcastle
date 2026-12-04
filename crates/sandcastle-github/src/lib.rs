@@ -89,8 +89,15 @@ impl GitHub {
         if unpack.exists() {
             std::fs::remove_dir_all(&unpack)?;
         }
-        // `unpack` refuses entries escaping the directory.
-        tar::Archive::new(flate2::read::GzDecoder::new(response)).unpack(&unpack)?;
+        // `unpack` refuses entries escaping the directory. Files get the time
+        // of this checkout, not the commit's: buildx re-sends a context file
+        // only when its size or mtime changed, and its context cache is shared
+        // between context paths that differ only in upper directories (one
+        // staging name in two stands), so two commits' same-size files of one
+        // commit time would build the stale one.
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(response));
+        archive.set_preserve_mtime(false);
+        archive.unpack(&unpack)?;
         let mut top = std::fs::read_dir(&unpack)?;
         let (Some(dir), None) = (top.next(), top.next()) else {
             bail!("the tarball of {repo}@{sha} does not hold exactly one directory");
