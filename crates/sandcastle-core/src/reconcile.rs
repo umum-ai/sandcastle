@@ -105,6 +105,8 @@ pub fn start(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<O
                 name: name.into(),
                 seq,
             };
+            let receipt = journal.desired.receipt.as_deref().unwrap_or_default();
+            ops::mark_done(store, receipt, &handle)?;
             // The seq's log keeps the failure recorded here, like a run's own.
             let block = &journal.observed.result;
             events::append(
@@ -121,8 +123,6 @@ pub fn start(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<O
                 "finished",
                 json!({ "status": block.status }),
             )?;
-            let receipt = journal.desired.receipt.as_deref().unwrap_or_default();
-            ops::mark_done(store, receipt, &handle)?;
         }
         _ => {
             fault::point("reserve-spawn", None);

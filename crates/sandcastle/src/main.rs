@@ -3,8 +3,10 @@
 //! `published-host`).
 //!
 //! Data directory layout: `config.yaml` (PRD §12), `token` (the bearer token
-//! `/mcp` accepts), `store/` (`journal/<name>`, `receipts/<request-id>`),
-//! `builds/<key>` (the build index), `bundles/<name>/<digest>`),
+//! `/mcp` and `/v1/logs` accept), `store/` (`journal/<name>`,
+//! `receipts/<request-id>`, `builds/<key>` (the build index),
+//! `bundles/<name>/<digest>`, `events/<name>/<seq>` (a run's events),
+//! `logs/<name>/<seq>-<log>` (a failed tool's whole output)),
 //! `state/<name>/` (tofu state), `work/<name>/` (checkouts and tofu working
 //! directories), `logs/` (converge logs, `build-<key>-<attempt>.log`),
 //! `faults/` (armed kill points, debug builds only), `github/` (the fake GitHub's repositories),

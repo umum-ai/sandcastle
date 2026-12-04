@@ -587,10 +587,9 @@ fn create_survives_a_serve_restart_and_destroy_removes_it() {
         expires(&block) > Utc::now() + TimeDelta::hours(71),
         "{block:#}"
     );
-    for phase in ["resolve", "build", "apply", "probe"] {
+    for phase in ["resolve", "build", "apply", "migrate", "probe"] {
         assert!(block["phases"][phase].is_number(), "{phase}: {block:#}");
     }
-    assert_eq!(block["phases"].get("migrate"), Some(&Value::Null));
     stack.destroy("demo", block["urls"]["hello"].as_str().unwrap());
 }
 
@@ -1192,7 +1191,10 @@ fn create_create_ends_ready_at_the_second() {
     let b = stack.create("demo", &["hello=feature"]);
     let block = stack.ready("demo", b);
     assert_eq!(block["composition"]["hello"]["sha"], feature.as_str());
-    assert_eq!(containers(stack.instance(), Some("demo")).len(), 3);
+    assert_eq!(
+        containers(stack.instance(), Some("demo")).len(),
+        STAGING_CONTAINERS
+    );
     let waited = stack.wait_reply("demo", a, 1);
     assert_eq!(waited["superseded_by"], b);
     assert_eq!(waited["result"], block);
@@ -1255,7 +1257,10 @@ fn a_destroyed_name_is_created_again() {
     let waited = stack.wait_reply("demo", first, 1);
     assert_eq!(waited["superseded_by"], Value::Null);
     assert_eq!(waited["result"]["seq"], second);
-    assert_eq!(containers(stack.instance(), Some("demo")).len(), 3);
+    assert_eq!(
+        containers(stack.instance(), Some("demo")).len(),
+        STAGING_CONTAINERS
+    );
 }
 
 #[test]
@@ -3135,7 +3140,7 @@ fn a_converge_carrying_on_past_a_switch_of_the_release_source_uses_the_new_one()
         "the held execution carried on"
     );
     assert_eq!(stack.release_counts(), json!({}));
-    assert!(containers(stack.instance(), Some("demo")).len() == 3);
+    assert!(containers(stack.instance(), Some("demo")).len() == STAGING_CONTAINERS);
 }
 
 #[test]
@@ -3575,7 +3580,10 @@ fn with_its_version_unobtainable_a_destroy_fails_keeping_the_staging_until_it_is
     unreachable(&stack.failed_with("xx", seq));
     assert!(stack.staging("xx")["iac"].is_null(), "no IaC ran");
     assert_eq!(stack.staging("xx")["expires_at"], x_block["expires_at"]);
-    assert_eq!(containers(stack.instance(), Some("xx")).len(), 3);
+    assert_eq!(
+        containers(stack.instance(), Some("xx")).len(),
+        STAGING_CONTAINERS
+    );
 
     // Kept across a restart without the variable; a pass of
     // `scripts/reconcile.sh` uses it for the expiry destroy of `y`.
@@ -3588,7 +3596,10 @@ fn with_its_version_unobtainable_a_destroy_fails_keeping_the_staging_until_it_is
     let block = stack.staging("yy");
     assert_eq!(block["expires_at"], y_block["expires_at"], "{block:#}");
     assert!(block["iac"].is_null(), "{block:#}");
-    assert_eq!(containers(stack.instance(), Some("yy")).len(), 3);
+    assert_eq!(
+        containers(stack.instance(), Some("yy")).len(),
+        STAGING_CONTAINERS
+    );
     assert!(stack.cached().is_empty(), "{:?}", stack.cached());
     assert_eq!(stack.requests("1.12.13"), 2);
 
@@ -4265,6 +4276,10 @@ fn migrations(url: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The containers of a staging of the default stand: `hello`, `world`,
+/// `page` and `hello`'s two migration jobs.
+const STAGING_CONTAINERS: usize = 5;
+
 const MIGRATIONS: [&str; 2] = ["001-create-greetings", "002-seed-greetings"];
 
 /// The jobs the fixture stack declares for staging `name` of `stack`.
@@ -4306,7 +4321,7 @@ fn check_link(stack: &Stack, error: &Value) {
         text.contains(excerpt.trim_end()),
         "{link}:\n{text}\n--- excerpt:\n{excerpt}"
     );
-    let first = text.lines().next().unwrap();
+    let first = text.lines().find(|line| !line.trim().is_empty()).unwrap();
     assert!(!excerpt.contains(first), "{first:?} is in the excerpt");
     assert_eq!(stack.open(link, false).0, 401);
     let token = stack.get("SANDCASTLE_TOKEN");
@@ -4473,7 +4488,7 @@ fn failed_builds_applies_and_probes_link_their_whole_output() {
             .contains("fails on purpose")
     );
     let probe = check_failure(&stack, "unref", unref, "probe");
-    let world = stack.sha("no-ref");
+    let world = stack.sha_in(WORLD, "no-ref");
     let message = probe["message"].as_str().unwrap();
     let block = stack.staging("unref");
     let url = block["urls"]["world"].as_str().unwrap();
@@ -4498,11 +4513,21 @@ fn failed_builds_applies_and_probes_link_their_whole_output() {
         .iter()
         .map(|name| stack.logs(name, None))
         .collect();
+    let base = |stack: &Stack| {
+        stack
+            .get("SANDCASTLE_MCP_URL")
+            .trim_end_matches("/mcp")
+            .to_string()
+    };
+    let old = base(&stack);
     stack.kill_serve();
     stack.restart();
+    let new = base(&stack);
     for (name, logs) in ["broken", "applied", "unref"].iter().zip(&before) {
         let after = stack.logs(name, None);
-        assert_eq!(after["events"], logs["events"]);
+        // The same events; their links rendered for serve's new address.
+        let moved = logs["events"].to_string().replace(&old, &new);
+        assert_eq!(after["events"].to_string(), moved);
         check_link(&stack, &after["error"]);
     }
 
@@ -4665,6 +4690,7 @@ fn logs_live_through_a_superseded_destroy_and_die_with_a_finished_one() {
     let left: Vec<String> = std::fs::read_dir(&events)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| !name.contains('.'))
         .collect();
     assert_eq!(left, [again.to_string()], "{left:?}");
 }
