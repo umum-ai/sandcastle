@@ -167,7 +167,12 @@ The whole product lives in one repository (`root`).
 
 ## Ahead
 
-10. Failures as answers: refusals as MCP tool results, `limits.stagings`
+10. Failures as answers, in two parts. Part 1 (the answers): refusals as
+    MCP tool results, `limits.stagings` safe under concurrent creates,
+    `wait` that never waits on nothing, no local paths in failure messages,
+    milestone-9 data kept working. Part 2 (recovery): a failed expiry
+    destroy retried at a growing interval, `needs_attention` for a missing
+    asset artifact (rebuilt by an up). In all: refusals as MCP tool results, `limits.stagings`
     (decided: every staging not destroyed counts, failed ones too, since
     they may hold resources; the owner may correct it), `wait` on a seq not
     issued or superseded answers at once, a failed expiry destroy retried,

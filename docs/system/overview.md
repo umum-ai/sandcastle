@@ -122,7 +122,7 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   expiry. A staging whose expiry passes while its create still converges is
   destroyed like any other (the create is superseded).
   Concurrent passes or `serve` processes never queue two destroys for one
-  expiry attempt. From milestone 10 a failed expiry destroy (the reconciler's
+  expiry attempt. From milestone 10, part 2, a failed expiry destroy (the reconciler's
   own, still the journal's desired command, the expiry still the journal's)
   is queued again by a later pass at a growing interval (its base in seconds
   from `SANDCASTLE_EXPIRY_RETRY`, read by `serve` and `sandcastle reconcile`
@@ -187,36 +187,45 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   the next execution or reconciler pass of that name. A seq the journal
   issued after it whose run wrote nothing yet (or a seq of an earlier
   milestone) has an empty log, not an unknown one.
-- Failures as answers (milestone 10): a tool call that got past the protocol
-  (a well-formed request with a valid token) never ends in a JSON-RPC error
-  or a silent wait: every refusal and every failure to serve it is a tool
-  result with `isError: true` and a message that says what was wrong. A
-  refusal recorded on a receipt (create, destroy) is replayed the same way
-  by a retry of that request id; a refused read records nothing. Failure messages hold nothing the caller cannot use: no path of
-  the instance's data or work directory (the links lead to the full logs; a
+- Failures as answers (milestone 10, part 1): a tool call that got past the
+  protocol (a well-formed JSON-RPC request with a valid token) never ends in
+  a JSON-RPC error or a silent wait: every refusal and every failure to serve
+  it, arguments that do not decode included (rmcp's own tool error), is a
+  tool result with `isError: true` and a message that says what was wrong.
+  A refusal recorded on a receipt (create, destroy, once a valid request id
+  was given or generated) is replayed the same way by a retry of that
+  request id; a malformed request id and a refused read record nothing.
+  Failure messages hold nothing the caller cannot use: no path of the
+  instance's data or work directory (the links lead to the full logs; a
   tool's own output in an excerpt is kept as it is). A failure recorded by
   an earlier build with such a path is answered without it.
-- `limits.stagings` (milestone 10): a create for a name that does not count
-  is refused at admission, its receipt `rejected` and nothing else written,
+- `limits.stagings` (milestone 10, part 1): a create for a new name is
+  refused at admission, its receipt `rejected` and nothing else written,
   when the stagings that count already reach the limit; the refusal names
   the limit and those stagings. Every staging not `destroyed` counts
   (`failed` and `needs_attention` too), except while a destroy of it is
   admitted and not yet ended: an admitted destroy frees its place, and a
   destroy that ends `failed` or `needs_attention` takes it again. A create
-  of a name that counts (an update) and every destroy are never refused by
-  it; no limit in the config is no limit, `0` admits no new name. The check reads the other journals
-  outside their conditional writes: two creates of new names admitted at the
-  same instant may both pass (accepted).
-- `wait` (milestone 10) answers at once when there is nothing to wait for: a
-  seq never issued (0, or above the journal's desired seq) is refused; the
-  current seq answers its own state (`destroyed` included); an earlier seq
-  of a life a destroy ended (also the destroy's own seq once a later create
-  started a new life) is refused; an older seq of the current life answers
-  its own outcome, read from its events (its terminal status and error when
-  it ended, `superseded` and the seq that replaced it when a newer command
-  came first), never the newer seq's state as its own; one whose outcome no
-  event records (written before milestone 9) is refused, saying so.
-- `needs_attention` (milestone 10): a terminal status for a run that cannot
+  of a name whose journal is not `destroyed` (an update, also of a staging
+  whose destroy is in progress, which it supersedes) and every destroy are
+  never refused by it; a new name is one with no journal or a `destroyed`
+  one. No limit in the config is no limit, `0` admits no new name. The
+  last place is safe under concurrent admissions, in one `serve` or
+  several: of two creates of new names competing for it exactly one is
+  admitted.
+- `wait` (milestone 10, part 1) never waits when there is nothing to wait
+  for: a seq never issued (0, or above the journal's desired seq) is
+  refused at once; the current seq waits until it is terminal (its own
+  state, `destroyed` included), superseded or the caller's timeout, as
+  before; an earlier seq of a life a destroy ended (also the destroy's own
+  seq once a later create started a new life) is refused; an older seq of
+  the current life answers at once with its own outcome: `superseded` and
+  the seq that replaced it as `journal.superseded` records it (admission's
+  record, not a worker's event), else its terminal status and error from
+  its `finished`/`failed` events; never the newer seq's state as its own.
+  One whose outcome neither records (written before milestone 9) is
+  refused, saying so.
+- `needs_attention` (milestone 10, part 2): a terminal status for a run that cannot
   go on without a person and whose cause a new command can address. A
   staging in it counts for the limit, is listed, gets its `failed`/`finished`
   events like every terminal result (settled by the next reader when its
