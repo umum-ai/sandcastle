@@ -119,8 +119,10 @@ fn push(
 /// failure, then `finished`) unless the last run of its seq has them: a
 /// writer that died between its journal write and them (a converge, or the
 /// reconciler after three dead starts) leaves them to whoever reads the
-/// journal next, before its result is replaced.
-pub fn settle(store: &dyn Store, journal: &Journal) -> Result<()> {
+/// journal next, before its result is replaced. A seq with no events is
+/// left empty unless `ours` (the caller wrote that result itself): its
+/// result is one an earlier milestone recorded, whose log stays empty.
+pub fn settle(store: &dyn Store, journal: &Journal, ours: bool) -> Result<()> {
     let block = &journal.observed.result;
     if !block.status.is_terminal()
         || block.status == Status::Destroyed
@@ -132,6 +134,9 @@ pub fn settle(store: &dyn Store, journal: &Journal) -> Result<()> {
     let failure = block.error.as_ref().map(serde_json::to_value).transpose()?;
     let finished = event("finished", json!({ "status": block.status }));
     push(store, &block.name, block.seq, |log| {
+        if !ours && log.events.is_empty() && log.dropped == 0 {
+            return Vec::new();
+        }
         let start = log.events.iter().rposition(|e| e["event"] == "start");
         let run = &log.events[start.map_or(0, |n| n + 1)..];
         if run.iter().any(|e| e["event"] == "finished") {
@@ -313,8 +318,8 @@ mod tests {
         // The reconciler died after its journal write: both events missing.
         append(&store, "demo", 1, "start", json!({})).unwrap();
         let failed = journal(1, Status::Failed, Some(failure.clone()));
-        settle(&store, &failed).unwrap();
-        settle(&store, &failed).unwrap();
+        settle(&store, &failed, false).unwrap();
+        settle(&store, &failed, false).unwrap();
         let kinds = |seq| -> Vec<String> {
             read(&store, "demo", seq)
                 .unwrap()
@@ -331,16 +336,22 @@ mod tests {
         // A converge died after its journal write: its failure is there.
         append(&store, "demo", 2, "start", json!({})).unwrap();
         append(&store, "demo", 2, "failed", json!({ "step": "apply" })).unwrap();
-        settle(&store, &journal(2, Status::Failed, Some(failure))).unwrap();
+        settle(&store, &journal(2, Status::Failed, Some(failure.clone())), false).unwrap();
         assert_eq!(kinds(2), ["start", "failed", "finished"]);
         // A failure of a killed earlier start of the seq is not this run's.
         append(&store, "demo", 3, "failed", json!({ "step": "apply" })).unwrap();
         append(&store, "demo", 3, "start", json!({})).unwrap();
-        settle(&store, &journal(3, Status::Ready, None)).unwrap();
+        settle(&store, &journal(3, Status::Ready, None), false).unwrap();
         assert_eq!(kinds(3), ["failed", "start", "finished"]);
         // Nothing for a result still converging.
-        settle(&store, &journal(4, Status::Converging, None)).unwrap();
+        settle(&store, &journal(4, Status::Converging, None), true).unwrap();
         assert!(kinds(4).is_empty());
+        // A result of an earlier milestone, whose run wrote no events, stays
+        // without; its own writer's settles it.
+        settle(&store, &journal(5, Status::Ready, None), false).unwrap();
+        assert!(kinds(5).is_empty());
+        settle(&store, &journal(5, Status::Failed, Some(failure)), true).unwrap();
+        assert_eq!(kinds(5), ["failed", "finished"]);
     }
 
     #[test]

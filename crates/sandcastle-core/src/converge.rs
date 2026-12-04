@@ -202,7 +202,7 @@ impl Converge<'_> {
                 purged = true;
             }
             // The result this run replaces keeps its terminal events.
-            events::settle(self.store, &journal)?;
+            events::settle(self.store, &journal, false)?;
             let desired = journal.desired.clone();
             let handle = Handle {
                 name: name.into(),
@@ -236,7 +236,7 @@ impl Converge<'_> {
                     // Once, also when a reconciler pass settled it first.
                     fault::point("finished", None);
                     if let Some(journal) = ops::load(self.store, name)?
-                        && let Err(e) = events::settle(self.store, &journal)
+                        && let Err(e) = events::settle(self.store, &journal, true)
                     {
                         eprintln!("converge {name}: cannot append the event finished: {e:#}");
                     }

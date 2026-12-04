@@ -109,7 +109,7 @@ pub fn start(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<O
             // The seq's log keeps the failure recorded here, like a run's own
             // (a pass cut short before it is finished by the next reader).
             fault::point("crashed", None);
-            events::settle(store, &journal)?;
+            events::settle(store, &journal, true)?;
         }
         _ => {
             fault::point("reserve-spawn", None);
@@ -301,7 +301,7 @@ pub fn pass(
         let purged = ops::load(store, name).and_then(|j| {
             j.map_or(Ok(()), |j| {
                 events::purge(store, name, j.life_ended())?;
-                events::settle(store, &j)
+                events::settle(store, &j, false)
             })
         });
         if let Err(e) = purged {
