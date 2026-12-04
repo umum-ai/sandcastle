@@ -538,23 +538,29 @@ failed blocking task, an answer that does not serialize) is
 no structured content; arguments that do not decode stay rmcp's own
 `isError` result ("failed to deserialize parameters: …"). `wait_staging`
 reads the journal off the async workers, like the other tools. The limit:
-a create whose name is new (no journal, or one whose result is
-`destroyed`) takes a place first, after its decision is recorded and
-before its journal write, by one conditional write on the Store key
-`seats/stagings` (`{request id: name}`) that also counts: every journal
-that counts (not `destroyed`, and not a desired `down` still converging)
-and every place another create holds, by name, the new name excluded. At
-the limit the receipt is `rejected` with `<name> is a new staging and
-limits.stagings is <N>: the stagings that count toward it are <a, b>`
-(names sorted; at 0: `… is 0: none is admitted`); otherwise the place is
-written, the journal entered, and the place given back. A place stands
-while its receipt is `received` and has not entered its name's journal
-(each conditional write drops the others), so a create killed between its
-place and its journal keeps it until whoever resumes the receipt (a
-retry, a reconciler pass) carries it on, and a rejected receipt holds
-none. The journal write of a create checks again, in the same conditional
-write, that a name it found live has not become new meanwhile (else it
-takes a place first). A destroy admitted on an already `destroyed` name
+every create, after its decision (the pinned refs) is recorded and before
+its journal write, is bound to a place or to the limit's refusal by one
+conditional write on the Store key `seats/stagings` (`{held: {request id:
+name}, refused: {request id: refusal}}`). For a new name (no journal, or
+one whose result is `destroyed`) under a limit that write also counts:
+every journal that counts (not `destroyed`, and not a desired `down` still
+converging) and every place another create holds, by name, the new name
+excluded. A create of a live name, or with no limit, gets its place
+unchecked. At the limit the refusal is written there and then on the
+receipt, `rejected` with `<name> is a new staging and limits.stagings is
+<N>: the stagings that count toward it are <a, b>` (names sorted; at 0:
+`… is 0: none is admitted`); otherwise the journal is entered and the
+place given back. The first entry of a request id binds every resumer of
+its receipt (the call, its retry, a reconciler pass): a resumer that finds
+a refusal there, or the receipt already `rejected`, refuses too, and one
+that finds a place enters the journal, so a place freed between one
+resumer's refusal and its record on the receipt is never taken by another
+resumer of the same receipt. An entry stands while
+its receipt is `received` (a place also only while outside its name's
+journal); each conditional write drops the others, so a create killed
+between its place and its journal keeps it until whoever resumes the
+receipt carries it on, and a rejected receipt holds none.
+A destroy admitted on an already `destroyed` name
 shows `converging` until it ends, so a create in that short window is an
 update. `limits.stagings` is read from the config `serve` (or `sandcastle
 reconcile`) started with. `wait_staging` on a seq other than the current

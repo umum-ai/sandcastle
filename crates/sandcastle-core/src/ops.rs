@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use sandcastle_github::GitHub;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 use crate::events;
@@ -465,27 +465,10 @@ pub(crate) fn enter(
     pinned: &Pinned,
     expiry: Option<&str>,
 ) -> Result<u64> {
-    admit(store, config, id, name, op, pinned, expiry, false)
+    admit(store, config, id, name, op, pinned, expiry)
 }
 
-/// A create of a new name reached the journal write without a place under
-/// `limits.stagings` (the name was not new when it looked): it takes one
-/// first.
-#[derive(Debug)]
-struct Unseated;
-
-impl std::fmt::Display for Unseated {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a create of a new name holds no place under limits.stagings")
-    }
-}
-
-impl std::error::Error for Unseated {}
-
-/// [`enter`]; a create that would start a new life (no journal, or a
-/// destroyed one) while `limits.stagings` is set enters only `seated`
-/// (holding a place, [`take_seat`]), else fails with [`Unseated`].
-#[allow(clippy::too_many_arguments)]
+/// [`enter`]; a create enters only after [`take_seat`].
 fn admit(
     store: &dyn Store,
     config: &Config,
@@ -494,7 +477,6 @@ fn admit(
     op: Op,
     pinned: &Pinned,
     expiry: Option<&str>,
-    seated: bool,
 ) -> Result<u64> {
     let mut found = None;
     let mut replaced = None;
@@ -506,9 +488,6 @@ fn admit(
         found = current.as_ref().and_then(|j| j.seq_of(id));
         if found.is_some() {
             return Ok(None);
-        }
-        if op == Op::Up && !seated && config.limits.stagings.is_some() && is_new(current.as_ref()) {
-            return Err(Unseated.into());
         }
         let now = current.as_ref().and_then(|j| j.expires_at.as_deref());
         if let Some(expiry) = expiry
@@ -608,9 +587,20 @@ fn admit(
     Ok(seq)
 }
 
-/// The places under `limits.stagings` held by creates of new names between
-/// their decision and their journal write: request id → name.
+/// The decisions of creates under `limits.stagings` between their pinning
+/// and their journal write ([`Seats`]).
 const SEATS: &str = "seats/stagings";
+
+/// What [`SEATS`] holds: per request id of a create, the place it holds
+/// (by name) or the limit's refusal it got. Each receipt's first entry
+/// binds every resumer of it, so it is admitted or refused once.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Seats {
+    #[serde(default)]
+    held: BTreeMap<String, String>,
+    #[serde(default)]
+    refused: BTreeMap<String, String>,
+}
 
 /// No staging lives under the name: no journal, or a destroyed one.
 fn is_new(journal: Option<&Journal>) -> bool {
@@ -625,71 +615,103 @@ fn counts(journal: &Journal) -> bool {
         && !(journal.desired.op == Op::Down && journal.needs_work())
 }
 
-/// A held place still stands: its receipt is `received` and has not
-/// entered the journal of its name (else that journal counts, or not, by
-/// itself, and a rejected or dead receipt holds nothing).
-fn seat_stands(store: &dyn Store, id: &str, name: &str) -> Result<bool> {
-    let received = receipt(store, id)?.is_some_and(|r| r.state == ReceiptState::Received);
-    Ok(received && load(store, name)?.and_then(|j| j.seq_of(id)).is_none())
-}
-
-/// Takes a place under `limits.stagings` for receipt `id`'s create of
-/// `name` when the limit is set and the name is new; true when it holds
-/// one. The count (the stagings that count and the places others hold) and
-/// the place are one conditional write on [`SEATS`], so of two creates
-/// competing for the last place exactly one gets it. Refused (a
-/// [`Refusal`]) when the limit is reached, naming it and those stagings.
-/// A place stands while its receipt is `received` and outside the journal:
-/// whoever resumes the receipt (a retry, a pass) carries it on.
-fn take_seat(store: &dyn Store, config: &Config, id: &str, name: &str) -> Result<bool> {
-    let Some(limit) = config.limits.stagings else {
-        return Ok(false);
-    };
-    if !is_new(load(store, name)?.as_ref()) {
-        return Ok(false);
-    }
-    cas(store, SEATS, |current: Option<BTreeMap<String, String>>| {
-        let mut seats = BTreeMap::new();
-        for (held, seat) in current.unwrap_or_default() {
-            if held == id {
-                return Ok(None); // a resumed receipt keeps its place
+/// Binds receipt `id`'s create of `name`, before its journal write, to a
+/// place or to the limit's refusal (a [`Refusal`]), by one conditional
+/// write on [`SEATS`] that also counts: the stagings that count and the
+/// places others hold, by name. Of two creates competing for the last
+/// place exactly one gets it, and every resumer of one receipt follows
+/// its first entry. A create of a live name, and any create without a
+/// limit, gets a place unchecked (it is in no count beyond its own name).
+/// A place stands while its receipt is `received` and outside the
+/// journal, a refusal while its receipt is `received`: whoever resumes
+/// the receipt (a retry, a pass) carries it on, and later the receipt
+/// itself is the decision.
+fn take_seat(store: &dyn Store, config: &Config, id: &str, name: &str) -> Result<()> {
+    let mut refused = None;
+    cas(store, SEATS, |current: Option<Seats>| {
+        refused = None;
+        let current = current.unwrap_or_default();
+        if let Some(refusal) = current.refused.get(id) {
+            refused = Some(refusal.clone());
+            return Ok(None);
+        }
+        if current.held.contains_key(id) {
+            return Ok(None);
+        }
+        // Read after the seats: a decision dropped from them is on the receipt.
+        match receipt(store, id)? {
+            Some(r) if r.state == ReceiptState::Rejected => {
+                refused = Some(r.refusal.unwrap_or_default());
+                return Ok(None);
             }
-            if seat_stands(store, &held, &seat)? {
-                seats.insert(held, seat);
+            Some(r) if r.state != ReceiptState::Received => return Ok(None),
+            _ => {}
+        }
+        let journal = load(store, name)?;
+        if journal.as_ref().and_then(|j| j.seq_of(id)).is_some() {
+            return Ok(None); // entered; the journal write finds its seq
+        }
+        let mut seats = Seats::default();
+        for (held, seat) in current.held {
+            let entered = load(store, &seat)?.and_then(|j| j.seq_of(&held)).is_some();
+            if received(store, &held)? && !entered {
+                seats.held.insert(held, seat);
             }
         }
-        let mut counted = std::collections::BTreeSet::new();
-        for key in store.list("journal")? {
-            let other = key.trim_start_matches("journal/");
-            if other != name && load(store, other)?.is_some_and(|j| counts(&j)) {
-                counted.insert(other.to_string());
+        for (other, refusal) in current.refused {
+            if received(store, &other)? {
+                seats.refused.insert(other, refusal);
             }
         }
-        counted.extend(seats.values().filter(|seat| *seat != name).cloned());
-        if counted.len() as u64 >= limit {
-            let names = counted.into_iter().collect::<Vec<_>>().join(", ");
-            return Err(Refusal(match limit {
-                0 => format!("{name} is a new staging and limits.stagings is 0: none is admitted"),
-                _ => format!(
-                    "{name} is a new staging and limits.stagings is {limit}: the stagings that count \
-                     toward it are {names}"
-                ),
-            })
-            .into());
+        let limit = config.limits.stagings.filter(|_| is_new(journal.as_ref()));
+        if let Some(limit) = limit {
+            let mut counted = std::collections::BTreeSet::new();
+            for key in store.list("journal")? {
+                let other = key.trim_start_matches("journal/");
+                if other != name && load(store, other)?.is_some_and(|j| counts(&j)) {
+                    counted.insert(other.to_string());
+                }
+            }
+            counted.extend(seats.held.values().filter(|seat| *seat != name).cloned());
+            if counted.len() as u64 >= limit {
+                let names = counted.into_iter().collect::<Vec<_>>().join(", ");
+                let refusal = match limit {
+                    0 => format!(
+                        "{name} is a new staging and limits.stagings is 0: none is admitted"
+                    ),
+                    _ => format!(
+                        "{name} is a new staging and limits.stagings is {limit}: the stagings that \
+                         count toward it are {names}"
+                    ),
+                };
+                seats.refused.insert(id.into(), refusal.clone());
+                refused = Some(refusal);
+                return Ok(Some(seats));
+            }
         }
-        seats.insert(id.into(), name.into());
+        seats.held.insert(id.into(), name.into());
         Ok(Some(seats))
     })?;
-    Ok(true)
+    match refused {
+        Some(refusal) => Err(Refusal(refusal).into()),
+        None => Ok(()),
+    }
 }
 
-/// Gives back the place receipt `id` held, once its create is in the journal.
+/// Receipt `id` is still `received`.
+fn received(store: &dyn Store, id: &str) -> Result<bool> {
+    Ok(receipt(store, id)?.is_some_and(|r| r.state == ReceiptState::Received))
+}
+
+/// Drops receipt `id`'s entry, once its receipt holds the decision (its
+/// journal entered, or rejected).
 fn leave_seat(store: &dyn Store, id: &str) -> Result<()> {
-    cas(store, SEATS, |current: Option<BTreeMap<String, String>>| {
+    cas(store, SEATS, |current: Option<Seats>| {
         Ok(current
-            .filter(|seats| seats.contains_key(id))
+            .filter(|seats| seats.held.contains_key(id) || seats.refused.contains_key(id))
             .map(|mut seats| {
-                seats.remove(id);
+                seats.held.remove(id);
+                seats.refused.remove(id);
                 seats
             }))
     })?;
@@ -794,27 +816,21 @@ pub fn resume(
         };
         fault::point("receipt-journal", None);
         let expiry = receipt.expiry.as_deref();
-        let seated = match receipt.op {
-            Op::Up => take_seat(store, config, id, &name),
-            Op::Down => Ok(false),
-        };
-        let entered = seated.and_then(|seated| {
-            let seq = admit(
-                store, config, id, &name, receipt.op, &pinned, expiry, seated,
-            )?;
-            if seated {
+        let entered = match receipt.op {
+            Op::Up => take_seat(store, config, id, &name).and_then(|()| {
+                let seq = admit(store, config, id, &name, receipt.op, &pinned, expiry)?;
                 leave_seat(store, id)?;
-            }
-            Ok(seq)
-        });
+                Ok(seq)
+            }),
+            Op::Down => admit(store, config, id, &name, receipt.op, &pinned, expiry),
+        };
         let seq = match entered {
             Ok(seq) => seq,
-            // The name became new since it looked: take a place first.
-            Err(e) if e.is::<Unseated>() => continue,
             // Recorded as the receipt's one decision; the loop returns it.
             Err(e) => {
                 let refusal = e.downcast::<Refusal>()?;
                 mark_rejected(store, id, &refusal.0)?;
+                leave_seat(store, id)?;
                 continue;
             }
         };
@@ -1474,6 +1490,68 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    fn seats(store: &MemStore) -> Seats {
+        read(store, SEATS)
+            .unwrap()
+            .map(|(seats, _)| seats)
+            .unwrap_or_default()
+    }
+
+    /// Receipt `id` of a create of `name`, received and pinned.
+    fn pinned_receipt(store: &MemStore, id: &str, name: &str) {
+        let mut receipt = receipt_of(id, name, Op::Up);
+        receipt.pinned = Some(pinned(id));
+        receive(store, id, &receipt).unwrap();
+    }
+
+    #[test]
+    fn a_limit_decision_binds_every_resumer_of_its_receipt() {
+        let (store, config) = (MemStore::default(), limited(1));
+        let resumed = |id: &str| {
+            resume(&store, &Starts::default(), &github(), &config, id)
+                .map(|r| r.accepted.handle.seq)
+        };
+        admit_as(&store, &config, "a", "alpha", Op::Up).unwrap();
+        ended(&store, "alpha", Status::Ready);
+
+        // A resumer of b finds no place; before it records the refusal, an
+        // admitted destroy of alpha frees the place.
+        pinned_receipt(&store, "b", "beta");
+        let refused = refusal(take_seat(&store, &config, "b", "beta").map(|()| 0));
+        assert!(refused.contains("are alpha"), "{refused}");
+        admit_as(&store, &config, "ad", "alpha", Op::Down).unwrap();
+        // A second resumer of b follows that refusal and enters nothing,
+        // then the first records the same one.
+        assert_eq!(refusal(resumed("b")), refused);
+        mark_rejected(&store, "b", &refused).unwrap();
+        assert_eq!(state(&store, "b").state, Rejected);
+        assert_eq!(state(&store, "b").refusal.as_deref(), Some(&*refused));
+        assert!(load(&store, "beta").unwrap().is_none());
+        assert_eq!(seats(&store), Seats::default());
+        // A late resumer that read b while received follows the receipt.
+        assert_eq!(
+            refusal(take_seat(&store, &config, "b", "beta").map(|()| 0)),
+            refused
+        );
+        assert!(load(&store, "beta").unwrap().is_none());
+
+        // Admission first: a resumer of g takes the free place; another
+        // resumer enters the journal; the first's journal write finds that seq.
+        pinned_receipt(&store, "g", "gamma");
+        take_seat(&store, &config, "g", "gamma").unwrap();
+        let refused = refusal(admit_as(&store, &config, "d", "delta", Op::Up));
+        assert!(refused.contains("are gamma"), "{refused}");
+        assert_eq!(resumed("g").unwrap(), 1);
+        take_seat(&store, &config, "g", "gamma").unwrap();
+        assert_eq!(
+            admit(&store, &config, "g", "gamma", Op::Up, &pinned("g"), None).unwrap(),
+            1
+        );
+        assert_eq!(state(&store, "g").state, ReceiptState::Admitted);
+        assert_eq!(resumed("g").unwrap(), 1);
+        assert_eq!(seats(&store), Seats::default());
+    }
+
     fn refusal(result: Result<u64>) -> String {
         let error = result.unwrap_err();
         assert!(error.is::<Refusal>(), "{error:#}");
@@ -1523,12 +1601,7 @@ pub(crate) mod tests {
         ended(&store, "beta", Status::Destroyed);
         let refused = refusal(admit_as(&store, &config, "b3", "beta", Op::Up));
         assert!(refused.contains("alpha, gamma"), "{refused}");
-        assert!(
-            store
-                .get(SEATS)
-                .unwrap()
-                .is_none_or(|(seats, _)| seats == b"{}")
-        );
+        assert_eq!(seats(&store), Seats::default());
 
         // 0 admits no new name; updates and destroys go on.
         let none = limited(0);
@@ -1583,18 +1656,18 @@ pub(crate) mod tests {
         let mut receipt = receipt_of("x", "xray", Op::Up);
         receipt.pinned = Some(pinned("x"));
         receive(&store, "x", &receipt).unwrap();
-        assert!(take_seat(&store, &config, "x", "xray").unwrap());
+        take_seat(&store, &config, "x", "xray").unwrap();
         let refused = refusal(admit_as(&store, &config, "y", "yankee", Op::Up));
         assert!(refused.contains("are xray"), "{refused}");
         // Whoever resumes x (a retry, a pass) carries it on with its place.
         assert_eq!(admit_as(&store, &config, "x", "xray", Op::Up).unwrap(), 1);
-        assert_eq!(store.get(SEATS).unwrap().unwrap().0, b"{}");
+        assert_eq!(seats(&store), Seats::default());
         // A place whose receipt was rejected holds nothing.
         admit_as(&store, &config, "xd", "xray", Op::Down).unwrap();
         let mut receipt = receipt_of("z", "zulu", Op::Up);
         receipt.pinned = Some(pinned("z"));
         receive(&store, "z", &receipt).unwrap();
-        assert!(take_seat(&store, &config, "z", "zulu").unwrap());
+        take_seat(&store, &config, "z", "zulu").unwrap();
         mark_rejected(&store, "z", "refused").unwrap();
         assert_eq!(
             admit_as(&store, &config, "w", "whiskey", Op::Up).unwrap(),
