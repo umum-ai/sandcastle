@@ -26,6 +26,17 @@ pub const BACKEND_FILE: &str = "sandcastle_backend.tf.json";
 
 const EXCERPT_LINES: usize = 30;
 
+/// Failures of a shared Docker daemon that a later run does not meet: the
+/// docker provider lists every image before it creates a container, and with
+/// the containerd image store that list fails while another party (another
+/// staging's build, a stack-down) loads or deletes an image.
+const TRANSIENT: &[&str] = &["unable to list Docker images"];
+const APPLY_ATTEMPTS: u32 = 3;
+
+fn transient(failure: &Failure) -> bool {
+    TRANSIENT.iter().any(|t| failure.excerpt.contains(t))
+}
+
 /// The last `n` lines of a tool's output.
 pub fn tail(output: &str, n: usize) -> String {
     let lines: Vec<&str> = output.lines().collect();
@@ -105,7 +116,14 @@ impl Tofu {
     /// `init` + `apply`; returns the stack's `sandcastle` output.
     pub fn apply(&self, dir: &Path, env: &BTreeMap<String, String>) -> Result<Value, Failure> {
         self.run(dir, env, &["init", "-input=false"])?;
-        self.run(dir, env, &["apply", "-auto-approve", "-input=false"])?;
+        let mut attempt = 1;
+        while let Err(failure) = self.run(dir, env, &["apply", "-auto-approve", "-input=false"]) {
+            if attempt == APPLY_ATTEMPTS || !transient(&failure) {
+                return Err(failure);
+            }
+            attempt += 1;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
         let output = self.run(dir, env, &["output", "-json", "sandcastle"])?;
         serde_json::from_str(&output).map_err(|e| Failure {
             message: format!("the stack's `sandcastle` output is not JSON: {e}"),
@@ -162,5 +180,20 @@ mod tests {
     fn tail_keeps_the_last_lines() {
         assert_eq!(super::tail("a\nb\nc\n", 2), "b\nc");
         assert_eq!(super::tail("a", 5), "a");
+    }
+
+    #[test]
+    fn only_a_failed_image_list_is_transient() {
+        let failure = |excerpt: &str| super::Failure {
+            message: "tofu apply failed".into(),
+            excerpt: excerpt.into(),
+        };
+        assert!(super::transient(&failure(
+            "Error: Unable to create container with image sha256:93: unable to list Docker \
+             images: Error response from daemon: rpc error: code = NotFound"
+        )));
+        assert!(!super::transient(&failure(
+            "Error: Conflict. The container name is already in use"
+        )));
     }
 }

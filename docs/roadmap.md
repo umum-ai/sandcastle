@@ -216,3 +216,7 @@ a milestone-4 staging is destroyed from `<work>/<name>/infra/<path>` only
 when its backend file is there; state emptiness is read from the local state
 file's `resources`. `FsStore::delete` removes the key's link, value and lock
 file (a locker re-checks that the lock file it holds is still the key's).
+`tofu apply` is run up to three times, one second apart, when it fails with
+the docker provider's `unable to list Docker images` (the containerd image
+store fails a list while another build or stack-down loads or deletes an
+image on the shared daemon); any other apply failure is final at once.
