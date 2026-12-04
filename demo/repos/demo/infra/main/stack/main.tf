@@ -1,6 +1,8 @@
 # The demo stack (PRD §9.1): runs the hello and web services on the local
 # Docker. web is wired to hello inside the stack: it gets hello's published URL
-# (the one reported in urls.hello) in SANDCASTLE_HELLO_URL and shows it.
+# (the one reported in urls.hello) in SANDCASTLE_HELLO_URL and shows it. hello's
+# migration is a job: a container created stopped, which sandcastle starts and
+# awaits after the apply and before the probes.
 terraform {
   required_providers {
     docker = {
@@ -61,6 +63,28 @@ resource "docker_container" "hello" {
   }
 }
 
+# The migration job: never started by the apply (start = false) nor required
+# to run (must_run = false); named and labelled like the services, so that
+# destroy removes it and its verification finds it if left behind.
+resource "docker_container" "hello_migrate" {
+  name     = "sandcastle_${var.instance}_${var.name}_hello_migrate"
+  image    = var.images.hello
+  command  = ["sh", "/migrate.sh"]
+  env      = ["SANDCASTLE_SHA=${var.refs.hello}"]
+  start    = false
+  must_run = false
+
+  labels {
+    label = "sandcastle"
+    value = var.name
+  }
+
+  labels {
+    label = "sandcastle-instance"
+    value = var.instance
+  }
+}
+
 locals {
   hello_url = "http://${var.host}:${docker_container.hello.ports[0].external}"
 }
@@ -96,7 +120,7 @@ locals {
 output "sandcastle" {
   value = {
     urls    = { hello = local.hello_url, web = local.web_url }
-    migrate = []
+    migrate = [docker_container.hello_migrate.name]
     probes = [
       {
         url      = "${local.hello_url}/"

@@ -63,6 +63,30 @@ async fn resolves_refs_and_fetches_trees_at_a_sha() {
         assert!(read(dir.path(), "Dockerfile").contains("SANDCASTLE_SHA"));
     }
 
+    // hello's main and feature carry the migration its job runs
+    for sha in [&main, &feature] {
+        let dir = tempfile::tempdir().unwrap();
+        github.fetch("demo/hello", sha, dir.path()).await.unwrap();
+        assert!(read(dir.path(), "Dockerfile").contains("COPY migrate.sh"));
+        assert!(read(dir.path(), "migrate.sh").contains("applied"));
+    }
+
+    // a ref that fails at each step, each distinct from main and the others
+    let mut shas = vec![main.clone(), feature.clone()];
+    for (repo, branch) in [
+        ("demo/hello", "broken-build"),
+        ("demo/hello", "broken-apply"),
+        ("demo/hello", "broken-migrate"),
+        ("demo/web", "broken"),
+    ] {
+        let sha = github.resolve(repo, branch).await.unwrap();
+        let sha = sha.unwrap_or_else(|| panic!("{repo} has no {branch}"));
+        assert!(!shas.contains(&sha), "{repo}@{branch}");
+        shas.push(sha);
+    }
+    let web_main = github.resolve("demo/web", "main").await.unwrap().unwrap();
+    assert!(!shas.contains(&web_main));
+
     assert_eq!(github.default_branch("demo/infra").await.unwrap(), "main");
     let infra = github.resolve("demo/infra", "main").await.unwrap().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -70,7 +94,9 @@ async fn resolves_refs_and_fetches_trees_at_a_sha() {
         .fetch("demo/infra", &infra, dir.path())
         .await
         .unwrap();
-    assert!(read(dir.path(), "stack/main.tf").contains(r#"output "sandcastle""#));
+    let stack = read(dir.path(), "stack/main.tf");
+    assert!(stack.contains(r#"output "sandcastle""#));
+    assert!(stack.contains("migrate = [docker_container.hello_migrate.name]"));
 
     let dir = tempfile::tempdir().unwrap();
     assert!(
