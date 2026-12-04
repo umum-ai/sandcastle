@@ -52,10 +52,12 @@ pub struct Buildx {
 
 impl Buildx {
     /// One tag per instance, staging, service and seq, so no two meet
-    /// (`/` is in none of them).
+    /// (`/` is in none of them). The fixed `-i` and `-s` suffixes keep a
+    /// component valid when the instance or name ends in `-`, which Docker
+    /// refuses at the end of a path component.
     pub fn tag(&self, request: &BuildRequest) -> String {
         format!(
-            "sandcastle/{}/{}/{}:{}",
+            "sandcastle/{}-i/{}-s/{}:{}",
             self.instance, request.name, request.service, request.seq
         )
     }
@@ -159,7 +161,7 @@ mod tests {
                 "build",
                 "--load",
                 "--tag",
-                "sandcastle/epic-a/demo/hello:1",
+                "sandcastle/epic-a-i/demo-s/hello:1",
                 "--label",
                 "sandcastle=demo",
                 "--label",
@@ -178,6 +180,25 @@ mod tests {
             .collect();
         assert!(build_args.iter().all(|w| !w[1].contains(SHA)));
         assert!(cmd.env.is_empty());
+
+        // An instance or a name ending in `-` still gives a valid tag: no path
+        // component ends in a separator.
+        let buildx = Buildx {
+            instance: "review-".into(),
+            ..buildx
+        };
+        let request = BuildRequest {
+            name: "a-".into(),
+            ..request
+        };
+        let tag = buildx.tag(&request);
+        assert_eq!(tag, "sandcastle/review--i/a--s/hello:1");
+        let path = tag.split(':').next().unwrap();
+        assert!(
+            path.split('/')
+                .all(|c| c.ends_with(|c: char| c.is_ascii_alphanumeric())),
+            "{tag}"
+        );
     }
 
     #[test]

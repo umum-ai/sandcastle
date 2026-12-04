@@ -16,9 +16,10 @@ BIN_RE="^$(printf %s "$BIN" | sed 's/[][\.*^$+?(){}|]/\\&/g')( |\$)"
 # When a process started (one line), or nothing: with its pid, its identity.
 started() { ps -o lstart= -p "$1" 2>/dev/null | xargs || true; }
 
-# The stand's limits (PRD §12): durations such as 72h, 2m, 30s.
-TTL="${SANDCASTLE_TTL:-72h}"
-EXPIRY_INTERVAL="${SANDCASTLE_EXPIRY_INTERVAL:-5m}"
+# The stand's limits (PRD §12): durations such as 72h, 2m, 30s. The defaults
+# apply only when unset: an empty value reaches check_limits and is refused.
+TTL="${SANDCASTLE_TTL-72h}"
+EXPIRY_INTERVAL="${SANDCASTLE_EXPIRY_INTERVAL-5m}"
 check_limits() {
   local v
   for v in "$TTL" "$EXPIRY_INTERVAL"; do

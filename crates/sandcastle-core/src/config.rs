@@ -128,13 +128,16 @@ pub fn parse_duration(text: &str) -> anyhow::Result<Duration> {
         let unit = rest
             .find(|c: char| c.is_ascii_digit())
             .unwrap_or(rest.len());
-        total += match &rest[..unit] {
-            "ms" => Duration::from_millis(number),
-            "s" => Duration::from_secs(number),
-            "m" => Duration::from_secs(number * 60),
-            "h" => Duration::from_secs(number * 3600),
+        let part = match &rest[..unit] {
+            "ms" => Some(Duration::from_millis(number)),
+            "s" => Some(Duration::from_secs(number)),
+            "m" => number.checked_mul(60).map(Duration::from_secs),
+            "h" => number.checked_mul(3600).map(Duration::from_secs),
             other => bail!("unit {other:?}"),
         };
+        total = part
+            .and_then(|part| total.checked_add(part))
+            .context("too long")?;
         rest = &rest[unit..];
     }
     if text.is_empty() {
@@ -193,6 +196,7 @@ mod tests {
             "ttl: 0s",
             "expiry_interval: 0s",
             "expiry_interval: 0m0ms",
+            "expiry_interval: 18446744073709551615s1s",
         ] {
             assert!(
                 Config::from_yaml(&format!("{MINIMAL}limits: {{{bad}}}\n")).is_err(),
@@ -206,7 +210,16 @@ mod tests {
         assert_eq!(parse_duration("30s").unwrap(), Duration::from_secs(30));
         assert_eq!(parse_duration("500ms").unwrap(), Duration::from_millis(500));
         assert_eq!(parse_duration("1h2m3s").unwrap(), Duration::from_secs(3723));
-        for bad in ["", "30", "s", "3d", "-1s"] {
+        for bad in [
+            "",
+            "30",
+            "s",
+            "3d",
+            "-1s",
+            "18446744073709551615m",
+            "18446744073709551615h",
+            "18446744073709551615s1s",
+        ] {
             assert!(parse_duration(bad).is_err(), "{bad}");
         }
     }
