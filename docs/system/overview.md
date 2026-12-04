@@ -42,7 +42,7 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 - A receipt is decided once: whoever resumes it (the request itself, its retry
   or the reconciler) follows the one decision recorded for it, so a replay
   never admits what was refused or refuses what was admitted.
-- Sandcastle never touches OpenTofu's state lock (until milestone 11): a whole
+- Sandcastle never touches OpenTofu's state lock (until milestone 12): a whole
   process group killed takes its `tofu` with it, and the local backend's lock
   dies with that process.
 - Builds (PRD §9.3, from milestone 5): an image is keyed by the content it is
@@ -230,7 +230,7 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   staging in it counts for the limit, is listed, gets its `failed`/`finished`
   events like every terminal result (settled by the next reader when its
   writer died) and leaves it on the next command of any allowed caller
-  (approvers only from milestone 13). An asset artifact missing from the
+  (approvers only from milestone 14). An asset artifact missing from the
   registry: an up rebuilds it (a hit whose artifact is gone is built again)
   and goes on; a run that needs it and cannot rebuild it (a destroy, from
   its bundle) ends `needs_attention`, its `error` naming the service, the
