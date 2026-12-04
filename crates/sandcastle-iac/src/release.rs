@@ -553,7 +553,11 @@ mod tests {
         altered.extend(b"\n");
         std::fs::write(&binary, altered).unwrap();
         // A runner resolved before the change spawns nothing of it.
-        let error = held.tofu.apply(&dir, &Default::default()).err().unwrap();
+        let error = held
+            .tofu
+            .apply(&dir, &Default::default(), &mut false)
+            .err()
+            .unwrap();
         assert!(error.message.contains(SYNTHETIC), "{}", error.message);
         assert!(error.message.contains("corrupted"), "{}", error.message);
         let error = tofu

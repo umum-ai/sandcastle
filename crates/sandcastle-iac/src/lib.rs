@@ -184,27 +184,41 @@ impl Tofu {
         )
     }
 
-    /// `init` + `apply`; returns the stack's `sandcastle` output.
-    pub fn apply(&self, dir: &Path, env: &BTreeMap<String, String>) -> Result<Value, Failure> {
-        self.run(dir, env, &["init", "-input=false"])?;
+    /// `init` + `apply`; returns the stack's `sandcastle` output. `ran` is
+    /// set once a tofu child was spawned (also when the run then fails).
+    pub fn apply(
+        &self,
+        dir: &Path,
+        env: &BTreeMap<String, String>,
+        ran: &mut bool,
+    ) -> Result<Value, Failure> {
+        self.run(dir, env, &["init", "-input=false"], ran)?;
         let mut attempt = 1;
-        while let Err(failure) = self.run(dir, env, &["apply", "-auto-approve", "-input=false"]) {
+        while let Err(failure) =
+            self.run(dir, env, &["apply", "-auto-approve", "-input=false"], ran)
+        {
             if attempt == APPLY_ATTEMPTS || !transient(&failure) {
                 return Err(failure);
             }
             attempt += 1;
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
-        let output = self.run(dir, env, &["output", "-json", "sandcastle"])?;
+        let output = self.run(dir, env, &["output", "-json", "sandcastle"], ran)?;
         serde_json::from_str(&output).map_err(|e| Failure {
             message: format!("the stack's `sandcastle` output is not JSON: {e}"),
             excerpt: tail(&output, EXCERPT_LINES),
         })
     }
 
-    pub fn destroy(&self, dir: &Path, env: &BTreeMap<String, String>) -> Result<(), Failure> {
-        self.run(dir, env, &["init", "-input=false"])?;
-        self.run(dir, env, &["destroy", "-auto-approve", "-input=false"])?;
+    /// `init` + `destroy`; `ran` as for [`Tofu::apply`].
+    pub fn destroy(
+        &self,
+        dir: &Path,
+        env: &BTreeMap<String, String>,
+        ran: &mut bool,
+    ) -> Result<(), Failure> {
+        self.run(dir, env, &["init", "-input=false"], ran)?;
+        self.run(dir, env, &["destroy", "-auto-approve", "-input=false"], ran)?;
         Ok(())
     }
 
@@ -213,6 +227,7 @@ impl Tofu {
         dir: &Path,
         env: &BTreeMap<String, String>,
         args: &[&str],
+        ran: &mut bool,
     ) -> Result<String, Failure> {
         let cannot = |e: std::io::Error| Failure {
             message: format!("cannot run {}: {e}", self.binary),
@@ -232,6 +247,7 @@ impl Tofu {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(cannot)?;
+        *ran = true;
         eprintln!("iac: running {} {}", self.binary, args[0]);
         (self.spawned)(args[0], Some(child.id()));
         let output = child.wait_with_output().map_err(cannot)?;

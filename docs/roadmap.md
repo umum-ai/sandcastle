@@ -336,9 +336,9 @@ between reads, each request's timeout (which bounds a read) the time left
 but at most 60 s. A cached binary is checked against its record right
 before each `tofu` spawn, not only at resolution (a change between that
 check and exec is not seen). The result block's `iac` is cleared at the
-start of each command and set right before its first `tofu init` (a
-create or destroy that failed before, e.g. for want of its version, leaves
-`null`). A bundle and a result name the binary `tofu`, never the
+start of each command and set once its first `tofu` child was spawned,
+also when that child then fails (a create or destroy that failed before,
+e.g. for want of its version or on its state directory, leaves `null`). A bundle and a result name the binary `tofu`, never the
 executable's file name; a bundle whose binary is the default binary's file
 name (milestone 6 recorded the file name) is read as `tofu`.
 `SANDCASTLE_TOFU`, when given, is the stand's default binary (`stack-up`,

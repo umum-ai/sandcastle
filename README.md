@@ -221,8 +221,8 @@ stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   empties the cache. A download has 15 s to connect and 10 minutes in all
   (checked between reads; a stalled read is cut within a minute).
 - **What a run used.** The result's `iac` (set once a `tofu` of that
-  command is spawned: a create or destroy that failed before, e.g. for want
-  of its version, says `null`), the bundle's `bundle.json` (`iac`, binary
+  command is spawned, also when it then fails: a create or destroy that
+  failed before, e.g. for want of its version, says `null`), the bundle's `bundle.json` (`iac`, binary
   always `tofu` whatever the executable's file name; a milestone-6 bundle
   naming the default binary's file name is read as `tofu`), and the
   converge log: `converge <name>: apply with tofu <V>:

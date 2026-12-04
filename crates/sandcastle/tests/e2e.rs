@@ -3094,6 +3094,37 @@ fn the_default_binary_runs_with_no_request_and_destroys_after_a_version_change()
         stack.nothing_left(name);
     }
     assert_eq!(stack.release_counts(), json!({}));
+
+    // A destroy failing after its version was obtained but before any IaC
+    // ran names no `iac`; one failing in a spawned tofu names it.
+    stack.set_iac("1.13.11");
+    let c = stack.create("cc", &[]);
+    stack.ready("cc", c);
+    let state = stack.data_dir().join("state/cc");
+    let saved = stack.data_dir().join("state/cc.saved");
+    std::fs::rename(&state, &saved).unwrap();
+    std::fs::write(&state, "not a directory").unwrap();
+    let destroy = |stack: &Stack| {
+        let handle = stack.call("destroy_staging", json!({ "name": "cc" }));
+        let seq = handle["seq"].as_u64().unwrap();
+        stack.failed_with("cc", seq);
+        (seq, stack.staging("cc"))
+    };
+    let (seq, block) = destroy(&stack);
+    assert!(block["iac"].is_null(), "{block:#}");
+    assert!(!stack.seq_logs("cc", seq).contains("iac: running"));
+    std::fs::remove_file(&state).unwrap();
+    std::fs::rename(&saved, &state).unwrap();
+    let tfstate = state.join("terraform.tfstate");
+    let kept = std::fs::read(&tfstate).unwrap();
+    std::fs::write(&tfstate, "not a state").unwrap();
+    let (seq, block) = destroy(&stack);
+    assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+    spawned(&stack, "cc", seq, &default, "init");
+    std::fs::write(&tfstate, kept).unwrap();
+    let block = stack.destroyed("cc");
+    assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+    assert_eq!(stack.release_counts(), json!({}));
 }
 
 #[test]
@@ -3278,6 +3309,8 @@ fn a_mismatched_unreachable_or_altered_release_fails_the_create_and_runs_nothing
     let s = stack.create("ss", &[]);
     let message = stack.failed_with("ss", s);
     assert!(message.contains("tofu init failed"), "{message}");
+    // Its `init` was spawned: the result names the version that ran.
+    assert_eq!(stack.staging("ss")["iac"], tofu(SYNTHETIC));
     assert_eq!(stack.cached(), [SYNTHETIC]);
     assert_eq!(stack.requests(SYNTHETIC), 2);
     let binary = stack.cached_tofu(SYNTHETIC);
@@ -3289,6 +3322,7 @@ fn a_mismatched_unreachable_or_altered_release_fails_the_create_and_runs_nothing
     assert!(message.contains(&format!("tofu {SYNTHETIC}")), "{message}");
     assert!(message.contains("corrupted"), "{message}");
     ran_nothing(&stack, "tt", t);
+    assert!(stack.staging("tt")["iac"].is_null());
     assert_eq!(stack.requests(SYNTHETIC), 2, "no download instead");
     assert_eq!(stack.release_counts().as_object().unwrap().len(), 2);
 }

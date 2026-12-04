@@ -283,11 +283,10 @@ impl Converge<'_> {
             let digest = self
                 .record_bundle(name, me, identity(&run), tfvars)
                 .map_err(failed)?;
-            block.iac = Some(identity(&run));
-            let output = run
-                .tofu
-                .apply(&dir, &config.env)
-                .map_err(|f| fail("apply", f.message, Some(f.excerpt)))?;
+            let mut ran = false;
+            let output = run.tofu.apply(&dir, &config.env, &mut ran);
+            ran_with(block, &run, ran);
+            let output = output.map_err(|f| fail("apply", f.message, Some(f.excerpt)))?;
             set_bundles(self.store, me, name, |bundles| {
                 if bundles.pending.as_deref() == Some(digest.as_str()) {
                     bundles.last_good = bundles.pending.take();
@@ -446,10 +445,10 @@ impl Converge<'_> {
                 // A staging of milestones 1–4: the default binary.
                 None if legacy.join(sandcastle_iac::BACKEND_FILE).exists() => {
                     let run = self.resolve(name, "destroy", None)?;
-                    block.iac = Some(identity(&run));
-                    run.tofu
-                        .destroy(&legacy, &self.config.env)
-                        .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))?
+                    let mut ran = false;
+                    let outcome = run.tofu.destroy(&legacy, &self.config.env, &mut ran);
+                    ran_with(block, &run, ran);
+                    outcome.map_err(|f| fail("destroy", f.message, Some(f.excerpt)))?
                 }
                 None => eprintln!("converge {name}: nothing was applied: verifying only"),
             }
@@ -505,13 +504,21 @@ impl Converge<'_> {
             meta.iac.binary = TOFU.into();
         }
         let run = self.resolve(name, "destroy", Some(&meta.iac))?;
-        block.iac = Some(identity(&run));
         let stack = dir.join("stack");
         let (backend, settings) = self.state.backend(name).map_err(failed)?;
         Tofu::prepare(&stack, &backend, &settings, &meta.tfvars).map_err(|e| failed(e.into()))?;
-        run.tofu
-            .destroy(&stack, &self.config.env)
-            .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))
+        let mut ran = false;
+        let outcome = run.tofu.destroy(&stack, &self.config.env, &mut ran);
+        ran_with(block, &run, ran);
+        outcome.map_err(|f| fail("destroy", f.message, Some(f.excerpt)))
+    }
+}
+
+/// Names the run's binary and version in the result once a tofu child of
+/// it was spawned (result `iac`: absent where no IaC ran).
+fn ran_with(block: &mut ResultBlock, run: &Resolved, ran: bool) {
+    if ran {
+        block.iac = Some(identity(run));
     }
 }
 
