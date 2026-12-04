@@ -59,7 +59,14 @@ fn default_expiry_interval() -> Duration {
 
 fn duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
     let text = String::deserialize(d)?;
-    parse_duration(&text).map_err(|e| serde::de::Error::custom(format!("duration {text:?}: {e}")))
+    match parse_duration(&text) {
+        // A zero interval would spin the expiry check; a zero TTL would expire every staging at birth.
+        Ok(Duration::ZERO) => Err(serde::de::Error::custom(format!(
+            "duration {text:?}: must not be zero"
+        ))),
+        Ok(d) => Ok(d),
+        Err(e) => Err(serde::de::Error::custom(format!("duration {text:?}: {e}"))),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -181,7 +188,17 @@ mod tests {
         .unwrap();
         assert_eq!(config.limits.ttl, Duration::from_secs(120));
         assert_eq!(config.limits.expiry_interval, Duration::from_secs(30));
-        assert!(Config::from_yaml(&format!("{MINIMAL}limits: {{ttl: 3d}}\n")).is_err());
+        for bad in [
+            "ttl: 3d",
+            "ttl: 0s",
+            "expiry_interval: 0s",
+            "expiry_interval: 0m0ms",
+        ] {
+            assert!(
+                Config::from_yaml(&format!("{MINIMAL}limits: {{{bad}}}\n")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

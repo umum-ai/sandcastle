@@ -22,8 +22,8 @@ EXPIRY_INTERVAL="${SANDCASTLE_EXPIRY_INTERVAL:-5m}"
 check_limits() {
   local v
   for v in "$TTL" "$EXPIRY_INTERVAL"; do
-    [[ "$v" =~ ^([0-9]+(ms|s|m|h))+$ ]] || {
-      echo "SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL must be durations such as 2m or 30s: '$v'" >&2
+    [[ "$v" =~ ^([0-9]+(ms|s|m|h))+$ && "$v" =~ [1-9] ]] || {
+      echo "SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL must be nonzero durations such as 2m or 30s: '$v'" >&2
       return 2
     }
   done

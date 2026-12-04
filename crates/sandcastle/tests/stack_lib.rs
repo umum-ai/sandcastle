@@ -121,6 +121,12 @@ fn the_config_holds_the_two_services_and_the_limits() {
 
 #[test]
 fn a_limit_that_is_no_duration_is_refused() {
-    let script = "SANDCASTLE_TTL=3d; source scripts/stack-lib.sh; check_limits";
-    assert_eq!(lib(Some("a"), script).0, 2);
+    for env in [
+        "SANDCASTLE_TTL=3d",
+        "SANDCASTLE_EXPIRY_INTERVAL=0s",
+        "SANDCASTLE_TTL=0m0s",
+    ] {
+        let script = format!("{env}; source scripts/stack-lib.sh; check_limits");
+        assert_eq!(lib(Some("a"), &script).0, 2, "{env}");
+    }
 }
