@@ -4781,6 +4781,64 @@ fn stagings_of_the_milestone_8_build_are_read_updated_and_destroyed_by_this_buil
     assert!(containers(stack.instance(), None).is_empty());
 }
 
+/// Criterion 14 across the upgrade: three starts of the milestone-8 build
+/// die (writing no events); the pass of this build recording the failure
+/// dies before its events. Its result is still settled into the empty log,
+/// by the next reader, and kept after a successful update.
+#[test]
+fn a_crash_failure_recorded_over_a_milestone_8_seq_keeps_its_events() {
+    use sandcastle_core::events;
+    let bin = earlier_binary("build-milestone-8.sh");
+    let mut stack = Stack::up_vars(
+        "m8crash",
+        &[
+            ("SANDCASTLE_FIXTURES", "milestone-8"),
+            ("SANDCASTLE_BIN", &bin),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+        ],
+    );
+    stack.arm("build", "kill 3");
+    let seq = stack.create("demo", &[]);
+    for n in 1..=3 {
+        gone(stack.hit("build", n).0);
+        if n < 3 {
+            // One milestone-8 pass starts the next; none records the failure.
+            until("a milestone-8 pass to start demo", 120, || {
+                stack.pass().contains("started demo").then_some(())
+            });
+        }
+    }
+    stack.vars.remove("SANDCASTLE_BIN");
+    stack.arm("crashed", "kill 1");
+    until("a pass to record the crash", 120, || {
+        stack.reconcile();
+        (!stack.hits("crashed").is_empty()).then_some(())
+    });
+    let block = stack.wait("demo", seq, 60);
+    assert_eq!(block["status"], "failed", "{block:#}");
+    let store = sandcastle_local::FsStore::new(stack.data_dir().join("store"));
+    assert_eq!(
+        events::read(&store, "demo", seq).unwrap(),
+        Default::default()
+    );
+
+    stack.restart_serve();
+    stack.pass();
+    let crashed = |stack: &Stack| {
+        let logs = stack.logs("demo", Some(seq));
+        assert_eq!(logs["error"], block["error"], "{logs:#}");
+        assert_eq!(kinds(&logs), ["failed", "finished"], "{logs:#}");
+        let failed = &of_kind(&logs, "failed")[0];
+        assert_eq!(failed["message"], block["error"]["message"]);
+        assert_eq!(of_kind(&logs, "finished")[0]["status"], "failed");
+    };
+    crashed(&stack);
+    let update = stack.create("demo", &[]);
+    stack.ready("demo", update);
+    crashed(&stack);
+    stack.destroyed("demo");
+}
+
 /// The event bound, overflowed in a real run: a seq whose log already holds
 /// more events than the bound (written into the Store while its build is
 /// held) ends with the bound kept, the oldest events dropped and counted,

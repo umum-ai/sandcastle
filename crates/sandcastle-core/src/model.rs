@@ -198,6 +198,12 @@ pub struct Journal {
     /// whatever is still stored (milestone 9; absent before).
     #[serde(default)]
     pub destroyed_seq: Option<u64>,
+    /// The seq whose terminal result this build recorded, in the same write:
+    /// its events are owed also when its log is empty, while a result an
+    /// earlier milestone recorded keeps an empty log (milestone 9; absent
+    /// before).
+    #[serde(default)]
+    pub settles: Option<u64>,
 }
 
 impl Serialize for Journal {
@@ -248,6 +254,7 @@ impl<'de> Deserialize<'de> for Journal {
             release: None,
             jobs: Vec::new(),
             destroyed_seq: None,
+            settles: None,
         })
     }
 }

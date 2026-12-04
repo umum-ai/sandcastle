@@ -467,6 +467,10 @@ pub(crate) fn enter(
     let mut found = None;
     let mut replaced = None;
     let journal = update(store, name, |current| {
+        // The result this command replaces keeps its terminal events.
+        if let Some(j) = &current {
+            crate::events::settle(store, j)?;
+        }
         found = current.as_ref().and_then(|j| j.seq_of(id));
         if found.is_some() {
             return Ok(None);
@@ -525,6 +529,7 @@ pub(crate) fn enter(
             .as_ref()
             .map(Journal::life_ended)
             .filter(|seq| *seq > 0);
+        let settles = current.as_ref().and_then(|j| j.settles);
         replaced = current;
         Ok(Some(Journal {
             desired: Desired {
@@ -550,6 +555,7 @@ pub(crate) fn enter(
             release: None,
             jobs,
             destroyed_seq,
+            settles,
         }))
     })?;
     let Some(journal) = journal else {

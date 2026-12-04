@@ -120,9 +120,9 @@ fn push(
 /// writer that died between its journal write and them (a converge, or the
 /// reconciler after three dead starts) leaves them to whoever reads the
 /// journal next, before its result is replaced. A seq with no events is
-/// left empty unless `ours` (the caller wrote that result itself): its
-/// result is one an earlier milestone recorded, whose log stays empty.
-pub fn settle(store: &dyn Store, journal: &Journal, ours: bool) -> Result<()> {
+/// left empty unless the journal says this build recorded its result
+/// ([`Journal::settles`]): an earlier milestone's result keeps an empty log.
+pub fn settle(store: &dyn Store, journal: &Journal) -> Result<()> {
     let block = &journal.observed.result;
     if !block.status.is_terminal()
         || block.status == Status::Destroyed
@@ -133,6 +133,7 @@ pub fn settle(store: &dyn Store, journal: &Journal, ours: bool) -> Result<()> {
     }
     let failure = block.error.as_ref().map(serde_json::to_value).transpose()?;
     let finished = event("finished", json!({ "status": block.status }));
+    let ours = journal.settles == Some(block.seq);
     push(store, &block.name, block.seq, |log| {
         if !ours && log.events.is_empty() && log.dropped == 0 {
             return Vec::new();
@@ -295,7 +296,14 @@ mod tests {
         assert_eq!(link("demo", 3, "apply"), "/v1/logs/demo/3/apply");
     }
 
-    fn journal(seq: u64, status: Status, error: Option<crate::model::Failure>) -> Journal {
+    /// A journal whose result is `seq` `status` `error`, recorded by this
+    /// build when `ours`.
+    fn journal(
+        seq: u64,
+        status: Status,
+        error: Option<crate::model::Failure>,
+        ours: bool,
+    ) -> Journal {
         use crate::model::Op;
         use crate::ops::tests::{command, pinned};
         let (store, starts) = (MemStore::default(), crate::provider::mem::Starts::default());
@@ -303,6 +311,7 @@ mod tests {
         let mut journal = crate::ops::load(&store, "demo").unwrap().unwrap();
         let block = &mut journal.observed.result;
         (block.seq, block.status, block.error) = (seq, status, error);
+        journal.settles = ours.then_some(seq);
         journal
     }
 
@@ -317,9 +326,9 @@ mod tests {
         };
         // The reconciler died after its journal write: both events missing.
         append(&store, "demo", 1, "start", json!({})).unwrap();
-        let failed = journal(1, Status::Failed, Some(failure.clone()));
-        settle(&store, &failed, false).unwrap();
-        settle(&store, &failed, false).unwrap();
+        let failed = journal(1, Status::Failed, Some(failure.clone()), true);
+        settle(&store, &failed).unwrap();
+        settle(&store, &failed).unwrap();
         let kinds = |seq| -> Vec<String> {
             read(&store, "demo", seq)
                 .unwrap()
@@ -338,24 +347,26 @@ mod tests {
         append(&store, "demo", 2, "failed", json!({ "step": "apply" })).unwrap();
         settle(
             &store,
-            &journal(2, Status::Failed, Some(failure.clone())),
-            false,
+            &journal(2, Status::Failed, Some(failure.clone()), true),
         )
         .unwrap();
         assert_eq!(kinds(2), ["start", "failed", "finished"]);
         // A failure of a killed earlier start of the seq is not this run's.
         append(&store, "demo", 3, "failed", json!({ "step": "apply" })).unwrap();
         append(&store, "demo", 3, "start", json!({})).unwrap();
-        settle(&store, &journal(3, Status::Ready, None), false).unwrap();
+        settle(&store, &journal(3, Status::Ready, None, true)).unwrap();
         assert_eq!(kinds(3), ["failed", "start", "finished"]);
         // Nothing for a result still converging.
-        settle(&store, &journal(4, Status::Converging, None), true).unwrap();
+        settle(&store, &journal(4, Status::Converging, None, true)).unwrap();
         assert!(kinds(4).is_empty());
         // A result of an earlier milestone, whose run wrote no events, stays
-        // without; its own writer's settles it.
-        settle(&store, &journal(5, Status::Ready, None), false).unwrap();
+        // without; one this build recorded (a reconciler that died before
+        // its events) gets them also in an empty log, by any reader.
+        settle(&store, &journal(5, Status::Ready, None, false)).unwrap();
         assert!(kinds(5).is_empty());
-        settle(&store, &journal(5, Status::Failed, Some(failure)), true).unwrap();
+        let crashed = journal(5, Status::Failed, Some(failure), true);
+        settle(&store, &crashed).unwrap();
+        settle(&store, &crashed).unwrap();
         assert_eq!(kinds(5), ["failed", "finished"]);
     }
 

@@ -1240,6 +1240,7 @@ mod tests {
             release: None,
             jobs: Vec::new(),
             destroyed_seq: None,
+            settles: None,
         };
         sandcastle_core::ops::update(&store, "demo", |_| Ok(Some(journal.clone()))).unwrap();
         // A real child that exits at once, as one whose config does not load.

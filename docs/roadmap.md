@@ -475,11 +475,13 @@ before it records anything, append the missing failure and `finished` of
 the result the journal holds, by a conditional write that appends nothing
 when the seq's last run (the events after its last `start`) has its
 `finished`, so they are written once and before any newer seq's result
-replaces that one. Such a reader leaves a seq with no events as it is (a
-result an earlier milestone recorded keeps its empty log); only the writer
-of the result itself appends to an empty one, so a reconciler cut at
-`crashed` on a seq none of whose starts wrote an event loses that failure
-event (the journal keeps it while current). Two debug kill points serve its tests: `crashed` (the
+replaces that one; admitting a new command does it too, for the result
+it replaces. A writer of this build records in the same journal write as
+its terminal result that it did (`settles`, the seq): such a result gets
+its events also in an empty log (a reconciler cut at `crashed` on a seq
+whose starts, of the milestone-8 build, wrote no event), while a result an
+earlier milestone recorded (no `settles` for its seq) keeps its empty log.
+Two debug kill points serve its tests: `crashed` (the
 reconciler's failure after three dead starts written, its events not yet)
 and `finished` (a converge's terminal result written, its `finished` event
 not yet). Full logs: `logs/<name>/<seq>-<log>` with `<log>`

@@ -84,6 +84,7 @@ pub fn start(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<O
                 links: None,
             });
             journal.lease = None;
+            journal.settles = Some(seq);
             action = Some(Action::Failed { seq });
         } else {
             journal.lease = Some(Lease::reserved(&me, now_ms()));
@@ -109,7 +110,7 @@ pub fn start(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<O
             // The seq's log keeps the failure recorded here, like a run's own
             // (a pass cut short before it is finished by the next reader).
             fault::point("crashed", None);
-            events::settle(store, &journal, true)?;
+            events::settle(store, &journal)?;
         }
         _ => {
             fault::point("reserve-spawn", None);
@@ -301,7 +302,7 @@ pub fn pass(
         let purged = ops::load(store, name).and_then(|j| {
             j.map_or(Ok(()), |j| {
                 events::purge(store, name, j.life_ended())?;
-                events::settle(store, &j, false)
+                events::settle(store, &j)
             })
         });
         if let Err(e) = purged {
