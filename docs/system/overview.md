@@ -42,7 +42,7 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 - A receipt is decided once: whoever resumes it (the request itself, its retry
   or the reconciler) follows the one decision recorded for it, so a replay
   never admits what was refused or refuses what was admitted.
-- Sandcastle never touches OpenTofu's state lock (until milestone 9): a whole
+- Sandcastle never touches OpenTofu's state lock (until milestone 11): a whole
   process group killed takes its `tofu` with it, and the local backend's lock
   dies with that process.
 - Builds (PRD §9.3, from milestone 5): an image is keyed by the content it is
@@ -124,11 +124,46 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   Concurrent passes or `serve` processes never queue two destroys for one
   expiry; a failed expiry destroy leaves the staging `failed` and is not
   queued again until a new create gives a new expiry.
+- Migrations (PRD §7.3 step 6, milestone 9): the stack's output
+  `sandcastle.migrate` names jobs, in order, that the stack itself creates
+  inside the staging (labelled like every resource of it) and that apply does
+  not run. After every successful apply of an up, also when nothing changed,
+  converge runs each job in order and waits for it, then probes; a job that
+  fails ends the run `failed` with `error.step = "migrate"` and the jobs after
+  it do not run. A job is replay-safe by its own history, so running it again
+  applies nothing twice. Converge reaches jobs through a provider trait of its
+  own (`Jobs`, beside PRD §8's: start a named job of a staging, find it
+  running, wait for its end, its exit and its log; GCP: Cloud Run job
+  executions; local: the container the stack created). A job runs in the
+  staging, not as a child of converge, so it outlives a killed execution: the
+  next execution waits for a job it finds running, else runs it again.
+  `phases.migrate` is the time of the jobs, `null` when the stack declares
+  none. Destroy runs no job.
+- Probes (PRD §9.1, milestone 9): a probe with `contains` passes only when its
+  status is one of `status` and the answer's body contains that string; the
+  fixture stack passes `var.refs.<svc>`, so `ready` means every service
+  answers with the commit it was built for. A probe without `contains` checks
+  the status only, as before.
+- Run events and logs (PRD §7.2, §6.1 `logs`, milestone 9): each seq of a
+  staging keeps a bounded structured event log, `events/<name>/<seq>` in the
+  Store, appended by the execution as it goes (a later start of the same seq
+  appends to it), so a restart of `serve` or of the converge loses nothing
+  written. The full output of a tool that failed (a build, `tofu`, a
+  migration job, a probe's attempts) is kept in the Store under the staging,
+  bounded too, never only in a data directory: `serve` reads both from the
+  Store and has no data directory of its own in the cloud. A build log shared
+  between stagings by its build key is copied there, so every log belongs to
+  one staging. A failure's `links` point at those logs on `serve`, over HTTP
+  under the same bearer token as `/mcp`; the record keeps them independent of
+  `serve`'s address, an answer renders them absolute. A destroy that ends
+  `destroyed` removes the staging's events and logs, of every seq and its
+  own, with its bundles: its links then answer not found, and its seqs have
+  no logs to read.
 - The journal and receipts only grow: what an earlier milestone wrote is
   always read (PRD §10, a new release mid-deploy).
 - A destroyed staging leaves only its journal (with the `destroyed` result),
   its receipts and the build index: no labelled resource, no state, no working
-  directory, no bundle of it. State is removed only after it was verified
+  directory, no bundle, event or log of it. State is removed only after it was verified
   empty; bundles are deleted only after that, and the write of `destroyed`
   clears the journal's bundle names. A destroy that finds a named bundle
   gone and the state empty or absent only verifies and finishes the cleanup.
@@ -143,7 +178,8 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   staging's infrastructure: inputs `name`, `images`, `refs` and, from
   milestone 8, `assets` (a local path per asset service; a stack without
   asset services need not declare it); output
-  `sandcastle` with `urls` and `probes`; every resource labelled
+  `sandcastle` with `urls`, `probes` and (honoured from milestone 9)
+  `migrate`; every resource labelled
   `sandcastle=<name>`, plus the key of the owning instance: the stack declares
   its own variable for it and receives it through the config's `env`
   (`TF_VAR_…`); the common inputs and the tfvars converge writes stay
