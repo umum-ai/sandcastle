@@ -6,6 +6,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{FakeDocker, Harness, INTERVAL, TTL, block, sha};
 use sandcastle_core::{
@@ -151,6 +152,45 @@ async fn a_failed_staging_with_nothing_applied_is_destroyed_without_the_iac() {
 }
 
 #[tokio::test]
+async fn a_staging_whose_apply_failed_at_init_is_destroyed_without_the_iac() {
+    let h = Harness::new();
+    *h.iac.init.lock().unwrap() = Some("Error: Failed to install provider".into());
+    h.create("demo", json!({})).await.unwrap();
+    assert_eq!(h.run("demo", 1).await.error.unwrap().step, "apply");
+    assert!(h.docker.all().is_empty());
+
+    // init still fails, but nothing is managed: the IaC destroy is skipped.
+    let result = h.destroyed("demo").await;
+    assert_eq!((result.seq, result.status), (2, Status::Destroyed));
+    assert!(h.iac.destroys.lock().unwrap().is_empty());
+    assert!(!h.work().join("demo").exists());
+}
+
+#[tokio::test]
+async fn a_failed_iac_destroy_names_what_remains_and_keeps_the_files() {
+    let h = Harness::new();
+    h.ready("demo", json!({})).await;
+    *h.iac.init.lock().unwrap() = Some("Error: Failed to install provider".into());
+    let result = h.destroyed("demo").await;
+    for remnant in [
+        "Failed to install provider",
+        "docker_container.hello",
+        "docker_container.web",
+        "sandcastle_test_demo_hello",
+        "sandcastle_test_demo_web",
+    ] {
+        failed_at_destroy(&result, remnant);
+    }
+    assert!(h.data.path().join("state/demo.tfstate").exists());
+    assert!(h.work().join("demo/1").exists());
+
+    *h.iac.init.lock().unwrap() = None;
+    let result = h.destroyed("demo").await;
+    assert_eq!((result.seq, result.status), (3, Status::Destroyed));
+    assert!(h.docker.all().is_empty());
+}
+
+#[tokio::test]
 async fn an_unknown_or_converging_staging_is_refused_and_nothing_is_written_or_started() {
     let h = Harness::new();
     refused(h.destroy("nope").await, "not_found");
@@ -194,7 +234,7 @@ async fn a_destroyed_name_is_created_again_at_the_next_seq() {
     assert_eq!(result.composition["web"].requested, "feature");
     assert_eq!(
         result.expires_at,
-        sandcastle_core::staging::rfc3339(created + TTL)
+        sandcastle_core::staging::rfc3339(Duration::from_secs(created + TTL))
     );
 }
 
@@ -258,6 +298,35 @@ async fn expiry_destroys_a_staging_once_at_the_first_tick_past_expires_at() {
     }
     assert_eq!(h.executor.starts().len(), 2);
     assert_eq!(h.seq("demo").await, 2);
+}
+
+#[tokio::test]
+async fn expiry_waits_for_the_whole_ttl_of_a_create_off_the_second() {
+    let h = Harness::new();
+    let _expiry = h.serve_expiry();
+    h.clock.until_sleeping(1).await;
+    // The check sleeps from 08:00:00; the create is at 08:00:00.5.
+    h.clock.advance(Duration::from_millis(500));
+    let result = h.ready("demo", json!({})).await;
+    assert_eq!(result.expires_at, "2027-01-15T08:02:00.5Z");
+    // The check runs at 08:00:30, 08:01:00, 08:01:30 and 08:02:00: all before
+    // expires_at.
+    // (the execution moved the clock too: build, apply)
+    h.clock
+        .advance(Duration::from_secs(1_800_000_030) - h.now());
+    h.clock.until_sleeping(1).await;
+    for _ in 0..3 {
+        h.tick().await;
+    }
+    assert_eq!(h.now(), Duration::from_secs(1_800_000_120));
+    assert_eq!(h.seq("demo").await, 1);
+    assert_eq!(block(h.get("demo").await.unwrap()).status, Status::Ready);
+    // The next check, at 08:02:30, admits the one down.
+    h.tick().await;
+    assert_eq!(
+        h.executor.starts(),
+        [("demo".into(), 1), ("demo".into(), 2)]
+    );
 }
 
 #[tokio::test]

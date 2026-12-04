@@ -2,6 +2,7 @@
 //! (PRD §6.6, `sandcastle-result/v1`).
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -96,8 +97,9 @@ pub struct Journal {
     pub op: Op,
     /// The stack repository at the current create's admission.
     pub stack: StackPin,
-    /// When the current create expires, seconds since the epoch.
-    pub expires: u64,
+    /// When the current create expires, since the epoch, at the clock's full
+    /// precision: no automatic `down` may start before it.
+    pub expires: Duration,
     /// The expiry check queued the current create's automatic `down`; it
     /// queues one per create.
     pub expired: bool,
@@ -135,8 +137,14 @@ pub fn journal_key(name: &str) -> String {
     format!("{JOURNALS}{name}")
 }
 
-/// Seconds since the epoch as RFC3339 UTC, `2026-12-07T10:00:00Z`.
-pub fn rfc3339(secs: u64) -> String {
+/// A time since the epoch as RFC3339 UTC, `2026-12-07T10:00:00Z`, with the
+/// fraction of a second (`…:00.5Z`) only when there is one; never rounded.
+pub fn rfc3339(t: Duration) -> String {
+    let secs = t.as_secs();
+    let fraction = match t.subsec_nanos() {
+        0 => String::new(),
+        n => format!(".{n:09}").trim_end_matches('0').to_owned(),
+    };
     // Days to the civil date (H. Hinnant's `civil_from_days`).
     let z = (secs / 86_400) as i64 + 719_468;
     let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
@@ -148,7 +156,7 @@ pub fn rfc3339(secs: u64) -> String {
     let year = yoe + era * 400 + i64::from(month <= 2);
     let s = secs % 86_400;
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{fraction}Z",
         s / 3600,
         s % 3600 / 60,
         s % 60
@@ -166,14 +174,23 @@ pub fn valid_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{rfc3339, valid_name};
+    use super::{Duration, rfc3339, valid_name};
 
     #[test]
     fn times_are_rfc3339_utc() {
-        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
-        assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(rfc3339(1_800_000_000), "2027-01-15T08:00:00Z");
-        assert_eq!(rfc3339(4_102_444_799), "2099-12-31T23:59:59Z");
+        let at = Duration::from_secs;
+        assert_eq!(rfc3339(at(0)), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(at(951_782_400)), "2000-02-29T00:00:00Z");
+        assert_eq!(rfc3339(at(1_800_000_000)), "2027-01-15T08:00:00Z");
+        assert_eq!(rfc3339(at(4_102_444_799)), "2099-12-31T23:59:59Z");
+        assert_eq!(
+            rfc3339(Duration::from_millis(1_800_000_120_500)),
+            "2027-01-15T08:02:00.5Z"
+        );
+        assert_eq!(
+            rfc3339(Duration::new(0, 1)),
+            "1970-01-01T00:00:00.000000001Z"
+        );
     }
 
     #[test]

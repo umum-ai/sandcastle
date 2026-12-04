@@ -292,7 +292,8 @@ pub struct Applied {
 /// records each in `<state>/<name>.tfstate` (one address per line); destroy
 /// removes the containers its state holds and empties it. With `fail` the apply
 /// stops after its first container. With `leave` destroy leaves that address
-/// in the state.
+/// in the state. With `init` both fail before they touch anything, as `tofu
+/// init` does when a provider cannot be installed.
 pub struct FakeIac {
     clock: Arc<ManualClock>,
     docker: Arc<FakeDocker>,
@@ -301,6 +302,7 @@ pub struct FakeIac {
     pub destroys: Mutex<Vec<Applied>>,
     pub fail: Mutex<Option<String>>,
     pub leave: Mutex<Option<String>>,
+    pub init: Mutex<Option<String>>,
 }
 
 impl FakeIac {
@@ -319,6 +321,13 @@ impl FakeIac {
         format!("sandcastle_{instance}_{}_{svc}", request.inputs.name)
     }
 
+    fn init(&self) -> anyhow::Result<()> {
+        match self.init.lock().unwrap().clone() {
+            Some(message) => anyhow::bail!(message),
+            None => Ok(()),
+        }
+    }
+
     fn saw(request: &ApplyRequest) -> anyhow::Result<Applied> {
         Ok(Applied {
             request: request.clone(),
@@ -331,6 +340,7 @@ impl FakeIac {
 impl IacRunner for FakeIac {
     async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<StackOutput> {
         self.applies.lock().unwrap().push(Self::saw(request)?);
+        self.init()?;
         self.clock.advance(Duration::from_secs(7));
         let inputs = &request.inputs;
         let mut state = self.state(&inputs.name).await?;
@@ -364,6 +374,7 @@ impl IacRunner for FakeIac {
 
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<()> {
         self.destroys.lock().unwrap().push(Self::saw(request)?);
+        self.init()?;
         for address in self.state(&request.inputs.name).await? {
             if let Some(svc) = address.strip_prefix("docker_container.") {
                 self.docker.remove(&Self::container(request, svc));
@@ -520,6 +531,7 @@ impl Harness {
                 destroys: Default::default(),
                 fail: Default::default(),
                 leave: Default::default(),
+                init: Default::default(),
             }),
             targets: Arc::new(FakeTargets {
                 clock: clock.clone(),

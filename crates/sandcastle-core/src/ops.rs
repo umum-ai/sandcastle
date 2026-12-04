@@ -109,7 +109,7 @@ impl Journal {
     /// Past its `expires_at`, terminal, not destroyed, and its create has not
     /// had its automatic `down` yet. A converging staging waits until it is
     /// terminal.
-    fn expired_at(&self, now: u64) -> bool {
+    fn expired_at(&self, now: Duration) -> bool {
         now >= self.expires
             && !self.expired
             && matches!(self.result.status, Status::Ready | Status::Failed)
@@ -179,7 +179,7 @@ impl Ops {
         };
 
         let created = self.clock.now();
-        let expires = (created + self.config.limits.ttl).as_secs();
+        let expires = created + self.config.limits.ttl;
         let journal = Journal {
             result: ResultBlock {
                 version: RESULT_VERSION.into(),
@@ -282,7 +282,7 @@ impl Ops {
     }
 
     async fn expire(&self) -> Result<(), OpError> {
-        let now = self.clock.now().as_secs();
+        let now = self.clock.now();
         let mut due = Vec::new();
         for key in self.store.list(JOURNALS)? {
             let name = &key[JOURNALS.len()..];
@@ -437,17 +437,26 @@ impl Converge {
     /// removes its working directories, sources and state.
     async fn destroy(&self, journal: &Journal, work: &std::path::Path) -> anyhow::Result<()> {
         let name = &journal.result.name;
-        // Nothing was ever applied: there is nothing for the IaC to destroy.
-        if let Some(applied) = &journal.applied {
+        // The IaC destroy runs only for what its state manages: an apply that
+        // failed before writing state (at init, say) left nothing to destroy,
+        // and a destroy would fail the same way.
+        let mut attempt = None;
+        if let Some(applied) = &journal.applied
+            && !self.iac.state(name).await?.is_empty()
+        {
             let root = work.join("stack");
-            self.fetch(&applied.stack.repo, &applied.stack.sha, &root)
-                .await?;
             let request = ApplyRequest {
                 dir: root.join(&applied.stack.path),
                 inputs: applied.inputs.clone(),
                 env: applied.env.clone(),
             };
-            self.iac.destroy(&request).await?;
+            let run = async {
+                self.fetch(&applied.stack.repo, &applied.stack.sha, &root)
+                    .await?;
+                self.iac.destroy(&request).await
+            };
+            // A failed attempt is reported with what remains after it.
+            attempt = run.await.err();
         }
         let mut remains = Vec::new();
         let state = self.iac.state(name).await?;
@@ -461,8 +470,16 @@ impl Converge {
                 containers.join(", ")
             ));
         }
+        // Both checks decide: an attempt that failed yet left nothing
+        // behind still destroyed the staging.
         if !remains.is_empty() {
-            anyhow::bail!("{name} is not destroyed; remaining {}", remains.join("; "));
+            let failed = attempt.map_or(String::new(), |e| {
+                format!("; the IaC destroy failed: {e:#}")
+            });
+            anyhow::bail!(
+                "{name} is not destroyed; remaining {}{failed}",
+                remains.join("; ")
+            );
         }
         self.iac.remove_state(name).await?;
         match std::fs::remove_dir_all(self.work.join(name)) {
