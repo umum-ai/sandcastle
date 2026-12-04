@@ -1,4 +1,6 @@
-# The demo stack (PRD §9.1): runs the hello service on the local Docker.
+# The demo stack (PRD §9.1): runs the hello and web services on the local
+# Docker. web is wired to hello inside the stack: it gets hello's published URL
+# (the one reported in urls.hello) in SANDCASTLE_HELLO_URL and shows it.
 terraform {
   required_providers {
     docker = {
@@ -38,8 +40,8 @@ variable "host" {
   default = "localhost"
 }
 
+# `_` is in neither an instance key nor a staging name, so no two pairs meet.
 resource "docker_container" "hello" {
-  # `_` is in neither an instance key nor a staging name, so no two pairs meet.
   name  = "sandcastle_${var.instance}_${var.name}_hello"
   image = var.images.hello
   env   = ["SANDCASTLE_SHA=${var.refs.hello}"]
@@ -60,18 +62,54 @@ resource "docker_container" "hello" {
 }
 
 locals {
-  url = "http://${var.host}:${docker_container.hello.ports[0].external}"
+  hello_url = "http://${var.host}:${docker_container.hello.ports[0].external}"
 }
 
+resource "docker_container" "web" {
+  name  = "sandcastle_${var.instance}_${var.name}_web"
+  image = var.images.web
+  env = [
+    "SANDCASTLE_SHA=${var.refs.web}",
+    "SANDCASTLE_HELLO_URL=${local.hello_url}",
+  ]
+
+  ports {
+    internal = 8080
+  }
+
+  labels {
+    label = "sandcastle"
+    value = var.name
+  }
+
+  labels {
+    label = "sandcastle-instance"
+    value = var.instance
+  }
+}
+
+locals {
+  web_url = "http://${var.host}:${docker_container.web.ports[0].external}"
+}
+
+# One probe per service, each requiring that service's own pinned SHA.
 output "sandcastle" {
   value = {
-    urls    = { hello = local.url }
+    urls    = { hello = local.hello_url, web = local.web_url }
     migrate = []
-    probes = [{
-      url      = "${local.url}/"
-      status   = [200]
-      contains = var.refs.hello
-      timeout  = "30s"
-    }]
+    probes = [
+      {
+        url      = "${local.hello_url}/"
+        status   = [200]
+        contains = var.refs.hello
+        timeout  = "30s"
+      },
+      {
+        url      = "${local.web_url}/"
+        status   = [200]
+        contains = var.refs.web
+        timeout  = "30s"
+      },
+    ]
   }
 }
