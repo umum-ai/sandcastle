@@ -10,6 +10,6 @@ jobs:
       - uses: jdx/mise-action@v2
       - uses: Swatinem/rust-cache@v2
       - name: ci
-        # The budgets are enforced by the xtask; this only guards against a hung runner.
+        # scripts/ci.sh and the xtask enforce the budgets; this only guards against a hung runner.
         timeout-minutes: 15
         run: ./scripts/ci.sh

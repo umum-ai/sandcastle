@@ -1,8 +1,47 @@
-#!/bin/sh
-# The `ci` of t3.json and of the GitHub workflow. The run budget (CI_BUDGET_SECONDS) counts from
-# here, so building the xtask is inside it; the xtask enforces both budgets.
-set -eu
+#!/usr/bin/env bash
+# The `ci` of t3.json and of the GitHub workflow. The run budget (CI_BUDGET_SECONDS, default 300)
+# counts from here. Nothing compiled can watch its own build, so this script builds the xtask under
+# a watchdog that kills the build's process group at the deadline; the xtask then runs the checks
+# under both budgets, counting from the same start (SANDCASTLE_CI_START).
+set -euo pipefail
 cd "$(dirname "$0")/.."
+
+budget=${CI_BUDGET_SECONDS:-300}
+case $budget in
+'' | *[!0-9]* | 0)
+	echo "ci: CI_BUDGET_SECONDS must be a positive number of seconds, got '$budget'" >&2
+	exit 2
+	;;
+esac
 SANDCASTLE_CI_START=$(date +%s)
 export SANDCASTLE_CI_START
-exec cargo run -q --locked -p xtask -- ci
+
+set -m # every background job leads its own process group: a kill reaches cargo's rustcs too
+cargo build -q --locked -p xtask &
+build=$!
+# `sleep` is the watchdog's clock: the test of this script replaces it
+(
+	sleep "$budget"
+	kill -KILL -- "-$build" 2>/dev/null || true
+	exit 0
+) &
+watch=$!
+trap 'kill -KILL -- "-$build" "-$watch" 2>/dev/null; exit 130' INT TERM HUP
+
+built=0
+wait "$build" 2>/dev/null || built=$?
+kill -KILL -- "-$watch" 2>/dev/null || true
+dog=0
+wait "$watch" 2>/dev/null || dog=$? # 0: it ran to its end, so the deadline came first
+trap - INT TERM HUP
+if [ "$built" -ne 0 ]; then
+	if [ "$dog" -eq 0 ]; then
+		echo "ci: stopped at CI_BUDGET_SECONDS=$budget (building the xtask)"
+	else
+		echo "ci: building the xtask failed (exit $built)"
+	fi
+	exit 1
+fi
+# shortcut: assumes the default target layout or CARGO_TARGET_DIR; read cargo's artifact message
+# if a cargo config ever moves the target directory
+exec "${CARGO_TARGET_DIR:-target}/debug/xtask" ci

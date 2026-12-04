@@ -1,5 +1,6 @@
-//! `scripts/ci.sh` (the `ci` of t3.json and of the GitHub workflow) runs `cargo run -p xtask -- ci`:
-//! the project's checks under two time budgets, the same locally and on GitHub.
+//! `scripts/ci.sh` (the `ci` of t3.json and of the GitHub workflow) builds the xtask under a watchdog
+//! with the run budget, then runs `xtask ci`: the project's checks under two time budgets, the same
+//! locally and on GitHub.
 //!
 //! - one test runs at most `TEST_BUDGET_SECONDS` (default 20); a test that reaches it is killed and fails;
 //! - the whole run (compilation included) takes at most `CI_BUDGET_SECONDS` (default 300), counted from
@@ -228,7 +229,7 @@ fn main() -> ExitCode {
         }
     };
     if std::env::args().nth(1).as_deref() != Some("ci") {
-        eprintln!("usage: cargo run -p xtask -- ci");
+        eprintln!("usage: xtask ci (run it through scripts/ci.sh)");
         return ExitCode::from(2);
     }
     let clock = RealClock { since, before };
