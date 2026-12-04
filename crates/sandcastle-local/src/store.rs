@@ -1,0 +1,99 @@
+//! The filesystem Store: one file per key under a directory, written by
+//! atomic rename under an exclusive lock file, so that `serve` and every
+//! `converge` process share it safely.
+
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+use sandcastle_core::store::{Store, StoreError, Versioned};
+
+pub struct FsStore {
+    root: PathBuf,
+}
+
+fn io(e: impl std::fmt::Display) -> StoreError {
+    StoreError::Io(e.to_string())
+}
+
+impl FsStore {
+    pub fn open(root: &Path) -> Result<Self, StoreError> {
+        fs::create_dir_all(root).map_err(io)?;
+        Ok(Self { root: root.into() })
+    }
+
+    fn path(&self, key: &str) -> Result<PathBuf, StoreError> {
+        let valid = |part: &str| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+        };
+        if !key.split('/').all(valid) {
+            return Err(StoreError::Io(format!("invalid key {key:?}")));
+        }
+        Ok(self.root.join(key))
+    }
+}
+
+/// A record file holds its generation on the first line, then the value.
+fn read(path: &Path) -> Result<Option<Versioned>, StoreError> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(e)),
+    };
+    let newline = bytes.iter().position(|b| *b == b'\n');
+    let generation = newline
+        .and_then(|n| std::str::from_utf8(&bytes[..n]).ok()?.parse().ok())
+        .ok_or_else(|| io(format!("{} is not a record", path.display())))?;
+    let value = bytes[newline.unwrap_or(0) + 1..].to_vec();
+    Ok(Some(Versioned { generation, value }))
+}
+
+impl Store for FsStore {
+    fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
+        read(&self.path(key)?)
+    }
+
+    fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        let path = self.path(key)?;
+        let lock = fs::File::create(self.root.join(".lock")).map_err(io)?;
+        lock.lock().map_err(io)?; // released when `lock` drops
+        let current = read(&path)?.map_or(0, |r| r.generation);
+        if current != if_generation {
+            return Err(StoreError::Conflict(key.into()));
+        }
+        let generation = current + 1;
+        let dir = path.parent().expect("a key has a parent");
+        fs::create_dir_all(dir).map_err(io)?;
+        let temp = self.root.join(".tmp");
+        let mut file = fs::File::create(&temp).map_err(io)?;
+        file.write_all(format!("{generation}\n").as_bytes())
+            .and_then(|()| file.write_all(value))
+            .and_then(|()| file.sync_all())
+            .map_err(io)?;
+        fs::rename(&temp, &path).map_err(io)?;
+        Ok(generation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_filesystem_store_keeps_the_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::open(dir.path()).unwrap();
+        sandcastle_core::store::contract(&store);
+        // A second handle on the same directory sees the same records.
+        let again = FsStore::open(dir.path()).unwrap();
+        assert_eq!(again.get("journal/a").unwrap().unwrap().generation, 2);
+        assert!(store.get("../escape").is_err());
+        assert!(store.put("journal/.lock", b"", 0).is_err());
+    }
+}

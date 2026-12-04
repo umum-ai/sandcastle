@@ -1,5 +1,8 @@
-//! The local adapter (development, `stack-up`, the end-to-end tests). The
-//! provider implementations of PRD §8 join here as the converge path needs
-//! them.
+//! The local adapter (development, `stack-up`, the end-to-end tests): a
+//! filesystem Store, child processes as executions, standalone `buildx` on
+//! the local Docker, HTTP probes, and the fake GitHub of the demo project.
 
+pub mod adapters;
 pub mod fake_github;
+pub mod process;
+pub mod store;

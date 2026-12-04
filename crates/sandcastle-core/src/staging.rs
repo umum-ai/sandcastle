@@ -56,6 +56,32 @@ pub struct ResultBlock {
 
 pub const RESULT_VERSION: &str = "sandcastle-result/v1";
 
+impl Status {
+    pub fn is_terminal(self) -> bool {
+        self != Status::Converging
+    }
+}
+
+/// The record of one staging in the Store, `journal/<name>` (PRD §7.2, the
+/// part this milestone needs): what is shown, and the stack it is applied from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Journal {
+    pub result: ResultBlock,
+    pub stack: StackPin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackPin {
+    pub repo: String,
+    pub path: String,
+    /// The stack repository's default branch, resolved at admission.
+    pub sha: String,
+}
+
+pub fn journal_key(name: &str) -> String {
+    format!("journal/{name}")
+}
+
 /// PRD §6.1: lowercase `[a-z][a-z0-9-]*`, 2–29 characters.
 pub fn valid_name(name: &str) -> bool {
     let b = name.as_bytes();

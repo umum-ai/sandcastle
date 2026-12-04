@@ -1,0 +1,65 @@
+//! The real GitHub client against the fake GitHub's handler, served inside
+//! the test process.
+
+use std::path::{Path, PathBuf};
+
+use sandcastle_core::providers::GitHub;
+use sandcastle_github::HttpGitHub;
+use sandcastle_local::fake_github::{Repos, router};
+
+async fn fake() -> HttpGitHub {
+    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+    let app = router(Repos::load(&repos).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    HttpGitHub::new(&base)
+}
+
+fn read(dir: &Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file)).unwrap()
+}
+
+#[tokio::test]
+async fn resolves_refs_and_fetches_trees_at_a_sha() {
+    let github = fake().await;
+    assert_eq!(github.default_branch("demo/hello").await.unwrap(), "main");
+    let main = github.resolve("demo/hello", "main").await.unwrap().unwrap();
+    let feature = github
+        .resolve("demo/hello", "feature")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(main, feature);
+    assert_eq!(main.len(), 40);
+    assert_eq!(
+        github.resolve("demo/hello", &feature).await.unwrap(),
+        Some(feature.clone())
+    );
+    assert_eq!(github.resolve("demo/hello", "nope").await.unwrap(), None);
+    assert_eq!(github.resolve("demo/nope", "main").await.unwrap(), None);
+
+    for (sha, greeting) in [(&main, "hello from main"), (&feature, "hello from feature")] {
+        let dir = tempfile::tempdir().unwrap();
+        github.fetch("demo/hello", sha, dir.path()).await.unwrap();
+        assert_eq!(read(dir.path(), "greeting.txt").trim(), greeting);
+        assert!(read(dir.path(), "Dockerfile").contains("SANDCASTLE_SHA"));
+    }
+
+    assert_eq!(github.default_branch("demo/infra").await.unwrap(), "main");
+    let infra = github.resolve("demo/infra", "main").await.unwrap().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    github
+        .fetch("demo/infra", &infra, dir.path())
+        .await
+        .unwrap();
+    assert!(read(dir.path(), "stack/main.tf").contains(r#"output "sandcastle""#));
+
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        github
+            .fetch("demo/hello", &"0".repeat(40), dir.path())
+            .await
+            .is_err()
+    );
+}

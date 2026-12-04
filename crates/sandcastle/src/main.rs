@@ -1,8 +1,26 @@
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use sandcastle_core::config::Config;
+use sandcastle_core::{
+    clock::SystemClock,
+    config::Config,
+    ops::{Converge, Ops},
+    process::Launcher,
+    providers::GitHub,
+    store::Store,
+};
+use sandcastle_github::HttpGitHub;
+use sandcastle_iac::Tofu;
+use sandcastle_local::{
+    adapters::{Buildx, HttpProber, LocalExecutor},
+    process::SystemLauncher,
+    store::FsStore,
+};
 
 #[derive(Parser)]
 #[command(name = "sandcastle", version, about = "Throwaway staging environments")]
@@ -21,6 +39,15 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
     },
+    /// Run one staging's execution: build, apply, probe (started by `serve`).
+    Converge {
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        seq: u64,
+    },
     /// Serve a fake GitHub from `<repos>/<owner>/<repo>/<branch>/` (local stack only).
     #[command(hide = true)]
     FakeGithub {
@@ -31,14 +58,96 @@ enum Command {
     },
 }
 
+/// The parts of the local adapter `serve` and `converge` share.
+struct Local {
+    config: Arc<Config>,
+    data: PathBuf,
+    store: Arc<dyn Store>,
+    github: Arc<dyn GitHub>,
+    launcher: Arc<dyn Launcher>,
+}
+
+impl Local {
+    fn load(path: &Path) -> anyhow::Result<Self> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let config = Config::from_yaml(&text).context("parsing the config")?;
+        let local = config
+            .cloud
+            .local
+            .clone()
+            .context("the config has no cloud.local")?;
+        let data = PathBuf::from(local.data);
+        Ok(Self {
+            store: Arc::new(FsStore::open(&data.join("store"))?),
+            github: Arc::new(HttpGitHub::new(&config.github.url)),
+            launcher: Arc::new(SystemLauncher),
+            config: Arc::new(config),
+            data,
+        })
+    }
+
+    fn instance(&self) -> String {
+        self.config
+            .cloud
+            .local
+            .as_ref()
+            .map(|l| l.instance.clone())
+            .unwrap_or_default()
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let (router, listen) = match Cli::parse().command {
         Command::Serve { config, listen } => {
-            let text = std::fs::read_to_string(&config)
-                .with_context(|| format!("reading {}", config.display()))?;
-            let config = Config::from_yaml(&text).context("parsing the config")?;
-            (sandcastle_server::router(config), listen)
+            let config = std::path::absolute(&config)?;
+            let local = Local::load(&config)?;
+            let executor = LocalExecutor {
+                launcher: local.launcher.clone(),
+                exe: std::env::current_exe().context("the path of this binary")?,
+                config,
+                logs: local.data.join("logs"),
+            };
+            let ops = Ops {
+                config: local.config,
+                store: local.store,
+                github: local.github,
+                executor: Arc::new(executor),
+                clock: Arc::new(SystemClock),
+            };
+            (sandcastle_server::router(Arc::new(ops)), listen)
+        }
+        Command::Converge { config, name, seq } => {
+            let local = Local::load(&config)?;
+            let instance = local.instance();
+            let iac = local
+                .config
+                .iac
+                .as_ref()
+                .map_or("tofu", |i| i.binary.as_str());
+            let converge = Converge {
+                builder: Arc::new(Buildx {
+                    launcher: local.launcher.clone(),
+                    binary: "buildx".into(),
+                    instance,
+                }),
+                iac: Arc::new(Tofu {
+                    launcher: local.launcher.clone(),
+                    binary: iac.into(),
+                    state_dir: local.data.join("state"),
+                    plugin_cache: local.data.join("plugins"),
+                }),
+                prober: Arc::new(HttpProber::new()?),
+                clock: Arc::new(SystemClock),
+                work: local.data.join("work"),
+                config: local.config,
+                store: local.store,
+                github: local.github,
+            };
+            let result = converge.run(&name, seq).await?;
+            eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
+            return Ok(());
         }
         Command::FakeGithub { repos, listen } => {
             let repos = sandcastle_local::fake_github::Repos::load(&repos)?;

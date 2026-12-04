@@ -1,6 +1,11 @@
-//! Domain model of sandcastle: the instance config and the staging records the
-//! surfaces return. The provider traits (PRD §8) join here as the converge
-//! path needs them.
+//! The core of sandcastle: the domain model and records, the core operations
+//! and the converge run, on the provider traits of PRD §8 and an injected
+//! clock. Adapters implement the traits.
 
+pub mod clock;
 pub mod config;
+pub mod ops;
+pub mod process;
+pub mod providers;
 pub mod staging;
+pub mod store;

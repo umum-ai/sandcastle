@@ -1,6 +1,6 @@
 {
   "scripts": [
-    { "name": "ci", "command": "cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace" },
+    { "name": "ci", "command": "cargo run -q --locked -p xtask -- ci" },
     { "name": "stack-up", "command": "./scripts/stack-up.sh" },
     { "name": "stack-down", "command": "./scripts/stack-down.sh" }
   ]

@@ -1,0 +1,96 @@
+//! The provider traits (PRD §8) the core needs in this milestone. An adapter
+//! implements them (`sandcastle-local`, `sandcastle-github`, `sandcastle-iac`);
+//! the acceptance tests give each a double.
+
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+
+use async_trait::async_trait;
+
+pub type Result<T> = anyhow::Result<T>;
+
+/// The part of GitHub the core reads.
+#[async_trait]
+pub trait GitHub: Send + Sync {
+    async fn default_branch(&self, repo: &str) -> Result<String>;
+    /// The commit SHA of a branch or a SHA; `None` when it does not resolve.
+    async fn resolve(&self, repo: &str, reference: &str) -> Result<Option<String>>;
+    /// Writes the tree of `repo` at `sha` into the empty directory `dest`.
+    async fn fetch(&self, repo: &str, sha: &str, dest: &std::path::Path) -> Result<()>;
+}
+
+/// Starts one `converge` execution; returns once it is launched.
+#[async_trait]
+pub trait Executor: Send + Sync {
+    async fn start(&self, name: &str, seq: u64) -> Result<()>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildRequest {
+    pub name: String,
+    pub seq: u64,
+    pub service: String,
+    /// The source tree at the pinned SHA.
+    pub context: PathBuf,
+    /// Relative to the context.
+    pub dockerfile: String,
+    /// Build arguments; never the commit SHA (PRD §9.3).
+    pub args: BTreeMap<String, String>,
+}
+
+#[async_trait]
+pub trait Builder: Send + Sync {
+    /// Builds the image and returns the reference the stack runs it by.
+    async fn build(&self, request: &BuildRequest) -> Result<String>;
+}
+
+/// The inputs of the stack contract (PRD §9.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackInputs {
+    pub name: String,
+    pub images: BTreeMap<String, String>,
+    pub assets: BTreeMap<String, String>,
+    pub refs: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyRequest {
+    /// The stack's root module, from the stack repository at the recorded SHA.
+    pub dir: PathBuf,
+    pub inputs: StackInputs,
+    /// The config's `env` (PRD §12).
+    pub env: BTreeMap<String, String>,
+}
+
+/// The stack's `sandcastle` output (PRD §9.1).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StackOutput {
+    pub urls: BTreeMap<String, String>,
+    pub probes: Vec<Probe>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub url: String,
+    /// Accepted HTTP statuses.
+    pub status: Vec<u16>,
+    /// A substring the body must hold.
+    pub contains: Option<String>,
+    /// How long the condition may take to hold, on the injected clock.
+    pub timeout: Duration,
+}
+
+#[async_trait]
+pub trait IacRunner: Send + Sync {
+    async fn apply(&self, request: &ApplyRequest) -> Result<StackOutput>;
+}
+
+pub struct ProbeResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+/// One HTTP GET of a probe's URL.
+#[async_trait]
+pub trait Prober: Send + Sync {
+    async fn get(&self, url: &str) -> Result<ProbeResponse>;
+}

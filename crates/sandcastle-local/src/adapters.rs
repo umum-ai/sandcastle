@@ -1,0 +1,209 @@
+//! The local Executor, Builder and Prober.
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use async_trait::async_trait;
+use sandcastle_core::{
+    process::{Cmd, Launcher},
+    providers::{BuildRequest, Builder, Executor, ProbeResponse, Prober},
+};
+
+/// Starts `sandcastle converge` as a child process of `serve`.
+pub struct LocalExecutor {
+    pub launcher: Arc<dyn Launcher>,
+    /// The running binary (`std::env::current_exe()`): stack-down finds
+    /// every process of the instance by its path.
+    pub exe: PathBuf,
+    pub config: PathBuf,
+    /// Each execution logs to `<logs>/<name>-<seq>.log`.
+    pub logs: PathBuf,
+}
+
+impl LocalExecutor {
+    pub fn command(&self, name: &str, seq: u64) -> Cmd {
+        Cmd::new(&self.exe).args([
+            "converge".into(),
+            "--config".into(),
+            self.config.display().to_string(),
+            "--name".into(),
+            name.into(),
+            "--seq".into(),
+            seq.to_string(),
+        ])
+    }
+}
+
+#[async_trait]
+impl Executor for LocalExecutor {
+    async fn start(&self, name: &str, seq: u64) -> anyhow::Result<()> {
+        let log = self.logs.join(format!("{name}-{seq}.log"));
+        self.launcher.spawn(&self.command(name, seq), &log).await
+    }
+}
+
+/// Builds with standalone `buildx` against the local Docker daemon and loads
+/// the image there.
+pub struct Buildx {
+    pub launcher: Arc<dyn Launcher>,
+    pub binary: String,
+    /// The instance key (`EPIC_ID`).
+    pub instance: String,
+}
+
+impl Buildx {
+    /// One tag per instance, staging, service and seq, so no two meet
+    /// (`/` is in none of them).
+    pub fn tag(&self, request: &BuildRequest) -> String {
+        format!(
+            "sandcastle/{}/{}/{}:{}",
+            self.instance, request.name, request.service, request.seq
+        )
+    }
+
+    pub fn command(&self, request: &BuildRequest) -> Cmd {
+        let mut cmd = Cmd::new(&self.binary).args([
+            "build".into(),
+            "--load".into(),
+            "--tag".into(),
+            self.tag(request),
+            "--label".into(),
+            format!("sandcastle={}", request.name),
+            "--label".into(),
+            format!("sandcastle-instance={}", self.instance),
+            "--file".into(),
+            request
+                .context
+                .join(&request.dockerfile)
+                .display()
+                .to_string(),
+        ]);
+        for (key, value) in &request.args {
+            cmd = cmd.args(["--build-arg".into(), format!("{key}={value}")]);
+        }
+        cmd.args([request.context.display().to_string()])
+    }
+}
+
+#[async_trait]
+impl Builder for Buildx {
+    async fn build(&self, request: &BuildRequest) -> anyhow::Result<String> {
+        self.launcher
+            .run(&self.command(request))
+            .await?
+            .check("buildx build")?;
+        Ok(self.tag(request))
+    }
+}
+
+/// GETs a probe's URL; one attempt may take at most `PROBE_ATTEMPT`.
+pub struct HttpProber(reqwest::Client);
+
+const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
+
+impl HttpProber {
+    pub fn new() -> anyhow::Result<Self> {
+        Ok(Self(
+            reqwest::Client::builder().timeout(PROBE_ATTEMPT).build()?,
+        ))
+    }
+}
+
+#[async_trait]
+impl Prober for HttpProber {
+    async fn get(&self, url: &str) -> anyhow::Result<ProbeResponse> {
+        let response = self.0.get(url).send().await?;
+        let status = response.status().as_u16();
+        let body = response.text().await?;
+        Ok(ProbeResponse { status, body })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use sandcastle_core::process::Output;
+
+    struct Never;
+
+    #[async_trait]
+    impl Launcher for Never {
+        async fn run(&self, _: &Cmd) -> anyhow::Result<Output> {
+            unreachable!()
+        }
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<()> {
+            unreachable!()
+        }
+    }
+
+    const SHA: &str = "3f9c2a6d0e1b4c5f8a7d6e5c4b3a29180716f5e4";
+
+    #[test]
+    fn the_buildx_invocation_carries_no_sha_and_labels_the_image() {
+        let buildx = Buildx {
+            launcher: Arc::new(Never),
+            binary: "buildx".into(),
+            instance: "epic-a".into(),
+        };
+        let request = BuildRequest {
+            name: "demo".into(),
+            seq: 1,
+            service: "hello".into(),
+            context: format!("/data/work/demo/1/src/hello-{SHA}").into(),
+            dockerfile: "Dockerfile".into(),
+            args: BTreeMap::from([("MODE".into(), "staging".into())]),
+        };
+        let cmd = buildx.command(&request);
+        let context = request.context.display().to_string();
+        assert_eq!(
+            cmd.args,
+            [
+                "build",
+                "--load",
+                "--tag",
+                "sandcastle/epic-a/demo/hello:1",
+                "--label",
+                "sandcastle=demo",
+                "--label",
+                "sandcastle-instance=epic-a",
+                "--file",
+                &format!("{context}/Dockerfile"),
+                "--build-arg",
+                "MODE=staging",
+                &context,
+            ]
+        );
+        let build_args: Vec<_> = cmd
+            .args
+            .windows(2)
+            .filter(|w| w[0] == "--build-arg")
+            .collect();
+        assert!(build_args.iter().all(|w| !w[1].contains(SHA)));
+        assert!(cmd.env.is_empty());
+    }
+
+    #[test]
+    fn the_converge_argv_names_the_config_and_the_staging() {
+        let executor = LocalExecutor {
+            launcher: Arc::new(Never),
+            exe: "/state/epic-a/bin/sandcastle".into(),
+            config: "/state/epic-a/config.yaml".into(),
+            logs: "/state/epic-a/data/logs".into(),
+        };
+        let cmd = executor.command("demo", 1);
+        assert_eq!(cmd.program, PathBuf::from("/state/epic-a/bin/sandcastle"));
+        assert_eq!(
+            cmd.args,
+            [
+                "converge",
+                "--config",
+                "/state/epic-a/config.yaml",
+                "--name",
+                "demo",
+                "--seq",
+                "1"
+            ]
+        );
+    }
+}

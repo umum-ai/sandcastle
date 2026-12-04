@@ -16,7 +16,7 @@ use axum::{
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-use sandcastle_core::config::Config;
+use sandcastle_core::{config::Config, ops::Ops};
 
 pub use mcp::{CreateStaging, GetStaging, Tools, WaitStaging};
 
@@ -26,9 +26,9 @@ pub use mcp::{CreateStaging, GetStaging, Tools, WaitStaging};
 pub struct Account(pub String);
 
 /// The axum router of `serve`.
-pub fn router(config: Config) -> Router {
-    let config = Arc::new(config);
-    let tools = Tools::new(config.clone());
+pub fn router(ops: Arc<Ops>) -> Router {
+    let config = ops.config.clone();
+    let tools = Tools::new(ops);
     let mcp: StreamableHttpService<Tools, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Default::default(),
