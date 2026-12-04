@@ -12,7 +12,7 @@ session needs.
   `Builder`, `Registry`, `StateBackend`, the IaC runner, GitHub, the targets
   of probes).
 - No test in `ci` starts a process of the product, a container, `buildx` or
-  `tofu`, opens a real network port it does not need, or waits for real time.
+  `tofu`, or waits for real time.
   Every TTL, interval, retry and timeout of the product reads the injected
   clock.
 - A double does what the documentation of the real tool says, and nothing it
