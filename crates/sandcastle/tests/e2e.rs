@@ -461,6 +461,28 @@ impl Stack {
         keys
     }
 
+    /// The build logs (of any key) whose text holds `needle`.
+    fn build_logs_with(&self, needle: &str) -> Vec<String> {
+        let mut logs: Vec<String> = std::fs::read_dir(self.data_dir().join("logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("build-")
+            })
+            .filter(|path| {
+                std::fs::read_to_string(path)
+                    .unwrap_or_default()
+                    .contains(needle)
+            })
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        logs.sort();
+        logs
+    }
+
     /// The build logs of build key `key`.
     fn build_logs(&self, key: &str) -> Vec<String> {
         let prefix = format!("build-{key}-");
@@ -631,11 +653,14 @@ fn a_broken_build_fails_with_an_excerpt() {
     );
 
     // No hit, only a failed attempt: the next create builds the key again,
-    // under a log of its own.
+    // under a log of its own. The message names no local path.
     let message = error["message"].as_str().unwrap();
-    let log = message.rsplit("log ").next().unwrap();
-    let key = key_of(log);
-    assert_eq!(stack.build_logs(&key), [log]);
+    let data = stack.data_dir().to_string_lossy().into_owned();
+    assert!(!message.contains(&data), "{message}");
+    let logs = stack.build_logs_with("fails on purpose");
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let key = key_of(&logs[0]);
+    assert_eq!(stack.build_logs(&key), logs);
     let index = stack.data_dir().join("store/builds").join(&key);
     let failed = |index: &std::path::Path| {
         let entry: Value = serde_json::from_slice(&std::fs::read(index).unwrap()).unwrap();
@@ -4148,13 +4173,17 @@ fn a_failed_asset_build_fails_at_build_and_is_attempted_again() {
         assert!(message.starts_with("page: "), "{message}");
         let excerpt = error["excerpt"].as_str().unwrap();
         assert!(excerpt.contains("missing.css"), "{excerpt}");
-        let log = message.rsplit("log ").next().unwrap().to_string();
+        let data = stack.data_dir().to_string_lossy().into_owned();
+        assert!(!message.contains(&data), "{message}");
+        // This attempt's log: the one build log holding the failure that is new.
+        let new: Vec<String> = stack
+            .build_logs_with("missing.css")
+            .into_iter()
+            .filter(|log| !logs.contains(log))
+            .collect();
+        assert_eq!(new.len(), 1, "attempt {attempt}: {new:?}");
+        let log = new[0].clone();
         let key = key_of(&log);
-        assert!(
-            std::fs::read_to_string(&log)
-                .unwrap()
-                .contains("missing.css")
-        );
         logs.push(log);
         let mut want = logs.clone();
         want.sort();
