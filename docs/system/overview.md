@@ -42,7 +42,7 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
 - A receipt is decided once: whoever resumes it (the request itself, its retry
   or the reconciler) follows the one decision recorded for it, so a replay
   never admits what was refused or refuses what was admitted.
-- Sandcastle never touches OpenTofu's state lock (until milestone 7): a whole
+- Sandcastle never touches OpenTofu's state lock (until milestone 9): a whole
   process group killed takes its `tofu` with it, and the local backend's lock
   dies with that process.
 - Builds (PRD §9.3, from milestone 5): an image is keyed by the content it is
@@ -68,8 +68,30 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   PRD §9.1 references it. Destroy unpacks the pending bundle, else the last
   good one, into a fresh directory and runs it against the staging's state; it never reads
   the current branches or a working directory, except for a journal written
-  before bundles existed. It runs the IaC version the bundle names and fails
-  rather than run another one (downloading versions is later).
+  before bundles existed. It runs the IaC version the bundle names, never the
+  one configured now; an apply runs the configuration's `iac` (only `tofu`).
+- IaC versions (PRD §9.2, from milestone 6): the instance is given one `tofu`
+  binary (`SANDCASTLE_TOFU`); any other version is downloaded once from the
+  official OpenTofu releases, verified against that release's published
+  SHA-256 checksums, and cached. Nothing unverified runs: a cached binary is
+  verified again before each use, and a failed download, a checksum mismatch
+  or a corrupted cache fails the step with an error that names the version.
+- Expiry (PRD §6.6, §7.5, from milestone 6): every admitted create sets the
+  journal's `expires_at` to its admission time plus `limits.ttl` read then (a
+  later TTL change moves no live staging); the result block carries it
+  (ISO 8601 UTC), `null` once destroyed. A journal written before milestone 6
+  gets its expiry once, from the `issued_at` of the receipt of its last
+  admitted create, and keeps it. The reconciler queues one destroy per
+  expiry as a durable command (receipt, new seq, the normal destroy path)
+  whose receipt names sandcastle itself, not a user, as its actor; it is
+  admitted only while the journal still holds that expiry, so a create
+  admitted first is never destroyed by it, and a create arriving after it wins
+  as any newer command does. Concurrent passes or `serve` processes never
+  queue two destroys for one expiry; a failed expiry destroy leaves the
+  staging `failed` and is not queued again until a new create gives a new
+  expiry.
+- The journal and receipts only grow: what an earlier milestone wrote is
+  always read (PRD §10, a new release mid-deploy).
 - A destroyed staging leaves only its journal (with the `destroyed` result),
   its receipts and the build index: no labelled resource, no state, no working
   directory, no bundle of it. State is removed only after it was verified
