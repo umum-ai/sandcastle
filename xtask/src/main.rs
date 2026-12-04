@@ -182,8 +182,15 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
             Outcome::Passed => Ok(out),
             Outcome::TimedOut => Err(true),
             Outcome::Failed => {
-                if capture == Capture::Both {
-                    print!("{out}");
+                match capture {
+                    Capture::Both => print!("{out}"),
+                    // `cargo --message-format=json`: the diagnostics are on stdout.
+                    Capture::Stdout => out
+                        .lines()
+                        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                        .filter_map(|m| m["message"]["rendered"].as_str().map(str::to_owned))
+                        .for_each(|m| print!("{m}")),
+                    Capture::None => {}
                 }
                 Err(false)
             }
@@ -205,6 +212,7 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
     stage!(
         cargo(&[
             "clippy",
+            "--quiet",
             "--workspace",
             "--all-targets",
             "--locked",
@@ -219,6 +227,7 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
             "test",
             "--workspace",
             "--locked",
+            "--quiet",
             "--no-run",
             "--message-format=json"
         ]),
