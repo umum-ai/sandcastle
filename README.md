@@ -10,7 +10,10 @@ edited in place (or straight back to the agent, failures included).
 Sandcastle is a Rust service and GitHub App you run yourself: this repository publishes the
 image, and each project installs its own instance in its own cloud account (Google Cloud first; the cloud is an adapter). Nothing runs on GitHub Actions minutes.
 
-Status: migrations and run logs (roadmap milestone 9). The product requirements are in
+Status: failures as answers, part 1 (roadmap milestone 10: refusals as MCP
+tool results, `limits.stagings`, `wait_staging` that never waits on nothing,
+no local paths in failure messages); part 2 (the expiry destroy retry,
+`needs_attention`) is ahead. The product requirements are in
 [docs/PRD.md](docs/PRD.md), the order of work in [docs/roadmap.md](docs/roadmap.md).
 
 ## Local instance
@@ -154,6 +157,12 @@ that build does not know. The recipe:
 3. `EPIC_ID=mine ./scripts/restart-serve.sh` (no `SANDCASTLE_BIN`) restarts
    only `serve`, with this build, on the same data.
 
+This build reads, waits on, updates and destroys them: `wait_staging` on
+the superseded seqs 1 and 2 answers at once with `superseded_by` 2 and 3
+(the journal's record), and the milestone-9 build failure (whose message
+named its log's path) is answered without the path, its link still serving
+the whole log.
+
 ### The staging limit on the stand
 
 `SANDCASTLE_STAGINGS` is the `limits.stagings` that `stack-up` writes into a
@@ -165,6 +174,32 @@ new `config.yaml`: a whole number (default `6`; `0` admits no new name) or
 ./scripts/restart-serve.sh` (or `2`, or `none`) rewrites it in
 `$DATA/config.yaml`, keeps the TTL, and restarts only `serve` onto it; it
 applies to the next admission.
+
+What the limit does: a create of a new name (no staging of that name, or a
+`destroyed` one) is refused at admission when the stagings that count
+already reach it; its receipt is `rejected` with the refusal
+`<name> is a new staging and limits.stagings is 2: the stagings that count
+toward it are alpha, beta` (`… is 0: none is admitted` at `0`), and nothing
+else is written. Every staging not `destroyed` counts (`failed` ones too),
+except while a destroy of it is admitted and not yet ended; a destroy that
+ends `failed` takes the place again. An update (a create of a live name,
+also one whose destroy is running, which it supersedes) and every destroy
+are never refused by it. Two creates of new names racing for the last
+place: exactly one is admitted.
+
+- **2, one of them failed.** `SANDCASTLE_STAGINGS=2`; create `alpha`, and
+  `beta` with `hello=broken-build` (it ends `failed`); a create of `gamma`
+  is refused naming `alpha, beta`; updates of either run; `destroy_staging`
+  of `beta` frees its place at once, and `gamma` is admitted.
+- **A destroy held in progress.** `mkdir -p "$DATA/faults" && echo 'hold
+  1' > "$DATA/faults/destroy"` before `destroy_staging`: the destroy waits
+  inside its `tofu destroy` (`$DATA/faults/hits` names it) while its place
+  is free; a create of the same name is an update and supersedes it, a new
+  name may take the place. `rm "$DATA/faults/destroy.held"` lets it go on.
+- **A destroy that fails** (the `undestroyable` stack, under Expiry on the
+  stand below) keeps its staging, `failed`, counted again.
+- **`0`** refuses every new name; updates and destroys work. **`none`** has
+  no limit.
 
 ### The fixtures
 
@@ -469,6 +504,27 @@ stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   without; a token in the URL is never accepted), 404 for anything else:
   `curl -H "Authorization: Bearer $SANDCASTLE_TOKEN" <link>`; in a browser,
   through an extension or a proxy that sets that header.
+- **Failures as answers.** Every refusal of a tool (an unknown staging, a
+  malformed name, request id or override, an unknown ref, a seq never
+  issued or of a life a destroy ended, the staging limit) and every failure
+  to serve a call is a tool result with `isError: true` and the message;
+  arguments that do not decode (a `seq` given as a string) too. A refused
+  create or destroy with a request id answers the same refusal to every
+  retry of that id. A missing token is still HTTP 401 and a body that is
+  not JSON a JSON-RPC parse error. Failure messages name no local path:
+  the links lead to the logs (a message an earlier build recorded with its
+  build log's path is answered without it).
+- **`wait_staging` on a seq.** A seq never issued (0, or above the current
+  one) is refused at once, and so is a seq of a life a destroy ended (also
+  the destroy's own seq once the name was created again). The current seq
+  is waited on until it is terminal (`destroyed` included) or the timeout.
+  An older seq answers at once with its own outcome: `superseded_by` the
+  seq the journal records as its replacement (its `result.status`
+  `converging`: it never ended), else the terminal status and `error` its
+  `finished`/`failed` events record; its `result` carries that seq, that
+  status and that error only (no composition, urls or builds: the journal
+  keeps the current seq's block only). A seq whose outcome neither records
+  (one of milestone 8) is refused, saying so.
 - **Destroy.** Events and logs stay until a destroy ends `destroyed`; a
   destroy superseded by a newer command removes none. The write of
   `destroyed` records the last seq of that life in the journal

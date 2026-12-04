@@ -237,22 +237,19 @@ impl Stack {
         response.json().unwrap()
     }
 
-    /// Calls an MCP tool that must refuse; the error's message.
+    /// Calls an MCP tool that must refuse: a tool result with `isError:
+    /// true` (never a JSON-RPC error); its message.
     fn call_err(&self, tool: &str, arguments: Value) -> String {
         let reply = self.rpc(tool, arguments);
-        let message = match &reply["error"]["message"] {
-            Value::String(message) => message.clone(),
-            _ => {
-                assert_eq!(
-                    reply["result"]["isError"], true,
-                    "{tool} did not fail: {reply}"
-                );
-                reply["result"]["content"][0]["text"]
-                    .as_str()
-                    .unwrap()
-                    .to_string()
-            }
-        };
+        assert_eq!(reply["error"], Value::Null, "{tool}: {reply}");
+        assert_eq!(
+            reply["result"]["isError"], true,
+            "{tool} did not fail: {reply}"
+        );
+        let message = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(!message.is_empty(), "{reply}");
         message
     }
@@ -2887,6 +2884,7 @@ fn earlier_binary(script: &str) -> String {
         "SANDCASTLE_M6_DIR",
         "SANDCASTLE_M7_DIR",
         "SANDCASTLE_M8_DIR",
+        "SANDCASTLE_M9_DIR",
         "CARGO_HOME",
         "RUSTUP_HOME",
     ] {
@@ -4571,6 +4569,20 @@ fn failed_builds_applies_and_probes_link_their_whole_output() {
             .contains("fails on purpose")
     );
     let probe = check_failure(&stack, "unref", unref, "probe");
+    // Criterion 20: no message names a path of the data (or work) directory.
+    let data = stack.data_dir().to_string_lossy().into_owned();
+    for (name, error) in [("broken", &build), ("applied", &apply), ("unref", &probe)] {
+        let message = error["message"].as_str().unwrap();
+        assert!(!message.contains(&data), "{message}");
+        for failure in of_kind(&stack.logs(name, None), "failed") {
+            assert!(!failure["message"].as_str().unwrap().contains(&data));
+        }
+    }
+    let message = build["message"].as_str().unwrap();
+    assert!(
+        message.ends_with("buildx build failed (exit status: 1)"),
+        "{message}"
+    );
     let world = stack.sha_in(WORLD, "no-ref");
     let message = probe["message"].as_str().unwrap();
     let block = stack.staging("unref");
@@ -4834,6 +4846,11 @@ fn stagings_of_the_milestone_8_build_are_read_updated_and_destroyed_by_this_buil
     let update = stack.create("demo", &["world=feature"]);
     let block = stack.ready("demo", update);
     assert_eq!(block["phases"]["migrate"], Value::Null, "{block:#}");
+    // Its milestone-8 seq recorded no outcome: a wait on it is refused at once.
+    let refused = at_once("an unrecorded seq", || {
+        stack.call_err("wait_staging", json!({ "name": "demo", "seq": demo }))
+    });
+    assert!(refused.contains("is not recorded"), "{refused}");
     let logs = stack.logs("demo", None);
     assert!(of_kind(&logs, "job-started").is_empty());
     assert_eq!(kinds(&logs).last().unwrap(), "finished");
@@ -4930,4 +4947,386 @@ fn the_event_bound_keeps_a_runs_terminal_event() {
     assert_eq!(all.last().unwrap(), "finished");
     assert_eq!(of_kind(&logs, "finished")[0]["status"], "ready");
     assert_eq!(of_kind(&logs, "job-finished").len(), 2);
+}
+
+/// Failures as answers (milestone 10, part 1).
+impl Stack {
+    /// The names list_stagings shows, sorted.
+    fn listed(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .list()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|staging| staging["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Restarts `serve` with `SANDCASTLE_STAGINGS=limit` written into the
+    /// config (`none`: no limit).
+    fn limit(&mut self, limit: &str) {
+        self.vars.insert("SANDCASTLE_STAGINGS".into(), limit.into());
+        self.restart_serve();
+    }
+}
+
+/// `call` answered within a few seconds (no wait on nothing).
+fn at_once<T>(what: &str, call: impl FnOnce() -> T) -> T {
+    let started = Instant::now();
+    let answer = call();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{what} took {:?}",
+        started.elapsed()
+    );
+    answer
+}
+
+/// Criteria 1–7: every refusal of the five tools is a tool result with
+/// `isError: true` and its message; a refused create or destroy writes only
+/// its rejected receipt and replays its refusal; a refused read and a
+/// malformed request id write nothing; protocol problems stay protocol
+/// errors (401 without a token, a JSON-RPC parse error for a body that is
+/// not JSON); a seq that does not decode is a tool error.
+#[test]
+fn refusals_are_tool_results_and_protocol_errors_stay_protocol_errors() {
+    let stack = Stack::up("refusals");
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "list_stagings", "arguments": {} } });
+    assert_eq!(stack.post_mcp(None, &call).status(), 401);
+    let response = client()
+        .post(stack.get("SANDCASTLE_MCP_URL"))
+        .header("Accept", "application/json, text/event-stream")
+        .header("Content-Type", "application/json")
+        .bearer_auth(stack.get("SANDCASTLE_TOKEN"))
+        .body("{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": ")
+        .send()
+        .unwrap();
+    let status = response.status();
+    let body: Value = response.json().unwrap();
+    assert_eq!(body["error"]["code"], -32700, "{status}: {body}");
+    let typed = stack.call_err(
+        "wait_staging",
+        json!({ "name": "demo", "seq": "1", "timeout": 1 }),
+    );
+    assert!(typed.contains("expected u64"), "{typed}");
+
+    // A malformed request id: refused, nothing written.
+    for tool in ["create_staging", "destroy_staging"] {
+        let error = stack.call_err(tool, json!({ "name": "demo", "request_id": "Bad/Id" }));
+        assert!(error.contains("request id"), "{error}");
+    }
+    assert!(stack.receipts().is_empty());
+
+    // Refused commands: one rejected receipt each, replayed by a retry.
+    let refusals = [
+        ("create_staging", json!({ "name": "Demo" }), "invalid name"),
+        (
+            "create_staging",
+            json!({ "name": "demo", "overrides": ["hello=main", "hello=feature"] }),
+            "twice",
+        ),
+        (
+            "create_staging",
+            json!({ "name": "demo", "overrides": ["hello"] }),
+            "not svc=ref",
+        ),
+        (
+            "create_staging",
+            json!({ "name": "demo", "overrides": ["hello=nowhere"] }),
+            "nowhere",
+        ),
+        (
+            "destroy_staging",
+            json!({ "name": "ghost" }),
+            "no staging named ghost",
+        ),
+    ];
+    for (n, (tool, mut arguments, says)) in refusals.into_iter().enumerate() {
+        let id = format!("refused-{n}");
+        arguments["request_id"] = id.clone().into();
+        let refused = stack.call_err(tool, arguments.clone());
+        assert!(refused.contains(says), "{says:?} not in {refused}");
+        assert_eq!(stack.call_err(tool, arguments), refused);
+        assert_eq!(stack.receipt(&id, "rejected")["refusal"], refused);
+    }
+    let receipts = stack.receipts();
+    assert_eq!(receipts.len(), 5, "{receipts:?}");
+    assert!(!stack.data_dir().join("store/journal").exists());
+    assert_eq!(stack.listed(), Vec::<String>::new());
+
+    // Refused reads: their messages, nothing written.
+    for (tool, arguments) in [
+        ("get_staging", json!({ "name": "ghost" })),
+        ("wait_staging", json!({ "name": "ghost", "seq": 1 })),
+        ("get_staging_logs", json!({ "name": "ghost" })),
+        ("get_staging_logs", json!({ "name": "Ghost", "seq": 2 })),
+    ] {
+        let refused = at_once(tool, || stack.call_err(tool, arguments));
+        assert!(refused.contains("no staging named"), "{tool}: {refused}");
+    }
+    assert_eq!(stack.receipts(), receipts);
+    assert!(!stack.data_dir().join("store/journal").exists());
+}
+
+/// Criteria 8–11: at `limits.stagings: 2` two stagings, one failed, refuse
+/// a third name (naming the limit and both) and admit updates of either; an
+/// admitted destroy frees the place; a destroy that ended failed takes it
+/// again and is named.
+#[test]
+fn the_staging_limit_refuses_a_new_name_and_never_an_update_or_a_destroy() {
+    let stack = Stack::up_vars("limit", &[("SANDCASTLE_STAGINGS", "2")]);
+    let alpha = stack.create("alpha", &[]);
+    let beta = stack.create("beta", &["hello=broken-build"]);
+    stack.ready("alpha", alpha);
+    assert_eq!(stack.wait("beta", beta, 600)["status"], "failed");
+
+    let gamma = json!({ "name": "gamma", "request_id": "gamma-1" });
+    let refused = stack.call_err("create_staging", gamma.clone());
+    for part in ["limits.stagings is 2", "alpha, beta"] {
+        assert!(refused.contains(part), "{part:?} not in {refused}");
+    }
+    assert_eq!(stack.receipt("gamma-1", "rejected")["refusal"], refused);
+    assert_eq!(stack.call_err("create_staging", gamma), refused);
+    assert!(!stack.data_dir().join("store/journal/gamma").exists());
+    assert_eq!(stack.listed(), ["alpha", "beta"]);
+
+    // Updates of either are admitted and run.
+    let fixed = stack.create("beta", &[]);
+    let alpha = stack.create("alpha", &["world=feature"]);
+    stack.ready("beta", fixed);
+    stack.ready("alpha", alpha);
+
+    // An admitted destroy frees beta's place: gamma is admitted. gamma is
+    // made of the `undestroyable` stack (its variable for the create only).
+    let infra = stack.sha_in(INFRA, "main");
+    let destroy = stack.call("destroy_staging", json!({ "name": "beta" }));
+    stack.undestroyable_var(true);
+    let undestroyable = stack.sha_in(INFRA, "undestroyable");
+    stack.git_in(INFRA, &["update-ref", "refs/heads/main", &undestroyable]);
+    let gamma = stack.create("gamma", &[]);
+    let destroyed = stack.wait("beta", destroy["seq"].as_u64().unwrap(), 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    stack.ready("gamma", gamma);
+    stack.git_in(INFRA, &["update-ref", "refs/heads/main", &infra]);
+    stack.undestroyable_var(false);
+
+    // gamma's destroy frees its place while it runs, and takes it again
+    // once it ended failed.
+    let destroy = stack.call("destroy_staging", json!({ "name": "gamma" }));
+    let failed = stack.wait("gamma", destroy["seq"].as_u64().unwrap(), 600);
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    assert_eq!(failed["error"]["step"], "destroy", "{failed:#}");
+    let refused = stack.call_err("create_staging", json!({ "name": "delta" }));
+    assert!(refused.contains("alpha, gamma"), "{refused}");
+    assert!(!stack.data_dir().join("store/journal/delta").exists());
+}
+
+/// Criteria 12 and 13: at limit 1, staging A's destroy in progress frees
+/// its place for B, and a create of A is still admitted (an update) and
+/// supersedes the destroy; of two creates of new names sent at once for
+/// the last place exactly one is admitted, the other refused naming the
+/// winner, and its retry after a place is freed answers that refusal.
+#[test]
+fn at_the_limit_an_update_supersedes_a_destroy_and_one_of_two_creates_wins() {
+    let mut stack = Stack::up_vars("limit-one", &[("SANDCASTLE_STAGINGS", "1")]);
+    let alpha = stack.create("alpha", &[]);
+    stack.ready("alpha", alpha);
+    stack.arm("destroy", "hold 1");
+    let destroy = stack.call("destroy_staging", json!({ "name": "alpha" }))["seq"]
+        .as_u64()
+        .unwrap();
+    stack.hit("destroy", 1);
+    let bravo = stack.create("bravo", &["hello=broken-build"]);
+    let again = stack.create("alpha", &[]);
+    assert_eq!(again, destroy + 1);
+    let replaced = at_once("a wait on the replaced destroy", || {
+        stack.wait_reply("alpha", destroy, 600)
+    });
+    assert_eq!(replaced["superseded_by"], again, "{replaced:#}");
+    stack.release("destroy");
+    stack.ready("alpha", again);
+    assert_eq!(stack.wait("bravo", bravo, 600)["status"], "failed");
+
+    // One place left at limit 3: two new names compete for it.
+    stack.limit("3");
+    let ask = |name: &str| json!({ "name": name, "overrides": ["hello=broken-build"], "request_id": format!("{name}-1") });
+    let (charlie, delta) = std::thread::scope(|scope| {
+        let charlie = scope.spawn(|| stack.rpc("create_staging", ask("charlie")));
+        let delta = scope.spawn(|| stack.rpc("create_staging", ask("delta")));
+        (charlie.join().unwrap(), delta.join().unwrap())
+    });
+    let won = |reply: &Value| reply["result"]["isError"] == false;
+    assert!(won(&charlie) != won(&delta), "{charlie:#}\n{delta:#}");
+    let (winner, loser) = if won(&charlie) {
+        ("charlie", "delta")
+    } else {
+        ("delta", "charlie")
+    };
+    let refused = stack.call_err("create_staging", ask(loser));
+    assert!(
+        refused.contains(&format!("alpha, bravo, {winner}"))
+            || refused.contains(&format!("alpha, {winner}, bravo")),
+        "{refused}"
+    );
+    assert_eq!(
+        stack.receipt(&format!("{loser}-1"), "rejected")["refusal"],
+        refused
+    );
+    assert!(!stack.data_dir().join("store/journal").join(loser).exists());
+    // A place freed: the refused request id still answers its refusal.
+    stack.call("destroy_staging", json!({ "name": "bravo" }));
+    assert_eq!(stack.call_err("create_staging", ask(loser)), refused);
+    let mut names = vec!["alpha", "bravo", winner];
+    names.sort();
+    assert_eq!(stack.listed(), names);
+}
+
+/// Criterion 14: `none` admits what a limit refused; `0` refuses every new
+/// name while updates and destroys of existing stagings work.
+#[test]
+fn no_limit_admits_what_a_limit_refuses_and_zero_admits_no_new_name() {
+    let mut stack = Stack::up_vars("limit-zero", &[("SANDCASTLE_STAGINGS", "1")]);
+    let alpha = stack.create("alpha", &["hello=broken-build"]);
+    assert_eq!(stack.wait("alpha", alpha, 600)["status"], "failed");
+    let bravo = json!({ "name": "bravo", "overrides": ["hello=broken-build"] });
+    let refused = stack.call_err("create_staging", bravo.clone());
+    assert!(refused.contains("limits.stagings is 1"), "{refused}");
+
+    stack.limit("none");
+    let config = std::fs::read_to_string(stack.data_dir().join("config.yaml")).unwrap();
+    assert!(!config.contains("stagings"), "{config}");
+    let bravo = stack.call("create_staging", bravo)["seq"].as_u64().unwrap();
+    assert_eq!(stack.wait("bravo", bravo, 600)["status"], "failed");
+    assert_eq!(stack.listed(), ["alpha", "bravo"]);
+
+    stack.limit("0");
+    let refused = stack.call_err("create_staging", json!({ "name": "charlie" }));
+    assert!(refused.contains("limits.stagings is 0"), "{refused}");
+    let fixed = stack.create("alpha", &[]);
+    stack.ready("alpha", fixed);
+    stack.destroyed("bravo");
+    assert_eq!(stack.listed(), ["alpha"]);
+}
+
+/// Criteria 15–19: a seq never issued is refused at once; a superseded seq
+/// answers at once with the seq the journal records; an older terminal seq
+/// its own status and error; the current seq is waited on until ready; a
+/// destroy's handle answers destroyed, and is refused once the name lives
+/// again.
+#[test]
+fn wait_answers_at_once_when_there_is_nothing_to_wait_for() {
+    let stack = Stack::up("wait");
+    let first = stack.create("demo", &[]);
+    let second = stack.create("demo", &["world=feature"]);
+    let third = stack.create("demo", &[]);
+    assert_eq!((first, second, third), (1, 2, 3));
+    let refused = at_once("seq 99", || {
+        stack.call_err("wait_staging", json!({ "name": "demo", "seq": 99 }))
+    });
+    assert!(refused.contains("never issued seq 99"), "{refused}");
+    for (seq, by) in [(first, second), (second, third)] {
+        let reply = at_once("a superseded seq", || stack.wait_reply("demo", seq, 600));
+        assert_eq!(reply["superseded_by"], by, "{reply:#}");
+        assert_eq!(reply["result"]["seq"], seq, "{reply:#}");
+    }
+    stack.ready("demo", third);
+
+    // The current seq, held in its apply, is waited on until it is ready.
+    stack.arm("apply", "hold 1");
+    let fourth = stack.create("demo", &["world=feature"]);
+    stack.hit("apply", 1);
+    let (sent, waited) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| sent.send(stack.wait_reply("demo", fourth, 600)).unwrap());
+        assert!(waited.recv_timeout(Duration::from_secs(3)).is_err());
+        stack.release("apply");
+        let reply = waited.recv_timeout(Duration::from_secs(590)).unwrap();
+        assert_eq!(reply["result"]["status"], "ready", "{reply:#}");
+        assert_eq!(reply["result"]["seq"], fourth);
+    });
+
+    // Older seqs that ended answer their own outcome, not the newer one's.
+    let broken = stack.create("demo", &["hello=broken-build"]);
+    let failed = stack.wait("demo", broken, 600);
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let fifth = stack.create("demo", &[]);
+    for (seq, status) in [(fourth, "ready"), (broken, "failed")] {
+        let reply = at_once("an older seq", || stack.wait_reply("demo", seq, 600));
+        assert_eq!(reply["superseded_by"], Value::Null, "{reply:#}");
+        assert_eq!(reply["result"]["seq"], seq, "{reply:#}");
+        assert_eq!(reply["result"]["status"], status, "{reply:#}");
+    }
+    let old = stack.wait("demo", broken, 1);
+    assert_eq!(old["error"], failed["error"]);
+    stack.ready("demo", fifth);
+
+    // A destroy's handle answers destroyed; refused once the name lives again.
+    let destroy = stack.call("destroy_staging", json!({ "name": "demo" }))["seq"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(stack.wait("demo", destroy, 600)["status"], "destroyed");
+    stack.create("demo", &[]);
+    for seq in [destroy, third] {
+        let refused = at_once("a seq of an ended life", || {
+            stack.call_err("wait_staging", json!({ "name": "demo", "seq": seq }))
+        });
+        assert!(refused.contains("a destroy ended"), "{refused}");
+    }
+}
+
+/// Criteria 21 and 22: stagings of the milestone-9 build (ready with
+/// superseded seqs, and a broken build) are read, waited on, updated and
+/// destroyed by this build; the old build failure is answered without a
+/// path and its link serves the whole log.
+#[test]
+fn stagings_of_the_milestone_9_build_are_read_waited_on_updated_and_destroyed() {
+    let bin = earlier_binary("build-milestone-9.sh");
+    let mut stack = Stack::up_vars("m9", &[("SANDCASTLE_BIN", &bin)]);
+    let data = stack.data_dir().to_string_lossy().into_owned();
+    let first = stack.create("demo", &[]);
+    let second = stack.create("demo", &["world=feature"]);
+    let third = stack.create("demo", &[]);
+    let broken = stack.create("broken", &["hello=broken-build"]);
+    stack.ready("demo", third);
+    let old = stack.wait("broken", broken, 600);
+    assert_eq!(old["status"], "failed", "{old:#}");
+    let message = old["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&data),
+        "milestone 9 named its log: {message}"
+    );
+
+    stack.vars.remove("SANDCASTLE_BIN");
+    stack.restart_serve();
+    for (seq, by) in [(first, second), (second, third)] {
+        let reply = at_once("a superseded seq", || stack.wait_reply("demo", seq, 600));
+        assert_eq!(reply["superseded_by"], by, "{reply:#}");
+    }
+    assert_eq!(stack.wait("demo", third, 600)["status"], "ready");
+    let error = check_failure(&stack, "broken", broken, "build");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        !message.contains(&data) && !message.contains("; log"),
+        "{message}"
+    );
+    assert!(message.contains("buildx build failed"), "{message}");
+    let logs = stack.logs("broken", Some(broken));
+    for failure in of_kind(&logs, "failed") {
+        assert_eq!(failure["message"], error["message"], "{logs:#}");
+    }
+
+    let update = stack.create("demo", &["world=feature"]);
+    stack.ready("demo", update);
+    let fixed = stack.create("broken", &[]);
+    stack.ready("broken", fixed);
+    let reply = at_once("the old failed seq", || {
+        stack.wait_reply("broken", broken, 600)
+    });
+    assert_eq!(reply["result"]["status"], "failed", "{reply:#}");
+    assert_eq!(reply["result"]["error"]["message"], error["message"]);
+    stack.destroyed("demo");
+    stack.destroyed("broken");
 }

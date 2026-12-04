@@ -530,3 +530,54 @@ issued seq …", "… is destroyed …", "seq … belongs to a life a destroy
 ended …"). No fixture run makes 200 events: the end-to-end test of the
 bound writes events into the Store (through the core's own `append`) while
 a run is held at `build`, then lets it finish.
+
+Agent choices from milestone 10, part 1, not yet confirmed by the owner:
+every refusal and every failure to serve a tool call (a core error, a
+failed blocking task, an answer that does not serialize) is
+`CallToolResult::error` with one text block, the message (`{e:#}`), and
+no structured content; arguments that do not decode stay rmcp's own
+`isError` result ("failed to deserialize parameters: …"). `wait_staging`
+reads the journal off the async workers, like the other tools. The limit:
+a create whose name is new (no journal, or one whose result is
+`destroyed`) takes a place first, after its decision is recorded and
+before its journal write, by one conditional write on the Store key
+`seats/stagings` (`{request id: name}`) that also counts: every journal
+that counts (not `destroyed`, and not a desired `down` still converging)
+and every place another create holds, by name, the new name excluded. At
+the limit the receipt is `rejected` with `<name> is a new staging and
+limits.stagings is <N>: the stagings that count toward it are <a, b>`
+(names sorted; at 0: `… is 0: none is admitted`); otherwise the place is
+written, the journal entered, and the place given back. A place stands
+while its receipt is `received` and has not entered its name's journal
+(each conditional write drops the others), so a create killed between its
+place and its journal keeps it until whoever resumes the receipt (a
+retry, a reconciler pass) carries it on, and a rejected receipt holds
+none. The journal write of a create checks again, in the same conditional
+write, that a name it found live has not become new meanwhile (else it
+takes a place first). A destroy admitted on an already `destroyed` name
+shows `converging` until it ends, so a create in that short window is an
+update. `limits.stagings` is read from the config `serve` (or `sandcastle
+reconcile`) started with. `wait_staging` on a seq other than the current
+one answers at once (or is refused): never issued (0 or above
+`desired.seq`) and a seq of a life a destroy ended (up to `life_ended`)
+are refused; a seq in `journal.superseded` answers `superseded_by` that
+seq with a block of its own seq and status `converging`; else the last
+run of its events (after its last `start`) gives its status (its
+`finished` event) and error (the `failed` event before it); a seq with no
+`finished` event is refused ("the outcome of seq N of <name> is not
+recorded (it ran before milestone 9 kept run events)"). An older seq's
+block holds its name, seq, status and error only (composition and urls
+empty, builds, expires_at and iac null) and `starts` counts its `start`
+events. The current seq answers as before, `superseded_by` always null.
+Paths: the buildx message is `buildx build failed (<exit status>)`, the
+apply's `prepare the stack directory: <cause>`; every failure converge
+records, and every failure answered (the result's `error`, a
+`get_staging_logs` error and its `failed` events), goes through
+`without_paths`: a word starting with `/` with at least two components
+(at the start or after a space, `(`, `[`, `,`, `=` or a quote, up to a
+space, a quote, `)`, `]`, `,`, `;` or `:`, so URLs stay) is shown as
+`<local path>`, and milestone 9's `; log <path>` is dropped whole; stored
+records are not rewritten. The result's `builds.<svc>.log` (a successful
+build's log path) is not a failure message and stays. The e2e test of
+two creates racing for the last place sends them from two threads;
+unit tests race four creates over twenty rounds on the in-memory Store.

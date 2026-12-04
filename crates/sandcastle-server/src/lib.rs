@@ -347,9 +347,12 @@ impl Mcp {
 
     #[tool(
         description = "Wait until the run of a handle's seq is terminal (ready, failed, \
-        destroyed), a newer command replaced it, or the timeout passes. Returns {result: the \
-        current sandcastle-result/v1 block, step, starts, superseded_by: the seq that replaced this \
-        one before it finished, or null}."
+        destroyed) or the timeout passes. Returns {result: the sandcastle-result/v1 block, \
+        step, starts, superseded_by: null}. An older seq answers at once with its own \
+        outcome: superseded_by the seq that replaced it before it finished (result.status \
+        converging), else its terminal status and error; its result carries that seq, status \
+        and error only. Refused at once for a seq never issued, one of a life a destroy ended \
+        and one whose outcome is not recorded (before milestone 9)."
     )]
     async fn wait_staging(
         &self,
@@ -399,8 +402,9 @@ impl Mcp {
         once; wait_staging on its seq returns the sandcastle-result/v1 block (status ready with \
         urls, or failed with error.step, message, excerpt and links to the full log) under \
         `result`; get_staging_logs returns a run's events. Pass a request_id \
-        to make a retry safe. The latest command for a name wins: a wait on a replaced seq \
-        returns at once with superseded_by. destroy_staging tears it down; list_stagings shows \
+        to make a retry safe; a refusal is a tool result with isError and its message. The \
+        latest command for a name wins: a wait on a replaced seq returns at once with \
+        superseded_by. A create of a new name is refused when limits.stagings is reached. destroy_staging tears it down; list_stagings shows \
         the live ones."
 )]
 impl ServerHandler for Mcp {}
