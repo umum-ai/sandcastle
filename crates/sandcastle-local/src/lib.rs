@@ -177,11 +177,19 @@ impl Store for FsStore {
 
     fn delete(&self, dir: &str) -> Result<()> {
         // Nothing writes under `dir` meanwhile (a staging's bundles change
-        // only under its lease), so no key lock is taken.
-        match std::fs::remove_dir_all(self.path(dir)?) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        // only under its lease), so no key lock is taken. One rename takes
+        // every key out of lookup; the removal after it, cut short, is
+        // finished by the next delete of `dir` (`<dir>.deleting` is no key).
+        let path = self.path(dir)?;
+        let gone = sibling(&path, "deleting");
+        let absent = |result: std::io::Result<()>| match result {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
-        }
+        };
+        absent(std::fs::remove_dir_all(&gone))?;
+        absent(std::fs::rename(&path, &gone))?;
+        absent(std::fs::remove_dir_all(&gone))?;
+        Ok(())
     }
 }
 
@@ -538,6 +546,17 @@ mod tests {
         assert_eq!(store.list("bundles/demo").unwrap(), ["bundles/demo/a"]);
         store.delete("bundles/demo").unwrap();
         assert!(!root.join("bundles/demo").exists());
+        // A delete cut short after its rename: lookup sees nothing, the next
+        // delete removes what is left.
+        store.put("bundles/demo/c", b"c", 0).unwrap();
+        let gone = root.join("bundles/demo.deleting");
+        std::fs::rename(root.join("bundles/demo"), &gone).unwrap();
+        std::fs::remove_file(gone.join("c.1")).unwrap();
+        assert_eq!(store.list("bundles").unwrap(), Vec::<String>::new());
+        assert_eq!(store.get("bundles/demo/c").unwrap(), None);
+        store.put("bundles/demo/c", b"again", 0).unwrap();
+        store.delete("bundles/demo").unwrap();
+        assert!(!gone.exists() && !root.join("bundles/demo").exists());
         assert_eq!(store.get("bundles/demo/a").unwrap(), None);
         assert_eq!(store.list("bundles/other").unwrap(), ["bundles/other/a"]);
         assert_eq!(store.put("bundles/demo/a", b"new", 0).unwrap(), 1);

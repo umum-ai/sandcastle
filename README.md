@@ -90,6 +90,9 @@ Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   `bundle.json` (the tfvars and the IaC binary and version), `stack/` (the
   stack's files as applied) and `svc/<service>/` (the modules). The journal
   `$DATA/store/journal/<name>` names them in `bundles: {last_good, pending}`.
+  Destroy removes them by renaming the directory to
+  `$DATA/store/bundles/<name>.deleting` and removing that; one left by a cut
+  destroy is removed when the destroy resumes.
   Destroy runs the pending bundle, else the last good one, unpacked into a
   fresh directory, with the IaC version it names; it reads no branch and no
   working directory.

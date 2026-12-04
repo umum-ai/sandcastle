@@ -49,7 +49,10 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   built from (the context's git tree, Dockerfile, target, build arguments,
   output kind, builder version), never by the commit. `builds/<key>` names either a claim
   (the claimant's execution and attempt, written create-if-absent) or a hit
-  (the image, written only after the build succeeded). A claim is taken over,
+  (the image, written only after the build succeeded), or a failure (a failed
+  build replaces its claim with it by a conditional write; the key is never
+  deleted, so its generation never repeats, and a failure is claimed again
+  like a miss). A claim is taken over,
   by a conditional write, only when the Executor says its execution is dead;
   whoever needs a claimed key waits for it and never builds it twice. The
   local adapter's image digest is the Docker image id (`sha256:…`), the

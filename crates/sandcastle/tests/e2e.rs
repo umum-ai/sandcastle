@@ -349,6 +349,8 @@ impl Stack {
         assert!(!data.join("work").join(name).exists(), "work dir of {name}");
         let bundles = data.join("store/bundles").join(name);
         assert!(!bundles.exists(), "bundle files of {name} in {bundles:?}");
+        let renamed = data.join("store/bundles").join(format!("{name}.deleting"));
+        assert!(!renamed.exists(), "bundle files of {name} in {renamed:?}");
         let journal: Value =
             serde_json::from_slice(&std::fs::read(data.join("store/journal").join(name)).unwrap())
                 .unwrap();
@@ -1944,6 +1946,12 @@ fn a_destroy_cut_short_after_its_cleanup_finishes_and_the_name_lives_again() {
     let leftover = data.join("store/bundles/demo");
     std::fs::create_dir_all(&leftover).unwrap();
     std::fs::write(leftover.join(format!("{digest}.1")), &archive).unwrap();
+    // And a delete cut short after its rename: the namespace out of lookup,
+    // an archive and a key pointing to a removed one still in it.
+    let renamed = data.join("store/bundles/demo.deleting");
+    std::fs::create_dir_all(&renamed).unwrap();
+    std::fs::write(renamed.join(format!("{digest}.1")), &archive).unwrap();
+    std::os::unix::fs::symlink(format!("{digest}.2"), renamed.join(&digest)).unwrap();
     let mut journal = stack.journal("demo");
     let down = journal["desired"]["seq"].clone();
     journal["observed"]["status"] = json!("converging");

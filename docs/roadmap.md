@@ -217,7 +217,10 @@ holding digests. The IaC identity is the binary's file name and the version
 a milestone-4 staging is destroyed from `<work>/<name>/infra/<path>` only
 when its backend file is there; state emptiness is read from the local state
 file's `resources`. `Store::delete` removes a whole namespace (`bundles/<name>`, every file
-in it, also the value file a cut-short delete left behind its key).
+in it, also the value file a cut-short delete left behind its key): it first renames
+`<dir>` to `<dir>.deleting` (no key, since keys hold no `.`), which takes every key out
+of lookup at once, then removes that; a delete cut short after the rename is
+finished by the next delete of the same namespace.
 `tofu apply` is run up to three times, one second apart, when it fails with
 the docker provider's `unable to list Docker images` for a `content digest`
 that is not found (the containerd image
