@@ -19,6 +19,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/instance.sh"
 
 log() { echo "restart-serve: $*" >&2; }
 [ -f "$DATA/config.yaml" ] || { log "no instance $KEY; run stack-up.sh first"; exit 1; }
+# Checked before anything is rewritten; set (also empty) is a value to check.
+STAGINGS=
+if [ -n "${SANDCASTLE_STAGINGS+set}" ]; then
+  STAGINGS="$(stagings_value "$SANDCASTLE_STAGINGS")" ||
+    { log "SANDCASTLE_STAGINGS=$SANDCASTLE_STAGINGS is not a whole number or none"; exit 1; }
+fi
 
 if [ -n "${SANDCASTLE_TTL:-}" ]; then
   check_ttl "$SANDCASTLE_TTL" || { log "SANDCASTLE_TTL=$SANDCASTLE_TTL is not a duration like 90s, 2m, 72h or 3d"; exit 1; }
@@ -27,13 +33,12 @@ if [ -n "${SANDCASTLE_TTL:-}" ]; then
   mv "$DATA/config.yaml.tmp" "$DATA/config.yaml"
   log "limits.ttl is now $SANDCASTLE_TTL"
 fi
-if [ -n "${SANDCASTLE_STAGINGS:-}" ]; then
-  check_stagings "$SANDCASTLE_STAGINGS" || { log "SANDCASTLE_STAGINGS=$SANDCASTLE_STAGINGS is not a whole number or none"; exit 1; }
+if [ -n "$STAGINGS" ]; then
   TTL="$(sed -nE 's/^limits: \{.*ttl: ([^,}]+).*/\1/p' "$DATA/config.yaml")"
   [ -n "$TTL" ] || { log "no limits.ttl in $DATA/config.yaml"; exit 1; }
-  sed -E "s/^limits: .*/$(limits_line "$SANDCASTLE_STAGINGS" "$TTL")/" "$DATA/config.yaml" >"$DATA/config.yaml.tmp"
+  sed -E "s/^limits: .*/$(limits_line "$STAGINGS" "$TTL")/" "$DATA/config.yaml" >"$DATA/config.yaml.tmp"
   mv "$DATA/config.yaml.tmp" "$DATA/config.yaml"
-  log "limits.stagings is now $SANDCASTLE_STAGINGS"
+  log "limits.stagings is now $STAGINGS"
 fi
 
 [ -z "${SANDCASTLE_RELEASE_SOURCE:-}" ] || check_release_source "$SANDCASTLE_RELEASE_SOURCE" ||

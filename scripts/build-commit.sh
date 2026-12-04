@@ -8,6 +8,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COMMIT="${1:?a commit}"
 DIR="${2:?a directory}"
+# Relative to the caller's directory, made absolute: the build runs from $ROOT
+# and the path printed is run from anywhere.
+case "$DIR" in /*) ;; *) DIR="$PWD/$DIR" ;; esac
 BIN="$DIR/target/debug/sandcastle"
 
 log() { echo "build-commit: $*" >&2; }

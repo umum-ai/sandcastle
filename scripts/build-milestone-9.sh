@@ -2,7 +2,8 @@
 # Builds the sandcastle of milestone 9 (commit bf954f1, the base milestone 10
 # started from) outside this checkout and prints the absolute path of its
 # binary; used by the release-upgrade e2e test and by a stand started on it
-# (`SANDCASTLE_BIN="$(./scripts/build-milestone-9.sh)" ./scripts/stack-up.sh`).
+# (`M9="$(./scripts/build-milestone-9.sh)" && SANDCASTLE_BIN="$M9" ./scripts/stack-up.sh`:
+# a failed build starts nothing).
 # Built by build-commit.sh into SANDCASTLE_M9_DIR, default
 # ${XDG_CACHE_HOME:-$HOME/.cache}/sandcastle/milestone-9-bf954f1, once.
 set -euo pipefail

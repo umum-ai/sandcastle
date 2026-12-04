@@ -2489,6 +2489,11 @@ fn the_stand_writes_and_switches_its_staging_limit() {
     for (value, line) in [
         ("2", "limits: {stagings: 2, ttl: 2h}"),
         ("0", "limits: {stagings: 0, ttl: 2h}"),
+        (
+            "18446744073709551615",
+            "limits: {stagings: 18446744073709551615, ttl: 2h}",
+        ),
+        ("007", "limits: {stagings: 7, ttl: 2h}"),
         ("none", "limits: {ttl: 2h}"),
     ] {
         stack
@@ -2499,15 +2504,38 @@ fn the_stand_writes_and_switches_its_staging_limit() {
         assert!(config.contains(&format!("\n{line}\n")), "{config}");
         assert_eq!(stack.list(), json!([]));
     }
-    stack
-        .vars
-        .insert("SANDCASTLE_STAGINGS".into(), "two".into());
-    let refused = stack.run("restart-serve.sh");
-    assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("SANDCASTLE_STAGINGS=two"),
-        "{refused:?}"
-    );
+    // A bad value (the whole value is checked; set but empty is no default)
+    // is refused by both scripts before anything is written or stopped, also
+    // a TTL given with it.
+    let path = stack.data_dir().join("config.yaml");
+    let config = std::fs::read(&path).unwrap();
+    let pid = std::fs::read_to_string(stack.data_dir().join("serve.pid")).unwrap();
+    stack.vars.insert("SANDCASTLE_TTL".into(), "30m".into());
+    for value in ["two", "", "2\ninvalid", "18446744073709551616", "-1"] {
+        stack
+            .vars
+            .insert("SANDCASTLE_STAGINGS".into(), value.into());
+        for script in ["restart-serve.sh", "stack-up.sh"] {
+            let refused = stack.run(script);
+            assert_eq!(
+                refused.status.code(),
+                Some(1),
+                "{script} {value:?}: {refused:?}"
+            );
+            assert!(
+                String::from_utf8_lossy(&refused.stderr).contains(&format!(
+                    "SANDCASTLE_STAGINGS={value} is not a whole number or none"
+                )),
+                "{script} {value:?}: {refused:?}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), config, "{script} {value:?}");
+            let now = std::fs::read_to_string(stack.data_dir().join("serve.pid")).unwrap();
+            assert_eq!(now, pid, "{script} {value:?}");
+        }
+    }
+    stack.vars.remove("SANDCASTLE_STAGINGS");
+    stack.vars.remove("SANDCASTLE_TTL");
+    assert_eq!(stack.list(), json!([]));
 }
 
 #[test]

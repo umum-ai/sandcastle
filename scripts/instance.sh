@@ -24,16 +24,26 @@ check_ttl() {
 }
 DATA="${TMP%/}/sandcastle-stack-$KEY"
 
-# True when $1 is a SANDCASTLE_STAGINGS value: a whole number (0 admits no new
-# name) or `none` (no `stagings` key: no limit).
-check_stagings() {
-  printf '%s' "$1" | grep -Eqx '[0-9]{1,18}|none'
+# Prints the SANDCASTLE_STAGINGS value $1 normalized: `none` (no `stagings`
+# key: no limit), or a whole number in decimal without leading zeros (0 admits
+# no new name) up to 18446744073709551615, the u64 limits.stagings parses.
+# Fails, printing nothing, on anything else: empty, a sign, a newline, larger.
+# Compared as strings, never by Bash's signed 64-bit arithmetic.
+stagings_value() {
+  case "$1" in
+    none) echo none; return 0 ;;
+    "" | *[!0123456789]*) return 1 ;;
+  esac
+  local n="${1#"${1%%[!0]*}"}"
+  n="${n:-0}"
+  [ ${#n} -lt 20 ] || { [ ${#n} -eq 20 ] && ! [[ "$n" > 18446744073709551615 ]]; } || return 1
+  echo "$n"
 }
 
-# The `limits` line of config.yaml for stagings $1 (checked by check_stagings)
-# and ttl $2.
+# The `limits` line of config.yaml for stagings $1 (as stagings_value prints
+# it) and ttl $2.
 limits_line() {
-  if [ "$1" = none ]; then echo "limits: {ttl: $2}"; else echo "limits: {stagings: $((10#$1)), ttl: $2}"; fi
+  if [ "$1" = none ]; then echo "limits: {ttl: $2}"; else echo "limits: {stagings: $1, ttl: $2}"; fi
 }
 
 # True when the pid in file $1 is alive and is one of ours (its command line

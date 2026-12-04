@@ -146,7 +146,9 @@ destroys them from their untouched milestone-8 bundles.
 (no `SANDCASTLE_FIXTURES`); `SANDCASTLE_STAGINGS` (below) writes nothing
 that build does not know. The recipe:
 
-1. `SANDCASTLE_BIN="$(./scripts/build-milestone-9.sh)" EPIC_ID=mine ./scripts/stack-up.sh`;
+1. `M9="$(./scripts/build-milestone-9.sh)" && SANDCASTLE_BIN="$M9" EPIC_ID=mine ./scripts/stack-up.sh`
+   (the `&&` starts nothing when the build fails: an empty `SANDCASTLE_BIN`
+   would start this checkout's build);
 2. create stagings with it (`create_staging`, `wait_staging`): ready ones, a
    failed one, one created three times quickly (seqs 1 and 2 superseded);
 3. `EPIC_ID=mine ./scripts/restart-serve.sh` (no `SANDCASTLE_BIN`) restarts

@@ -53,8 +53,9 @@ cd "$ROOT"
 log() { echo "stack-up: $*" >&2; }
 TTL="${SANDCASTLE_TTL:-72h}"
 check_ttl "$TTL" || { log "SANDCASTLE_TTL=$TTL is not a duration like 90s, 2m, 72h or 3d"; exit 1; }
-STAGINGS="${SANDCASTLE_STAGINGS:-6}"
-check_stagings "$STAGINGS" || { log "SANDCASTLE_STAGINGS=$STAGINGS is not a whole number or none"; exit 1; }
+# Unset only is the default: an empty value is refused like any other bad one.
+STAGINGS="$(stagings_value "${SANDCASTLE_STAGINGS-6}")" ||
+  { log "SANDCASTLE_STAGINGS=${SANDCASTLE_STAGINGS-} is not a whole number or none"; exit 1; }
 SOURCE="${SANDCASTLE_RELEASE_SOURCE:-}"
 [ -z "$SOURCE" ] || check_release_source "$SOURCE" ||
   { log "SANDCASTLE_RELEASE_SOURCE=$SOURCE is not public, fake, unreachable or an http(s) URL"; exit 1; }
