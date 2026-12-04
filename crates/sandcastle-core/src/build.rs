@@ -115,6 +115,7 @@ fn failure(message: impl ToString) -> BuildFailure {
     BuildFailure {
         message: message.to_string(),
         excerpt: String::new(),
+        output: String::new(),
     }
 }
 
@@ -329,6 +330,7 @@ mod tests {
             Err(BuildFailure {
                 message: "no".into(),
                 excerpt: String::new(),
+                output: String::new(),
             })
         });
         assert_eq!(failed.unwrap_err().message, "no");
@@ -375,6 +377,7 @@ mod tests {
             Err(BuildFailure {
                 message: "no".into(),
                 excerpt: String::new(),
+                output: String::new(),
             })
         };
         let stale = Mutex::new(None);

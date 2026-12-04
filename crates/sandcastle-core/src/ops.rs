@@ -12,10 +12,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::config::Config;
+use crate::events;
 use crate::fault;
 use crate::model::{
-    Desired, Handle, Journal, Observed, Op, Pin, Pinned, Receipt, ReceiptState, Reply, ResultBlock,
-    Status,
+    Desired, Failure, Handle, Journal, Observed, Op, Pin, Pinned, Receipt, ReceiptState, Reply,
+    ResultBlock, Status,
 };
 use crate::provider::{Conflict, Executor, Store};
 use crate::reconcile::{self, Action};
@@ -519,6 +520,11 @@ pub(crate) fn enter(
             receipts.insert(j.desired.seq, previous.clone());
         }
         receipts.insert(seq, id.to_string());
+        let jobs = current.as_ref().map(|j| j.jobs.clone()).unwrap_or_default();
+        let destroyed_seq = current
+            .as_ref()
+            .map(Journal::life_ended)
+            .filter(|seq| *seq > 0);
         replaced = current;
         Ok(Some(Journal {
             desired: Desired {
@@ -542,6 +548,8 @@ pub(crate) fn enter(
             watermark: None,
             expires_at,
             release: None,
+            jobs,
+            destroyed_seq,
         }))
     })?;
     let Some(journal) = journal else {
@@ -748,6 +756,76 @@ pub fn status(
 
 pub fn get(store: &dyn Store, config: &Config, name: &str) -> Result<Reply> {
     status(store, config, name, None).map(|(reply, _)| reply)
+}
+
+/// What `get_staging_logs` answers for one seq.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Logs {
+    pub name: String,
+    pub seq: u64,
+    /// The seq's events, in order (none when its run wrote none).
+    pub events: Vec<serde_json::Value>,
+    /// Events dropped to keep the bound.
+    pub dropped: u64,
+    /// The failure of a failed run, with its excerpt and links.
+    pub error: Option<Failure>,
+}
+
+/// The events of `name`'s `seq` (the current seq when `None`). Refused for
+/// a name with no journal, a seq never issued, a destroyed staging and a
+/// seq of a life a destroy ended.
+pub fn logs(store: &dyn Store, name: &str, seq: Option<u64>) -> Result<Logs> {
+    let Some(journal) = load(store, name)? else {
+        bail!("no staging named {name}");
+    };
+    let block = &journal.observed.result;
+    if block.status == Status::Destroyed {
+        bail!("{name} is destroyed: its logs are gone");
+    }
+    let current = journal.desired.seq;
+    let seq = seq.unwrap_or(current);
+    if seq == 0 || seq > current {
+        bail!("{name} was never issued seq {seq}: its seqs are 1 to {current}");
+    }
+    if seq <= journal.life_ended() {
+        bail!("seq {seq} of {name} belongs to a life a destroy ended: its logs are gone");
+    }
+    let log = events::read(store, name, seq)?;
+    let error = if block.seq == seq && block.status == Status::Failed {
+        block.error.clone()
+    } else {
+        let failed = log
+            .events
+            .iter()
+            .any(|e| e["event"] == "finished" && e["status"] == "failed");
+        log.events
+            .iter()
+            .rev()
+            .find(|e| failed && e["event"] == "failed")
+            .and_then(|e| serde_json::from_value(e.clone()).ok())
+    };
+    Ok(Logs {
+        name: name.into(),
+        seq,
+        events: log.events,
+        dropped: log.dropped,
+        error,
+    })
+}
+
+/// The log `log` of `name`'s `seq`, unless that seq was never issued or
+/// belongs to a life a destroy ended (also when it is still stored).
+pub fn log(store: &dyn Store, name: &str, seq: u64, log: &str) -> Result<Option<String>> {
+    if check_name(name).is_err() {
+        return Ok(None);
+    }
+    let Some(journal) = load(store, name)? else {
+        return Ok(None);
+    };
+    if seq == 0 || seq > journal.desired.seq || seq <= journal.life_ended() {
+        return Ok(None);
+    }
+    events::get_log(store, name, seq, log)
 }
 
 /// One live staging as `list` shows it.

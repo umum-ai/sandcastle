@@ -62,6 +62,8 @@ pub struct BuildFailure {
     pub message: String,
     /// The last lines of the build output.
     pub excerpt: String,
+    /// The build's whole output (empty when no build ran).
+    pub output: String,
 }
 
 pub trait Builder: Send + Sync {
@@ -96,8 +98,28 @@ pub trait StateBackend: Send + Sync {
     fn remove(&self, prefix: &str) -> Result<()>;
 }
 
+/// The migration jobs a stack creates inside a staging (its output
+/// `sandcastle.migrate`): run by converge after apply, in order, one at a
+/// time. A job runs in the staging, not as a child of converge, so it
+/// outlives a killed execution. An adapter acts only on a job carrying both
+/// labels of the staging (its name and the owning instance's key).
+pub trait Jobs: Send + Sync {
+    /// Starts job `job` of staging `name`; fails when the staging has no
+    /// such job.
+    fn start(&self, name: &str, job: &str) -> Result<()>;
+    /// True while job `job` of staging `name` runs; false when it does not
+    /// run or does not exist.
+    fn running(&self, name: &str, job: &str) -> Result<bool>;
+    /// Waits for the end of the job's current (or last) run; its exit code.
+    fn wait(&self, name: &str, job: &str) -> Result<i64>;
+    /// The whole output of the job's current (or last) run, never of an
+    /// earlier run.
+    fn log(&self, name: &str, job: &str) -> Result<String>;
+}
+
 /// Teardown verification: what still carries the staging's labels (its name
-/// and the owning instance's key).
+/// and the owning instance's key), of every kind of resource the adapter
+/// creates (locally: containers and volumes).
 pub trait Inventory: Send + Sync {
     fn labelled(&self, name: &str) -> Result<Vec<String>>;
 }

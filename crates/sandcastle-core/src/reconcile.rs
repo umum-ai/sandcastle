@@ -6,8 +6,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use sandcastle_github::GitHub;
+use serde_json::json;
 
 use crate::config::Config;
+use crate::events;
 use crate::fault;
 use crate::model::{Failure, Handle, Journal, Lease, ReceiptState, Status};
 use crate::ops::{self, Refusal};
@@ -103,6 +105,22 @@ pub fn start(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<O
                 name: name.into(),
                 seq,
             };
+            // The seq's log keeps the failure recorded here, like a run's own.
+            let block = &journal.observed.result;
+            events::append(
+                store,
+                name,
+                seq,
+                "failed",
+                serde_json::to_value(&block.error)?,
+            )?;
+            events::append(
+                store,
+                name,
+                seq,
+                "finished",
+                json!({ "status": block.status }),
+            )?;
             let receipt = journal.desired.receipt.as_deref().unwrap_or_default();
             ops::mark_done(store, receipt, &handle)?;
         }
@@ -291,6 +309,12 @@ pub fn pass(
     }
     for key in store.list("journal")? {
         let name = key.trim_start_matches("journal/");
+        // Finishes the removal of the logs of an ended life cut short.
+        let purged = ops::load(store, name)
+            .and_then(|j| j.map_or(Ok(()), |j| events::purge(store, name, j.life_ended())));
+        if let Err(e) = purged {
+            report.errors.push(format!("{name}: logs: {e:#}"));
+        }
         match start(store, executor, name) {
             Ok(Some(action)) => report.action(name, action),
             Ok(None) => {}

@@ -179,18 +179,43 @@ impl Store for FsStore {
 
     fn delete(&self, dir: &str) -> Result<()> {
         // Nothing writes under `dir` meanwhile (a staging's bundles change
-        // only under its lease), so no key lock is taken. One rename takes
-        // every key out of lookup; the removal after it, cut short, is
-        // finished by the next delete of `dir` (`<dir>.deleting` is no key).
+        // only under its lease, the logs of an ended life no more at all),
+        // so no key lock is taken. One rename takes every key out of
+        // lookup; the removal after it, cut short, is finished by the next
+        // delete of `dir` (`<dir>.deleting` is no key).
         let path = self.path(dir)?;
         let gone = sibling(&path, "deleting");
         let absent = |result: std::io::Result<()>| match result {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         };
+        // `dir` may be a key itself: its link goes first (out of lookup),
+        // then its side files below.
+        if path.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            absent(std::fs::remove_file(&path))?;
+        }
         absent(std::fs::remove_dir_all(&gone))?;
         absent(std::fs::rename(&path, &gone))?;
         absent(std::fs::remove_dir_all(&gone))?;
+        // The side files of a key `dir` (`<key>.<generation>`, `.lock`,
+        // `.gen`), also those a delete cut short left behind.
+        let (Some(parent), Some(part)) = (path.parent(), path.file_name()) else {
+            return Ok(());
+        };
+        let prefix = format!("{}.", part.to_string_lossy());
+        let entries = match std::fs::read_dir(parent) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(&prefix)
+                && !entry.file_type()?.is_dir()
+            {
+                absent(std::fs::remove_file(entry.path()))?;
+            }
+        }
         Ok(())
     }
 }
@@ -337,6 +362,7 @@ impl Builder for BuildxBuilder {
         let cannot = |e: std::io::Error| BuildFailure {
             message: format!("cannot run {}: {e}", self.binary),
             excerpt: String::new(),
+            output: String::new(),
         };
         if let Some(dir) = request.log.parent() {
             std::fs::create_dir_all(dir).map_err(cannot)?;
@@ -373,7 +399,8 @@ impl Builder for BuildxBuilder {
         sandcastle_core::fault::point("build", Some(child.id()));
         let status = child.wait().map_err(cannot)?;
         let output = std::fs::read(&request.log).unwrap_or_default();
-        let excerpt = sandcastle_iac::tail(&String::from_utf8_lossy(&output), BUILD_EXCERPT_LINES);
+        let output = String::from_utf8_lossy(&output).into_owned();
+        let excerpt = sandcastle_iac::tail(&output, BUILD_EXCERPT_LINES);
         if !status.success() {
             return Err(BuildFailure {
                 message: format!(
@@ -381,6 +408,7 @@ impl Builder for BuildxBuilder {
                     request.log.display()
                 ),
                 excerpt,
+                output,
             });
         }
         if let Some(dir) = &request.export {
@@ -391,6 +419,7 @@ impl Builder for BuildxBuilder {
             .map_err(|e| BuildFailure {
                 message: format!("buildx wrote no image id: {e}"),
                 excerpt,
+                output,
             })
     }
 }
@@ -655,7 +684,7 @@ impl StateBackend for LocalState {
     }
 }
 
-/// Containers of this instance labelled with a staging's name.
+/// Containers and volumes of this instance labelled with a staging's name.
 pub struct DockerInventory {
     pub instance: String,
 }
@@ -678,6 +707,34 @@ pub fn docker(args: &[&str]) -> Result<String> {
 
 impl Inventory for DockerInventory {
     fn labelled(&self, name: &str) -> Result<Vec<String>> {
+        let staging = format!("label=sandcastle={name}");
+        let instance = format!("label={INSTANCE_LABEL}={}", self.instance);
+        let filters = ["--filter", &staging, "--filter", &instance];
+        let containers =
+            docker(&[&["ps", "-a"], &filters[..], &["--format", "{{.Names}}"]].concat())?;
+        let volumes =
+            docker(&[&["volume", "ls"], &filters[..], &["--format", "{{.Name}}"]].concat())?;
+        Ok(containers
+            .lines()
+            .map(String::from)
+            .chain(volumes.lines().map(|volume| format!("volume {volume}")))
+            .collect())
+    }
+}
+
+/// Migration jobs (PRD §7.3 step 6) on the local Docker daemon: a job is a
+/// container the stack created (and did not start), named as the stack's
+/// `sandcastle.migrate` lists it and carrying both labels of the staging
+/// (`sandcastle=<name>` and this instance's key); no other container is
+/// ever acted on. It runs in the daemon, outside any converge's process
+/// group: `docker start` returns at once, `docker wait` waits for its end.
+pub struct DockerJobs {
+    pub instance: String,
+}
+
+impl DockerJobs {
+    /// The id of the job's container, which must carry both labels.
+    fn container(&self, name: &str, job: &str) -> Result<Option<String>> {
         let out = docker(&[
             "ps",
             "-a",
@@ -686,9 +743,66 @@ impl Inventory for DockerInventory {
             "--filter",
             &format!("label={INSTANCE_LABEL}={}", self.instance),
             "--format",
-            "{{.Names}}",
+            "{{.ID}} {{.Names}}",
         ])?;
-        Ok(out.lines().map(String::from).collect())
+        Ok(out.lines().find_map(|line| {
+            let (id, names) = line.split_once(' ')?;
+            names.split(',').any(|n| n == job).then(|| id.to_string())
+        }))
+    }
+
+    fn require(&self, name: &str, job: &str) -> Result<String> {
+        self.container(name, job)?.with_context(|| {
+            format!(
+                "no container {job} labelled sandcastle={name} and {INSTANCE_LABEL}={}",
+                self.instance
+            )
+        })
+    }
+}
+
+impl sandcastle_core::provider::Jobs for DockerJobs {
+    fn start(&self, name: &str, job: &str) -> Result<()> {
+        docker(&["start", &self.require(name, job)?])?;
+        Ok(())
+    }
+
+    fn running(&self, name: &str, job: &str) -> Result<bool> {
+        let Some(id) = self.container(name, job)? else {
+            return Ok(false);
+        };
+        Ok(docker(&["inspect", "--format", "{{.State.Running}}", &id])?.trim() == "true")
+    }
+
+    fn wait(&self, name: &str, job: &str) -> Result<i64> {
+        let out = docker(&["wait", &self.require(name, job)?])?;
+        out.trim()
+            .parse()
+            .with_context(|| format!("docker wait {job} answered {out:?}"))
+    }
+
+    fn log(&self, name: &str, job: &str) -> Result<String> {
+        let id = self.require(name, job)?;
+        // Only the current run's output: earlier runs of the same container
+        // logged before it started.
+        let started = docker(&["inspect", "--format", "{{.State.StartedAt}}", &id])?;
+        let output = Command::new("docker")
+            .args(["logs", "--since", started.trim(), &id])
+            .output()
+            .context("run docker logs")?;
+        if !output.status.success() {
+            bail!(
+                "docker logs {job} failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        // The fixture's jobs write everything to stdout; a job's stderr
+        // follows its stdout here (their interleaving is lost).
+        Ok(format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
     }
 }
 
@@ -897,6 +1011,31 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_key_is_gone_with_its_side_files_and_nothing_else() {
+        let root = std::env::temp_dir().join(format!("sandcastle-delkey-{}", std::process::id()));
+        let store = FsStore::new(root.clone());
+        store.put("events/demo/1", b"one", 0).unwrap();
+        store.put("events/demo/1", b"two", 1).unwrap();
+        store.put("events/demo/11", b"eleven", 0).unwrap();
+        store.delete("events/demo/1").unwrap();
+        assert_eq!(store.get("events/demo/1").unwrap(), None);
+        assert_eq!(store.list("events/demo").unwrap(), ["events/demo/11"]);
+        let left: Vec<String> = std::fs::read_dir(root.join("events/demo"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("1."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        // A delete cut short after the link went: the next one removes the rest.
+        store.put("events/demo/2", b"x", 0).unwrap();
+        std::fs::remove_file(root.join("events/demo/2")).unwrap();
+        store.delete("events/demo/2").unwrap();
+        assert!(!root.join("events/demo/2.1").exists());
+        assert_eq!(store.put("events/demo/2", b"again", 0).unwrap(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn local_state_is_empty_without_resources_and_removed() {
         let root = std::env::temp_dir().join(format!("sandcastle-state-{}", std::process::id()));
         let state = LocalState { root: root.clone() };
@@ -1060,6 +1199,8 @@ mod tests {
             watermark: None,
             expires_at: None,
             release: None,
+            jobs: Vec::new(),
+            destroyed_seq: None,
         };
         sandcastle_core::ops::update(&store, "demo", |_| Ok(Some(journal.clone()))).unwrap();
         // A real child that exits at once, as one whose config does not load.

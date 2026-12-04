@@ -5,6 +5,7 @@ pub mod build;
 pub mod bundle;
 pub mod config;
 pub mod converge;
+pub mod events;
 pub mod fault;
 pub mod model;
 pub mod ops;

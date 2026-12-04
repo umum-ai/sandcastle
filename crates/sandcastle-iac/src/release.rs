@@ -167,6 +167,7 @@ impl Tofu {
         let failed = |cause: String| Failure {
             message: format!("tofu {version}: {cause}"),
             excerpt: String::new(),
+            output: String::new(),
         };
         check_version(version).map_err(failed)?;
         let dir = cache.join(version);

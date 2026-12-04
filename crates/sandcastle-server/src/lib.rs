@@ -1,17 +1,20 @@
-//! `serve`: `/v1/health` and the MCP server at `/mcp` (rmcp, streamable HTTP,
-//! stateless) behind a bearer-token check. No staging state lives here: every
-//! tool writes to or reads from the Store; create and destroy are admitted
-//! (receipt, refs pinned, journal) before they answer.
+//! `serve`: `/v1/health`, the MCP server at `/mcp` (rmcp, streamable HTTP,
+//! stateless) and the full logs failures link (`/v1/logs/<name>/<seq>/<log>`,
+//! plain text), both behind a bearer-token check. No staging state lives
+//! here: every tool writes to or reads from the Store; create and destroy
+//! are admitted (receipt, refs pinned, journal) before they answer.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{Path, Request, State};
+use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use rmcp::transport::streamable_http_server::{
@@ -57,6 +60,7 @@ pub async fn serve(listener: tokio::net::TcpListener, app: Arc<App>) -> std::io:
 }
 
 pub fn router(app: Arc<App>) -> Router {
+    let logs = app.clone();
     let mcp = StreamableHttpService::new(
         {
             let app = app.clone();
@@ -69,11 +73,66 @@ pub fn router(app: Arc<App>) -> Router {
     );
     Router::new()
         .route_service("/mcp", mcp)
+        .route(
+            "/v1/logs/{name}/{seq}/{log}",
+            get(move |Path((name, seq, log)): Path<(String, u64, String)>| {
+                let app = logs.clone();
+                async move { full_log(app, name, seq, log).await }
+            }),
+        )
         .route_layer(middleware::from_fn_with_state(app, require_token))
         .route(
             "/v1/health",
             get(|| async { axum::Json(serde_json::json!({"status": "ok"})) }),
         )
+}
+
+/// The full log a failure links, as text; 404 when the seq was never issued,
+/// belongs to a life a destroy ended (the staging's or an earlier one) or
+/// kept no such log.
+async fn full_log(app: Arc<App>, name: String, seq: u64, log: String) -> Response {
+    let found = tokio::task::spawn_blocking(move || ops::log(app.store.as_ref(), &name, seq, &log))
+        .await
+        .map_err(anyhow::Error::from)
+        .and_then(|found| found);
+    match found {
+        Ok(Some(text)) => {
+            ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response()
+        }
+        Ok(None) => (StatusCode::NOT_FOUND, "no such log\n").into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}\n")).into_response(),
+    }
+}
+
+/// The base URL the caller reached `serve` at (its `Host` header).
+fn base(parts: &Parts) -> Option<String> {
+    let host = parts.headers.get(header::HOST)?.to_str().ok()?;
+    Some(format!("http://{host}"))
+}
+
+/// Renders every `links` entry kept as a path absolute for `base`.
+fn absolute(value: &mut serde_json::Value, base: Option<&str>) {
+    let Some(base) = base else {
+        return;
+    };
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                match (key.as_str(), value) {
+                    ("links", serde_json::Value::Array(links)) => {
+                        for link in links {
+                            if let Some(path) = link.as_str().filter(|l| l.starts_with('/')) {
+                                *link = format!("{base}{path}").into();
+                            }
+                        }
+                    }
+                    (_, value) => absolute(value, Some(base)),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| absolute(v, Some(base))),
+        _ => {}
+    }
 }
 
 /// Constant-time comparison of two byte strings.
@@ -131,6 +190,14 @@ struct NameArgs {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct LogsArgs {
+    /// Staging name.
+    name: String,
+    /// The seq whose run to read; the staging's current seq when absent.
+    seq: Option<u64>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct WaitArgs {
     /// Staging name.
     name: String,
@@ -144,10 +211,12 @@ fn invalid(e: anyhow::Error) -> ErrorData {
     ErrorData::invalid_params(format!("{e:#}"), None)
 }
 
-fn structured(value: impl serde::Serialize) -> Result<CallToolResult, ErrorData> {
-    serde_json::to_value(value)
-        .map(CallToolResult::structured)
-        .map_err(|e| ErrorData::internal_error(e.to_string(), None))
+/// The structured answer, its links absolute for `base`.
+fn rendered(value: impl serde::Serialize, base: Option<&str>) -> Result<CallToolResult, ErrorData> {
+    let mut value =
+        serde_json::to_value(value).map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+    absolute(&mut value, base);
+    Ok(CallToolResult::structured(value))
 }
 
 #[tool_router]
@@ -161,12 +230,21 @@ impl Mcp {
         &self,
         op: impl FnOnce(&App) -> anyhow::Result<T> + Send + 'static,
     ) -> Result<CallToolResult, ErrorData> {
+        self.blocking_at(None, op).await
+    }
+
+    /// As `blocking`, its links rendered absolute for `base`.
+    async fn blocking_at<T: serde::Serialize + Send + 'static>(
+        &self,
+        base: Option<String>,
+        op: impl FnOnce(&App) -> anyhow::Result<T> + Send + 'static,
+    ) -> Result<CallToolResult, ErrorData> {
         let app = self.app.clone();
         let value = tokio::task::spawn_blocking(move || op(&app))
             .await
             .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
             .map_err(invalid)?;
-        structured(value)
+        rendered(value, base.as_deref())
     }
 
     fn request(&self, id: Option<String>, name: String, overrides: Vec<String>) -> ops::Request {
@@ -231,10 +309,33 @@ impl Mcp {
     )]
     async fn get_staging(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<NameArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.blocking(move |app| ops::get(app.store.as_ref(), &app.config, &args.name))
-            .await
+        self.blocking_at(base(&parts), move |app| {
+            ops::get(app.store.as_ref(), &app.config, &args.name)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "The events of one run of a staging: {name, seq, events: [{at, event, \
+        ...}] in order (steps started and finished, builds, the IaC binary and version, \
+        migration jobs, probes, failures), dropped: events dropped past the bound, error: \
+        {step, message, excerpt, links} of a failed run or null}. seq defaults to the current \
+        one. links are URLs of the failing tool's full log on this server, opened with the \
+        same Authorization: Bearer header as /mcp. Refused for an unknown name, a seq never \
+        issued, a destroyed staging and a seq of a life a destroy ended."
+    )]
+    async fn get_staging_logs(
+        &self,
+        Extension(parts): Extension<Parts>,
+        Parameters(args): Parameters<LogsArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.blocking_at(base(&parts), move |app| {
+            ops::logs(app.store.as_ref(), &args.name, args.seq)
+        })
+        .await
     }
 
     #[tool(
@@ -245,6 +346,7 @@ impl Mcp {
     )]
     async fn wait_staging(
         &self,
+        Extension(parts): Extension<Parts>,
         Parameters(args): Parameters<WaitArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let timeout = args
@@ -261,7 +363,7 @@ impl Mcp {
             )
             .map_err(invalid)?;
             if over || tokio::time::Instant::now() >= deadline {
-                return structured(reply);
+                return rendered(reply, base(&parts).as_deref());
             }
             tokio::time::sleep(POLL.min(deadline - tokio::time::Instant::now())).await;
         }
@@ -284,7 +386,8 @@ impl Mcp {
     name = "sandcastle",
     instructions = "Sandcastle creates throwaway stagings. create_staging returns a handle at \
         once; wait_staging on its seq returns the sandcastle-result/v1 block (status ready with \
-        urls, or failed with error.step, message and excerpt) under `result`. Pass a request_id \
+        urls, or failed with error.step, message, excerpt and links to the full log) under \
+        `result`; get_staging_logs returns a run's events. Pass a request_id \
         to make a retry safe. The latest command for a name wins: a wait on a replaced seq \
         returns at once with superseded_by. destroy_staging tears it down; list_stagings shows \
         the live ones."
@@ -293,6 +396,20 @@ impl ServerHandler for Mcp {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn links_kept_as_paths_are_rendered_absolute() {
+        let mut value = serde_json::json!({
+            "result": {"error": {"links": ["/v1/logs/demo/2/apply"]}},
+            "events": [{"event": "failed", "links": ["/v1/logs/demo/2/apply", "http://x/y"]}],
+        });
+        super::absolute(&mut value, Some("http://127.0.0.1:9"));
+        assert_eq!(
+            value["result"]["error"]["links"][0],
+            "http://127.0.0.1:9/v1/logs/demo/2/apply"
+        );
+        assert_eq!(value["events"][0]["links"][1], "http://x/y");
+    }
+
     #[test]
     fn same_compares_bytes() {
         assert!(super::same(b"abc", b"abc"));

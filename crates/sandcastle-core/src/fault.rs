@@ -22,7 +22,9 @@
 //! `exported` (an `assets` build's files exported, their push not started),
 //! `pushed` (the registry accepted the artifact, its hit not yet written),
 //! `pull` (an asset artifact pulled halfway: its first file unpacked, before
-//! apply or destroy) and `probe` (converge).
+//! apply or destroy), `migrate` (a migration job started and running, not
+//! yet waited for: hit once per job, in the stack's order) and `probe`
+//! (converge).
 
 use std::path::Path;
 

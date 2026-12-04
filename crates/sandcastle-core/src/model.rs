@@ -33,7 +33,10 @@ pub struct Failure {
     pub step: String,
     pub message: String,
     pub excerpt: Option<String>,
-    /// Later milestone: always null.
+    /// The full logs of the failing tool on `serve` (milestone 9). The
+    /// journal keeps them as paths (`/v1/logs/<name>/<seq>/<log>`); an
+    /// answer renders them absolute for the address the caller used. Null
+    /// where no tool output was kept.
     pub links: Option<Vec<String>>,
 }
 
@@ -185,6 +188,16 @@ pub struct Journal {
     /// ([`crate::ops::load_stamped`]).
     pub expires_at: Option<String>,
     pub release: Option<Value>,
+    /// The migration jobs (`sandcastle.migrate`) of the stack last applied,
+    /// in order, recorded before they run: what a later execution waits for
+    /// when it finds one still running (milestone 9; empty before).
+    #[serde(default)]
+    pub jobs: Vec<String>,
+    /// The last seq of the life the latest destroy ended, recorded by the
+    /// write of `destroyed`: every seq up to it has no events or logs,
+    /// whatever is still stored (milestone 9; absent before).
+    #[serde(default)]
+    pub destroyed_seq: Option<u64>,
 }
 
 impl Serialize for Journal {
@@ -233,6 +246,8 @@ impl<'de> Deserialize<'de> for Journal {
             watermark: None,
             expires_at: None,
             release: None,
+            jobs: Vec::new(),
+            destroyed_seq: None,
         })
     }
 }
@@ -242,6 +257,15 @@ impl Journal {
     pub fn needs_work(&self) -> bool {
         let block = &self.observed.result;
         !(block.seq == self.desired.seq && block.status.is_terminal())
+    }
+
+    /// The last seq of a life a destroy ended (0: none): seqs up to it have
+    /// no logs. A staging destroyed before milestone 9 recorded none; its
+    /// `destroyed` result names it.
+    pub fn life_ended(&self) -> u64 {
+        let block = &self.observed.result;
+        let destroyed = (block.status == Status::Destroyed).then_some(block.seq);
+        self.destroyed_seq.max(destroyed).unwrap_or(0)
     }
 
     /// The seq at which the receipt `id` entered this journal, if it did.

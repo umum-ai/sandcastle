@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 pub struct Failure {
     pub message: String,
     pub excerpt: String,
+    /// The failed run's whole output (empty where no tool ran).
+    pub output: String,
 }
 
 #[derive(Clone)]
@@ -135,6 +137,7 @@ impl Tofu {
             Some((version, dir)) => release::verify(dir).map_err(|cause| Failure {
                 message: format!("tofu {version}: {cause}"),
                 excerpt: String::new(),
+                output: String::new(),
             }),
             None => Ok(()),
         }
@@ -158,6 +161,7 @@ impl Tofu {
             .map_err(|e| Failure {
                 message: format!("cannot run {}: {e}", self.binary),
                 excerpt: String::new(),
+                output: String::new(),
             })?;
         let text = String::from_utf8_lossy(&output.stdout);
         serde_json::from_str::<Value>(&text)
@@ -166,6 +170,7 @@ impl Tofu {
             .ok_or_else(|| Failure {
                 message: format!("{} version -json reported no version", self.binary),
                 excerpt: tail(&text, EXCERPT_LINES),
+                output: text.to_string(),
             })
     }
 
@@ -207,6 +212,7 @@ impl Tofu {
         serde_json::from_str(&output).map_err(|e| Failure {
             message: format!("the stack's `sandcastle` output is not JSON: {e}"),
             excerpt: tail(&output, EXCERPT_LINES),
+            output: output.clone(),
         })
     }
 
@@ -232,6 +238,7 @@ impl Tofu {
         let cannot = |e: std::io::Error| Failure {
             message: format!("cannot run {}: {e}", self.binary),
             excerpt: String::new(),
+            output: String::new(),
         };
         self.check()?;
         let child = Command::new(&self.binary)
@@ -259,6 +266,7 @@ impl Tofu {
         Err(Failure {
             message: format!("tofu {} failed ({})", args[0], output.status),
             excerpt: tail(&all, EXCERPT_LINES),
+            output: all,
         })
     }
 }
@@ -276,6 +284,7 @@ mod tests {
         let failure = |excerpt: &str| super::Failure {
             message: "tofu apply failed".into(),
             excerpt: excerpt.into(),
+            output: excerpt.into(),
         };
         assert!(super::transient(&failure(
             "Error: Unable to create container with image sha256:93: unable to list Docker \

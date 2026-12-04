@@ -33,7 +33,7 @@ use sandcastle_core::converge::Converge;
 use sandcastle_github::GitHub;
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
-    BuildxBuilder, ChildExecutor, DockerInventory, FsStore, LocalRegistry, LocalState,
+    BuildxBuilder, ChildExecutor, DockerInventory, DockerJobs, FsStore, LocalRegistry, LocalState,
 };
 
 #[derive(Parser)]
@@ -323,6 +323,9 @@ fn converge(instance: &Instance, name: &str, seq: u64, execution: &str) -> Resul
         // asset artifact is pushed or pulled: an image-only run needs none.
         registry: &LocalRegistry {
             data_dir: instance.data_dir.clone(),
+        },
+        jobs: &DockerJobs {
+            instance: instance.instance.clone(),
         },
         iac_cache: instance.data_dir.join("iac-cache"),
         tofu: &Tofu::from_env()?.on_spawn(sandcastle_core::fault::point),

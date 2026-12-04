@@ -1,8 +1,10 @@
 //! One converge execution for one staging (PRD §7.3, steps of this
 //! milestone): build (through the build index; an `assets` output is pushed
-//! to the Registry) → pull the assets → bundle → apply → probe for `up`;
-//! destroy (from the bundle, its assets pulled again) → verify → clean up
-//! for `down`.
+//! to the Registry) → pull the assets → bundle → apply → migrate (the
+//! stack's jobs, in order) → probe for `up`; destroy (from the bundle, its
+//! assets pulled again) → verify → clean up for `down`. Each seq's run
+//! appends its events to the Store, and keeps the whole output of a tool
+//! that failed there, linked from its failure ([`crate::events`]).
 //! It holds the staging's lease, re-reads the journal between steps and
 //! restarts from the top on a newer desired seq; the latest command wins.
 
@@ -19,15 +21,19 @@ use serde_json::{Value, json};
 use crate::build::{self, Index};
 use crate::bundle::{self, Iac, Meta};
 use crate::config::{Config, Output};
+use crate::events;
 use crate::fault;
 use crate::model::{Bundles, Desired, Failure, Handle, Journal, Observed, Op, ResultBlock, Status};
 use crate::ops;
 use crate::provider::{
-    BuildFailure, BuildRequest, Builder, Conflict, Executor, Inventory, Registry, StateBackend,
-    Store,
+    BuildFailure, BuildRequest, Builder, Conflict, Executor, Inventory, Jobs, Registry,
+    StateBackend, Store,
 };
 
 const PROBE_DEADLINE: Duration = Duration::from_secs(120);
+/// The lines of a migration job's output, or of a probe's last answer, a
+/// failure's excerpt keeps.
+const EXCERPT_LINES: usize = 20;
 
 pub struct Converge<'a> {
     pub store: &'a dyn Store,
@@ -47,6 +53,8 @@ pub struct Converge<'a> {
     /// The instance's OCI registry of asset artifacts (PRD §8), used only
     /// by a step that pushes or pulls one.
     pub registry: &'a dyn Registry,
+    /// The migration jobs the stack creates inside a staging.
+    pub jobs: &'a dyn Jobs,
     /// The IaC cache: `<version>/` per verified release.
     pub iac_cache: PathBuf,
     /// Scratch space: `<work>/<name>` holds a staging's checkouts and the
@@ -131,12 +139,21 @@ pub(crate) fn record(
                 } else {
                     journal.lease.clone()
                 },
-                // A destroyed staging has no bundle left to name, and no expiry.
+                // A destroyed staging has no bundle left to name, and no
+                // expiry; the life it ended has no logs from now on.
                 bundles: match block.status {
                     Status::Destroyed => None,
                     _ => journal.bundles.clone(),
                 },
                 expires_at: expires_at(block.status, &journal),
+                jobs: match block.status {
+                    Status::Destroyed => Vec::new(),
+                    _ => journal.jobs.clone(),
+                },
+                destroyed_seq: match block.status {
+                    Status::Destroyed => Some(block.seq),
+                    _ => journal.destroyed_seq,
+                },
                 ..journal
             }))
     })?;
@@ -173,11 +190,17 @@ fn set_bundles(
 impl Converge<'_> {
     /// Runs as execution `me`, whose start was reserved in the journal.
     pub fn run(&self, name: &str, me: &str) -> Result<()> {
+        let mut purged = false;
         loop {
             let Some(journal) = take(self.store, name, me)? else {
                 eprintln!("converge {name}: the lease is not {me}'s, or nothing is left to do");
                 return Ok(());
             };
+            // Finishes the removal of the logs of an ended life cut short.
+            if !purged {
+                events::purge(self.store, name, journal.life_ended())?;
+                purged = true;
+            }
             let desired = journal.desired.clone();
             let handle = Handle {
                 name: name.into(),
@@ -190,21 +213,35 @@ impl Converge<'_> {
             let mut block = journal.observed.result.clone();
             // Named again once this command's IaC runs (result `iac`).
             block.iac = None;
+            self.event(
+                &block,
+                "start",
+                json!({ "start": journal.observed.starts, "execution": me, "op": desired.op }),
+            );
             let outcome = match desired.op {
-                Op::Up => self.up(name, me, &desired, &mut block),
+                Op::Up => self.up(name, me, &desired, &journal.jobs, &mut block),
                 Op::Down => self.down(name, me, &mut block),
             };
-            if let Err(Stop::Failed(failure)) = outcome {
+            if let Err(Stop::Failed(mut failure)) = outcome {
+                failure.excerpt = failure.excerpt.as_deref().map(events::bounded);
+                self.event(&block, "failed", serde_json::to_value(&failure)?);
                 block.status = Status::Failed;
                 block.error = Some(failure);
             }
             let receipt = desired.receipt.as_deref().unwrap_or_default();
             if block.status.is_terminal() && record(self.store, me, &block, None, true)? {
+                if block.status == Status::Destroyed {
+                    // The life is ended: its seqs have no logs from now on.
+                    events::purge(self.store, name, block.seq)?;
+                } else {
+                    self.event(&block, "finished", json!({ "status": block.status }));
+                }
                 return ops::mark_done(self.store, receipt, &handle);
             }
             let now = ops::load(self.store, name)?.context("the journal vanished")?;
             if now.desired.seq > desired.seq {
                 eprintln!("converge {name}: seq {} was superseded", desired.seq);
+                self.event(&block, "superseded", json!({ "by": now.desired.seq }));
                 ops::mark_superseded(self.store, receipt, &handle, desired.seq + 1)?;
             }
         }
@@ -224,11 +261,51 @@ impl Converge<'_> {
             Ok(false) => return Err(Stop::Superseded),
             Err(e) => return Err(fail(step, format!("cannot record progress: {e:#}"), None).into()),
         }
+        self.event(block, "step-started", json!({ "step": step }));
         let started = Instant::now();
         let outcome = body(block);
         let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
         block.phases.insert(step.into(), Some(seconds));
+        let result = if outcome.is_ok() { "ok" } else { "failed" };
+        self.event(
+            block,
+            "step-finished",
+            json!({ "step": step, "seconds": seconds, "outcome": result }),
+        );
         outcome.map_err(Stop::Failed)
+    }
+
+    /// Appends an event to the seq of `block`; a failure to is logged, not
+    /// fatal (the run itself goes on).
+    fn event(&self, block: &ResultBlock, kind: &str, fields: Value) {
+        if let Err(e) = events::append(self.store, &block.name, block.seq, kind, fields) {
+            eprintln!(
+                "converge {}: seq {}: cannot append the event {kind}: {e:#}",
+                block.name, block.seq
+            );
+        }
+    }
+
+    /// The failure of a tool at `step`, its whole `output` kept as the log
+    /// `log` of the seq of `block` and linked.
+    fn tool_failure(
+        &self,
+        block: &ResultBlock,
+        step: &str,
+        log: &str,
+        message: impl ToString,
+        excerpt: Option<String>,
+        output: &str,
+    ) -> Failure {
+        let mut failure = fail(step, message, excerpt);
+        if output.is_empty() {
+            return failure;
+        }
+        match events::put_log(self.store, &block.name, block.seq, log, output) {
+            Ok(link) => failure.links = Some(vec![link]),
+            Err(e) => eprintln!("converge {}: cannot keep the log {log}: {e:#}", block.name),
+        }
+        failure
     }
 
     fn staging_dir(&self, name: &str) -> PathBuf {
@@ -247,13 +324,16 @@ impl Converge<'_> {
         stack.parent().unwrap_or(&stack).join("svc")
     }
 
-    /// Builds what the build index lacks, applies and probes the composition
-    /// pinned at admission.
+    /// Builds what the build index lacks, applies, runs the stack's
+    /// migration jobs and probes the composition pinned at admission.
+    /// `running`: the jobs of the stack last applied, which an execution
+    /// killed may have left running: waited for before the apply.
     fn up(
         &self,
         name: &str,
         me: &str,
         desired: &Desired,
+        running: &[String],
         block: &mut ResultBlock,
     ) -> Result<(), Stop> {
         let config = self.config;
@@ -271,6 +351,8 @@ impl Converge<'_> {
         let dir = self.stack_dir(name);
         let output = self.step(me, block, "apply", |block| {
             let failed = |e: anyhow::Error| fail("apply", format!("{e:#}"), None);
+            // A re-apply never replaces or stops a job that still runs.
+            self.wait_running(block, "apply", name, running)?;
             let wanted = (self.iac)().map_err(failed)?;
             let run = self.resolve(name, "apply", wanted.as_ref())?;
             checkout(
@@ -300,8 +382,17 @@ impl Converge<'_> {
             }
             let mut ran = false;
             let output = run.tofu.apply(&dir, &config.env, &mut ran);
-            ran_with(block, &run, ran);
-            let output = output.map_err(|f| fail("apply", f.message, Some(f.excerpt)))?;
+            self.ran_with(block, &run, ran);
+            let output = output.map_err(|f| {
+                self.tool_failure(
+                    block,
+                    "apply",
+                    "apply",
+                    f.message,
+                    Some(f.excerpt),
+                    &f.output,
+                )
+            })?;
             set_bundles(self.store, me, name, |bundles| {
                 if bundles.pending.as_deref() == Some(digest.as_str()) {
                     bundles.last_good = bundles.pending.take();
@@ -312,15 +403,183 @@ impl Converge<'_> {
         })?;
         block.urls = serde_json::from_value(output["urls"].clone()).unwrap_or_default();
 
-        self.step(me, block, "probe", |_| {
+        let jobs: Vec<String> = match &output["migrate"] {
+            Value::Null => Vec::new(),
+            listed => serde_json::from_value(listed.clone()).map_err(|e| {
+                fail(
+                    "migrate",
+                    format!("the stack's sandcastle.migrate is not a list of job names: {e}"),
+                    None,
+                )
+            })?,
+        };
+        // Recorded before any job runs: what a later execution waits for.
+        let recorded = ops::update(self.store, name, |current| {
+            Ok(current
+                .filter(|j| j.lease.as_ref().is_some_and(|l| l.execution == me))
+                .filter(|j| j.jobs != jobs)
+                .map(|j| Journal {
+                    jobs: jobs.clone(),
+                    ..j
+                }))
+        });
+        if let Err(e) = recorded {
+            return Err(fail("migrate", format!("cannot record the jobs: {e:#}"), None).into());
+        }
+        if !jobs.is_empty() {
+            self.step(me, block, "migrate", |block| {
+                self.migrate(name, &jobs, block)
+            })?;
+        }
+
+        self.step(me, block, "probe", |block| {
             fault::point("probe", None);
-            for probe in output["probes"].as_array().into_iter().flatten() {
-                probe_until_healthy(probe)?;
+            for (n, probe) in output["probes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                self.probe(block, n + 1, probe)?;
             }
             Ok(())
         })?;
         block.status = Status::Ready;
         Ok(())
+    }
+
+    /// Waits for every job of `jobs` found running (started by an execution
+    /// that died, which the job outlives).
+    fn wait_running(
+        &self,
+        block: &ResultBlock,
+        step: &str,
+        name: &str,
+        jobs: &[String],
+    ) -> Result<(), Failure> {
+        for job in jobs {
+            let failed = |e: anyhow::Error| fail(step, format!("migration job {job}: {e:#}"), None);
+            if !self.jobs.running(name, job).map_err(failed)? {
+                continue;
+            }
+            eprintln!("converge {name}: waiting for the migration job {job}, found running");
+            self.event(block, "job-running", json!({ "job": job }));
+            let exit = self.jobs.wait(name, job).map_err(failed)?;
+            self.event(block, "job-waited", json!({ "job": job, "exit": exit }));
+        }
+        Ok(())
+    }
+
+    /// Runs the stack's migration jobs in order, each waited for, once none
+    /// of them runs; the first that fails ends the step (the next ones do
+    /// not run).
+    fn migrate(&self, name: &str, jobs: &[String], block: &mut ResultBlock) -> Result<(), Failure> {
+        self.wait_running(block, "migrate", name, jobs)?;
+        for (n, job) in jobs.iter().enumerate() {
+            let failed =
+                |e: anyhow::Error| fail("migrate", format!("migration job {job}: {e:#}"), None);
+            self.event(block, "job-started", json!({ "job": job }));
+            self.jobs.start(name, job).map_err(failed)?;
+            eprintln!("converge {name}: started the migration job {job}");
+            fault::point("migrate", None);
+            let exit = self.jobs.wait(name, job).map_err(failed)?;
+            let log = self.jobs.log(name, job).map_err(failed)?;
+            let outcome = if exit == 0 { "ok" } else { "failed" };
+            self.event(
+                block,
+                "job-finished",
+                json!({ "job": job, "exit": exit, "outcome": outcome }),
+            );
+            if exit != 0 {
+                return Err(self.tool_failure(
+                    block,
+                    "migrate",
+                    &format!("migrate-{}", n + 1),
+                    format!("migration job {job} failed (exit {exit})"),
+                    Some(sandcastle_iac::tail(&log, EXCERPT_LINES)),
+                    &log,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Polls one probe (`{url, status, contains, timeout}`) until it answers
+    /// an accepted status with a body holding `contains` (when given), or
+    /// the deadline passes: then it fails with the last status and the end
+    /// of the last answer, its attempts and that answer kept as the log
+    /// `probe-<n>`.
+    fn probe(&self, block: &ResultBlock, n: usize, probe: &Value) -> Result<(), Failure> {
+        let url = probe["url"].as_str().unwrap_or_default();
+        let accepted: Vec<u16> =
+            serde_json::from_value(probe["status"].clone()).unwrap_or(vec![200]);
+        let contains = probe["contains"].as_str().filter(|c| !c.is_empty());
+        let client = reqwest::blocking::Client::builder()
+            .timeout(parse_timeout(&probe["timeout"]))
+            .build()
+            .map_err(|e| fail("probe", e, None))?;
+        let deadline = Instant::now() + PROBE_DEADLINE;
+        let mut attempts = String::new();
+        loop {
+            let (status, body, seen) = match client.get(url).send() {
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    let body = response.text().unwrap_or_default();
+                    (Some(status), body, format!("answered {status}"))
+                }
+                Err(e) => (None, String::new(), e.to_string()),
+            };
+            let healthy = status.is_some_and(|s| accepted.contains(&s))
+                && contains.is_none_or(|c| body.contains(c));
+            let lacks = match (status, contains) {
+                (Some(_), Some(c)) if !body.contains(c) => format!(", lacking {c:?}"),
+                _ => String::new(),
+            };
+            attempts.push_str(&format!(
+                "{} GET {url}: {seen}{lacks}\n",
+                ops::timestamp(chrono::Utc::now())
+            ));
+            if healthy {
+                self.event(
+                    block,
+                    "probe",
+                    json!({ "url": url, "outcome": "ok", "status": status }),
+                );
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                self.event(
+                    block,
+                    "probe",
+                    json!({ "url": url, "outcome": "failed", "status": status }),
+                );
+                let waited = match contains {
+                    Some(c) => format!("a status in {accepted:?} with a body containing {c:?}"),
+                    None => format!("a status in {accepted:?}"),
+                };
+                let message = match status {
+                    Some(s) => {
+                        format!("{url} never became healthy: last status {s}, waiting for {waited}")
+                    }
+                    None => format!("{url} never became healthy: {seen}, waiting for {waited}"),
+                };
+                let excerpt =
+                    (!body.is_empty()).then(|| sandcastle_iac::tail(&body, EXCERPT_LINES));
+                let last = match status {
+                    Some(s) => format!("\nThe last answer (status {s}):\n{body}"),
+                    None => format!("\nNo answer: {seen}\n"),
+                };
+                return Err(self.tool_failure(
+                    block,
+                    "probe",
+                    &format!("probe-{n}"),
+                    message,
+                    excerpt,
+                    &format!("{attempts}{last}"),
+                ));
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 
     /// The image of every `image` service and the artifact digest of every
@@ -373,6 +632,7 @@ impl Converge<'_> {
                     let failed = |what: &str, e: anyhow::Error| BuildFailure {
                         message: format!("{what}: {e:#}"),
                         excerpt: String::new(),
+                        output: String::new(),
                     };
                     checkout(self.github, &spec.repo, sha, &context)
                         .map_err(|e| failed("fetch the context", e))?;
@@ -400,13 +660,22 @@ impl Converge<'_> {
                     Ok(digest)
                 })
                 .map_err(|f| {
-                    fail(
+                    self.tool_failure(
+                        block,
                         "build",
+                        &format!("build-{service}"),
                         format!("{service}: {}", f.message),
                         Some(f.excerpt),
+                        &f.output,
                     )
                 })?;
-            builds.insert(service.clone(), image.report());
+            let report = image.report();
+            self.event(
+                block,
+                "build",
+                json!({ "service": service, "status": report["status"], "digest": image.digest }),
+            );
+            builds.insert(service.clone(), report);
             match output {
                 Output::Image => images.insert(service.clone(), image.digest),
                 Output::Assets => assets.insert(service.clone(), image.digest),
@@ -537,8 +806,13 @@ impl Converge<'_> {
                     let run = self.resolve(name, "destroy", None)?;
                     let mut ran = false;
                     let outcome = run.tofu.destroy(&legacy, &self.config.env, &mut ran);
-                    ran_with(block, &run, ran);
-                    outcome.map_err(|f| fail("destroy", f.message, Some(f.excerpt)))?
+                    self.ran_with(block, &run, ran);
+                    outcome.map_err(|f| {
+                        let excerpt = Some(f.excerpt);
+                        self.tool_failure(
+                            block, "destroy", "destroy", f.message, excerpt, &f.output,
+                        )
+                    })?
                 }
                 None => eprintln!("converge {name}: nothing was applied: verifying only"),
             }
@@ -604,16 +878,32 @@ impl Converge<'_> {
         Tofu::prepare(&stack, &backend, &settings, &tfvars).map_err(|e| failed(e.into()))?;
         let mut ran = false;
         let outcome = run.tofu.destroy(&stack, &self.config.env, &mut ran);
-        ran_with(block, &run, ran);
-        outcome.map_err(|f| fail("destroy", f.message, Some(f.excerpt)))
+        self.ran_with(block, &run, ran);
+        outcome.map_err(|f| {
+            self.tool_failure(
+                block,
+                "destroy",
+                "destroy",
+                f.message,
+                Some(f.excerpt),
+                &f.output,
+            )
+        })
     }
-}
 
-/// Names the run's binary and version in the result once a tofu child of
-/// it was spawned (result `iac`: absent where no IaC ran).
-fn ran_with(block: &mut ResultBlock, run: &Resolved, ran: bool) {
-    if ran {
-        block.iac = Some(identity(run));
+    /// Names the run's binary and version in the result (and the events)
+    /// once a tofu child of it was spawned (result `iac`: absent where no
+    /// IaC ran).
+    fn ran_with(&self, block: &mut ResultBlock, run: &Resolved, ran: bool) {
+        if ran {
+            let iac = identity(run);
+            self.event(
+                block,
+                "iac",
+                json!({ "binary": iac.binary, "version": iac.version }),
+            );
+            block.iac = Some(iac);
+        }
     }
 }
 
@@ -680,33 +970,6 @@ fn parse_timeout(value: &Value) -> Duration {
         .and_then(|s| s.parse().ok())
         .unwrap_or(10);
     Duration::from_secs(seconds)
-}
-
-/// Polls one probe (`{url, status, timeout}`) until it answers an accepted
-/// status or the deadline passes.
-fn probe_until_healthy(probe: &Value) -> Result<(), Failure> {
-    let url = probe["url"].as_str().unwrap_or_default();
-    let accepted: Vec<u16> = serde_json::from_value(probe["status"].clone()).unwrap_or(vec![200]);
-    let client = reqwest::blocking::Client::builder()
-        .timeout(parse_timeout(&probe["timeout"]))
-        .build()
-        .map_err(|e| fail("probe", e, None))?;
-    let deadline = Instant::now() + PROBE_DEADLINE;
-    loop {
-        let last = match client.get(url).send() {
-            Ok(response) if accepted.contains(&response.status().as_u16()) => return Ok(()),
-            Ok(response) => format!("answered {}", response.status()),
-            Err(e) => e.to_string(),
-        };
-        if Instant::now() > deadline {
-            return Err(fail(
-                "probe",
-                format!("{url} never became healthy: {last}"),
-                None,
-            ));
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    }
 }
 
 #[cfg(test)]
