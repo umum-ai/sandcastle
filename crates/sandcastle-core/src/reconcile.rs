@@ -699,7 +699,9 @@ mod tests {
         let (bytes, generation) = store.get(&key).unwrap().unwrap();
         let mut raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         raw.as_object_mut().unwrap().remove("expiry");
-        store.put(&key, &serde_json::to_vec(&raw).unwrap(), generation).unwrap();
+        store
+            .put(&key, &serde_json::to_vec(&raw).unwrap(), generation)
+            .unwrap();
         assert_eq!(state(&store, &id).expiry, None);
         assert!(run_pass(&store, &starts).is_empty());
         assert_eq!(state(&store, &id).expiry.as_deref(), Some(expiry.as_str()));

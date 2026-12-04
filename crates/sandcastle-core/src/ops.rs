@@ -286,12 +286,10 @@ pub fn restore_expiry(store: &dyn Store, id: &str) -> Result<()> {
         return Ok(());
     };
     cas(store, &receipt_key(id), |current: Option<Receipt>| {
-        Ok(current
-            .filter(|r| r.expiry.is_none())
-            .map(|r| Receipt {
-                expiry: Some(expiry.clone()),
-                ..r
-            }))
+        Ok(current.filter(|r| r.expiry.is_none()).map(|r| Receipt {
+            expiry: Some(expiry.clone()),
+            ..r
+        }))
     })?;
     Ok(())
 }
