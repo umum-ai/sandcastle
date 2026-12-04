@@ -211,7 +211,29 @@ impl std::fmt::Display for Report {
     }
 }
 
-/// One reconciler pass (PRD §7.5, this milestone's part): resumes the
+/// Queues the destroy of `name` if its expiry passed and none was queued
+/// for that expiry yet: a receipt of sandcastle's own, written once per
+/// expiry (its request id names the expiry), resumed like any stuck receipt.
+/// The line to report when this call queued it. A journal written before
+/// milestone 6 gets its expiry here first.
+pub fn expire(store: &dyn Store, config: &Config, name: &str) -> Result<Option<String>> {
+    let Some(journal) = ops::load_stamped(store, config, name)? else {
+        return Ok(None);
+    };
+    let Some(expiry) = journal.expires_at else {
+        return Ok(None);
+    };
+    let at = ops::parse_time(&expiry)?;
+    if journal.observed.result.status == Status::Destroyed || at > chrono::Utc::now() {
+        return Ok(None);
+    }
+    let id = ops::expiry_id(name, at);
+    Ok(ops::queue_expiry(store, &id, name, &expiry)?
+        .then(|| format!("expired {name} at {expiry}: queued destroy, receipt {id}")))
+}
+
+/// One reconciler pass (PRD §7.5, this milestone's part): queues a destroy
+/// for every staging whose expiry passed (once per expiry), resumes the
 /// receipts stuck in `received`, oldest first, then starts an execution for
 /// every journal that needs work and has no live lease holder (or ends it
 /// `failed` after [`MAX_STARTS`] starts). Safe to run concurrently with
@@ -223,6 +245,14 @@ pub fn pass(
     config: &Config,
 ) -> Result<Report> {
     let mut report = Report::default();
+    for key in store.list("journal")? {
+        let name = key.trim_start_matches("journal/");
+        match expire(store, config, name) {
+            Ok(Some(line)) => report.lines.push(line),
+            Ok(None) => {}
+            Err(e) => report.errors.push(format!("{name}: expiry: {e:#}")),
+        }
+    }
     // shortcut: reads every receipt each pass; index the open ones when receipts are bounded (milestone 10).
     let mut open = Vec::new();
     for key in store.list("receipts")? {
@@ -269,7 +299,7 @@ pub fn pass(
 mod tests {
     use super::*;
     use crate::converge::take;
-    use crate::model::{Op, ReceiptState};
+    use crate::model::{Op, Pinned, ReceiptState};
     use crate::ops::tests::{
         command, config, finish, github, handle, hold, pinned, receipt_of, state,
     };
@@ -491,7 +521,7 @@ mod tests {
             run_pass(&store, &starts),
             ["resumed receipt g: refused: no staging named ghost"]
         );
-        enter(&store, "c", "ghost", Op::Up, &pinned("c")).unwrap();
+        enter(&store, &config(), "c", "ghost", Op::Up, &pinned("c"), None).unwrap();
         let refused = resume(&store, &starts, &github(), &config(), "g").unwrap_err();
         assert_eq!(refused.to_string(), "no staging named ghost");
         assert_eq!(load(&store, "ghost").unwrap().unwrap().desired.seq, 1);
@@ -507,7 +537,10 @@ mod tests {
         store
             .put("receipts/x", &serde_json::to_vec(&x).unwrap(), 0)
             .unwrap();
-        assert_eq!(enter(&store, "x", "demo", Op::Up, &pinned("x")).unwrap(), 1);
+        assert_eq!(
+            enter(&store, &config(), "x", "demo", Op::Up, &pinned("x"), None).unwrap(),
+            1
+        );
         start(&store, &starts, "demo").unwrap();
         let holder = hold(&store, &starts);
         assert!(finish(&store, &holder, Status::Ready));
@@ -553,7 +586,10 @@ mod tests {
         store
             .put("receipts/x", &serde_json::to_vec(&x).unwrap(), 0)
             .unwrap();
-        assert_eq!(enter(&store, "x", "demo", Op::Up, &pinned("x")).unwrap(), 2);
+        assert_eq!(
+            enter(&store, &config(), "x", "demo", Op::Up, &pinned("x"), None).unwrap(),
+            2
+        );
         start(&store, &starts, "demo").unwrap();
         let holder = hold(&store, &starts);
         assert!(finish(&store, &holder, Status::Ready));
@@ -583,7 +619,7 @@ mod tests {
             .put("receipts/m2", &serde_json::to_vec(&old).unwrap(), 0)
             .unwrap();
         assert_eq!(
-            enter(&store, "m2", "demo", Op::Up, &pinned("m2")).unwrap(),
+            enter(&store, &config(), "m2", "demo", Op::Up, &pinned("m2"), None).unwrap(),
             4
         );
         assert_eq!(resume("m2").unwrap().accepted.handle, handle(4));
@@ -598,5 +634,188 @@ mod tests {
         let refused = resume("m2-bad").unwrap_err();
         assert!(refused.to_string().contains("unknown service"), "{refused}");
         assert_eq!(load(&store, "demo").unwrap().unwrap().desired.seq, 4);
+    }
+
+    /// Moves the journal's expiry to `ago` before now; the expiry.
+    fn expire_now(store: &MemStore, ago: i64) -> String {
+        let at = ops::timestamp(chrono::Utc::now() - chrono::TimeDelta::seconds(ago));
+        update(store, "demo", |journal| {
+            Ok(journal.map(|mut j| {
+                j.expires_at = Some(at.clone());
+                j
+            }))
+        })
+        .unwrap();
+        at
+    }
+
+    fn expires_at(store: &MemStore) -> Option<String> {
+        ops::get(store, &config(), "demo")
+            .unwrap()
+            .result
+            .expires_at
+    }
+
+    #[test]
+    fn an_expired_staging_is_destroyed_once_per_expiry() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        let first = expires_at(&store).unwrap();
+        let ttl = ops::parse_time(&first).unwrap() - chrono::Utc::now();
+        assert!(ttl > chrono::TimeDelta::hours(71), "{first}");
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Ready));
+        assert_eq!(expires_at(&store).as_ref(), Some(&first));
+        assert!(run_pass(&store, &starts).is_empty());
+
+        let expiry = expire_now(&store, 1);
+        let id = ops::expiry_id("demo", ops::parse_time(&expiry).unwrap());
+        assert_eq!(
+            run_pass(&store, &starts),
+            [
+                format!("expired demo at {expiry}: queued destroy, receipt {id}"),
+                format!("resumed receipt {id}: demo seq 2"),
+                "started demo seq 2 start 1".into(),
+            ]
+        );
+        let receipt = state(&store, &id);
+        assert_eq!(
+            (receipt.actor.as_str(), receipt.surface.as_str(), receipt.op),
+            ("sandcastle", "reconciler", Op::Down)
+        );
+        assert_eq!(receipt.expiry.as_deref(), Some(expiry.as_str()));
+        // Another pass (or serve) queues nothing more for that expiry.
+        assert!(run_pass(&store, &starts).is_empty());
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Failed));
+        for _ in 0..3 {
+            assert!(run_pass(&store, &starts).is_empty());
+        }
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert_eq!(
+            (journal.desired.seq, store.list("receipts").unwrap().len()),
+            (2, 2)
+        );
+        assert_eq!(expires_at(&store), Some(expiry.clone()));
+
+        // A new create gives a new expiry; destroyed, the staging has none.
+        command(&store, &starts, "b", Op::Up, Some(&pinned("b"))).unwrap();
+        assert!(expires_at(&store).unwrap() > expiry);
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Ready));
+        command(&store, &starts, "d", Op::Down, None).unwrap();
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Destroyed));
+        assert_eq!(expires_at(&store), None);
+        assert_eq!(load(&store, "demo").unwrap().unwrap().expires_at, None);
+        assert!(run_pass(&store, &starts).is_empty());
+    }
+
+    #[test]
+    fn a_converging_create_is_superseded_by_its_expiry_destroy() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        let holder = hold(&store, &starts);
+        let expiry = expire_now(&store, 1);
+        let lines = run_pass(&store, &starts);
+        assert!(lines[0].starts_with("expired demo"), "{lines:?}");
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert_eq!((journal.desired.seq, journal.desired.op), (2, Op::Down));
+        assert_eq!(journal.superseded.get(&1), Some(&2));
+        assert_eq!(journal.expires_at, Some(expiry));
+        assert_eq!(state(&store, "a").state, ReceiptState::Superseded);
+        // The holder carries on to the destroy.
+        assert!(take(&store, "demo", &holder).unwrap().is_some());
+        assert!(finish(&store, &holder, Status::Destroyed));
+    }
+
+    #[test]
+    fn a_stale_expiry_receipt_is_rejected_and_one_that_entered_keeps_its_seq() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Ready));
+
+        // A pass wrote the receipt and stopped; a create came first.
+        let expiry = expire_now(&store, 1);
+        let id = ops::expiry_id("demo", ops::parse_time(&expiry).unwrap());
+        assert!(ops::queue_expiry(&store, &id, "demo", &expiry).unwrap());
+        assert!(!ops::queue_expiry(&store, &id, "demo", &expiry).unwrap());
+        command(&store, &starts, "b", Op::Up, Some(&pinned("b"))).unwrap();
+        let now = expires_at(&store).unwrap();
+        let refusal = format!("the expiry {expiry} of demo changed: expires_at is now {now}");
+        assert_eq!(
+            run_pass(&store, &starts),
+            [format!("resumed receipt {id}: refused: {refusal}")]
+        );
+        let receipt = state(&store, &id);
+        assert_eq!(
+            (receipt.state, receipt.refusal),
+            (ReceiptState::Rejected, Some(refusal.clone()))
+        );
+        let refused = resume(&store, &starts, &github(), &config(), &id).unwrap_err();
+        assert_eq!(refused.to_string(), refusal);
+        assert_eq!(load(&store, "demo").unwrap().unwrap().desired.seq, 2);
+
+        // One that entered the journal before the create is settled on its seq.
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Ready));
+        let expiry = expire_now(&store, 1);
+        let id = ops::expiry_id("demo", ops::parse_time(&expiry).unwrap());
+        assert!(ops::queue_expiry(&store, &id, "demo", &expiry).unwrap());
+        let down = Pinned::default();
+        assert_eq!(
+            enter(
+                &store,
+                &config(),
+                &id,
+                "demo",
+                Op::Down,
+                &down,
+                Some(&expiry)
+            )
+            .unwrap(),
+            3
+        );
+        command(&store, &starts, "c", Op::Up, Some(&pinned("c"))).unwrap();
+        assert_eq!(
+            resume(&store, &starts, &github(), &config(), &id)
+                .unwrap()
+                .accepted
+                .handle,
+            handle(3)
+        );
+        let receipt = state(&store, &id);
+        assert_eq!(
+            (receipt.state, receipt.superseded_by),
+            (ReceiptState::Superseded, Some(4))
+        );
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert_eq!((journal.desired.seq, journal.desired.op), (4, Op::Up));
+        assert!(journal.expires_at.unwrap() > expiry);
+    }
+
+    #[test]
+    fn a_journal_before_milestone_6_expires_from_its_last_admitted_create() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        command(&store, &starts, "b", Op::Up, Some(&pinned("b"))).unwrap();
+        command(&store, &starts, "d", Op::Down, None).unwrap();
+        // As milestone 5 wrote it: no expiry anywhere.
+        update(&store, "demo", |journal| {
+            Ok(journal.map(|mut j| {
+                j.expires_at = None;
+                j.observed.result.expires_at = None;
+                j
+            }))
+        })
+        .unwrap();
+        let issued = ops::parse_time(&state(&store, "b").issued_at).unwrap();
+        let expected = ops::timestamp(issued + chrono::TimeDelta::hours(72));
+        assert_eq!(expires_at(&store), Some(expected.clone()));
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert_eq!(journal.expires_at.as_ref(), Some(&expected));
+        assert_eq!(journal.observed.result.expires_at, Some(expected.clone()));
+        assert_eq!(expires_at(&store), Some(expected));
     }
 }

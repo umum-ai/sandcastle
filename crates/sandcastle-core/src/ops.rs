@@ -3,9 +3,10 @@
 //! starts an execution; reads come from the Store only.
 
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, SecondsFormat, Utc};
 use sandcastle_github::GitHub;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -59,6 +60,74 @@ fn cas<T: Serialize + DeserializeOwned>(
 
 pub fn load(store: &dyn Store, name: &str) -> Result<Option<Journal>> {
     Ok(read(store, &journal_key(name))?.map(|(journal, _)| journal))
+}
+
+/// A time as the records write it: ISO 8601 UTC with milliseconds.
+pub fn timestamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+pub fn parse_time(text: &str) -> Result<DateTime<Utc>> {
+    Ok(DateTime::parse_from_rfc3339(text)
+        .with_context(|| format!("not an ISO 8601 time: {text:?}"))?
+        .with_timezone(&Utc))
+}
+
+/// `at` plus `ttl`, as `expires_at` holds it.
+fn expiry_after(at: DateTime<Utc>, ttl: Duration) -> Result<String> {
+    chrono::TimeDelta::from_std(ttl)
+        .ok()
+        .and_then(|ttl| at.checked_add_signed(ttl))
+        .map(timestamp)
+        .context("limits.ttl is out of range")
+}
+
+/// A journal without an expiry that is not destroyed: written before
+/// milestone 6 (or a destroy admitted after `destroyed`).
+fn lacks_expiry(journal: &Journal) -> bool {
+    journal.expires_at.is_none() && journal.observed.result.status != Status::Destroyed
+}
+
+/// The expiry a journal without one gets: the `issued_at` of the receipt of
+/// its last admitted create plus the TTL, else (no receipt names a create)
+/// now plus the TTL.
+fn first_expiry(store: &dyn Store, journal: &Journal, ttl: Duration) -> Result<String> {
+    let mut entered = journal.receipts.clone();
+    if let Some(id) = &journal.desired.receipt {
+        entered.insert(journal.desired.seq, id.clone());
+    }
+    for id in entered.values().rev() {
+        if let Some(receipt) = receipt(store, id)?
+            && receipt.op == Op::Up
+        {
+            return expiry_after(parse_time(&receipt.issued_at)?, ttl);
+        }
+    }
+    expiry_after(Utc::now(), ttl)
+}
+
+/// The journal of `name`; one written before milestone 6 (no expiry, not
+/// destroyed) gets its expiry first, once, by a conditional write: whoever
+/// reads it first (`get`, `wait`, `list`, a pass) fixes it for all.
+pub fn load_stamped(store: &dyn Store, config: &Config, name: &str) -> Result<Option<Journal>> {
+    let Some(journal) = load(store, name)? else {
+        return Ok(None);
+    };
+    if !lacks_expiry(&journal) {
+        return Ok(Some(journal));
+    }
+    let expiry = first_expiry(store, &journal, config.limits.ttl)?;
+    let stamped = update(store, name, |current| {
+        Ok(current.filter(lacks_expiry).map(|mut journal| {
+            journal.expires_at = Some(expiry.clone());
+            journal.observed.result.expires_at = Some(expiry.clone());
+            journal
+        }))
+    })?;
+    match stamped {
+        Some(journal) => Ok(Some(journal)),
+        None => load(store, name),
+    }
 }
 
 /// Read-modify-write of `journal/<name>`; `change` returns `None` to leave it.
@@ -182,13 +251,41 @@ fn new_receipt(request: &Request, op: Op) -> Receipt {
         requested,
         overrides: Some(request.overrides.clone()),
         pinned: None,
-        issued_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        issued_at: timestamp(Utc::now()),
         state: ReceiptState::Received,
         handle: None,
         refusal: None,
         superseded_by: None,
         reply: None,
+        expiry: None,
     }
+}
+
+/// The actor and surface of the commands sandcastle issues itself.
+pub const SANDCASTLE: &str = "sandcastle";
+pub const RECONCILER: &str = "reconciler";
+
+/// The request id of the destroy queued for `name`'s expiry `at`: one per
+/// expiry, so concurrent passes write one receipt.
+pub fn expiry_id(name: &str, at: DateTime<Utc>) -> String {
+    format!("expire-{name}-{}", at.timestamp_millis())
+}
+
+/// Writes the receipt of the destroy queued for `name`'s `expiry` as
+/// request `id`, unless it exists; false when it did.
+pub fn queue_expiry(store: &dyn Store, id: &str, name: &str, expiry: &str) -> Result<bool> {
+    let request = Request {
+        id: Some(id.into()),
+        actor: SANDCASTLE.into(),
+        surface: RECONCILER.into(),
+        name: name.into(),
+        overrides: vec![],
+    };
+    let receipt = Receipt {
+        expiry: Some(expiry.into()),
+        ..new_receipt(&request, Op::Down)
+    };
+    receive(store, id, &receipt)
 }
 
 /// Writes the receipt if the id is new; false when it was seen before.
@@ -230,6 +327,12 @@ fn advance(
         Ok(Some(receipt))
     })?;
     Ok(())
+}
+
+fn mark_rejected(store: &dyn Store, id: &str, refusal: &str) -> Result<()> {
+    advance(store, id, ReceiptState::Rejected, |r| {
+        r.refusal = Some(refusal.into())
+    })
 }
 
 pub(crate) fn mark_admitted(store: &dyn Store, id: &str, handle: &Handle) -> Result<()> {
@@ -324,13 +427,18 @@ fn decide(
 /// CASes the journal to the next seq for receipt `id`, keeping the lease and
 /// noting the desired it replaces as superseded if that had not reached its
 /// terminal status; then settles that one's receipt. A receipt that already
-/// entered the journal is not entered again. The seq of `id`.
+/// entered the journal is not entered again. A create sets `expires_at` to
+/// now plus the configured TTL; a destroy keeps it. A receipt queued for
+/// `expiry` enters only while the journal still holds that expiry, else it
+/// is refused naming it. The seq of `id`.
 pub(crate) fn enter(
     store: &dyn Store,
+    config: &Config,
     id: &str,
     name: &str,
     op: Op,
     pinned: &Pinned,
+    expiry: Option<&str>,
 ) -> Result<u64> {
     let mut found = None;
     let mut replaced = None;
@@ -339,6 +447,20 @@ pub(crate) fn enter(
         if found.is_some() {
             return Ok(None);
         }
+        let now = current.as_ref().and_then(|j| j.expires_at.as_deref());
+        if let Some(expiry) = expiry
+            && now != Some(expiry)
+        {
+            return Err(Refusal(format!(
+                "the expiry {expiry} of {name} changed: expires_at is now {}",
+                now.unwrap_or("null")
+            ))
+            .into());
+        }
+        let expires_at = match op {
+            Op::Up => Some(expiry_after(Utc::now(), config.limits.ttl)?),
+            Op::Down => now.map(String::from),
+        };
         let seq = current.as_ref().map_or(0, |j| j.desired.seq) + 1;
         let (composition, stack, resolve) = match (op, &current) {
             (Op::Up, _) => (
@@ -350,6 +472,7 @@ pub(crate) fn enter(
             (Op::Down, None) => return Err(Refusal(format!("no staging named {name}")).into()),
         };
         let mut result = ResultBlock::converging(name, seq, composition.clone());
+        result.expires_at = expires_at.clone();
         if let Some(seconds) = resolve {
             result.phases.insert("resolve".into(), Some(seconds));
         }
@@ -394,7 +517,7 @@ pub(crate) fn enter(
             applies: None,
             bundles,
             watermark: None,
-            expires_at: None,
+            expires_at,
             release: None,
         }))
     })?;
@@ -510,7 +633,16 @@ pub fn resume(
             continue;
         };
         fault::point("receipt-journal", None);
-        let seq = enter(store, id, &name, receipt.op, &pinned)?;
+        let expiry = receipt.expiry.as_deref();
+        let seq = match enter(store, config, id, &name, receipt.op, &pinned, expiry) {
+            Ok(seq) => seq,
+            // Recorded as the receipt's one decision; the loop returns it.
+            Err(e) => {
+                let refusal = e.downcast::<Refusal>()?;
+                mark_rejected(store, id, &refusal.0)?;
+                continue;
+            }
+        };
         fault::point("journal-receipt", None);
         return settle(store, executor, id, &name, seq);
     }
@@ -552,31 +684,47 @@ pub fn destroy(
     command(store, executor, github, config, request, Op::Down)
 }
 
+/// The result block of a journal, carrying its `expires_at` unless destroyed.
+fn block_of(journal: Journal) -> ResultBlock {
+    let mut block = journal.observed.result;
+    block.expires_at = match block.status {
+        Status::Destroyed => None,
+        _ => journal.expires_at,
+    };
+    block
+}
+
 /// The reply for `seq` (`None` for get) and whether a wait on it is over: its
 /// run reached its terminal status, a later one was admitted after that, or
 /// it was superseded.
-pub fn status(store: &dyn Store, name: &str, seq: Option<u64>) -> Result<(Reply, bool)> {
-    let Some(journal) = load(store, name)? else {
+pub fn status(
+    store: &dyn Store,
+    config: &Config,
+    name: &str,
+    seq: Option<u64>,
+) -> Result<(Reply, bool)> {
+    let Some(journal) = load_stamped(store, config, name)? else {
         bail!("no staging named {name}");
     };
     let superseded_by = seq.and_then(|seq| journal.superseded.get(&seq).copied());
-    let block = journal.observed.result;
+    let (step, starts) = (journal.observed.step.clone(), journal.observed.starts);
+    let block = block_of(journal);
     let over = superseded_by.is_some()
         || seq
             .is_some_and(|seq| block.seq > seq || (block.seq == seq && block.status.is_terminal()));
     Ok((
         Reply {
             result: block,
-            step: journal.observed.step,
-            starts: journal.observed.starts,
+            step,
+            starts,
             superseded_by,
         },
         over,
     ))
 }
 
-pub fn get(store: &dyn Store, name: &str) -> Result<Reply> {
-    status(store, name, None).map(|(reply, _)| reply)
+pub fn get(store: &dyn Store, config: &Config, name: &str) -> Result<Reply> {
+    status(store, config, name, None).map(|(reply, _)| reply)
 }
 
 /// One live staging as `list` shows it.
@@ -586,22 +734,25 @@ pub struct Summary {
     pub seq: u64,
     pub status: Status,
     pub composition: BTreeMap<String, Pin>,
+    pub expires_at: Option<String>,
 }
 
 /// The stagings not destroyed, by name.
-pub fn list(store: &dyn Store) -> Result<Vec<Summary>> {
+pub fn list(store: &dyn Store, config: &Config) -> Result<Vec<Summary>> {
     let mut live = Vec::new();
     for key in store.list("journal")? {
-        let Some((journal, _)) = read::<Journal>(store, &key)? else {
+        let name = key.trim_start_matches("journal/");
+        let Some(journal) = load_stamped(store, config, name)? else {
             continue;
         };
-        let block = journal.observed.result;
+        let block = block_of(journal);
         if block.status != Status::Destroyed {
             live.push(Summary {
                 name: block.name,
                 seq: block.seq,
                 status: block.status,
                 composition: block.composition,
+                expires_at: block.expires_at,
             });
         }
     }
@@ -778,7 +929,10 @@ pub(crate) mod tests {
 
         // B reaches the journal; its own receipt is still `received`.
         assert!(receive(&store, "b", &receipt_of("b", "demo", Op::Up)).unwrap());
-        assert_eq!(enter(&store, "b", "demo", Op::Up, &pinned("b")).unwrap(), 2);
+        assert_eq!(
+            enter(&store, &config(), "b", "demo", Op::Up, &pinned("b"), None).unwrap(),
+            2
+        );
         let a = state(&store, "a");
         assert_eq!(
             (a.state, a.handle, a.superseded_by),
@@ -822,12 +976,12 @@ pub(crate) mod tests {
         assert_eq!((d.state, d.superseded_by), (Done, None));
         assert!(load(&store, "demo").unwrap().unwrap().lease.is_none());
 
-        let (reply, over) = status(&store, "demo", Some(1)).unwrap();
+        let (reply, over) = status(&store, &config(), "demo", Some(1)).unwrap();
         assert_eq!((reply.superseded_by, over), (Some(2), true));
         assert_eq!(reply.result.seq, 3);
-        let (reply, over) = status(&store, "demo", Some(3)).unwrap();
+        let (reply, over) = status(&store, &config(), "demo", Some(3)).unwrap();
         assert_eq!((reply.superseded_by, over), (None, true));
-        assert_eq!(get(&store, "demo").unwrap().superseded_by, None);
+        assert_eq!(get(&store, &config(), "demo").unwrap().superseded_by, None);
     }
 
     #[test]
@@ -846,12 +1000,12 @@ pub(crate) mod tests {
             journal.desired.composition["hello"].sha.as_deref(),
             Some("a")
         );
-        let (reply, over) = status(&store, "demo", Some(1)).unwrap();
+        let (reply, over) = status(&store, &config(), "demo", Some(1)).unwrap();
         assert_eq!((reply.superseded_by, over), (None, true));
-        assert_eq!(list(&store).unwrap()[0].seq, 2);
+        assert_eq!(list(&store, &config()).unwrap()[0].seq, 2);
         let holder = hold(&store, &starts);
         assert!(finish(&store, &holder, Status::Destroyed));
-        assert!(list(&store).unwrap().is_empty());
+        assert!(list(&store, &config()).unwrap().is_empty());
     }
 
     #[test]
@@ -972,14 +1126,25 @@ pub(crate) mod tests {
             .put(&journal_key("demo"), &serde_json::to_vec(&old).unwrap(), 0)
             .unwrap();
 
-        let reply = get(&store, "demo").unwrap();
+        // No receipt names a create: it expires one TTL after its first read.
+        let before = Utc::now();
+        let reply = get(&store, &config(), "demo").unwrap();
+        let expires = parse_time(reply.result.expires_at.as_deref().unwrap()).unwrap();
+        let ttl = chrono::TimeDelta::hours(72);
+        assert!(expires >= before + ttl - chrono::TimeDelta::milliseconds(1));
+        assert!(expires <= Utc::now() + ttl);
+        block.expires_at = reply.result.expires_at.clone();
         assert_eq!((reply.result.clone(), reply.step), (block.clone(), None));
-        let (waited, over) = status(&store, "demo", Some(4)).unwrap();
+        let (waited, over) = status(&store, &config(), "demo", Some(4)).unwrap();
         assert_eq!(
-            (waited.result.seq, waited.superseded_by, over),
-            (4, None, true)
+            (waited.result.clone(), waited.superseded_by, over),
+            (block.clone(), None, true)
         );
-        assert_eq!(list(&store).unwrap()[0].status, Status::Ready);
+        assert_eq!(
+            list(&store, &config()).unwrap()[0].expires_at,
+            block.expires_at
+        );
+        assert_eq!(list(&store, &config()).unwrap()[0].status, Status::Ready);
 
         // The destroy admits at the next seq, starts an execution and keeps the pins.
         assert_eq!(
@@ -992,6 +1157,6 @@ pub(crate) mod tests {
         assert!(journal.superseded.is_empty());
         let holder = hold(&store, &starts);
         assert!(finish(&store, &holder, Status::Destroyed));
-        assert!(list(&store).unwrap().is_empty());
+        assert!(list(&store, &config()).unwrap().is_empty());
     }
 }

@@ -104,7 +104,10 @@ pub(crate) fn record(
             })
             .map(|journal| Journal {
                 observed: Observed {
-                    result: block.clone(),
+                    result: ResultBlock {
+                        expires_at: expires_at(block.status, &journal),
+                        ..block.clone()
+                    },
                     step: step.map(String::from),
                     starts: journal.observed.starts,
                 },
@@ -113,15 +116,24 @@ pub(crate) fn record(
                 } else {
                     journal.lease.clone()
                 },
-                // A destroyed staging has no bundle left to name.
+                // A destroyed staging has no bundle left to name, and no expiry.
                 bundles: match block.status {
                     Status::Destroyed => None,
                     _ => journal.bundles.clone(),
                 },
+                expires_at: expires_at(block.status, &journal),
                 ..journal
             }))
     })?;
     Ok(written.is_some())
+}
+
+/// The journal's expiry, kept unless the staging is now destroyed.
+fn expires_at(status: Status, journal: &Journal) -> Option<String> {
+    match status {
+        Status::Destroyed => None,
+        _ => journal.expires_at.clone(),
+    }
 }
 
 /// Changes the journal's bundle names while `me` holds the lease, whatever

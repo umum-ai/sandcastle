@@ -233,7 +233,7 @@ impl Mcp {
         &self,
         Parameters(args): Parameters<NameArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.blocking(move |app| ops::get(app.store.as_ref(), &args.name))
+        self.blocking(move |app| ops::get(app.store.as_ref(), &app.config, &args.name))
             .await
     }
 
@@ -253,8 +253,13 @@ impl Mcp {
             .min(MAX_WAIT);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let (reply, over) = ops::status(self.app.store.as_ref(), &args.name, Some(args.seq))
-                .map_err(invalid)?;
+            let (reply, over) = ops::status(
+                self.app.store.as_ref(),
+                &self.app.config,
+                &args.name,
+                Some(args.seq),
+            )
+            .map_err(invalid)?;
             if over || tokio::time::Instant::now() >= deadline {
                 return structured(reply);
             }
@@ -264,11 +269,11 @@ impl Mcp {
 
     #[tool(
         description = "The live (not destroyed) stagings, failed ones included: \
-        {stagings: [{name, seq, status, composition}]}."
+        {stagings: [{name, seq, status, composition, expires_at}]}."
     )]
     async fn list_stagings(&self) -> Result<CallToolResult, ErrorData> {
         self.blocking(|app| {
-            ops::list(app.store.as_ref())
+            ops::list(app.store.as_ref(), &app.config)
                 .map(|stagings| serde_json::json!({ "stagings": stagings }))
         })
         .await

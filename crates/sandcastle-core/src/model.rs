@@ -56,7 +56,9 @@ pub struct ResultBlock {
     pub builds: Option<Value>,
     pub error: Option<Failure>,
     pub approval: Option<Value>,
-    pub expires_at: Option<Value>,
+    /// When the staging expires (ISO 8601 UTC, milliseconds); null once
+    /// destroyed, and in blocks written before milestone 6.
+    pub expires_at: Option<String>,
 }
 
 impl ResultBlock {
@@ -171,7 +173,11 @@ pub struct Journal {
     /// first apply of milestone 5, and once destroyed.
     pub bundles: Option<Bundles>,
     pub watermark: Option<Value>,
-    pub expires_at: Option<Value>,
+    /// The admission time of the last admitted create plus the TTL configured
+    /// then (ISO 8601 UTC, milliseconds); null once destroyed. A journal
+    /// written before milestone 6 gets it on its first read
+    /// ([`crate::ops::load_stamped`]).
+    pub expires_at: Option<String>,
     pub release: Option<Value>,
 }
 
@@ -321,6 +327,11 @@ pub struct Receipt {
     pub superseded_by: Option<u64>,
     /// Later milestone (the mirrored reply comment): always null.
     pub reply: Option<Value>,
+    /// The `expires_at` an expiry destroy was queued for (its actor is
+    /// sandcastle itself): it enters the journal only while that expiry is
+    /// still there. Null for every other command; absent before milestone 6.
+    #[serde(default)]
+    pub expiry: Option<String>,
 }
 
 /// What `get` and `wait` answer.
