@@ -205,7 +205,7 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
 | `sandcastle-github` | GitHub App auth, webhooks, comments, repository contents |
 | `sandcastle-iac` | running tofu/terraform, bundles, backend config, lock inspection |
 | `sandcastle-gcp` | the Google Cloud adapter |
-| `sandcastle-local` | the local adapter (tests, development, `stack-up`) |
+| `sandcastle-local` | the local adapter (development, `stack-up`, the end-to-end tests) |
 | `sandcastle-server` | REST, MCP, webhooks, reconciler entry |
 | `sandcastle` | the binary and CLI |
 
@@ -480,17 +480,49 @@ escapes), and the stack contract offline.
   the mise action. Docker is the only tool expected on the machine.
 - CI on the public repository (GitHub-hosted runners, free for public repos):
   - every push/PR: `cargo fmt --check`, `cargo clippy -- -D warnings`,
-    `cargo test` (including the acceptance suite on the local adapter);
+    `cargo test` (the unit and the acceptance tests, below), stopped at the
+    budget of time;
   - release matrix: `aarch64-apple-darwin`, `x86_64-unknown-linux-musl`,
     `aarch64-unknown-linux-musl` (native runners, no emulation);
   - image: `linux/amd64` + `linux/arm64`, binary + default `tofu`, published to
     `ghcr.io/umum-ai/sandcastle:<version>` and `:<sha>`;
   - a `v*` tag publishes a GitHub Release with binaries and checksums.
 - `t3.json` script `ci` runs the same checks locally.
-- Tests: unit tests in each crate; the acceptance suite (§16) runs the real
-  converge loop against `sandcastle-local` and a fake GitHub server, with
-  fault-injection points (kill at a named boundary) built into test builds. GCP
-  adapter contract tests run only when `SANDCASTLE_GCP_TEST_PROJECT` is set.
+- Tests, by kind:
+  - **Unit tests** in each crate.
+  - **Acceptance tests** hold the behaviour of §16 and are where a behaviour
+    is covered first. Each runs in the test's own process: the real core and
+    the real ways in (the MCP, REST and webhook handlers, the CLI's commands)
+    on an in-memory `Store`, with a clock the test moves and a test double for
+    everything outside the product: the `Executor`, the `Builder`, the
+    `Registry`, the `StateBackend`, the IaC runner and GitHub. No acceptance
+    test starts a process of the product, a container, `buildx` or `tofu`, and
+    none waits for real time: every TTL, interval, retry and timeout of the
+    product reads the clock it is given.
+  - A double is scripted from the documentation of the real tool and does
+    nothing the real one does not. Docker, `buildx`, OpenTofu, GitHub and
+    Google Cloud are relied on to work as documented: no test shows that they
+    do. A release of one of them that works otherwise is an update of the
+    product and of its double.
+  - Fault injection: a test of recovery stops an execution at a named boundary
+    (the fault-injection points, built into test builds only) and starts the
+    next one itself.
+  - **End-to-end tests** run the real binary on `sandcastle-local` with the
+    real Docker, `buildx` and `tofu`, started by `stack-up`. They are for what
+    only the assembled product shows, one per such path (§16 marks them), and
+    are no part of `ci`: they run on the stand when a milestone is accepted,
+    and on the owner's request.
+  - The GCP adapter's contract tests cost money: they run only on the owner's
+    request, with `SANDCASTLE_GCP_TEST_PROJECT` set, never in `ci`.
+- Time is a budget: one test takes at most 20 seconds and the whole `ci` at
+  most 5 minutes. They are the environment variables `TEST_BUDGET_SECONDS` and
+  `CI_BUDGET_SECONDS` (`[env]` of `mise.toml`, set only to depart from those
+  defaults), read by the test runner, by `ci` and by the job on GitHub. A test
+  or a run that reaches its budget fails.
+- Nothing is released before the first `v*` tag. Until then no data, journal
+  format or binary of an earlier state of the build is a contract, and no code
+  or test keeps compatibility with one: "the journal schema only grows" (§10)
+  and scenario 6 (§16) speak of releases.
 - `scripts/stack-up.sh` / `scripts/stack-down.sh` (named `stack-up` /
   `stack-down` in `t3.json`) start and stop a local instance — `serve` with the
   local adapter and the fake GitHub — in the background and return. Everything
@@ -538,10 +570,12 @@ Shipped in the repository (`docs/`, `skills/`) and published with each release:
 
 ## 16. Acceptance criteria
 
-Run in CI on the local adapter unless marked GCP.
+Each is held by an acceptance test (§13) and runs in `ci`. One marked (E2E) is
+also walked end to end on the stand with the real tools, outside `ci`; one
+marked (GCP) runs only on the owner's request.
 
-1. An agent creates a two-service staging over MCP, `wait`s, gets `ready` with
-   URLs that answer; destroys it; the store and state are empty afterwards.
+1. (E2E) An agent creates a two-service staging over MCP, `wait`s, gets `ready`
+   with URLs that answer; destroys it; the store and state are empty afterwards.
 2. The same through REST, the CLI and a GitHub comment, with the comment edited
    in place.
 3. A failing build, apply, migration and probe each come back over MCP with the
