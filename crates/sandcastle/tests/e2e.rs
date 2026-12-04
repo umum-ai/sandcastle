@@ -1176,7 +1176,9 @@ fn create_create_destroy_ends_destroyed() {
         ),
         b
     );
-    assert_eq!(stack.wait_reply("demo", b_seq, 1)["superseded_by"], d_seq);
+    // The destroy ended that life: nothing to wait for on its seqs.
+    let refused = stack.call_err("wait_staging", json!({ "name": "demo", "seq": b_seq }));
+    assert!(refused.contains("a destroy ended"), "{refused}");
 }
 
 #[test]
@@ -1192,9 +1194,11 @@ fn create_create_ends_ready_at_the_second() {
         containers(stack.instance(), Some("demo")).len(),
         STAGING_CONTAINERS
     );
+    // The replaced seq answers its own outcome, never the newer one's state.
     let waited = stack.wait_reply("demo", a, 1);
     assert_eq!(waited["superseded_by"], b);
-    assert_eq!(waited["result"], block);
+    assert_eq!(waited["result"]["seq"], a);
+    assert_eq!(waited["result"]["status"], "converging");
 }
 
 #[test]
@@ -1244,16 +1248,18 @@ fn a_destroyed_name_is_created_again() {
     let first = stack.create("demo", &[]);
     let block = stack.ready("demo", first);
     stack.destroy("demo", block["urls"]["hello"].as_str().unwrap());
-    let waited = stack.wait_reply("demo", first, 1);
-    assert_eq!(waited["superseded_by"], Value::Null);
-    assert_eq!(waited["result"]["status"], "destroyed");
+    let ended = |seq: u64| {
+        let refused = stack.call_err("wait_staging", json!({ "name": "demo", "seq": seq }));
+        assert!(refused.contains("a destroy ended"), "{refused}");
+    };
+    ended(first);
+    assert_eq!(stack.wait("demo", first + 1, 1)["status"], "destroyed");
 
     let second = stack.create("demo", &[]);
     assert_eq!(second, first + 2);
     stack.ready("demo", second);
-    let waited = stack.wait_reply("demo", first, 1);
-    assert_eq!(waited["superseded_by"], Value::Null);
-    assert_eq!(waited["result"]["seq"], second);
+    ended(first);
+    ended(first + 1);
     assert_eq!(
         containers(stack.instance(), Some("demo")).len(),
         STAGING_CONTAINERS
