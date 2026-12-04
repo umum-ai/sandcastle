@@ -200,6 +200,47 @@ async fn a_probe_that_never_holds_fails_at_its_deadline() {
 }
 
 #[tokio::test]
+async fn a_probe_still_pending_at_its_deadline_fails_the_staging_there() {
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    *h.targets.hang.lock().unwrap() = true;
+    let converge = h.converge();
+    let run = async { converge.run("demo", 1).await.unwrap() };
+    let tick = async {
+        h.clock.until_sleeping(1).await;
+        let started = h.now();
+        h.advance(30); // the request is still pending
+        started
+    };
+    let (result, started) = tokio::join!(run, tick);
+    assert_eq!(h.now() - started, Duration::from_secs(30));
+    assert_eq!(result.status, Status::Failed);
+    let error = result.error.unwrap();
+    assert_eq!(error.step, "probe");
+    assert!(error.message.contains("no answer"), "{}", error.message);
+    assert_eq!(h.targets.calls.lock().unwrap().len(), 1);
+    assert_eq!(block(h.get("demo").await.unwrap()).status, Status::Failed);
+}
+
+#[tokio::test]
+async fn a_matching_answer_after_the_deadline_does_not_make_the_staging_ready() {
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    h.targets
+        .answer(PROBED, 200, &format!("sha: {}", sha("hello-main")));
+    *h.targets.takes.lock().unwrap() = Duration::from_secs(31);
+    let result = h.converge().run("demo", 1).await.unwrap();
+    assert_eq!(result.status, Status::Failed);
+    let error = result.error.unwrap();
+    assert_eq!(error.step, "probe");
+    assert!(
+        error.message.contains("after the deadline"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
 async fn a_failing_build_or_apply_ends_failed_with_its_step_and_message() {
     for (step, message) in [
         ("build", "Dockerfile:3: unknown instruction"),

@@ -20,6 +20,9 @@ use crate::{
 /// How often `wait` re-reads the record and a failing probe is tried again.
 pub const POLL: Duration = Duration::from_secs(1);
 
+/// The longest one probe attempt may take, on the injected clock.
+pub const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
+
 /// An error the caller gets back as `<code>: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError {
@@ -378,22 +381,37 @@ impl Converge {
         Ok(())
     }
 
-    /// Tries the probe until its condition holds or its timeout passes.
+    /// Tries the probe until its condition holds or its timeout passes. Each
+    /// attempt is bounded on the clock too, so a pending request cannot carry
+    /// the probe past its deadline.
     async fn probe(&self, probe: &Probe) -> anyhow::Result<()> {
         let deadline = self.clock.now() + probe.timeout;
         loop {
-            let last = match self.prober.get(&probe.url).await {
-                Ok(r) if !probe.status.contains(&r.status) => format!("status {}", r.status),
-                Ok(r) => match &probe.contains {
+            let bound = PROBE_ATTEMPT.min(deadline.saturating_sub(self.clock.now()));
+            let attempt = tokio::select! {
+                biased;
+                () = self.clock.sleep(bound) => None,
+                answer = self.prober.get(&probe.url) => Some(answer),
+            };
+            let last = match attempt {
+                None => format!("no answer within {}s", bound.as_secs()),
+                Some(Ok(r)) if !probe.status.contains(&r.status) => format!("status {}", r.status),
+                Some(Ok(r)) => match &probe.contains {
                     Some(needle) if !r.body.contains(needle.as_str()) => {
                         format!("status {}, body without {needle:?}", r.status)
                     }
-                    _ => return Ok(()),
+                    // an answer that arrives at or after the deadline is too late
+                    _ if self.clock.now() < deadline => return Ok(()),
+                    _ => "a matching answer after the deadline".into(),
                 },
-                Err(e) => format!("{e:#}"),
+                Some(Err(e)) => format!("{e:#}"),
             };
             let now = self.clock.now();
-            if now >= deadline {
+            if now < deadline {
+                self.clock.sleep(POLL.min(deadline - now)).await;
+            }
+            // at the deadline the last attempt's failure stands: no new attempt could still count
+            if self.clock.now() >= deadline {
                 anyhow::bail!(
                     "{} did not answer {:?}{} within {}s; last: {last}",
                     probe.url,
@@ -405,7 +423,6 @@ impl Converge {
                     probe.timeout.as_secs()
                 );
             }
-            self.clock.sleep(POLL.min(deadline - now)).await;
         }
     }
 }

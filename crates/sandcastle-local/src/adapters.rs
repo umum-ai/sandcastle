@@ -1,6 +1,6 @@
 //! The local Executor, Builder and Prober.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use sandcastle_core::{
@@ -95,16 +95,13 @@ impl Builder for Buildx {
     }
 }
 
-/// GETs a probe's URL; one attempt may take at most `PROBE_ATTEMPT`.
+/// GETs a probe's URL. It has no timer of its own: the core bounds each
+/// attempt on the injected clock and drops it at the bound.
 pub struct HttpProber(reqwest::Client);
-
-const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
 
 impl HttpProber {
     pub fn new() -> anyhow::Result<Self> {
-        Ok(Self(
-            reqwest::Client::builder().timeout(PROBE_ATTEMPT).build()?,
-        ))
+        Ok(Self(reqwest::Client::builder().build()?))
     }
 }
 

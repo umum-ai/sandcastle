@@ -183,11 +183,14 @@ impl IacRunner for FakeIac {
 }
 
 /// The probes' targets: each URL answers what the test set, else refuses
-/// the connection.
-#[derive(Default)]
+/// the connection. An answer takes `takes` on the clock; with `hang` no
+/// answer ever comes.
 pub struct FakeTargets {
+    pub clock: Arc<ManualClock>,
     pub answers: Mutex<BTreeMap<String, (u16, String)>>,
     pub calls: Mutex<Vec<String>>,
+    pub takes: Mutex<Duration>,
+    pub hang: Mutex<bool>,
 }
 
 impl FakeTargets {
@@ -201,6 +204,10 @@ impl FakeTargets {
 impl Prober for FakeTargets {
     async fn get(&self, url: &str) -> anyhow::Result<ProbeResponse> {
         self.calls.lock().unwrap().push(url.into());
+        if *self.hang.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
+        self.clock.advance(*self.takes.lock().unwrap());
         match self.answers.lock().unwrap().get(url) {
             Some((status, body)) => Ok(ProbeResponse {
                 status: *status,
@@ -269,7 +276,13 @@ impl Harness {
                 output: Mutex::new(output),
                 fail: Default::default(),
             }),
-            targets: Arc::new(FakeTargets::default()),
+            targets: Arc::new(FakeTargets {
+                clock: clock.clone(),
+                answers: Default::default(),
+                calls: Default::default(),
+                takes: Default::default(),
+                hang: Default::default(),
+            }),
             clock,
             store,
             github,
