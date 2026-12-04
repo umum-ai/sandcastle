@@ -10,10 +10,11 @@ edited in place (or straight back to the agent, failures included).
 Sandcastle is a Rust service and GitHub App you run yourself: this repository publishes the
 image, and each project installs its own instance in its own cloud account (Google Cloud first; the cloud is an adapter). Nothing runs on GitHub Actions minutes.
 
-Status: failures as answers, part 1 (roadmap milestone 10: refusals as MCP
+Status: failures as answers (roadmap milestone 10): part 1 (refusals as MCP
 tool results, `limits.stagings`, `wait_staging` that never waits on nothing,
-no local paths in failure messages); part 2 (the expiry destroy retry,
-`needs_attention`) is ahead. The product requirements are in
+no local paths in failure messages) and part 2 (a failed expiry destroy
+retried at a growing interval, `needs_attention` for a destroy missing an
+asset artifact). The product requirements are in
 [docs/PRD.md](docs/PRD.md), the order of work in [docs/roadmap.md](docs/roadmap.md).
 
 ## Local instance
@@ -71,12 +72,21 @@ Every asset artifact sandcastle pushes is in the repository
 `sandcastle/assets@sha256:<hex>`. Artifacts stay after a destroy (no sweeper
 yet); `stack-down` removes them with the registry.
 
-A successful build's recorded digest is authoritative. When the artifact a
-hit names is missing from the registry (deleted as above), the next apply
-that needs it, and a destroy whose bundle records it, fail naming that
-digest (`page: the asset artifact sha256:… is missing from the registry`):
-nothing is rebuilt and nothing is taken from a tag or another artifact in
-its place. A failed build and a claim of a dead execution are built again
+A successful build's recorded digest is authoritative, and only its digest
+is looked up: nothing is ever taken from a tag or another artifact. When
+the artifact a hit names is missing from the registry (deleted as above),
+the next up that needs it (an update, or a create of any name reusing the
+hit) claims the key again and builds and pushes it (the same files, the
+same digest; `builds` shows it `built` by that seq) and goes on to `ready`.
+A destroy whose bundle records a missing artifact cannot build it: it ends
+`needs_attention` (a terminal status, like `failed` for `wait_staging`,
+`list_stagings` and the staging limit), its `error.message` naming the
+service, the digest and what to do: `create it again with page=<sha>` (the
+commit its bundle records, so a branch moved since changes nothing), which
+pushes the same artifact, `then destroy it`. Doing that leaves nothing
+behind; the next command of any caller leaves `needs_attention`, and no
+reconciler pass queues anything for such a staging (not even its expiry
+destroy). A failed build and a claim of a dead execution are built again
 as before.
 
 ### Assets: `build.output: assets`
@@ -322,8 +332,8 @@ Every staging expires one TTL (`limits.ttl` of `config.yaml`: `72h`, `90s`,
 staging moves it later; a destroy leaves it. Below, `DATA` is the printed
 `SANDCASTLE_DATA_DIR`.
 
-- **A short TTL.** `SANDCASTLE_TTL=90s SANDCASTLE_RECONCILE_EVERY=3 EPIC_ID=mine
-  ./scripts/stack-up.sh` starts a stand whose `config.yaml` says `limits:
+- **A short TTL.** `SANDCASTLE_TTL=90s SANDCASTLE_RECONCILE_EVERY=3
+  SANDCASTLE_EXPIRY_RETRY=5 EPIC_ID=mine ./scripts/stack-up.sh` starts a stand whose `config.yaml` says `limits:
   {stagings: 6, ttl: 90s}` (default `72h`; `stagings` from
   `SANDCASTLE_STAGINGS`, above). `stack-up` writes `config.yaml`
   only when there is none.
@@ -341,8 +351,23 @@ staging moves it later; a destroy leaves it. Below, `DATA` is the printed
   after an upgrade, dropped it). The pass that
   queued it prints `expired <name> at <expires_at>: queued destroy, receipt
   <id>`; a later pass, a concurrent one or another `serve` queues nothing
-  more for that expiry. If that destroy fails, the staging stays `failed` on
-  its seq and is not queued again; a new create gives it a new expiry.
+  more for that attempt.
+- **A failed expiry destroy is retried.** While that destroy (the
+  reconciler's own) is still the staging's desired command and ended
+  `failed`, the first pass at or after min(base·2^k, 6 h) from the end of
+  attempt k (its `finished` event; the `issued_at` of its receipt for a
+  result written before milestone 9) queues attempt k+1: its own receipt
+  `expire+<name>+<ms>+<k+1>`, seq, events and logs, until one ends
+  `destroyed` (which purges them all, as every destroy does). The base is
+  `SANDCASTLE_EXPIRY_RETRY` (below). A retry enters the journal only while
+  the attempt it retries is still the desired command and the expiry
+  unchanged, else it is `rejected` (`the failed expiry destroy <id> of
+  <name> is no longer its desired command: …`): a create or a destroy of a
+  user ends the retries. One that ended `needs_attention` is not retried,
+  and an expiry receipt written before the staging reached
+  `needs_attention` is rejected (`<name> needs attention (seq <n>): …`). A
+  staging left `failed` by the expiry destroy of milestones 9–10
+  (`expire+<name>+<ms>`, attempt 0) is retried by this build.
 - **The retry base.** `SANDCASTLE_EXPIRY_RETRY` (whole seconds, from 1) is
   the base of the interval at which a pass queues a failed expiry destroy
   again (`serve`'s and `sandcastle reconcile`'s own default: 300). `stack-up`
@@ -376,9 +401,11 @@ staging moves it later; a destroy leaves it. Below, `DATA` is the printed
   move the stack's `main` to `undestroyable` (see moving a fixture branch,
   below), create the staging and wait for `ready`; then remove it with
   `sed -i '/TF_VAR_undestroyable/d' "$DATA/config.yaml"` before the staging
-  expires: its expiry destroy ends `failed` and stays so. Add the variable
-  again before the next create: that create works, and its expiry destroys
-  it.
+  expires: its expiry destroy ends `failed` and is retried at the growing
+  interval, each attempt failing, until the variable is back: the next
+  attempt ends `destroyed`. A create meanwhile (the stack's `main` moved
+  back, the variable still gone) ends the retries and lives on with a new
+  expiry.
 - **Milestone 6 to this build.** `./scripts/build-milestone-6.sh` builds
   the sandcastle of milestone 6 (commit c35601d) the same way, into
   `~/.cache/sandcastle/milestone-6-c35601d` (`SANDCASTLE_M6_DIR`); both
