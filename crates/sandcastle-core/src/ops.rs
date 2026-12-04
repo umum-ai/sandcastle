@@ -541,18 +541,35 @@ fn admit(
 ) -> Result<u64> {
     let mut found = None;
     let mut replaced = None;
+    let mut refused = None;
     let journal = update(store, name, |current| {
         // The result this command replaces keeps its terminal events.
         if let Some(j) = &current {
             crate::events::settle(store, j)?;
         }
         found = current.as_ref().and_then(|j| j.seq_of(id));
+        refused = None;
         if found.is_some() {
             return Ok(None);
         }
+        if let Some(refusal) = current.as_ref().and_then(|j| j.refused.get(id)) {
+            return Err(Refusal(refusal.clone()).into());
+        }
         let now = current.as_ref().and_then(|j| j.expires_at.as_deref());
-        if let Some(expiry) = expiry {
-            refuse_expiry(current.as_ref(), id, name, expiry)?;
+        if let Some(expiry) = expiry
+            && let Err(e) = refuse_expiry(current.as_ref(), id, name, expiry)
+        {
+            // Needing attention passes: its refusal is recorded before it
+            // is final, so no later admission of this receipt can win.
+            let Some(mut j) =
+                current.filter(|j| j.observed.result.status == Status::NeedsAttention)
+            else {
+                return Err(e);
+            };
+            let refusal = e.downcast::<Refusal>()?.0;
+            j.refused.insert(id.into(), refusal.clone());
+            refused = Some(refusal);
+            return Ok(Some(j));
         }
         let expires_at = match op {
             Op::Up => Some(expiry_after(Utc::now(), config.limits.ttl)?),
@@ -599,6 +616,10 @@ fn admit(
             .map(Journal::life_ended)
             .filter(|seq| *seq > 0);
         let settles = current.as_ref().and_then(|j| j.settles);
+        let current_refused = current
+            .as_ref()
+            .map(|j| j.refused.clone())
+            .unwrap_or_default();
         replaced = current;
         Ok(Some(Journal {
             desired: Desired {
@@ -625,8 +646,12 @@ fn admit(
             jobs,
             destroyed_seq,
             settles,
+            refused: current_refused,
         }))
     })?;
+    if let Some(refusal) = refused {
+        return Err(Refusal(refusal).into());
+    }
     let Some(journal) = journal else {
         return found.context("admission wrote no journal");
     };
@@ -1046,7 +1071,8 @@ pub struct Logs {
     pub error: Option<Failure>,
 }
 
-/// The events of `name`'s `seq` (the current seq when `None`). Refused for
+/// The events of `name`'s `seq` (the current seq when `None`), the
+/// journal's terminal events settled first. Refused for
 /// a name with no journal, a seq never issued, a destroyed staging and a
 /// seq of a life a destroy ended.
 pub fn logs(store: &dyn Store, name: &str, seq: Option<u64>) -> Result<Logs> {
@@ -1065,6 +1091,8 @@ pub fn logs(store: &dyn Store, name: &str, seq: Option<u64>) -> Result<Logs> {
     if seq <= journal.life_ended() {
         bail!("seq {seq} of {name} belongs to a life a destroy ended: its logs are gone");
     }
+    // A terminal result whose writer died before its events gets them now.
+    events::settle(store, &journal)?;
     let mut log = events::read(store, name, seq)?;
     // A failure an earlier build recorded with a local path is shown without.
     for event in log.events.iter_mut().filter(|e| e["event"] == "failed") {

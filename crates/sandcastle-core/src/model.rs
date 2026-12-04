@@ -257,6 +257,12 @@ pub struct Journal {
     /// before).
     #[serde(default)]
     pub settles: Option<u64>,
+    /// Expiry receipts refused because the staging needed attention: request
+    /// id → refusal. That state does not last (a person's destroy leaves it
+    /// and keeps the expiry), so the refusal is decided here, in the write
+    /// an admission of the same receipt would race (milestone 10, part 2).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub refused: BTreeMap<String, String>,
 }
 
 impl Serialize for Journal {
@@ -308,6 +314,7 @@ impl<'de> Deserialize<'de> for Journal {
             jobs: Vec::new(),
             destroyed_seq: None,
             settles: None,
+            refused: BTreeMap::new(),
         })
     }
 }

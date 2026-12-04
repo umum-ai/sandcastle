@@ -1137,6 +1137,53 @@ mod tests {
     }
 
     #[test]
+    fn an_expiry_receipt_refused_for_needing_attention_stays_refused() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Ready));
+        command(&store, &starts, "d", Op::Down, None).unwrap();
+        let holder = hold(&store, &starts);
+        let expiry = expire_now(&store, 1);
+        let id = ops::expiry_id("demo", ops::parse_time(&expiry).unwrap());
+        assert!(ops::queue_expiry(&store, &id, "demo", &expiry).unwrap());
+        assert!(finish(&store, &holder, Status::NeedsAttention));
+        // Pass A's journal write refuses it; A stops before its receipt write.
+        let refused = enter(
+            &store,
+            &config(),
+            &id,
+            "demo",
+            Op::Down,
+            &Pinned::default(),
+            Some(&expiry),
+        );
+        let refusal = format!("{:#}", refused.unwrap_err());
+        assert!(
+            refusal.contains("demo needs attention (seq 2)"),
+            "{refusal}"
+        );
+        // A person's destroy leaves needs_attention and keeps the expiry.
+        command(&store, &starts, "d2", Op::Down, None).unwrap();
+        assert_eq!(
+            load(&store, "demo").unwrap().unwrap().expires_at,
+            Some(expiry)
+        );
+        // Pass B resumes the receipt: the same decision, not an admission.
+        assert_eq!(
+            run_pass(&store, &starts),
+            [format!("resumed receipt {id}: refused: {refusal}")]
+        );
+        assert_eq!(state(&store, &id).state, ReceiptState::Rejected);
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert_eq!(
+            (journal.desired.seq, journal.desired.receipt.as_deref()),
+            (3, Some("d2"))
+        );
+        assert_eq!(journal.seq_of(&id), None);
+    }
+
+    #[test]
     fn a_staging_that_needs_attention_gets_no_expiry_destroy() {
         let (store, starts) = (MemStore::default(), Starts::default());
         command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
