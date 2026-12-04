@@ -232,10 +232,11 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
   failures with excerpts, links); `logs` reads it.
 - `logs/<name>/<seq>/<id>` — the full output of one tool run (build, IaC run,
   migration job, probe attempts) where the adapter has no log service of its
-  own (the local adapter): at most 1 MiB, its first 256 KiB and its last
-  768 KiB with a mark where the middle was cut. `converge` records the link as
-  a path; `serve` serves it read-only there and prefixes its own base URL when
-  it answers.
+  own (the local adapter): whole up to 16 MiB, past that its first and last
+  8 MiB with a mark where the middle was cut. Never the output of a command
+  that prints sensitive values (`tofu output -json`). `converge` records the
+  link as a path; `serve` serves it read-only as `text/plain; charset=utf-8`
+  there and prefixes its own base URL when it answers.
 - `builds/<key>` — build index: artifact digest, build link.
 - `bundles/<digest>` — what re-apply and destroy need (§9.4).
 - `trust/<component-digest>`, `config/current` — in a separate, app-only area.
@@ -593,7 +594,8 @@ also walked end to end on the stand with the real tools, outside `ci`; one
 marked (GCP) runs only on the owner's request.
 
 1. (E2E) An agent creates a two-service staging over MCP, `wait`s, gets `ready`
-   with URLs that answer; destroys it; the store and state are empty afterwards.
+   with URLs that answer; destroys it; the IaC state is empty and no labelled
+   resource remains afterwards, and the run history stays readable.
 2. The same through REST, the CLI and a GitHub comment, with the comment edited
    in place.
 3. A failing build, apply, migration and probe each come back over MCP with the
