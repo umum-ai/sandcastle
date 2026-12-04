@@ -89,3 +89,13 @@ release_url() {
     *) echo "$source" ;;
   esac
 }
+
+# The `sandcastle-instance` label of the Docker $1 (`container` or `volume`)
+# named $2: `-` when none of that name exists, empty when it has no such
+# label. Only one labelled $KEY is ours to adopt, use or remove.
+owner() {
+  local labels=.Config.Labels found
+  [ "$1" = volume ] && labels=.Labels
+  found="$(docker "$1" inspect -f "{{index $labels \"sandcastle-instance\"}}" "$2" 2>/dev/null)" || found=-
+  echo "$found"
+}

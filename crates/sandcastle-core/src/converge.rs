@@ -41,6 +41,10 @@ pub struct Converge<'a> {
     pub iac: &'a dyn Fn() -> Result<Option<Iac>>,
     /// The instance's release source (base URL) now, looked up at each use.
     pub iac_releases: &'a dyn Fn() -> String,
+    /// The instance's OCI registry (`host:port`) now, looked up at each use
+    /// (the stand may have moved it), or why there is none; asked only by a
+    /// step that pushes or pulls an asset artifact (PRD §8 `Registry`).
+    pub registry: &'a dyn Fn() -> Result<String>,
     /// The IaC cache: `<version>/` per verified release.
     pub iac_cache: PathBuf,
     /// Scratch space: `<work>/<name>` holds a staging's checkouts and the

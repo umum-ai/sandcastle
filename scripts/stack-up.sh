@@ -156,6 +156,14 @@ HOST="$(cat "$DATA/published-host")"
 # may get another port: registry.addr is rewritten at every start).
 REGISTRY_IMAGE=registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
 REGISTRY="sandcastle-registry-$KEY"
+# Docker reuses a volume of the same name silently and the container is found
+# by name: one not labelled with this key is someone else's, never adopted.
+for kind in container volume; do
+  case "$(owner "$kind" "$REGISTRY")" in
+    - | "$KEY") ;;
+    *) log "a $kind $REGISTRY exists that is not labelled sandcastle-instance=$KEY; remove it or use another EPIC_ID"; exit 1 ;;
+  esac
+done
 case "$(docker inspect -f '{{.State.Running}}' "$REGISTRY" 2>/dev/null || true)" in
   true) ;;
   false)

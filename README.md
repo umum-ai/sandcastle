@@ -54,6 +54,9 @@ same `host:port` is in `$DATA/registry.addr`, where `serve`, `converge` and
 `reconcile` read it. Another `stack-up` with the same `EPIC_ID` keeps the
 registry and what it holds (a stopped one is started again); another
 `EPIC_ID` has its own; `stack-down` removes only its own, with its storage.
+A container or volume of that name not labelled `sandcastle-instance=<key>`
+is someone else's: `stack-up` stops rather than adopt it, and
+`registry.sh` refuses to read or change it.
 
 ```sh
 EPIC_ID=mine ./scripts/registry.sh list                   # <repository>@sha256:<hex>, untagged ones too

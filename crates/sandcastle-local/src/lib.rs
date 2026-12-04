@@ -509,9 +509,68 @@ pub fn published_host(instance: &str) -> Result<String> {
     found
 }
 
+/// The stand's OCI registry now, as `host:port`: `<data_dir>/registry.addr`,
+/// which `stack-up` rewrites (atomically) at every start, the port possibly
+/// changed. Read at each call, never kept; an error names the file when it is
+/// missing or holds no `host:port`.
+pub fn registry_addr(data_dir: &Path) -> Result<String> {
+    let path = data_dir.join("registry.addr");
+    let text = std::fs::read_to_string(&path).with_context(|| {
+        format!(
+            "the stand's registry address {} cannot be read (scripts/stack-up.sh writes it)",
+            path.display()
+        )
+    })?;
+    let addr = text.trim();
+    let valid = addr.rsplit_once(':').is_some_and(|(host, port)| {
+        !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+            && port.parse::<u16>().is_ok_and(|port| port != 0)
+    });
+    anyhow::ensure!(
+        valid,
+        "the stand's registry address {} holds {addr:?}, not host:port",
+        path.display()
+    );
+    Ok(addr.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_addr_is_read_at_each_call() {
+        let dir = std::env::temp_dir().join(format!("sandcastle-registry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("registry.addr");
+        let _ = std::fs::remove_file(&file);
+        assert!(format!("{:#}", registry_addr(&dir).unwrap_err()).contains("registry.addr"));
+        let replace = |value: &str| {
+            std::fs::write(dir.join("registry.addr.tmp"), value).unwrap();
+            std::fs::rename(dir.join("registry.addr.tmp"), &file).unwrap();
+        };
+        replace("host.docker.internal:36321\n");
+        assert_eq!(registry_addr(&dir).unwrap(), "host.docker.internal:36321");
+        replace("127.0.0.1:5001\n");
+        assert_eq!(registry_addr(&dir).unwrap(), "127.0.0.1:5001");
+        for bad in [
+            "",
+            "\n",
+            "localhost",
+            ":5000",
+            "http://h:1",
+            "h:0",
+            "h:70000",
+            "h/x:1",
+        ] {
+            replace(bad);
+            assert!(registry_addr(&dir).is_err(), "{bad:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn store_writes_only_on_the_expected_generation() {

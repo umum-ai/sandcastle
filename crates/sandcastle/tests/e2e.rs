@@ -817,6 +817,28 @@ fn each_stand_runs_a_registry_of_its_own() {
 }
 
 #[test]
+fn a_registry_volume_of_another_owner_is_never_adopted() {
+    let stack = Stack {
+        key: format!("t{}-reg-foreign", std::process::id()),
+        out: BTreeMap::new(),
+        vars: BTreeMap::new(),
+    };
+    let name = registry_container(&stack.key);
+    let label = "sandcastle-instance=someone-else";
+    assert!(docker_ok(&["volume", "create", "--label", label, &name]));
+    let up = stack.run("stack-up.sh");
+    let adopted = docker_ok(&["container", "inspect", &name]);
+    drop(stack);
+    // stack-down leaves what is not its own; the test removes it.
+    let survived = docker_ok(&["volume", "inspect", &name]);
+    docker_ok(&["volume", "rm", &name]);
+    assert!(!up.status.success(), "{up:?}");
+    assert!(String::from_utf8_lossy(&up.stderr).contains("not labelled"));
+    assert!(!adopted);
+    assert!(survived);
+}
+
+#[test]
 fn an_image_only_stand_runs_the_milestone_7_build() {
     let bin = earlier_binary("build-milestone-7.sh");
     let stack = Stack::up_vars(

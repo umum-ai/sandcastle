@@ -18,6 +18,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/instance.sh"
 log() { echo "registry: $*" >&2; }
 REGISTRY="sandcastle-registry-$KEY"
 [ -f "$DATA/registry.addr" ] || { log "no registry of $KEY; run stack-up.sh first"; exit 1; }
+[ "$(owner container "$REGISTRY")" = "$KEY" ] ||
+  { log "the container $REGISTRY is not labelled sandcastle-instance=$KEY; not ours to read or change"; exit 1; }
 
 list() {
   local repos=/var/lib/registry/docker/registry/v2/repositories
