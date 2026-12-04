@@ -36,11 +36,23 @@ None yet.
    - QA's browser is headless Chromium (T3's built-in browser was blocked on
      the host); cold CI on a fresh GitHub runner is still unverified.
 
+2. **Destroy, two services and TTL expiry** (passed QA, 18/18). Scenario 1
+   whole on the stand: two services (`hello`, `web` wired to hello's URL) with
+   distinct pinned SHAs; MCP `destroy_staging` and `list_stagings`; destroy
+   runs `tofu destroy` from the stack SHA and inputs recorded before the apply,
+   then checks that the state is empty and no labelled container remains, and
+   names the remnants when not; a destroyed name is created again at the next
+   seq; `serve` queues one automatic down per create at its TTL on the injected
+   clock. Learned:
+   - a failed staging shows empty `urls` even when its containers run, which
+     makes it hard to inspect: milestone 3 keeps the URLs the apply gave;
+   - a destroy repeated on a destroyed staging answers its handle; after
+     destroy the URLs are cleared, composition and expiry stay visible;
+   - the reviewers' note that the GitHub workflow bypasses `scripts/ci.sh` is
+     stale: the workflow has run `./scripts/ci.sh` since `86467da`.
+
 ## Ahead
 
-2. Destroy, two services and TTL expiry: scenario 1 whole; after destroy the IaC
-   state is empty, no labelled container runs, and the store keeps only the
-   staging's journal, showing `destroyed`.
 3. Failures over MCP: migrations, the events log and `get_staging_logs`; a failing
    build, apply, migration and probe come back with step, excerpt and links.
 4. Admission and concurrency: receipts, idempotency keys, seq and watermark,
