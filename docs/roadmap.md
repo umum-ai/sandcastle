@@ -433,3 +433,59 @@ busybox `httpd` from a `docker_image` (`keep_locally`) and a
 per file of `fileset(assets)`); its URL is `http://<host>:<port>/`. The
 `undestroyable` stack is the new `main` plus its variable. The e2e tests of
 earlier builds (milestones 4–7) run on image-only stands.
+
+Agent choices from milestone 9, not yet confirmed by the owner: the
+provider trait `Jobs` is `start(name, job)`, `running(name, job)`,
+`wait(name, job) -> exit`, `log(name, job)` (the current or last run's
+output only); `Converge` takes it as `&dyn Jobs`. Locally (`DockerJobs`) a
+job is the container whose name is the listed job name and which carries
+`sandcastle=<name>` and `sandcastle-instance=<key>`; `start` is `docker
+start`, `wait` is `docker wait`, `log` is `docker logs --since <the run's
+StartedAt>` (stdout, then stderr). The journal's `jobs` (default empty)
+records the list of the stack last applied before its jobs run; the next
+execution waits for each of them it finds running before its apply (the
+apply would replace the container) and again before running the list.
+`DockerInventory` also lists labelled volumes (`volume <name>`). The
+migrated fixture service is `hello`: its module (every branch but
+`broken-build`) creates the volume `…-hello-history` and the jobs
+`…-hello-migrate-1` and `-2` (`start = false`, `must_run = false`), outputs
+them as `migrate`, and its URL is `/` (a CGI, `index.cgi`: the SHA on the
+first line, then `migrations:` and `<id> <time>` lines), `/health` still
+the SHA; the stack's `migrate` is `module.hello.migrate` and its probes are
+the modules' probes merged with `contains = var.refs.<svc>`; `page`'s
+module takes `sha` and serves it at `/health`, its probe URL. New branches:
+`hello/migrate-fails`, `world/no-ref`; `milestone-8` kept in `infra`,
+`hello` and `page`; `hello/broken-build` prints 40 lines before it fails.
+`SANDCASTLE_FIXTURES=milestone-8` (kept in `$DATA/fixtures-main`) serves
+each `milestone-8` branch as `main`; `build-milestone-8.sh` builds commit
+ee3a577. Events: `events/<name>/<seq>` is one key `{events, dropped}`,
+appended by a conditional write; an event is `{at, event, …}` with the
+kinds `start`, `step-started`, `step-finished`, `build`, `iac`,
+`job-running`, `job-waited`, `job-started`, `job-finished`, `probe`,
+`failed`, `finished`, `superseded`; at most 200 per seq (the oldest that is
+neither `failed` nor `finished` dropped first) and 8192 bytes per excerpt
+(the failure's own `excerpt` bounded the same, so the journal and the event
+agree); a failure to append is logged, not fatal; the `finished` event is
+written after the terminal record (a destroyed seq writes none: it is
+removed). Full logs: `logs/<name>/<seq>-<log>` with `<log>` `build-<svc>`,
+`apply`, `destroy`, `migrate-<n>`, `probe-<n>` (a later start of the seq
+replaces it); a job's and a probe's excerpt is its last 20 lines; a probe's
+log is one line per attempt, then the last answer. A link is kept as the
+path `/v1/logs/<name>/<seq>/<log>` and rendered `http://<Host header>` +
+path by `get_staging`, `wait_staging` and `get_staging_logs` (in `error`
+and in the events). The probe message is "<url> never became healthy:
+last status <S>, waiting for a status in [..] with a body containing
+\"<sha>\"". The journal's `destroyed_seq` (absent before) is the last seq
+of a life a destroy ended; a staging destroyed by an earlier build counts
+its `destroyed` result's seq; a new command carries it over. A purge lists
+`events/<name>` and `logs/<name>`, removes each seq up to it, logs first;
+it runs at the start of each execution and for each journal in every
+pass. `Store::delete` of a single key removes its link, then its side
+files (`<key>.*`), also those a delete cut short left. A new kill point,
+`purge` (after the `destroyed` write and the receipt settled, before the
+removal), serves the test of a removal cut short. Refusals of
+`get_staging_logs` stay JSON-RPC errors ("no staging named …", "… was never
+issued seq …", "… is destroyed …", "seq … belongs to a life a destroy
+ended …"). No fixture run makes 200 events: the end-to-end test of the
+bound writes events into the Store (through the core's own `append`) while
+a run is held at `build`, then lets it finish.

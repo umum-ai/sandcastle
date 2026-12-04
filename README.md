@@ -10,7 +10,7 @@ edited in place (or straight back to the agent, failures included).
 Sandcastle is a Rust service and GitHub App you run yourself: this repository publishes the
 image, and each project installs its own instance in its own cloud account (Google Cloud first; the cloud is an adapter). Nothing runs on GitHub Actions minutes.
 
-Status: assets (roadmap milestone 8). The product requirements are in
+Status: migrations and run logs (roadmap milestone 9). The product requirements are in
 [docs/PRD.md](docs/PRD.md), the order of work in [docs/roadmap.md](docs/roadmap.md).
 
 ## Local instance
@@ -28,7 +28,7 @@ stand's registry, below), `SANDCASTLE_DATA_DIR` and
 `SANDCASTLE_INSTANCE`. MCP tools: `create_staging` (`name`,
 `overrides: ["hello=<branch or SHA>", "world=<branch or SHA>"]`, `request_id`), `get_staging`,
 `wait_staging` (`name`, `seq`, `timeout` in seconds), `destroy_staging`,
-`list_stagings`. `get_staging` and `wait_staging` also answer `starts`: the
+`list_stagings`, `get_staging_logs` (`name`, `seq`: a run's events, below). `get_staging` and `wait_staging` also answer `starts`: the
 executions started for the current seq. Their result block, and each entry of
 `list_stagings`, carries `expires_at` (below) and `iac` (`{binary, version}`
 of the OpenTofu the run that produced it applied or destroyed with; `null`
@@ -116,29 +116,74 @@ EPIC_ID=mine ./scripts/stack-up.sh` (commit 67e0fe5, built once into
 `SANDCASTLE_IAC_VERSION`, it applies to a new stand and is kept (in
 `$DATA/assets`).
 
+### Milestone 8 -> this build
+
+`SANDCASTLE_FIXTURES=milestone-8 EPIC_ID=mine ./scripts/stack-up.sh` starts
+a stand whose fake GitHub serves, for each fixture repository whose `main`
+milestone 9 changed (`infra`, `hello`, `page`), its branch `milestone-8` as
+its `main` (the stack and the service modules alike: no migration job, no
+`contains`). Like `SANDCASTLE_ASSETS` it applies to a new stand and is kept
+(in `$DATA/fixtures-main`); not with `SANDCASTLE_ASSETS=none`.
+`./scripts/build-milestone-8.sh` builds the sandcastle of milestone 8
+(commit ee3a577) once into `~/.cache/sandcastle/milestone-8-ee3a577`
+(`SANDCASTLE_M8_DIR`) and prints its binary. The recipe:
+
+1. `SANDCASTLE_FIXTURES=milestone-8 SANDCASTLE_BIN="$(./scripts/build-milestone-8.sh)" EPIC_ID=mine ./scripts/stack-up.sh`;
+2. create stagings with it (`create_staging`, `wait_staging`);
+3. `EPIC_ID=mine ./scripts/restart-serve.sh` (no `SANDCASTLE_BIN`) restarts
+   only `serve`, with this build, on the same data.
+
+This build reads them (`get_staging_logs` of their seq answers an empty
+list: the milestone-8 build wrote no events), updates them with the
+milestone-8 stack (`phases.migrate` stays `null`: it declares no job) and
+destroys them from their untouched milestone-8 bundles.
+
 ### The fixtures
 
 Three services, each in its own fixture repository and deployed by its own
 OpenTofu module, `deploy/` in that repository (config `module: deploy`): sandcastle
 takes the module at the service's pinned SHA and lays it out at
 `svc/<service>` beside the stack, which uses it as `../svc/<service>`. Each
-image service's container answers `GET /health` (the URL in the result's
-`urls`) with the commit SHA the staging pinned for its service.
+image service's container answers `GET /health` with the commit SHA the
+staging pinned for its service; every probe of the stack checks that the
+answer contains it (`contains = var.refs.<svc>`), so `ready` means each
+service runs the commit it was built for.
 
 - `hello` (`sandcastle-fixtures/hello`), default `main` (it starts 3 s late,
-  so a create is still converging a second after). Branches with trees of
-  their own: `feature`, `blue`; `broken-build` fails to build; `empty` is
-  `main` plus an empty commit: the same tree under another SHA.
+  so a create is still converging a second after). Its URL (in `urls`,
+  `http://…/`) answers the commit SHA on its first line, then `migrations:`
+  and one line per migration applied, `<id> <time applied>` (UTC, to the
+  second). Its history lives in the volume
+  `sandcastle-<instance>.<name>-hello-history` (labelled like every resource
+  of the staging), shared by the service and its two migration jobs, the
+  containers `sandcastle-<instance>.<name>-hello-migrate-1` and `-2`
+  (created by the stack, never started by apply; the stack's
+  `sandcastle.migrate` lists them in order). Job N prints `migrate job N:
+  start`, applies each migration of its own the history lacks
+  (`001-create-greetings`, then `002-seed-greetings`, which takes 6 s) and
+  records it with its time: a second run applies nothing. Branches with
+  trees of their own: `feature`, `blue`; `broken-build` fails to build
+  (after 40 lines of output); `migrate-fails` has a first migration that
+  prints 40 lines and fails (so the second job never runs); `empty` is
+  `main` plus an empty commit: the same tree under another SHA;
+  `milestone-8` is the `main` of milestone 8 (no history, no job).
 - `world` (`sandcastle-fixtures/world`), default `main`. Branches with trees
-  of their own: `feature`, `red`, `green`, `yellow`.
+  of their own: `feature`, `red`, `green`, `yellow`; `apply-fails` fails on
+  apply; `no-ref` answers its probe 200 with a text lacking its commit, so
+  its staging fails `probe` after the probe deadline (2 minutes).
 - `page` (`sandcastle-fixtures/page`), built as assets (`target: assets,
   output: assets`): a static page whose URL (in `urls`, `http://…/`) shows
   the ref it was built from ("Built from the ref main") and its stylesheet
   `page.css`. Branches with pages of their own: `feature`, `deleted` (kept
   for deleting its artifact, so `main` stays usable); `broken-build` fails
-  to build.
+  to build; `milestone-8` is the `main` of milestone 8. One artifact may
+  serve several commits (the build index is keyed by tree), so the module
+  adds the commit from `refs`: it serves it at `/health`, which its probe
+  checks.
 - The stack (`sandcastle-fixtures/infra`, path `stack`), default `main`
-  (`hello`, `world` and `page`; it declares `assets`).
+  (`hello`, `world` and `page`; it declares `assets`, `hello`'s jobs as
+  `migrate` and a `contains` in every probe); `milestone-8` holds the stack
+  of milestone 8 (`migrate = []`, no `contains`).
   `undestroyable` holds a stack no staging can be destroyed (or created)
   from: it needs a variable sandcastle never passes. `one-service` holds the
   stack of milestone 4 (`hello` alone, no modules). `milestone-7` holds the
@@ -354,6 +399,55 @@ stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   `SANDCASTLE_FETCH_FROM` fetches from another source (a mirror). `GET /counts` answers the
   requests it received per version, whatever it answered, e.g. `{"1.12.13": 2}`.
 
+### Migrations, events and logs on the stand
+
+- **Migrations.** After every successful apply of a create (an update too,
+  also when nothing changed), converge runs the jobs the stack's
+  `sandcastle.migrate` lists, in order, each waited for, then probes. A job
+  that fails ends the run `failed` with `error.step` `migrate`; the jobs
+  after it do not run. `phases.migrate` is their time, `null` when the stack
+  declares none. Locally a job is the container of that name carrying both
+  labels of the staging (`sandcastle=<name>`, `sandcastle-instance=<key>`);
+  a name with no such container fails the run at `migrate`. It runs in the
+  Docker daemon, so it outlives a killed converge: the next execution first
+  waits for every job of the list it finds running (also before its apply,
+  which would replace the container), then runs the list again from the
+  first. A destroy runs no job; the job containers and the history volume go
+  with the staging (teardown verification looks for labelled volumes too).
+- **Events.** Each seq of a staging keeps its events in the Store,
+  `events/<name>/<seq>`, appended as the run goes: `start` (each start of
+  the seq, with its execution), `step-started` and `step-finished` (with
+  `seconds` and `outcome`), `build` (each service `built` or `reused`, its
+  digest), `iac` (binary and version), `job-running` and `job-waited` (a job
+  found running and waited for), `job-started` and `job-finished` (`exit`,
+  `outcome`), `probe` (URL, `outcome`, last status), `failed` (the failure:
+  `step`, `message`, `excerpt`, `links`), `finished` (the terminal status)
+  or `superseded` (`by`). Each has `at` (ISO 8601 UTC). The bound: at most
+  200 events per seq (past it the oldest event that is neither `failed` nor
+  `finished` is dropped and counted in `dropped`) and 8192 bytes per
+  excerpt (its end; a failure's `excerpt` is bounded the same way).
+  `get_staging_logs` (`name`, `seq`, default the current one) answers
+  `{name, seq, events, dropped, error}` (`error` for a failed run). It
+  refuses a name with no staging, a seq never issued (0 or above the
+  current one), a `destroyed` staging and a seq of a life a destroy ended; a
+  seq whose run wrote nothing (one of milestone 8) answers an empty list.
+- **Full logs and links.** The whole output of a tool that failed (a
+  build, `tofu`, a migration job, a probe's attempts and last answer) is
+  kept in the Store, `logs/<name>/<seq>-<log>`, and the failure's `links`
+  (in `get_staging`, `wait_staging` and `get_staging_logs`) point at it:
+  `http://<the address you called>/v1/logs/<name>/<seq>/<log>`. It answers
+  plain text only with the bearer token in the header, as `/mcp` does (401
+  without; a token in the URL is never accepted), 404 for anything else:
+  `curl -H "Authorization: Bearer $SANDCASTLE_TOKEN" <link>`; in a browser,
+  through an extension or a proxy that sets that header.
+- **Destroy.** Events and logs stay until a destroy ends `destroyed`; a
+  destroy superseded by a newer command removes none. The write of
+  `destroyed` records the last seq of that life in the journal
+  (`destroyed_seq`): from then on its seqs are refused and their links
+  answer 404, whatever is still stored, also after a new create of the
+  name. Their records are then removed seq by seq; a removal cut short is
+  finished by the next execution or reconciler pass of that name.
+
 ### Recovery on the stand
 
 Nothing has to act after a crash: a reconciler pass resumes commands stuck
@@ -409,7 +503,12 @@ printed `SANDCASTLE_DATA_DIR`.
   build index, its build not yet submitted: a converge killed there leaves a
   claim of a dead execution, which the next start needing the key takes
   over), `build` (while `buildx` builds), `apply`
-  (while `tofu apply` runs), `probe` (before the probes), `destroy` (while
+  (while `tofu apply` runs), `migrate` (a migration job started and
+  running, not yet waited for: hit once per job, so with `hold 2` the
+  second hit is the second job; a converge killed there leaves the job
+  running, and the next start waits for it), `probe` (before the probes),
+  `purge` (a destroy's `destroyed` written, the removal of its events and
+  logs not started: the next execution or pass finishes it), `destroy` (while
   the `tofu` destroy of a staging runs; a converge held there goes on with
   the destroy when released), `download` (an OpenTofu release download in
   flight: its archive requested, not yet read; a converge killed there

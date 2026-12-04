@@ -43,6 +43,12 @@ fn answer(url: &str) -> Option<String> {
         .then(|| response.text().unwrap())
 }
 
+/// The commit an image service's URL answers with: the first line of its
+/// answer (`hello` lists its migrations after it from milestone 9).
+fn commit_at(url: &str) -> Option<String> {
+    answer(url).map(|body| body.lines().next().unwrap_or_default().to_string())
+}
+
 /// The line of a `page` fixture naming the ref it was built from.
 fn ref_line(git_ref: &str) -> String {
     format!("<h1>Built from the ref {git_ref}</h1>")
@@ -73,6 +79,23 @@ fn containers(key: &str, name: Option<&str>) -> Vec<String> {
 /// The name of the stand's registry container.
 fn registry_container(key: &str) -> String {
     format!("sandcastle-registry-{key}")
+}
+
+/// Volumes carrying an instance's key and a staging's name.
+fn volumes(key: &str, name: &str) -> Vec<String> {
+    let out = Command::new("docker")
+        .args(["volume", "ls", "--format", "{{.Name}}", "--filter"])
+        .arg(format!("label=sandcastle-instance={key}"))
+        .arg("--filter")
+        .arg(format!("label=sandcastle={name}"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect()
 }
 
 /// Containers carrying an instance's key (and, if given, a staging's name).
@@ -377,7 +400,7 @@ impl Stack {
                 continue;
             }
             let sha = pin["sha"].as_str().unwrap();
-            assert_eq!(answer(url).as_deref(), Some(sha), "{service}: {url}");
+            assert_eq!(commit_at(url).as_deref(), Some(sha), "{service}: {url}");
         }
         block
     }
@@ -400,10 +423,19 @@ impl Stack {
         block
     }
 
-    /// Nothing of a destroyed staging remains: no labelled container, no
-    /// state, no working directory, no bundle; its journal says `destroyed`.
+    /// Nothing of a destroyed staging remains: no labelled container or
+    /// volume, no state, no working directory, no bundle, no event or log;
+    /// its journal says `destroyed`.
     fn nothing_left(&self, name: &str) {
         assert!(containers(self.instance(), Some(name)).is_empty());
+        assert!(volumes(self.instance(), name).is_empty());
+        for kind in ["events", "logs"] {
+            let dir = self.data_dir().join("store").join(kind).join(name);
+            let left: Vec<_> = std::fs::read_dir(&dir)
+                .map(|entries| entries.map(|e| e.unwrap().file_name()).collect())
+                .unwrap_or_default();
+            assert!(left.is_empty(), "{kind} of {name} left: {left:?}");
+        }
         let data = self.data_dir();
         assert!(!data.join("state").join(name).exists(), "state of {name}");
         assert!(!data.join("work").join(name).exists(), "work dir of {name}");
@@ -581,7 +613,7 @@ fn stagings_side_by_side_by_branch_and_by_sha() {
     );
     assert_ne!(alt["urls"]["hello"], pinned["urls"]["hello"]);
     assert_eq!(
-        answer(alt["urls"]["hello"].as_str().unwrap()),
+        commit_at(alt["urls"]["hello"].as_str().unwrap()),
         Some(feature)
     );
 }
@@ -592,10 +624,8 @@ fn a_broken_build_fails_with_an_excerpt() {
     let seq = stack.create("broken", &["hello=broken-build"]);
     let block = stack.wait("broken", seq, 600);
     assert_eq!(block["status"], "failed", "{block:#}");
-    let error = &block["error"];
-    assert_eq!(error["step"], "build");
+    let error = &check_failure(&stack, "broken", seq, "build");
     assert!(!error["message"].as_str().unwrap().is_empty());
-    assert_eq!(error.get("links"), Some(&Value::Null));
     assert!(
         error["excerpt"]
             .as_str()
@@ -668,7 +698,7 @@ fn stack_scripts_are_idempotent_and_isolated() {
     let marker = format!("--data-dir {} ", data_dir.display());
     assert!(!String::from_utf8_lossy(&ps.stdout).contains(&marker));
     let sha = theirs["composition"]["hello"]["sha"].as_str().unwrap();
-    assert_eq!(answer(&their_url).as_deref(), Some(sha));
+    assert_eq!(commit_at(&their_url).as_deref(), Some(sha));
 }
 
 #[test]
@@ -699,7 +729,7 @@ fn distinct_epic_ids_share_no_data_dir_and_no_container_name() {
     for block in [&one, &two] {
         let sha = block["composition"]["hello"]["sha"].as_str().unwrap();
         let url = block["urls"]["hello"].as_str().unwrap();
-        assert_eq!(answer(url).as_deref(), Some(sha), "{url}");
+        assert_eq!(commit_at(url).as_deref(), Some(sha), "{url}");
     }
 }
 
@@ -1202,7 +1232,7 @@ fn parallel_stagings_are_listed_and_destroyed_independently() {
     stack.destroy("one", one["urls"]["hello"].as_str().unwrap());
     let two_url = two["urls"]["hello"].as_str().unwrap();
     let two_sha = two["composition"]["hello"]["sha"].as_str().unwrap();
-    assert_eq!(answer(two_url).as_deref(), Some(two_sha));
+    assert_eq!(commit_at(two_url).as_deref(), Some(two_sha));
     assert_eq!(stack.staging("two")["status"], "ready");
     assert_eq!(stack.list(), json!([entry(&failed), entry(&two)]));
     stack.destroy("two", two_url);
@@ -1681,10 +1711,27 @@ fn a_seq_killed_at_every_start_fails_after_three_and_a_new_create_counts_again()
         gone(converge);
     }
     assert_eq!(stack.hits("build").len(), 3);
+    // Its log keeps the failure the reconciler recorded (criterion 14).
+    let crashed = |stack: &Stack| {
+        let logs = stack.logs("demo", Some(seq));
+        assert_eq!(logs["error"], block["error"], "{logs:#}");
+        assert_eq!(of_kind(&logs, "start").len(), 3, "{logs:#}");
+        let failed = of_kind(&logs, "failed");
+        assert_eq!(failed.len(), 1, "{logs:#}");
+        assert!(
+            failed[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("crashed repeatedly")
+        );
+        assert_eq!(kinds(&logs).last().unwrap(), "finished");
+    };
+    crashed(&stack);
 
     let again = stack.create("demo", &[]);
     stack.ready("demo", again);
     assert_eq!(stack.starts("demo"), 1);
+    crashed(&stack);
 }
 
 #[test]
@@ -2751,6 +2798,7 @@ fn earlier_binary(script: &str) -> String {
         "SANDCASTLE_M5_DIR",
         "SANDCASTLE_M6_DIR",
         "SANDCASTLE_M7_DIR",
+        "SANDCASTLE_M8_DIR",
         "CARGO_HOME",
         "RUSTUP_HOME",
     ] {
@@ -4135,4 +4183,571 @@ fn kills_after_the_push_and_during_the_pull_recover_with_one_artifact() {
     let pulled = stack.data_dir().join("work/second/assets/page");
     assert!(pulled.join("index.html").exists() && pulled.join("page.css").exists());
     assert_eq!(stack.artifacts(), [artifact]);
+}
+
+/// Run events, full logs and migrations (milestone 9).
+impl Stack {
+    /// get_staging_logs of `name`, of `seq` (the current one when `None`).
+    fn logs(&self, name: &str, seq: Option<u64>) -> Value {
+        let mut arguments = json!({ "name": name });
+        if let Some(seq) = seq {
+            arguments["seq"] = seq.into();
+        }
+        self.call("get_staging_logs", arguments)
+    }
+
+    /// A refused get_staging_logs: its message.
+    fn logs_refused(&self, name: &str, seq: Option<u64>) -> String {
+        let mut arguments = json!({ "name": name });
+        if let Some(seq) = seq {
+            arguments["seq"] = seq.into();
+        }
+        self.call_err("get_staging_logs", arguments)
+    }
+
+    /// GETs `link` with the stand's bearer token in the header (or none):
+    /// the status and the text.
+    fn open(&self, link: &str, token: bool) -> (u16, String) {
+        let mut request = client().get(link);
+        if token {
+            request = request.bearer_auth(self.get("SANDCASTLE_TOKEN"));
+        }
+        let response = request.send().unwrap();
+        (response.status().as_u16(), response.text().unwrap())
+    }
+}
+
+/// The kinds of a log's events, in order.
+fn kinds(logs: &Value) -> Vec<String> {
+    logs["events"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{logs:#}"))
+        .iter()
+        .map(|event| event["event"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A log's events of kind `kind`, in order.
+fn of_kind(logs: &Value, kind: &str) -> Vec<Value> {
+    logs["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["event"] == kind)
+        .cloned()
+        .collect()
+}
+
+/// The events of a log from the last `start` on (the last start's run).
+fn last_start(logs: &Value) -> Value {
+    let events = logs["events"].as_array().unwrap();
+    let at = events.iter().rposition(|e| e["event"] == "start").unwrap();
+    json!({ "events": events[at..] })
+}
+
+/// Whether `want` occurs in `all` in this order (not necessarily adjacent).
+fn in_order(all: &[String], want: &[&str]) -> bool {
+    let mut rest = all.iter();
+    want.iter().all(|w| rest.any(|kind| kind == w))
+}
+
+/// The migrations `hello` lists at its URL: `(id, time applied)`, in order.
+fn migrations(url: &str) -> Vec<(String, String)> {
+    let body = answer(url).unwrap_or_else(|| panic!("{url} does not answer"));
+    body.lines()
+        .skip_while(|line| *line != "migrations:")
+        .skip(1)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let (id, at) = line.split_once(' ').unwrap();
+            (id.to_string(), at.to_string())
+        })
+        .collect()
+}
+
+const MIGRATIONS: [&str; 2] = ["001-create-greetings", "002-seed-greetings"];
+
+/// The jobs the fixture stack declares for staging `name` of `stack`.
+fn jobs_of(stack: &Stack, name: &str) -> [String; 2] {
+    [1, 2].map(|n| format!("sandcastle-{}.{name}-hello-migrate-{n}", stack.instance()))
+}
+
+/// A run of `name` that ended `failed` at `step`: `get`, `wait` and
+/// `get_staging_logs` answer the same error, with an excerpt and one link
+/// that opens, with the bearer header only, the failing tool's whole output
+/// (its first line, not in the excerpt, and the excerpt itself). The error.
+fn check_failure(stack: &Stack, name: &str, seq: u64, step: &str) -> Value {
+    let block = stack.wait(name, seq, 900);
+    assert_eq!(block["status"], "failed", "{block:#}");
+    let error = block["error"].clone();
+    assert_eq!(error["step"], step, "{error:#}");
+    assert_eq!(stack.staging(name)["error"], error);
+    let logs = stack.logs(name, None);
+    assert_eq!(logs["seq"], seq);
+    assert_eq!(logs["error"], error, "{logs:#}");
+    check_link(stack, &error);
+    error
+}
+
+/// The one link of `error` opens the whole output with the bearer header,
+/// and is refused without it (and with the token in the URL).
+fn check_link(stack: &Stack, error: &Value) {
+    let links = error["links"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{error:#}"));
+    assert_eq!(links.len(), 1, "{error:#}");
+    let link = links[0].as_str().unwrap();
+    assert!(link.starts_with("http://"), "{link}");
+    let (status, text) = stack.open(link, true);
+    assert_eq!(status, 200, "{link}: {text}");
+    let excerpt = error["excerpt"].as_str().unwrap();
+    assert!(!excerpt.is_empty());
+    assert!(
+        text.contains(excerpt.trim_end()),
+        "{link}:\n{text}\n--- excerpt:\n{excerpt}"
+    );
+    let first = text.lines().next().unwrap();
+    assert!(!excerpt.contains(first), "{first:?} is in the excerpt");
+    assert_eq!(stack.open(link, false).0, 401);
+    let token = stack.get("SANDCASTLE_TOKEN");
+    assert_eq!(
+        stack.open(&format!("{link}?access_token={token}"), false).0,
+        401
+    );
+}
+
+/// Criteria 1–5, 16 and 17: a create runs the jobs in order after the
+/// apply and before the probes; an update runs them again, applying
+/// nothing twice; each seq keeps its own events; a destroy removes the
+/// jobs, their history and every log; the name lives again from scratch.
+#[test]
+fn migrations_run_after_each_apply_and_each_seq_keeps_its_events() {
+    let stack = Stack::up("migrate");
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    assert!(block["phases"]["migrate"].is_number(), "{block:#}");
+    let url = block["urls"]["hello"].as_str().unwrap();
+    let applied = migrations(url);
+    let ids: Vec<&str> = applied.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, MIGRATIONS, "{applied:?}");
+
+    let logs = stack.logs("demo", None);
+    assert_eq!(logs["seq"], seq);
+    assert_eq!(logs["error"], Value::Null);
+    let all = kinds(&logs);
+    assert!(
+        in_order(
+            &all,
+            &[
+                "start",
+                "step-started",
+                "build",
+                "build",
+                "build",
+                "step-finished",
+                "step-started",
+                "iac",
+                "step-finished",
+                "step-started",
+                "job-started",
+                "job-finished",
+                "job-started",
+                "job-finished",
+                "step-finished",
+                "step-started",
+                "probe",
+                "probe",
+                "probe",
+                "step-finished",
+                "finished",
+            ]
+        ),
+        "{logs:#}"
+    );
+    let steps: Vec<Value> = of_kind(&logs, "step-started")
+        .iter()
+        .map(|e| e["step"].clone())
+        .collect();
+    assert_eq!(steps, ["build", "apply", "migrate", "probe"]);
+    for event in logs["events"].as_array().unwrap() {
+        assert!(event["at"].as_str().unwrap().ends_with('Z'), "{event}");
+    }
+    let finished = of_kind(&logs, "step-finished");
+    assert!(
+        finished
+            .iter()
+            .all(|e| e["outcome"] == "ok" && e["seconds"].is_number())
+    );
+    let jobs = jobs_of(&stack, "demo");
+    let started: Vec<Value> = of_kind(&logs, "job-started")
+        .iter()
+        .map(|e| e["job"].clone())
+        .collect();
+    assert_eq!(started, jobs);
+    assert!(
+        of_kind(&logs, "job-finished")
+            .iter()
+            .all(|e| e["outcome"] == "ok" && e["exit"] == 0)
+    );
+    let built: Vec<Value> = of_kind(&logs, "build")
+        .iter()
+        .map(|e| e["status"].clone())
+        .collect();
+    assert_eq!(built, ["built", "built", "built"]);
+    let iac = &of_kind(&logs, "iac")[0];
+    assert_eq!(iac["binary"], "tofu");
+    assert_eq!(iac["version"], block["iac"]["version"]);
+    assert!(of_kind(&logs, "probe").iter().all(|e| e["outcome"] == "ok"));
+    assert_eq!(kinds(&logs).last().unwrap(), "finished");
+
+    // An update of another service: the jobs run again, applying nothing twice.
+    let update = stack.create("demo", &["world=feature"]);
+    let updated = stack.ready("demo", update);
+    assert!(updated["phases"]["migrate"].is_number());
+    let url = updated["urls"]["hello"].as_str().unwrap();
+    assert_eq!(migrations(url), applied);
+    let second = stack.logs("demo", None);
+    assert_eq!(second["seq"], update);
+    let started: Vec<Value> = of_kind(&second, "job-started")
+        .iter()
+        .map(|e| e["job"].clone())
+        .collect();
+    assert_eq!(started, jobs);
+    assert_eq!(stack.logs("demo", Some(seq)), logs);
+
+    // Refusals: no such name, a seq never issued.
+    assert!(
+        stack
+            .logs_refused("nobody", None)
+            .contains("no staging named nobody")
+    );
+    for never in [0, update + 1] {
+        let refusal = stack.logs_refused("demo", Some(never));
+        assert!(refusal.contains("never issued"), "{refusal}");
+    }
+
+    // Destroyed: every seq refused, nothing left (jobs, their volume, logs).
+    let gone = stack.destroyed("demo");
+    let ended = gone["seq"].as_u64().unwrap();
+    assert!(stack.logs_refused("demo", None).contains("destroyed"));
+    for old in 1..=ended {
+        assert!(stack.logs_refused("demo", Some(old)).contains("destroyed"));
+    }
+
+    // The name lives again: a fresh history, a complete log of its own, the
+    // earlier life's seqs refused.
+    let again = stack.create("demo", &[]);
+    assert_eq!(again, ended + 1);
+    let block = stack.ready("demo", again);
+    let fresh = migrations(block["urls"]["hello"].as_str().unwrap());
+    let ids: Vec<&str> = fresh.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, MIGRATIONS);
+    assert!(fresh[0].1 > applied[1].1, "{fresh:?} after {applied:?}");
+    let new = stack.logs("demo", None);
+    assert_eq!(new["seq"], again);
+    assert_eq!(kinds(&new)[0], "start");
+    assert_eq!(kinds(&new).last().unwrap(), "finished");
+    assert_eq!(of_kind(&new, "job-finished").len(), 2);
+    for old in 1..=ended {
+        let refusal = stack.logs_refused("demo", Some(old));
+        assert!(refusal.contains("a life a destroy ended"), "{refusal}");
+    }
+}
+
+/// Criteria 6, 7, 9–12: a failed build, apply and probe each carry their
+/// step, an excerpt and a link to the tool's whole output, the same through
+/// get, wait and get_staging_logs, also after an update and across a
+/// restart of `serve`.
+#[test]
+fn failed_builds_applies_and_probes_link_their_whole_output() {
+    let mut stack = Stack::up("failures");
+    let broken = stack.create("broken", &["hello=broken-build"]);
+    let applied = stack.create("applied", &["world=apply-fails"]);
+    let unref = stack.create("unref", &["world=no-ref"]);
+    let build = check_failure(&stack, "broken", broken, "build");
+    let apply = check_failure(&stack, "applied", applied, "apply");
+    assert!(
+        apply["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("fails on purpose")
+    );
+    let probe = check_failure(&stack, "unref", unref, "probe");
+    let world = stack.sha("no-ref");
+    let message = probe["message"].as_str().unwrap();
+    let block = stack.staging("unref");
+    let url = block["urls"]["world"].as_str().unwrap();
+    for part in [url, "last status 200", &world] {
+        assert!(message.contains(part), "{part:?} not in {message}");
+    }
+    assert!(
+        probe["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("names no commit")
+    );
+    let unref_logs = stack.logs("unref", None);
+    assert!(!of_kind(&unref_logs, "probe").is_empty());
+    assert_eq!(
+        of_kind(&unref_logs, "probe").last().unwrap()["outcome"],
+        "failed"
+    );
+
+    // The events and links survive a restart of serve, at its new address.
+    let before: Vec<Value> = ["broken", "applied", "unref"]
+        .iter()
+        .map(|name| stack.logs(name, None))
+        .collect();
+    stack.kill_serve();
+    stack.restart();
+    for (name, logs) in ["broken", "applied", "unref"].iter().zip(&before) {
+        let after = stack.logs(name, None);
+        assert_eq!(after["events"], logs["events"]);
+        check_link(&stack, &after["error"]);
+    }
+
+    // A later update: the failed seq's log keeps its failure and its link.
+    for (name, seq, error) in [("broken", broken, &build), ("applied", applied, &apply)] {
+        let update = stack.create(name, &[]);
+        stack.ready(name, update);
+        let old = stack.logs(name, Some(seq));
+        assert_eq!(old["error"]["step"], error["step"]);
+        assert_eq!(old["error"]["message"], error["message"]);
+        assert_eq!(old["error"]["excerpt"], error["excerpt"]);
+        check_link(&stack, &old["error"]);
+    }
+}
+
+/// Criterion 8: a failing first job ends the run at `migrate`, the second
+/// job and the probes never run; run again, each seq's link holds its own
+/// run of the job only.
+#[test]
+fn a_failing_migration_stops_the_run_and_each_seq_links_its_own_run() {
+    let stack = Stack::up("migfail");
+    let mut links = Vec::new();
+    for _ in 0..2 {
+        let seq = stack.create("demo", &["hello=migrate-fails"]);
+        let error = check_failure(&stack, "demo", seq, "migrate");
+        let excerpt = error["excerpt"].as_str().unwrap();
+        assert!(
+            excerpt.contains("this migration fails on purpose"),
+            "{excerpt}"
+        );
+        let logs = stack.logs("demo", None);
+        let jobs = jobs_of(&stack, "demo");
+        let started: Vec<Value> = of_kind(&logs, "job-started")
+            .iter()
+            .map(|e| e["job"].clone())
+            .collect();
+        assert_eq!(started, [jobs[0].clone()], "{logs:#}");
+        assert_eq!(of_kind(&logs, "job-finished")[0]["outcome"], "failed");
+        assert!(!kinds(&logs).contains(&"probe".to_string()), "{logs:#}");
+        let steps: Vec<Value> = of_kind(&logs, "step-started")
+            .iter()
+            .map(|e| e["step"].clone())
+            .collect();
+        assert_eq!(steps, ["build", "apply", "migrate"]);
+        links.push(error["links"][0].as_str().unwrap().to_string());
+    }
+    assert_ne!(links[0], links[1]);
+    for link in &links {
+        let (status, text) = stack.open(link, true);
+        assert_eq!(status, 200);
+        assert_eq!(text.matches("migrate job 1: start").count(), 1, "{text}");
+        assert!(text.contains("migrate-fails: output line 1 of 40"));
+        assert!(text.contains("this migration fails on purpose"));
+        assert!(!text.contains("migrate job 2"));
+    }
+}
+
+/// Criterion 13: a converge killed with its group while the second job runs
+/// is recovered by the reconciler: the new execution waits for the job it
+/// finds running before anything else runs, every migration is applied
+/// once, and the seq's log holds both starts.
+#[test]
+fn a_kill_while_the_second_job_runs_recovers_with_each_migration_applied_once() {
+    let stack = Stack::up("migkill");
+    stack.arm("migrate", "hold 2");
+    let seq = stack.create("demo", &[]);
+    stack.hit("migrate", 1);
+    stack.release("migrate");
+    let (converge, _) = stack.hit("migrate", 2);
+    let (pgid, _) = stat(converge).unwrap();
+    kill_group(pgid);
+    let _ = std::fs::remove_file(stack.faults().join("migrate.held"));
+    let block = stack.ready("demo", seq);
+    assert_eq!(stack.starts("demo"), 2);
+    let applied = migrations(block["urls"]["hello"].as_str().unwrap());
+    let ids: Vec<&str> = applied.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, MIGRATIONS, "{applied:?}");
+
+    let logs = stack.logs("demo", None);
+    assert_eq!(of_kind(&logs, "start").len(), 2, "{logs:#}");
+    let second = last_start(&logs);
+    let jobs = jobs_of(&stack, "demo");
+    let started = of_kind(&second, "job-started");
+    let names: Vec<Value> = started.iter().map(|e| e["job"].clone()).collect();
+    assert_eq!(names, jobs, "{logs:#}");
+    // No job of the second start began before the killed run of job 2
+    // ended (its migration recorded when it ended, to the second).
+    let ended = &applied[1].1;
+    let first = started[0]["at"].as_str().unwrap();
+    assert!(first[..19] >= ended[..19], "{first} before {ended}");
+    for waited in of_kind(&second, "job-waited") {
+        assert_eq!(waited["job"], jobs[1].as_str());
+    }
+}
+
+/// Criteria 15 and 17: a destroy superseded by a create removes no log; a
+/// destroy that ends `destroyed` cuts every seq of that life off at once,
+/// also when its removal is cut short, and the next execution finishes it.
+#[test]
+fn logs_live_through_a_superseded_destroy_and_die_with_a_finished_one() {
+    let stack = Stack::up("loglife");
+    let failed = stack.create("demo", &["world=apply-fails"]);
+    let error = check_failure(&stack, "demo", failed, "apply");
+    let link = error["links"][0].as_str().unwrap().to_string();
+    let ready = stack.create("demo", &[]);
+    stack.ready("demo", ready);
+
+    stack.arm("destroy", "hold 1");
+    let handle = stack.call("destroy_staging", json!({ "name": "demo" }));
+    let destroy = handle["seq"].as_u64().unwrap();
+    stack.hit("destroy", 1);
+    let create = stack.create("demo", &[]);
+    stack.release("destroy");
+    stack.ready("demo", create);
+    for seq in [failed, ready, destroy] {
+        stack.logs("demo", Some(seq));
+    }
+    assert_eq!(stack.logs("demo", Some(failed))["error"]["step"], "apply");
+    assert_eq!(stack.open(&link, true).0, 200);
+    let own = stack.logs("demo", Some(destroy));
+    let steps: Vec<Value> = of_kind(&own, "step-started")
+        .iter()
+        .map(|e| e["step"].clone())
+        .collect();
+    assert_eq!(steps, ["destroy"], "{own:#}");
+    assert!(of_kind(&own, "job-started").is_empty());
+    assert_eq!(kinds(&own).last().unwrap(), "superseded");
+
+    // A destroy killed right after its write of `destroyed`, before the
+    // removal: its life is cut off at once, whatever is still stored.
+    stack.arm("purge", "kill 1");
+    let handle = stack.call("destroy_staging", json!({ "name": "demo" }));
+    let ended = handle["seq"].as_u64().unwrap();
+    let (converge, _) = stack.hit("purge", 1);
+    gone(converge);
+    let events = stack.data_dir().join("store/events/demo");
+    assert!(std::fs::read_dir(&events).unwrap().count() > 0);
+    assert_eq!(stack.staging("demo")["status"], "destroyed");
+    assert_eq!(stack.open(&link, true).0, 404);
+    assert!(
+        stack
+            .logs_refused("demo", Some(failed))
+            .contains("destroyed")
+    );
+
+    let again = stack.create("demo", &[]);
+    assert_eq!(again, ended + 1);
+    stack.ready("demo", again);
+    let new = stack.logs("demo", None);
+    assert_eq!(kinds(&new)[0], "start");
+    assert_eq!(kinds(&new).last().unwrap(), "finished");
+    for old in 1..=ended {
+        assert!(
+            stack
+                .logs_refused("demo", Some(old))
+                .contains("a life a destroy ended")
+        );
+    }
+    assert_eq!(stack.open(&link, true).0, 404);
+    let left: Vec<String> = std::fs::read_dir(&events)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, [again.to_string()], "{left:?}");
+}
+
+/// Criteria 18 and 19: on a stand serving the milestone-8 fixtures, the
+/// unmodified milestone-8 build creates stagings; this build reads their
+/// seq (an empty log), updates one to `ready` with the milestone-8 stack
+/// (no job: `phases.migrate` null) and destroys the other from its
+/// untouched bundle.
+#[test]
+fn stagings_of_the_milestone_8_build_are_read_updated_and_destroyed_by_this_build() {
+    let bin = earlier_binary("build-milestone-8.sh");
+    let mut stack = Stack::up_vars(
+        "m8",
+        &[
+            ("SANDCASTLE_FIXTURES", "milestone-8"),
+            ("SANDCASTLE_BIN", &bin),
+        ],
+    );
+    let tree = |repo: &str, git_ref: &str| {
+        let url = format!(
+            "{}/repos/sandcastle-fixtures/{repo}/commits/{git_ref}",
+            stack.get("SANDCASTLE_GITHUB_URL")
+        );
+        let body: Value = client().get(url).send().unwrap().json().unwrap();
+        body["commit"]["tree"]["sha"].as_str().unwrap().to_string()
+    };
+    for repo in ["infra", "hello", "page"] {
+        assert_eq!(tree(repo, "main"), tree(repo, "milestone-8"), "{repo}");
+    }
+
+    let demo = stack.create("demo", &[]);
+    stack.ready("demo", demo);
+    let kept = stack.create("kept", &[]);
+    stack.ready("kept", kept);
+    let bundle = stack.journal("kept")["bundles"]["last_good"].clone();
+
+    stack.vars.remove("SANDCASTLE_BIN");
+    stack.restart_serve();
+    for (name, seq) in [("demo", demo), ("kept", kept)] {
+        let logs = stack.logs(name, Some(seq));
+        assert_eq!(logs["events"], json!([]), "{logs:#}");
+        assert_eq!(logs["error"], Value::Null);
+    }
+    let update = stack.create("demo", &["world=feature"]);
+    let block = stack.ready("demo", update);
+    assert_eq!(block["phases"]["migrate"], Value::Null, "{block:#}");
+    let logs = stack.logs("demo", None);
+    assert!(of_kind(&logs, "job-started").is_empty());
+    assert_eq!(kinds(&logs).last().unwrap(), "finished");
+
+    assert_eq!(stack.journal("kept")["bundles"]["last_good"], bundle);
+    stack.destroyed("kept");
+    stack.destroyed("demo");
+    assert!(containers(stack.instance(), None).is_empty());
+}
+
+/// The event bound, overflowed in a real run: a seq whose log already holds
+/// more events than the bound (written into the Store while its build is
+/// held) ends with the bound kept, the oldest events dropped and counted,
+/// and its terminal event kept.
+#[test]
+fn the_event_bound_keeps_a_runs_terminal_event() {
+    use sandcastle_core::events::{self, MAX_EVENTS};
+    let stack = Stack::up("bound");
+    stack.arm("build", "hold 1");
+    let seq = stack.create("demo", &[]);
+    stack.hit("build", 1);
+    let store = sandcastle_local::FsStore::new(stack.data_dir().join("store"));
+    for n in 0..MAX_EVENTS + 20 {
+        events::append(&store, "demo", seq, "filler", json!({ "n": n })).unwrap();
+    }
+    stack.release("build");
+    stack.ready("demo", seq);
+    let logs = stack.logs("demo", Some(seq));
+    let all = kinds(&logs);
+    assert_eq!(all.len(), MAX_EVENTS, "{logs:#}");
+    assert!(logs["dropped"].as_u64().unwrap() > 20, "{logs:#}");
+    assert!(
+        !all.contains(&"start".to_string()),
+        "the oldest went first: {all:?}"
+    );
+    assert_eq!(all.last().unwrap(), "finished");
+    assert_eq!(of_kind(&logs, "finished")[0]["status"], "ready");
+    assert_eq!(of_kind(&logs, "job-finished").len(), 2);
 }

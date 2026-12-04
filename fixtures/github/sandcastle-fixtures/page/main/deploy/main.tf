@@ -2,7 +2,8 @@
 # by sandcastle at `svc/page` beside the stack: a static web server whose
 # files are the service's assets (sandcastle's `assets{page}`, a local
 # directory), copied into its container (the Docker daemon may not see this
-# machine's paths, so nothing is bind-mounted), its URL and its probe.
+# machine's paths, so nothing is bind-mounted) with the commit it serves at
+# /health, its URL and its probe.
 
 terraform {
   required_providers {
@@ -20,6 +21,11 @@ variable "instance" {
 
 variable "host" {
   type = string
+}
+
+variable "sha" {
+  type        = string
+  description = "The commit SHA the staging pinned: its assets may serve several commits, so the module adds it, served at /health."
 }
 
 variable "assets" {
@@ -48,6 +54,11 @@ resource "docker_container" "page" {
     }
   }
 
+  upload {
+    file    = "/www/health"
+    content = var.sha
+  }
+
   ports {
     internal = 8080
   }
@@ -64,7 +75,8 @@ resource "docker_container" "page" {
 }
 
 locals {
-  url = "http://${var.host}:${docker_container.page.ports[0].external}/"
+  url    = "http://${var.host}:${docker_container.page.ports[0].external}/"
+  health = "${local.url}health"
 }
 
 output "url" {
@@ -72,5 +84,5 @@ output "url" {
 }
 
 output "probe" {
-  value = { url = local.url, status = [200], timeout = "5s" }
+  value = { url = local.health, status = [200], timeout = "5s" }
 }

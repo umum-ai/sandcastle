@@ -19,6 +19,12 @@
 # sandcastle-fixtures/infra as that repository's `main` (a stack with no
 # `assets` input), so a milestone-7 binary runs on it unchanged. Like
 # SANDCASTLE_IAC_VERSION it applies to a new stand; kept in $DATA/assets.
+# SANDCASTLE_FIXTURES=milestone-8 starts a stand whose fake GitHub serves, for
+# every fixture repository whose `main` milestone 9 changed (infra, hello,
+# page: those with a `milestone-8` branch), that branch as its `main` (the
+# stack and the service modules alike: no migration job, no `contains`), so a
+# milestone-8 binary runs on it unchanged; not with SANDCASTLE_ASSETS=none.
+# It applies to a new stand too; kept in $DATA/fixtures-main.
 # SANDCASTLE_RELEASE_SOURCE chooses that source when serve starts: `public`
 # (the default: the OpenTofu releases on GitHub), `fake` (the fake release
 # server), `unreachable` (a refused address) or an http(s) URL. It is kept in
@@ -49,6 +55,9 @@ SOURCE="${SANDCASTLE_RELEASE_SOURCE:-}"
 IAC_VERSION="${SANDCASTLE_IAC_VERSION:-1.13.11}"
 check_yaml_value "$IAC_VERSION" || { log "SANDCASTLE_IAC_VERSION has a quote, backslash or control character"; exit 1; }
 case "${SANDCASTLE_ASSETS:-}" in "" | none) ;; *) log "SANDCASTLE_ASSETS=$SANDCASTLE_ASSETS is not none"; exit 1 ;; esac
+case "${SANDCASTLE_FIXTURES:-}" in "" | milestone-8) ;; *) log "SANDCASTLE_FIXTURES=$SANDCASTLE_FIXTURES is not milestone-8"; exit 1 ;; esac
+[ -z "${SANDCASTLE_FIXTURES:-}" ] || [ -z "${SANDCASTLE_ASSETS:-}" ] ||
+  { log "SANDCASTLE_FIXTURES=milestone-8 is an assets stand: not with SANDCASTLE_ASSETS=none"; exit 1; }
 
 # Tests do not go into the binary, so a newer test file is no reason to build.
 if [ -n "${SANDCASTLE_BIN:-}" ]; then
@@ -76,10 +85,14 @@ mkdir -p "$DATA/logs"
 # when its config.yaml is first written and kept.
 if [ ! -f "$DATA/config.yaml" ]; then
   echo "${SANDCASTLE_ASSETS:-assets}" >"$DATA/assets"
+  echo "${SANDCASTLE_FIXTURES:-main}" >"$DATA/fixtures-main"
 fi
 ASSETS="$(cat "$DATA/assets" 2>/dev/null || echo assets)"
 [ -z "${SANDCASTLE_ASSETS:-}" ] || [ "$SANDCASTLE_ASSETS" = "$ASSETS" ] ||
   log "this stand is not image-only and stays so; stack-down.sh first"
+FIXTURES_MAIN="$(cat "$DATA/fixtures-main" 2>/dev/null || echo main)"
+[ -z "${SANDCASTLE_FIXTURES:-}" ] || [ "$SANDCASTLE_FIXTURES" = "$FIXTURES_MAIN" ] ||
+  log "this stand serves the fixtures' $FIXTURES_MAIN as main and stays so; stack-down.sh first"
 
 # Starts "$@" detached from this shell, its pid in $DATA/$name.pid.
 start() {
@@ -123,6 +136,17 @@ if ! ours "$DATA/github.pid"; then
     cp -R "$ROOT/fixtures/github" "$FIXTURES"
     rm -rf "$FIXTURES/sandcastle-fixtures/infra/main"
     cp -R "$FIXTURES/sandcastle-fixtures/infra/milestone-7" "$FIXTURES/sandcastle-fixtures/infra/main"
+  elif [ "$FIXTURES_MAIN" = milestone-8 ]; then
+    # A copy whose `main` of each repository with a `milestone-8` branch is
+    # that branch (copied again at each start of the fake GitHub).
+    FIXTURES="$DATA/fixtures"
+    rm -rf "$FIXTURES"
+    cp -R "$ROOT/fixtures/github" "$FIXTURES"
+    for kept in "$FIXTURES"/sandcastle-fixtures/*/milestone-8; do
+      repo="$(dirname "$kept")"
+      rm -rf "$repo/main"
+      cp -R "$kept" "$repo/main"
+    done
   fi
   log "starting the fake GitHub"
   start github "$BIN" fake-github --data-dir "$DATA" --fixtures "$FIXTURES"

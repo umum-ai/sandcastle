@@ -67,12 +67,19 @@ module "page" {
   instance = var.instance
   host     = var.host
   assets   = var.assets.page
+  sha      = var.refs.page
 }
 
 output "sandcastle" {
   value = {
     urls    = { hello = module.hello.url, world = module.world.url, page = module.page.url }
-    migrate = []
-    probes  = [module.hello.probe, module.world.probe, module.page.probe]
+    # The migration jobs, in order: sandcastle runs them after every apply.
+    migrate = module.hello.migrate
+    # A service is healthy only when it answers with the commit it was built for.
+    probes = [
+      merge(module.hello.probe, { contains = var.refs.hello }),
+      merge(module.world.probe, { contains = var.refs.world }),
+      merge(module.page.probe, { contains = var.refs.page }),
+    ]
   }
 }

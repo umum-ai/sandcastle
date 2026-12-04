@@ -230,13 +230,15 @@ impl Converge<'_> {
             }
             let receipt = desired.receipt.as_deref().unwrap_or_default();
             if block.status.is_terminal() && record(self.store, me, &block, None, true)? {
-                if block.status == Status::Destroyed {
-                    // The life is ended: its seqs have no logs from now on.
-                    events::purge(self.store, name, block.seq)?;
-                } else {
+                if block.status != Status::Destroyed {
                     self.event(&block, "finished", json!({ "status": block.status }));
+                    return ops::mark_done(self.store, receipt, &handle);
                 }
-                return ops::mark_done(self.store, receipt, &handle);
+                ops::mark_done(self.store, receipt, &handle)?;
+                // The life is ended: its seqs have no logs from now on (a
+                // removal cut short is finished by the next execution or pass).
+                fault::point("purge", None);
+                return events::purge(self.store, name, block.seq);
             }
             let now = ops::load(self.store, name)?.context("the journal vanished")?;
             if now.desired.seq > desired.seq {
