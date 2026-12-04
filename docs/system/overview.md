@@ -66,7 +66,7 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   the staging's work directory and passes that path as `assets{svc}`; the
   bundle records the asset digests (not the paths), and destroy pulls them
   again by digest into its fresh directory. A digest missing from the registry
-  fails the run naming it. Readers keep accepting index entries and bundles
+  is built again by an up and ends a destroy `needs_attention` (below). Readers keep accepting index entries and bundles
   written before milestone 8 (no output kind, no asset digests). The local
   `Registry` is an OCI registry container of the stand; artifacts are not
   deleted after destroy (the sweeper comes later).
@@ -122,8 +122,17 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   expiry. A staging whose expiry passes while its create still converges is
   destroyed like any other (the create is superseded).
   Concurrent passes or `serve` processes never queue two destroys for one
-  expiry; a failed expiry destroy leaves the staging `failed` and is not
-  queued again until a new create gives a new expiry.
+  expiry attempt. From milestone 10 a failed expiry destroy (the reconciler's
+  own, still the journal's desired command, the expiry still the journal's)
+  is queued again by a later pass at a growing interval (an option of the
+  reconciler: by default 5 minutes after the failed attempt ended, doubling
+  with each failure, at most 6 hours; the stand passes seconds), each attempt
+  its own receipt (written create-if-absent, its id outside the request id
+  syntax, so two passes never queue one attempt twice), seq, events and logs,
+  until one ends `destroyed`. A command of a user replaces it as any newer
+  command does and ends the retries; an expiry destroy that ended
+  `needs_attention` is not retried. Receipts of milestone 9
+  (`expire+<name>+<ms>`) are still read.
 - Migrations (PRD §7.3 step 6, milestone 9): the stack's output
   `sandcastle.migrate` names jobs, in order, that the stack itself creates
   inside the staging (labelled like every resource of it) and that apply does
@@ -173,6 +182,41 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   the next execution or reconciler pass of that name. A seq the journal
   issued after it whose run wrote nothing yet (or a seq of an earlier
   milestone) has an empty log, not an unknown one.
+- Failures as answers (milestone 10): a tool call that got past the protocol
+  (a well-formed request with a valid token) never ends in a JSON-RPC error
+  or a silent wait: every refusal and every failure to serve it is a tool
+  result with `isError: true` and a message that says what was wrong. A
+  refusal recorded on a receipt is replayed the same way by a retry of its
+  request id. Failure messages hold nothing the caller cannot use: no path of
+  the instance's data or work directory (the links lead to the full logs; a
+  tool's own output in an excerpt is kept as it is).
+- `limits.stagings` (milestone 10): a create for a name that does not count
+  is refused at admission, its receipt `rejected` and nothing else written,
+  when the stagings that count already reach the limit; the refusal names
+  the limit and those stagings. A staging counts while its journal is not
+  `destroyed` and its desired command is not a destroy (an admitted destroy
+  frees its place); `failed` and `needs_attention` count. A create of a name
+  that counts (an update) and every destroy are never refused by it; no
+  limit in the config is no limit. The check reads the other journals
+  outside their conditional writes: two creates of new names admitted at the
+  same instant may both pass (accepted).
+- `wait` (milestone 10) answers at once when there is nothing to wait for: a
+  seq never issued (0, or above the journal's desired seq) or of a life a
+  destroy ended is refused; an older seq answers its own outcome, read from
+  its events (its terminal status and error when it ended, `superseded` and
+  the seq that replaced it when a newer command came first), never the
+  newer seq's state as its own.
+- `needs_attention` (milestone 10): a terminal status for a run that cannot
+  go on without a person and whose cause a new command can address. A
+  staging in it counts for the limit, is listed, gets its `failed`/`finished`
+  events like every terminal result (settled by the next reader when its
+  writer died) and leaves it on the next command of any allowed caller
+  (approvers only from milestone 13). An asset artifact missing from the
+  registry: an up rebuilds it (a hit whose artifact is gone is built again)
+  and goes on; a run that needs it and cannot rebuild it (a destroy, from
+  its bundle) ends `needs_attention`, its `error` naming the service, the
+  digest and what to do (create the staging again, which pushes the same
+  artifact, then destroy it).
 - The journal and receipts only grow: what an earlier milestone wrote is
   always read (PRD §10, a new release mid-deploy).
 - A destroyed staging leaves only its journal (with the `destroyed` result),
