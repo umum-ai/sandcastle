@@ -1,6 +1,7 @@
 //! The local adapter (PRD §8, local column): a filesystem store, child-process
-//! executions, standalone `buildx` on the local Docker daemon, the `local`
-//! state backend and teardown verification by Docker labels.
+//! executions, standalone `buildx` on the local Docker daemon, the stand's
+//! OCI registry for asset artifacts, the `local` state backend and teardown
+//! verification by Docker labels.
 //!
 //! Everything lives under one data directory and carries the key of the
 //! owning instance, so several instances share one machine and one daemon.
@@ -15,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use sandcastle_core::provider::{
-    BuildFailure, BuildRequest, Builder, Conflict, Executor, Inventory, StateBackend, Store,
+    BuildFailure, BuildRequest, Builder, Conflict, Executor, Inventory, Registry, StateBackend,
+    Store,
 };
 
 /// The Docker label carrying the owning instance's key, beside `sandcastle=<name>`.
@@ -296,6 +298,8 @@ impl Executor for ChildExecutor {
 /// Standalone `buildx` (`SANDCASTLE_BUILDX`, default `buildx` on PATH),
 /// loading into the local Docker daemon; the image is used by its id and
 /// tagged `sandcastle-build:<instance>.<attempt>` (removed by `stack-down`).
+/// An export (`assets`) writes the target stage's files into its directory
+/// (`--output type=local`) and loads nothing.
 pub struct BuildxBuilder {
     binary: String,
     instance: String,
@@ -339,14 +343,21 @@ impl Builder for BuildxBuilder {
         }
         let log = File::create(&request.log).map_err(cannot)?;
         let mut command = Command::new(&self.binary);
+        command.args(["build", "--progress=plain"]);
+        match &request.export {
+            Some(dir) => command
+                .arg("--output")
+                .arg(format!("type=local,dest={}", dir.display())),
+            None => command
+                .args(["--load", "--iidfile"])
+                .arg(&iid)
+                .arg("--tag")
+                .arg(format!(
+                    "{BUILD_REPOSITORY}:{}.{}",
+                    self.instance, request.attempt
+                )),
+        };
         command
-            .args(["build", "--load", "--progress=plain", "--iidfile"])
-            .arg(&iid)
-            .arg("--tag")
-            .arg(format!(
-                "{BUILD_REPOSITORY}:{}.{}",
-                self.instance, request.attempt
-            ))
             .arg("--file")
             .arg(request.context.join(&request.dockerfile));
         if let Some(target) = &request.target {
@@ -372,12 +383,233 @@ impl Builder for BuildxBuilder {
                 excerpt,
             });
         }
+        if let Some(dir) = &request.export {
+            return Ok(dir.to_string_lossy().into_owned());
+        }
         std::fs::read_to_string(&iid)
             .map(|id| id.trim().to_string())
             .map_err(|e| BuildFailure {
                 message: format!("buildx wrote no image id: {e}"),
                 excerpt,
             })
+    }
+}
+
+/// The repository of the stand's registry every asset artifact goes to:
+/// one for all services, since identical contents (one build key) may serve
+/// several of them.
+pub const ASSETS_REPOSITORY: &str = "sandcastle/assets";
+const MANIFEST_TYPE: &str = "application/vnd.oci.image.manifest.v1+json";
+const ARTIFACT_TYPE: &str = "application/vnd.sandcastle.assets.v1";
+const LAYER_TYPE: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
+const EMPTY_TYPE: &str = "application/vnd.oci.empty.v1+json";
+const REGISTRY_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The stand's OCI registry (`registry:2`, started by `stack-up`) at the
+/// address in `<data>/registry.addr`, read at each use. An artifact is one
+/// layer, a deterministic gzipped tar of the files (sorted, fixed times and
+/// owners), and an empty config, pushed untagged by its manifest's digest:
+/// the same files give the same artifact, so a push repeated after a kill
+/// adds none. Push and pull go through `oci-client`; `exists` and `delete`
+/// are one request each.
+pub struct LocalRegistry {
+    pub data_dir: PathBuf,
+}
+
+/// `sha256:<64 hex>`, or an error: a digest goes into URLs.
+fn check_digest(digest: &str) -> Result<()> {
+    let hex = digest.strip_prefix("sha256:").unwrap_or_default();
+    anyhow::ensure!(
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "{digest:?} is not a digest sha256:<64 hex>"
+    );
+    Ok(())
+}
+
+fn digest_of(bytes: &[u8]) -> String {
+    format!("sha256:{}", sandcastle_core::build::sha256(bytes))
+}
+
+/// Runs `future` on a runtime of its own in a thread of its own: callers
+/// may run in another runtime's blocking pool.
+fn block_on<T: Send>(future: impl std::future::Future<Output = Result<T>> + Send) -> Result<T> {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(async {
+                        tokio::time::timeout(REGISTRY_TIMEOUT, future)
+                            .await
+                            .context("the registry did not answer in time")?
+                    })
+            })
+            .join()
+            .map_err(|_| anyhow::anyhow!("the registry client panicked"))?
+    })
+}
+
+/// An `oci-client` for a plain-HTTP registry, anonymous.
+async fn oci(reference: &oci_client::Reference) -> oci_client::Client {
+    let client = oci_client::Client::new(oci_client::client::ClientConfig {
+        protocol: oci_client::client::ClientProtocol::Http,
+        ..Default::default()
+    });
+    client
+        .store_auth_if_needed(
+            reference.resolve_registry(),
+            &oci_client::secrets::RegistryAuth::Anonymous,
+        )
+        .await;
+    client
+}
+
+type Tar = tar::Builder<flate2::write::GzEncoder<Vec<u8>>>;
+
+/// Adds the files under `dir` as `<prefix><name>`, sorted.
+fn add_files(tar: &mut Tar, dir: &Path, prefix: &str) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .with_context(|| format!("read {}", dir.display()))?
+        .collect::<std::io::Result<_>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+        if entry.path().is_dir() {
+            add_files(tar, &entry.path(), &format!("{name}/"))?;
+        } else {
+            tar.append_path_with_name(entry.path(), &name)?;
+        }
+    }
+    Ok(())
+}
+
+/// The files under `dir` as a deterministic gzipped tar.
+fn pack_files(dir: &Path) -> Result<Vec<u8>> {
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut tar = tar::Builder::new(gz);
+    tar.mode(tar::HeaderMode::Deterministic);
+    add_files(&mut tar, dir, "")?;
+    Ok(tar.into_inner()?.finish()?)
+}
+
+/// Unpacks a gzipped tar into `dest`; the kill point `pull` follows its
+/// first file.
+fn unpack_files(layer: &[u8], dest: &Path) -> Result<()> {
+    std::fs::create_dir_all(dest)?;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(layer));
+    for (n, entry) in archive.entries()?.enumerate() {
+        // `unpack_in` refuses entries escaping `dest`.
+        entry?.unpack_in(dest)?;
+        if n == 0 {
+            sandcastle_core::fault::point("pull", None);
+        }
+    }
+    Ok(())
+}
+
+impl LocalRegistry {
+    fn reference(&self, digest: &str) -> Result<oci_client::Reference> {
+        check_digest(digest)?;
+        Ok(oci_client::Reference::with_digest(
+            registry_addr(&self.data_dir)?,
+            ASSETS_REPOSITORY.into(),
+            digest.into(),
+        ))
+    }
+
+    /// The status `method` on the manifest `digest` answers.
+    fn manifest_request(&self, method: reqwest::Method, digest: &str) -> Result<u16> {
+        check_digest(digest)?;
+        let url = format!(
+            "http://{}/v2/{ASSETS_REPOSITORY}/manifests/{digest}",
+            registry_addr(&self.data_dir)?
+        );
+        let response = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()?
+            .request(method.clone(), &url)
+            .header("accept", MANIFEST_TYPE)
+            .send()
+            .with_context(|| format!("{method} {url}"))?;
+        Ok(response.status().as_u16())
+    }
+}
+
+impl Registry for LocalRegistry {
+    fn exists(&self, digest: &str) -> Result<bool> {
+        match self.manifest_request(reqwest::Method::HEAD, digest)? {
+            200 => Ok(true),
+            404 => Ok(false),
+            status => bail!("the registry answered {status} for {digest}"),
+        }
+    }
+
+    fn push(&self, dir: &Path) -> Result<String> {
+        let layer = pack_files(dir)?;
+        let config = b"{}".to_vec();
+        let (layer_digest, config_digest) = (digest_of(&layer), digest_of(&config));
+        // `preserve_order`: the manifest's bytes, so its digest, are fixed.
+        let manifest = serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "mediaType": MANIFEST_TYPE,
+            "artifactType": ARTIFACT_TYPE,
+            "config": { "mediaType": EMPTY_TYPE, "digest": config_digest, "size": config.len() },
+            "layers": [{ "mediaType": LAYER_TYPE, "digest": layer_digest, "size": layer.len() }],
+        }))?;
+        let digest = digest_of(&manifest);
+        let reference = self.reference(&digest)?;
+        block_on(async {
+            let client = oci(&reference).await;
+            client.push_blob(&reference, layer, &layer_digest).await?;
+            client.push_blob(&reference, config, &config_digest).await?;
+            client
+                .push_manifest_raw(&reference, manifest, MANIFEST_TYPE.parse()?)
+                .await?;
+            Ok(())
+        })
+        .with_context(|| format!("push {reference}"))?;
+        Ok(digest)
+    }
+
+    fn pull(&self, digest: &str, dest: &Path) -> Result<()> {
+        let reference = self.reference(digest)?;
+        let layer = block_on(async {
+            let client = oci(&reference).await;
+            let (body, _) = client
+                .pull_manifest_raw(
+                    &reference,
+                    &oci_client::secrets::RegistryAuth::Anonymous,
+                    &[MANIFEST_TYPE],
+                )
+                .await?;
+            anyhow::ensure!(
+                digest_of(&body) == digest,
+                "the manifest's content is not {digest}"
+            );
+            let manifest: oci_client::manifest::OciImageManifest = serde_json::from_slice(&body)?;
+            let [layer] = manifest.layers.as_slice() else {
+                bail!("{} layers, not one", manifest.layers.len());
+            };
+            anyhow::ensure!(
+                layer.media_type == LAYER_TYPE,
+                "a layer of type {}",
+                layer.media_type
+            );
+            let mut bytes = Vec::new();
+            // Checks the blob against the layer's digest.
+            client.pull_blob(&reference, layer, &mut bytes).await?;
+            Ok(bytes)
+        })
+        .with_context(|| format!("pull {reference}"))?;
+        unpack_files(&layer, dest)
+    }
+
+    fn delete(&self, digest: &str) -> Result<()> {
+        match self.manifest_request(reqwest::Method::DELETE, digest)? {
+            202 | 404 => Ok(()),
+            status => bail!("the registry answered {status} to the delete of {digest}"),
+        }
     }
 }
 
@@ -540,6 +772,30 @@ pub fn registry_addr(data_dir: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_files_pack_to_the_same_layer_and_unpack_whole() {
+        let root = std::env::temp_dir().join(format!("sandcastle-assets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = root.join("files");
+        std::fs::create_dir_all(files.join("css")).unwrap();
+        std::fs::write(files.join("index.html"), "page").unwrap();
+        std::fs::write(files.join("css/page.css"), "body {}").unwrap();
+        let layer = pack_files(&files).unwrap();
+        // Other times, same contents: the same bytes, so the same artifact.
+        std::thread::sleep(Duration::from_millis(1100));
+        std::fs::write(files.join("index.html"), "page").unwrap();
+        assert_eq!(pack_files(&files).unwrap(), layer);
+        let out = root.join("out");
+        unpack_files(&layer, &out).unwrap();
+        assert_eq!(std::fs::read(out.join("index.html")).unwrap(), b"page");
+        assert_eq!(std::fs::read(out.join("css/page.css")).unwrap(), b"body {}");
+        for bad in ["", "sha256:abc", &format!("sha256:{}", "A".repeat(64))] {
+            assert!(check_digest(bad).is_err(), "{bad}");
+        }
+        check_digest(&digest_of(b"x")).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn registry_addr_is_read_at_each_call() {

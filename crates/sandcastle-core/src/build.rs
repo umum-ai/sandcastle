@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::config::Output;
 use crate::fault;
 use crate::provider::{BuildFailure, Conflict, Executor, Store};
 
@@ -29,15 +30,22 @@ pub fn sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// The build key: a hash of what the image is built from. No service name
-/// and no commit: identical contents share one key.
-pub fn key(tree: &str, dockerfile: &str, target: Option<&str>, builder: &str) -> String {
+/// The build key: a hash of what the image or the assets are built from
+/// (`output` is `image` or `assets`). No service name and no commit:
+/// identical contents share one key.
+pub fn key(
+    tree: &str,
+    dockerfile: &str,
+    target: Option<&str>,
+    output: Output,
+    builder: &str,
+) -> String {
     let input = json!({
         "tree": tree,
         "dockerfile": dockerfile,
         "target": target,
         "args": {},
-        "output": "image",
+        "output": output.as_str(),
         "builder": builder,
     });
     sha256(input.to_string().as_bytes())
@@ -55,7 +63,8 @@ pub enum Entry {
         seq: u64,
     },
     Hit {
-        /// The image digest (locally the Docker image id).
+        /// The image digest (locally the Docker image id); for an `assets`
+        /// key the artifact's digest, written once the registry accepted it.
         image: String,
         log: String,
         attempt: String,
@@ -262,17 +271,25 @@ mod tests {
 
     #[test]
     fn keys_hold_the_content_not_the_commit() {
-        let a = key("tree1", "Dockerfile", None, "buildx v1");
-        assert_eq!(a, key("tree1", "Dockerfile", None, "buildx v1"));
+        let image = Output::Image;
+        let a = key("tree1", "Dockerfile", None, image, "buildx v1");
+        assert_eq!(a, key("tree1", "Dockerfile", None, image, "buildx v1"));
         assert_eq!(a.len(), 64);
         for other in [
-            key("tree2", "Dockerfile", None, "buildx v1"),
-            key("tree1", "Other", None, "buildx v1"),
-            key("tree1", "Dockerfile", Some("t"), "buildx v1"),
-            key("tree1", "Dockerfile", None, "buildx v2"),
+            key("tree2", "Dockerfile", None, image, "buildx v1"),
+            key("tree1", "Other", None, image, "buildx v1"),
+            key("tree1", "Dockerfile", Some("t"), image, "buildx v1"),
+            key("tree1", "Dockerfile", None, image, "buildx v2"),
+            key("tree1", "Dockerfile", None, Output::Assets, "buildx v1"),
         ] {
             assert_ne!(a, other);
         }
+        // An image key is the one milestones 5–7 computed: their hits are reused.
+        let milestone_7 = json!({
+            "tree": "tree1", "dockerfile": "Dockerfile", "target": null,
+            "args": {}, "output": "image", "builder": "buildx v1",
+        });
+        assert_eq!(a, sha256(milestone_7.to_string().as_bytes()));
     }
 
     #[test]

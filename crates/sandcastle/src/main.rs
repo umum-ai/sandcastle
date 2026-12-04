@@ -17,7 +17,9 @@
 //! never used),
 //! `serve.addr`, `github.addr` and `releases.addr` (where each listens, written
 //! once it answers), `registry.addr` (`host:port` of the stand's OCI registry,
-//! rewritten by every `stack-up`; read at each use by `Instance::registry_addr`).
+//! rewritten by every `stack-up`; read at each use of the registry by
+//! `LocalRegistry`), `work/<name>/assets/<svc>` (asset artifacts pulled for
+//! apply), `work/<name>/export/<svc>` (an asset build's exported files).
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -30,7 +32,9 @@ use sandcastle_core::config::Config;
 use sandcastle_core::converge::Converge;
 use sandcastle_github::GitHub;
 use sandcastle_iac::Tofu;
-use sandcastle_local::{BuildxBuilder, ChildExecutor, DockerInventory, FsStore, LocalState};
+use sandcastle_local::{
+    BuildxBuilder, ChildExecutor, DockerInventory, FsStore, LocalRegistry, LocalState,
+};
 
 #[derive(Parser)]
 #[command(
@@ -84,15 +88,6 @@ impl Instance {
             .map(|kept| kept.trim().to_string())
             .filter(|kept| !kept.is_empty())
             .unwrap_or_else(|| self.iac_releases.clone())
-    }
-
-    /// The stand's OCI registry (`host:port`) now, from
-    /// `<data-dir>/registry.addr` at each use: `serve`, `reconcile` and the
-    /// converges they start (same `--data-dir`) all follow a restarted stand.
-    /// Only an operation on the registry asks for it, so a data directory
-    /// without one (an image-only run, a test) runs everything else.
-    fn registry_addr(&self) -> Result<String> {
-        sandcastle_local::registry_addr(&self.data_dir)
     }
 
     fn config(&self) -> Result<Config> {
@@ -324,7 +319,11 @@ fn converge(instance: &Instance, name: &str, seq: u64, execution: &str) -> Resul
         github: &GitHub::new(&instance.github_url),
         iac: &|| instance.config()?.iac(),
         iac_releases: &|| instance.iac_releases(),
-        registry: &|| instance.registry_addr(),
+        // Reads `<data-dir>/registry.addr` at each use, and only when an
+        // asset artifact is pushed or pulled: an image-only run needs none.
+        registry: &LocalRegistry {
+            data_dir: instance.data_dir.clone(),
+        },
         iac_cache: instance.data_dir.join("iac-cache"),
         tofu: &Tofu::from_env()?.on_spawn(sandcastle_core::fault::point),
         work: instance.data_dir.join("work"),

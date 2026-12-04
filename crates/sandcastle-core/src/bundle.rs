@@ -5,6 +5,7 @@
 //! version). The digest is the SHA-256 of those bytes; the archive is
 //! deterministic, so the same files give the same digest.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
 
@@ -27,8 +28,13 @@ pub struct Iac {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Meta {
     pub iac: Iac,
-    /// `name`, `images`, `refs` as applied.
+    /// `name`, `images`, `refs` as applied; never `assets`, whose local
+    /// paths are made anew from [`Meta::assets`] for each run.
     pub tfvars: Value,
+    /// The artifact digest of each `assets` service (absent before
+    /// milestone 8 and without asset services): pulled again by digest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assets: BTreeMap<String, String>,
 }
 
 /// The Store key of a staging's bundle.
@@ -117,6 +123,7 @@ mod tests {
                 version: "1.0.0".into(),
             },
             tfvars: serde_json::json!({ "name": "demo" }),
+            assets: BTreeMap::from([("page".into(), "sha256:a".into())]),
         };
         let (bytes, digest) = pack(&stack, &svc, &meta).unwrap();
         assert_eq!(
@@ -139,5 +146,14 @@ mod tests {
                 .exists()
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_record_of_milestone_7_reads_without_assets() {
+        let old =
+            r#"{"iac": {"binary": "tofu", "version": "1.13.11"}, "tfvars": {"name": "demo"}}"#;
+        let meta: Meta = serde_json::from_str(old).unwrap();
+        assert!(meta.assets.is_empty());
+        assert_eq!(serde_json::to_value(&meta).unwrap().get("assets"), None);
     }
 }

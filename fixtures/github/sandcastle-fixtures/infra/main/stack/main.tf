@@ -21,6 +21,11 @@ variable "refs" {
   type = map(string)
 }
 
+# The local directory of each asset service's files (milestone 8).
+variable "assets" {
+  type = map(string)
+}
+
 # This stack's own inputs, from the config's `env` (TF_VAR_instance, TF_VAR_host).
 variable "instance" {
   type        = string
@@ -50,10 +55,18 @@ module "world" {
   sha      = var.refs.world
 }
 
+module "page" {
+  source   = "../svc/page"
+  name     = var.name
+  instance = var.instance
+  host     = var.host
+  assets   = var.assets.page
+}
+
 output "sandcastle" {
   value = {
-    urls    = { hello = module.hello.url, world = module.world.url }
+    urls    = { hello = module.hello.url, world = module.world.url, page = module.page.url }
     migrate = []
-    probes  = [module.hello.probe, module.world.probe]
+    probes  = [module.hello.probe, module.world.probe, module.page.probe]
   }
 }

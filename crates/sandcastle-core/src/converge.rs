@@ -1,6 +1,8 @@
 //! One converge execution for one staging (PRD §7.3, steps of this
-//! milestone): build (through the build index) → bundle → apply → probe for
-//! `up`; destroy (from the bundle) → verify → clean up for `down`.
+//! milestone): build (through the build index; an `assets` output is pushed
+//! to the Registry) → pull the assets → bundle → apply → probe for `up`;
+//! destroy (from the bundle, its assets pulled again) → verify → clean up
+//! for `down`.
 //! It holds the staging's lease, re-reads the journal between steps and
 //! restarts from the top on a newer desired seq; the latest command wins.
 
@@ -16,12 +18,13 @@ use serde_json::{Value, json};
 
 use crate::build::{self, Index};
 use crate::bundle::{self, Iac, Meta};
-use crate::config::Config;
+use crate::config::{Config, Output};
 use crate::fault;
 use crate::model::{Bundles, Desired, Failure, Handle, Journal, Observed, Op, ResultBlock, Status};
 use crate::ops;
 use crate::provider::{
-    BuildFailure, BuildRequest, Builder, Conflict, Executor, Inventory, StateBackend, Store,
+    BuildFailure, BuildRequest, Builder, Conflict, Executor, Inventory, Registry, StateBackend,
+    Store,
 };
 
 const PROBE_DEADLINE: Duration = Duration::from_secs(120);
@@ -41,10 +44,9 @@ pub struct Converge<'a> {
     pub iac: &'a dyn Fn() -> Result<Option<Iac>>,
     /// The instance's release source (base URL) now, looked up at each use.
     pub iac_releases: &'a dyn Fn() -> String,
-    /// The instance's OCI registry (`host:port`) now, looked up at each use
-    /// (the stand may have moved it), or why there is none; asked only by a
-    /// step that pushes or pulls an asset artifact (PRD §8 `Registry`).
-    pub registry: &'a dyn Fn() -> Result<String>,
+    /// The instance's OCI registry of asset artifacts (PRD §8), used only
+    /// by a step that pushes or pulls one.
+    pub registry: &'a dyn Registry,
     /// The IaC cache: `<version>/` per verified release.
     pub iac_cache: PathBuf,
     /// Scratch space: `<work>/<name>` holds a staging's checkouts and the
@@ -262,7 +264,7 @@ impl Converge<'_> {
             .collect();
         let stack_sha = desired.stack.clone().unwrap_or_default();
 
-        let images = self.step(me, block, "build", |block| {
+        let (images, assets) = self.step(me, block, "build", |block| {
             self.build(name, me, desired.seq, &refs, block)
         })?;
 
@@ -280,13 +282,22 @@ impl Converge<'_> {
             .map_err(|e| fail("apply", format!("stack: {e:#}"), None))?;
             self.lay_out_modules(name, &refs)
                 .map_err(|e| fail("apply", format!("modules: {e:#}"), None))?;
+            let paths =
+                self.pull_assets("apply", &assets, &self.staging_dir(name).join("assets"))?;
             let (backend, settings) = self.state.backend(name).map_err(failed)?;
             let tfvars = json!({ "name": name, "images": images, "refs": refs });
-            Tofu::prepare(&dir, &backend, &settings, &tfvars)
-                .map_err(|e| fail("apply", format!("prepare {}: {e}", dir.display()), None))?;
+            let prepare = |tfvars: &Value| {
+                Tofu::prepare(&dir, &backend, &settings, tfvars)
+                    .map_err(|e| fail("apply", format!("prepare {}: {e}", dir.display()), None))
+            };
+            // The bundle holds no local asset path: they are given after it.
+            prepare(&tfvars)?;
             let digest = self
-                .record_bundle(name, me, identity(&run), tfvars)
+                .record_bundle(name, me, identity(&run), tfvars.clone(), assets.clone())
                 .map_err(failed)?;
+            if !paths.is_empty() {
+                prepare(&with_assets(tfvars, paths))?;
+            }
             let mut ran = false;
             let output = run.tofu.apply(&dir, &config.env, &mut ran);
             ran_with(block, &run, ran);
@@ -312,8 +323,10 @@ impl Converge<'_> {
         Ok(())
     }
 
-    /// The image of every service: from the build index, or built under a
+    /// The image of every `image` service and the artifact digest of every
+    /// `assets` one: from the build index, or built (and pushed) under a
     /// claim; notes in `block.builds` what this seq built and reused.
+    #[allow(clippy::type_complexity)]
     fn build(
         &self,
         name: &str,
@@ -321,7 +334,7 @@ impl Converge<'_> {
         seq: u64,
         refs: &BTreeMap<String, String>,
         block: &mut ResultBlock,
-    ) -> Result<BTreeMap<String, String>, Failure> {
+    ) -> Result<(BTreeMap<String, String>, BTreeMap<String, String>), Failure> {
         let version = self
             .builder
             .version()
@@ -336,6 +349,7 @@ impl Converge<'_> {
         };
         let src = self.staging_dir(name).join("src");
         let mut images = BTreeMap::new();
+        let mut assets = BTreeMap::new();
         let mut builds = serde_json::Map::new();
         for (service, spec) in &self.config.services {
             let sha = &refs[service];
@@ -343,26 +357,47 @@ impl Converge<'_> {
                 .github
                 .tree(&spec.repo, sha)
                 .map_err(|e| fail("build", format!("{service}: {e:#}"), None))?;
+            let output = spec.build.output;
             let key = build::key(
                 &tree,
                 &spec.build.dockerfile,
                 spec.build.target.as_deref(),
+                output,
                 &version,
             );
             let context = src.join(service);
+            let export = (output == Output::Assets)
+                .then(|| self.staging_dir(name).join("export").join(service));
             let image = index
                 .image(&key, |attempt, log| {
-                    checkout(self.github, &spec.repo, sha, &context).map_err(|e| BuildFailure {
-                        message: format!("fetch the context: {e:#}"),
+                    let failed = |what: &str, e: anyhow::Error| BuildFailure {
+                        message: format!("{what}: {e:#}"),
                         excerpt: String::new(),
-                    })?;
-                    self.builder.build(&BuildRequest {
+                    };
+                    checkout(self.github, &spec.repo, sha, &context)
+                        .map_err(|e| failed("fetch the context", e))?;
+                    if let Some(dir) = &export {
+                        fresh(dir).map_err(|e| failed("prepare the export", e))?;
+                    }
+                    let built = self.builder.build(&BuildRequest {
                         context: context.clone(),
                         dockerfile: spec.build.dockerfile.clone(),
                         target: spec.build.target.clone(),
                         attempt: attempt.into(),
                         log: log.into(),
-                    })
+                        export: export.clone(),
+                    })?;
+                    let Some(dir) = &export else {
+                        return Ok(built);
+                    };
+                    fault::point("exported", None);
+                    let digest = self
+                        .registry
+                        .push(dir)
+                        .map_err(|e| failed("push the assets", e))?;
+                    eprintln!("converge {name}: pushed the assets of {service}: {digest}");
+                    fault::point("pushed", None);
+                    Ok(digest)
                 })
                 .map_err(|f| {
                     fail(
@@ -372,10 +407,46 @@ impl Converge<'_> {
                     )
                 })?;
             builds.insert(service.clone(), image.report());
-            images.insert(service.clone(), image.digest);
+            match output {
+                Output::Image => images.insert(service.clone(), image.digest),
+                Output::Assets => assets.insert(service.clone(), image.digest),
+            };
         }
         block.builds = Some(Value::Object(builds));
-        Ok(images)
+        Ok((images, assets))
+    }
+
+    /// Pulls each asset artifact by its digest into `<dir>/<service>`
+    /// (fresh); the local path of each. A digest the registry lacks fails
+    /// `step` naming it: nothing is built or pulled in its place.
+    fn pull_assets(
+        &self,
+        step: &str,
+        assets: &BTreeMap<String, String>,
+        dir: &Path,
+    ) -> Result<BTreeMap<String, String>, Failure> {
+        let mut paths = BTreeMap::new();
+        for (service, digest) in assets {
+            let failed = |e: anyhow::Error| {
+                fail(
+                    step,
+                    format!("{service}: pull the asset artifact {digest}: {e:#}"),
+                    None,
+                )
+            };
+            if !self.registry.exists(digest).map_err(failed)? {
+                return Err(fail(
+                    step,
+                    format!("{service}: the asset artifact {digest} is missing from the registry"),
+                    None,
+                ));
+            }
+            let dest = dir.join(service);
+            fresh(&dest).map_err(failed)?;
+            self.registry.pull(digest, &dest).map_err(failed)?;
+            paths.insert(service.clone(), dest.to_string_lossy().into_owned());
+        }
+        Ok(paths)
     }
 
     /// Lays out each service's module, from its repository at its pinned
@@ -406,8 +477,19 @@ impl Converge<'_> {
 
     /// Writes the bundle of the prepared stack to the Store and names it
     /// pending in the journal, before apply; its digest.
-    fn record_bundle(&self, name: &str, me: &str, iac: Iac, tfvars: Value) -> Result<String> {
-        let meta = Meta { iac, tfvars };
+    fn record_bundle(
+        &self,
+        name: &str,
+        me: &str,
+        iac: Iac,
+        tfvars: Value,
+        assets: BTreeMap<String, String>,
+    ) -> Result<String> {
+        let meta = Meta {
+            iac,
+            tfvars,
+            assets,
+        };
         let (bytes, digest) = bundle::pack(&self.stack_dir(name), &self.svc_dir(name), &meta)?;
         match self.store.put(&bundle::key(name, &digest), &bytes, 0) {
             Ok(_) => {}
@@ -508,9 +590,14 @@ impl Converge<'_> {
             meta.iac.binary = TOFU.into();
         }
         let run = self.resolve(name, "destroy", Some(&meta.iac))?;
+        let paths = self.pull_assets("destroy", &meta.assets, &dir.join("assets"))?;
         let stack = dir.join("stack");
         let (backend, settings) = self.state.backend(name).map_err(failed)?;
-        Tofu::prepare(&stack, &backend, &settings, &meta.tfvars).map_err(|e| failed(e.into()))?;
+        let tfvars = match paths.is_empty() {
+            true => meta.tfvars,
+            false => with_assets(meta.tfvars, paths),
+        };
+        Tofu::prepare(&stack, &backend, &settings, &tfvars).map_err(|e| failed(e.into()))?;
         let mut ran = false;
         let outcome = run.tofu.destroy(&stack, &self.config.env, &mut ran);
         ran_with(block, &run, ran);
@@ -554,6 +641,20 @@ impl Converge<'_> {
         eprintln!("converge {name}: {step} with {}", run.describe());
         Ok(run)
     }
+}
+
+/// `tfvars` with the stack's `assets` input: a local path per service.
+fn with_assets(mut tfvars: Value, paths: BTreeMap<String, String>) -> Value {
+    tfvars["assets"] = json!(paths);
+    tfvars
+}
+
+/// An empty directory at `dir`, whatever was there.
+fn fresh(dir: &Path) -> Result<()> {
+    if dir.exists() {
+        std::fs::remove_dir_all(dir)?;
+    }
+    Ok(std::fs::create_dir_all(dir)?)
 }
 
 /// A fresh checkout of `repo@sha` at `dest`.

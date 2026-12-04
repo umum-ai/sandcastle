@@ -111,6 +111,30 @@ pub struct Build {
     pub dockerfile: String,
     #[serde(default)]
     pub target: Option<String>,
+    /// What the build gives the stack (PRD §9.3): an image (the default) or
+    /// the files of the target stage as assets.
+    #[serde(default)]
+    pub output: Output,
+}
+
+/// `build.output`: `image` (`images{svc}`) or `assets` (the stage's files,
+/// pushed as an OCI artifact and pulled for the stack as `assets{svc}`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Output {
+    #[default]
+    Image,
+    Assets,
+}
+
+impl Output {
+    /// The output kind as the build key holds it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Output::Image => "image",
+            Output::Assets => "assets",
+        }
+    }
 }
 
 fn default_dockerfile() -> String {
@@ -192,6 +216,23 @@ mod tests {
         assert_eq!(Config::parse(BASE).unwrap().limits.ttl.as_secs(), 72 * 3600);
         let error = Config::parse(&format!("{BASE}limits: {{ttl: 3 days}}\n")).unwrap_err();
         assert!(format!("{error:#}").contains("limits.ttl"), "{error:#}");
+    }
+
+    #[test]
+    fn build_output_defaults_to_image() {
+        let services = |text: &str| {
+            Config::parse(&format!(
+                "version: 1\nrepos: [o/infra, o/a]\nstack: {{repo: o/infra, path: s}}\nservices: {{a: {{repo: o/a, build: {text}}}}}\n"
+            ))
+            .map(|config| config.services["a"].build.output)
+        };
+        assert_eq!(services("{dockerfile: D}").unwrap(), Output::Image);
+        assert_eq!(services("{output: image}").unwrap(), Output::Image);
+        assert_eq!(
+            services("{dockerfile: D, target: t, output: assets}").unwrap(),
+            Output::Assets
+        );
+        assert!(services("{output: files}").is_err());
     }
 
     #[test]

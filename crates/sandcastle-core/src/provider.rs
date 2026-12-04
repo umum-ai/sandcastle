@@ -2,7 +2,7 @@
 //! the core sees the cloud only through them.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -52,6 +52,9 @@ pub struct BuildRequest {
     pub attempt: String,
     /// The file the build's output goes to.
     pub log: PathBuf,
+    /// `Some(dir)`: the target stage's files are exported into `dir` (an
+    /// `assets` output) instead of an image being made.
+    pub export: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -64,8 +67,24 @@ pub struct BuildFailure {
 pub trait Builder: Send + Sync {
     /// The builder's version, part of every build key.
     fn version(&self) -> Result<String>;
-    /// Builds the image and returns the reference the stack runs it by.
+    /// Builds the image and returns the reference the stack runs it by; for
+    /// an export, the directory the files went to.
     fn build(&self, request: &BuildRequest) -> Result<String, BuildFailure>;
+}
+
+/// The instance's OCI registry of asset artifacts (PRD §8 `Registry`). An
+/// artifact is only ever named by its manifest digest (`sha256:<hex>`): no
+/// tag is read or trusted.
+pub trait Registry: Send + Sync {
+    /// True when the registry holds the artifact `digest`.
+    fn exists(&self, digest: &str) -> Result<bool>;
+    /// Pushes the files under `dir` as one artifact; its digest. The same
+    /// files give the same artifact (and digest).
+    fn push(&self, dir: &Path) -> Result<String>;
+    /// Unpacks the artifact `digest` into `dest` (created; should be fresh).
+    fn pull(&self, digest: &str, dest: &Path) -> Result<()>;
+    /// Deletes the artifact `digest`; absent is no error.
+    fn delete(&self, digest: &str) -> Result<()>;
 }
 
 pub trait StateBackend: Send + Sync {

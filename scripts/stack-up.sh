@@ -188,12 +188,16 @@ done
 echo "$REGISTRY_ADDR" >"$DATA/registry.addr.tmp"
 mv "$DATA/registry.addr.tmp" "$DATA/registry.addr"
 
-# The default stand's asset services and their repositories, appended to
-# config.yaml's `services` (each led by a newline and two spaces) and
-# `repos` (each led by `, `); milestone 8 sets them unless the stand is
-# image-only (SANDCASTLE_ASSETS=none), which lists none.
+# The default stand's asset service `page` and its repository, appended to
+# config.yaml's `services` and `repos`; an image-only stand
+# (SANDCASTLE_ASSETS=none) lists none.
 ASSET_REPOS=""
 ASSET_SERVICES=""
+if [ "$ASSETS" != none ]; then
+  ASSET_REPOS=", sandcastle-fixtures/page"
+  ASSET_SERVICES="
+  page: {repo: sandcastle-fixtures/page, module: deploy, build: {dockerfile: Dockerfile, target: assets, output: assets}}"
+fi
 
 if [ ! -f "$DATA/config.yaml" ]; then
   log "writing the configuration"

@@ -18,8 +18,11 @@
 //! (a build key claimed in the build index, its build not yet submitted),
 //! `build`, `apply`, `destroy` (while the `buildx`, `tofu apply` or `tofu
 //! destroy` child runs; also `init` and `output`), `download` (an OpenTofu
-//! release download in flight: its archive requested, not yet read) and
-//! `probe` (converge).
+//! release download in flight: its archive requested, not yet read),
+//! `exported` (an `assets` build's files exported, their push not started),
+//! `pushed` (the registry accepted the artifact, its hit not yet written),
+//! `pull` (an asset artifact pulled halfway: its first file unpacked, before
+//! apply or destroy) and `probe` (converge).
 
 use std::path::Path;
 
