@@ -373,3 +373,46 @@ spawn. `scripts/build-commit.sh <commit> <dir>` builds an earlier commit;
 it. The e2e test of an altered cache (criterion 15) alters the synthetic
 `9.9.8-synthetic`, not `1.12.13`, so it runs offline on synthetic releases
 only.
+
+Agent choices from milestone 8, not yet confirmed by the owner:
+`build.output` is `image` (the default) or `assets`; any other value fails
+the config. The build key's `output` is `assets` for an asset service, so
+image keys are exactly milestone 7's and its hits are reused; an asset hit
+keeps the artifact's digest in the hit's `image` field (the key, not the
+entry, tells the kinds apart). The `Registry` trait is `exists(digest)`,
+`push(dir) -> digest`, `pull(digest, dest)`, `delete(digest)`; `Converge`
+takes it as `&dyn Registry` (the stand seam's address closure became the
+local `LocalRegistry`, which reads `<data>/registry.addr` at each use). The
+local registry keeps every asset artifact in one repository,
+`sandcastle/assets` (one build key may serve several services), pushed
+untagged by its manifest's digest: one layer
+`application/vnd.oci.image.layer.v1.tar+gzip`, a gzipped tar of the files
+sorted with the tar crate's deterministic headers, an empty config
+(`application/vnd.oci.empty.v1+json`, `{}`) and `artifactType`
+`application/vnd.sandcastle.assets.v1`, so the same files always give the
+same digest and a push repeated after a kill adds no artifact. Push and pull
+go through `oci-client` 0.18 (rustls), on a runtime of their own in a thread
+of their own, bounded to 300 s; `exists` and `delete` are a `HEAD` and a
+`DELETE` of the manifest (reqwest). A failed push fails the build like a
+failed `buildx` (a `failed` entry, built again by the next create). The
+export goes to `work/<name>/export/<svc>`; apply pulls each artifact afresh
+into `work/<name>/assets/<svc>` (a pull cut short is redone whole by the
+next start), destroy into `work/<name>/destroy/assets/<svc>`. A hit is not
+checked against the registry in the build step: the pull checks `exists`
+first and a missing artifact fails the `apply` (or `destroy`) step with
+"<svc>: the asset artifact <digest> is missing from the registry", before
+any bundle is recorded or `tofu` runs. tfvars get `assets` only when the
+config has an asset service (so a milestone-7 stack and its bundles are
+unchanged); the stack's tfvars file is written without it before the bundle
+is packed and with it after. `bundle.json`'s `assets` is omitted when empty.
+Kill points: `exported`, `pushed` and `pull` (after the first file of an
+artifact is unpacked). Log lines: `converge <name>: pushed the assets of
+<svc>: <digest>` and `converge: <apply|destroy>: pulled the assets of <svc>,
+<digest>, into <path>`. The third fixture service is `page`
+(`sandcastle-fixtures/page`: `main`, `feature`, `deleted`, `broken-build`),
+a `FROM scratch` stage `assets` with `index.html` and `page.css`, served by
+busybox `httpd` from a `docker_image` (`keep_locally`) and a
+`docker_container` whose files are `upload` blocks (`content_base64`, one
+per file of `fileset(assets)`); its URL is `http://<host>:<port>/`. The
+`undestroyable` stack is the new `main` plus its variable. The e2e tests of
+earlier builds (milestones 4–7) run on image-only stands.

@@ -43,6 +43,23 @@ fn answer(url: &str) -> Option<String> {
         .then(|| response.text().unwrap())
 }
 
+/// The line of a `page` fixture naming the ref it was built from.
+fn ref_line(git_ref: &str) -> String {
+    format!("<h1>Built from the ref {git_ref}</h1>")
+}
+
+/// The page the assets service serves at `url`, whole: its HTML and the
+/// stylesheet it links.
+fn page(url: &str) -> String {
+    let html = answer(url).unwrap_or_else(|| panic!("{url} serves no page"));
+    let css = answer(&format!("{url}page.css"));
+    assert!(
+        css.is_some_and(|css| css.contains("body {")),
+        "{url}page.css"
+    );
+    html
+}
+
 /// Containers carrying an instance's key (and, if given, a staging's name),
 /// but for the stand's own registry (`registry_container`).
 fn containers(key: &str, name: Option<&str>) -> Vec<String> {
@@ -340,8 +357,9 @@ impl Stack {
         body["sha"].as_str().unwrap().to_string()
     }
 
-    /// Waits for `ready` and checks that each service's URL answers its
-    /// SHA in the composition.
+    /// Waits for `ready` and checks that each image service's URL answers
+    /// its SHA in the composition, and the assets service `page` its page
+    /// whole (naming the requested ref, when that is a branch).
     fn ready(&self, name: &str, seq: u64) -> Value {
         let block = self.wait(name, seq, 600);
         assert_eq!(block["status"], "ready", "{block:#}");
@@ -349,8 +367,16 @@ impl Stack {
         let composition = block["composition"].as_object().unwrap();
         assert_eq!(block["urls"].as_object().unwrap().len(), composition.len());
         for (service, pin) in composition {
-            let sha = pin["sha"].as_str().unwrap();
             let url = block["urls"][service].as_str().unwrap();
+            if service == "page" {
+                let requested = pin["requested"].as_str().unwrap();
+                let page = page(url);
+                assert!(page.contains("Built from the ref "), "{url}: {page}");
+                let branch = requested.len() != 40;
+                assert!(!branch || page.contains(&ref_line(requested)), "{page}");
+                continue;
+            }
+            let sha = pin["sha"].as_str().unwrap();
             assert_eq!(answer(url).as_deref(), Some(sha), "{service}: {url}");
         }
         block
@@ -838,10 +864,13 @@ fn a_registry_volume_of_another_owner_is_never_adopted() {
     assert!(survived);
 }
 
+/// Criteria 18–21: on an image-only stand, the unmodified milestone-7 build
+/// creates stagings; this build updates one (applying the milestone-7 stack,
+/// which declares no `assets`) and destroys another left untouched.
 #[test]
-fn an_image_only_stand_runs_the_milestone_7_build() {
+fn stagings_of_the_milestone_7_build_are_updated_and_destroyed_by_this_build() {
     let bin = earlier_binary("build-milestone-7.sh");
-    let stack = Stack::up_vars(
+    let mut stack = Stack::up_vars(
         "image-only",
         &[("SANDCASTLE_ASSETS", "none"), ("SANDCASTLE_BIN", &bin)],
     );
@@ -867,8 +896,45 @@ fn an_image_only_stand_runs_the_milestone_7_build() {
     assert_eq!(tree("main"), tree("milestone-7"));
 
     let seq = stack.create("demo", &[]);
-    stack.ready("demo", seq);
+    let first = stack.ready("demo", seq);
+    let seq = stack.create("kept", &[]);
+    stack.ready("kept", seq);
+
+    // This build's serve on the same data and instance key.
+    stack.vars.remove("SANDCASTLE_BIN");
+    stack.restart_serve();
+    let seq = stack.create("demo", &["hello=feature"]);
+    let block = stack.ready("demo", seq);
+    check_build(&stack, &block, "hello", "built");
+    check_build(&stack, &block, "world", "reused");
+    assert_eq!(
+        block["builds"]["world"]["digest"],
+        first["builds"]["world"]["digest"]
+    );
+    assert_eq!(block["builds"].get("page"), None, "{block:#}");
+    // The stack it applied declares no `assets`, and none was passed.
+    let journal = stack.journal("demo");
+    let bundle = journal["bundles"]["last_good"].as_str().unwrap();
+    let path = stack.data_dir().join("store/bundles/demo").join(bundle);
+    let (entries, meta) = bundle_contents(&path);
+    assert!(
+        !entries.iter().any(|entry| entry.starts_with("svc/page")),
+        "{entries:?}"
+    );
+    assert_eq!(meta.get("assets"), None, "{meta:#}");
+    assert_eq!(meta["tfvars"].get("assets"), None, "{meta:#}");
+    let stack_file = Command::new("tar")
+        .arg("-xzOf")
+        .arg(&path)
+        .arg("stack/main.tf")
+        .output()
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&stack_file.stdout).contains("variable \"assets\""));
+
+    stack.destroyed("kept");
+    assert_eq!(stack.staging("kept")["status"], "destroyed");
     stack.destroyed("demo");
+    assert!(containers(stack.instance(), None).is_empty());
 }
 
 /// Every receipt field of milestone 2, and those of later milestones null.
@@ -2125,7 +2191,8 @@ fn a_module_failing_on_apply_is_destroyed_from_its_pending_bundle() {
 
 #[test]
 fn a_staging_of_milestone_4_is_destroyed_from_its_work_dir() {
-    let mut stack = Stack::up("m4");
+    // An image-only stand, as every test of an earlier build.
+    let mut stack = Stack::up_vars("m4", &[("SANDCASTLE_ASSETS", "none")]);
     let data = stack.data_dir();
     // The milestone-4 config, unchanged: one service, no `module`; the
     // stack it applies is the one of that time.
@@ -2704,6 +2771,7 @@ fn a_staging_of_milestone_5_expires_from_its_last_create_and_is_destroyed_by_thi
     let mut stack = Stack::up_vars(
         "release",
         &[
+            ("SANDCASTLE_ASSETS", "none"),
             ("SANDCASTLE_BIN", &bin),
             ("SANDCASTLE_TTL", "150s"),
             ("SANDCASTLE_RECONCILE_EVERY", "2"),
@@ -2749,6 +2817,7 @@ fn an_expiry_destroy_carried_out_by_a_milestone_5_execution_keeps_its_expiry() {
     let mut stack = Stack::up_vars(
         "midrelease",
         &[
+            ("SANDCASTLE_ASSETS", "none"),
             ("SANDCASTLE_BIN", &bin),
             ("SANDCASTLE_TTL", "60s"),
             ("SANDCASTLE_RECONCILE_EVERY", "2"),
@@ -3707,7 +3776,14 @@ fn a_staging_of_milestone_6_is_destroyed_by_this_build_with_its_recorded_version
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(real.trim(), &link).unwrap();
     let link = link.to_str().unwrap();
-    let mut stack = Stack::up_vars("m6", &[("SANDCASTLE_BIN", &bin), ("SANDCASTLE_TOFU", link)]);
+    let mut stack = Stack::up_vars(
+        "m6",
+        &[
+            ("SANDCASTLE_ASSETS", "none"),
+            ("SANDCASTLE_BIN", &bin),
+            ("SANDCASTLE_TOFU", link),
+        ],
+    );
     let seq = stack.create("demo", &[]);
     let block = stack.ready("demo", seq);
     assert_eq!(block.get("iac"), None, "milestone 6 knows no iac");
@@ -3741,4 +3817,317 @@ fn a_staging_of_milestone_6_is_destroyed_by_this_build_with_its_recorded_version
     assert_eq!(default, link);
     assert!(containers(stack.instance(), None).is_empty());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+// Milestone 8: assets (`build.output: assets`), the stand's registry.
+
+impl Stack {
+    /// What `scripts/registry.sh list` prints: every artifact of the stand's
+    /// registry, `<repository>@<digest>`, tagged or not.
+    fn artifacts(&self) -> Vec<String> {
+        let out = self.run_args("registry.sh", &["list"]);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect()
+    }
+
+    /// Deletes an artifact the way the README gives.
+    fn delete_artifact(&self, digest: &str) {
+        let out = self.run_args("registry.sh", &["delete", digest]);
+        assert!(out.status.success(), "{out:?}");
+    }
+
+    fn registry_url(&self) -> &str {
+        self.get("SANDCASTLE_REGISTRY_URL")
+    }
+
+    /// The bundles of staging `name`: each one's `bundle.json` and every
+    /// byte it archives.
+    fn bundle_files(&self, name: &str) -> Vec<(Value, Vec<u8>)> {
+        let dir = self.data_dir().join("store/bundles").join(name);
+        self.bundles(name)
+            .iter()
+            .map(|key| {
+                let path = dir.join(key);
+                let all = Command::new("tar")
+                    .arg("-xzOf")
+                    .arg(&path)
+                    .output()
+                    .unwrap();
+                assert!(all.status.success());
+                (bundle_contents(&path).1, all.stdout)
+            })
+            .collect()
+    }
+}
+
+/// The repository every asset artifact goes to.
+const ASSETS: &str = "sandcastle/assets";
+
+/// The digest of `service` in a result block's `builds`.
+fn digest(block: &Value, service: &str) -> String {
+    block["builds"][service]["digest"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{block:#}"))
+        .to_string()
+}
+
+/// Tags the manifest `digest` of `repo` with `tag`.
+fn tag_artifact(url: &str, repo: &str, digest: &str, tag: &str) {
+    let manifest = client()
+        .get(format!("{url}/v2/{repo}/manifests/{digest}"))
+        .header("accept", "application/vnd.oci.image.manifest.v1+json")
+        .send()
+        .unwrap();
+    assert_eq!(manifest.status(), 200);
+    let put = client()
+        .put(format!("{url}/v2/{repo}/manifests/{tag}"))
+        .header("content-type", "application/vnd.oci.image.manifest.v1+json")
+        .body(manifest.bytes().unwrap())
+        .send()
+        .unwrap();
+    assert_eq!(put.status(), 201, "{tag}");
+}
+
+#[test]
+fn an_assets_service_is_built_pushed_pulled_by_digest_and_destroyed() {
+    let stack = Stack::up("assets");
+    let data = stack.data_dir().to_string_lossy().into_owned();
+
+    // Criteria 5, 6: ready, the page of the pinned ref, its digest in builds.
+    let seq = stack.create("demo", &[]);
+    let first = stack.ready("demo", seq);
+    let url = first["urls"]["page"].as_str().unwrap().to_string();
+    let main_page = page(&url);
+    assert!(main_page.contains(&ref_line("main")), "{main_page}");
+    let key = check_build(&stack, &first, "page", "built").unwrap();
+    let main = digest(&first, "page");
+    let got = stack.staging("demo");
+    assert_eq!(got["builds"]["page"], first["builds"]["page"], "{got:#}");
+    assert_eq!(stack.artifacts(), [format!("{ASSETS}@{main}")]);
+    let index: Value = serde_json::from_slice(
+        &std::fs::read(stack.data_dir().join("store/builds").join(&key)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(index["hit"]["image"], main.as_str(), "{index:#}");
+    // Images are kept apart: the image services still are images.
+    assert!(
+        stack
+            .seq_logs("demo", seq)
+            .contains("pulled the assets of page")
+    );
+
+    // Criterion 8: another ref of an image service only.
+    let seq = stack.create("demo", &["hello=feature"]);
+    let block = stack.ready("demo", seq);
+    check_build(&stack, &block, "page", "reused");
+    assert_eq!(digest(&block, "page"), main);
+    // Every container is replaced at an apply (the daemon's log options),
+    // so the page is read at the URL the result gives now.
+    assert_eq!(page(block["urls"]["page"].as_str().unwrap()), main_page);
+
+    // Criterion 7: another ref of the assets service changes the page.
+    let seq = stack.create("demo", &["page=feature"]);
+    let block = stack.ready("demo", seq);
+    let feature_key = check_build(&stack, &block, "page", "built").unwrap();
+    let feature = digest(&block, "page");
+    assert_ne!(feature, main);
+    let url = block["urls"]["page"].as_str().unwrap().to_string();
+    let feature_page = page(&url);
+    assert!(
+        feature_page.contains(&ref_line("feature")),
+        "{feature_page}"
+    );
+    assert_ne!(feature_page, main_page);
+
+    // Criterion 9: a second staging of that ref builds nothing for it.
+    let seq = stack.create("other", &["page=feature"]);
+    let other = stack.ready("other", seq);
+    check_build(&stack, &other, "page", "reused");
+    assert_eq!(digest(&other, "page"), feature);
+    assert_eq!(stack.build_logs(&feature_key).len(), 1);
+    assert!(!stack.converge_logs("other").contains("claimed build"));
+
+    // Criterion 10: the bundle records the digest, never the local path.
+    let journal = stack.journal("demo");
+    let last_good = journal["bundles"]["last_good"].as_str().unwrap();
+    let bundles = stack.bundle_files("demo");
+    assert!(!bundles.is_empty());
+    for (meta, bytes) in &bundles {
+        let recorded = meta["assets"]["page"].as_str().unwrap();
+        assert!(
+            [&main, &feature].contains(&&recorded.to_string()),
+            "{meta:#}"
+        );
+        assert_eq!(meta["tfvars"].get("assets"), None, "{meta:#}");
+        let text = String::from_utf8_lossy(bytes);
+        assert!(!text.contains(&data), "a bundle holds a local path: {text}");
+        assert!(!text.contains("/assets/page"), "{text}");
+    }
+    let path = stack.data_dir().join("store/bundles/demo").join(last_good);
+    assert_eq!(bundle_contents(&path).1["assets"]["page"], feature.as_str());
+
+    // Criterion 11: destroyed with its work directory and asset copy gone,
+    // the artifact pulled again by digest; it stays in the registry.
+    let work = stack.data_dir().join("work/demo");
+    assert!(work.join("assets/page/index.html").exists());
+    std::fs::remove_dir_all(&work).unwrap();
+    let block = stack.destroyed("demo");
+    assert_eq!(answer(&url), None);
+    let seq = block["seq"].as_u64().unwrap();
+    let pulled = format!("destroy: pulled the assets of page, {feature}");
+    assert!(stack.seq_logs("demo", seq).contains(&pulled));
+    let mut want = vec![format!("{ASSETS}@{main}"), format!("{ASSETS}@{feature}")];
+    want.sort();
+    assert_eq!(stack.artifacts(), want);
+    stack.destroyed("other");
+}
+
+#[test]
+fn a_failed_asset_build_fails_at_build_and_is_attempted_again() {
+    let stack = Stack::up("assets-broken");
+    let mut logs = vec![];
+    for attempt in 1..=2 {
+        let seq = stack.create("broken", &["page=broken-build"]);
+        let block = stack.wait("broken", seq, 600);
+        assert_eq!(block["status"], "failed", "{block:#}");
+        let error = &block["error"];
+        assert_eq!(error["step"], "build", "{block:#}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with("page: "), "{message}");
+        let excerpt = error["excerpt"].as_str().unwrap();
+        assert!(excerpt.contains("missing.css"), "{excerpt}");
+        let log = message.rsplit("log ").next().unwrap().to_string();
+        let key = key_of(&log);
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("missing.css")
+        );
+        logs.push(log);
+        assert_eq!(stack.build_logs(&key), logs, "attempt {attempt}");
+        let entry: Value = serde_json::from_slice(
+            &std::fs::read(stack.data_dir().join("store/builds").join(&key)).unwrap(),
+        )
+        .unwrap();
+        assert!(entry.get("failed").is_some(), "{entry:#}");
+    }
+    assert_ne!(logs[0], logs[1]);
+    assert_eq!(stack.artifacts(), Vec::<String>::new());
+}
+
+#[test]
+fn a_recorded_artifact_missing_from_the_registry_fails_apply_and_destroy_naming_it() {
+    let stack = Stack::up("assets-deleted");
+    let seq = stack.create("doomed", &["page=deleted"]);
+    let doomed = stack.ready("doomed", seq);
+    let key = check_build(&stack, &doomed, "page", "built").unwrap();
+    let gone = digest(&doomed, "page");
+    let url = doomed["urls"]["page"].as_str().unwrap().to_string();
+
+    // Another artifact of the service, retrievable under every tag an
+    // implementation could look up instead of the recorded digest.
+    let seq = stack.create("decoy", &["page=feature"]);
+    let decoy = digest(&stack.ready("decoy", seq), "page");
+    let registry = stack.registry_url();
+    let hex = gone.trim_start_matches("sha256:");
+    let tags = [
+        "latest".to_string(),
+        "page".into(),
+        "deleted".into(),
+        "doomed".into(),
+        key.clone(),
+        format!("sha256-{hex}"),
+        hex.to_string(),
+    ];
+    for tag in &tags {
+        tag_artifact(registry, ASSETS, &decoy, tag);
+    }
+
+    stack.delete_artifact(&gone);
+    assert_eq!(manifest_status(registry, ASSETS, &gone), 404);
+    assert_eq!(stack.artifacts(), [format!("{ASSETS}@{decoy}")]);
+
+    // Criterion 13: an apply needing it fails naming it; no build, nothing
+    // deployed in its place.
+    let check_failed = |name: &str, seq: u64, step: &str| {
+        let block = stack.wait(name, seq, 600);
+        assert_eq!(block["status"], "failed", "{block:#}");
+        assert_eq!(block["error"]["step"], step, "{block:#}");
+        let message = block["error"]["message"].as_str().unwrap();
+        assert!(message.contains(&gone), "{message}");
+        assert!(message.contains("missing from the registry"), "{message}");
+        assert!(!stack.seq_logs(name, seq).contains("claimed build"));
+        block
+    };
+    let seq = stack.create("again", &["page=deleted"]);
+    let block = check_failed("again", seq, "apply");
+    check_build(&stack, &block, "page", "reused");
+    assert!(containers(stack.instance(), Some("again")).is_empty());
+    assert_eq!(stack.journal("again")["bundles"]["pending"], Value::Null);
+    // The update of the staging that had it: its page stays the one it was.
+    let seq = stack.create("doomed", &["hello=feature", "page=deleted"]);
+    check_failed("doomed", seq, "apply");
+    assert!(page(&url).contains(&ref_line("deleted")));
+    assert_eq!(stack.build_logs(&key).len(), 1);
+    let entry: Value = serde_json::from_slice(
+        &std::fs::read(stack.data_dir().join("store/builds").join(&key)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(entry["hit"]["image"], gone.as_str(), "{entry:#}");
+
+    // Criterion 14: so does a destroy needing it.
+    let handle = stack.call("destroy_staging", json!({ "name": "doomed" }));
+    check_failed("doomed", handle["seq"].as_u64().unwrap(), "destroy");
+    assert!(!containers(stack.instance(), Some("doomed")).is_empty());
+
+    for tag in &tags {
+        assert_eq!(manifest_status(registry, ASSETS, tag), 200, "{tag}");
+    }
+    assert_eq!(stack.artifacts(), [format!("{ASSETS}@{decoy}")]);
+}
+
+#[test]
+fn a_kill_between_export_and_push_recovers_with_one_artifact() {
+    let stack = Stack::up("kill-export");
+    stack.arm("exported", "kill 1");
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    assert_eq!(stack.hits("exported").len(), 1);
+    let pushes = stack.converge_logs("demo");
+    assert_eq!(pushes.matches("pushed the assets of page").count(), 1);
+    assert_eq!(block["builds"]["page"]["status"], "built", "{block:#}");
+    assert_eq!(
+        stack.artifacts(),
+        [format!("{ASSETS}@{}", digest(&block, "page"))]
+    );
+}
+
+#[test]
+fn kills_after_the_push_and_during_the_pull_recover_with_one_artifact() {
+    let stack = Stack::up("kill-push");
+    // Criterion 16: the registry accepted the artifact, no hit yet.
+    stack.arm("pushed", "kill 1");
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    assert_eq!(stack.hits("pushed").len(), 1);
+    // Pushed twice, by the killed execution and the one that recovered.
+    let pushes = stack.converge_logs("demo");
+    assert_eq!(pushes.matches("pushed the assets of page").count(), 2);
+    let artifact = format!("{ASSETS}@{}", digest(&block, "page"));
+    assert_eq!(block["builds"]["page"]["status"], "built", "{block:#}");
+    assert_eq!(stack.artifacts(), std::slice::from_ref(&artifact));
+
+    // Criterion 17: killed during the pull before apply.
+    stack.arm("pull", "kill 1");
+    let seq = stack.create("second", &[]);
+    let second = stack.ready("second", seq);
+    assert_eq!(stack.hits("pull").len(), 1);
+    assert!(page(second["urls"]["page"].as_str().unwrap()).contains(&ref_line("main")));
+    let pulled = stack.data_dir().join("work/second/assets/page");
+    assert!(pulled.join("index.html").exists() && pulled.join("page.css").exists());
+    assert_eq!(stack.artifacts(), [artifact]);
 }

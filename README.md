@@ -63,6 +63,46 @@ EPIC_ID=mine ./scripts/registry.sh list                   # <repository>@sha256:
 EPIC_ID=mine ./scripts/registry.sh delete sha256:<hex>    # from every repository holding it
 ```
 
+Every asset artifact sandcastle pushes is in the repository
+`sandcastle/assets`, untagged, named only by its digest: `list` prints
+`sandcastle/assets@sha256:<hex>`. Artifacts stay after a destroy (no sweeper
+yet); `stack-down` removes them with the registry.
+
+A successful build's recorded digest is authoritative. When the artifact a
+hit names is missing from the registry (deleted as above), the next apply
+that needs it, and a destroy whose bundle records it, fail naming that
+digest (`page: the asset artifact sha256:… is missing from the registry`):
+nothing is rebuilt and nothing is taken from a tag or another artifact in
+its place. A failed build and a claim of a dead execution are built again
+as before.
+
+### Assets: `build.output: assets`
+
+A service whose config says `build: {dockerfile, target, output: assets}`
+(the default `output` is `image`) is not made into an image: `buildx`
+exports the files of the Dockerfile stage `target` (`--output
+type=local`), and sandcastle pushes them as one OCI artifact (one gzipped
+tar layer, the files sorted with fixed times and owners, so the same files
+give the same digest) into the stand's registry. Its build index entry is
+keyed like an image's but with the output kind `assets` (an image key is
+unchanged), and its hit records the artifact's digest, written only after
+the registry accepted the push; `builds` in the result shows it like an
+image (`{digest, status: built|reused, log}`). Before apply, converge
+pulls each artifact by its digest into `$DATA/work/<name>/assets/<svc>` and
+passes that path to the stack as `assets{svc}`. The bundle's `bundle.json`
+records the digests (`assets: {<svc>: "sha256:…"}`), never that path; a
+destroy pulls them again by digest into its fresh directory
+(`$DATA/work/<name>/destroy/assets/<svc>`), also after the staging's work
+directory is gone.
+
+The stack's `assets` input is a map from each asset service to a local
+directory holding its files (`variable "assets" { type = map(string) }`). A
+stack without asset services need not declare it: sandcastle passes
+`assets` only when the config has an asset service. The Docker daemon may
+run in a VM that cannot see this machine's paths, so the fixture module
+copies the files into its container (`upload` blocks) rather than
+bind-mounting them.
+
 ### An image-only stand
 
 `SANDCASTLE_ASSETS=none EPIC_ID=mine ./scripts/stack-up.sh` starts a stand
@@ -78,12 +118,12 @@ EPIC_ID=mine ./scripts/stack-up.sh` (commit 67e0fe5, built once into
 
 ### The fixtures
 
-Two services, each in its own fixture repository and deployed by its own
+Three services, each in its own fixture repository and deployed by its own
 OpenTofu module, `deploy/` in that repository (config `module: deploy`): sandcastle
 takes the module at the service's pinned SHA and lays it out at
 `svc/<service>` beside the stack, which uses it as `../svc/<service>`. Each
-container answers `GET /health` (the URL in the result's `urls`) with the
-commit SHA the staging pinned for its service.
+image service's container answers `GET /health` (the URL in the result's
+`urls`) with the commit SHA the staging pinned for its service.
 
 - `hello` (`sandcastle-fixtures/hello`), default `main` (it starts 3 s late,
   so a create is still converging a second after). Branches with trees of
@@ -91,7 +131,14 @@ commit SHA the staging pinned for its service.
   `main` plus an empty commit: the same tree under another SHA.
 - `world` (`sandcastle-fixtures/world`), default `main`. Branches with trees
   of their own: `feature`, `red`, `green`, `yellow`.
-- The stack (`sandcastle-fixtures/infra`, path `stack`), default `main`.
+- `page` (`sandcastle-fixtures/page`), built as assets (`target: assets,
+  output: assets`): a static page whose URL (in `urls`, `http://…/`) shows
+  the ref it was built from ("Built from the ref main") and its stylesheet
+  `page.css`. Branches with pages of their own: `feature`, `deleted` (kept
+  for deleting its artifact, so `main` stays usable); `broken-build` fails
+  to build.
+- The stack (`sandcastle-fixtures/infra`, path `stack`), default `main`
+  (`hello`, `world` and `page`; it declares `assets`).
   `undestroyable` holds a stack no staging can be destroyed (or created)
   from: it needs a variable sandcastle never passes. `one-service` holds the
   stack of milestone 4 (`hello` alone, no modules). `milestone-7` holds the
@@ -103,7 +150,8 @@ Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
 
 - **Built or reused.** `get_staging` and `wait_staging` show in the result's
   `builds`, per service, what this seq used: `{digest, status, log}`, where
-  `digest` is the image (the Docker image id `sha256:…`), `status` is `built`
+  `digest` is the image (the Docker image id `sha256:…`; for an assets
+  service the artifact's digest in the registry), `status` is `built`
   (this seq built it; a later start of the same seq still says so) or
   `reused` (taken from the build index), and `log` is the path of its build
   log when built (else `null`). The top-level `digest` stays `null`.
@@ -125,7 +173,8 @@ Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   built again.
 - **Bundles**: `$DATA/store/bundles/<name>/<digest>`: the keys under a
   staging's name are its bundles. A bundle is a gzipped tar (`tar -tzf`):
-  `bundle.json` (the tfvars and the IaC binary and version), `stack/` (the
+  `bundle.json` (the tfvars, the IaC binary and version and, with asset
+  services, their artifact digests as `assets`), `stack/` (the
   stack's files as applied) and `svc/<service>/` (the modules). The journal
   `$DATA/store/journal/<name>` names them in `bundles: {last_good, pending}`.
   Destroy removes them by renaming the directory to
@@ -364,7 +413,14 @@ printed `SANDCASTLE_DATA_DIR`.
   the `tofu` destroy of a staging runs; a converge held there goes on with
   the destroy when released), `download` (an OpenTofu release download in
   flight: its archive requested, not yet read; a converge killed there
-  publishes nothing, and the reconciler's next start downloads again). A release build
+  publishes nothing, and the reconciler's next start downloads again),
+  `exported` (an asset build's files exported, their push not started),
+  `pushed` (the registry accepted the asset artifact, its hit not yet
+  written: the start that takes the claim over builds and pushes the same
+  files again, the same artifact), `pull` (an asset artifact half unpacked,
+  before apply or in a destroy: the next start pulls it whole into a fresh
+  directory). After each the reconciler's next start recovers with one
+  artifact per build key. A release build
   ignores all of this: `./scripts/check-release-kill-points.sh` builds one and
   shows it contains no kill-point code.
 

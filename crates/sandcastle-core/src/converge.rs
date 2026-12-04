@@ -444,6 +444,10 @@ impl Converge<'_> {
             let dest = dir.join(service);
             fresh(&dest).map_err(failed)?;
             self.registry.pull(digest, &dest).map_err(failed)?;
+            eprintln!(
+                "converge: {step}: pulled the assets of {service}, {digest}, into {}",
+                dest.display()
+            );
             paths.insert(service.clone(), dest.to_string_lossy().into_owned());
         }
         Ok(paths)
