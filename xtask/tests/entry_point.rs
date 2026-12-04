@@ -24,8 +24,9 @@ fn script(dir: &Path, name: &str, body: &str) {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-/// `build`: what the `cargo build` double does. `deadline`: the watchdog's `sleep` returns at once
-/// (the budget has passed); otherwise it outlasts any test, so only a kill ends it.
+/// `build`: what the `cargo build` double does. `deadline`: the watchdog's `sleep` returns, the
+/// budget having passed, once the build has written a line to the fifo `$READY`; otherwise it
+/// outlasts any test, so only a kill ends it.
 fn ci(case: &str, build: &str, deadline: bool) -> Run {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("sandcastle-ci-{}-{case}", std::process::id()));
@@ -33,27 +34,33 @@ fn ci(case: &str, build: &str, deadline: bool) -> Run {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let log = dir.join("log");
+    let ready = dir.join("ready");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&ready)
+            .status()
+            .unwrap()
+            .success()
+    );
     script(
         &bin,
         "cargo",
         &format!("echo \"cargo $*\" >> \"$LOG\"\n{build}\n"),
     );
-    let after = if deadline {
-        ""
+    let clock = if deadline {
+        // opening the fifo blocks until the build opens it: the deadline comes to a running build
+        "read _ < \"$READY\"\necho \"sleep $*\" >> \"$LOG\"\n"
     } else {
-        "PATH=$REAL_PATH exec sleep 600\n"
+        "echo \"sleep $*\" >> \"$LOG\"\nPATH=$REAL_PATH exec sleep 600\n"
     };
-    script(
-        &bin,
-        "sleep",
-        &format!("echo \"sleep $*\" >> \"$LOG\"\n{after}"),
-    );
+    script(&bin, "sleep", clock);
     let real_path = std::env::var("PATH").unwrap();
     // `output` reads stdout to its end: it returns only once nothing the run started holds it open
     let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ci.sh"))
         .env("PATH", format!("{}:{real_path}", bin.display()))
         .env("REAL_PATH", &real_path)
         .env("LOG", &log)
+        .env("READY", &ready)
         .env("CARGO_TARGET_DIR", dir.join("target"))
         .env("CI_BUDGET_SECONDS", "7")
         .env_remove("SANDCASTLE_CI_START")
@@ -66,8 +73,12 @@ fn ci(case: &str, build: &str, deadline: bool) -> Run {
 
 #[test]
 fn an_unfinished_build_of_the_runner_is_stopped_at_the_run_deadline() {
-    // the build never ends by itself, and a process it started holds stdout open
-    let run = ci("deadline", "PATH=$REAL_PATH sleep 600 & wait", true);
+    // the build never ends by itself, and a process it started holds stdout open before it is ready
+    let run = ci(
+        "deadline",
+        "PATH=$REAL_PATH sleep 600 &\necho > \"$READY\"\nwait",
+        true,
+    );
     // the watchdog's deadline is the whole budget, counted from the start of the entry point
     assert_eq!(run.log, "cargo build -q --locked -p xtask\nsleep 7\n");
     assert_eq!(run.out.status.code(), Some(1));

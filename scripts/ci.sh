@@ -19,23 +19,26 @@ export SANDCASTLE_CI_START
 set -m # every background job leads its own process group: a kill reaches cargo's rustcs too
 cargo build -q --locked -p xtask &
 build=$!
+# the watchdog marks the deadline before its kill, so a stopped build is told from a failed one
+mark=$(mktemp)
 # `sleep` is the watchdog's clock: the test of this script replaces it
 (
 	sleep "$budget"
+	echo deadline >"$mark"
 	kill -KILL -- "-$build" 2>/dev/null || true
-	exit 0
 ) &
 watch=$!
-trap 'kill -KILL -- "-$build" "-$watch" 2>/dev/null; exit 130' INT TERM HUP
+trap 'kill -KILL -- "-$build" "-$watch" 2>/dev/null; rm -f "$mark"; exit 130' INT TERM HUP
 
 built=0
 wait "$build" 2>/dev/null || built=$?
 kill -KILL -- "-$watch" 2>/dev/null || true
-dog=0
-wait "$watch" 2>/dev/null || dog=$? # 0: it ran to its end, so the deadline came first
+wait "$watch" 2>/dev/null || true
 trap - INT TERM HUP
+deadline=$(cat "$mark")
+rm -f "$mark"
 if [ "$built" -ne 0 ]; then
-	if [ "$dog" -eq 0 ]; then
+	if [ -n "$deadline" ]; then
 		echo "ci: stopped at CI_BUDGET_SECONDS=$budget (building the xtask)"
 	else
 		echo "ci: building the xtask failed (exit $built)"
