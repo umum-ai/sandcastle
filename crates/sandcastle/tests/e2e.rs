@@ -4547,7 +4547,15 @@ fn a_hit_whose_artifact_is_gone_is_built_again_by_an_update_and_a_create() {
     let gone = digest(&doomed, "page");
 
     let seq = stack.create("decoy", &["page=feature"]);
-    let decoy = digest(&stack.ready("decoy", seq), "page");
+    let block = stack.ready("decoy", seq);
+    let decoy = digest(&block, "page");
+    // Its stylesheet is feature's own, not deleted's of the same size and
+    // commit time built just before from a context path ending alike.
+    let css = answer(&format!(
+        "{}page.css",
+        block["urls"]["page"].as_str().unwrap()
+    ));
+    assert!(css.unwrap().contains("#225"), "page.css of feature");
     let registry = stack.registry_url();
     let hex = gone.trim_start_matches("sha256:");
     let tags = [
@@ -5697,9 +5705,13 @@ fn at_the_limit_an_update_supersedes_a_destroy_and_one_of_two_creates_wins() {
     );
     assert!(!stack.data_dir().join("store/journal").join(loser).exists());
     // A place freed: the refused request id still answers its refusal.
-    stack.call("destroy_staging", json!({ "name": "bravo" }));
+    let destroy = stack.call("destroy_staging", json!({ "name": "bravo" }))["seq"]
+        .as_u64()
+        .unwrap();
     assert_eq!(stack.call_err("create_staging", ask(loser)), refused);
-    let mut names = vec!["alpha", "bravo", winner];
+    // bravo applied nothing: its destroy may already have ended, unlisting it.
+    assert_eq!(stack.wait("bravo", destroy, 600)["status"], "destroyed");
+    let mut names = vec!["alpha", winner];
     names.sort();
     assert_eq!(stack.listed(), names);
 }
