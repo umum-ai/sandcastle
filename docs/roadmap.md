@@ -17,13 +17,26 @@ None yet.
 
 ## Done
 
-None yet.
+1. **Skeleton** (passed QA, 15/15). Cargo workspace (`core`, `github`, `iac`,
+   `local`, `server`, the binary, an `xtask` CI runner), `scripts/ci.sh` with the
+   time budget (warm run: 44 tests in 7 s), the GitHub workflow, a fake GitHub
+   serving `demo/repos`, `stack-up`/`stack-down` keyed by `EPIC_ID`. MCP
+   `create_staging` / `get_staging` / `wait_staging` with local bearer tokens;
+   one service (`hello`) built with `buildx`, applied with `tofu` and the Docker
+   provider, probed for its SHA. Learned:
+   - creating an existing name is refused and seq is always 1 until supersession
+     (milestone 4);
+   - staging images run by tag, not digest (digests come with build keys,
+     milestone 6);
+   - published ports are reached as `host.docker.internal` by default;
+     `SANDCASTLE_PUBLISH_HOST` overrides it where that does not resolve;
+   - the HTTP client has no TLS yet: real GitHub and HTTPS probes need it
+     (milestones 10 and 12);
+   - QA's browser is headless Chromium (T3's built-in browser was blocked on
+     the host); cold CI on a fresh GitHub runner is still unverified.
 
 ## Ahead
 
-1. **Skeleton** (in progress): Cargo workspace, CI with its time budget, local
-   adapter, fake GitHub, `stack-up`/`stack-down`; one service and a trivial stack
-   go from MCP `create_staging` to `ready` with a URL that answers.
 2. Destroy, two services and TTL expiry: scenario 1 whole, store and state empty
    after destroy.
 3. Failures over MCP: migrations, the events log and `get_staging_logs`; a failing
