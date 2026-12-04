@@ -140,7 +140,10 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   running, wait for its end, its exit and its log; GCP: Cloud Run job
   executions; local: the container the stack created). A job runs in the
   staging, not as a child of converge, so it outlives a killed execution: the
-  next execution waits for a job it finds running, else runs it again.
+  next execution first waits for every job of the list it finds running,
+  then runs the list again from the first (never two jobs of a staging at
+  once). A job's log is that of the run converge started or waited for, not
+  of earlier runs of the same job.
   `phases.migrate` is the time of the jobs, `null` when the stack declares
   none. Destroy runs no job.
 - Probes (PRD §9.1, milestone 9): a probe with `contains` passes only when its
@@ -162,11 +165,14 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   under the same bearer token as `/mcp`; the record keeps them independent of
   `serve`'s address, an answer renders them absolute. They are kept until a
   destroy ends `destroyed` (a destroy superseded by a newer command removes
-  none), then removed, of every seq and the destroy's own: its links answer
-  not found and its seqs have no logs to read, also when removal was cut
-  short and also after a later create of the same name. A seq the journal
-  issued whose run wrote nothing yet (or a seq of an earlier milestone) has
-  an empty log, not an unknown one.
+  none). The conditional write of `destroyed` also records in the journal
+  the last seq of that life: from then on every seq up to it has no logs
+  (refused, its links not found), whatever is still stored, also after a
+  later create of the same name. Their records are removed after that write,
+  seq by seq, never a seq issued later; a removal cut short is finished by
+  the next execution or reconciler pass of that name. A seq the journal
+  issued after it whose run wrote nothing yet (or a seq of an earlier
+  milestone) has an empty log, not an unknown one.
 - The journal and receipts only grow: what an earlier milestone wrote is
   always read (PRD §10, a new release mid-deploy).
 - A destroyed staging leaves only its journal (with the `destroyed` result),
