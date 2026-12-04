@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 const REPO: &str = "sandcastle-fixtures/hello";
 const WORLD: &str = "sandcastle-fixtures/world";
 const INFRA: &str = "sandcastle-fixtures/infra";
+const PAGE: &str = "sandcastle-fixtures/page";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2719,52 +2720,374 @@ fn concurrent_passes_queue_one_destroy_for_an_expiry() {
     assert_eq!(stack.receipts().len(), 2);
 }
 
+/// Retries of a failed expiry destroy (milestone 10, part 2).
+impl Stack {
+    /// Moves the stack repository's `main` to the `undestroyable` stack and
+    /// puts its variable into `env` (a create needs it); the original `main`.
+    fn undestroyable(&self) -> String {
+        let infra = self.sha_in(INFRA, "main");
+        self.undestroyable_var(true);
+        let undestroyable = self.sha_in(INFRA, "undestroyable");
+        self.git_in(INFRA, &["update-ref", "refs/heads/main", &undestroyable]);
+        infra
+    }
+
+    /// When the last run of `name`'s `seq` ended: its `finished` event.
+    fn finished_at(&self, name: &str, seq: u64) -> DateTime<Utc> {
+        let logs = self.logs(name, Some(seq));
+        let finished = of_kind(&logs, "finished");
+        time(&finished.last().unwrap_or_else(|| panic!("{logs:#}"))["at"])
+    }
+
+    /// Receipt `id` as stored now.
+    fn receipt_now(&self, id: &str) -> Value {
+        let path = self.data_dir().join("store/receipts").join(id);
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// Runs passes (`scripts/reconcile.sh`) until one queues the expiry
+    /// destroy `id` of `name`'s expiry (`block`), due at `due`: a pass that
+    /// queues nothing started before `due` and wrote no receipt; the one
+    /// that queues it issues it at or after `due`. The receipt.
+    fn pass_until_queued(&self, name: &str, block: &Value, id: &str, due: DateTime<Utc>) -> Value {
+        let receipts = self.receipts();
+        let line = format!(
+            "expired {name} at {}: queued destroy, receipt {id}",
+            block["expires_at"].as_str().unwrap()
+        );
+        let deadline = due + TimeDelta::seconds(300);
+        loop {
+            let started = Utc::now();
+            let out = self.pass();
+            if out.lines().any(|l| l == line) {
+                let receipt = self.receipt_now(id);
+                assert!(time(&receipt["issued_at"]) >= due, "due {due}: {receipt:#}");
+                return receipt;
+            }
+            assert!(!out.contains("expired"), "{out}");
+            assert!(
+                started < due,
+                "a pass started at {started}, due {due}, queued nothing: {out}"
+            );
+            assert_eq!(self.receipts(), receipts);
+            assert!(Utc::now() < deadline, "{id} was never queued");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+}
+
+/// The request id of retry `attempt` (from 1) of `name`'s expiry `block`.
+fn retry_id(name: &str, block: &Value, attempt: u32) -> String {
+    format!("{}+{attempt}", expiry_id(name, block))
+}
+
+/// Criteria 1–3: an expiry destroy failing twice, each retry queued by the
+/// first pass at or after base·2^k from the failed attempt's `finished`,
+/// each its own receipt, seq and events; the third ends `destroyed` once
+/// the cause is gone, and nothing of the staging is left.
 #[test]
-fn a_failed_expiry_destroy_is_not_queued_again_and_a_new_create_expires_again() {
+fn a_failed_expiry_destroy_is_retried_at_a_growing_interval_until_destroyed() {
+    let base = TimeDelta::seconds(12);
     let stack = Stack::up_vars(
-        "expfail",
+        "expretry",
         &[
-            ("SANDCASTLE_TTL", "90s"),
-            ("SANDCASTLE_RECONCILE_EVERY", "2"),
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+            ("SANDCASTLE_EXPIRY_RETRY", "12"),
         ],
     );
-    // The `undestroyable` stack, its variable given for the create only.
-    stack.undestroyable_var(true);
-    let undestroyable = stack.sha_in(INFRA, "undestroyable");
-    stack.git_in(INFRA, &["update-ref", "refs/heads/main", &undestroyable]);
+    assert_eq!(stack.get("SANDCASTLE_EXPIRY_RETRY"), "12");
+    stack.undestroyable();
     let seq = stack.create("demo", &[]);
     let block = stack.ready("demo", seq);
     stack.undestroyable_var(false);
+    stack.past(&block);
+    let out = stack.pass();
+    assert!(
+        out.lines().any(|l| l == expired_line("demo", &block)),
+        "{out}"
+    );
 
-    let destroy = stack.expiry_seq("demo", &block);
-    assert_eq!(destroy, seq + 1);
-    let failed = stack.wait("demo", destroy, 600);
-    assert_eq!(failed["status"], "failed", "{failed:#}");
-    assert_eq!(failed["seq"], destroy);
-    assert_eq!(failed["error"]["step"], "destroy", "{failed:#}");
-    let receipt = stack.receipt(&expiry_id("demo", &block), "done");
-    check_expiry_receipt(&receipt, "demo", destroy, &block["expires_at"]);
+    let mut ids = vec![expiry_id("demo", &block)];
+    for attempt in 0..2u32 {
+        let attempt_seq = seq + 1 + u64::from(attempt);
+        let failed = stack.wait("demo", attempt_seq, 600);
+        assert_eq!(failed["status"], "failed", "{failed:#}");
+        assert_eq!(failed["error"]["step"], "destroy", "{failed:#}");
+        let id = ids.last().unwrap().clone();
+        let receipt = stack.receipt(&id, "done");
+        check_expiry_receipt(&receipt, "demo", attempt_seq, &block["expires_at"]);
+        if attempt == 1 {
+            // The cause removed: the next attempt succeeds.
+            stack.undestroyable_var(true);
+        }
+        let due = stack.finished_at("demo", attempt_seq) + base * 2i32.pow(attempt);
+        let next = retry_id("demo", &block, attempt + 1);
+        let receipt = stack.pass_until_queued("demo", &block, &next, due);
+        check_expiry_receipt(&receipt, "demo", attempt_seq + 1, &block["expires_at"]);
+        ids.push(next);
+    }
+    // Every attempt's events are readable while the staging lives.
+    for attempt_seq in seq + 1..=seq + 2 {
+        let logs = stack.logs("demo", Some(attempt_seq));
+        let all = kinds(&logs);
+        assert!(in_order(&all, &["start", "failed", "finished"]), "{logs:#}");
+        assert_eq!(logs["error"]["step"], "destroy", "{logs:#}");
+    }
 
-    // Passes (on demand and the ticks between them) queue nothing more.
-    let receipts = stack.receipts();
-    for _ in 0..3 {
+    let last = seq + 3;
+    let destroyed = stack.wait("demo", last, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    assert_eq!(destroyed["expires_at"], Value::Null);
+    check_expiry_receipt(
+        &stack.receipt(&ids[2], "done"),
+        "demo",
+        last,
+        &block["expires_at"],
+    );
+    stack.nothing_left("demo");
+    for attempt_seq in seq + 1..=last {
+        let refused = stack.logs_refused("demo", Some(attempt_seq));
+        assert!(refused.contains("destroyed"), "{refused}");
+    }
+    let mut want = ids.clone();
+    want.push(
+        stack
+            .receipts()
+            .into_iter()
+            .find(|id| !id.starts_with("expire+"))
+            .unwrap(),
+    );
+    want.sort();
+    assert_eq!(stack.receipts(), want);
+    for _ in 0..2 {
         let out = stack.pass();
         assert!(!out.contains("expired"), "{out}");
     }
-    assert_eq!(stack.receipts(), receipts);
-    assert_eq!(stack.journal("demo")["desired"]["seq"], destroy);
-    assert_eq!(stack.staging("demo")["status"], "failed");
+    assert_eq!(stack.receipts(), want);
+    assert_eq!(stack.journal("demo")["desired"]["seq"], last);
+}
 
-    // A new create works, gets a new expiry and expires again.
+/// Criterion 4: a user's create during the retries (the cause still there,
+/// the stack's `main` back at its original commit) takes the next seq and
+/// ends them; it lives with a new expiry, whose own destroy ends `destroyed`.
+#[test]
+fn a_create_during_the_retries_ends_them_and_expires_again() {
+    let mut stack = Stack::up_vars(
+        "expretryup",
+        &[
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+            ("SANDCASTLE_EXPIRY_RETRY", "8"),
+        ],
+    );
+    let infra = stack.undestroyable();
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    stack.undestroyable_var(false);
+    stack.past(&block);
+    assert!(stack.pass().contains(&expired_line("demo", &block)));
+    let failed = stack.wait("demo", seq + 1, 600);
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    let due = stack.finished_at("demo", seq + 1) + TimeDelta::seconds(8);
+    stack.pass_until_queued("demo", &block, &retry_id("demo", &block, 1), due);
+    let failed = stack.wait("demo", seq + 2, 600);
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+
+    // A longer TTL for the create, so its expiry is far from the retries'.
+    stack.vars.insert("SANDCASTLE_TTL".into(), "180s".into());
+    stack.restart_serve();
+    stack.git_in(INFRA, &["update-ref", "refs/heads/main", &infra]);
+    let create = stack.create("demo", &[]);
+    assert_eq!(create, seq + 3);
+    let ready = stack.ready("demo", create);
+    assert!(expires(&ready) > expires(&block), "{ready:#}");
+    let due = stack.finished_at("demo", seq + 2) + TimeDelta::seconds(16);
+    until("the next retry's time", 120, || {
+        (Utc::now() > due).then_some(())
+    });
+    let receipts = stack.receipts();
+    let out = stack.pass();
+    assert!(!out.contains("expired"), "{out}");
+    assert_eq!(stack.receipts(), receipts);
+    assert!(
+        Utc::now() < expires(&ready),
+        "checked after its expiry: {ready:#}"
+    );
+    assert_eq!(stack.staging("demo")["seq"], create);
+
+    stack.past(&ready);
+    let out = stack.pass();
+    assert!(out.contains(&expired_line("demo", &ready)), "{out}");
+    let destroyed = stack.wait("demo", create + 1, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    let receipt = stack.receipt(&expiry_id("demo", &ready), "done");
+    check_expiry_receipt(&receipt, "demo", create + 1, &ready["expires_at"]);
+    stack.nothing_left("demo");
+    assert_eq!(stack.receipts().len(), 5);
+}
+
+/// Criterion 5 and the rule on `needs_attention`: a pass holding retries
+/// between their receipts and the journal while users' destroys are
+/// admitted, one failing, one ending `needs_attention`: released, both
+/// retries are rejected and the users' seqs stay current.
+#[test]
+fn a_held_retry_is_rejected_after_a_users_destroy() {
+    let stack = Stack::up_vars(
+        "expretryheld",
+        &[
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+            ("SANDCASTLE_EXPIRY_RETRY", "5"),
+        ],
+    );
+    stack.undestroyable();
+    let a = stack.create("fail", &[]);
+    let b = stack.create("attn", &["page=feature"]);
+    let fail = stack.ready("fail", a);
+    let attn = stack.ready("attn", b);
+    stack.undestroyable_var(false);
+    stack.past(&fail);
+    stack.past(&attn);
+    let out = stack.pass();
+    for (name, block) in [("fail", &fail), ("attn", &attn)] {
+        assert!(out.contains(&expired_line(name, block)), "{out}");
+    }
+    for (name, seq) in [("fail", a + 1), ("attn", b + 1)] {
+        assert_eq!(stack.wait(name, seq, 600)["status"], "failed");
+    }
+    let due = stack
+        .finished_at("fail", a + 1)
+        .max(stack.finished_at("attn", b + 1))
+        + TimeDelta::seconds(5);
+    until("both retries to be due", 120, || {
+        (Utc::now() > due).then_some(())
+    });
+
+    let (fail_retry, attn_retry) = (retry_id("fail", &fail, 1), retry_id("attn", &attn, 1));
+    stack.arm("receipt-journal", "hold 1");
+    let out = std::thread::scope(|scope| {
+        let pass = scope.spawn(|| stack.pass());
+        stack.hit("receipt-journal", 1);
+        for id in [&fail_retry, &attn_retry] {
+            assert_eq!(stack.receipt(id, "received")["handle"], Value::Null);
+        }
+        // fail: the user's destroy fails (the variable is still removed).
+        let handle = stack.call("destroy_staging", json!({ "name": "fail" }));
+        assert_eq!(handle["seq"], a + 2);
+        let failed = stack.wait("fail", a + 2, 600);
+        assert_eq!(failed["status"], "failed", "{failed:#}");
+        // attn: its artifact is gone, the user's destroy needs attention.
+        stack.delete_artifact(&digest(&attn, "page"));
+        let handle = stack.call("destroy_staging", json!({ "name": "attn" }));
+        assert_eq!(handle["seq"], b + 2);
+        let attention = stack.wait("attn", b + 2, 600);
+        assert_eq!(attention["status"], "needs_attention", "{attention:#}");
+        stack.release("receipt-journal");
+        pass.join().unwrap()
+    });
+    let refusal = format!(
+        "the failed expiry destroy {} of fail is no longer its desired command: seq {}",
+        expiry_id("fail", &fail),
+        a + 2
+    );
+    let receipt = stack.receipt(&fail_retry, "rejected");
+    assert!(
+        receipt["refusal"].as_str().unwrap().starts_with(&refusal),
+        "{receipt:#}"
+    );
+    let refusal = format!("attn needs attention (seq {})", b + 2);
+    let receipt = stack.receipt(&attn_retry, "rejected");
+    assert!(
+        receipt["refusal"].as_str().unwrap().starts_with(&refusal),
+        "{receipt:#}"
+    );
+    for id in [&fail_retry, &attn_retry] {
+        assert!(
+            out.contains(&format!("resumed receipt {id}: refused: ")),
+            "{out}"
+        );
+        assert_eq!(stack.receipt_now(id)["handle"], Value::Null);
+    }
+    let receipts = stack.receipts();
+    let out = stack.pass();
+    assert!(!out.contains("expired"), "{out}");
+    assert_eq!(stack.receipts(), receipts);
+    assert_eq!(stack.journal("fail")["desired"]["seq"], a + 2);
+    assert_eq!(stack.journal("attn")["desired"]["seq"], b + 2);
+    assert_eq!(stack.staging("fail")["status"], "failed");
+    assert_eq!(stack.staging("attn")["status"], "needs_attention");
+}
+
+/// Criteria 6 and 7: a retry killed between its receipt and the journal is
+/// admitted by a later pass at exactly one new seq; two concurrent passes
+/// queue the next attempt once.
+#[test]
+fn a_killed_retry_and_concurrent_passes_each_make_one_attempt() {
+    let stack = Stack::up_vars(
+        "expretrykill",
+        &[
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+            ("SANDCASTLE_EXPIRY_RETRY", "5"),
+        ],
+    );
+    stack.undestroyable();
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    stack.undestroyable_var(false);
+    stack.past(&block);
+    assert!(stack.pass().contains(&expired_line("demo", &block)));
+    assert_eq!(stack.wait("demo", seq + 1, 600)["status"], "failed");
+    let due = stack.finished_at("demo", seq + 1) + TimeDelta::seconds(5);
+    until("the retry to be due", 120, || {
+        (Utc::now() > due).then_some(())
+    });
+
+    stack.arm("receipt-journal", "kill 1");
+    let (ok, out) = stack.reconcile();
+    assert!(!ok, "{out}");
+    let retry = retry_id("demo", &block, 1);
+    assert_eq!(stack.receipt(&retry, "received")["handle"], Value::Null);
+    assert_eq!(stack.journal("demo")["desired"]["seq"], seq + 1);
+    let out = stack.pass();
+    assert!(!out.contains("expired"), "{out}");
+    assert!(
+        out.contains(&format!("resumed receipt {retry}: demo seq {}", seq + 2)),
+        "{out}"
+    );
+    assert_eq!(stack.wait("demo", seq + 2, 600)["status"], "failed");
+    check_expiry_receipt(
+        &stack.receipt(&retry, "done"),
+        "demo",
+        seq + 2,
+        &block["expires_at"],
+    );
+    assert_eq!(stack.receipts().len(), 3);
+
     stack.undestroyable_var(true);
-    let again = stack.create("demo", &[]);
-    let block = stack.ready("demo", again);
-    assert!(expires(&block) > expires(&failed), "{block:#}");
-    let destroy = stack.expiry_seq("demo", &block);
-    assert_eq!(destroy, again + 1);
-    let destroyed = stack.wait("demo", destroy, 600);
+    let due = stack.finished_at("demo", seq + 2) + TimeDelta::seconds(10);
+    until("the next retry to be due", 120, || {
+        (Utc::now() > due).then_some(())
+    });
+    let (one, two) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| stack.pass());
+        let two = scope.spawn(|| stack.pass());
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    let next = retry_id("demo", &block, 2);
+    let line = format!(
+        "expired demo at {}: queued destroy, receipt {next}",
+        block["expires_at"].as_str().unwrap()
+    );
+    let queued = format!("{one}{two}").lines().filter(|l| *l == line).count();
+    assert_eq!(queued, 1, "{one}\n{two}");
+    assert_eq!(stack.receipts().len(), 4);
+    assert_eq!(stack.journal("demo")["desired"]["seq"], seq + 3);
+    let destroyed = stack.wait("demo", seq + 3, 600);
     assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
     stack.nothing_left("demo");
+    assert_eq!(stack.receipts().len(), 4);
 }
 
 #[test]
@@ -4205,17 +4528,24 @@ fn a_failed_asset_build_fails_at_build_and_is_attempted_again() {
     assert_eq!(stack.artifacts(), Vec::<String>::new());
 }
 
+/// The build index entry of key `key`.
+fn index_entry(stack: &Stack, key: &str) -> Value {
+    let path = stack.data_dir().join("store/builds").join(key);
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+/// Criterion 10: a hit whose artifact is gone from the registry (another
+/// artifact under every tag an implementation could look up instead) is
+/// built and pushed again, same key and digest, by an update and by a
+/// create of another name reusing it; both end `ready`.
 #[test]
-fn a_recorded_artifact_missing_from_the_registry_fails_apply_and_destroy_naming_it() {
+fn a_hit_whose_artifact_is_gone_is_built_again_by_an_update_and_a_create() {
     let stack = Stack::up("assets-deleted");
     let seq = stack.create("doomed", &["page=deleted"]);
     let doomed = stack.ready("doomed", seq);
     let key = check_build(&stack, &doomed, "page", "built").unwrap();
     let gone = digest(&doomed, "page");
-    let url = doomed["urls"]["page"].as_str().unwrap().to_string();
 
-    // Another artifact of the service, retrievable under every tag an
-    // implementation could look up instead of the recorded digest.
     let seq = stack.create("decoy", &["page=feature"]);
     let decoy = digest(&stack.ready("decoy", seq), "page");
     let registry = stack.registry_url();
@@ -4225,6 +4555,7 @@ fn a_recorded_artifact_missing_from_the_registry_fails_apply_and_destroy_naming_
         "page".into(),
         "deleted".into(),
         "doomed".into(),
+        "again".into(),
         key.clone(),
         format!("sha256-{hex}"),
         hex.to_string(),
@@ -4232,49 +4563,192 @@ fn a_recorded_artifact_missing_from_the_registry_fails_apply_and_destroy_naming_
     for tag in &tags {
         tag_artifact(registry, ASSETS, &decoy, tag);
     }
+    let mut both = vec![format!("{ASSETS}@{gone}"), format!("{ASSETS}@{decoy}")];
+    both.sort();
 
-    stack.delete_artifact(&gone);
-    assert_eq!(manifest_status(registry, ASSETS, &gone), 404);
-    assert_eq!(stack.artifacts(), [format!("{ASSETS}@{decoy}")]);
-
-    // Criterion 13: an apply needing it fails naming it; no build, nothing
-    // deployed in its place.
-    let check_failed = |name: &str, seq: u64, step: &str| {
-        let block = stack.wait(name, seq, 600);
-        assert_eq!(block["status"], "failed", "{block:#}");
-        assert_eq!(block["error"]["step"], step, "{block:#}");
-        let message = block["error"]["message"].as_str().unwrap();
-        assert!(message.contains(&gone), "{message}");
-        assert!(message.contains("missing from the registry"), "{message}");
-        let claimed = format!("claimed build {key}");
-        assert!(!stack.seq_logs(name, seq).contains(&claimed));
-        block
-    };
-    let seq = stack.create("again", &["page=deleted"]);
-    let block = check_failed("again", seq, "apply");
-    check_build(&stack, &block, "page", "reused");
-    assert!(containers(stack.instance(), Some("again")).is_empty());
-    assert_eq!(stack.journal("again")["bundles"]["pending"], Value::Null);
-    // The update of the staging that had it: its page stays the one it was.
-    let seq = stack.create("doomed", &["hello=feature", "page=deleted"]);
-    check_failed("doomed", seq, "apply");
-    assert!(page(&url).contains(&ref_line("deleted")));
-    assert_eq!(stack.build_logs(&key).len(), 1);
-    let entry: Value = serde_json::from_slice(
-        &std::fs::read(stack.data_dir().join("store/builds").join(&key)).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(entry["hit"]["image"], gone.as_str(), "{entry:#}");
-
-    // Criterion 14: so does a destroy needing it.
-    let handle = stack.call("destroy_staging", json!({ "name": "doomed" }));
-    check_failed("doomed", handle["seq"].as_u64().unwrap(), "destroy");
-    assert!(!containers(stack.instance(), Some("doomed")).is_empty());
-
+    // Deleted before an update of the staging that had it, then before a
+    // create of another name reusing the hit.
+    for (round, (name, overrides)) in [
+        ("doomed", vec!["hello=feature", "page=deleted"]),
+        ("again", vec!["page=deleted"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        stack.delete_artifact(&gone);
+        assert_eq!(manifest_status(registry, ASSETS, &gone), 404);
+        assert_eq!(stack.artifacts(), [format!("{ASSETS}@{decoy}")]);
+        let seq = stack.create(name, &overrides);
+        let block = stack.ready(name, seq);
+        let page_url = block["urls"]["page"].as_str().unwrap();
+        assert!(page(page_url).contains(&ref_line("deleted")));
+        assert_eq!(digest(&block, "page"), gone, "{block:#}");
+        assert_eq!(block["builds"]["page"]["status"], "built", "{block:#}");
+        let log = block["builds"]["page"]["log"].as_str().unwrap();
+        assert_eq!(key_of(log), key);
+        assert_eq!(stack.build_logs(&key).len(), round + 2);
+        let logs = stack.seq_logs(name, seq);
+        assert!(logs.contains(&format!("claimed build {key}")), "{logs}");
+        assert_eq!(manifest_status(registry, ASSETS, &gone), 200);
+        assert_eq!(stack.artifacts(), both);
+        let entry = index_entry(&stack, &key);
+        assert_eq!(entry["hit"]["image"], gone.as_str(), "{entry:#}");
+        assert_eq!(entry["hit"]["name"], name, "{entry:#}");
+    }
+    // The decoy was never taken for it.
     for tag in &tags {
         assert_eq!(manifest_status(registry, ASSETS, tag), 200, "{tag}");
     }
-    assert_eq!(stack.artifacts(), [format!("{ASSETS}@{decoy}")]);
+    stack.destroyed("again");
+    stack.destroyed("doomed");
+}
+
+/// Criteria 11–15: a destroy needing an artifact gone from the registry
+/// ends `needs_attention`, its error naming the service, the digest and the
+/// create to run (`page=<sha>` of its bundle), no path; it is listed,
+/// counted by the limit, has its events, and its expiry queues nothing.
+/// That create, after the branch moved to other content, pushes the same
+/// artifact; the old seq still answers its error; the destroy then ends
+/// `destroyed` with nothing left.
+#[test]
+fn a_destroy_missing_an_artifact_needs_attention_until_the_create_it_names() {
+    let stack = Stack::up_vars(
+        "assets-attention",
+        &[
+            ("SANDCASTLE_STAGINGS", "1"),
+            ("SANDCASTLE_TTL", "90s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+            ("SANDCASTLE_EXPIRY_RETRY", "3"),
+        ],
+    );
+    let data = stack.data_dir().to_string_lossy().into_owned();
+    let seq = stack.create("doomed", &[]);
+    let block = stack.ready("doomed", seq);
+    let gone = digest(&block, "page");
+    let sha = block["composition"]["page"]["sha"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    stack.delete_artifact(&gone);
+
+    let handle = stack.call("destroy_staging", json!({ "name": "doomed" }));
+    let destroy = handle["seq"].as_u64().unwrap();
+    let attention = stack.wait("doomed", destroy, 600);
+    assert_eq!(attention["status"], "needs_attention", "{attention:#}");
+    assert_eq!(attention["seq"], destroy);
+    let error = attention["error"].clone();
+    assert_eq!(error["step"], "destroy", "{error:#}");
+    let message = error["message"].as_str().unwrap();
+    for part in [
+        "page: the asset artifact",
+        gone.as_str(),
+        "missing from the registry",
+        &format!("create it again with page={sha}"),
+        "then destroy it",
+    ] {
+        assert!(message.contains(part), "{part:?} not in {message}");
+    }
+    assert!(!message.contains(&data), "{message}");
+    assert!(!message.contains("/work/"), "{message}");
+    assert_eq!(stack.staging("doomed"), attention);
+    let listed = stack.list();
+    assert_eq!(listed[0]["name"], "doomed", "{listed:#}");
+    assert_eq!(listed[0]["status"], "needs_attention", "{listed:#}");
+    let logs = stack.logs("doomed", Some(destroy));
+    assert_eq!(of_kind(&logs, "failed").len(), 1, "{logs:#}");
+    let finished = of_kind(&logs, "finished");
+    assert_eq!(finished.len(), 1, "{logs:#}");
+    assert_eq!(finished[0]["status"], "needs_attention");
+    assert_eq!(logs["error"], error, "{logs:#}");
+    let reply = at_once("a needs_attention seq", || {
+        stack.wait_reply("doomed", destroy, 600)
+    });
+    assert_eq!(reply["result"], attention);
+
+    // It counts toward the limit.
+    let refused = stack.call_err("create_staging", json!({ "name": "fresh" }));
+    for part in ["limits.stagings is 1", "doomed"] {
+        assert!(refused.contains(part), "{part:?} not in {refused}");
+    }
+
+    // Its expiry passes: passes queue nothing for it.
+    stack.past(&block);
+    let receipts = stack.receipts();
+    for _ in 0..3 {
+        let out = stack.pass();
+        assert!(!out.contains("expired"), "{out}");
+    }
+    assert_eq!(stack.receipts(), receipts);
+    assert_eq!(stack.staging("doomed"), attention);
+
+    // The branch moved to other content: the pinned create still pushes the
+    // same artifact.
+    let feature = stack.sha_in(PAGE, "feature");
+    stack.git_in(PAGE, &["update-ref", "refs/heads/main", &feature]);
+    let repair = stack.create("doomed", &[&format!("page={sha}")]);
+    assert_eq!(repair, destroy + 1);
+    let ready = stack.ready("doomed", repair);
+    assert_eq!(digest(&ready, "page"), gone, "{ready:#}");
+    assert_eq!(manifest_status(stack.registry_url(), ASSETS, &gone), 200);
+    let reply = at_once("the needs_attention seq", || {
+        stack.wait_reply("doomed", destroy, 600)
+    });
+    assert_eq!(reply["result"]["status"], "needs_attention", "{reply:#}");
+    assert_eq!(reply["result"]["error"], error, "{reply:#}");
+    stack.destroyed("doomed");
+}
+
+/// Criteria 8, 13, 16: an expiry destroy ending `needs_attention`, its
+/// writer killed before its events, gets one `failed` and one `finished`
+/// event from the next reader, and is retried by no pass over several
+/// retry intervals.
+#[test]
+fn an_expiry_destroy_needing_attention_is_settled_and_never_retried() {
+    let stack = Stack::up_vars(
+        "assets-expattn",
+        &[
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+            ("SANDCASTLE_EXPIRY_RETRY", "2"),
+        ],
+    );
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    stack.delete_artifact(&digest(&block, "page"));
+    stack.past(&block);
+    stack.arm("finished", "kill 1");
+    let out = stack.pass();
+    assert!(out.contains(&expired_line("demo", &block)), "{out}");
+    let attention = stack.reaches("demo", "needs_attention");
+    assert_eq!(attention["seq"], seq + 1);
+    stack.hit("finished", 1);
+    until("the killed converge to be gone", 60, || {
+        stack.converges("demo").is_empty().then_some(())
+    });
+    let logs = stack.logs("demo", Some(seq + 1));
+    assert!(of_kind(&logs, "finished").is_empty(), "{logs:#}");
+
+    let receipts = stack.receipts();
+    let over = Utc::now() + TimeDelta::seconds(12);
+    let mut passes = 0;
+    while Utc::now() < over || passes < 3 {
+        let out = stack.pass();
+        assert!(!out.contains("expired"), "{out}");
+        passes += 1;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let logs = stack.logs("demo", Some(seq + 1));
+    assert_eq!(of_kind(&logs, "failed").len(), 1, "{logs:#}");
+    let finished = of_kind(&logs, "finished");
+    assert_eq!(finished.len(), 1, "{logs:#}");
+    assert_eq!(finished[0]["status"], "needs_attention");
+    assert_eq!(logs["error"], attention["error"], "{logs:#}");
+    assert_eq!(stack.receipts(), receipts);
+    assert_eq!(stack.journal("demo")["desired"]["seq"], seq + 1);
+    assert_eq!(stack.staging("demo"), attention);
+    // Its writer died before settling the receipt: admitted, on its seq.
+    let receipt = stack.receipt_now(&expiry_id("demo", &block));
+    check_expiry_receipt(&receipt, "demo", seq + 1, &block["expires_at"]);
 }
 
 #[test]
@@ -5371,4 +5845,55 @@ fn stagings_of_the_milestone_9_build_are_read_waited_on_updated_and_destroyed() 
     assert_eq!(reply["result"]["error"]["message"], error["message"]);
     stack.destroyed("demo");
     stack.destroyed("broken");
+}
+
+/// Criteria 9 and 21: a staging left `failed` by the expiry destroy of the
+/// milestone 10 build is retried by this build once `serve` restarts on it,
+/// and ends `destroyed`; another staging of that build is read, updated and
+/// destroyed by this one.
+#[test]
+fn a_failed_expiry_destroy_of_the_milestone_10_build_is_retried_by_this_build() {
+    let bin = earlier_binary("build-milestone-10.sh");
+    let mut stack = Stack::up_vars(
+        "m10",
+        &[
+            ("SANDCASTLE_BIN", &bin),
+            ("SANDCASTLE_TTL", "2h"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+            ("SANDCASTLE_EXPIRY_RETRY", "6"),
+        ],
+    );
+    let other = stack.create("other", &[]);
+    let other_block = stack.ready("other", other);
+    stack.vars.insert("SANDCASTLE_TTL".into(), "60s".into());
+    stack.restart_serve();
+    let infra = stack.undestroyable();
+    let seq = stack.create("old", &[]);
+    let block = stack.ready("old", seq);
+    stack.undestroyable_var(false);
+    stack.past(&block);
+    // Milestone 10's pass queues the destroy, which fails.
+    let out = stack.pass();
+    assert!(out.contains(&expired_line("old", &block)), "{out}");
+    let failed = stack.wait("old", seq + 1, 600);
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+
+    stack.vars.remove("SANDCASTLE_BIN");
+    stack.restart_serve();
+    stack.undestroyable_var(true);
+    let due = stack.finished_at("old", seq + 1) + TimeDelta::seconds(6);
+    let retry = retry_id("old", &block, 1);
+    let receipt = stack.pass_until_queued("old", &block, &retry, due);
+    check_expiry_receipt(&receipt, "old", seq + 2, &block["expires_at"]);
+    let destroyed = stack.wait("old", seq + 2, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    stack.nothing_left("old");
+
+    stack.git_in(INFRA, &["update-ref", "refs/heads/main", &infra]);
+    let now = stack.staging("other");
+    assert_eq!(now["status"], "ready", "{now:#}");
+    assert_eq!(now["expires_at"], other_block["expires_at"]);
+    let update = stack.create("other", &["hello=feature"]);
+    stack.ready("other", update);
+    stack.destroyed("other");
 }
