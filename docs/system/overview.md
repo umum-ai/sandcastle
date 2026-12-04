@@ -91,11 +91,15 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   user, as its actor, and carries the expiry it was queued for. It enters the
   journal only by the conditional write that also finds that same expiry
   still there, whoever resumes it (the pass that wrote it, a later pass,
-  another `serve`); a receipt whose expiry is gone (a create came first) is
-  rejected, its refusal naming the expiry that changed — the one exception to
-  "a resumed stuck receipt is admitted as a command arriving now". So a
-  create admitted first is never destroyed by a stale expiry, and a create
-  arriving after it wins as any newer command does, with a new expiry.
+  another `serve`); a receipt that never entered the journal and whose expiry
+  is gone (a create came first) is rejected, its refusal naming the expiry
+  that changed — the one exception to "a resumed stuck receipt is admitted as
+  a command arriving now". One that already entered the journal keeps its seq
+  and is settled as milestone 4 settles any receipt (superseded by a newer
+  create). So a create admitted first is never destroyed by a stale expiry,
+  and a create arriving after it wins as any newer command does, with a new
+  expiry. A staging whose expiry passes while its create still converges is
+  destroyed like any other (the create is superseded).
   Concurrent passes or `serve` processes never queue two destroys for one
   expiry; a failed expiry destroy leaves the staging `failed` and is not
   queued again until a new create gives a new expiry.
