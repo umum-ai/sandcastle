@@ -336,7 +336,12 @@ mod tests {
         // A converge died after its journal write: its failure is there.
         append(&store, "demo", 2, "start", json!({})).unwrap();
         append(&store, "demo", 2, "failed", json!({ "step": "apply" })).unwrap();
-        settle(&store, &journal(2, Status::Failed, Some(failure.clone())), false).unwrap();
+        settle(
+            &store,
+            &journal(2, Status::Failed, Some(failure.clone())),
+            false,
+        )
+        .unwrap();
         assert_eq!(kinds(2), ["start", "failed", "finished"]);
         // A failure of a killed earlier start of the seq is not this run's.
         append(&store, "demo", 3, "failed", json!({ "step": "apply" })).unwrap();
