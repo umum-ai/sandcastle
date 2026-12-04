@@ -137,7 +137,11 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   command of a user (a create or a destroy) replaces it as any newer command
   does and ends the retries; an expiry destroy that ended
   `needs_attention` is not retried. Receipts of milestone 9
-  (`expire+<name>+<ms>`) are still read.
+  (`expire+<name>+<ms>`) are still read, as the first attempt of their
+  expiry: a staging left `failed` by an expiry destroy under an earlier
+  build is retried by this one like any failed attempt. Each attempt's
+  events and logs stay readable while the staging is not destroyed; the
+  attempt that ends `destroyed` purges them as every destroy does.
 - Migrations (PRD §7.3 step 6, milestone 9): the stack's output
   `sandcastle.migrate` names jobs, in order, that the stack itself creates
   inside the staging (labelled like every resource of it) and that apply does

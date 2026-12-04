@@ -264,7 +264,9 @@ command can never become the newest.
 Redeliver failed GitHub webhook deliveries from the App's delivery log; resume
 receipts stuck in `received`; start an execution for every journal with
 `desired.seq ≠ observed.seq` and no live lease holder (three starts per seq,
-then `failed`); queue `down` for expired TTLs and closed bases (once); publish
+then `failed`); queue `down` for expired TTLs and closed bases (once per
+expiry; a failed expiry `down` is queued again at a growing interval until one
+ends `destroyed`, unless a newer command replaced it); publish
 unpublished replies; sweep unreferenced artifacts older than twice the TTL.
 
 ## 8. Cloud adapter
@@ -347,7 +349,9 @@ works through the same runner; it is supported, not maintained.
 - The commit SHA reaches services at runtime (module input `refs`), never as a
   build argument, so identical contents build once.
 - Asset bundles: a Dockerfile stage exported with `--output type=local` and pushed
-  as an OCI artifact, pulled into a local directory before apply.
+  as an OCI artifact, pulled into a local directory before apply. A hit whose
+  artifact is gone from the registry is built and pushed again by an up; a
+  destroy that needs it from its bundle ends `needs_attention` (§10).
 - One shared build cache for all stagings: one trust domain, accepted; staging
   artifacts are never promoted.
 
@@ -375,6 +379,8 @@ stated otherwise.
 | …during probes or reporting | Repeated; replies re-rendered from the journal. |
 | A failed apply | Does not wedge the staging: the next command applies its own bundle; the failed bundle remains a destroy source until a later apply succeeds. |
 | A new release mid-deploy | The running execution finishes on its image; the next converges from the current state. The journal schema only grows; destroy uses the bundle's binary version. |
+| A failed expiry destroy | Queued again by the reconciler at a growing interval (doubling, at most 6 hours), each attempt its own command, until one ends `destroyed`; a newer command of a user ends the retries. One that ended `needs_attention` is not retried. |
+| An asset artifact gone from the registry | An up builds and pushes it again (same digest) and goes on. A destroy that needs it from its bundle ends `needs_attention`, naming the service, the digest and what to do: create the staging again, then destroy it. |
 | Repeated crashes | Three starts for one seq → `failed`, reported. A new command retries. |
 | Truly ambiguous outcome | `needs_attention` with what to inspect; cleared by a new command from an approver. `unlock` is the last resort when an unknown writer holds the lock. |
 
