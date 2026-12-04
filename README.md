@@ -138,6 +138,32 @@ list: the milestone-8 build wrote no events), updates them with the
 milestone-8 stack (`phases.migrate` stays `null`: it declares no job) and
 destroys them from their untouched milestone-8 bundles.
 
+### Milestone 9 -> this build
+
+`./scripts/build-milestone-9.sh` builds the sandcastle of milestone 9
+(commit bf954f1) once into `~/.cache/sandcastle/milestone-9-bf954f1`
+(`SANDCASTLE_M9_DIR`) and prints its binary. The stand is the default one
+(no `SANDCASTLE_FIXTURES`); `SANDCASTLE_STAGINGS` (below) writes nothing
+that build does not know. The recipe:
+
+1. `SANDCASTLE_BIN="$(./scripts/build-milestone-9.sh)" EPIC_ID=mine ./scripts/stack-up.sh`;
+2. create stagings with it (`create_staging`, `wait_staging`): ready ones, a
+   failed one, one created three times quickly (seqs 1 and 2 superseded);
+3. `EPIC_ID=mine ./scripts/restart-serve.sh` (no `SANDCASTLE_BIN`) restarts
+   only `serve`, with this build, on the same data.
+
+### The staging limit on the stand
+
+`SANDCASTLE_STAGINGS` is the `limits.stagings` that `stack-up` writes into a
+new `config.yaml`: a whole number (default `6`; `0` admits no new name) or
+`none`, which writes no `stagings` key, so the stand has no limit.
+`SANDCASTLE_STAGINGS=2 EPIC_ID=mine ./scripts/stack-up.sh` writes `limits:
+{stagings: 2, ttl: 72h}`; `SANDCASTLE_STAGINGS=none` writes `limits: {ttl:
+72h}`. On a running stand, `SANDCASTLE_STAGINGS=0 EPIC_ID=mine
+./scripts/restart-serve.sh` (or `2`, or `none`) rewrites it in
+`$DATA/config.yaml`, keeps the TTL, and restarts only `serve` onto it; it
+applies to the next admission.
+
 ### The fixtures
 
 Three services, each in its own fixture repository and deployed by its own
@@ -247,7 +273,8 @@ staging moves it later; a destroy leaves it. Below, `DATA` is the printed
 
 - **A short TTL.** `SANDCASTLE_TTL=90s SANDCASTLE_RECONCILE_EVERY=3 EPIC_ID=mine
   ./scripts/stack-up.sh` starts a stand whose `config.yaml` says `limits:
-  {stagings: 6, ttl: 90s}` (default `72h`). `stack-up` writes `config.yaml`
+  {stagings: 6, ttl: 90s}` (default `72h`; `stagings` from
+  `SANDCASTLE_STAGINGS`, above). `stack-up` writes `config.yaml`
   only when there is none.
 - **Expired, destroyed with no call.** A pass (`serve`'s tick, or
   `./scripts/reconcile.sh`) queues the destroy of every staging that is not

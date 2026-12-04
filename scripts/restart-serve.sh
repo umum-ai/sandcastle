@@ -4,6 +4,8 @@
 # fake GitHub, the fake release server (its counts too) and running converge
 # executions stay. SANDCASTLE_TTL, when set, first replaces `limits.ttl` in its
 # config.yaml (it applies to the next create, not to stagings already live);
+# SANDCASTLE_STAGINGS, when set, its `limits.stagings` (a whole number, or
+# `none`: no `stagings` key, no limit; it applies to the next admission);
 # SANDCASTLE_IAC_VERSION (and SANDCASTLE_IAC_BINARY), when set, its `iac`, as
 # scripts/set-iac.sh does. SANDCASTLE_RELEASE_SOURCE, when set, switches the
 # release source (`public`, `fake`, `unreachable` or a URL; see stack-up.sh)
@@ -24,6 +26,14 @@ if [ -n "${SANDCASTLE_TTL:-}" ]; then
   sed -E "/^limits: /s/ttl: [^,}]+/ttl: $SANDCASTLE_TTL/" "$DATA/config.yaml" >"$DATA/config.yaml.tmp"
   mv "$DATA/config.yaml.tmp" "$DATA/config.yaml"
   log "limits.ttl is now $SANDCASTLE_TTL"
+fi
+if [ -n "${SANDCASTLE_STAGINGS:-}" ]; then
+  check_stagings "$SANDCASTLE_STAGINGS" || { log "SANDCASTLE_STAGINGS=$SANDCASTLE_STAGINGS is not a whole number or none"; exit 1; }
+  TTL="$(sed -nE 's/^limits: \{.*ttl: ([^,}]+).*/\1/p' "$DATA/config.yaml")"
+  [ -n "$TTL" ] || { log "no limits.ttl in $DATA/config.yaml"; exit 1; }
+  sed -E "s/^limits: .*/$(limits_line "$SANDCASTLE_STAGINGS" "$TTL")/" "$DATA/config.yaml" >"$DATA/config.yaml.tmp"
+  mv "$DATA/config.yaml.tmp" "$DATA/config.yaml"
+  log "limits.stagings is now $SANDCASTLE_STAGINGS"
 fi
 
 [ -z "${SANDCASTLE_RELEASE_SOURCE:-}" ] || check_release_source "$SANDCASTLE_RELEASE_SOURCE" ||

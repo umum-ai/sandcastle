@@ -38,6 +38,10 @@
 # serve it starts; a serve already running keeps the tick it started with.
 # SANDCASTLE_TTL (default 72h) is the `limits.ttl` written into a new
 # config.yaml; an existing one is kept (scripts/restart-serve.sh changes it).
+# SANDCASTLE_STAGINGS (default 6) is the `limits.stagings` of a new
+# config.yaml: a whole number (0 admits no new name) or `none`, which writes
+# no `stagings` key (no limit); an existing one is kept
+# (scripts/restart-serve.sh changes it).
 # SANDCASTLE_BIN runs another sandcastle binary (e.g. the milestone-5 build of
 # scripts/build-milestone-5.sh) instead of building this checkout's.
 # SANDCASTLE_TOFU (an absolute path, default the mise-pinned tofu) is the
@@ -49,6 +53,8 @@ cd "$ROOT"
 log() { echo "stack-up: $*" >&2; }
 TTL="${SANDCASTLE_TTL:-72h}"
 check_ttl "$TTL" || { log "SANDCASTLE_TTL=$TTL is not a duration like 90s, 2m, 72h or 3d"; exit 1; }
+STAGINGS="${SANDCASTLE_STAGINGS:-6}"
+check_stagings "$STAGINGS" || { log "SANDCASTLE_STAGINGS=$STAGINGS is not a whole number or none"; exit 1; }
 SOURCE="${SANDCASTLE_RELEASE_SOURCE:-}"
 [ -z "$SOURCE" ] || check_release_source "$SOURCE" ||
   { log "SANDCASTLE_RELEASE_SOURCE=$SOURCE is not public, fake, unreachable or an http(s) URL"; exit 1; }
@@ -231,7 +237,7 @@ cloud:
   adapter: local
 $([ "$IAC_VERSION" = none ] || echo "iac: {binary: \"tofu\", version: \"$IAC_VERSION\"}")
 allow: [sandcastle-dev]
-limits: {stagings: 6, ttl: $TTL}
+$(limits_line "$STAGINGS" "$TTL")
 repos: [sandcastle-fixtures/infra, sandcastle-fixtures/hello, sandcastle-fixtures/world$ASSET_REPOS]
 env:
   TF_VAR_instance: "$KEY"

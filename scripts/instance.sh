@@ -24,6 +24,18 @@ check_ttl() {
 }
 DATA="${TMP%/}/sandcastle-stack-$KEY"
 
+# True when $1 is a SANDCASTLE_STAGINGS value: a whole number (0 admits no new
+# name) or `none` (no `stagings` key: no limit).
+check_stagings() {
+  printf '%s' "$1" | grep -Eqx '[0-9]{1,18}|none'
+}
+
+# The `limits` line of config.yaml for stagings $1 (checked by check_stagings)
+# and ttl $2.
+limits_line() {
+  if [ "$1" = none ]; then echo "limits: {ttl: $2}"; else echo "limits: {stagings: $((10#$1)), ttl: $2}"; fi
+}
+
 # True when the pid in file $1 is alive and is one of ours (its command line
 # names our data directory), so a reused pid of a stranger is never touched.
 ours() {

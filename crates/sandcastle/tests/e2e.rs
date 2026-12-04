@@ -2475,6 +2475,41 @@ impl Stack {
     }
 }
 
+/// The stand's `limits.stagings`: `SANDCASTLE_STAGINGS` of stack-up (`none`:
+/// no key) and of restart-serve.sh, which rewrites it and keeps the TTL.
+#[test]
+fn the_stand_writes_and_switches_its_staging_limit() {
+    let mut stack = Stack::up_vars(
+        "limit-stand",
+        &[("SANDCASTLE_STAGINGS", "none"), ("SANDCASTLE_TTL", "2h")],
+    );
+    let config = std::fs::read_to_string(stack.data_dir().join("config.yaml")).unwrap();
+    assert!(config.contains("\nlimits: {ttl: 2h}\n"), "{config}");
+    assert_eq!(stack.list(), json!([]));
+    for (value, line) in [
+        ("2", "limits: {stagings: 2, ttl: 2h}"),
+        ("0", "limits: {stagings: 0, ttl: 2h}"),
+        ("none", "limits: {ttl: 2h}"),
+    ] {
+        stack
+            .vars
+            .insert("SANDCASTLE_STAGINGS".into(), value.into());
+        stack.restart_serve();
+        let config = std::fs::read_to_string(stack.data_dir().join("config.yaml")).unwrap();
+        assert!(config.contains(&format!("\n{line}\n")), "{config}");
+        assert_eq!(stack.list(), json!([]));
+    }
+    stack
+        .vars
+        .insert("SANDCASTLE_STAGINGS".into(), "two".into());
+    let refused = stack.run("restart-serve.sh");
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("SANDCASTLE_STAGINGS=two"),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn expires_at_is_shown_moved_by_a_create_kept_over_a_ttl_change_and_null_once_destroyed() {
     let mut stack = Stack::up_vars("expiry", &[("SANDCASTLE_TTL", "2h")]);
