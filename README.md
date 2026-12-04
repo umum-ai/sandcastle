@@ -124,9 +124,12 @@ staging moves it later; a destroy leaves it. Below, `DATA` is the printed
   converges (the create is superseded, as by any newer command): a command
   like any other (a receipt, a new seq, the normal destroy path;
   `wait_staging` on that seq sees it), once per expiry. Its receipt
-  `$DATA/store/receipts/expire-<name>-<ms>` (`<ms>`: the expiry in
-  milliseconds since the epoch) names `sandcastle` as `actor`, `reconciler`
-  as `surface` and the expiry it was queued for as `expiry`. The pass that
+  `$DATA/store/receipts/expire+<name>+<ms>` (`<ms>`: the expiry in
+  milliseconds since the epoch; `+` is outside the request id syntax, so no
+  caller's request id takes its place) names `sandcastle` as `actor`, `reconciler`
+  as `surface` and the expiry it was queued for as `expiry` (a pass writes it
+  back if a milestone-5 execution, settling the receipt with its own schema
+  after an upgrade, dropped it). The pass that
   queued it prints `expired <name> at <expires_at>: queued destroy, receipt
   <id>`; a later pass, a concurrent one or another `serve` queues nothing
   more for that expiry. If that destroy fails, the staging stays `failed` on

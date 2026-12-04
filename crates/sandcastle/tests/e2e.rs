@@ -2051,7 +2051,7 @@ fn timestamp(at: DateTime<Utc>) -> String {
 
 /// The request id of the destroy queued for `name`'s expiry `block` shows.
 fn expiry_id(name: &str, block: &Value) -> String {
-    format!("expire-{name}-{}", expires(block).timestamp_millis())
+    format!("expire+{name}+{}", expires(block).timestamp_millis())
 }
 
 /// The line a pass prints when it queues that destroy.
@@ -2215,6 +2215,13 @@ fn on_a_long_tick_one_pass_queues_the_expired_staging_once() {
     );
     let seq = stack.create("demo", &[]);
     let block = stack.ready("demo", seq);
+    // A caller's request id shaped like the expiry's takes nothing from it.
+    let user = format!("expire-demo-{}", expires(&block).timestamp_millis());
+    let refused = stack.call_err(
+        "destroy_staging",
+        json!({ "name": "ghost", "request_id": user }),
+    );
+    assert!(refused.contains("no staging named ghost"), "{refused}");
     stack.past(&block);
     assert_eq!(stack.staging("demo")["seq"], seq);
 
@@ -2225,7 +2232,8 @@ fn on_a_long_tick_one_pass_queues_the_expired_staging_once() {
     );
     let again = stack.pass();
     assert!(!again.contains("expired"), "{again}");
-    assert_eq!(stack.receipts().len(), 2);
+    assert_eq!(stack.receipts().len(), 3);
+    assert_eq!(stack.receipt(&user, "rejected")["actor"], "sandcastle-dev");
     let destroyed = stack.wait("demo", seq + 1, 600);
     assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
     stack.nothing_left("demo");
@@ -2508,6 +2516,60 @@ fn a_staging_of_milestone_5_expires_from_its_last_create_and_is_destroyed_by_thi
     stack.nothing_left("demo");
     assert_eq!(stack.list(), json!([]));
     let receipt = stack.receipt(&expiry_id("demo", &block), "done");
+    check_expiry_receipt(&receipt, "demo", destroy, &block["expires_at"]);
+    assert_eq!(stack.receipts().len(), 3);
+}
+
+#[test]
+fn an_expiry_destroy_carried_out_by_a_milestone_5_execution_keeps_its_expiry() {
+    let bin = milestone_5_binary();
+    let mut stack = Stack::up_vars(
+        "midrelease",
+        &[
+            ("SANDCASTLE_BIN", &bin),
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "2"),
+        ],
+    );
+    let first = stack.call(
+        "create_staging",
+        json!({ "name": "demo", "request_id": "m5-first" }),
+    );
+    stack.ready("demo", first["seq"].as_u64().unwrap());
+    // Milestone 5's execution of the second create holds at `probe`.
+    stack.arm("probe", "hold 1");
+    stack.call(
+        "create_staging",
+        json!({ "name": "demo", "request_id": "m5-second" }),
+    );
+    stack.hit("probe", 1);
+    let issued = time(&stack.receipt("m5-second", "admitted")["issued_at"]);
+
+    // This build's serve queues the expiry destroy; the old execution, still
+    // holding the lease, carries it out and settles its receipt.
+    stack.vars.remove("SANDCASTLE_BIN");
+    stack.restart_serve();
+    let block = stack.staging("demo");
+    assert_eq!(block["seq"], 2);
+    assert_eq!(
+        block["expires_at"],
+        timestamp(issued + TimeDelta::seconds(60)).as_str(),
+        "{block:#}"
+    );
+    let destroy = stack.expiry_seq("demo", &block);
+    assert_eq!(destroy, 3);
+    stack.release("probe");
+    let destroyed = stack.wait("demo", destroy, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    stack.nothing_left("demo");
+    assert_eq!(stack.receipt("m5-second", "superseded")["superseded_by"], 3);
+
+    // The ticking reconciler gives back the expiry the old schema dropped.
+    let id = expiry_id("demo", &block);
+    let receipt = until("the expiry receipt to carry its expiry", 120, || {
+        let receipt = stack.receipt(&id, "done");
+        (receipt["expiry"] == block["expires_at"]).then_some(receipt)
+    });
     check_expiry_receipt(&receipt, "demo", destroy, &block["expires_at"]);
     assert_eq!(stack.receipts().len(), 3);
 }

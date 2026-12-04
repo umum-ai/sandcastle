@@ -261,6 +261,11 @@ pub fn pass(
             Ok(Some(receipt)) if receipt.state == ReceiptState::Received => {
                 open.push((receipt.issued_at, id))
             }
+            Ok(Some(receipt)) if receipt.expiry.is_none() => {
+                if let Err(e) = ops::restore_expiry(store, &id) {
+                    report.errors.push(format!("receipt {id}: {e:#}"));
+                }
+            }
             Ok(_) => {}
             Err(e) => report.errors.push(format!("receipt {id}: {e:#}")),
         }
@@ -686,8 +691,18 @@ mod tests {
         assert_eq!(receipt.expiry.as_deref(), Some(expiry.as_str()));
         // Another pass (or serve) queues nothing more for that expiry.
         assert!(run_pass(&store, &starts).is_empty());
+        assert!(ops::check_request_id(&id).is_err(), "no caller's id: {id}");
         let holder = hold(&store, &starts);
         assert!(finish(&store, &holder, Status::Failed));
+        // A milestone-5 execution settling it drops the field; a pass restores it.
+        let key = format!("receipts/{id}");
+        let (bytes, generation) = store.get(&key).unwrap().unwrap();
+        let mut raw: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        raw.as_object_mut().unwrap().remove("expiry");
+        store.put(&key, &serde_json::to_vec(&raw).unwrap(), generation).unwrap();
+        assert_eq!(state(&store, &id).expiry, None);
+        assert!(run_pass(&store, &starts).is_empty());
+        assert_eq!(state(&store, &id).expiry.as_deref(), Some(expiry.as_str()));
         for _ in 0..3 {
             assert!(run_pass(&store, &starts).is_empty());
         }

@@ -268,11 +268,15 @@ of the receipt of the highest seq in `receipts` (and `desired.receipt`) whose
 receipt is a create, plus the TTL, else now plus the TTL; a destroy admitted
 on an already destroyed staging (no expiry) falls under the same rule. The
 destroy of an expiry is a receipt with request id
-`expire-<name>-<expiry in ms since the epoch>`, written create-if-absent, so
-one expiry has one receipt whoever queues it; it has actor `sandcastle`,
+`expire+<name>+<expiry in ms since the epoch>`, written create-if-absent, so
+one expiry has one receipt whoever queues it (`+` is outside the request id
+syntax `[a-z0-9_-]`, so a caller's request id never occupies it); it has actor `sandcastle`,
 surface `reconciler`, op `down`, empty `requested` and `expiry` (the
 `expires_at` it was queued for; null on every other receipt, absent before
-milestone 6). Its existence is what "queued once per expiry" means (no
+milestone 6). An execution of milestone 5 still running after an upgrade
+takes the newer seq and settles that receipt with its own schema, which
+drops `expiry`; every pass writes back into a settled expiry receipt that
+lacks it the expiry its id names. Its existence is what "queued once per expiry" means (no
 journal marker), and a failed expiry destroy keeps its passed `expires_at`
 in the result. The check against the journal's expiry is part of
 admission's conditional journal write; a mismatch records the receipt

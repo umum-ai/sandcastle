@@ -266,9 +266,34 @@ pub const SANDCASTLE: &str = "sandcastle";
 pub const RECONCILER: &str = "reconciler";
 
 /// The request id of the destroy queued for `name`'s expiry `at`: one per
-/// expiry, so concurrent passes write one receipt.
+/// expiry, so concurrent passes write one receipt. `+` is outside the
+/// request id syntax, so no caller's id is ever one of these.
 pub fn expiry_id(name: &str, at: DateTime<Utc>) -> String {
-    format!("expire-{name}-{}", at.timestamp_millis())
+    format!("expire+{name}+{}", at.timestamp_millis())
+}
+
+/// The expiry an [`expiry_id`] names, as `expires_at` held it.
+fn expiry_of(id: &str) -> Option<String> {
+    let (_, ms) = id.strip_prefix("expire+")?.rsplit_once('+')?;
+    DateTime::from_timestamp_millis(ms.parse().ok()?).map(timestamp)
+}
+
+/// Writes back the expiry its id names into an expiry receipt that lost it:
+/// an execution of an older build (milestone 5) still running settles the
+/// newer seq with its own schema, which drops the field. No-op otherwise.
+pub fn restore_expiry(store: &dyn Store, id: &str) -> Result<()> {
+    let Some(expiry) = expiry_of(id) else {
+        return Ok(());
+    };
+    cas(store, &receipt_key(id), |current: Option<Receipt>| {
+        Ok(current
+            .filter(|r| r.expiry.is_none())
+            .map(|r| Receipt {
+                expiry: Some(expiry.clone()),
+                ..r
+            }))
+    })?;
+    Ok(())
 }
 
 /// Writes the receipt of the destroy queued for `name`'s `expiry` as
