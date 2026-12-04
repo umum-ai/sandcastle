@@ -6,12 +6,16 @@
 # the token lists the tools, within 60s, and prints (stdout, one shell-quoted
 # KEY=value per line, `eval`-able; logs go to stderr):
 #   SANDCASTLE_EPIC_ID, SANDCASTLE_MCP_URL, SANDCASTLE_HEALTH_URL,
-#   SANDCASTLE_TOKEN, SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR
-# SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs.
+#   SANDCASTLE_TOKEN, SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
+#   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL
+# SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs;
+# SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
+# limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m).
 # Running it again for a live instance prints the same values.
 set -euo pipefail
 umask 077 # the token is in config.yaml and stack.env
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
+check_limits
 cd "$ROOT"
 # Children (converge, tofu, buildx) run outside the repository, where mise's
 # shims find no version: hand them the real tool paths.
@@ -103,23 +107,7 @@ start() {
 GITHUB_PORT="$(start github "$BIN" fake-github --repos "$ROOT/demo/repos")"
 GITHUB_URL="http://127.0.0.1:$GITHUB_PORT"
 
-# YAML double-quoted scalar, so a path keeps any character.
-q() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; printf '"%s"' "${s//$'\t'/\\t}"; }
-cat >"$STACK_DIR/config.yaml" <<YAML
-version: 1
-cloud:
-  adapter: local
-  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data")}
-iac: {binary: tofu, version: 1.13.11}
-allow: [demo-agent]
-tokens: {demo-agent: $(q "$TOKEN")}
-github: {url: $(q "$GITHUB_URL")}
-repos: [demo/infra, demo/hello]
-env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$PUBLISH_HOST")}
-stack: {repo: demo/infra, path: stack}
-services:
-  hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
-YAML
+stack_config "$TOKEN" "$GITHUB_URL" "$PUBLISH_HOST" >"$STACK_DIR/config.yaml"
 SERVE_PORT="$(start serve "$BIN" serve --config "$STACK_DIR/config.yaml")"
 
 until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN"; do
@@ -134,5 +122,7 @@ printf '%s=%q\n' \
   SANDCASTLE_HEALTH_URL "http://127.0.0.1:$SERVE_PORT/v1/health" \
   SANDCASTLE_TOKEN "$TOKEN" \
   SANDCASTLE_GITHUB_URL "$GITHUB_URL" \
-  SANDCASTLE_DATA_DIR "$STACK_DIR" >"$STACK_DIR/stack.env"
+  SANDCASTLE_DATA_DIR "$STACK_DIR" \
+  SANDCASTLE_TTL "$TTL" \
+  SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" >"$STACK_DIR/stack.env"
 cat "$STACK_DIR/stack.env"

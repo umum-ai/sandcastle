@@ -1,8 +1,9 @@
 //! The instance config (PRD §12), read from a local file in this milestone.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
-use serde::Deserialize;
+use anyhow::{Context, bail};
+use serde::{Deserialize, Deserializer};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -24,6 +25,41 @@ pub struct Config {
     pub env: BTreeMap<String, String>,
     pub stack: Stack,
     pub services: BTreeMap<String, Service>,
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// PRD §12 `limits`; durations are written as `72h`, `2m`, `30s`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Limits {
+    /// How long a staging lives after its create: `expires_at = created + ttl`.
+    #[serde(default = "default_ttl", deserialize_with = "duration")]
+    pub ttl: Duration,
+    /// How often `serve` checks for stagings past their `expires_at` (PRD §7.5).
+    #[serde(default = "default_expiry_interval", deserialize_with = "duration")]
+    pub expiry_interval: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            ttl: default_ttl(),
+            expiry_interval: default_expiry_interval(),
+        }
+    }
+}
+
+fn default_ttl() -> Duration {
+    Duration::from_secs(72 * 3600)
+}
+
+fn default_expiry_interval() -> Duration {
+    Duration::from_secs(5 * 60)
+}
+
+fn duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    let text = String::deserialize(d)?;
+    parse_duration(&text).map_err(|e| serde::de::Error::custom(format!("duration {text:?}: {e}")))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,6 +108,34 @@ pub struct Build {
     pub dockerfile: String,
 }
 
+/// A duration as `90s`, `1m30s`, `500ms` or `1h`.
+pub fn parse_duration(text: &str) -> anyhow::Result<Duration> {
+    let mut total = Duration::ZERO;
+    let mut rest = text;
+    while !rest.is_empty() {
+        let digits = rest
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        let number: u64 = rest[..digits].parse().context("a number")?;
+        rest = &rest[digits..];
+        let unit = rest
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(rest.len());
+        total += match &rest[..unit] {
+            "ms" => Duration::from_millis(number),
+            "s" => Duration::from_secs(number),
+            "m" => Duration::from_secs(number * 60),
+            "h" => Duration::from_secs(number * 3600),
+            other => bail!("unit {other:?}"),
+        };
+        rest = &rest[unit..];
+    }
+    if text.is_empty() {
+        bail!("empty");
+    }
+    Ok(total)
+}
+
 fn default_dockerfile() -> String {
     "Dockerfile".into()
 }
@@ -94,4 +158,39 @@ impl Config {
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MINIMAL: &str = "version: 1\ncloud: {adapter: local}\nallow: []\ngithub: {url: x}\nstack: {repo: a/b, path: s}\nservices: {}\n";
+
+    #[test]
+    fn limits_default_to_72h_and_5m() {
+        let config = Config::from_yaml(MINIMAL).unwrap();
+        assert_eq!(config.limits.ttl, Duration::from_secs(72 * 3600));
+        assert_eq!(config.limits.expiry_interval, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn limits_read_durations() {
+        let config = Config::from_yaml(&format!(
+            "{MINIMAL}limits: {{ttl: 2m, expiry_interval: 30s}}\n"
+        ))
+        .unwrap();
+        assert_eq!(config.limits.ttl, Duration::from_secs(120));
+        assert_eq!(config.limits.expiry_interval, Duration::from_secs(30));
+        assert!(Config::from_yaml(&format!("{MINIMAL}limits: {{ttl: 3d}}\n")).is_err());
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("30s").unwrap(), Duration::from_secs(30));
+        assert_eq!(parse_duration("500ms").unwrap(), Duration::from_millis(500));
+        assert_eq!(parse_duration("1h2m3s").unwrap(), Duration::from_secs(3723));
+        for bad in ["", "30", "s", "3d", "-1s"] {
+            assert!(parse_duration(bad).is_err(), "{bad}");
+        }
+    }
 }

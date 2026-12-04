@@ -15,3 +15,41 @@ BIN_RE="^$(printf %s "$BIN" | sed 's/[][\.*^$+?(){}|]/\\&/g')( |\$)"
 
 # When a process started (one line), or nothing: with its pid, its identity.
 started() { ps -o lstart= -p "$1" 2>/dev/null | xargs || true; }
+
+# The stand's limits (PRD §12): durations such as 72h, 2m, 30s.
+TTL="${SANDCASTLE_TTL:-72h}"
+EXPIRY_INTERVAL="${SANDCASTLE_EXPIRY_INTERVAL:-5m}"
+check_limits() {
+  local v
+  for v in "$TTL" "$EXPIRY_INTERVAL"; do
+    [[ "$v" =~ ^([0-9]+(ms|s|m|h))+$ ]] || {
+      echo "SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL must be durations such as 2m or 30s: '$v'" >&2
+      return 2
+    }
+  done
+}
+
+# YAML double-quoted scalar, so a path keeps any character.
+q() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; printf '"%s"' "${s//$'\t'/\\t}"; }
+
+# The config.yaml of this instance (stdout): the two-service demo project
+# served by the fake GitHub, keyed by EPIC_ID, with the limits above.
+stack_config() { # token github-url publish-host
+  cat <<YAML
+version: 1
+cloud:
+  adapter: local
+  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data")}
+iac: {binary: tofu, version: 1.13.11}
+allow: [demo-agent]
+tokens: {demo-agent: $(q "$1")}
+github: {url: $(q "$2")}
+repos: [demo/infra, demo/hello, demo/web]
+env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$3")}
+stack: {repo: demo/infra, path: stack}
+services:
+  hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
+  web: {repo: demo/web, build: {dockerfile: Dockerfile}}
+limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL")}
+YAML
+}

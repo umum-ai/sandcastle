@@ -81,3 +81,46 @@ fn the_cleanup_of_one_id_selects_none_of_another() {
     assert!(!matches("a", &format!("vim {}", bin("a"))));
     assert_ne!(derived(Some("a"))[1], derived(Some("a-2"))[1]);
 }
+
+/// The config `stack_config` writes, parsed as `serve` parses it.
+fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
+    let mut bash = Command::new("bash");
+    bash.arg("-c")
+        .arg("source scripts/stack-lib.sh; check_limits && stack_config tok http://gh host")
+        .current_dir(ROOT)
+        .env("XDG_STATE_HOME", "/state")
+        .env("EPIC_ID", "epic-a")
+        .env_remove("SANDCASTLE_TTL")
+        .env_remove("SANDCASTLE_EXPIRY_INTERVAL")
+        .envs(env.iter().copied());
+    let out = bash.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    sandcastle_core::config::Config::from_yaml(&String::from_utf8(out.stdout).unwrap()).unwrap()
+}
+
+#[test]
+fn the_config_holds_the_two_services_and_the_limits() {
+    use std::time::Duration;
+    let c = config(&[]);
+    assert_eq!(c.services.keys().collect::<Vec<_>>(), ["hello", "web"]);
+    assert_eq!(c.repos, ["demo/infra", "demo/hello", "demo/web"]);
+    assert_eq!(c.cloud.local.unwrap().instance, "epic-a");
+    assert_eq!(c.limits.ttl, Duration::from_secs(72 * 3600));
+    assert_eq!(c.limits.expiry_interval, Duration::from_secs(300));
+    let c = config(&[
+        ("SANDCASTLE_TTL", "2m"),
+        ("SANDCASTLE_EXPIRY_INTERVAL", "30s"),
+    ]);
+    assert_eq!(c.limits.ttl, Duration::from_secs(120));
+    assert_eq!(c.limits.expiry_interval, Duration::from_secs(30));
+}
+
+#[test]
+fn a_limit_that_is_no_duration_is_refused() {
+    let script = "SANDCASTLE_TTL=3d; source scripts/stack-lib.sh; check_limits";
+    assert_eq!(lib(Some("a"), script).0, 2);
+}

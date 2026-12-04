@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
+pub use sandcastle_core::config::parse_duration;
 use sandcastle_core::{
     process::{Cmd, Launcher},
     providers::{ApplyRequest, IacRunner, Probe, StackOutput},
@@ -124,34 +125,6 @@ pub fn parse_output(text: &str) -> anyhow::Result<StackOutput> {
     Ok(StackOutput { urls, probes })
 }
 
-/// A duration as `90s`, `1m30s`, `500ms` or `1h`.
-pub fn parse_duration(text: &str) -> anyhow::Result<Duration> {
-    let mut total = Duration::ZERO;
-    let mut rest = text;
-    while !rest.is_empty() {
-        let digits = rest
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len());
-        let number: u64 = rest[..digits].parse().context("a number")?;
-        rest = &rest[digits..];
-        let unit = rest
-            .find(|c: char| c.is_ascii_digit())
-            .unwrap_or(rest.len());
-        total += match &rest[..unit] {
-            "ms" => Duration::from_millis(number),
-            "s" => Duration::from_secs(number),
-            "m" => Duration::from_secs(number * 60),
-            "h" => Duration::from_secs(number * 3600),
-            other => bail!("unit {other:?}"),
-        };
-        rest = &rest[unit..];
-    }
-    if text.is_empty() {
-        bail!("empty");
-    }
-    Ok(total)
-}
-
 #[cfg(test)]
 mod tests {
     use std::{path::Path, sync::Mutex};
@@ -218,16 +191,6 @@ mod tests {
             }]
         );
         assert!(parse_output(r#"{"other": {"value": 1}}"#).is_err());
-    }
-
-    #[test]
-    fn durations() {
-        assert_eq!(parse_duration("30s").unwrap(), Duration::from_secs(30));
-        assert_eq!(parse_duration("500ms").unwrap(), Duration::from_millis(500));
-        assert_eq!(parse_duration("1h2m3s").unwrap(), Duration::from_secs(3723));
-        for bad in ["", "30", "s", "3d", "-1s"] {
-            assert!(parse_duration(bad).is_err(), "{bad}");
-        }
     }
 
     #[tokio::test]
