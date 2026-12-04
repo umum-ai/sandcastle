@@ -467,7 +467,20 @@ neither `failed` nor `finished` dropped first) and 8192 bytes per excerpt
 (the failure's own `excerpt` bounded the same, so the journal and the event
 agree); a failure to append is logged, not fatal; the `finished` event is
 written after the terminal record (a destroyed seq writes none: it is
-removed). Full logs: `logs/<name>/<seq>-<log>` with `<log>` `build-<svc>`,
+removed). A writer that dies between the terminal journal write and its
+events (a converge before `finished`, the reconciler before the failure it
+recorded after three dead starts and `finished`) leaves them to whoever
+reads the journal next: every pass, for each journal, and every execution
+before it records anything, append the missing failure and `finished` of
+the result the journal holds, by a conditional write that appends nothing
+when the seq's last run (the events after its last `start`) has its
+`finished`, so they are written once and before any newer seq's result
+replaces that one. Two debug kill points serve its tests: `crashed` (the
+reconciler's failure after three dead starts written, its events not yet)
+and `finished` (a converge's terminal result written, its `finished` event
+not yet). Full logs: `logs/<name>/<seq>-<log>` with `<log>`
+`build-<svc>` (the service key with every byte other than an ASCII letter,
+digit or `-` written `_<hex>`, so `hello_api` is `build-hello_5fapi`),
 `apply`, `destroy`, `migrate-<n>`, `probe-<n>` (a later start of the seq
 replaces it); a job's and a probe's excerpt is its last 20 lines; a probe's
 log is one line per attempt, then the last answer. A link is kept as the
@@ -481,7 +494,10 @@ its `destroyed` result's seq; a new command carries it over. A purge lists
 `events/<name>` and `logs/<name>`, removes each seq up to it, logs first;
 it runs at the start of each execution and for each journal in every
 pass. `Store::delete` of a single key removes its link, then its side
-files (`<key>.*`), also those a delete cut short left. A new kill point,
+files (`<key>.*`), also those a delete cut short left; `Store::list` of the
+filesystem store lists a key while any file of it is left, its link or
+only such side files (with no value), so a purge cut short after the link
+went still finds the seq and the log to remove. A new kill point,
 `purge` (after the `destroyed` write and the receipt settled, before the
 removal), serves the test of a removal cut short. Refusals of
 `get_staging_logs` stay JSON-RPC errors ("no staging named …", "… was never

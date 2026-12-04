@@ -164,17 +164,20 @@ impl Store for FsStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
         };
-        let mut keys = Vec::new();
+        // A key is listed while any file of it is left (its link, or only
+        // the side files a delete cut short left): a later delete of it
+        // finishes the removal; its value is gone (`get` answers none).
+        let mut keys = std::collections::BTreeSet::new();
         for entry in entries {
             let entry = entry?;
             let part = entry.file_name().to_string_lossy().into_owned();
             let kind = entry.file_type()?;
-            if !part.contains('.') && (kind.is_symlink() || kind.is_file()) {
-                keys.push(format!("{dir}/{part}"));
+            let key = part.split('.').next().unwrap_or_default();
+            if !key.is_empty() && (kind.is_symlink() || kind.is_file()) {
+                keys.insert(format!("{dir}/{key}"));
             }
         }
-        keys.sort();
-        Ok(keys)
+        Ok(keys.into_iter().collect())
     }
 
     fn delete(&self, dir: &str) -> Result<()> {
@@ -988,9 +991,14 @@ mod tests {
         store.put("bundles/demo/a", b"two", 1).unwrap();
         store.put("bundles/demo/b", b"b", 0).unwrap();
         store.put("bundles/other/a", b"o", 0).unwrap();
-        // A delete cut short: the key unlinked, its value file left.
+        // A delete cut short: the key unlinked, its value file left; it is
+        // listed, with no value, until a delete finishes it.
         std::fs::remove_file(root.join("bundles/demo/b")).unwrap();
-        assert_eq!(store.list("bundles/demo").unwrap(), ["bundles/demo/a"]);
+        assert_eq!(
+            store.list("bundles/demo").unwrap(),
+            ["bundles/demo/a", "bundles/demo/b"]
+        );
+        assert_eq!(store.get("bundles/demo/b").unwrap(), None);
         store.delete("bundles/demo").unwrap();
         assert!(!root.join("bundles/demo").exists());
         // A delete cut short after its rename: lookup sees nothing, the next
@@ -1032,6 +1040,37 @@ mod tests {
         store.delete("events/demo/2").unwrap();
         assert!(!root.join("events/demo/2.1").exists());
         assert_eq!(store.put("events/demo/2", b"again", 0).unwrap(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_purge_cut_after_an_unlink_is_finished_by_the_next_one() {
+        use sandcastle_core::events;
+        let root = std::env::temp_dir().join(format!("sandcastle-purge-{}", std::process::id()));
+        let store = FsStore::new(root.clone());
+        for seq in 1..=2 {
+            events::append(&store, "demo", seq, "start", serde_json::json!({})).unwrap();
+            events::put_log(&store, "demo", seq, "build-hello", "output").unwrap();
+        }
+        // The purge of seq 1 died right after unlinking its keys.
+        std::fs::remove_file(root.join("events/demo/1")).unwrap();
+        std::fs::remove_file(root.join("logs/demo/1-build-hello")).unwrap();
+        events::purge(&store, "demo", 1).unwrap();
+        for dir in ["events/demo", "logs/demo"] {
+            let left: Vec<String> = std::fs::read_dir(root.join(dir))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("1"))
+                .collect();
+            assert!(left.is_empty(), "{dir}: {left:?}");
+        }
+        assert_eq!(events::read(&store, "demo", 2).unwrap().events.len(), 1);
+        assert_eq!(
+            events::get_log(&store, "demo", 2, "build-hello")
+                .unwrap()
+                .as_deref(),
+            Some("output")
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

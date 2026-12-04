@@ -6,7 +6,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use sandcastle_github::GitHub;
-use serde_json::json;
 
 use crate::config::Config;
 use crate::events;
@@ -107,22 +106,10 @@ pub fn start(store: &dyn Store, executor: &dyn Executor, name: &str) -> Result<O
             };
             let receipt = journal.desired.receipt.as_deref().unwrap_or_default();
             ops::mark_done(store, receipt, &handle)?;
-            // The seq's log keeps the failure recorded here, like a run's own.
-            let block = &journal.observed.result;
-            events::append(
-                store,
-                name,
-                seq,
-                "failed",
-                serde_json::to_value(&block.error)?,
-            )?;
-            events::append(
-                store,
-                name,
-                seq,
-                "finished",
-                json!({ "status": block.status }),
-            )?;
+            // The seq's log keeps the failure recorded here, like a run's own
+            // (a pass cut short before it is finished by the next reader).
+            fault::point("crashed", None);
+            events::settle(store, &journal)?;
         }
         _ => {
             fault::point("reserve-spawn", None);
@@ -309,9 +296,14 @@ pub fn pass(
     }
     for key in store.list("journal")? {
         let name = key.trim_start_matches("journal/");
-        // Finishes the removal of the logs of an ended life cut short.
-        let purged = ops::load(store, name)
-            .and_then(|j| j.map_or(Ok(()), |j| events::purge(store, name, j.life_ended())));
+        // Finishes the removal of the logs of an ended life cut short, and
+        // the terminal events of a result whose writer died before them.
+        let purged = ops::load(store, name).and_then(|j| {
+            j.map_or(Ok(()), |j| {
+                events::purge(store, name, j.life_ended())?;
+                events::settle(store, &j)
+            })
+        });
         if let Err(e) = purged {
             report.errors.push(format!("{name}: logs: {e:#}"));
         }

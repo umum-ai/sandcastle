@@ -24,7 +24,9 @@ pub trait Store: Send + Sync {
     /// Writes only if the current generation is `if_generation` (0 = absent);
     /// fails with [`Conflict`] otherwise. Returns the new generation.
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64>;
-    /// The keys directly under `dir` (`dir/<part>`), sorted.
+    /// The keys directly under `dir` (`dir/<part>`), sorted; a key whose
+    /// delete was cut short may be listed with no value until a delete of
+    /// it finishes.
     fn list(&self, dir: &str) -> Result<Vec<String>>;
     /// Removes `dir` and every key under it, with every file the store keeps
     /// there (also what a delete cut short left behind); absent is no error.

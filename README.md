@@ -508,7 +508,11 @@ printed `SANDCASTLE_DATA_DIR`.
   second hit is the second job; a converge killed there leaves the job
   running, and the next start waits for it), `probe` (before the probes),
   `purge` (a destroy's `destroyed` written, the removal of its events and
-  logs not started: the next execution or pass finishes it), `destroy` (while
+  logs not started: the next execution or pass finishes it), `finished` (a
+  converge's terminal result written, its `finished` event not yet),
+  `crashed` (a reconciler pass's failure after three dead starts written,
+  its events not yet: in both cases the next pass, or the next execution of
+  the staging, appends them), `destroy` (while
   the `tofu` destroy of a staging runs; a converge held there goes on with
   the destroy when released), `download` (an OpenTofu release download in
   flight: its archive requested, not yet read; a converge killed there

@@ -15,6 +15,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::model::{Journal, Status};
 use crate::provider::{Conflict, Store};
 
 /// At most this many events per seq: past it the oldest event that is
@@ -59,9 +60,9 @@ fn kept(event: &Value) -> bool {
     matches!(event["event"].as_str(), Some("failed" | "finished"))
 }
 
-/// Appends the event `kind` (with `fields`, an object) to `name`'s `seq`,
-/// stamped with the time now; an `excerpt` field is bounded.
-pub fn append(store: &dyn Store, name: &str, seq: u64, kind: &str, fields: Value) -> Result<()> {
+/// The event `kind` (with `fields`, an object), stamped with the time now;
+/// an `excerpt` field is bounded.
+fn event(kind: &str, fields: Value) -> Value {
     let mut event = json!({ "at": crate::ops::timestamp(Utc::now()), "event": kind });
     if let Value::Object(fields) = fields {
         for (key, value) in fields {
@@ -71,13 +72,34 @@ pub fn append(store: &dyn Store, name: &str, seq: u64, kind: &str, fields: Value
     if let Some(excerpt) = event["excerpt"].as_str() {
         event["excerpt"] = bounded(excerpt).into();
     }
+    event
+}
+
+/// Appends the event `kind` (with `fields`, an object) to `name`'s `seq`.
+pub fn append(store: &dyn Store, name: &str, seq: u64, kind: &str, fields: Value) -> Result<()> {
+    let event = event(kind, fields);
+    push(store, name, seq, |_| vec![event.clone()])
+}
+
+/// Appends to `name`'s `seq` the events `new` gives for its log as stored,
+/// by a conditional write (so `new` sees what it appends to).
+fn push(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    new: impl Fn(&Events) -> Vec<Value>,
+) -> Result<()> {
     let key = events_key(name, seq);
     loop {
         let (mut log, generation) = match store.get(&key)? {
             Some((bytes, generation)) => (serde_json::from_slice::<Events>(&bytes)?, generation),
             None => (Events::default(), 0),
         };
-        log.events.push(event.clone());
+        let new = new(&log);
+        if new.is_empty() {
+            return Ok(());
+        }
+        log.events.extend(new);
         while log.events.len() > MAX_EVENTS {
             let Some(oldest) = log.events.iter().position(|e| !kept(e)) else {
                 break;
@@ -91,6 +113,54 @@ pub fn append(store: &dyn Store, name: &str, seq: u64, kind: &str, fields: Value
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Appends the terminal events of the result `journal` records (its
+/// failure, then `finished`) unless the last run of its seq has them: a
+/// writer that died between its journal write and them (a converge, or the
+/// reconciler after three dead starts) leaves them to whoever reads the
+/// journal next, before its result is replaced.
+pub fn settle(store: &dyn Store, journal: &Journal) -> Result<()> {
+    let block = &journal.observed.result;
+    if !block.status.is_terminal()
+        || block.status == Status::Destroyed
+        || block.seq == 0
+        || block.seq <= journal.life_ended()
+    {
+        return Ok(());
+    }
+    let failure = block.error.as_ref().map(serde_json::to_value).transpose()?;
+    let finished = event("finished", json!({ "status": block.status }));
+    push(store, &block.name, block.seq, |log| {
+        let start = log.events.iter().rposition(|e| e["event"] == "start");
+        let run = &log.events[start.map_or(0, |n| n + 1)..];
+        if run.iter().any(|e| e["event"] == "finished") {
+            return Vec::new();
+        }
+        let mut new = Vec::new();
+        if let Some(failure) = &failure
+            && !run.iter().any(|e| e["event"] == "failed")
+        {
+            new.push(event("failed", failure.clone()));
+        }
+        new.push(finished.clone());
+        new
+    })
+}
+
+/// The name of the log of `service`'s build: any service key maps to one
+/// of its own made of ASCII letters, digits, `-` and `_` (a store key part
+/// and a URL path segment as it is).
+pub fn build_log(service: &str) -> String {
+    let mut log = String::from("build-");
+    for byte in service.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'-' {
+            log.push(byte as char);
+        } else {
+            log.push_str(&format!("_{byte:02x}"));
+        }
+    }
+    log
 }
 
 /// The events of `name`'s `seq`; none when its run wrote none.
@@ -118,9 +188,13 @@ pub fn put_log(store: &dyn Store, name: &str, seq: u64, log: &str, text: &str) -
 /// The log `log` of `name`'s `seq` as stored (whoever may read it is the
 /// caller's question: [`crate::ops::log`]).
 pub fn get_log(store: &dyn Store, name: &str, seq: u64, log: &str) -> Result<Option<String>> {
-    // A log name is ours (`build-<svc>`, `apply`, `migrate-<n>`…): anything
+    // A log name is ours ([`build_log`], `apply`, `migrate-<n>`…): anything
     // else is no key.
-    if log.is_empty() || !log.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+    if log.is_empty()
+        || !log
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
         return Ok(None);
     }
     Ok(store
@@ -214,5 +288,74 @@ mod tests {
         assert!(get_log(&store, "demo", 3, "apply").unwrap().is_some());
         assert_eq!(read(&store, "other", 1).unwrap().events.len(), 1);
         assert_eq!(link("demo", 3, "apply"), "/v1/logs/demo/3/apply");
+    }
+
+    fn journal(seq: u64, status: Status, error: Option<crate::model::Failure>) -> Journal {
+        use crate::model::Op;
+        use crate::ops::tests::{command, pinned};
+        let (store, starts) = (MemStore::default(), crate::provider::mem::Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        let mut journal = crate::ops::load(&store, "demo").unwrap().unwrap();
+        let block = &mut journal.observed.result;
+        (block.seq, block.status, block.error) = (seq, status, error);
+        journal
+    }
+
+    #[test]
+    fn settling_appends_the_terminal_events_a_dead_writer_left_once() {
+        let store = MemStore::default();
+        let failure = crate::model::Failure {
+            step: "build".into(),
+            message: "crashed".into(),
+            excerpt: None,
+            links: None,
+        };
+        // The reconciler died after its journal write: both events missing.
+        append(&store, "demo", 1, "start", json!({})).unwrap();
+        let failed = journal(1, Status::Failed, Some(failure.clone()));
+        settle(&store, &failed).unwrap();
+        settle(&store, &failed).unwrap();
+        let kinds = |seq| -> Vec<String> {
+            read(&store, "demo", seq)
+                .unwrap()
+                .events
+                .iter()
+                .map(|e| e["event"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(kinds(1), ["start", "failed", "finished"]);
+        assert_eq!(
+            read(&store, "demo", 1).unwrap().events[1]["message"],
+            "crashed"
+        );
+        // A converge died after its journal write: its failure is there.
+        append(&store, "demo", 2, "start", json!({})).unwrap();
+        append(&store, "demo", 2, "failed", json!({ "step": "apply" })).unwrap();
+        settle(&store, &journal(2, Status::Failed, Some(failure))).unwrap();
+        assert_eq!(kinds(2), ["start", "failed", "finished"]);
+        // A failure of a killed earlier start of the seq is not this run's.
+        append(&store, "demo", 3, "failed", json!({ "step": "apply" })).unwrap();
+        append(&store, "demo", 3, "start", json!({})).unwrap();
+        settle(&store, &journal(3, Status::Ready, None)).unwrap();
+        assert_eq!(kinds(3), ["failed", "start", "finished"]);
+        // Nothing for a result still converging.
+        settle(&store, &journal(4, Status::Converging, None)).unwrap();
+        assert!(kinds(4).is_empty());
+    }
+
+    #[test]
+    fn any_service_key_has_a_build_log_that_is_read_back() {
+        let store = MemStore::default();
+        assert_eq!(build_log("hello_api"), "build-hello_5fapi");
+        assert_eq!(build_log("a.b/c"), "build-a_2eb_2fc");
+        for service in ["hello", "hello_api", "a.b/c", "ünï code"] {
+            let log = build_log(service);
+            put_log(&store, "demo", 1, &log, "whole").unwrap();
+            assert_eq!(
+                get_log(&store, "demo", 1, &log).unwrap().as_deref(),
+                Some("whole"),
+                "{service}"
+            );
+        }
     }
 }

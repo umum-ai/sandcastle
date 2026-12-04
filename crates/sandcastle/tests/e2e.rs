@@ -1704,10 +1704,17 @@ fn a_receipt_follows_one_decision_whoever_resumes_it() {
 
 #[test]
 fn a_seq_killed_at_every_start_fails_after_three_and_a_new_create_counts_again() {
-    let stack = Stack::up("crash3");
+    // Passes run on demand only: the one recording the failure dies right
+    // after its journal write, before the seq's log has it.
+    let stack = Stack::up_with("crash3", Some(3600));
     stack.arm("build", "kill 3");
+    stack.arm("crashed", "kill 1");
     let seq = stack.create("demo", &[]);
-    let block = stack.wait("demo", seq, 600);
+    until("a pass to record the crash", 600, || {
+        stack.reconcile();
+        (!stack.hits("crashed").is_empty()).then_some(())
+    });
+    let block = stack.wait("demo", seq, 60);
     assert_eq!(block["status"], "failed", "{block:#}");
     let message = block["error"]["message"].as_str().unwrap();
     assert!(message.contains("crashed repeatedly"), "{block:#}");
@@ -1731,11 +1738,24 @@ fn a_seq_killed_at_every_start_fails_after_three_and_a_new_create_counts_again()
         );
         assert_eq!(kinds(&logs).last().unwrap(), "finished");
     };
+    assert!(of_kind(&stack.logs("demo", Some(seq)), "failed").is_empty());
+    // The next pass appends what the dead one did not.
+    stack.pass();
     crashed(&stack);
 
+    // A converge dying between its `ready` and its `finished` event: the
+    // next pass appends that event, once.
+    stack.arm("finished", "kill 1");
     let again = stack.create("demo", &[]);
     stack.ready("demo", again);
     assert_eq!(stack.starts("demo"), 1);
+    gone(stack.hit("finished", 1).0);
+    stack.pass();
+    stack.pass();
+    let logs = stack.logs("demo", Some(again));
+    assert_eq!(of_kind(&logs, "finished").len(), 1, "{logs:#}");
+    assert_eq!(kinds(&logs).last().unwrap(), "finished");
+    assert_eq!(logs["error"], Value::Null);
     crashed(&stack);
 }
 
@@ -4532,7 +4552,11 @@ fn failed_builds_applies_and_probes_link_their_whole_output() {
     }
 
     // A later update: the failed seq's log keeps its failure and its link.
-    for (name, seq, error) in [("broken", broken, &build), ("applied", applied, &apply)] {
+    for (name, seq, error) in [
+        ("broken", broken, &build),
+        ("applied", applied, &apply),
+        ("unref", unref, &probe),
+    ] {
         let update = stack.create(name, &[]);
         stack.ready(name, update);
         let old = stack.logs(name, Some(seq));
@@ -4549,10 +4573,11 @@ fn failed_builds_applies_and_probes_link_their_whole_output() {
 #[test]
 fn a_failing_migration_stops_the_run_and_each_seq_links_its_own_run() {
     let stack = Stack::up("migfail");
-    let mut links = Vec::new();
+    let (mut links, mut errors) = (Vec::new(), Vec::new());
     for _ in 0..2 {
         let seq = stack.create("demo", &["hello=migrate-fails"]);
         let error = check_failure(&stack, "demo", seq, "migrate");
+        errors.push((seq, error.clone()));
         let excerpt = error["excerpt"].as_str().unwrap();
         assert!(
             excerpt.contains("this migration fails on purpose"),
@@ -4582,6 +4607,14 @@ fn a_failing_migration_stops_the_run_and_each_seq_links_its_own_run() {
         assert!(text.contains("migrate-fails: output line 1 of 40"));
         assert!(text.contains("this migration fails on purpose"));
         assert!(!text.contains("migrate job 2"));
+    }
+    // After a later update, each failed seq's log keeps its own failure.
+    let update = stack.create("demo", &[]);
+    stack.ready("demo", update);
+    for (seq, error) in &errors {
+        let old = stack.logs("demo", Some(*seq));
+        assert_eq!(&old["error"], error, "{old:#}");
+        check_link(&stack, &old["error"]);
     }
 }
 

@@ -23,9 +23,12 @@
 //! `pushed` (the registry accepted the artifact, its hit not yet written),
 //! `pull` (an asset artifact pulled halfway: its first file unpacked, before
 //! apply or destroy), `migrate` (a migration job started and running, not
-//! yet waited for: hit once per job, in the stack's order), `probe` and
+//! yet waited for: hit once per job, in the stack's order), `probe`,
 //! `purge` (a destroy's `destroyed` written, the removal of that life's
-//! events and logs not started) (converge).
+//! events and logs not started) and `finished` (a terminal result other
+//! than `destroyed` written, its `finished` event not yet) (converge);
+//! `crashed` (the failure after three dead starts written, its events not
+//! yet; in whoever runs the pass).
 
 use std::path::Path;
 
