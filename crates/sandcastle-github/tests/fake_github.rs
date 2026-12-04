@@ -39,8 +39,20 @@ async fn resolves_refs_and_fetches_trees_at_a_sha() {
     assert_eq!(github.resolve("demo/hello", "nope").await.unwrap(), None);
     // a ref is one path segment: no suffix can turn it into a query, a
     // fragment or another path that resolves
-    for bad in ["main?typo", "main#x", "main/x", "../hello/commits/main", "%6Dain", "..", "."] {
-        assert_eq!(github.resolve("demo/hello", bad).await.unwrap(), None, "{bad}");
+    for bad in [
+        "main?typo",
+        "main#x",
+        "main/x",
+        "../hello/commits/main",
+        "%6Dain",
+        "..",
+        ".",
+    ] {
+        assert_eq!(
+            github.resolve("demo/hello", bad).await.unwrap(),
+            None,
+            "{bad}"
+        );
     }
     assert_eq!(github.resolve("demo/nope", "main").await.unwrap(), None);
 

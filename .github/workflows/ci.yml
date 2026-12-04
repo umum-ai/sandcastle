@@ -12,4 +12,4 @@ jobs:
       - name: ci
         # The budgets are enforced by the xtask; this only guards against a hung runner.
         timeout-minutes: 15
-        run: cargo run -q --locked -p xtask -- ci
+        run: ./scripts/ci.sh

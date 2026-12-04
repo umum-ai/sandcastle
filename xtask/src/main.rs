@@ -1,21 +1,24 @@
-//! `cargo run -q --locked -p xtask -- ci`: the project's checks under two time budgets,
-//! the same locally and on GitHub.
+//! `scripts/ci.sh` (the `ci` of t3.json and of the GitHub workflow) runs `cargo run -p xtask -- ci`:
+//! the project's checks under two time budgets, the same locally and on GitHub.
 //!
 //! - one test runs at most `TEST_BUDGET_SECONDS` (default 20); a test that reaches it is killed and fails;
-//! - the whole run (compilation included) takes at most `CI_BUDGET_SECONDS` (default 300), counted from the
-//!   start of the xtask; at the deadline the running check is killed and the run fails.
+//! - the whole run (compilation included) takes at most `CI_BUDGET_SECONDS` (default 300), counted from
+//!   `SANDCASTLE_CI_START`, the second `scripts/ci.sh` started, so the build of the xtask itself counts;
+//!   at the deadline the running check is killed with its process group and the run fails.
 //!
-//! Every test runs as its own process, in parallel, so each one can be killed alone.
+//! Every check and every test runs as its own process group, tests in parallel, so each one can be
+//! killed alone, with whatever it started (a `cargo` with its `rustc`s).
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub trait Clock {
     /// Time since the xtask started.
@@ -29,24 +32,90 @@ pub trait Proc {
     fn kill(&mut self) -> io::Result<()>;
 }
 
-struct RealClock(Instant);
+/// `now` counts from the start of the entry point: `before` had passed when `since` was taken.
+struct RealClock {
+    since: Instant,
+    before: Duration,
+}
 
 impl Clock for RealClock {
     fn now(&self) -> Duration {
-        self.0.elapsed()
+        self.before + self.since.elapsed()
     }
     fn sleep(&self, d: Duration) {
         thread::sleep(d);
     }
 }
 
-impl Proc for Child {
+/// Time already spent when the xtask starts, from `SANDCASTLE_CI_START` (whole seconds since the epoch;
+/// rounding down only moves the deadline earlier). Unset: the xtask was started directly, nothing spent.
+pub fn spent_before(start: Option<&str>, now: SystemTime) -> Result<Duration, String> {
+    let Some(start) = start else {
+        return Ok(Duration::ZERO);
+    };
+    let secs = start.parse::<u64>().map_err(|_| {
+        format!("SANDCASTLE_CI_START must be seconds since the epoch, got {start:?}")
+    })?;
+    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    Ok(now.saturating_sub(Duration::from_secs(secs)))
+}
+
+/// A check running as the leader of its own process group.
+struct Group(Child);
+
+/// The groups alive now, for the signal handler: a slot is a pgid or 0.
+static GROUPS: [AtomicI32; 512] = [const { AtomicI32::new(0) }; 512];
+
+impl Group {
+    fn spawn(cmd: &mut Command) -> io::Result<Self> {
+        let child = cmd.process_group(0).spawn()?;
+        let pid = i32::try_from(child.id()).map_err(io::Error::other)?;
+        // more groups than slots only means an interrupt may miss one
+        let _ = GROUPS
+            .iter()
+            .find(|slot| slot.compare_exchange(0, pid, SeqCst, SeqCst).is_ok());
+        Ok(Self(child))
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let pid = self.0.id() as i32;
+        let _ = GROUPS
+            .iter()
+            .find(|slot| slot.compare_exchange(pid, 0, SeqCst, SeqCst).is_ok());
+    }
+}
+
+impl Proc for Group {
     fn try_wait(&mut self) -> io::Result<Option<bool>> {
-        Ok(Child::try_wait(self)?.map(|s| s.success()))
+        Ok(self.0.try_wait()?.map(|s| s.success()))
     }
     fn kill(&mut self) -> io::Result<()> {
-        Child::kill(self)?;
-        self.wait().map(drop)
+        // the leader is not reaped yet, so its pid still names the group
+        // SAFETY: kill(2) with a negative pid signals that process group and touches no memory.
+        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
+        self.0.wait().map(drop)
+    }
+}
+
+/// On SIGINT, SIGTERM or SIGHUP the running groups die with the xtask instead of running on.
+extern "C" fn on_signal(signal: libc::c_int) {
+    for slot in &GROUPS {
+        let pid = slot.load(SeqCst);
+        if pid != 0 {
+            // SAFETY: kill(2) and _exit(2) are async-signal-safe.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+    }
+    // SAFETY: as above.
+    unsafe { libc::_exit(128 + signal) }
+}
+
+fn kill_groups_on_signals() {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the handler only uses atomics and async-signal-safe calls.
+        unsafe { libc::signal(signal, on_signal as *const () as libc::sighandler_t) };
     }
 }
 
@@ -57,7 +126,8 @@ pub enum Outcome {
     TimedOut,
 }
 
-/// Polls `p` every `poll` until it ends or `clock.now() >= deadline`, then kills it.
+/// Polls `p` every `poll` until it ends before the deadline; at `clock.now() >= deadline` it is
+/// killed and has timed out, also when it ended right then: reaching the budget fails.
 pub fn supervise(
     p: &mut dyn Proc,
     deadline: Duration,
@@ -65,13 +135,13 @@ pub fn supervise(
     poll: Duration,
 ) -> io::Result<Outcome> {
     loop {
-        if let Some(ok) = p.try_wait()? {
-            return Ok(if ok { Outcome::Passed } else { Outcome::Failed });
-        }
         let now = clock.now();
         if now >= deadline {
             p.kill()?;
             return Ok(Outcome::TimedOut);
+        }
+        if let Some(ok) = p.try_wait()? {
+            return Ok(if ok { Outcome::Passed } else { Outcome::Failed });
         }
         clock.sleep(poll.min(deadline - now)); // never overshoot the deadline
     }
@@ -119,8 +189,9 @@ fn run(
         }
         cmd.stdout(out);
     }
-    let mut child = cmd.spawn()?;
-    let outcome = supervise(&mut child, deadline, clock, Duration::from_millis(20))?;
+    let mut group = Group::spawn(cmd)?;
+    let outcome = supervise(&mut group, deadline, clock, Duration::from_millis(20))?;
+    drop(group);
     let out = fs::read(&path)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
@@ -142,14 +213,16 @@ struct Test {
 }
 
 fn main() -> ExitCode {
-    let clock = RealClock(Instant::now());
+    let since = Instant::now();
+    kill_groups_on_signals();
     let var = |k| std::env::var(k).ok();
-    let (test_b, ci_b) = match (
+    let (test_b, ci_b, before) = match (
         budget(var("TEST_BUDGET_SECONDS").as_deref(), 20),
         budget(var("CI_BUDGET_SECONDS").as_deref(), 300),
+        spent_before(var("SANDCASTLE_CI_START").as_deref(), SystemTime::now()),
     ) {
-        (Ok(t), Ok(c)) => (t, c),
-        (Err(e), _) | (_, Err(e)) => {
+        (Ok(t), Ok(c), Ok(b)) => (t, c, b),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             eprintln!("xtask: {e}");
             return ExitCode::from(2);
         }
@@ -158,6 +231,7 @@ fn main() -> ExitCode {
         eprintln!("usage: cargo run -p xtask -- ci");
         return ExitCode::from(2);
     }
+    let clock = RealClock { since, before };
     match ci(&clock, test_b, ci_b) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
@@ -433,6 +507,56 @@ mod tests {
         assert_eq!(test_deadline(start, s(20), s(300)), s(300));
         let (o, killed) = go(start, test_deadline(start, s(20), s(300)), None);
         assert_eq!((o, killed), (Outcome::TimedOut, Some(s(300))));
+    }
+
+    #[test]
+    fn an_exit_right_at_a_deadline_has_reached_it() {
+        // the test budget
+        let (o, killed) = go(
+            s(5),
+            test_deadline(s(5), s(20), s(300)),
+            Some((s(25), true)),
+        );
+        assert_eq!((o, killed), (Outcome::TimedOut, Some(s(25))));
+        // the run budget
+        let (o, killed) = go(
+            s(290),
+            test_deadline(s(290), s(20), s(300)),
+            Some((s(300), true)),
+        );
+        assert_eq!((o, killed), (Outcome::TimedOut, Some(s(300))));
+    }
+
+    #[test]
+    fn the_run_deadline_counts_from_the_entry_point_and_stops_a_compilation() {
+        let epoch = |n| UNIX_EPOCH + s(n);
+        assert_eq!(spent_before(None, epoch(1040)), Ok(s(0)));
+        assert_eq!(spent_before(Some("1000"), epoch(1040)), Ok(s(40)));
+        assert_eq!(spent_before(Some("2000"), epoch(1040)), Ok(s(0)));
+        assert!(spent_before(Some("x"), epoch(1040)).is_err());
+        // 40s went into building the xtask; a `cargo clippy` that is still compiling at the
+        // deadline is killed exactly at 300s after the entry point started
+        let before = spent_before(Some("1000"), epoch(1040)).unwrap();
+        let (o, killed) = go(before, s(300), None);
+        assert_eq!((o, killed), (Outcome::TimedOut, Some(s(300))));
+        // a build that used the whole budget leaves the first check no time at all
+        assert_eq!(
+            go(s(300), s(300), Some((s(301), true))),
+            (Outcome::TimedOut, Some(s(300)))
+        );
+    }
+
+    #[test]
+    fn a_kill_stops_what_the_check_started() {
+        use std::io::Read;
+        // `sleep` holds the pipe open: EOF comes only once it is gone too
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 60 & wait"]).stdout(Stdio::piped());
+        let mut group = Group::spawn(&mut cmd).unwrap();
+        let mut stdout = group.0.stdout.take().unwrap();
+        group.kill().unwrap();
+        let mut rest = Vec::new();
+        stdout.read_to_end(&mut rest).unwrap();
     }
 
     #[test]

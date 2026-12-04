@@ -1,6 +1,6 @@
 {
   "scripts": [
-    { "name": "ci", "command": "cargo run -q --locked -p xtask -- ci" },
+    { "name": "ci", "command": "./scripts/ci.sh" },
     { "name": "stack-up", "command": "./scripts/stack-up.sh" },
     { "name": "stack-down", "command": "./scripts/stack-down.sh" }
   ]
