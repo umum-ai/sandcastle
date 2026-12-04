@@ -22,7 +22,8 @@ ARCHIVE="tofu_${V}_${os}_${arch}.tar.gz"
 SUMS="tofu_${V}_SHA256SUMS"
 DIR="$TOFU_RELEASES_DIR/v$V"
 
-if [ ! -f "$DIR/$ARCHIVE" ]; then
+complete() { [ -f "$DIR/$SUMS" ] && [ -f "$DIR/$ARCHIVE" ]; }
+if ! complete; then
   mkdir -p "$TOFU_RELEASES_DIR"
   tmp="$(mktemp -d "$TOFU_RELEASES_DIR/.fetch-XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
@@ -35,5 +36,6 @@ if [ ! -f "$DIR/$ARCHIVE" ]; then
   [ -n "$want" ] && [ "$want" = "$got" ] || { echo "fetch-tofu-release: $ARCHIVE has SHA-256 $got, its sums entry ${want:-none}" >&2; exit 1; }
   # rename(2) fails onto a non-empty directory: the first run's release stays.
   perl -e 'rename $ARGV[0], $ARGV[1] or exit 1' "$tmp" "$DIR" || true
+  complete || { echo "fetch-tofu-release: $DIR lacks $SUMS or $ARCHIVE and is not ours to replace; remove it" >&2; exit 1; }
 fi
 echo "$DIR"

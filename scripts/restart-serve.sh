@@ -32,15 +32,5 @@ if [ -n "${SANDCASTLE_IAC_VERSION:-}" ]; then
   "$ROOT/scripts/set-iac.sh"
 fi
 
-# serve alone: executions lead process groups of their own and go on.
-if ours "$DATA/serve.pid"; then
-  pid="$(cat "$DATA/serve.pid")"
-  kill -TERM "$pid" 2>/dev/null || true
-  for _ in $(seq 1 50); do
-    kill -0 "$pid" 2>/dev/null || break
-    sleep 0.1
-  done
-  kill -KILL "$pid" 2>/dev/null || true
-  log "stopped serve $pid"
-fi
+stop_serve
 exec "$ROOT/scripts/stack-up.sh"

@@ -42,13 +42,36 @@ PUBLIC_RELEASES=https://github.com/opentofu/opentofu/releases/download
 UNREACHABLE_RELEASES=http://127.0.0.1:1
 
 # True when $1 is a release source the stand takes: public, fake,
-# unreachable, or an http(s) URL.
+# unreachable, or one line of an http(s) URL with a host. C locale: byte
+# ranges whatever the caller's locale.
 check_release_source() {
   case "$1" in
     public | fake | unreachable) return 0 ;;
-    http://* | https://*) printf '%s' "$1" | grep -Eqx '[!-~]+' ;;
+    *[[:cntrl:]]*) return 1 ;;
+    http://* | https://*) printf '%s' "$1" | LC_ALL=C grep -Eqx 'https?://[A-Za-z0-9.-]+(:[0-9]+)?(/[!-~]*)?' ;;
     *) return 1 ;;
   esac
+}
+
+# True when $1 fits a one-line double-quoted YAML string: no quote, backslash
+# or control character (a newline included) anywhere in it.
+check_yaml_value() {
+  case "$1" in *[\"\\[:cntrl:]]*) return 1 ;; esac
+}
+
+# Stops `serve` alone, if one of ours runs: executions lead process groups of
+# their own and go on.
+stop_serve() {
+  local pid
+  ours "$DATA/serve.pid" || return 0
+  pid="$(cat "$DATA/serve.pid")"
+  kill -TERM "$pid" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -KILL "$pid" 2>/dev/null || true
+  echo "stopped serve $pid" >&2
 }
 
 # The base URL of the stand's release source, kept in $DATA/release-source

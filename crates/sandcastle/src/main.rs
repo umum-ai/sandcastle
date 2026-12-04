@@ -10,6 +10,8 @@
 //! `faults/` (armed kill points, debug builds only), `github/` (the fake GitHub's repositories),
 //! `releases/` (the fake release server's synthetic releases), `release-source`
 //! (the stand's release source: `public`, `fake`, `unreachable` or a URL),
+//! `iac-releases` (the release source's base URL the latest `serve` started
+//! with; every process of the instance reads it at use),
 //! `serve.addr`, `github.addr` and `releases.addr` (where each listens, written
 //! once it answers).
 
@@ -48,7 +50,8 @@ struct Instance {
     #[arg(long)]
     github_url: String,
     /// Base URL of the OpenTofu releases (`<base>/v<version>/<file>`); one
-    /// value per instance, handed to every process of it.
+    /// value per instance: `serve` keeps it in `<data-dir>/iac-releases`,
+    /// which wins over this in every process (see `Instance::iac_releases`).
     #[arg(long, env = "SANDCASTLE_IAC_RELEASES", default_value = sandcastle_iac::PUBLIC_RELEASES)]
     iac_releases: String,
 }
@@ -65,6 +68,18 @@ impl Instance {
             "--iac-releases".into(),
             self.iac_releases.clone(),
         ]
+    }
+
+    /// The instance's release source now: the one its latest `serve` kept
+    /// in `<data-dir>/iac-releases`, else this process's own. Read at each
+    /// use, so a converge that outlives a restart of `serve` (carrying on to
+    /// a newer seq) follows a switched source.
+    fn iac_releases(&self) -> String {
+        std::fs::read_to_string(self.data_dir.join("iac-releases"))
+            .ok()
+            .map(|kept| kept.trim().to_string())
+            .filter(|kept| !kept.is_empty())
+            .unwrap_or_else(|| self.iac_releases.clone())
     }
 
     fn config(&self) -> Result<Config> {
@@ -168,10 +183,10 @@ enum Cmd {
     },
 }
 
-/// Writes `serve.addr` / `github.addr` atomically.
-fn write_addr(path: &Path, addr: SocketAddr) -> Result<()> {
+/// Writes `serve.addr`, `github.addr`, `iac-releases`… atomically.
+fn write_addr(path: &Path, value: impl std::fmt::Display) -> Result<()> {
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, addr.to_string())?;
+    std::fs::write(&tmp, value.to_string())?;
     std::fs::rename(tmp, path)?;
     Ok(())
 }
@@ -191,6 +206,10 @@ async fn main() -> Result<()> {
                 .to_string();
             anyhow::ensure!(!token.is_empty(), "the token file is empty");
             let app = Arc::new(instance.app(token)?);
+            write_addr(
+                &instance.data_dir.join("iac-releases"),
+                &instance.iac_releases,
+            )?;
             let listener = tokio::net::TcpListener::bind(listen).await?;
             write_addr(
                 &instance.data_dir.join("serve.addr"),
@@ -285,6 +304,7 @@ fn converge(instance: &Instance, name: &str, seq: u64, execution: &str) -> Resul
         },
         config: &config,
         github: &GitHub::new(&instance.github_url),
+        iac_releases: &|| instance.iac_releases(),
         tofu: &Tofu::from_env()?
             .on_spawn(|step, pid| sandcastle_core::fault::point(step, Some(pid))),
         work: instance.data_dir.join("work"),

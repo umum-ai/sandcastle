@@ -34,6 +34,8 @@ pub struct Converge<'a> {
     pub config: &'a Config,
     pub github: &'a GitHub,
     pub tofu: &'a Tofu,
+    /// The instance's release source (base URL) now, looked up at each use.
+    pub iac_releases: &'a dyn Fn() -> String,
     /// Scratch space: `<work>/<name>` holds a staging's checkouts and the
     /// directory its stack is applied from.
     pub work: PathBuf,
@@ -172,6 +174,9 @@ impl Converge<'_> {
                 "converge {name}: seq {} start {}",
                 desired.seq, journal.observed.starts
             );
+            if desired.op == Op::Up {
+                eprintln!("converge {name}: release source {}", (self.iac_releases)());
+            }
             let mut block = journal.observed.result.clone();
             let outcome = match desired.op {
                 Op::Up => self.up(name, me, &desired, &mut block),

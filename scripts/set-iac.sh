@@ -13,10 +13,12 @@ VERSION="${SANDCASTLE_IAC_VERSION:?SANDCASTLE_IAC_VERSION is a version or none}"
 BINARY="${SANDCASTLE_IAC_BINARY:-tofu}"
 # Double-quoted YAML: a value only must not end the string or the line.
 for value in "$VERSION" "$BINARY"; do
-  printf '%s' "$value" | grep -Eqx '[^"\\[:cntrl:]]*' || { log "refusing a value with a quote, backslash or control character"; exit 1; }
+  check_yaml_value "$value" || { log "refusing a value with a quote, backslash or control character"; exit 1; }
 done
 
-grep -v '^iac:' "$DATA/config.yaml" >"$DATA/config.yaml.tmp" || true
+trap 'rm -f "$DATA/config.yaml.tmp"' EXIT
+# grep's 1 is "no line left"; a read error (2) or a failed write aborts before the rename.
+{ grep -v '^iac:' "$DATA/config.yaml" || [ $? -eq 1 ]; } >"$DATA/config.yaml.tmp"
 if [ "$VERSION" != none ]; then
   echo "iac: {binary: \"$BINARY\", version: \"$VERSION\"}" >>"$DATA/config.yaml.tmp"
 fi

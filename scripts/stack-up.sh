@@ -33,7 +33,7 @@ SOURCE="${SANDCASTLE_RELEASE_SOURCE:-}"
 [ -z "$SOURCE" ] || check_release_source "$SOURCE" ||
   { log "SANDCASTLE_RELEASE_SOURCE=$SOURCE is not public, fake, unreachable or an http(s) URL"; exit 1; }
 IAC_VERSION="${SANDCASTLE_IAC_VERSION:-1.13.11}"
-printf '%s' "$IAC_VERSION" | grep -Eqx '[^"\\[:cntrl:]]*' || { log "SANDCASTLE_IAC_VERSION has a quote, backslash or control character"; exit 1; }
+check_yaml_value "$IAC_VERSION" || { log "SANDCASTLE_IAC_VERSION has a quote, backslash or control character"; exit 1; }
 
 # Tests do not go into the binary, so a newer test file is no reason to build.
 if [ -n "${SANDCASTLE_BIN:-}" ]; then
@@ -100,6 +100,7 @@ if "$BIN" fake-releases --help >/dev/null 2>&1; then
   if ! ours "$DATA/releases.pid"; then
     log "starting the fake release server"
     start releases "$BIN" fake-releases --data-dir "$DATA" --releases "$TOFU_RELEASES_DIR"
+    RELEASES_STARTED=1
   fi
   wait_answer releases 200 /counts
 fi
@@ -131,6 +132,13 @@ EOF
   mv "$DATA/config.yaml.tmp" "$DATA/config.yaml"
 fi
 
+# A serve on the fake source of a release server that died would download from
+# its dead port: restart it onto the new one.
+if [ -n "${RELEASES_STARTED:-}" ] && ours "$DATA/serve.pid" &&
+  [ "$(cat "$DATA/release-source" 2>/dev/null || echo public)" = fake ]; then
+  log "the fake release server was restarted; restarting serve onto it"
+  stop_serve
+fi
 if ! ours "$DATA/serve.pid"; then
   if [ -n "$SOURCE" ]; then
     echo "$SOURCE" >"$DATA/release-source.tmp"

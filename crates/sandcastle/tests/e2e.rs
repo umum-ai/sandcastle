@@ -2641,7 +2641,9 @@ fn the_release_source_is_chosen_at_start_and_switched_by_a_restart_of_serve() {
         get("/v1.12.13/tofu_1.12.13_SHA256SUMS".into()).status(),
         404
     );
-    let counts = json!({ "1.12.13": 1, "9.9.8-synthetic": 2, "9.9.9-mismatch": 2 });
+    // A file name the server rejects is counted too.
+    assert_eq!(get("/v1.12.13/missing+asset.tar.gz".into()).status(), 404);
+    let counts = json!({ "1.12.13": 2, "9.9.8-synthetic": 2, "9.9.9-mismatch": 2 });
     assert_eq!(stack.release_counts(), counts);
 
     // Switched by restart-serve.sh; the release server and its counts stay.
@@ -2657,6 +2659,24 @@ fn the_release_source_is_chosen_at_start_and_switched_by_a_restart_of_serve() {
     stack.vars.remove("SANDCASTLE_RELEASE_SOURCE");
     stack.restart_serve();
     assert_eq!(stack.serve_releases(), "http://127.0.0.1:1");
+    // A URL of its own, in a UTF-8 locale; no empty host, no second line.
+    stack.vars.insert("LC_ALL".into(), "en_US.UTF-8".into());
+    let custom = "http://127.0.0.1:1/mirror/releases";
+    stack
+        .vars
+        .insert("SANDCASTLE_RELEASE_SOURCE".into(), custom.into());
+    stack.restart_serve();
+    assert_eq!(stack.serve_releases(), custom);
+    for bad in ["https://", "http://127.0.0.1:1\nhttp://127.0.0.1:2"] {
+        stack
+            .vars
+            .insert("SANDCASTLE_RELEASE_SOURCE".into(), bad.into());
+        for script in ["restart-serve.sh", "stack-up.sh"] {
+            assert!(!stack.run(script).status.success(), "{script} took {bad:?}");
+        }
+    }
+    assert_eq!(stack.serve_releases(), custom);
+    stack.vars.remove("LC_ALL");
     stack
         .vars
         .insert("SANDCASTLE_RELEASE_SOURCE".into(), "fake".into());
@@ -2664,6 +2684,57 @@ fn the_release_source_is_chosen_at_start_and_switched_by_a_restart_of_serve() {
     assert_eq!(stack.serve_releases(), fake);
     stack.vars.remove("SANDCASTLE_RELEASE_SOURCE");
     stack.script("reconcile.sh");
+
+    // stack-up restarts a dead fake release server and moves serve onto it.
+    let data = stack.data_dir();
+    let pid = |name: &str| -> u32 {
+        let file = data.join(format!("{name}.pid"));
+        std::fs::read_to_string(file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    };
+    let serve = pid("serve");
+    kill_group(pid("releases"));
+    stack.out = stack.script("stack-up.sh");
+    let moved = stack.get("SANDCASTLE_RELEASES_URL").to_string();
+    assert_ne!(pid("serve"), serve, "serve was restarted");
+    assert_eq!(stack.get("SANDCASTLE_RELEASE_SOURCE"), moved);
+    assert_eq!(stack.serve_releases(), moved);
+    let kept = std::fs::read_to_string(stack.data_dir().join("iac-releases")).unwrap();
+    assert_eq!(kept, moved);
+    assert_eq!(
+        client()
+            .get(format!("{moved}/counts"))
+            .send()
+            .unwrap()
+            .status(),
+        200
+    );
+
+    // A value that would break the YAML line, or an unreadable config, is
+    // refused and the config is kept.
+    let config = stack.data_dir().join("config.yaml");
+    let before = std::fs::read_to_string(&config).unwrap();
+    stack
+        .vars
+        .insert("SANDCASTLE_IAC_VERSION".into(), "1.12.13\n\"".into());
+    for script in ["set-iac.sh", "stack-up.sh"] {
+        assert!(!stack.run(script).status.success(), "{script}");
+    }
+    stack
+        .vars
+        .insert("SANDCASTLE_IAC_VERSION".into(), "1.12.13".into());
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| std::fs::set_permissions(&config, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        let refused = !stack.run("set-iac.sh").status.success();
+        mode(0o644).unwrap();
+        assert!(refused, "set-iac.sh replaced an unreadable config");
+    }
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), before);
 
     // `iac` is rewritten on the running stand, bad values included.
     stack
@@ -2684,4 +2755,80 @@ fn the_release_source_is_chosen_at_start_and_switched_by_a_restart_of_serve() {
     stack.script("set-iac.sh");
     let config = std::fs::read_to_string(stack.data_dir().join("config.yaml")).unwrap();
     assert!(!config.contains("iac:"), "{config}");
+}
+
+#[test]
+fn a_converge_carrying_on_past_a_switch_of_the_release_source_uses_the_new_one() {
+    let mut stack = Stack::up_vars("relhold", &[("SANDCASTLE_RELEASE_SOURCE", "fake")]);
+    let fake = stack.get("SANDCASTLE_RELEASES_URL").to_string();
+    stack.arm("probe", "hold 1");
+    stack.create("demo", &[]);
+    stack.hit("probe", 1);
+    stack
+        .vars
+        .insert("SANDCASTLE_RELEASE_SOURCE".into(), "unreachable".into());
+    stack.restart_serve();
+    let seq = stack.create("demo", &["hello=feature"]);
+    stack.release("probe");
+    let log = until("the held converge to carry on", 600, || {
+        let log = std::fs::read_dir(stack.data_dir().join("logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with("converge-demo-1-")
+            })?;
+        let text = std::fs::read_to_string(log).ok()?;
+        let after = text
+            .split_once(&format!("converge demo: seq {seq} start"))?
+            .1;
+        after.contains("release source").then(|| text.clone())
+    });
+    assert!(
+        log.contains(&format!("converge demo: release source {fake}\n")),
+        "{log}"
+    );
+    let after = log.split_once(&format!("seq {seq} start")).unwrap().1;
+    assert!(
+        after.contains("converge demo: release source http://127.0.0.1:1\n"),
+        "{log}"
+    );
+    assert_eq!(
+        stack.executions("demo", seq),
+        0,
+        "the held execution carried on"
+    );
+    stack.ready("demo", seq);
+}
+
+#[test]
+fn fetch_tofu_release_takes_only_a_complete_release() {
+    let dir = std::env::temp_dir().join(format!("sandcastle-fetch-{}", std::process::id()));
+    let release = dir.join("v1.12.13");
+    std::fs::create_dir_all(&release).unwrap();
+    let archive = sandcastle_iac::archive_name("1.12.13");
+    std::fs::write(release.join(&archive), "archive").unwrap();
+    let fetch = || {
+        Command::new(root().join("scripts/fetch-tofu-release.sh"))
+            .env("SANDCASTLE_TOFU_RELEASES_DIR", &dir)
+            // No request leaves the machine: any download is refused.
+            .env("https_proxy", "http://127.0.0.1:1")
+            .env("HTTPS_PROXY", "http://127.0.0.1:1")
+            .output()
+            .unwrap()
+    };
+    // The archive alone is no release: it is fetched (and fails here).
+    let partial = fetch();
+    assert!(!partial.status.success());
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("fetching"));
+    // Both files: taken as they are, nothing fetched.
+    std::fs::write(release.join(sandcastle_iac::sums_name("1.12.13")), "sums").unwrap();
+    let complete = fetch();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(complete.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&complete.stdout).trim(),
+        release.to_str().unwrap()
+    );
+    assert!(!String::from_utf8_lossy(&complete.stderr).contains("fetching"));
 }

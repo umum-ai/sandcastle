@@ -82,15 +82,19 @@ async fn file(
             && s.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
     };
-    if !name_ok(version) || !name_ok(&file) {
+    if !name_ok(version) {
         return StatusCode::NOT_FOUND.into_response();
     }
+    // Counted whatever the answer, a rejected file name too.
     *releases
         .counts
         .lock()
         .unwrap()
         .entry(version.to_string())
         .or_default() += 1;
+    if !name_ok(&file) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     for dir in &releases.dirs {
         if let Ok(bytes) = tokio::fs::read(dir.join(&tag).join(&file)).await {
             return bytes.into_response();

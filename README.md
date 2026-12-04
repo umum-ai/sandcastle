@@ -183,16 +183,23 @@ stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
 - **Changing `iac` on a running stand.** `SANDCASTLE_IAC_VERSION=1.12.13
   EPIC_ID=mine ./scripts/set-iac.sh` rewrites the `iac` line of
   `$DATA/config.yaml` (`SANDCASTLE_IAC_BINARY`, default `tofu`;
-  `SANDCASTLE_IAC_VERSION=none` removes the key) without a restart, and
-  checks nothing, so a bad value can be written on purpose.
+  `SANDCASTLE_IAC_VERSION=none` removes the key) without a restart. It
+  checks no version or binary, so a bad value can be written on purpose; it
+  refuses only a quote, backslash or control character (a newline too) and
+  leaves the config as it was when it cannot read or write it.
   `restart-serve.sh` takes the same variables.
 - **The release source** is chosen when `serve` starts by
   `SANDCASTLE_RELEASE_SOURCE`: `public` (default, the OpenTofu releases on
   GitHub), `fake` (the stand's fake release server), `unreachable`
-  (`http://127.0.0.1:1`, refused) or an http(s) URL. It is kept in
-  `$DATA/release-source` and handed to `serve`, the converges it starts and
-  `scripts/reconcile.sh` as `SANDCASTLE_IAC_RELEASES` (sandcastle's
-  `--iac-releases`). `stack-up` prints it as `SANDCASTLE_RELEASE_SOURCE`.
+  (`http://127.0.0.1:1`, refused) or one line of an http(s) URL with a host.
+  It is kept in `$DATA/release-source` and handed to `serve`, the converges
+  it starts and `scripts/reconcile.sh` as `SANDCASTLE_IAC_RELEASES`
+  (sandcastle's `--iac-releases`). `serve` keeps its value in
+  `$DATA/iac-releases`, which every process of the instance reads when it
+  uses the source, so a converge that outlives a restart of `serve` follows a
+  switch. `stack-up` prints it as `SANDCASTLE_RELEASE_SOURCE`. When it finds
+  the fake release server dead it starts it again (on a new port) and, if
+  the source is `fake`, restarts `serve` onto it.
   `SANDCASTLE_RELEASE_SOURCE=unreachable EPIC_ID=mine
   ./scripts/restart-serve.sh` switches it; restarting without the variable
   keeps it. Stagings, data and the fake release server with its counts stay.
@@ -204,8 +211,9 @@ stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   and the real assets under `SANDCASTLE_TOFU_RELEASES_DIR` (default
   `~/.cache/sandcastle/tofu-releases`), which
   `./scripts/fetch-tofu-release.sh 1.12.13` fills once from the public
-  release, checked and published atomically. `GET /counts` answers the
-  requests it received per version, e.g. `{"1.12.13": 2}`.
+  release, checked and published atomically (a directory lacking either
+  file is fetched again, and one it cannot replace is an error). `GET /counts` answers the
+  requests it received per version, whatever it answered, e.g. `{"1.12.13": 2}`.
 
 ### Recovery on the stand
 
