@@ -87,7 +87,7 @@ The whole product lives in one repository (`root`).
 
 ## Ahead
 
-5. **Builds and bundles** (next): two-service fixture, build index with
+5. **Builds and bundles** (built, awaiting QA): two-service fixture, build index with
    claims (build only what changed, identical trees build once), kill at
    claim→build submit recovered, bundles recorded, destroy from the recorded
    bundle, destroy leaves no state, work directory or bundle behind.
@@ -190,3 +190,29 @@ write, before the receipt is settled), serves the test of a receipt replaced
 before it was settled. The local store keeps a key as a symbolic link
 `<key>` → `<key>.<generation>`, swapped by one rename. The release check
 looks for the text only the armed kill-point code carries.
+
+Agent choices from milestone 5, not yet confirmed by the owner: the second
+fixture service is `world` (`sandcastle-fixtures/world`); each service's
+module is `deploy/` in its repository and is part of the build context's
+tree (a module change rebuilds the image). The build key is the SHA-256 of
+`{tree, dockerfile, target, args: {}, output: "image", builder}` with
+`builder` the whole `buildx version` line; `builds/<key>` is
+`{"claim": {execution, attempt, name, seq}}` or `{"hit": {image, log,
+attempt, name, seq}}`, and `built` vs `reused` is decided by the hit's
+`name` and `seq`. An attempt is a random UUID; the image is tagged
+`sandcastle-build:<instance>.<attempt>` and `stack-down` removes those tags.
+A failed build deletes its claim (`Store::delete`), so waiters and the next
+create build again; a waiter polls every 0.5 s for at most an hour and logs
+`waiting for build <key>` once per claim attempt. Build logs are
+`<data>/logs/build-<key>-<attempt>.log`. The result's `builds` is an object
+`{service: {digest, status: built|reused, log}}` (PRD §6.6 sketches a list
+of links). A bundle is a deterministic gzipped tar `bundles/<name>/<digest>`
+(digest = SHA-256 of its bytes) of `bundle.json` (`{iac: {binary, version},
+tfvars}`), `stack/` (the applied stack directory without `.terraform` and the
+backend file) and `svc/`; the journal's `bundles` is `{last_good, pending}`
+holding digests. The IaC identity is the binary's file name and the version
+`tofu version -json` reports. Destroy unpacks into `<work>/<name>/destroy`;
+a milestone-4 staging is destroyed from `<work>/<name>/infra/<path>` only
+when its backend file is there; state emptiness is read from the local state
+file's `resources`. `FsStore::delete` removes the key's link, value and lock
+file (a locker re-checks that the lock file it holds is still the key's).
