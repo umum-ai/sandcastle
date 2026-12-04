@@ -8,6 +8,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
+use crate::bundle::Iac;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub version: u32,
@@ -24,6 +26,11 @@ pub struct Config {
     pub services: BTreeMap<String, Service>,
     #[serde(default)]
     pub limits: Limits,
+    /// `iac` (PRD §9.2) as written: checked where it is used
+    /// ([`Config::iac`]), so a bad value fails the up command applying it
+    /// (and `serve`'s start), never a destroy or a reconciler pass.
+    #[serde(default)]
+    iac: Option<serde_yaml::Value>,
 }
 
 /// `limits` (PRD §12): `ttl` from milestone 6; `stagings` is read by nothing
@@ -111,6 +118,35 @@ fn default_dockerfile() -> String {
 }
 
 impl Config {
+    /// The binary and version `iac` asks for; `None` (the default binary)
+    /// without `iac` or its `version`. An error names the key at fault:
+    /// `binary` is only `tofu` (its default), `version` a release version.
+    pub fn iac(&self) -> Result<Option<Iac>> {
+        let Some(iac) = self.iac.as_ref().filter(|iac| !iac.is_null()) else {
+            return Ok(None);
+        };
+        let Some(map) = iac.as_mapping() else {
+            bail!("iac: not a mapping of binary and version");
+        };
+        let field = |key: &str| -> Result<Option<String>> {
+            match map.get(key) {
+                None | Some(serde_yaml::Value::Null) => Ok(None),
+                Some(serde_yaml::Value::String(text)) => Ok(Some(text.clone())),
+                Some(other) => bail!(
+                    "iac.{key}: {} is not a string",
+                    serde_yaml::to_string(other)?.trim()
+                ),
+            }
+        };
+        let binary = field("binary")?.unwrap_or_else(|| "tofu".into());
+        sandcastle_iac::release::check_binary(&binary).map_err(anyhow::Error::msg)?;
+        let Some(version) = field("version")? else {
+            return Ok(None);
+        };
+        sandcastle_iac::release::check_version(&version).map_err(anyhow::Error::msg)?;
+        Ok(Some(Iac { binary, version }))
+    }
+
     pub fn load(path: &Path) -> Result<Config> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
@@ -156,5 +192,34 @@ mod tests {
         assert_eq!(Config::parse(BASE).unwrap().limits.ttl.as_secs(), 72 * 3600);
         let error = Config::parse(&format!("{BASE}limits: {{ttl: 3 days}}\n")).unwrap_err();
         assert!(format!("{error:#}").contains("limits.ttl"), "{error:#}");
+    }
+
+    #[test]
+    fn iac_is_checked_where_it_is_used() {
+        let iac = |text: &str| Config::parse(&format!("{BASE}{text}")).unwrap().iac();
+        assert_eq!(iac("").unwrap(), None);
+        assert_eq!(iac("iac: {binary: tofu}\n").unwrap(), None);
+        let want = Iac {
+            binary: "tofu".into(),
+            version: "1.12.13".into(),
+        };
+        assert_eq!(
+            iac("iac: {binary: tofu, version: 1.12.13}\n").unwrap(),
+            Some(want.clone())
+        );
+        assert_eq!(iac("iac: {version: \"1.12.13\"}\n").unwrap(), Some(want));
+        for (bad, key) in [
+            ("iac: {binary: terraform, version: 1.12.13}", "iac.binary"),
+            ("iac: {binary: 3, version: 1.12.13}", "iac.binary"),
+            ("iac: {binary: tofu, version: 1.12}", "iac.version"),
+            (
+                "iac: {binary: tofu, version: \"1.12.13/../x\"}",
+                "iac.version",
+            ),
+            ("iac: tofu", "iac"),
+        ] {
+            let error = iac(&format!("{bad}\n")).unwrap_err().to_string();
+            assert!(error.starts_with(key), "{bad}: {error}");
+        }
     }
 }

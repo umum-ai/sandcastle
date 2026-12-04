@@ -309,3 +309,39 @@ x`) into `SANDCASTLE_M5_DIR` (default
 expiry destroy is reproduced with the `undestroyable` stack and
 `TF_VAR_undestroyable` in the config's `env` for the create only (each
 converge reads `config.yaml` when it starts).
+
+Agent choices from milestone 7, not yet confirmed by the owner: `tofu
+1.12.13` applies and destroys the fixture stack with the shared plugin
+cache (verified by the e2e tests), so it is the second version wherever the
+criteria name one. `iac` is kept as written and checked only where it is
+used (`Config::iac`): `binary` defaults to `tofu` and is only `tofu`;
+`version` is a string `X.Y.Z` with an optional `-prerelease` of
+`[0-9A-Za-z.]`; `iac` without `version` runs the default binary like no
+`iac`; errors start with the key (`iac.binary: …`, `iac.version: …`, `iac:
+not a mapping…`). The bundle's `iac.binary` is checked the same way, its
+version only when it is downloaded (the default binary's own version needs
+no check). The default binary's version is asked (`tofu version -json`) at
+every apply and destroy to compare. The cache is `<data>/iac-cache/<V>/`
+(`tofu`, `tofu.sha256` with the binary's SHA-256 in hex); only the `tofu`
+entry of the `.tar.gz` archive is unpacked (no `.zip`); a download works in
+`<data>/iac-cache/.tmp-<V>-<pid>-<n>` (removed on any failure, swept by a
+later download once its pid is gone) and publishes it with one rename; the
+loser of a concurrent publish uses the winner's after verifying it. A
+verified binary must also report the version it was taken for. Downloads:
+15 s to connect, 600 s in all, reqwest's redirect policy (10 hops), TLS by
+rustls (reqwest's `rustls` feature: aws-lc-rs and the platform's
+certificates). The kill point `download` sits after the archive's response
+headers, before its body is read. The result block's `iac` is set when the
+binary is obtained (an apply that failed later still names it; one that
+could not obtain it leaves `null`); a destroy from a bundle names the
+bundle's binary and version before obtaining it, so a destroy that failed
+for want of it names it. Log lines: `converge <name>: <apply|destroy> with
+tofu <V>: the default binary <path>` / `cached <path>, verified` /
+`downloaded <url>, archive SHA-256 <hex> verified against its SHA256SUMS
+entry; cached <path>`, and `iac: running <path> <subcommand>` for each
+spawn. `scripts/build-commit.sh <commit> <dir>` builds an earlier commit;
+`build-milestone-5.sh` and `build-milestone-6.sh` (commit c35601d,
+`SANDCASTLE_M6_DIR`, default `~/.cache/sandcastle/milestone-6-c35601d`) run
+it. The e2e test of an altered cache (criterion 15) alters the synthetic
+`9.9.8-synthetic`, not `1.12.13`, so it runs offline on synthetic releases
+only.

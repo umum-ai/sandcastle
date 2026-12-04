@@ -10,7 +10,7 @@ edited in place (or straight back to the agent, failures included).
 Sandcastle is a Rust service and GitHub App you run yourself: this repository publishes the
 image, and each project installs its own instance in its own cloud account (Google Cloud first; the cloud is an adapter). Nothing runs on GitHub Actions minutes.
 
-Status: expiry (roadmap milestone 6, part 1). The product requirements are in
+Status: IaC versions (roadmap milestone 7). The product requirements are in
 [docs/PRD.md](docs/PRD.md), the order of work in [docs/roadmap.md](docs/roadmap.md).
 
 ## Local instance
@@ -29,7 +29,9 @@ It prints `SANDCASTLE_REST_URL`, `SANDCASTLE_MCP_URL` (streamable HTTP MCP),
 `wait_staging` (`name`, `seq`, `timeout` in seconds), `destroy_staging`,
 `list_stagings`. `get_staging` and `wait_staging` also answer `starts`: the
 executions started for the current seq. Their result block, and each entry of
-`list_stagings`, carries `expires_at` (below).
+`list_stagings`, carries `expires_at` (below) and `iac` (`{binary, version}`
+of the OpenTofu the run that produced it applied or destroyed with; `null`
+where no IaC ran, absent in blocks of earlier milestones).
 `EPIC_ID=mine ./scripts/stack-down.sh` removes the instance, its stagings and
 its data directory. Without `EPIC_ID` the key is `local`; an `EPIC_ID` outside
 `[a-z0-9][a-z0-9-]*` (40 characters at most) is stripped to those characters
@@ -158,6 +160,12 @@ staging moves it later; a destroy leaves it. Below, `DATA` is the printed
   expires: its expiry destroy ends `failed` and stays so. Add the variable
   again before the next create: that create works, and its expiry destroys
   it.
+- **Milestone 6 to this build.** `./scripts/build-milestone-6.sh` builds
+  the sandcastle of milestone 6 (commit c35601d) the same way, into
+  `~/.cache/sandcastle/milestone-6-c35601d` (`SANDCASTLE_M6_DIR`); both
+  scripts run `scripts/build-commit.sh <commit> <dir>`. A staging it
+  created (its bundle records `tofu 1.13.11`) is destroyed by this build
+  with `tofu 1.13.11`, whatever `iac` says then.
 - **Milestone 5 to this build.** `./scripts/build-milestone-5.sh` builds the
   sandcastle of milestone 5 (commit 81196e0) outside this checkout, once,
   into `~/.cache/sandcastle/milestone-5-81196e0` (`SANDCASTLE_M5_DIR`), and
@@ -180,6 +188,42 @@ The stand's `config.yaml` says `iac: {binary: "tofu", version: "1.13.11"}`
 version (`none`: no `iac` key) for a new config. Releases come from the
 stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
 
+- **Which binary runs.** An apply runs the `iac` of `config.yaml` as it
+  reads it when that apply starts (a change on a running stand applies to
+  the next create, also one a running converge carries on to); a destroy
+  runs the binary and version recorded in the staging's bundle, whatever
+  the config says now (and whether it is valid); a staging of milestone 4
+  (no bundle) is destroyed with the default binary. No `iac` (or no
+  `version`), or the default binary's own version, runs the default binary
+  (`SANDCASTLE_TOFU`, the stand's mise `tofu` 1.13.11) and asks the release
+  source nothing. `iac.binary` is only `tofu`, `iac.version` a release
+  version (`X.Y.Z`, optionally `-prerelease` of `[0-9A-Za-z.]`): anything
+  else fails the create applying it with an error naming the key, and
+  `serve` refuses to start with it (so `stack-up` and `restart-serve.sh`
+  fail naming it); destroys, reconciler passes and `scripts/reconcile.sh`
+  go on.
+- **The IaC cache**: `$DATA/iac-cache/<version>/` holds `tofu` and
+  `tofu.sha256` (the SHA-256 of that binary). A version not there is
+  downloaded from the release source: `tofu_<V>_SHA256SUMS` and the archive
+  of this platform (`tofu_<V>_linux_arm64.tar.gz` here), the archive checked
+  against its sums entry before anything of it is unpacked, then only its
+  `tofu` unpacked into a private `$DATA/iac-cache/.tmp-<V>-<pid>-<n>` and
+  published by one rename (two converges downloading one version at once
+  both end with the published one; a download killed midway leaves only
+  its private directory, swept by the next download). A cached binary is
+  checked against its record before every use. A download that fails
+  (`could not be reached`, an HTTP error, no sums entry, `checksum
+  mismatch`) or a `corrupted` cached binary fails the apply or destroy with
+  an error naming `tofu <V>` and the cause; nothing runs, nothing is
+  published and no other version is used. Removing `$DATA/iac-cache`
+  empties the cache. A download has 15 s to connect and 10 minutes in all.
+- **What a run used.** The result's `iac`, the bundle's `bundle.json`
+  (`iac`), and the converge log: `converge <name>: apply with tofu <V>:
+  the default binary <path>`, `…: cached <path>, verified` or `…:
+  downloaded <url>, archive SHA-256 <hex> verified against its SHA256SUMS
+  entry; cached <path>` (the same with `destroy`), and `iac: running <path>
+  <subcommand>` for every `tofu` it spawns.
+
 - **Changing `iac` on a running stand.** `SANDCASTLE_IAC_VERSION=1.12.13
   EPIC_ID=mine ./scripts/set-iac.sh` rewrites the `iac` line of
   `$DATA/config.yaml` (`SANDCASTLE_IAC_BINARY`, default `tofu`;
@@ -187,7 +231,9 @@ stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   checks no version or binary, so a bad value can be written on purpose; it
   refuses only a quote, backslash or control character (a newline too) and
   leaves the config as it was when it cannot read or write it.
-  `restart-serve.sh` takes the same variables.
+  `restart-serve.sh` takes the same variables. The next create applies with
+  it; live stagings keep the version they were applied with until they are
+  created again or destroyed.
 - **The release source** is chosen when `serve` starts by
   `SANDCASTLE_RELEASE_SOURCE`: `public` (default, the OpenTofu releases on
   GitHub), `fake` (the stand's fake release server), `unreachable`
@@ -272,7 +318,9 @@ printed `SANDCASTLE_DATA_DIR`.
   over), `build` (while `buildx` builds), `apply`
   (while `tofu apply` runs), `probe` (before the probes), `destroy` (while
   the `tofu` destroy of a staging runs; a converge held there goes on with
-  the destroy when released). A release build
+  the destroy when released), `download` (an OpenTofu release download in
+  flight: its archive requested, not yet read; a converge killed there
+  publishes nothing, and the reconciler's next start downloads again). A release build
   ignores all of this: `./scripts/check-release-kill-points.sh` builds one and
   shows it contains no kill-point code.
 

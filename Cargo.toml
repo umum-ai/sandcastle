@@ -19,8 +19,8 @@ chrono = { version = "0.4", default-features = false, features = ["now"] }
 axum = "0.8"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
-# shortcut: no TLS backend while every peer is local http (fake GitHub, stagings); add `rustls` with the real GitHub.
-reqwest = { version = "0.13", default-features = false, features = ["json", "blocking"] }
+# rustls: the public OpenTofu releases are https (milestone 7).
+reqwest = { version = "0.13", default-features = false, features = ["json", "blocking", "rustls"] }
 rmcp = { version = "3.12", features = ["server", "transport-streamable-http-server"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

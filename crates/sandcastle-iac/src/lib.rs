@@ -1,6 +1,7 @@
 //! Running OpenTofu on a prepared working directory.
 
 pub mod fake;
+pub mod release;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,8 +20,9 @@ pub struct Tofu {
     binary: String,
     plugin_cache: PathBuf,
     /// Called with the subcommand (`init`, `apply`, …) and the pid of each
-    /// tofu child once it runs, before it is waited for.
-    spawned: fn(&str, u32),
+    /// tofu child once it runs, before it is waited for; and with `download`
+    /// (no pid) while a release download is in flight.
+    spawned: fn(&str, Option<u32>),
 }
 
 /// The default release source of an instance: the public OpenTofu releases.
@@ -95,11 +97,21 @@ impl Tofu {
     }
 
     /// Calls `hook` with the subcommand and the pid of each tofu child once
-    /// it runs (the kill points of fault injection).
-    pub fn on_spawn(self, hook: fn(&str, u32)) -> Tofu {
+    /// it runs, and with `download` while a release downloads (the kill
+    /// points of fault injection).
+    pub fn on_spawn(self, hook: fn(&str, Option<u32>)) -> Tofu {
         Tofu {
             spawned: hook,
             ..self
+        }
+    }
+
+    /// The same runner with another binary (a cached release).
+    fn with_binary(&self, binary: String) -> Tofu {
+        Tofu {
+            binary,
+            plugin_cache: self.plugin_cache.clone(),
+            spawned: self.spawned,
         }
     }
 
@@ -192,7 +204,8 @@ impl Tofu {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(cannot)?;
-        (self.spawned)(args[0], child.id());
+        eprintln!("iac: running {} {}", self.binary, args[0]);
+        (self.spawned)(args[0], Some(child.id()));
         let output = child.wait_with_output().map_err(cannot)?;
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         if output.status.success() {

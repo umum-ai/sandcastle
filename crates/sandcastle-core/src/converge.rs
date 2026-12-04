@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use sandcastle_github::GitHub;
 use sandcastle_iac::Tofu;
+use sandcastle_iac::release::Resolved;
 use serde_json::{Value, json};
 
 use crate::build::{self, Index};
@@ -33,9 +34,15 @@ pub struct Converge<'a> {
     pub inventory: &'a dyn Inventory,
     pub config: &'a Config,
     pub github: &'a GitHub,
+    /// The default binary.
     pub tofu: &'a Tofu,
+    /// The `iac` of the config now (read where an up command is applied, so
+    /// a carry-on to a newer seq reads it again), or its error.
+    pub iac: &'a dyn Fn() -> Result<Option<Iac>>,
     /// The instance's release source (base URL) now, looked up at each use.
     pub iac_releases: &'a dyn Fn() -> String,
+    /// The IaC cache: `<version>/` per verified release.
+    pub iac_cache: PathBuf,
     /// Scratch space: `<work>/<name>` holds a staging's checkouts and the
     /// directory its stack is applied from.
     pub work: PathBuf,
@@ -174,9 +181,6 @@ impl Converge<'_> {
                 "converge {name}: seq {} start {}",
                 desired.seq, journal.observed.starts
             );
-            if desired.op == Op::Up {
-                eprintln!("converge {name}: release source {}", (self.iac_releases)());
-            }
             let mut block = journal.observed.result.clone();
             let outcome = match desired.op {
                 Op::Up => self.up(name, me, &desired, &mut block),
@@ -257,8 +261,11 @@ impl Converge<'_> {
         })?;
 
         let dir = self.stack_dir(name);
-        let output = self.step(me, block, "apply", |_| {
+        let output = self.step(me, block, "apply", |block| {
             let failed = |e: anyhow::Error| fail("apply", format!("{e:#}"), None);
+            let wanted = (self.iac)().map_err(failed)?;
+            let run = self.resolve(name, "apply", wanted.as_ref())?;
+            block.iac = Some(identity(&run));
             checkout(
                 self.github,
                 &config.stack.repo,
@@ -272,8 +279,10 @@ impl Converge<'_> {
             let tfvars = json!({ "name": name, "images": images, "refs": refs });
             Tofu::prepare(&dir, &backend, &settings, &tfvars)
                 .map_err(|e| fail("apply", format!("prepare {}: {e}", dir.display()), None))?;
-            let digest = self.record_bundle(name, me, tfvars).map_err(failed)?;
-            let output = self
+            let digest = self
+                .record_bundle(name, me, identity(&run), tfvars)
+                .map_err(failed)?;
+            let output = run
                 .tofu
                 .apply(&dir, &config.env)
                 .map_err(|f| fail("apply", f.message, Some(f.excerpt)))?;
@@ -392,18 +401,8 @@ impl Converge<'_> {
 
     /// Writes the bundle of the prepared stack to the Store and names it
     /// pending in the journal, before apply; its digest.
-    fn record_bundle(&self, name: &str, me: &str, tfvars: Value) -> Result<String> {
-        let version = self
-            .tofu
-            .version()
-            .map_err(|f| anyhow::anyhow!("{}: {}", f.message, f.excerpt))?;
-        let meta = Meta {
-            iac: Iac {
-                binary: self.tofu.name(),
-                version,
-            },
-            tfvars,
-        };
+    fn record_bundle(&self, name: &str, me: &str, iac: Iac, tfvars: Value) -> Result<String> {
+        let meta = Meta { iac, tfvars };
         let (bytes, digest) = bundle::pack(&self.stack_dir(name), &self.svc_dir(name), &meta)?;
         match self.store.put(&bundle::key(name, &digest), &bytes, 0) {
             Ok(_) => {}
@@ -426,7 +425,7 @@ impl Converge<'_> {
     /// Then it verifies that the state is empty and nothing labelled
     /// remains, and removes the work directory, every bundle and the state.
     fn down(&self, name: &str, me: &str, block: &mut ResultBlock) -> Result<(), Stop> {
-        self.step(me, block, "destroy", |_| {
+        self.step(me, block, "destroy", |block| {
             let failed = |e: anyhow::Error| fail("destroy", format!("{e:#}"), None);
             let journal = ops::load(self.store, name).map_err(failed)?;
             let source = journal
@@ -439,13 +438,17 @@ impl Converge<'_> {
                     .get(&bundle::key(name, &digest))
                     .map_err(failed)?
                 {
-                    Some((bytes, _)) => self.destroy_bundle(name, &bytes)?,
+                    Some((bytes, _)) => self.destroy_bundle(name, &bytes, block)?,
                     None => eprintln!("converge {name}: bundle {digest} is gone: verifying only"),
                 },
-                None if legacy.join(sandcastle_iac::BACKEND_FILE).exists() => self
-                    .tofu
-                    .destroy(&legacy, &self.config.env)
-                    .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))?,
+                // A staging of milestones 1–4: the default binary.
+                None if legacy.join(sandcastle_iac::BACKEND_FILE).exists() => {
+                    let run = self.resolve(name, "destroy", None)?;
+                    block.iac = Some(identity(&run));
+                    run.tofu
+                        .destroy(&legacy, &self.config.env)
+                        .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))?
+                }
                 None => eprintln!("converge {name}: nothing was applied: verifying only"),
             }
             if !self.state.empty(name).map_err(failed)? {
@@ -481,38 +484,58 @@ impl Converge<'_> {
     }
 
     /// Unpacks a bundle into a fresh directory and destroys from it against
-    /// the staging's state, with the IaC version it was applied with.
-    fn destroy_bundle(&self, name: &str, bytes: &[u8]) -> Result<(), Failure> {
+    /// the staging's state, with the IaC binary and version it was applied
+    /// with (obtained like an apply's), never another one.
+    fn destroy_bundle(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        block: &mut ResultBlock,
+    ) -> Result<(), Failure> {
         let failed = |e: anyhow::Error| fail("destroy", format!("bundle: {e:#}"), None);
         let dir = self.staging_dir(name).join("destroy");
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| failed(e.into()))?;
         }
         let meta = bundle::unpack(bytes, &dir).map_err(failed)?;
-        let version = self
-            .tofu
-            .version()
-            .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))?;
-        let here = Iac {
-            binary: self.tofu.name(),
-            version,
-        };
-        if meta.iac != here {
-            return Err(fail(
-                "destroy",
-                format!(
-                    "the bundle was applied with {} {}; this machine runs {} {}",
-                    meta.iac.binary, meta.iac.version, here.binary, here.version
-                ),
-                None,
-            ));
-        }
+        block.iac = Some(meta.iac.clone());
+        let run = self.resolve(name, "destroy", Some(&meta.iac))?;
         let stack = dir.join("stack");
         let (backend, settings) = self.state.backend(name).map_err(failed)?;
         Tofu::prepare(&stack, &backend, &settings, &meta.tfvars).map_err(|e| failed(e.into()))?;
-        self.tofu
+        run.tofu
             .destroy(&stack, &self.config.env)
             .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))
+    }
+}
+
+/// The binary and version a run used, as a bundle and a result record them.
+fn identity(run: &Resolved) -> Iac {
+    Iac {
+        binary: run.tofu.name(),
+        version: run.version.clone(),
+    }
+}
+
+impl Converge<'_> {
+    /// The binary of `wanted` (`None`: the default one) for `step`, logged
+    /// with its version and origin; a binary or version sandcastle cannot
+    /// obtain fails the step with the cause.
+    fn resolve(&self, name: &str, step: &str, wanted: Option<&Iac>) -> Result<Resolved, Failure> {
+        if let Some(iac) = wanted {
+            sandcastle_iac::release::check_binary(&iac.binary)
+                .map_err(|e| fail(step, format!("{} {}: {e}", iac.binary, iac.version), None))?;
+        }
+        let run = self
+            .tofu
+            .resolve(
+                wanted.map(|iac| iac.version.as_str()),
+                &self.iac_cache,
+                self.iac_releases,
+            )
+            .map_err(|f| fail(step, f.message, Some(f.excerpt).filter(|e| !e.is_empty())))?;
+        eprintln!("converge {name}: {step} with {}", run.describe());
+        Ok(run)
     }
 }
 

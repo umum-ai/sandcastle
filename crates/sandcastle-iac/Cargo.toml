@@ -10,6 +10,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 flate2.workspace = true
+reqwest.workspace = true
 sha2.workspace = true
 tar.workspace = true
 tokio.workspace = true

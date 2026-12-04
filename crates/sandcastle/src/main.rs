@@ -11,7 +11,10 @@
 //! `releases/` (the fake release server's synthetic releases), `release-source`
 //! (the stand's release source: `public`, `fake`, `unreachable` or a URL),
 //! `iac-releases` (the release source's base URL the latest `serve` started
-//! with; every process of the instance reads it at use),
+//! with; every process of the instance reads it at use), `iac-cache/<version>/`
+//! (verified OpenTofu releases: `tofu` and `tofu.sha256`, the SHA-256 of it
+//! checked before each use; `.tmp-*` are downloads in flight or cut short,
+//! never used),
 //! `serve.addr`, `github.addr` and `releases.addr` (where each listens, written
 //! once it answers).
 
@@ -206,6 +209,11 @@ async fn main() -> Result<()> {
                 .to_string();
             anyhow::ensure!(!token.is_empty(), "the token file is empty");
             let app = Arc::new(instance.app(token)?);
+            // Only `serve` refuses a bad `iac`: passes and converges run with
+            // it, so destroys go on; the up command applying it fails.
+            app.config.iac().with_context(|| {
+                format!("config {}", instance.data_dir.join("config.yaml").display())
+            })?;
             write_addr(
                 &instance.data_dir.join("iac-releases"),
                 &instance.iac_releases,
@@ -304,9 +312,10 @@ fn converge(instance: &Instance, name: &str, seq: u64, execution: &str) -> Resul
         },
         config: &config,
         github: &GitHub::new(&instance.github_url),
+        iac: &|| instance.config()?.iac(),
         iac_releases: &|| instance.iac_releases(),
-        tofu: &Tofu::from_env()?
-            .on_spawn(|step, pid| sandcastle_core::fault::point(step, Some(pid))),
+        iac_cache: instance.data_dir.join("iac-cache"),
+        tofu: &Tofu::from_env()?.on_spawn(sandcastle_core::fault::point),
         work: instance.data_dir.join("work"),
         logs: instance.data_dir.join("logs"),
     }

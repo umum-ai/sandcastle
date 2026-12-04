@@ -2449,8 +2449,14 @@ fn an_expiry_destroy_in_the_journal_before_a_create_is_settled_superseded() {
 /// The sandcastle of milestone 5 (commit 81196e0), built by
 /// `scripts/build-milestone-5.sh` into a directory it reuses.
 fn milestone_5_binary() -> String {
+    earlier_binary("build-milestone-5.sh")
+}
+
+/// The binary an earlier milestone's build script (`build-milestone-<N>.sh`)
+/// built into a directory it reuses.
+fn earlier_binary(script: &str) -> String {
     let root = root();
-    let mut command = Command::new(root.join("scripts/build-milestone-5.sh"));
+    let mut command = Command::new(root.join("scripts").join(script));
     command
         .current_dir(&root)
         .env_clear()
@@ -2459,6 +2465,7 @@ fn milestone_5_binary() -> String {
     for var in [
         "XDG_CACHE_HOME",
         "SANDCASTLE_M5_DIR",
+        "SANDCASTLE_M6_DIR",
         "CARGO_HOME",
         "RUSTUP_HOME",
     ] {
@@ -2469,7 +2476,7 @@ fn milestone_5_binary() -> String {
     let output = command.output().unwrap();
     assert!(
         output.status.success(),
-        "build-milestone-5.sh failed: {}",
+        "{script} failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap().trim().to_string()
@@ -2584,12 +2591,18 @@ impl Stack {
 
     /// The `SANDCASTLE_IAC_RELEASES` the running `serve` was started with.
     fn serve_releases(&self) -> String {
+        self.serve_env("SANDCASTLE_IAC_RELEASES")
+    }
+
+    /// A variable of the running `serve`'s environment.
+    fn serve_env(&self, var: &str) -> String {
         let pid = std::fs::read_to_string(self.data_dir().join("serve.pid")).unwrap();
         let environ = std::fs::read(format!("/proc/{}/environ", pid.trim())).unwrap();
+        let prefix = format!("{var}=");
         String::from_utf8_lossy(&environ)
             .split('\0')
-            .find_map(|var| var.strip_prefix("SANDCASTLE_IAC_RELEASES="))
-            .unwrap()
+            .find_map(|value| value.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("serve has no {var}"))
             .to_string()
     }
 }
@@ -2760,45 +2773,34 @@ fn the_release_source_is_chosen_at_start_and_switched_by_a_restart_of_serve() {
 #[test]
 fn a_converge_carrying_on_past_a_switch_of_the_release_source_uses_the_new_one() {
     let mut stack = Stack::up_vars("relhold", &[("SANDCASTLE_RELEASE_SOURCE", "fake")]);
-    let fake = stack.get("SANDCASTLE_RELEASES_URL").to_string();
     stack.arm("probe", "hold 1");
     stack.create("demo", &[]);
     stack.hit("probe", 1);
-    stack
-        .vars
-        .insert("SANDCASTLE_RELEASE_SOURCE".into(), "unreachable".into());
+    // A version not cached, the source made unreachable: what the held
+    // execution reads when it carries on to the next create.
+    stack.vars.extend([
+        ("SANDCASTLE_RELEASE_SOURCE".into(), "unreachable".into()),
+        ("SANDCASTLE_IAC_VERSION".into(), "1.12.13".into()),
+    ]);
     stack.restart_serve();
+    stack.vars.remove("SANDCASTLE_IAC_VERSION");
     let seq = stack.create("demo", &["hello=feature"]);
     stack.release("probe");
-    let log = until("the held converge to carry on", 600, || {
-        let log = std::fs::read_dir(stack.data_dir().join("logs"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .find(|path| {
-                let name = path.file_name().unwrap().to_string_lossy();
-                name.starts_with("converge-demo-1-")
-            })?;
-        let text = std::fs::read_to_string(log).ok()?;
-        let after = text
-            .split_once(&format!("converge demo: seq {seq} start"))?
-            .1;
-        after.contains("release source").then(|| text.clone())
-    });
+    let block = stack.reaches("demo", "failed");
+    assert_eq!(block["seq"], seq, "{block:#}");
+    let message = block["error"]["message"].as_str().unwrap();
     assert!(
-        log.contains(&format!("converge demo: release source {fake}\n")),
-        "{log}"
+        message.contains("tofu 1.12.13") && message.contains("http://127.0.0.1:1"),
+        "{block:#}"
     );
-    let after = log.split_once(&format!("seq {seq} start")).unwrap().1;
-    assert!(
-        after.contains("converge demo: release source http://127.0.0.1:1\n"),
-        "{log}"
-    );
+    assert!(message.contains("could not be reached"), "{block:#}");
     assert_eq!(
         stack.executions("demo", seq),
         0,
         "the held execution carried on"
     );
-    stack.ready("demo", seq);
+    assert_eq!(stack.release_counts(), json!({}));
+    assert!(containers(stack.instance(), Some("demo")).len() == 2);
 }
 
 #[test]
@@ -2831,4 +2833,536 @@ fn fetch_tofu_release_takes_only_a_complete_release() {
         release.to_str().unwrap()
     );
     assert!(!String::from_utf8_lossy(&complete.stderr).contains("fetching"));
+}
+
+/// The real assets of OpenTofu release `version`, fetched once into the
+/// shared directory every stand's fake release server serves
+/// (`scripts/fetch-tofu-release.sh`); the entry of its archive in its
+/// `SHA256SUMS`.
+fn real_release(version: &str) -> String {
+    let output = Command::new(root().join("scripts/fetch-tofu-release.sh"))
+        .arg(version)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "fetch-tofu-release.sh failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let dir = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+    let sums = std::fs::read_to_string(dir.join(sandcastle_iac::sums_name(version))).unwrap();
+    let archive = sandcastle_iac::archive_name(version);
+    sums.lines()
+        .find_map(|line| line.strip_suffix(&format!("  {archive}")))
+        .unwrap_or_else(|| panic!("no entry for {archive}: {sums}"))
+        .to_string()
+}
+
+/// `{binary: tofu, version}` as a result block names it.
+fn tofu(version: &str) -> Value {
+    json!({ "binary": "tofu", "version": version })
+}
+
+/// IaC versions on the stand (milestone 7).
+impl Stack {
+    /// The default binary (`SANDCASTLE_TOFU`) `serve` and its converges run.
+    fn default_tofu(&self) -> String {
+        self.serve_env("SANDCASTLE_TOFU")
+    }
+
+    /// Rewrites the config's `iac` version on the running stand
+    /// (`scripts/set-iac.sh`; `none` removes the key).
+    fn set_iac(&mut self, version: &str) {
+        self.vars
+            .insert("SANDCASTLE_IAC_VERSION".into(), version.into());
+        self.script("set-iac.sh");
+        self.vars.remove("SANDCASTLE_IAC_VERSION");
+    }
+
+    /// Switches the release source with `scripts/restart-serve.sh`.
+    fn switch_source(&mut self, source: &str) {
+        self.vars
+            .insert("SANDCASTLE_RELEASE_SOURCE".into(), source.into());
+        self.restart_serve();
+        self.vars.remove("SANDCASTLE_RELEASE_SOURCE");
+    }
+
+    fn iac_cache(&self) -> PathBuf {
+        self.data_dir().join("iac-cache")
+    }
+
+    /// What the IaC cache holds: published versions, and any private
+    /// directory a download left.
+    fn cached(&self) -> Vec<String> {
+        let mut names: Vec<String> = match std::fs::read_dir(self.iac_cache()) {
+            Ok(entries) => entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        names.sort();
+        names
+    }
+
+    /// The cached binary of `version`.
+    fn cached_tofu(&self, version: &str) -> String {
+        let path = self.iac_cache().join(version).join("tofu");
+        path.to_string_lossy().into_owned()
+    }
+
+    /// The converge logs of seq `seq` of staging `name`.
+    fn seq_logs(&self, name: &str, seq: u64) -> String {
+        let prefix = format!("converge-{name}-{seq}-");
+        let mut text = String::new();
+        for entry in std::fs::read_dir(self.data_dir().join("logs")).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&prefix)
+            {
+                text.push_str(&std::fs::read_to_string(path).unwrap_or_default());
+            }
+        }
+        text
+    }
+
+    /// The `terraform_version` of staging `name`'s state file.
+    fn state_version(&self, name: &str) -> Value {
+        let path = self
+            .data_dir()
+            .join("state")
+            .join(name)
+            .join("terraform.tfstate");
+        let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        state["terraform_version"].clone()
+    }
+
+    /// The `iac` of the bundle the journal names last good.
+    fn bundle_iac(&self, name: &str) -> Value {
+        let journal = self.journal(name);
+        let digest = journal["bundles"]["last_good"].as_str().unwrap();
+        let path = self
+            .data_dir()
+            .join("store/bundles")
+            .join(name)
+            .join(digest);
+        bundle_contents(&path).1["iac"].clone()
+    }
+
+    /// The requests the fake release server received for `version`.
+    fn requests(&self, version: &str) -> u64 {
+        self.release_counts()[version].as_u64().unwrap_or(0)
+    }
+
+    /// Waits for seq `seq` of `name` to end `failed`; its error message.
+    fn failed_with(&self, name: &str, seq: u64) -> String {
+        let block = self.wait(name, seq, 600);
+        assert_eq!(block["status"], "failed", "{block:#}");
+        block["error"]["message"].as_str().unwrap().to_string()
+    }
+}
+
+/// Checks that seq `seq` of `name` ran `step` with `binary` at `version`,
+/// and how it got it (`origin`: the start of what follows the version).
+fn ran_with(stack: &Stack, name: &str, seq: u64, step: &str, version: &str, origin: &str) {
+    let log = stack.seq_logs(name, seq);
+    let line = format!("converge {name}: {step} with tofu {version}: {origin}");
+    assert!(log.contains(&line), "no {line:?} in {log}");
+}
+
+/// Checks that seq `seq` of `name` spawned `executable` for `subcommand`.
+fn spawned(stack: &Stack, name: &str, seq: u64, executable: &str, subcommand: &str) {
+    let log = stack.seq_logs(name, seq);
+    let line = format!("iac: running {executable} {subcommand}\n");
+    assert!(log.contains(&line), "no {line:?} in {log}");
+}
+
+#[test]
+fn the_default_binary_runs_with_no_request_and_destroys_after_a_version_change() {
+    let mut stack = Stack::up_vars(
+        "iacdefault",
+        &[
+            ("SANDCASTLE_RELEASE_SOURCE", "fake"),
+            ("SANDCASTLE_TTL", "150s"),
+        ],
+    );
+    let default = stack.default_tofu();
+    let the_default = format!("the default binary {default}\n");
+    // `iac` at the default binary's own version, then no `iac` at all.
+    let a = stack.create("aa", &[]);
+    let a_block = stack.ready("aa", a);
+    stack.set_iac("none");
+    let b = stack.create("bb", &[]);
+    let b_block = stack.ready("bb", b);
+    for (name, seq, block) in [("aa", a, &a_block), ("bb", b, &b_block)] {
+        assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+        assert_eq!(stack.staging(name)["iac"], tofu("1.13.11"));
+        ran_with(&stack, name, seq, "apply", "1.13.11", &the_default);
+        spawned(&stack, name, seq, &default, "apply");
+        assert_eq!(stack.state_version(name), "1.13.11");
+        assert_eq!(stack.bundle_iac(name), tofu("1.13.11"));
+    }
+    assert_eq!(stack.release_counts(), json!({}));
+
+    // The config moved to another version: both expire and are destroyed
+    // with the version their bundles recorded.
+    stack.set_iac("1.12.13");
+    for (name, block) in [("aa", &a_block), ("bb", &b_block)] {
+        let seq = stack.expiry_seq(name, block);
+        let destroyed = stack.wait(name, seq, 600);
+        assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+        assert_eq!(destroyed["iac"], tofu("1.13.11"), "{destroyed:#}");
+        ran_with(&stack, name, seq, "destroy", "1.13.11", &the_default);
+        spawned(&stack, name, seq, &default, "destroy");
+        stack.nothing_left(name);
+    }
+    assert_eq!(stack.release_counts(), json!({}));
+}
+
+#[test]
+fn a_configured_version_is_downloaded_once_and_each_destroy_runs_the_recorded_one() {
+    let sum = real_release("1.12.13");
+    let mut stack = Stack::up_vars("iacversions", &[("SANDCASTLE_RELEASE_SOURCE", "fake")]);
+    let fake = stack.get("SANDCASTLE_RELEASES_URL").to_string();
+    let default = stack.default_tofu();
+    let the_default = format!("the default binary {default}\n");
+    let cached = stack.cached_tofu("1.12.13");
+    let archive = sandcastle_iac::archive_name("1.12.13");
+    let downloaded = format!(
+        "downloaded {fake}/v1.12.13/{archive}, archive SHA-256 {sum} verified against its \
+         SHA256SUMS entry; cached {cached}\n"
+    );
+    let from_cache = format!("cached {cached}, verified\n");
+    let old = stack.create("old", &[]);
+    stack.ready("old", old);
+
+    // Applied with the configured version: downloaded once, verified.
+    stack.set_iac("1.12.13");
+    let a = stack.create("aa", &[]);
+    let block = stack.ready("aa", a);
+    assert_eq!(block["iac"], tofu("1.12.13"), "{block:#}");
+    assert_eq!(stack.state_version("aa"), "1.12.13");
+    assert_eq!(stack.bundle_iac("aa"), tofu("1.12.13"));
+    ran_with(&stack, "aa", a, "apply", "1.12.13", &downloaded);
+    spawned(&stack, "aa", a, &cached, "apply");
+    assert_eq!(stack.requests("1.12.13"), 2, "its sums and its archive");
+    assert_eq!(stack.cached(), ["1.12.13"]);
+
+    // The next staging takes it from the cache.
+    let b = stack.create("bb", &[]);
+    let block = stack.ready("bb", b);
+    assert_eq!(block["iac"], tofu("1.12.13"), "{block:#}");
+    ran_with(&stack, "bb", b, "apply", "1.12.13", &from_cache);
+    assert!(!stack.seq_logs("bb", b).contains("downloaded"));
+    assert_eq!(stack.state_version("bb"), "1.12.13");
+    assert_eq!(stack.requests("1.12.13"), 2);
+
+    // The staging of the default version is destroyed with it.
+    let block = stack.destroyed("old");
+    assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+    let seq = block["seq"].as_u64().unwrap();
+    ran_with(&stack, "old", seq, "destroy", "1.13.11", &the_default);
+    spawned(&stack, "old", seq, &default, "destroy");
+
+    // An update across a version change applies with the newer one.
+    stack.set_iac("1.13.11");
+    let again = stack.create("aa", &[]);
+    let block = stack.ready("aa", again);
+    assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+    ran_with(&stack, "aa", again, "apply", "1.13.11", &the_default);
+    assert_eq!(stack.state_version("aa"), "1.13.11");
+    assert_eq!(stack.bundle_iac("aa"), tofu("1.13.11"));
+
+    // Config back at the default: a staging of 1.12.13 is destroyed with
+    // the cached 1.12.13, with no request.
+    let block = stack.destroyed("bb");
+    assert_eq!(block["iac"], tofu("1.12.13"), "{block:#}");
+    let seq = block["seq"].as_u64().unwrap();
+    ran_with(&stack, "bb", seq, "destroy", "1.12.13", &from_cache);
+    spawned(&stack, "bb", seq, &cached, "destroy");
+    assert_eq!(stack.requests("1.12.13"), 2);
+
+    // The same with the cache emptied: downloaded and verified again.
+    stack.set_iac("1.12.13");
+    let c = stack.create("cc", &[]);
+    stack.ready("cc", c);
+    stack.set_iac("1.13.11");
+    std::fs::remove_dir_all(stack.iac_cache()).unwrap();
+    let block = stack.destroyed("cc");
+    assert_eq!(block["iac"], tofu("1.12.13"), "{block:#}");
+    let seq = block["seq"].as_u64().unwrap();
+    ran_with(&stack, "cc", seq, "destroy", "1.12.13", &downloaded);
+    spawned(&stack, "cc", seq, &cached, "destroy");
+    assert_eq!(stack.requests("1.12.13"), 4);
+    stack.destroyed("aa");
+}
+
+#[test]
+fn with_its_version_unobtainable_a_destroy_fails_keeping_the_staging_until_it_is_back() {
+    real_release("1.12.13");
+    let mut stack = Stack::up_vars(
+        "iacgone",
+        &[
+            ("SANDCASTLE_RELEASE_SOURCE", "fake"),
+            ("SANDCASTLE_IAC_VERSION", "1.12.13"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+        ],
+    );
+    stack.vars.remove("SANDCASTLE_IAC_VERSION");
+    let x = stack.create("xx", &[]);
+    let x_block = stack.ready("xx", x);
+    // `y` expires soon.
+    stack.vars.insert("SANDCASTLE_TTL".into(), "120s".into());
+    stack.restart_serve();
+    stack.vars.remove("SANDCASTLE_TTL");
+    let y = stack.create("yy", &[]);
+    let y_block = stack.ready("yy", y);
+    assert_eq!(stack.requests("1.12.13"), 2);
+
+    // The cache emptied, the source unreachable: an explicit destroy fails
+    // naming the version and the cause, and keeps the staging.
+    std::fs::remove_dir_all(stack.iac_cache()).unwrap();
+    stack.switch_source("unreachable");
+    let unreachable = |message: &str| {
+        assert!(message.contains("tofu 1.12.13"), "{message}");
+        assert!(message.contains("could not be reached"), "{message}");
+    };
+    let handle = stack.call("destroy_staging", json!({ "name": "xx" }));
+    let seq = handle["seq"].as_u64().unwrap();
+    unreachable(&stack.failed_with("xx", seq));
+    assert_eq!(stack.staging("xx")["iac"], tofu("1.12.13"));
+    assert_eq!(stack.staging("xx")["expires_at"], x_block["expires_at"]);
+    assert_eq!(containers(stack.instance(), Some("xx")).len(), 2);
+
+    // Kept across a restart without the variable; a pass of
+    // `scripts/reconcile.sh` uses it for the expiry destroy of `y`.
+    stack.restart_serve();
+    assert_eq!(stack.serve_releases(), "http://127.0.0.1:1");
+    stack.past(&y_block);
+    stack.pass();
+    let seq = stack.expiry_seq("yy", &y_block);
+    unreachable(&stack.failed_with("yy", seq));
+    let block = stack.staging("yy");
+    assert_eq!(block["expires_at"], y_block["expires_at"], "{block:#}");
+    assert_eq!(containers(stack.instance(), Some("yy")).len(), 2);
+    assert!(stack.cached().is_empty(), "{:?}", stack.cached());
+    assert_eq!(stack.requests("1.12.13"), 2);
+
+    // The source back: both destroyed with 1.12.13.
+    stack.switch_source("fake");
+    for name in ["xx", "yy"] {
+        let block = stack.destroyed(name);
+        assert_eq!(block["iac"], tofu("1.12.13"), "{block:#}");
+    }
+    assert_eq!(stack.requests("1.12.13"), 4);
+}
+
+#[test]
+fn a_mismatched_unreachable_or_altered_release_fails_the_create_and_runs_nothing() {
+    use sandcastle_iac::fake::{MISMATCH, SYNTHETIC};
+    // No real asset is served, and no request leaves the machine.
+    let none = std::env::temp_dir().join(format!("sandcastle-no-releases-{}", std::process::id()));
+    let mut stack = Stack::up_vars(
+        "iacfail",
+        &[
+            ("SANDCASTLE_RELEASE_SOURCE", "fake"),
+            ("SANDCASTLE_TOFU_RELEASES_DIR", none.to_str().unwrap()),
+        ],
+    );
+    let ran_nothing = |stack: &Stack, name: &str, seq: u64| {
+        assert!(containers(stack.instance(), Some(name)).is_empty());
+        let log = stack.seq_logs(name, seq);
+        assert!(!log.contains("iac: running"), "{log}");
+    };
+
+    // A checksum mismatch.
+    stack.set_iac(MISMATCH);
+    let m = stack.create("mm", &[]);
+    let message = stack.failed_with("mm", m);
+    assert!(message.contains(&format!("tofu {MISMATCH}")), "{message}");
+    assert!(message.contains("checksum mismatch"), "{message}");
+    ran_nothing(&stack, "mm", m);
+    assert!(stack.cached().is_empty(), "{:?}", stack.cached());
+
+    // An unreachable source.
+    stack.switch_source("unreachable");
+    stack.set_iac(SYNTHETIC);
+    let u = stack.create("uu", &[]);
+    let message = stack.failed_with("uu", u);
+    assert!(message.contains(&format!("tofu {SYNTHETIC}")), "{message}");
+    assert!(message.contains("could not be reached"), "{message}");
+    ran_nothing(&stack, "uu", u);
+    assert!(stack.cached().is_empty(), "{:?}", stack.cached());
+
+    // Cached once verified (its tofu then fails init: it runs nothing),
+    // then altered on disk: refused before anything runs.
+    stack.switch_source("fake");
+    let s = stack.create("ss", &[]);
+    let message = stack.failed_with("ss", s);
+    assert!(message.contains("tofu init failed"), "{message}");
+    assert_eq!(stack.cached(), [SYNTHETIC]);
+    assert_eq!(stack.requests(SYNTHETIC), 2);
+    let binary = stack.cached_tofu(SYNTHETIC);
+    let mut altered = std::fs::read(&binary).unwrap();
+    altered.extend(b"# altered\n");
+    std::fs::write(&binary, altered).unwrap();
+    let t = stack.create("tt", &[]);
+    let message = stack.failed_with("tt", t);
+    assert!(message.contains(&format!("tofu {SYNTHETIC}")), "{message}");
+    assert!(message.contains("corrupted"), "{message}");
+    ran_nothing(&stack, "tt", t);
+    assert_eq!(stack.requests(SYNTHETIC), 2, "no download instead");
+    assert_eq!(stack.release_counts().as_object().unwrap().len(), 2);
+}
+
+#[test]
+fn a_download_killed_midway_recovers_and_concurrent_creates_share_a_new_version() {
+    let sum = real_release("1.12.13");
+    let mut stack = Stack::up_vars(
+        "iacdownload",
+        &[
+            ("SANDCASTLE_RELEASE_SOURCE", "fake"),
+            ("SANDCASTLE_IAC_VERSION", "1.12.13"),
+        ],
+    );
+    stack.vars.remove("SANDCASTLE_IAC_VERSION");
+    // Killed while the archive downloads; the reconciler starts it again.
+    stack.arm("download", "kill 1");
+    let k = stack.create("kk", &[]);
+    stack.hit("download", 1);
+    let block = stack.ready("kk", k);
+    assert_eq!(block["iac"], tofu("1.12.13"), "{block:#}");
+    assert!(stack.starts("kk") >= 2, "{:#}", stack.reply("kk"));
+    ran_with(&stack, "kk", k, "apply", "1.12.13", "downloaded");
+    assert!(
+        stack
+            .seq_logs("kk", k)
+            .contains(&format!("archive SHA-256 {sum} verified"))
+    );
+    spawned(&stack, "kk", k, &stack.cached_tofu("1.12.13"), "apply");
+    assert_eq!(stack.state_version("kk"), "1.12.13");
+    // The killed download's private directory was swept.
+    assert_eq!(stack.cached(), ["1.12.13"]);
+
+    // Two creates at once needing a version not in the cache.
+    std::fs::remove_dir_all(stack.iac_cache()).unwrap();
+    let p = stack.create("pp", &[]);
+    let q = stack.create("qq", &[]);
+    for (name, seq) in [("pp", p), ("qq", q)] {
+        let block = stack.ready(name, seq);
+        assert_eq!(block["iac"], tofu("1.12.13"), "{block:#}");
+        assert_eq!(stack.state_version(name), "1.12.13");
+        spawned(&stack, name, seq, &stack.cached_tofu("1.12.13"), "apply");
+    }
+    assert_eq!(stack.cached(), ["1.12.13"]);
+}
+
+#[test]
+fn a_bad_iac_fails_the_next_create_and_a_start_but_no_destroy() {
+    let mut stack = Stack::up_vars(
+        "iacbadconfig",
+        &[
+            ("SANDCASTLE_RELEASE_SOURCE", "fake"),
+            ("SANDCASTLE_TTL", "120s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+        ],
+    );
+    let a = stack.create("aa", &[]);
+    stack.ready("aa", a);
+    let b = stack.create("bb", &[]);
+    let b_block = stack.ready("bb", b);
+
+    // A bad binary written into the running stand's config, while a create
+    // is held: the create superseding it fails naming the key, and so
+    // does the next one.
+    stack.arm("probe", "hold 1");
+    stack.create("dd", &[]);
+    stack.hit("probe", 1);
+    stack
+        .vars
+        .insert("SANDCASTLE_IAC_BINARY".into(), "terraform".into());
+    stack.set_iac("1.12.13");
+    stack.vars.remove("SANDCASTLE_IAC_BINARY");
+    let d = stack.create("dd", &["hello=feature"]);
+    stack.release("probe");
+    assert!(stack.failed_with("dd", d).contains("iac.binary"));
+    assert_eq!(
+        stack.executions("dd", d),
+        0,
+        "the held execution carried on"
+    );
+    let c = stack.create("cc", &[]);
+    assert!(stack.failed_with("cc", c).contains("iac.binary"));
+    // A malformed version.
+    stack.set_iac("1.12");
+    let c = stack.create("cc", &[]);
+    let message = stack.failed_with("cc", c);
+    assert!(message.contains("iac.version"), "{message}");
+
+    // Destroys go on with their recorded version: explicit, and by expiry
+    // in an on-demand pass (`scripts/reconcile.sh`).
+    let block = stack.destroyed("aa");
+    assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+    stack.past(&b_block);
+    let out = stack.pass();
+    assert!(out.contains("expired bb at"), "{out}");
+    let seq = stack.expiry_seq("bb", &b_block);
+    let block = stack.wait("bb", seq, 600);
+    assert_eq!(block["status"], "destroyed", "{block:#}");
+    assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+    stack.nothing_left("bb");
+    assert_eq!(stack.release_counts(), json!({}));
+
+    // A (re)start of the stand with it fails naming the key.
+    let restart = stack.run("restart-serve.sh");
+    assert!(!restart.status.success());
+    let stderr = String::from_utf8_lossy(&restart.stderr);
+    assert!(stderr.contains("iac.version"), "{stderr}");
+}
+
+#[test]
+fn a_release_downloads_from_the_public_source() {
+    let sum = real_release("1.12.13");
+    let stack = Stack::up_vars("iacpublic", &[("SANDCASTLE_IAC_VERSION", "1.12.13")]);
+    assert_eq!(
+        stack.get("SANDCASTLE_RELEASE_SOURCE"),
+        sandcastle_iac::PUBLIC_RELEASES
+    );
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    assert_eq!(block["iac"], tofu("1.12.13"), "{block:#}");
+    let archive = sandcastle_iac::archive_name("1.12.13");
+    let origin = format!(
+        "downloaded {}/v1.12.13/{archive}, archive SHA-256 {sum} verified",
+        sandcastle_iac::PUBLIC_RELEASES
+    );
+    ran_with(&stack, "demo", seq, "apply", "1.12.13", &origin);
+    assert_eq!(stack.state_version("demo"), "1.12.13");
+}
+
+#[test]
+fn a_staging_of_milestone_6_is_destroyed_by_this_build_with_its_recorded_version() {
+    let bin = earlier_binary("build-milestone-6.sh");
+    let mut stack = Stack::up_vars("m6", &[("SANDCASTLE_BIN", &bin)]);
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    assert_eq!(block.get("iac"), None, "milestone 6 knows no iac");
+    assert_eq!(stack.bundle_iac("demo"), tofu("1.13.11"));
+
+    // This build, the config moved to another version.
+    stack.vars.remove("SANDCASTLE_BIN");
+    stack
+        .vars
+        .insert("SANDCASTLE_IAC_VERSION".into(), "1.12.13".into());
+    stack.restart_serve();
+    stack.vars.remove("SANDCASTLE_IAC_VERSION");
+    let default = stack.default_tofu();
+    let block = stack.destroyed("demo");
+    assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+    let seq = block["seq"].as_u64().unwrap();
+    let the_default = format!("the default binary {default}\n");
+    ran_with(&stack, "demo", seq, "destroy", "1.13.11", &the_default);
+    spawned(&stack, "demo", seq, &default, "destroy");
 }

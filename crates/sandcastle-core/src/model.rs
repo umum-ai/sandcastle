@@ -59,6 +59,11 @@ pub struct ResultBlock {
     /// When the staging expires (ISO 8601 UTC, milliseconds); null once
     /// destroyed, and in blocks written before milestone 6.
     pub expires_at: Option<String>,
+    /// The IaC binary and version the run that produced this block applied
+    /// or destroyed with (milestone 7); null where no IaC ran, absent in
+    /// blocks written before.
+    #[serde(default)]
+    pub iac: Option<crate::bundle::Iac>,
 }
 
 impl ResultBlock {
@@ -77,6 +82,7 @@ impl ResultBlock {
             error: None,
             approval: None,
             expires_at: None,
+            iac: None,
         }
     }
 }

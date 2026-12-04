@@ -17,7 +17,9 @@
 //! start's reservation and its spawn, in whoever starts it); `claim-build`
 //! (a build key claimed in the build index, its build not yet submitted),
 //! `build`, `apply`, `destroy` (while the `buildx`, `tofu apply` or `tofu
-//! destroy` child runs) and `probe` (converge).
+//! destroy` child runs; also `init` and `output`), `download` (an OpenTofu
+//! release download in flight: its archive requested, not yet read) and
+//! `probe` (converge).
 
 use std::path::Path;
 

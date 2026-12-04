@@ -327,6 +327,9 @@ works through the same runner; it is supported, not maintained.
   that version downloads nothing. A failed download or a mismatch fails the run
   with the version and the cause; nothing is applied and no other version is
   ever used instead.
+- Until the release milestone (roadmap 17) the build runs only `tofu`: a
+  config naming `binary: terraform` fails the apply with an error naming
+  `iac.binary`.
 - The release source is a setting of the instance, not of the adopter's config,
   so a mirror (or a test's local server) can stand in for the public releases.
 - The result and the converge log name the binary and version a run used.
@@ -353,7 +356,8 @@ works through the same runner; it is supported, not maintained.
 A bundle is exactly the files of the approved components, the tfvars (image and
 asset digests), and the IaC binary and version. Assets are referenced by digest
 and pulled again when needed. A bundle never depends on a branch still existing;
-destroy runs with the binary version the staging was created with. Retained
+destroy runs with the binary version the staging was last applied with (its
+bundle records it; an update across a version change records the new one). Retained
 bundles and live journals pin their artifacts against the sweeper.
 
 ## 10. Failure and restart behaviour
