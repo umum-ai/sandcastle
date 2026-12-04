@@ -3512,25 +3512,29 @@ fn the_default_binary_runs_with_no_request_and_destroys_after_a_version_change()
         "iacdefault",
         &[
             ("SANDCASTLE_RELEASE_SOURCE", "fake"),
-            ("SANDCASTLE_TTL", "150s"),
+            ("SANDCASTLE_TTL", "240s"),
         ],
     );
     let default = stack.default_tofu();
     let the_default = format!("the default binary {default}\n");
-    // `iac` at the default binary's own version, then no `iac` at all.
-    let a = stack.create("aa", &[]);
-    let a_block = stack.ready("aa", a);
-    stack.set_iac("none");
-    let b = stack.create("bb", &[]);
-    let b_block = stack.ready("bb", b);
-    for (name, seq, block) in [("aa", a, &a_block), ("bb", b, &b_block)] {
+    // Each staging is checked right after its run, well before its expiry
+    // destroy (a slow, loaded run once let it start first).
+    let check = |stack: &Stack, name: &str, seq: u64| {
+        let block = stack.ready(name, seq);
         assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
         assert_eq!(stack.staging(name)["iac"], tofu("1.13.11"));
-        ran_with(&stack, name, seq, "apply", "1.13.11", &the_default);
-        spawned(&stack, name, seq, &default, "apply");
+        ran_with(stack, name, seq, "apply", "1.13.11", &the_default);
+        spawned(stack, name, seq, &default, "apply");
         assert_eq!(stack.state_version(name), "1.13.11");
         assert_eq!(stack.bundle_iac(name), tofu("1.13.11"));
-    }
+        block
+    };
+    // `iac` at the default binary's own version, then no `iac` at all.
+    let a = stack.create("aa", &[]);
+    let a_block = check(&stack, "aa", a);
+    stack.set_iac("none");
+    let b = stack.create("bb", &[]);
+    let b_block = check(&stack, "bb", b);
     assert_eq!(stack.release_counts(), json!({}));
 
     // The config moved to another version: both expire and are destroyed
