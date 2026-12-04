@@ -57,6 +57,19 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   whoever needs a claimed key waits for it and never builds it twice. The
   local adapter's image digest is the Docker image id (`sha256:…`), the
   builder version the output of `buildx version`.
+- Assets (PRD §9.3, from milestone 8): a service whose config says
+  `build.output: assets` (default `image`) is built by exporting its Dockerfile
+  stage as local files and pushing them as one OCI artifact into the `Registry`;
+  its hit records the artifact's digest, written only after the push ended, and
+  a hit is the only proof an artifact exists (a registry tag is never trusted).
+  Before apply converge pulls each asset artifact by digest into a directory of
+  the staging's work directory and passes that path as `assets{svc}`; the
+  bundle records the asset digests (not the paths), and destroy pulls them
+  again by digest into its fresh directory. A digest missing from the registry
+  fails the run naming it. Readers keep accepting index entries and bundles
+  written before milestone 8 (no output kind, no asset digests). The local
+  `Registry` is an OCI registry container of the stand; artifacts are not
+  deleted after destroy (the sweeper comes later).
 - Bundles (PRD §9.4, from milestone 5): before apply, converge records in the
   Store exactly what destroy and re-apply need (stack and service module files
   as applied, tfvars, IaC binary and version); the journal's `bundles` names
@@ -127,19 +140,22 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   shape of the GitHub REST API for what it serves, so the real client replaces
   nothing above it.
 - The stack contract (PRD §9.1) is the only thing sandcastle knows about a
-  staging's infrastructure: inputs `name`, `images`, `refs`; output
+  staging's infrastructure: inputs `name`, `images`, `refs` and, from
+  milestone 8, `assets` (a local path per asset service; a stack without
+  asset services need not declare it); output
   `sandcastle` with `urls` and `probes`; every resource labelled
   `sandcastle=<name>`, plus the key of the owning instance: the stack declares
   its own variable for it and receives it through the config's `env`
   (`TF_VAR_…`); the common inputs and the tfvars converge writes stay
-  `name`, `images`, `refs`.
+  `name`, `images`, `refs` (and `assets`).
   Destroy is verified by both labels.
 
 ## The local instance
 
 `stack-up` / `stack-down` (in `t3.json`, PRD §13) start and stop, in the
-background, `serve` with the local adapter and the fake GitHub serving fixture
-repositories shipped in the repository, with a configuration in the PRD §12
+background, `serve` with the local adapter, the fake GitHub serving fixture
+repositories shipped in the repository and (from milestone 8) the stand's own
+OCI registry container, with a configuration in the PRD §12
 shape written at start. `stack-up` prints the REST base URL, the MCP URL, a
 ready bearer token for an allowed account and the fake GitHub URL. The same
 pieces are what the acceptance tests inside `cargo test` start. `stack-up`

@@ -37,6 +37,11 @@ to a later milestone is present and `null`.
   `host.docker.internal`. `sandcastle published-host` finds the host by
   publishing a probe container; `stack-up` hands it to the stack as
   `TF_VAR_host`.
+- `docker pull registry:2` (Docker Hub) works on this machine (verified
+  2026-12-04); the stand's local OCI registry uses that image, pinned by
+  digest. A path on this machine is not guaranteed to be visible to the
+  Docker daemon for a bind mount (it may run in a VM): what a container must
+  serve from a local path is copied into it, not bind-mounted.
 - OpenTofu providers come from the network: point every `tofu init` at one
   shared plugin cache (`TF_PLUGIN_CACHE_DIR`) so a staging does not download
   them again.
@@ -57,6 +62,10 @@ to a later milestone is present and `null`.
   owns it (the stack's `EPIC_ID` or the test's id), in its label and in its
   name; teardown verification and cleanup select by both, never by the staging
   name alone.
+- A container of the stand itself (the local registry) carries the instance's
+  key label but never `sandcastle=<name>`: it belongs to no staging, so no
+  staging's teardown or inventory sees it. `stack-down` removes it with its
+  volumes.
 - A test leaves nothing running behind it, also when it fails.
 
 ## Never
