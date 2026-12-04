@@ -149,21 +149,35 @@ The whole product lives in one repository (`root`).
    - The QA browser runs headless Chromium (T3 preview is blocked by
      AppArmor on the host; `sudo t3 browser setup` would enable it).
 
+9. **Migrations and run logs** (passed, QA run 1, 19/19). The stack's
+   `migrate` jobs run in order after every apply (`Jobs` trait, Docker
+   jobs locally), a job left running by a dead execution is waited for, kill
+   mid-migration recovers; probes check `contains` (the ref); every run keeps
+   its events (`events/<name>/<seq>`, bounded), `get_staging_logs` over MCP;
+   failures of build, apply, migration and probe carry step, excerpt and
+   links to full logs served behind the bearer token; destroy purges a
+   life's events and logs; milestone-8 stands and data still work.
+   Learned:
+   - Found by QA, not blocking: a build failure's message names a local log
+     path the caller cannot use; `wait_staging` on an older, superseded seq
+     can answer the current seq's state (both milestone 10).
+   - Writers that die between a terminal result and its events need the
+     next reader to settle them; any new terminal status (`needs_attention`)
+     must go through the same path.
+
 ## Ahead
 
-9. Migrations and run logs: the stack's `migrate` jobs run after apply on
-   every converge (replay-safe), probes check `contains`, each run keeps
-   its events, `get_staging_logs` over MCP, failures of build, apply,
-   migration and probe carry step, excerpt and links to full logs; kill
-   mid-migration recovers.
-10. Failures as answers: refusals as MCP tool results, `needs_attention`
-    (with what to do; a missing asset artifact, a container left outside
-    state), the `limits.stagings` refusal (open: do failed stagings
-    count?), `wait` on a seq not issued answers at once, a failed expiry
-    destroy retried.
+10. Failures as answers: refusals as MCP tool results, `limits.stagings`
+    (decided: every staging not destroyed counts, failed ones too, since
+    they may hold resources; the owner may correct it), `wait` on a seq not
+    issued or superseded answers at once, a failed expiry destroy retried,
+    `needs_attention` for a missing asset artifact (cleared by a new
+    command; approvers only once they exist, milestone 13), no local paths
+    in failure messages.
 11. A dead apply's lock: `StateBackend` lock read and release by generation,
-    released only when proven the dead attempt's; an orphaned apply; an unknown
-    writer's lock ends `needs_attention`.
+    released only when proven the dead attempt's; an orphaned apply; an
+    unknown writer's lock and a resource left outside state end
+    `needs_attention` with what to do (the import command).
 12. Housekeeping: the sweeper of unreferenced artifacts (assets and images)
     older than twice the TTL, pinned by retained bundles and live journals;
     a corrupted IaC cache entry replaced by a fresh download; build
