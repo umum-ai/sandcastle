@@ -273,10 +273,38 @@ pub fn expiry_id(name: &str, at: DateTime<Utc>) -> String {
     format!("expire+{name}+{}", at.timestamp_millis())
 }
 
-/// The expiry an [`expiry_id`] names, as `expires_at` held it.
+/// The request id of attempt `attempt` of that destroy: the first (0) is
+/// [`expiry_id`] (as milestones 9–10 wrote it), a retry `<that>+<attempt>`.
+pub fn attempt_id(name: &str, at: DateTime<Utc>, attempt: u32) -> String {
+    match attempt {
+        0 => expiry_id(name, at),
+        n => format!("{}+{n}", expiry_id(name, at)),
+    }
+}
+
+/// What an expiry destroy's request id names: the staging, the expiry (its
+/// milliseconds) and the attempt; `None` for any other id.
+pub fn parse_attempt(id: &str) -> Option<(&str, i64, u32)> {
+    let mut parts = id.strip_prefix("expire+")?.split('+');
+    let (name, ms) = (parts.next()?, parts.next()?.parse().ok()?);
+    let attempt = match parts.next() {
+        None => 0,
+        Some(n) => n.parse().ok().filter(|n| *n > 0)?,
+    };
+    parts.next().is_none().then_some((name, ms, attempt))
+}
+
+/// The request id of the failed attempt a retry `id` queues again.
+fn retried(id: &str) -> Option<String> {
+    let (name, ms, attempt) = parse_attempt(id)?;
+    let at = DateTime::from_timestamp_millis(ms)?;
+    attempt.checked_sub(1).map(|n| attempt_id(name, at, n))
+}
+
+/// The expiry an [`attempt_id`] names, as `expires_at` held it.
 fn expiry_of(id: &str) -> Option<String> {
-    let (_, ms) = id.strip_prefix("expire+")?.rsplit_once('+')?;
-    DateTime::from_timestamp_millis(ms.parse().ok()?).map(timestamp)
+    let (_, ms, _) = parse_attempt(id)?;
+    DateTime::from_timestamp_millis(ms).map(timestamp)
 }
 
 /// Writes back the expiry its id names into an expiry receipt that lost it:
@@ -468,6 +496,39 @@ pub(crate) fn enter(
     admit(store, config, id, name, op, pinned, expiry)
 }
 
+/// Refuses the expiry destroy `id` queued for `expiry` unless `journal`
+/// still holds that expiry, is not `needs_attention` (a person decides
+/// there) and, for a retry, still desires the failed attempt it retries.
+fn refuse_expiry(journal: Option<&Journal>, id: &str, name: &str, expiry: &str) -> Result<()> {
+    let now = journal.and_then(|j| j.expires_at.as_deref());
+    let refusal = |message: String| Err(Refusal(message).into());
+    if let Some(j) = journal.filter(|j| j.observed.result.status == Status::NeedsAttention) {
+        return refusal(format!(
+            "{name} needs attention (seq {}): no expiry destroy is queued for it, the next \
+             command of a person decides",
+            j.observed.result.seq
+        ));
+    }
+    if now != Some(expiry) {
+        return refusal(format!(
+            "the expiry {expiry} of {name} changed: expires_at is now {}",
+            now.unwrap_or("null")
+        ));
+    }
+    if let Some(previous) = retried(id) {
+        let desired = journal.and_then(|j| j.desired.receipt.as_deref());
+        if desired != Some(previous.as_str()) {
+            let seq = journal.map_or(0, |j| j.desired.seq);
+            return refusal(format!(
+                "the failed expiry destroy {previous} of {name} is no longer its desired \
+                 command: seq {seq} is {}",
+                desired.unwrap_or("a command without a receipt")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// [`enter`]; a create enters only after [`take_seat`].
 fn admit(
     store: &dyn Store,
@@ -490,14 +551,8 @@ fn admit(
             return Ok(None);
         }
         let now = current.as_ref().and_then(|j| j.expires_at.as_deref());
-        if let Some(expiry) = expiry
-            && now != Some(expiry)
-        {
-            return Err(Refusal(format!(
-                "the expiry {expiry} of {name} changed: expires_at is now {}",
-                now.unwrap_or("null")
-            ))
-            .into());
+        if let Some(expiry) = expiry {
+            refuse_expiry(current.as_ref(), id, name, expiry)?;
         }
         let expires_at = match op {
             Op::Up => Some(expiry_after(Utc::now(), config.limits.ttl)?),
@@ -919,8 +974,8 @@ pub fn status(
 }
 
 /// The terminal status and failure the events of one seq record for its
-/// last run (from its last `start`): its `finished` event and, failed, the
-/// `failed` event before it; none without a `finished` event.
+/// last run (from its last `start`): its `finished` event and, failed or
+/// `needs_attention`, the `failed` event before it; none without a `finished` event.
 fn recorded(events: &[serde_json::Value]) -> Option<(Status, Option<Failure>)> {
     let start = events.iter().rposition(|e| e["event"] == "start");
     let run = &events[start.map_or(0, |n| n + 1)..];
@@ -929,7 +984,7 @@ fn recorded(events: &[serde_json::Value]) -> Option<(Status, Option<Failure>)> {
     let error = run[..finished]
         .iter()
         .rev()
-        .find(|e| status == Status::Failed && e["event"] == "failed")
+        .find(|e| status.is_failure() && e["event"] == "failed")
         .and_then(|e| serde_json::from_value::<Failure>(e.clone()).ok())
         .map(Failure::without_paths);
     Some((status, error))
@@ -1017,13 +1072,13 @@ pub fn logs(store: &dyn Store, name: &str, seq: Option<u64>) -> Result<Logs> {
             event["message"] = crate::model::without_paths(message).into();
         }
     }
-    let error = if block.seq == seq && block.status == Status::Failed {
+    let error = if block.seq == seq && block.status.is_failure() {
         block.error.clone().map(Failure::without_paths)
     } else {
-        let failed = log
-            .events
-            .iter()
-            .any(|e| e["event"] == "finished" && e["status"] == "failed");
+        let failed = log.events.iter().any(|e| {
+            e["event"] == "finished"
+                && matches!(e["status"].as_str(), Some("failed" | "needs_attention"))
+        });
         log.events
             .iter()
             .rev()
@@ -1617,6 +1672,52 @@ pub(crate) mod tests {
             admit_as(&store, &super::tests::config(), "e2", "epsilon", Op::Up).unwrap(),
             1
         );
+    }
+
+    #[test]
+    fn a_needs_attention_seq_counts_is_listed_and_answers_with_its_error() {
+        let (store, config) = (MemStore::default(), limited(1));
+        let starts = Starts::default();
+        admit_as(&store, &config, "a", "alpha", Op::Up).unwrap();
+        ended(&store, "alpha", Status::Ready);
+        let mut receipt = receipt_of("d", "alpha", Op::Down);
+        receipt.pinned = Some(Pinned::default());
+        receive(&store, "d", &receipt).unwrap();
+        let resumed = resume(&store, &starts, &github(), &config, "d").unwrap();
+        assert_eq!(resumed.accepted.handle.seq, 2);
+        let holder = starts.last();
+        starts.set_alive(&holder, true);
+        assert!(take(&store, "alpha", &holder).unwrap().is_some());
+        let mut block = load(&store, "alpha").unwrap().unwrap().observed.result;
+        block.status = Status::NeedsAttention;
+        block.error = Some(Failure {
+            step: "destroy".into(),
+            message: "page: the asset artifact sha256:x is missing".into(),
+            excerpt: None,
+            links: None,
+        });
+        // Its writer died before its events: the next reader settles them.
+        assert!(record(&store, &holder, &block, None, true).unwrap());
+        let refused = refusal(admit_as(&store, &config, "b", "beta", Op::Up));
+        assert!(refused.contains("are alpha"), "{refused}");
+        let listed = list(&store, &config).unwrap();
+        assert_eq!(listed[0].status, Status::NeedsAttention);
+        let (reply, over) = status(&store, &config, "alpha", Some(2)).unwrap();
+        assert!(over);
+        assert_eq!(reply.result.error, block.error);
+        // A later create leaves it; a wait on that seq answers it at once.
+        assert_eq!(admit_as(&store, &config, "a2", "alpha", Op::Up).unwrap(), 3);
+        let (reply, over) = status(&store, &config, "alpha", Some(2)).unwrap();
+        assert!(over);
+        assert_eq!(
+            (reply.result.status, reply.result.error.as_ref()),
+            (Status::NeedsAttention, block.error.as_ref())
+        );
+        let logs = logs(&store, "alpha", Some(2)).unwrap();
+        let kinds: Vec<_> = logs.events.iter().map(|e| e["event"].clone()).collect();
+        assert_eq!(kinds, ["failed", "finished"]);
+        assert_eq!(logs.events[1]["status"], "needs_attention");
+        assert_eq!(logs.error, block.error);
     }
 
     #[test]

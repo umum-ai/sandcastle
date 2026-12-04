@@ -13,12 +13,20 @@ pub enum Status {
     Converging,
     Ready,
     Failed,
+    /// A run that cannot go on without a person, whose cause a new command
+    /// can address (milestone 10, part 2): terminal, never retried by itself.
+    NeedsAttention,
     Destroyed,
 }
 
 impl Status {
     pub fn is_terminal(self) -> bool {
         self != Status::Converging
+    }
+
+    /// A terminal status that carries an `error`: `failed` or `needs_attention`.
+    pub fn is_failure(self) -> bool {
+        matches!(self, Status::Failed | Status::NeedsAttention)
     }
 }
 

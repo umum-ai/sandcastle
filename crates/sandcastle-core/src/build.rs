@@ -138,9 +138,12 @@ impl Index<'_> {
 
     /// The image of `key`: a hit, the build of a live claimant waited for, or
     /// built here by `build(attempt, log)` under a claim of this execution.
+    /// A hit whose image `gone` says is gone (an asset artifact deleted from
+    /// the registry) is claimed over, by a conditional write, like a miss.
     pub fn image(
         &self,
         key: &str,
+        gone: impl Fn(&str) -> Result<bool>,
         build: impl Fn(&str, &Path) -> Result<String, BuildFailure>,
     ) -> Result<Image, BuildFailure> {
         let index = |e: anyhow::Error| failure(format!("build index {key}: {e:#}"));
@@ -149,6 +152,13 @@ impl Index<'_> {
         loop {
             let current = self.read(key).map_err(index)?;
             let generation = match &current {
+                Some((Entry::Hit { image, .. }, generation)) if gone(image).map_err(index)? => {
+                    eprintln!(
+                        "converge {}: the artifact {image} of build {key} is gone: building it again",
+                        self.name
+                    );
+                    *generation
+                }
                 Some((
                     Entry::Hit {
                         image,
@@ -303,18 +313,18 @@ mod tests {
             Ok("sha256:img".to_string())
         };
         let first = index(&store, &executor, "e1", "demo", 1)
-            .image("k", build)
+            .image("k", |_| Ok(false), build)
             .unwrap();
         assert_eq!(first.digest, "sha256:img");
         let log = first.built.clone().unwrap();
         assert_eq!(first.report()["status"], "built");
         // A later start of the same seq still built it; another seq reused it.
         let again = index(&store, &executor, "e2", "demo", 1)
-            .image("k", build)
+            .image("k", |_| Ok(false), build)
             .unwrap();
         assert_eq!(again, first);
         let other = index(&store, &executor, "e3", "other", 1)
-            .image("k", build)
+            .image("k", |_| Ok(false), build)
             .unwrap();
         assert_eq!(other.built, None);
         assert_eq!(other.report()["status"], "reused");
@@ -324,22 +334,67 @@ mod tests {
     }
 
     #[test]
+    fn a_hit_whose_artifact_is_gone_is_built_again_once_under_its_key() {
+        let (store, executor) = (MemStore::default(), Starts::default());
+        let builds = Mutex::new(0);
+        let build = |_: &str, _: &Path| {
+            *builds.lock().unwrap() += 1;
+            Ok("sha256:a".to_string())
+        };
+        index(&store, &executor, "e1", "demo", 1)
+            .image("k", |_| Ok(false), build)
+            .unwrap();
+        // Gone: the next seq (an update, or another name reusing the hit)
+        // builds it again, attributed to itself; once back, it is reused.
+        let again = index(&store, &executor, "e2", "other", 1)
+            .image("k", |_| Ok(true), build)
+            .unwrap();
+        assert_eq!(again.digest, "sha256:a");
+        assert_eq!(again.report()["status"], "built");
+        let reused = index(&store, &executor, "e3", "demo", 2)
+            .image("k", |_| Ok(false), build)
+            .unwrap();
+        assert_eq!(reused.report()["status"], "reused");
+        assert_eq!(*builds.lock().unwrap(), 2);
+        let (bytes, generation) = store.get("builds/k").unwrap().unwrap();
+        let entry: Entry = serde_json::from_slice(&bytes).unwrap();
+        assert!(
+            matches!(&entry, Entry::Hit { name, seq: 1, .. } if name == "other"),
+            "{entry:?}"
+        );
+        assert_eq!(generation, 4);
+        // A look-up that fails fails the build, naming the key.
+        let failed = index(&store, &executor, "e4", "demo", 3)
+            .image("k", |_| anyhow::bail!("unreachable"), build)
+            .unwrap_err();
+        assert!(
+            failed.message.contains("build index k: unreachable"),
+            "{}",
+            failed.message
+        );
+    }
+
+    #[test]
     fn a_failed_build_leaves_no_hit() {
         let (store, executor) = (MemStore::default(), Starts::default());
-        let failed = index(&store, &executor, "e1", "demo", 1).image("k", |_, _| {
-            Err(BuildFailure {
-                message: "no".into(),
-                excerpt: String::new(),
-                output: String::new(),
-            })
-        });
+        let failed = index(&store, &executor, "e1", "demo", 1).image(
+            "k",
+            |_| Ok(false),
+            |_, _| {
+                Err(BuildFailure {
+                    message: "no".into(),
+                    excerpt: String::new(),
+                    output: String::new(),
+                })
+            },
+        );
         assert_eq!(failed.unwrap_err().message, "no");
         let (bytes, generation) = store.get("builds/k").unwrap().unwrap();
         let entry: Entry = serde_json::from_slice(&bytes).unwrap();
         assert!(matches!(entry, Entry::Failed { .. }), "{entry:?}");
         assert_eq!(generation, 2);
         let built = index(&store, &executor, "e2", "demo", 2)
-            .image("k", |_, _| Ok("sha256:x".into()))
+            .image("k", |_| Ok(false), |_, _| Ok("sha256:x".into()))
             .unwrap();
         assert!(built.built.is_some());
     }
@@ -382,10 +437,14 @@ mod tests {
         };
         let stale = Mutex::new(None);
         index(&store, &executor, "e1", "demo", 1)
-            .image("k", |attempt, log| {
-                *stale.lock().unwrap() = store.get("builds/k").unwrap();
-                fail(attempt, log)
-            })
+            .image(
+                "k",
+                |_| Ok(false),
+                |attempt, log| {
+                    *stale.lock().unwrap() = store.get("builds/k").unwrap();
+                    fail(attempt, log)
+                },
+            )
             .unwrap_err();
         // e2 claims the key again and builds, alive.
         executor.set_alive("e2", true);
@@ -393,11 +452,15 @@ mod tests {
         std::thread::scope(|scope| {
             let owner = scope.spawn(|| {
                 index(&store, &executor, "e2", "demo", 2)
-                    .image("k", |_, _| {
-                        tx.send(()).unwrap();
-                        std::thread::sleep(Duration::from_millis(700));
-                        Ok("sha256:x".into())
-                    })
+                    .image(
+                        "k",
+                        |_| Ok(false),
+                        |_, _| {
+                            tx.send(()).unwrap();
+                            std::thread::sleep(Duration::from_millis(700));
+                            Ok("sha256:x".into())
+                        },
+                    )
                     .unwrap()
             });
             rx.recv().unwrap();
@@ -414,9 +477,11 @@ mod tests {
                 name: "other",
                 seq: 1,
             }
-            .image("k", |_, _| {
-                panic!("built a key claimed by a live execution")
-            })
+            .image(
+                "k",
+                |_| Ok(false),
+                |_, _| panic!("built a key claimed by a live execution"),
+            )
             .unwrap();
             let built = owner.join().unwrap();
             assert_eq!((image.digest.as_str(), image.built), ("sha256:x", None));
@@ -436,7 +501,7 @@ mod tests {
         let bytes = serde_json::to_vec(&claim("dead")).unwrap();
         store.put("builds/k", &bytes, 0).unwrap();
         let taken = index(&store, &executor, "e2", "demo", 1)
-            .image("k", |_, _| Ok("sha256:x".into()))
+            .image("k", |_| Ok(false), |_, _| Ok("sha256:x".into()))
             .unwrap();
         assert!(taken.built.is_some());
 
@@ -447,7 +512,7 @@ mod tests {
         std::thread::scope(|scope| {
             let waiter = scope.spawn(|| {
                 index(&store, &executor, "e3", "other", 1)
-                    .image("w", |_, _| panic!("built a claimed key"))
+                    .image("w", |_| Ok(false), |_, _| panic!("built a claimed key"))
                     .unwrap()
             });
             std::thread::sleep(Duration::from_millis(700));

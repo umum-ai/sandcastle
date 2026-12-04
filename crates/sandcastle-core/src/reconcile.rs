@@ -4,7 +4,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use sandcastle_github::GitHub;
 
 use crate::config::Config;
@@ -217,23 +217,83 @@ impl std::fmt::Display for Report {
     }
 }
 
+/// The longest interval before a failed expiry destroy is queued again.
+pub const RETRY_CAP: Duration = Duration::from_secs(6 * 3600);
+
+/// How long after failed attempt `attempt` (0: the first) of an expiry
+/// destroy its retry is due: `base`·2^attempt, at most [`RETRY_CAP`].
+pub fn retry_interval(base: Duration, attempt: u32) -> Duration {
+    2u32.checked_pow(attempt)
+        .and_then(|factor| base.checked_mul(factor))
+        .map_or(RETRY_CAP, |interval| interval.min(RETRY_CAP))
+}
+
+/// The attempt of the expiry destroy `journal` desires, when that is the
+/// reconciler's own for `at`, its expiry still the journal's, and ended
+/// `failed` (never `needs_attention`): what a retry queues again.
+fn failed_attempt(journal: &Journal, at: chrono::DateTime<chrono::Utc>) -> Option<u32> {
+    let (name, ms, attempt) = ops::parse_attempt(journal.desired.receipt.as_deref()?)?;
+    let block = &journal.observed.result;
+    let failed = block.seq == journal.desired.seq && block.status == Status::Failed;
+    (failed && name == block.name && ms == at.timestamp_millis()).then_some(attempt)
+}
+
+/// When the failed run of `journal`'s desired seq ended: its last
+/// `finished` event (settled first, when its writer died before it), else
+/// (a result written before milestone 9 kept events) the `issued_at` of
+/// its receipt.
+fn ended(store: &dyn Store, journal: &Journal) -> Result<chrono::DateTime<chrono::Utc>> {
+    events::settle(store, journal)?;
+    let log = events::read(store, &journal.observed.result.name, journal.desired.seq)?;
+    if let Some(at) = log
+        .events
+        .iter()
+        .rev()
+        .find(|e| e["event"] == "finished")
+        .and_then(|e| e["at"].as_str())
+    {
+        return ops::parse_time(at);
+    }
+    let id = journal.desired.receipt.as_deref().unwrap_or_default();
+    let receipt = ops::receipt(store, id)?.context("the failed attempt has no receipt")?;
+    ops::parse_time(&receipt.issued_at)
+}
+
 /// Queues the destroy of `name` if its expiry passed and none was queued
 /// for that expiry yet: a receipt of sandcastle's own, written once per
-/// expiry (its request id names the expiry), resumed like any stuck receipt.
-/// The line to report when this call queued it. A journal written before
-/// milestone 6 gets its expiry here first.
-pub fn expire(store: &dyn Store, config: &Config, name: &str) -> Result<Option<String>> {
+/// expiry attempt (its request id names the expiry and the attempt),
+/// resumed like any stuck receipt. When the attempt the journal desires
+/// failed, the next one is queued once [`retry_interval`] passed since it
+/// ended. Nothing for a staging that needs attention. The line to report
+/// when this call queued it. A journal written before milestone 6 gets its
+/// expiry here first.
+pub fn expire(
+    store: &dyn Store,
+    config: &Config,
+    name: &str,
+    retry: Duration,
+) -> Result<Option<String>> {
     let Some(journal) = ops::load_stamped(store, config, name)? else {
         return Ok(None);
     };
-    let Some(expiry) = journal.expires_at else {
+    let Some(expiry) = journal.expires_at.clone() else {
         return Ok(None);
     };
     let at = ops::parse_time(&expiry)?;
-    if journal.observed.result.status == Status::Destroyed || at > chrono::Utc::now() {
+    let status = journal.observed.result.status;
+    if matches!(status, Status::Destroyed | Status::NeedsAttention) || at > chrono::Utc::now() {
         return Ok(None);
     }
-    let id = ops::expiry_id(name, at);
+    let id = match failed_attempt(&journal, at) {
+        Some(attempt) => {
+            let due = ended(store, &journal)? + retry_interval(retry, attempt);
+            if chrono::Utc::now() < due {
+                return Ok(None);
+            }
+            ops::attempt_id(name, at, attempt + 1)
+        }
+        None => ops::expiry_id(name, at),
+    };
     Ok(ops::queue_expiry(store, &id, name, &expiry)?
         .then(|| format!("expired {name} at {expiry}: queued destroy, receipt {id}")))
 }
@@ -243,20 +303,19 @@ pub fn expire(store: &dyn Store, config: &Config, name: &str) -> Result<Option<S
 /// receipts stuck in `received`, oldest first, then starts an execution for
 /// every journal that needs work and has no live lease holder (or ends it
 /// `failed` after [`MAX_STARTS`] starts). Safe to run concurrently with
-/// commands and with other passes. `_expiry_retry` is the base of a failed
-/// expiry destroy's retry interval (`SANDCASTLE_EXPIRY_RETRY`), used from
-/// milestone 10, part 2.
+/// commands and with other passes. `expiry_retry` is the base of a failed
+/// expiry destroy's retry interval (`SANDCASTLE_EXPIRY_RETRY`).
 pub fn pass(
     store: &dyn Store,
     executor: &dyn Executor,
     github: &GitHub,
     config: &Config,
-    _expiry_retry: Duration,
+    expiry_retry: Duration,
 ) -> Result<Report> {
     let mut report = Report::default();
     for key in store.list("journal")? {
         let name = key.trim_start_matches("journal/");
-        match expire(store, config, name) {
+        match expire(store, config, name, expiry_retry) {
             Ok(Some(line)) => report.lines.push(line),
             Ok(None) => {}
             Err(e) => report.errors.push(format!("{name}: expiry: {e:#}")),
@@ -861,5 +920,255 @@ mod tests {
         assert_eq!(journal.expires_at.as_ref(), Some(&expected));
         assert_eq!(journal.observed.result.expires_at, Some(expected.clone()));
         assert_eq!(expires_at(&store), Some(expected));
+    }
+
+    fn pass_with(store: &MemStore, starts: &Starts, base: u64) -> Vec<String> {
+        let report = pass(
+            store,
+            starts,
+            &github(),
+            &config(),
+            Duration::from_secs(base),
+        )
+        .unwrap();
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        report.lines
+    }
+
+    /// Sets the time of the `finished` event of `seq` (settled first) to
+    /// `ago` seconds before now.
+    fn finished_ago(store: &MemStore, seq: u64, ago: i64) {
+        let journal = load(store, "demo").unwrap().unwrap();
+        events::settle(store, &journal).unwrap();
+        let key = format!("events/demo/{seq}");
+        let (bytes, generation) = store.get(&key).unwrap().unwrap();
+        let mut log: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let at = ops::timestamp(chrono::Utc::now() - chrono::TimeDelta::seconds(ago));
+        let finished = log["events"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .rfind(|e| e["event"] == "finished")
+            .unwrap();
+        finished["at"] = at.into();
+        store
+            .put(&key, &serde_json::to_vec(&log).unwrap(), generation)
+            .unwrap();
+    }
+
+    /// A ready staging whose expiry passed, its first expiry destroy queued
+    /// and ended `failed`; the expiry.
+    fn failed_expiry_destroy(store: &MemStore, starts: &Starts) -> String {
+        command(store, starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        let holder = hold(store, starts);
+        assert!(finish(store, &holder, Status::Ready));
+        let expiry = expire_now(store, 1);
+        let lines = run_pass(store, starts);
+        assert!(lines[0].starts_with("expired demo"), "{lines:?}");
+        let holder = hold(store, starts);
+        assert!(finish(store, &holder, Status::Failed));
+        expiry
+    }
+
+    #[test]
+    fn the_retry_interval_doubles_up_to_six_hours() {
+        let base = Duration::from_secs(300);
+        let secs = |attempt| retry_interval(base, attempt).as_secs();
+        assert_eq!(
+            [secs(0), secs(1), secs(2), secs(6)],
+            [300, 600, 1200, 19200]
+        );
+        for attempt in [7, 31, 32, 64, u32::MAX] {
+            assert_eq!(secs(attempt), 6 * 3600, "{attempt}");
+        }
+        assert_eq!(retry_interval(Duration::from_secs(u64::MAX), 1), RETRY_CAP);
+        assert_eq!(retry_interval(Duration::from_secs(5), 2).as_secs(), 20);
+    }
+
+    #[test]
+    fn a_failed_expiry_destroy_is_queued_again_at_a_growing_interval() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        let expiry = failed_expiry_destroy(&store, &starts);
+        let at = ops::parse_time(&expiry).unwrap();
+        // Not before base·2^0 after the failed attempt's `finished` event.
+        assert!(pass_with(&store, &starts, 100).is_empty());
+        finished_ago(&store, 2, 95);
+        assert!(pass_with(&store, &starts, 100).is_empty());
+        finished_ago(&store, 2, 101);
+        let first = ops::attempt_id("demo", at, 1);
+        assert_eq!(first, format!("{}+1", ops::expiry_id("demo", at)));
+        assert!(
+            ops::check_request_id(&first).is_err(),
+            "no caller's id: {first}"
+        );
+        assert_eq!(
+            pass_with(&store, &starts, 100),
+            [
+                format!("expired demo at {expiry}: queued destroy, receipt {first}"),
+                format!("resumed receipt {first}: demo seq 3"),
+                "started demo seq 3 start 1".into(),
+            ]
+        );
+        let receipt = state(&store, &first);
+        assert_eq!(
+            (receipt.actor.as_str(), receipt.surface.as_str(), receipt.op),
+            ("sandcastle", "reconciler", Op::Down)
+        );
+        assert_eq!(receipt.expiry.as_deref(), Some(expiry.as_str()));
+        assert_eq!(receipt.handle, Some(handle(3)));
+
+        // The second failure waits base·2^1.
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Failed));
+        finished_ago(&store, 3, 150);
+        assert!(pass_with(&store, &starts, 100).is_empty());
+        finished_ago(&store, 3, 201);
+        let second = ops::attempt_id("demo", at, 2);
+        let lines = pass_with(&store, &starts, 100);
+        assert_eq!(
+            lines[0],
+            format!("expired demo at {expiry}: queued destroy, receipt {second}")
+        );
+        assert!(pass_with(&store, &starts, 100).is_empty());
+        // Destroyed: nothing more, ever.
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Destroyed));
+        assert!(pass_with(&store, &starts, 1).is_empty());
+        assert_eq!(store.list("receipts").unwrap().len(), 4);
+        assert_eq!(load(&store, "demo").unwrap().unwrap().desired.seq, 4);
+    }
+
+    #[test]
+    fn a_long_series_of_retries_waits_six_hours_at_most() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        let expiry = failed_expiry_destroy(&store, &starts);
+        let at = ops::parse_time(&expiry).unwrap();
+        // As attempt 9 of the series left it (base·2^9 is far past the cap).
+        let ninth = ops::attempt_id("demo", at, 9);
+        update(&store, "demo", |journal| {
+            Ok(journal.map(|mut j| {
+                j.desired.receipt = Some(ninth.clone());
+                j.receipts.insert(2, ninth.clone());
+                j
+            }))
+        })
+        .unwrap();
+        finished_ago(&store, 2, 6 * 3600 - 60);
+        assert!(pass_with(&store, &starts, 300).is_empty());
+        finished_ago(&store, 2, 6 * 3600 + 1);
+        let lines = pass_with(&store, &starts, 300);
+        let tenth = ops::attempt_id("demo", at, 10);
+        assert_eq!(
+            lines[..2],
+            [
+                format!("expired demo at {expiry}: queued destroy, receipt {tenth}"),
+                format!("resumed receipt {tenth}: demo seq 3"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_expiry_destroy_without_events_is_retried_from_its_receipt() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        let expiry = failed_expiry_destroy(&store, &starts);
+        let at = ops::parse_time(&expiry).unwrap();
+        // As written before milestone 9: no events, nothing owed.
+        update(&store, "demo", |journal| {
+            Ok(journal.map(|mut j| {
+                j.settles = None;
+                j
+            }))
+        })
+        .unwrap();
+        let id = ops::expiry_id("demo", at);
+        let issued = |ago: i64| {
+            let key = format!("receipts/{id}");
+            let (bytes, generation) = store.get(&key).unwrap().unwrap();
+            let mut receipt: crate::model::Receipt = serde_json::from_slice(&bytes).unwrap();
+            receipt.issued_at =
+                ops::timestamp(chrono::Utc::now() - chrono::TimeDelta::seconds(ago));
+            store
+                .put(&key, &serde_json::to_vec(&receipt).unwrap(), generation)
+                .unwrap();
+        };
+        issued(250);
+        assert!(pass_with(&store, &starts, 300).is_empty());
+        assert!(events::read(&store, "demo", 2).unwrap().events.is_empty());
+        issued(301);
+        let retry = ops::attempt_id("demo", at, 1);
+        let lines = pass_with(&store, &starts, 300);
+        assert_eq!(
+            lines[0],
+            format!("expired demo at {expiry}: queued destroy, receipt {retry}")
+        );
+        assert_eq!(load(&store, "demo").unwrap().unwrap().desired.seq, 3);
+    }
+
+    #[test]
+    fn a_retry_enters_only_while_its_failed_attempt_is_desired() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        let expiry = failed_expiry_destroy(&store, &starts);
+        let at = ops::parse_time(&expiry).unwrap();
+        // A pass wrote the retry's receipt and stopped; a user's destroy came
+        // first (it keeps the expiry).
+        let retry = ops::attempt_id("demo", at, 1);
+        assert!(ops::queue_expiry(&store, &retry, "demo", &expiry).unwrap());
+        assert!(!ops::queue_expiry(&store, &retry, "demo", &expiry).unwrap());
+        command(&store, &starts, "d", Op::Down, None).unwrap();
+        assert_eq!(
+            load(&store, "demo").unwrap().unwrap().expires_at,
+            Some(expiry.clone())
+        );
+        let refusal = format!(
+            "the failed expiry destroy {} of demo is no longer its desired command: seq 3 is d",
+            ops::expiry_id("demo", at)
+        );
+        assert_eq!(
+            run_pass(&store, &starts),
+            [format!("resumed receipt {retry}: refused: {refusal}")]
+        );
+        assert_eq!(state(&store, &retry).state, ReceiptState::Rejected);
+        // The user's destroy fails: it is no expiry destroy, never retried.
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Failed));
+        finished_ago(&store, 3, 3600);
+        assert!(pass_with(&store, &starts, 1).is_empty());
+        assert_eq!(load(&store, "demo").unwrap().unwrap().desired.seq, 3);
+    }
+
+    #[test]
+    fn a_staging_that_needs_attention_gets_no_expiry_destroy() {
+        let (store, starts) = (MemStore::default(), Starts::default());
+        command(&store, &starts, "a", Op::Up, Some(&pinned("a"))).unwrap();
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Ready));
+        command(&store, &starts, "d", Op::Down, None).unwrap();
+        let holder = hold(&store, &starts);
+        // An expiry receipt written before the destroy ended.
+        let expiry = expire_now(&store, 1);
+        let id = ops::expiry_id("demo", ops::parse_time(&expiry).unwrap());
+        assert!(ops::queue_expiry(&store, &id, "demo", &expiry).unwrap());
+        assert!(finish(&store, &holder, Status::NeedsAttention));
+        let refusal = "demo needs attention (seq 2): no expiry destroy is queued for it, the \
+                       next command of a person decides";
+        assert_eq!(
+            run_pass(&store, &starts),
+            [format!("resumed receipt {id}: refused: {refusal}")]
+        );
+        // Its expiry passed: passes queue nothing, retry nothing.
+        expire_now(&store, 7200);
+        for _ in 0..3 {
+            assert!(pass_with(&store, &starts, 1).is_empty());
+        }
+        let journal = load(&store, "demo").unwrap().unwrap();
+        assert_eq!(
+            (journal.desired.seq, journal.observed.result.status),
+            (2, Status::NeedsAttention)
+        );
+        assert_eq!(store.list("receipts").unwrap().len(), 3);
+        // The next command leaves it, and counts like any.
+        command(&store, &starts, "b", Op::Up, Some(&pinned("b"))).unwrap();
+        let holder = hold(&store, &starts);
+        assert!(finish(&store, &holder, Status::Ready));
     }
 }

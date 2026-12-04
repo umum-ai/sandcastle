@@ -334,7 +334,7 @@ impl Mcp {
         description = "The events of one run of a staging: {name, seq, events: [{at, event, \
         ...}] in order (steps started and finished, builds, the IaC binary and version, \
         migration jobs, probes, failures), dropped: events dropped past the bound, error: \
-        {step, message, excerpt, links} of a failed run or null}. seq defaults to the current \
+        {step, message, excerpt, links} of a failed or needs_attention run or null}. seq defaults to the current \
         one. links are URLs of the failing tool's full log on this server, opened with the \
         same Authorization: Bearer header as /mcp. Refused for an unknown name, a seq never \
         issued, a destroyed staging and a seq of a life a destroy ended."
@@ -352,7 +352,7 @@ impl Mcp {
 
     #[tool(
         description = "Wait until the run of a handle's seq is terminal (ready, failed, \
-        destroyed) or the timeout passes. Returns {result: the sandcastle-result/v1 block, \
+        needs_attention, destroyed) or the timeout passes. Returns {result: the sandcastle-result/v1 block, \
         step, starts, superseded_by: null}. An older seq answers at once with its own \
         outcome: superseded_by the seq that replaced it before it finished (result.status \
         converging), else its terminal status and error; its result carries that seq, status \
@@ -388,10 +388,9 @@ impl Mcp {
         }
     }
 
-    #[tool(
-        description = "The live (not destroyed) stagings, failed ones included: \
-        {stagings: [{name, seq, status, composition, expires_at}]}."
-    )]
+    #[tool(description = "The live (not destroyed) stagings, failed and \
+        needs_attention ones included: \
+        {stagings: [{name, seq, status, composition, expires_at}]}.")]
     async fn list_stagings(&self) -> Result<CallToolResult, ErrorData> {
         self.blocking(|app| {
             ops::list(app.store.as_ref(), &app.config)
@@ -405,8 +404,8 @@ impl Mcp {
     name = "sandcastle",
     instructions = "Sandcastle creates throwaway stagings. create_staging returns a handle at \
         once; wait_staging on its seq returns the sandcastle-result/v1 block (status ready with \
-        urls, or failed with error.step, message, excerpt and links to the full log) under \
-        `result`; get_staging_logs returns a run's events. Pass a request_id \
+        urls, or failed with error.step, message, excerpt and links to the full log, or \
+        needs_attention with an error saying what a person must do) under `result`; get_staging_logs returns a run's events. Pass a request_id \
         to make a retry safe; a refusal is a tool result with isError and its message. The \
         latest command for a name wins: a wait on a replaced seq returns at once with \
         superseded_by. A create of a new name is refused when limits.stagings is reached. destroy_staging tears it down; list_stagings shows \

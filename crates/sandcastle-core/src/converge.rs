@@ -76,6 +76,8 @@ fn fail(step: &str, message: impl ToString, excerpt: Option<String>) -> Failure 
 /// Why a run ended before recording its terminal status.
 enum Stop {
     Failed(Failure),
+    /// It cannot go on without a person; a new command can address the cause.
+    NeedsAttention(Failure),
     /// A newer seq is desired: the run is abandoned after its current step.
     Superseded,
 }
@@ -228,12 +230,17 @@ impl Converge<'_> {
                 Op::Up => self.up(name, me, &desired, &journal.jobs, &mut block),
                 Op::Down => self.down(name, me, &mut block),
             };
-            if let Err(Stop::Failed(mut failure)) = outcome {
+            let failure = match outcome {
+                Err(Stop::Failed(failure)) => Some((Status::Failed, failure)),
+                Err(Stop::NeedsAttention(failure)) => Some((Status::NeedsAttention, failure)),
+                _ => None,
+            };
+            if let Some((status, mut failure)) = failure {
                 failure.excerpt = failure.excerpt.as_deref().map(events::bounded);
                 // A caller cannot use a local path: its links lead to the logs.
                 failure.message = crate::model::without_paths(&failure.message);
                 self.event(&block, "failed", serde_json::to_value(&failure)?);
-                block.status = Status::Failed;
+                block.status = status;
                 block.error = Some(failure);
             }
             let receipt = desired.receipt.as_deref().unwrap_or_default();
@@ -265,12 +272,12 @@ impl Converge<'_> {
 
     /// Records that `step` runs (unless a newer seq is desired), runs it and
     /// notes its duration.
-    fn step<T>(
+    fn step<T, E: Into<Stop>>(
         &self,
         me: &str,
         block: &mut ResultBlock,
         step: &str,
-        body: impl FnOnce(&mut ResultBlock) -> Result<T, Failure>,
+        body: impl FnOnce(&mut ResultBlock) -> Result<T, E>,
     ) -> Result<T, Stop> {
         match record(self.store, me, block, Some(step), false) {
             Ok(true) => {}
@@ -288,7 +295,7 @@ impl Converge<'_> {
             "step-finished",
             json!({ "step": step, "seconds": seconds, "outcome": result }),
         );
-        outcome.map_err(Stop::Failed)
+        outcome.map_err(Into::into)
     }
 
     /// Appends an event to the seq of `block`; a failure to is logged, not
@@ -365,7 +372,7 @@ impl Converge<'_> {
         })?;
 
         let dir = self.stack_dir(name);
-        let output = self.step(me, block, "apply", |block| {
+        let output = self.step(me, block, "apply", |block| -> Result<_, Failure> {
             let failed = |e: anyhow::Error| fail("apply", format!("{e:#}"), None);
             // A re-apply never replaces or stops a job that still runs.
             self.wait_running(block, "apply", name, running)?;
@@ -448,7 +455,7 @@ impl Converge<'_> {
             })?;
         }
 
-        self.step(me, block, "probe", |block| {
+        self.step(me, block, "probe", |block| -> Result<_, Failure> {
             fault::point("probe", None);
             for (n, probe) in output["probes"]
                 .as_array()
@@ -643,8 +650,13 @@ impl Converge<'_> {
             let context = src.join(service);
             let export = (output == Output::Assets)
                 .then(|| self.staging_dir(name).join("export").join(service));
+            // A tag is never trusted: a hit's artifact is looked up by its digest.
+            let gone = |digest: &str| match output {
+                Output::Assets => self.registry.exists(digest).map(|exists| !exists),
+                Output::Image => Ok(false),
+            };
             let image = index
-                .image(&key, |attempt, log| {
+                .image(&key, gone, |attempt, log| {
                     let failed = |what: &str, e: anyhow::Error| BuildFailure {
                         message: format!("{what}: {e:#}"),
                         excerpt: String::new(),
@@ -801,7 +813,7 @@ impl Converge<'_> {
     /// Then it verifies that the state is empty and nothing labelled
     /// remains, and removes the work directory, every bundle and the state.
     fn down(&self, name: &str, me: &str, block: &mut ResultBlock) -> Result<(), Stop> {
-        self.step(me, block, "destroy", |block| {
+        self.step(me, block, "destroy", |block| -> Result<(), Stop> {
             let failed = |e: anyhow::Error| fail("destroy", format!("{e:#}"), None);
             let journal = ops::load(self.store, name).map_err(failed)?;
             let source = journal
@@ -837,7 +849,8 @@ impl Converge<'_> {
                     "destroy",
                     format!("the state of {name} still holds resources"),
                     None,
-                ));
+                )
+                .into());
             }
             let left = self.inventory.labelled(name).map_err(failed)?;
             if !left.is_empty() {
@@ -848,7 +861,8 @@ impl Converge<'_> {
                         left.join(", ")
                     ),
                     None,
-                ));
+                )
+                .into());
             }
             std::fs::remove_dir_all(self.staging_dir(name))
                 .or_else(|e| match e.kind() {
@@ -857,7 +871,7 @@ impl Converge<'_> {
                 })
                 .map_err(|e| fail("destroy", format!("remove working files: {e}"), None))?;
             self.store.delete(&bundle::dir(name)).map_err(failed)?;
-            self.state.remove(name).map_err(failed)
+            Ok(self.state.remove(name).map_err(failed)?)
         })?;
         block.urls.clear();
         block.status = Status::Destroyed;
@@ -866,19 +880,38 @@ impl Converge<'_> {
 
     /// Unpacks a bundle into a fresh directory and destroys from it against
     /// the staging's state, with the IaC binary and version it was applied
-    /// with (obtained like an apply's), never another one.
+    /// with (obtained like an apply's), never another one. An asset artifact
+    /// it needs that is gone from the registry ends it `needs_attention`
+    /// ([`missing_assets`]): a destroy cannot build it again.
     fn destroy_bundle(
         &self,
         name: &str,
         bytes: &[u8],
         block: &mut ResultBlock,
-    ) -> Result<(), Failure> {
+    ) -> Result<(), Stop> {
         let failed = |e: anyhow::Error| fail("destroy", format!("bundle: {e:#}"), None);
         let dir = self.staging_dir(name).join("destroy");
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| failed(e.into()))?;
         }
         let mut meta = bundle::unpack(bytes, &dir).map_err(failed)?;
+        let mut missing = BTreeMap::new();
+        for (service, digest) in &meta.assets {
+            let exists = self.registry.exists(digest).map_err(|e| {
+                fail(
+                    "destroy",
+                    format!("{service}: look up the asset artifact {digest}: {e:#}"),
+                    None,
+                )
+            })?;
+            if !exists {
+                missing.insert(service.as_str(), digest.as_str());
+            }
+        }
+        if !missing.is_empty() {
+            let message = missing_assets(name, &meta.tfvars, &missing);
+            return Err(Stop::NeedsAttention(fail("destroy", message, None)));
+        }
         // Milestone 6 recorded the default binary by its file name.
         if meta.iac.binary == self.tofu.name() {
             meta.iac.binary = TOFU.into();
@@ -895,7 +928,7 @@ impl Converge<'_> {
         let mut ran = false;
         let outcome = run.tofu.destroy(&stack, &self.config.env, &mut ran);
         self.ran_with(block, &run, ran);
-        outcome.map_err(|f| {
+        Ok(outcome.map_err(|f| {
             self.tool_failure(
                 block,
                 "destroy",
@@ -904,7 +937,7 @@ impl Converge<'_> {
                 Some(f.excerpt),
                 &f.output,
             )
-        })
+        })?)
     }
 
     /// Names the run's binary and version in the result (and the events)
@@ -951,6 +984,33 @@ impl Converge<'_> {
         eprintln!("converge {name}: {step} with {}", run.describe());
         Ok(run)
     }
+}
+
+/// The error of a destroy whose bundle needs the asset artifacts `missing`
+/// (service → digest), gone from the registry: each service and digest, and
+/// what to do: create the staging again with those services pinned to the
+/// commits the bundle records (`refs`), which pushes the same artifacts
+/// (one build key, one digest), then destroy it.
+fn missing_assets(name: &str, tfvars: &Value, missing: &BTreeMap<&str, &str>) -> String {
+    let gone = missing
+        .iter()
+        .map(|(service, digest)| {
+            format!("{service}: the asset artifact {digest} is missing from the registry")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let pins = missing
+        .keys()
+        .map(|service| {
+            let sha = tfvars["refs"][*service].as_str().unwrap_or("<its commit>");
+            format!("{service}={sha}")
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "{gone}, and a destroy cannot build it again. To destroy {name}: create it again with \
+         {} (the commit its bundle records), which pushes the same artifact, then destroy it",
+        pins.join(" ")
+    )
 }
 
 /// `tfvars` with the stack's `assets` input: a local path per service.
