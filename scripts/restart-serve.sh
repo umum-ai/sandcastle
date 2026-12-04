@@ -10,7 +10,9 @@
 # scripts/set-iac.sh does. SANDCASTLE_RELEASE_SOURCE, when set, switches the
 # release source (`public`, `fake`, `unreachable` or a URL; see stack-up.sh)
 # for the new serve, the converges it starts and scripts/reconcile.sh; unset,
-# the source is kept. The new serve is started by
+# the source is kept. SANDCASTLE_EXPIRY_RETRY, when set, switches the expiry
+# retry base the same way (for the new serve and scripts/reconcile.sh); unset,
+# it is kept. The new serve is started by
 # stack-up.sh, so SANDCASTLE_BIN chooses its binary (unset: this checkout's
 # build, which swaps a milestone-5 serve for the current one) and
 # SANDCASTLE_RECONCILE_EVERY its tick. Prints what stack-up.sh prints.
@@ -43,6 +45,8 @@ fi
 
 [ -z "${SANDCASTLE_RELEASE_SOURCE:-}" ] || check_release_source "$SANDCASTLE_RELEASE_SOURCE" ||
   { log "SANDCASTLE_RELEASE_SOURCE=$SANDCASTLE_RELEASE_SOURCE is not public, fake, unreachable or an http(s) URL"; exit 1; }
+[ -z "${SANDCASTLE_EXPIRY_RETRY:-}" ] || check_expiry_retry "$SANDCASTLE_EXPIRY_RETRY" ||
+  { log "SANDCASTLE_EXPIRY_RETRY=$SANDCASTLE_EXPIRY_RETRY is not a whole number of seconds from 1"; exit 1; }
 if [ -n "${SANDCASTLE_IAC_VERSION:-}" ]; then
   "$ROOT/scripts/set-iac.sh"
 fi

@@ -163,6 +163,20 @@ the superseded seqs 1 and 2 answers at once with `superseded_by` 2 and 3
 named its log's path) is answered without the path, its link still serving
 the whole log.
 
+### Milestone 10 -> this build
+
+`./scripts/build-milestone-10.sh` builds the sandcastle of milestone 10
+(commit 0263c9a) once into `~/.cache/sandcastle/milestone-10-0263c9a`
+(`SANDCASTLE_M10_DIR`) and prints its binary. The recipe:
+
+1. `M10="$(./scripts/build-milestone-10.sh)" && SANDCASTLE_BIN="$M10" EPIC_ID=mine ./scripts/stack-up.sh`;
+2. create stagings with it (`create_staging`, `wait_staging`), e.g. one left
+   `failed` by its expiry destroy (the `undestroyable` recipe under Expiry on
+   the stand);
+3. `EPIC_ID=mine ./scripts/restart-serve.sh` (no `SANDCASTLE_BIN`) restarts
+   only `serve`, with this build, on the same data and the kept
+   `SANDCASTLE_EXPIRY_RETRY`.
+
 ### The staging limit on the stand
 
 `SANDCASTLE_STAGINGS` is the `limits.stagings` that `stack-up` writes into a
@@ -329,6 +343,18 @@ staging moves it later; a destroy leaves it. Below, `DATA` is the printed
   <id>`; a later pass, a concurrent one or another `serve` queues nothing
   more for that expiry. If that destroy fails, the staging stays `failed` on
   its seq and is not queued again; a new create gives it a new expiry.
+- **The retry base.** `SANDCASTLE_EXPIRY_RETRY` (whole seconds, from 1) is
+  the base of the interval at which a pass queues a failed expiry destroy
+  again (`serve`'s and `sandcastle reconcile`'s own default: 300). `stack-up`
+  hands it to the `serve` it starts (a new stand: 5) and keeps it in
+  `$DATA/expiry-retry`; unset, a later start keeps it, a `serve` already
+  running keeps its own, and `SANDCASTLE_EXPIRY_RETRY=3600 EPIC_ID=mine
+  ./scripts/restart-serve.sh` switches it. `./scripts/reconcile.sh` runs its
+  pass with the kept base, so a manual pass and `serve`'s tick agree.
+  `stack-up` prints it as `SANDCASTLE_EXPIRY_RETRY`. A long base keeps a
+  test or QA whose expiry destroy fails for another reason free of retries.
+  It is an environment variable: a binary of milestones 5–10
+  (`SANDCASTLE_BIN`) starts as before and ignores it.
 - **Never by a stale expiry.** The destroy enters the journal only while the
   journal still holds the expiry it was queued for. One whose pass stopped
   before the journal and that is resumed after a create moved the expiry is

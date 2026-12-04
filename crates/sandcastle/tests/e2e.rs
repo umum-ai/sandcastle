@@ -125,7 +125,7 @@ struct Stack {
     key: String,
     out: BTreeMap<String, String>,
     /// Variables every script of the stack gets (`SANDCASTLE_RECONCILE_EVERY`,
-    /// `SANDCASTLE_TTL`, `SANDCASTLE_BIN`).
+    /// `SANDCASTLE_EXPIRY_RETRY`, `SANDCASTLE_TTL`, `SANDCASTLE_BIN`).
     vars: BTreeMap<String, String>,
 }
 
@@ -2916,6 +2916,7 @@ fn earlier_binary(script: &str) -> String {
         "SANDCASTLE_M7_DIR",
         "SANDCASTLE_M8_DIR",
         "SANDCASTLE_M9_DIR",
+        "SANDCASTLE_M10_DIR",
         "CARGO_HOME",
         "RUSTUP_HOME",
     ] {
@@ -3670,6 +3671,8 @@ fn with_its_version_unobtainable_a_destroy_fails_keeping_the_staging_until_it_is
             ("SANDCASTLE_RELEASE_SOURCE", "fake"),
             ("SANDCASTLE_IAC_VERSION", "1.12.13"),
             ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+            // `y`'s failed expiry destroy is not queued again within the test.
+            ("SANDCASTLE_EXPIRY_RETRY", "3600"),
         ],
     );
     stack.vars.remove("SANDCASTLE_IAC_VERSION");

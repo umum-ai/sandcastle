@@ -75,6 +75,20 @@ check_release_source() {
   esac
 }
 
+# True when $1 is a SANDCASTLE_EXPIRY_RETRY the stand takes: whole seconds,
+# from 1, at most 10 digits (no leading zero).
+check_expiry_retry() {
+  printf '%s' "$1" | LC_ALL=C grep -Eqx '[1-9][0-9]{0,9}'
+}
+
+# The expiry retry base of the stand's serve (seconds): the one kept in
+# $DATA/expiry-retry, else 5 (a stand started before it was kept).
+expiry_retry() {
+  local kept
+  kept="$(cat "$DATA/expiry-retry" 2>/dev/null || true)"
+  if check_expiry_retry "$kept"; then echo "$kept"; else echo 5; fi
+}
+
 # True when $1 fits a one-line double-quoted YAML string: no quote, backslash
 # or control character (a newline included) anywhere in it.
 check_yaml_value() {

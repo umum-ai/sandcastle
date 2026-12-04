@@ -64,6 +64,12 @@ struct Instance {
     /// which wins over this in every process (see `Instance::iac_releases`).
     #[arg(long, env = "SANDCASTLE_IAC_RELEASES", default_value = sandcastle_iac::PUBLIC_RELEASES)]
     iac_releases: String,
+    /// Seconds after a failed expiry destroy before the reconciler queues it
+    /// again (doubling with each failure, at most 6 hours); `serve` and
+    /// `reconcile` read it alike.
+    #[arg(long, env = "SANDCASTLE_EXPIRY_RETRY", default_value_t = 300,
+          value_parser = clap::value_parser!(u64).range(1..))]
+    expiry_retry: u64,
 }
 
 impl Instance {
@@ -125,6 +131,7 @@ impl Instance {
             token,
             actor,
             github_url: self.github_url.clone(),
+            expiry_retry: Duration::from_secs(self.expiry_retry),
         })
     }
 }

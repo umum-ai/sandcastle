@@ -36,6 +36,14 @@
 # `iac.version` of a new config.yaml (scripts/set-iac.sh changes it).
 # SANDCASTLE_RECONCILE_EVERY (seconds, default 3) is the reconciler tick of the
 # serve it starts; a serve already running keeps the tick it started with.
+# SANDCASTLE_EXPIRY_RETRY (whole seconds, at least 1) is the base of the
+# interval at which the reconciler queues a failed expiry destroy again
+# (doubling with each failure, at most 6 hours). It applies when serve starts
+# and is kept in $DATA/expiry-retry, where scripts/reconcile.sh reads it, so a
+# pass uses serve's base; unset, a later start keeps it (a new stand: 5). A
+# serve already running keeps its own (scripts/restart-serve.sh switches it).
+# Passed as an environment variable: a binary that does not know it (a
+# SANDCASTLE_BIN of milestones 5-10) starts as before.
 # SANDCASTLE_TTL (default 72h) is the `limits.ttl` written into a new
 # config.yaml; an existing one is kept (scripts/restart-serve.sh changes it).
 # SANDCASTLE_STAGINGS (default 6) is the `limits.stagings` of a new
@@ -61,6 +69,9 @@ SOURCE="${SANDCASTLE_RELEASE_SOURCE:-}"
   { log "SANDCASTLE_RELEASE_SOURCE=$SOURCE is not public, fake, unreachable or an http(s) URL"; exit 1; }
 IAC_VERSION="${SANDCASTLE_IAC_VERSION:-1.13.11}"
 check_yaml_value "$IAC_VERSION" || { log "SANDCASTLE_IAC_VERSION has a quote, backslash or control character"; exit 1; }
+RETRY="${SANDCASTLE_EXPIRY_RETRY:-}"
+[ -z "$RETRY" ] || check_expiry_retry "$RETRY" ||
+  { log "SANDCASTLE_EXPIRY_RETRY=$RETRY is not a whole number of seconds from 1"; exit 1; }
 case "${SANDCASTLE_ASSETS:-}" in "" | none) ;; *) log "SANDCASTLE_ASSETS=$SANDCASTLE_ASSETS is not none"; exit 1 ;; esac
 case "${SANDCASTLE_FIXTURES:-}" in "" | milestone-8) ;; *) log "SANDCASTLE_FIXTURES=$SANDCASTLE_FIXTURES is not milestone-8"; exit 1 ;; esac
 [ -z "${SANDCASTLE_FIXTURES:-}" ] || [ -z "${SANDCASTLE_ASSETS:-}" ] ||
@@ -264,14 +275,21 @@ if ! ours "$DATA/serve.pid"; then
     echo "$SOURCE" >"$DATA/release-source.tmp"
     mv "$DATA/release-source.tmp" "$DATA/release-source"
   fi
-  export SANDCASTLE_IAC_RELEASES
+  if [ -n "$RETRY" ] || [ ! -f "$DATA/expiry-retry" ]; then
+    echo "${RETRY:-5}" >"$DATA/expiry-retry.tmp"
+    mv "$DATA/expiry-retry.tmp" "$DATA/expiry-retry"
+  fi
+  export SANDCASTLE_IAC_RELEASES SANDCASTLE_EXPIRY_RETRY
   SANDCASTLE_IAC_RELEASES="$(release_url)"
-  log "starting serve (release source $SANDCASTLE_IAC_RELEASES)"
+  SANDCASTLE_EXPIRY_RETRY="$(expiry_retry)"
+  log "starting serve (release source $SANDCASTLE_IAC_RELEASES, expiry retry base ${SANDCASTLE_EXPIRY_RETRY}s)"
   start serve "$BIN" serve --data-dir "$DATA" --instance "$KEY" --github-url "$GITHUB_URL" \
     --reconcile-every "${SANDCASTLE_RECONCILE_EVERY:-3}"
 fi
 [ -z "$SOURCE" ] || [ "$SOURCE" = "$(cat "$DATA/release-source" 2>/dev/null || echo public)" ] ||
   log "serve runs and keeps its release source; scripts/restart-serve.sh switches it"
+[ -z "$RETRY" ] || [ "$RETRY" = "$(expiry_retry)" ] ||
+  log "serve runs and keeps its expiry retry base; scripts/restart-serve.sh switches it"
 wait_answer serve 200 /v1/health
 wait_answer serve 401 /mcp POST
 REST_URL="http://$(cat "$DATA/serve.addr")"
@@ -285,3 +303,4 @@ echo "SANDCASTLE_DATA_DIR=$DATA"
 echo "SANDCASTLE_INSTANCE=$KEY"
 [ ! -f "$DATA/releases.addr" ] || echo "SANDCASTLE_RELEASES_URL=http://$(cat "$DATA/releases.addr")"
 echo "SANDCASTLE_RELEASE_SOURCE=$(release_url)"
+echo "SANDCASTLE_EXPIRY_RETRY=$(expiry_retry)"

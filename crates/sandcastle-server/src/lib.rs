@@ -40,6 +40,10 @@ pub struct App {
     pub actor: String,
     /// Base URL of the GitHub REST API, for admission.
     pub github_url: String,
+    /// The base of a failed expiry destroy's retry interval
+    /// (`SANDCASTLE_EXPIRY_RETRY`, PRD §7.5): min(base·2^k, 6 h) after the
+    /// k-th failed attempt ended.
+    pub expiry_retry: Duration,
 }
 
 impl App {
