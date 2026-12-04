@@ -24,10 +24,18 @@ impl HttpGitHub {
         }
     }
 
-    async fn get(&self, path: &str) -> anyhow::Result<reqwest::Response> {
-        let url = format!("{}{path}", self.base);
+    /// GETs `/repos/{repo}/{rest...}`, each part one percent-encoded path
+    /// segment: a ref like `main?x` or `../x` must not be read as anything else.
+    async fn get(&self, repo: &str, rest: &[&str]) -> anyhow::Result<reqwest::Response> {
+        let mut url = reqwest::Url::parse(&self.base)?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
+            .pop_if_empty()
+            .push("repos")
+            .extend(repo.splitn(2, '/'))
+            .extend(rest);
         self.client
-            .get(&url)
+            .get(url.clone())
             .header("accept", "application/vnd.github+json")
             .header("user-agent", "sandcastle")
             .send()
@@ -35,12 +43,12 @@ impl HttpGitHub {
             .with_context(|| format!("GET {url}"))
     }
 
-    async fn json(&self, path: &str) -> anyhow::Result<Value> {
-        let response = self.get(path).await?;
+    async fn json(&self, repo: &str) -> anyhow::Result<Value> {
+        let response = self.get(repo, &[]).await?;
         let status = response.status();
         let body = response.bytes().await?;
         if !status.is_success() {
-            bail!("GET {path}: {status} {}", String::from_utf8_lossy(&body));
+            bail!("GET {repo}: {status} {}", String::from_utf8_lossy(&body));
         }
         Ok(serde_json::from_slice(&body)?)
     }
@@ -49,7 +57,7 @@ impl HttpGitHub {
 #[async_trait]
 impl GitHub for HttpGitHub {
     async fn default_branch(&self, repo: &str) -> anyhow::Result<String> {
-        let value = self.json(&format!("/repos/{repo}")).await?;
+        let value = self.json(repo).await?;
         value["default_branch"]
             .as_str()
             .map(str::to_owned)
@@ -59,8 +67,8 @@ impl GitHub for HttpGitHub {
     async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {
         // `commits/{ref}` takes a branch or a SHA; GitHub answers 422 for a ref
         // that names no commit, and 404 for one it cannot find.
-        let path = format!("/repos/{repo}/commits/{reference}");
-        let response = self.get(&path).await?;
+        let path = format!("{repo} commits/{reference}");
+        let response = self.get(repo, &["commits", reference]).await?;
         match response.status() {
             StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY => Ok(None),
             status if status.is_success() => {
@@ -73,8 +81,8 @@ impl GitHub for HttpGitHub {
     }
 
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
-        let path = format!("/repos/{repo}/tarball/{sha}");
-        let response = self.get(&path).await?;
+        let path = format!("{repo} tarball/{sha}");
+        let response = self.get(repo, &["tarball", sha]).await?;
         let status = response.status();
         if !status.is_success() {
             bail!("GET {path}: {status}");
