@@ -85,13 +85,14 @@ cloud:
 iac: {binary: tofu, version: 1.13.11}
 allow: [sandcastle-dev]
 limits: {stagings: 6, ttl: 72h}
-repos: [sandcastle-fixtures/infra, sandcastle-fixtures/hello]
+repos: [sandcastle-fixtures/infra, sandcastle-fixtures/hello, sandcastle-fixtures/world]
 env:
   TF_VAR_instance: "$KEY"
   TF_VAR_host: "$HOST"
 stack: {repo: sandcastle-fixtures/infra, path: stack}
 services:
-  hello: {repo: sandcastle-fixtures/hello, build: {dockerfile: Dockerfile}}
+  hello: {repo: sandcastle-fixtures/hello, module: deploy, build: {dockerfile: Dockerfile}}
+  world: {repo: sandcastle-fixtures/world, module: deploy, build: {dockerfile: Dockerfile}}
 roots: []
 EOF
   mv "$DATA/config.yaml.tmp" "$DATA/config.yaml"

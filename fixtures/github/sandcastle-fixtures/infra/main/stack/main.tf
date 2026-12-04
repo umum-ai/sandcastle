@@ -1,5 +1,6 @@
-# A trivial stack following the sandcastle stack contract (PRD §9.1): one
-# container per staging, published on a free host port.
+# A trivial stack following the sandcastle stack contract (PRD §9.1): each
+# service is deployed by its own module, which sandcastle takes from the
+# service's repository and lays out at ../svc/<service>.
 
 terraform {
   required_providers {
@@ -31,36 +32,28 @@ variable "host" {
   description = "Host at which ports published by the Docker daemon answer."
 }
 
-resource "docker_container" "hello" {
-  # `.` occurs in neither the instance key nor a staging name, so no two
-  # (instance, name) pairs give the same container name.
-  name  = "sandcastle-${var.instance}.${var.name}-hello"
-  image = var.images.hello
-  env   = ["SANDCASTLE_SHA=${var.refs.hello}"]
-
-  ports {
-    internal = 8080
-  }
-
-  labels {
-    label = "sandcastle"
-    value = var.name
-  }
-
-  labels {
-    label = "sandcastle-instance"
-    value = var.instance
-  }
+module "hello" {
+  source   = "../svc/hello"
+  name     = var.name
+  instance = var.instance
+  host     = var.host
+  image    = var.images.hello
+  sha      = var.refs.hello
 }
 
-locals {
-  health = "http://${var.host}:${docker_container.hello.ports[0].external}/health"
+module "world" {
+  source   = "../svc/world"
+  name     = var.name
+  instance = var.instance
+  host     = var.host
+  image    = var.images.world
+  sha      = var.refs.world
 }
 
 output "sandcastle" {
   value = {
-    urls    = { hello = local.health }
+    urls    = { hello = module.hello.url, world = module.world.url }
     migrate = []
-    probes  = [{ url = local.health, status = [200], timeout = "5s" }]
+    probes  = [module.hello.probe, module.world.probe]
   }
 }

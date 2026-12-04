@@ -51,6 +51,8 @@ pub struct ResultBlock {
     /// Seconds per step of the run that produced this block; `migrate` (a
     /// later milestone) is present and null.
     pub phases: BTreeMap<String, Option<f64>>,
+    /// Service → its image this seq: `{digest, status: built|reused, log}`
+    /// (`log`: the build log when built); null until the build step ends.
     pub builds: Option<Value>,
     pub error: Option<Failure>,
     pub approval: Option<Value>,
@@ -165,7 +167,9 @@ pub struct Journal {
     pub receipts: BTreeMap<u64, String>,
     /// Milestone 7: always null.
     pub applies: Option<Value>,
-    pub bundles: Option<Value>,
+    /// The bundles destroy and re-apply use (PRD §9.4); null before the
+    /// first apply of milestone 5, and once destroyed.
+    pub bundles: Option<Bundles>,
     pub watermark: Option<Value>,
     pub expires_at: Option<Value>,
     pub release: Option<Value>,
@@ -237,6 +241,23 @@ impl Journal {
             .iter()
             .find(|(_, receipt)| *receipt == id)
             .map(|(seq, _)| *seq)
+    }
+}
+
+/// The digests of a staging's bundles (`bundles/<name>/<digest>` in the Store).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Bundles {
+    /// The bundle of the last apply that succeeded.
+    pub last_good: Option<String>,
+    /// The bundle written for an apply that has not succeeded (yet): running,
+    /// killed or failed. It stays until a later apply succeeds.
+    pub pending: Option<String>,
+}
+
+impl Bundles {
+    /// What destroy runs: the pending bundle, else the last good one.
+    pub fn source(&self) -> Option<&str> {
+        self.pending.as_deref().or(self.last_good.as_deref())
     }
 }
 

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -48,13 +49,28 @@ impl FsStore {
         Ok(self.root.join(key))
     }
 
-    fn lock(path: &Path) -> Result<File> {
-        std::fs::create_dir_all(path.parent().context("store key without parent")?)?;
-        Ok(OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(sibling(path, "lock"))?)
+    /// The key's lock file, locked (shared or exclusive). A delete removes
+    /// the lock file under the lock: a waiter that got the lock of a removed
+    /// file locks the current one instead.
+    fn lock(path: &Path, exclusive: bool) -> Result<File> {
+        let lock = sibling(path, "lock");
+        loop {
+            std::fs::create_dir_all(path.parent().context("store key without parent")?)?;
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&lock)?;
+            if exclusive {
+                file.lock()?;
+            } else {
+                file.lock_shared()?;
+            }
+            let held = file.metadata()?.ino();
+            if std::fs::metadata(&lock).is_ok_and(|m| m.ino() == held) {
+                return Ok(file);
+            }
+        }
     }
 }
 
@@ -102,8 +118,7 @@ impl Store for FsStore {
             };
             if file == path {
                 // A plain file: its writer changed value and `.gen` apart.
-                let lock = Self::lock(&path)?;
-                lock.lock_shared()?;
+                let _lock = Self::lock(&path, false)?;
                 if let Some((generation, _)) = current(&path)?.filter(|(_, f)| *f == path) {
                     return Ok(Some((std::fs::read(&path)?, generation)));
                 }
@@ -120,8 +135,7 @@ impl Store for FsStore {
 
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64> {
         let path = self.path(key)?;
-        let lock = Self::lock(&path)?;
-        lock.lock()?;
+        let _lock = Self::lock(&path, true)?;
         let before = current(&path)?;
         if before.as_ref().map_or(0, |(generation, _)| *generation) != if_generation {
             return Err(Conflict.into());
@@ -159,6 +173,23 @@ impl Store for FsStore {
         }
         keys.sort();
         Ok(keys)
+    }
+
+    fn delete(&self, key: &str) -> Result<()> {
+        let path = self.path(key)?;
+        if !path.parent().is_some_and(Path::exists) {
+            return Ok(());
+        }
+        let _lock = Self::lock(&path, true)?;
+        if let Some((_, file)) = current(&path)? {
+            std::fs::remove_file(&path)?;
+            if file != path {
+                std::fs::remove_file(file)?;
+            }
+        }
+        let _ = std::fs::remove_file(sibling(&path, "gen"));
+        let _ = std::fs::remove_file(sibling(&path, "lock"));
+        Ok(())
     }
 }
 
@@ -263,55 +294,81 @@ impl Executor for ChildExecutor {
 }
 
 /// Standalone `buildx` (`SANDCASTLE_BUILDX`, default `buildx` on PATH),
-/// loading into the local Docker daemon; the image is used by its id.
+/// loading into the local Docker daemon; the image is used by its id and
+/// tagged `sandcastle-build:<instance>.<attempt>` (removed by `stack-down`).
 pub struct BuildxBuilder {
     binary: String,
+    instance: String,
 }
 
 impl BuildxBuilder {
-    pub fn from_env() -> BuildxBuilder {
+    pub fn from_env(instance: &str) -> BuildxBuilder {
         BuildxBuilder {
             binary: std::env::var("SANDCASTLE_BUILDX").unwrap_or_else(|_| "buildx".into()),
+            instance: instance.into(),
         }
     }
 }
 
+/// The image repository attempt tags are in.
+pub const BUILD_REPOSITORY: &str = "sandcastle-build";
 const BUILD_EXCERPT_LINES: usize = 20;
 
 impl Builder for BuildxBuilder {
+    fn version(&self) -> Result<String> {
+        let output = Command::new(&self.binary)
+            .arg("version")
+            .stdin(Stdio::null())
+            .output()
+            .with_context(|| format!("run {} version", self.binary))?;
+        if !output.status.success() {
+            bail!("{} version failed ({})", self.binary, output.status);
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
     fn build(&self, request: &BuildRequest) -> Result<String, BuildFailure> {
         let iid = sibling(&request.context, "iid");
+        let _ = std::fs::remove_file(&iid);
+        let cannot = |e: std::io::Error| BuildFailure {
+            message: format!("cannot run {}: {e}", self.binary),
+            excerpt: String::new(),
+        };
+        if let Some(dir) = request.log.parent() {
+            std::fs::create_dir_all(dir).map_err(cannot)?;
+        }
+        let log = File::create(&request.log).map_err(cannot)?;
         let mut command = Command::new(&self.binary);
         command
             .args(["build", "--load", "--progress=plain", "--iidfile"])
             .arg(&iid)
+            .arg("--tag")
+            .arg(format!(
+                "{BUILD_REPOSITORY}:{}.{}",
+                self.instance, request.attempt
+            ))
             .arg("--file")
             .arg(request.context.join(&request.dockerfile));
         if let Some(target) = &request.target {
             command.args(["--target", target]);
         }
-        let cannot = |e: std::io::Error| BuildFailure {
-            message: format!("cannot run {}: {e}", self.binary),
-            excerpt: String::new(),
-        };
-        let child = command
+        let mut child = command
             .arg(&request.context)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stdout(log.try_clone().map_err(cannot)?)
+            .stderr(log)
             .spawn()
             .map_err(cannot)?;
         sandcastle_core::fault::point("build", Some(child.id()));
-        let output = child.wait_with_output().map_err(cannot)?;
-        let log = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let excerpt = sandcastle_iac::tail(&log, BUILD_EXCERPT_LINES);
-        if !output.status.success() {
+        let status = child.wait().map_err(cannot)?;
+        let output = std::fs::read(&request.log).unwrap_or_default();
+        let excerpt = sandcastle_iac::tail(&String::from_utf8_lossy(&output), BUILD_EXCERPT_LINES);
+        if !status.success() {
             return Err(BuildFailure {
-                message: format!("buildx build failed ({})", output.status),
+                message: format!(
+                    "buildx build failed ({status}); log {}",
+                    request.log.display()
+                ),
                 excerpt,
             });
         }
@@ -338,6 +395,27 @@ impl StateBackend for LocalState {
             "local".into(),
             BTreeMap::from([("path".into(), path.to_string_lossy().into_owned())]),
         ))
+    }
+
+    fn empty(&self, prefix: &str) -> Result<bool> {
+        let path = self.root.join(prefix).join("terraform.tfstate");
+        let text = match std::fs::read(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e.into()),
+        };
+        let state: serde_json::Value =
+            serde_json::from_slice(&text).with_context(|| format!("read {}", path.display()))?;
+        Ok(state["resources"]
+            .as_array()
+            .is_none_or(|resources| resources.is_empty()))
+    }
+
+    fn remove(&self, prefix: &str) -> Result<()> {
+        match std::fs::remove_dir_all(self.root.join(prefix)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -451,6 +529,53 @@ mod tests {
         assert_eq!(store.get("journal/a").unwrap(), Some((b"two".to_vec(), 2)));
         assert!(store.get("../x").is_err());
         assert!(store.get("journal/a.gen").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_key_is_gone_and_can_be_created_again() {
+        let root = std::env::temp_dir().join(format!("sandcastle-delete-{}", std::process::id()));
+        let store = FsStore::new(root.clone());
+        store.delete("bundles/demo/a").unwrap();
+        store.put("bundles/demo/a", b"one", 0).unwrap();
+        store.put("bundles/demo/a", b"two", 1).unwrap();
+        store.put("bundles/demo/b", b"b", 0).unwrap();
+        store.delete("bundles/demo/a").unwrap();
+        assert_eq!(store.get("bundles/demo/a").unwrap(), None);
+        assert_eq!(store.list("bundles/demo").unwrap(), ["bundles/demo/b"]);
+        assert!(
+            store
+                .put("bundles/demo/a", b"x", 2)
+                .unwrap_err()
+                .is::<Conflict>()
+        );
+        assert_eq!(store.put("bundles/demo/a", b"new", 0).unwrap(), 1);
+        store.delete("bundles/demo/a").unwrap();
+        store.delete("bundles/demo/b").unwrap();
+        // Nothing of the keys is left beside them.
+        assert_eq!(
+            std::fs::read_dir(root.join("bundles/demo"))
+                .unwrap()
+                .count(),
+            0
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn local_state_is_empty_without_resources_and_removed() {
+        let root = std::env::temp_dir().join(format!("sandcastle-state-{}", std::process::id()));
+        let state = LocalState { root: root.clone() };
+        assert!(state.empty("demo").unwrap());
+        let (_, settings) = state.backend("demo").unwrap();
+        let file = PathBuf::from(&settings["path"]);
+        std::fs::write(&file, r#"{"resources": [{"type": "docker_container"}]}"#).unwrap();
+        assert!(!state.empty("demo").unwrap());
+        std::fs::write(&file, r#"{"version": 4, "resources": []}"#).unwrap();
+        assert!(state.empty("demo").unwrap());
+        state.remove("demo").unwrap();
+        state.remove("demo").unwrap();
+        assert!(!root.join("demo").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

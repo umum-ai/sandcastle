@@ -3,9 +3,10 @@
 //!
 //! Data directory layout: `config.yaml` (PRD §12), `token` (the bearer token
 //! `/mcp` accepts), `store/` (`journal/<name>`, `receipts/<request-id>`),
-//! `state/` (tofu state), `work/` (checkouts and tofu working directories),
-//! `logs/`, `faults/` (armed kill points, debug builds only),
-//! `github/` (the fake GitHub's repositories), `serve.addr` and `github.addr`
+//! `builds/<key>` (the build index), `bundles/<name>/<digest>`),
+//! `state/<name>/` (tofu state), `work/<name>/` (checkouts and tofu working
+//! directories), `logs/` (converge logs, `build-<key>-<attempt>.log`),
+//! `faults/` (armed kill points, debug builds only), `github/` (the fake GitHub's repositories), `serve.addr` and `github.addr`
 //! (where each listens, written once it answers).
 
 use std::net::SocketAddr;
@@ -237,7 +238,8 @@ fn converge(instance: &Instance, name: &str, seq: u64, execution: &str) -> Resul
     let config = instance.config()?;
     Converge {
         store: &instance.store(),
-        builder: &BuildxBuilder::from_env(),
+        executor: &instance.executor()?,
+        builder: &BuildxBuilder::from_env(&instance.instance),
         state: &LocalState {
             root: instance.data_dir.join("state"),
         },
@@ -249,6 +251,7 @@ fn converge(instance: &Instance, name: &str, seq: u64, execution: &str) -> Resul
         tofu: &Tofu::from_env()?
             .on_spawn(|step, pid| sandcastle_core::fault::point(step, Some(pid))),
         work: instance.data_dir.join("work"),
+        logs: instance.data_dir.join("logs"),
     }
     .run(name, execution)
 }

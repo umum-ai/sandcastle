@@ -1146,12 +1146,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "flate2",
  "reqwest",
  "sandcastle-github",
  "sandcastle-iac",
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
+ "tar",
  "uuid",
 ]
 
@@ -1183,6 +1186,7 @@ dependencies = [
  "reqwest",
  "sandcastle-core",
  "sandcastle-iac",
+ "serde_json",
 ]
 
 [[package]]

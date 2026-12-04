@@ -353,9 +353,15 @@ pub(crate) fn enter(
         if let Some(seconds) = resolve {
             result.phases.insert("resolve".into(), Some(seconds));
         }
-        let (lease, mut superseded, mut receipts) = match &current {
-            Some(j) => (j.lease.clone(), j.superseded.clone(), j.receipts.clone()),
-            None => (None, BTreeMap::new(), BTreeMap::new()),
+        // A command never drops the bundles: they are what destroy runs.
+        let (lease, mut superseded, mut receipts, bundles) = match &current {
+            Some(j) => (
+                j.lease.clone(),
+                j.superseded.clone(),
+                j.receipts.clone(),
+                j.bundles.clone(),
+            ),
+            None => (None, BTreeMap::new(), BTreeMap::new(), None),
         };
         if let Some(j) = current.as_ref().filter(|j| j.needs_work()) {
             superseded.insert(j.desired.seq, seq);
@@ -386,7 +392,7 @@ pub(crate) fn enter(
             superseded,
             receipts,
             applies: None,
-            bundles: None,
+            bundles,
             watermark: None,
             expires_at: None,
             release: None,

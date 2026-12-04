@@ -32,6 +32,11 @@ pub struct Stack {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Service {
     pub repo: String,
+    /// The service's OpenTofu module, a directory of its repository; laid
+    /// out at `svc/<service>` beside the stack. Optional (a milestone-4
+    /// config has none).
+    #[serde(default)]
+    pub module: Option<String>,
     pub build: Build,
 }
 

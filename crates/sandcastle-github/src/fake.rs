@@ -1,6 +1,6 @@
 //! A fake GitHub serving fixture repositories in the shape of the GitHub REST
-//! API, for what sandcastle reads: the repository, a commit by branch or SHA,
-//! and a commit's tarball.
+//! API, for what sandcastle reads: the repository, a commit by branch or SHA
+//! (with `commit.tree.sha`), and a commit's tarball.
 //!
 //! Fixtures are plain directories `<fixtures>/<owner>/<repo>/<branch>/`; at
 //! start each repository becomes a git repository whose default branch `main`
@@ -188,6 +188,14 @@ async fn rev_parse(git_dir: &Path, git_ref: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out).trim().to_string())
 }
 
+/// The root tree of commit `sha`.
+async fn tree(git_dir: &Path, sha: &str) -> Option<String> {
+    let out = git(git_dir, None, &["rev-parse", &format!("{sha}^{{tree}}")])
+        .await
+        .ok()?;
+    Some(String::from_utf8_lossy(&out).trim().to_string())
+}
+
 async fn repository(
     State(repos): State<Repos>,
     UrlPath((owner, repo)): UrlPath<(String, String)>,
@@ -210,8 +218,14 @@ async fn commit(
     let Some(git_dir) = lookup(&repos, &owner, &repo) else {
         return not_found();
     };
-    match rev_parse(git_dir, &git_ref).await {
-        Some(sha) => axum::Json(json!({ "sha": sha })).into_response(),
+    let found = match rev_parse(git_dir, &git_ref).await {
+        Some(sha) => tree(git_dir, &sha).await.map(|tree| (sha, tree)),
+        None => None,
+    };
+    match found {
+        Some((sha, tree)) => {
+            axum::Json(json!({ "sha": sha, "commit": { "tree": { "sha": tree } } })).into_response()
+        }
         None => (
             StatusCode::UNPROCESSABLE_ENTITY,
             axum::Json(json!({ "message": format!("No commit found for SHA: {git_ref}") })),

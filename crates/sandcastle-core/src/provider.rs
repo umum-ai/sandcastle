@@ -26,6 +26,8 @@ pub trait Store: Send + Sync {
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64>;
     /// The keys directly under `dir` (`dir/<part>`), sorted.
     fn list(&self, dir: &str) -> Result<Vec<String>>;
+    /// Removes the key if present.
+    fn delete(&self, key: &str) -> Result<()>;
 }
 
 pub trait Executor: Send + Sync {
@@ -45,6 +47,10 @@ pub struct BuildRequest {
     pub context: PathBuf,
     pub dockerfile: String,
     pub target: Option<String>,
+    /// The build attempt; the image is tagged with it.
+    pub attempt: String,
+    /// The file the build's output goes to.
+    pub log: PathBuf,
 }
 
 #[derive(Debug)]
@@ -55,6 +61,8 @@ pub struct BuildFailure {
 }
 
 pub trait Builder: Send + Sync {
+    /// The builder's version, part of every build key.
+    fn version(&self) -> Result<String>;
     /// Builds the image and returns the reference the stack runs it by.
     fn build(&self, request: &BuildRequest) -> Result<String, BuildFailure>;
 }
@@ -62,6 +70,10 @@ pub trait Builder: Send + Sync {
 pub trait StateBackend: Send + Sync {
     /// The backend type and its settings for the state of one staging.
     fn backend(&self, prefix: &str) -> Result<(String, BTreeMap<String, String>)>;
+    /// True when the state of `prefix` holds no resource, or does not exist.
+    fn empty(&self, prefix: &str) -> Result<bool>;
+    /// Removes the state of `prefix`, if any.
+    fn remove(&self, prefix: &str) -> Result<()>;
 }
 
 /// Teardown verification: what still carries the staging's labels (its name
@@ -109,6 +121,11 @@ pub(crate) mod mem {
                 })
                 .cloned()
                 .collect())
+        }
+
+        fn delete(&self, key: &str) -> Result<()> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
         }
     }
 

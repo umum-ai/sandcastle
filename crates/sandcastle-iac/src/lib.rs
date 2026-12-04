@@ -21,6 +21,9 @@ pub struct Tofu {
     spawned: fn(&str, u32),
 }
 
+/// The backend file [`Tofu::prepare`] writes into a stack directory.
+pub const BACKEND_FILE: &str = "sandcastle_backend.tf.json";
+
 const EXCERPT_LINES: usize = 30;
 
 /// The last `n` lines of a tool's output.
@@ -57,6 +60,33 @@ impl Tofu {
         }
     }
 
+    /// The binary's name (`tofu`), as a bundle records it.
+    pub fn name(&self) -> String {
+        Path::new(&self.binary)
+            .file_name()
+            .map_or_else(|| self.binary.clone(), |n| n.to_string_lossy().into_owned())
+    }
+
+    /// The version the binary reports (`tofu version -json`).
+    pub fn version(&self) -> Result<String, Failure> {
+        let output = Command::new(&self.binary)
+            .args(["version", "-json"])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| Failure {
+                message: format!("cannot run {}: {e}", self.binary),
+                excerpt: String::new(),
+            })?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["terraform_version"].as_str().map(String::from))
+            .ok_or_else(|| Failure {
+                message: format!("{} version -json reported no version", self.binary),
+                excerpt: tail(&text, EXCERPT_LINES),
+            })
+    }
+
     /// Writes the backend and the tfvars next to the stack's files in `dir`.
     pub fn prepare(
         dir: &Path,
@@ -65,10 +95,7 @@ impl Tofu {
         tfvars: &Value,
     ) -> std::io::Result<()> {
         let backend = json!({ "terraform": { "backend": { backend: settings } } });
-        std::fs::write(
-            dir.join("sandcastle_backend.tf.json"),
-            serde_json::to_vec_pretty(&backend)?,
-        )?;
+        std::fs::write(dir.join(BACKEND_FILE), serde_json::to_vec_pretty(&backend)?)?;
         std::fs::write(
             dir.join("sandcastle.auto.tfvars.json"),
             serde_json::to_vec_pretty(tfvars)?,

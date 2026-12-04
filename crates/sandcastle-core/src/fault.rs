@@ -14,9 +14,10 @@
 //!
 //! Points: `after-receipt`, `receipt-journal`, `journal-receipt` (admission,
 //! in `serve` or a pass resuming a receipt); `reserve-spawn` (between a
-//! start's reservation and its spawn, in whoever starts it); `build`,
-//! `apply` (while the `buildx` or `tofu apply` child runs) and `probe`
-//! (converge).
+//! start's reservation and its spawn, in whoever starts it); `claim-build`
+//! (a build key claimed in the build index, its build not yet submitted),
+//! `build`, `apply` (while the `buildx` or `tofu apply` child runs) and
+//! `probe` (converge).
 
 use std::path::Path;
 

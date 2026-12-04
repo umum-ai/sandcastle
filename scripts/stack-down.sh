@@ -2,7 +2,8 @@
 # Stops the local instance keyed by EPIC_ID (default key `local`) and removes
 # everything it created: its processes (serve, the fake GitHub, running
 # converge executions and their tofu/buildx children), the Docker containers
-# carrying its key, and its data directory. Nothing of another key is touched.
+# carrying its key, the image tags of its builds, and its data directory.
+# Nothing of another key is touched.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/instance.sh"
 
@@ -52,6 +53,15 @@ if [ -n "$containers" ]; then
   log "removing containers of $KEY"
   # shellcheck disable=SC2086
   docker rm -f $containers >/dev/null
+fi
+
+# The attempt tags of its builds: `sandcastle-build:<key>.<attempt>` (`.`
+# never occurs in a key, so another key's tags never match). An image another
+# instance still runs stays; only the tag goes.
+tags="$(docker image ls --format '{{.Repository}}:{{.Tag}}' sandcastle-build | grep -F "sandcastle-build:$KEY." || true)"
+if [ -n "$tags" ]; then
+  # shellcheck disable=SC2086
+  docker rmi $tags >/dev/null 2>&1 || true
 fi
 
 rm -rf "$DATA"

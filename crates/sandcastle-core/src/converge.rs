@@ -1,5 +1,6 @@
 //! One converge execution for one staging (PRD §7.3, steps of this
-//! milestone): build → apply → probe for `up`; destroy → verify for `down`.
+//! milestone): build (through the build index) → bundle → apply → probe for
+//! `up`; destroy (from the bundle) → verify → clean up for `down`.
 //! It holds the staging's lease, re-reads the journal between steps and
 //! restarts from the top on a newer desired seq; the latest command wins.
 
@@ -12,24 +13,32 @@ use sandcastle_github::GitHub;
 use sandcastle_iac::Tofu;
 use serde_json::{Value, json};
 
+use crate::build::{self, Index};
+use crate::bundle::{self, Iac, Meta};
 use crate::config::Config;
 use crate::fault;
-use crate::model::{Desired, Failure, Handle, Journal, Observed, Op, ResultBlock, Status};
+use crate::model::{Bundles, Desired, Failure, Handle, Journal, Observed, Op, ResultBlock, Status};
 use crate::ops;
-use crate::provider::{BuildRequest, Builder, Inventory, StateBackend, Store};
+use crate::provider::{
+    BuildFailure, BuildRequest, Builder, Conflict, Executor, Inventory, StateBackend, Store,
+};
 
 const PROBE_DEADLINE: Duration = Duration::from_secs(120);
 
 pub struct Converge<'a> {
     pub store: &'a dyn Store,
+    pub executor: &'a dyn Executor,
     pub builder: &'a dyn Builder,
     pub state: &'a dyn StateBackend,
     pub inventory: &'a dyn Inventory,
     pub config: &'a Config,
     pub github: &'a GitHub,
     pub tofu: &'a Tofu,
-    /// Scratch space; `<work>/<name>` holds what destroy needs later.
+    /// Scratch space: `<work>/<name>` holds a staging's checkouts and the
+    /// directory its stack is applied from.
     pub work: PathBuf,
+    /// Where build logs go.
+    pub logs: PathBuf,
 }
 
 fn fail(step: &str, message: impl ToString, excerpt: Option<String>) -> Failure {
@@ -104,7 +113,31 @@ pub(crate) fn record(
                 } else {
                     journal.lease.clone()
                 },
+                // A destroyed staging has no bundle left to name.
+                bundles: match block.status {
+                    Status::Destroyed => None,
+                    _ => journal.bundles.clone(),
+                },
                 ..journal
+            }))
+    })?;
+    Ok(written.is_some())
+}
+
+/// Changes the journal's bundle names while `me` holds the lease, whatever
+/// seq is desired (what is applied must be named); false if it does not.
+fn set_bundles(
+    store: &dyn Store,
+    me: &str,
+    name: &str,
+    change: impl Fn(&mut Bundles),
+) -> Result<bool> {
+    let written = ops::update(store, name, |current| {
+        Ok(current
+            .filter(|journal| journal.lease.as_ref().is_some_and(|l| l.execution == me))
+            .map(|mut journal| {
+                change(journal.bundles.get_or_insert_with(Bundles::default));
+                journal
             }))
     })?;
     Ok(written.is_some())
@@ -179,7 +212,14 @@ impl Converge<'_> {
             .join(&self.config.stack.path)
     }
 
-    /// Builds, applies and probes the composition pinned at admission.
+    /// Where the service modules are laid out: `svc/` beside the stack.
+    fn svc_dir(&self, name: &str) -> PathBuf {
+        let stack = self.stack_dir(name);
+        stack.parent().unwrap_or(&stack).join("svc")
+    }
+
+    /// Builds what the build index lacks, applies and probes the composition
+    /// pinned at admission.
     fn up(
         &self,
         name: &str,
@@ -195,34 +235,13 @@ impl Converge<'_> {
             .collect();
         let stack_sha = desired.stack.clone().unwrap_or_default();
 
-        let src = self.staging_dir(name).join("src");
-        let images = self.step(me, block, "build", |_| {
-            let mut images = BTreeMap::new();
-            for (service, spec) in &config.services {
-                let context = src.join(service);
-                checkout(self.github, &spec.repo, &refs[service], &context)
-                    .map_err(|e| fail("build", format!("{service}: {e:#}"), None))?;
-                let image = self
-                    .builder
-                    .build(&BuildRequest {
-                        context,
-                        dockerfile: spec.build.dockerfile.clone(),
-                        target: spec.build.target.clone(),
-                    })
-                    .map_err(|f| {
-                        fail(
-                            "build",
-                            format!("{service}: {}", f.message),
-                            Some(f.excerpt),
-                        )
-                    })?;
-                images.insert(service.clone(), image);
-            }
-            Ok(images)
+        let images = self.step(me, block, "build", |block| {
+            self.build(name, me, desired.seq, &refs, block)
         })?;
 
         let dir = self.stack_dir(name);
         let output = self.step(me, block, "apply", |_| {
+            let failed = |e: anyhow::Error| fail("apply", format!("{e:#}"), None);
             checkout(
                 self.github,
                 &config.stack.repo,
@@ -230,16 +249,24 @@ impl Converge<'_> {
                 &self.staging_dir(name).join("infra"),
             )
             .map_err(|e| fail("apply", format!("stack: {e:#}"), None))?;
-            let (backend, settings) = self
-                .state
-                .backend(name)
-                .map_err(|e| fail("apply", format!("{e:#}"), None))?;
+            self.lay_out_modules(name, &refs)
+                .map_err(|e| fail("apply", format!("modules: {e:#}"), None))?;
+            let (backend, settings) = self.state.backend(name).map_err(failed)?;
             let tfvars = json!({ "name": name, "images": images, "refs": refs });
             Tofu::prepare(&dir, &backend, &settings, &tfvars)
                 .map_err(|e| fail("apply", format!("prepare {}: {e}", dir.display()), None))?;
-            self.tofu
+            let digest = self.record_bundle(name, me, tfvars).map_err(failed)?;
+            let output = self
+                .tofu
                 .apply(&dir, &config.env)
-                .map_err(|f| fail("apply", f.message, Some(f.excerpt)))
+                .map_err(|f| fail("apply", f.message, Some(f.excerpt)))?;
+            set_bundles(self.store, me, name, |bundles| {
+                if bundles.pending.as_deref() == Some(digest.as_str()) {
+                    bundles.last_good = bundles.pending.take();
+                }
+            })
+            .map_err(failed)?;
+            Ok(output)
         })?;
         block.urls = serde_json::from_value(output["urls"].clone()).unwrap_or_default();
 
@@ -254,18 +281,164 @@ impl Converge<'_> {
         Ok(())
     }
 
-    fn down(&self, name: &str, me: &str, block: &mut ResultBlock) -> Result<(), Stop> {
-        let dir = self.stack_dir(name);
-        self.step(me, block, "destroy", |_| {
-            if dir.exists() {
-                self.tofu
-                    .destroy(&dir, &self.config.env)
-                    .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))?;
+    /// The image of every service: from the build index, or built under a
+    /// claim; notes in `block.builds` what this seq built and reused.
+    fn build(
+        &self,
+        name: &str,
+        me: &str,
+        seq: u64,
+        refs: &BTreeMap<String, String>,
+        block: &mut ResultBlock,
+    ) -> Result<BTreeMap<String, String>, Failure> {
+        let version = self
+            .builder
+            .version()
+            .map_err(|e| fail("build", format!("builder version: {e:#}"), None))?;
+        let index = Index {
+            store: self.store,
+            executor: self.executor,
+            logs: &self.logs,
+            me,
+            name,
+            seq,
+        };
+        let src = self.staging_dir(name).join("src");
+        let mut images = BTreeMap::new();
+        let mut builds = serde_json::Map::new();
+        for (service, spec) in &self.config.services {
+            let sha = &refs[service];
+            let tree = self
+                .github
+                .tree(&spec.repo, sha)
+                .map_err(|e| fail("build", format!("{service}: {e:#}"), None))?;
+            let key = build::key(
+                &tree,
+                &spec.build.dockerfile,
+                spec.build.target.as_deref(),
+                &version,
+            );
+            let context = src.join(service);
+            let image = index
+                .image(&key, |attempt, log| {
+                    checkout(self.github, &spec.repo, sha, &context).map_err(|e| BuildFailure {
+                        message: format!("fetch the context: {e:#}"),
+                        excerpt: String::new(),
+                    })?;
+                    self.builder.build(&BuildRequest {
+                        context: context.clone(),
+                        dockerfile: spec.build.dockerfile.clone(),
+                        target: spec.build.target.clone(),
+                        attempt: attempt.into(),
+                        log: log.into(),
+                    })
+                })
+                .map_err(|f| {
+                    fail(
+                        "build",
+                        format!("{service}: {}", f.message),
+                        Some(f.excerpt),
+                    )
+                })?;
+            builds.insert(service.clone(), image.report());
+            images.insert(service.clone(), image.digest);
+        }
+        block.builds = Some(Value::Object(builds));
+        Ok(images)
+    }
+
+    /// Lays out each service's module, from its repository at its pinned
+    /// SHA, at `svc/<service>` beside the stack.
+    fn lay_out_modules(&self, name: &str, refs: &BTreeMap<String, String>) -> Result<()> {
+        let svc = self.svc_dir(name);
+        for (service, spec) in &self.config.services {
+            let Some(module) = &spec.module else {
+                continue;
+            };
+            let fetched = self.staging_dir(name).join("modules").join(service);
+            checkout(self.github, &spec.repo, &refs[service], &fetched)?;
+            let from = fetched.join(module);
+            anyhow::ensure!(
+                from.is_dir(),
+                "{service}: {} has no module directory {module}",
+                spec.repo
+            );
+            let to = svc.join(service);
+            if to.exists() {
+                std::fs::remove_dir_all(&to)?;
             }
-            let left = self
-                .inventory
-                .labelled(name)
-                .map_err(|e| fail("destroy", format!("{e:#}"), None))?;
+            std::fs::create_dir_all(&svc)?;
+            std::fs::rename(&from, &to)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the bundle of the prepared stack to the Store and names it
+    /// pending in the journal, before apply; its digest.
+    fn record_bundle(&self, name: &str, me: &str, tfvars: Value) -> Result<String> {
+        let version = self
+            .tofu
+            .version()
+            .map_err(|f| anyhow::anyhow!("{}: {}", f.message, f.excerpt))?;
+        let meta = Meta {
+            iac: Iac {
+                binary: self.tofu.name(),
+                version,
+            },
+            tfvars,
+        };
+        let (bytes, digest) = bundle::pack(&self.stack_dir(name), &self.svc_dir(name), &meta)?;
+        match self.store.put(&bundle::key(name, &digest), &bytes, 0) {
+            Ok(_) => {}
+            // The same files were bundled before.
+            Err(e) if e.is::<Conflict>() => {}
+            Err(e) => return Err(e),
+        }
+        let pending = Some(digest.clone());
+        anyhow::ensure!(
+            set_bundles(self.store, me, name, |b| b.pending = pending.clone())?,
+            "the lease was lost"
+        );
+        Ok(digest)
+    }
+
+    /// Destroys from the pending bundle, else the last good one; without a
+    /// bundle, from the stack directory a staging of milestones 1–4 was
+    /// applied from; with neither (nothing was applied, or a destroy cut
+    /// short in its cleanup already deleted the bundle) it only verifies.
+    /// Then it verifies that the state is empty and nothing labelled
+    /// remains, and removes the work directory, every bundle and the state.
+    fn down(&self, name: &str, me: &str, block: &mut ResultBlock) -> Result<(), Stop> {
+        self.step(me, block, "destroy", |_| {
+            let failed = |e: anyhow::Error| fail("destroy", format!("{e:#}"), None);
+            let journal = ops::load(self.store, name).map_err(failed)?;
+            let source = journal
+                .and_then(|j| j.bundles)
+                .and_then(|b| b.source().map(String::from));
+            let legacy = self.stack_dir(name);
+            match source {
+                Some(digest) => match self
+                    .store
+                    .get(&bundle::key(name, &digest))
+                    .map_err(failed)?
+                {
+                    Some((bytes, _)) => self.destroy_bundle(name, &bytes)?,
+                    None => eprintln!("converge {name}: bundle {digest} is gone: verifying only"),
+                },
+                None if legacy.join(sandcastle_iac::BACKEND_FILE).exists() => self
+                    .tofu
+                    .destroy(&legacy, &self.config.env)
+                    .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))?,
+                None => eprintln!("converge {name}: nothing was applied: verifying only"),
+            }
+            if !self.state.empty(name).map_err(failed)? {
+                return Err(fail(
+                    "destroy",
+                    format!("the state of {name} still holds resources"),
+                    None,
+                ));
+            }
+            let left = self.inventory.labelled(name).map_err(failed)?;
             if !left.is_empty() {
                 return Err(fail(
                     "destroy",
@@ -281,11 +454,50 @@ impl Converge<'_> {
                     std::io::ErrorKind::NotFound => Ok(()),
                     _ => Err(e),
                 })
-                .map_err(|e| fail("destroy", format!("remove working files: {e}"), None))
+                .map_err(|e| fail("destroy", format!("remove working files: {e}"), None))?;
+            for key in self.store.list(&bundle::dir(name)).map_err(failed)? {
+                self.store.delete(&key).map_err(failed)?;
+            }
+            self.state.remove(name).map_err(failed)
         })?;
         block.urls.clear();
         block.status = Status::Destroyed;
         Ok(())
+    }
+
+    /// Unpacks a bundle into a fresh directory and destroys from it against
+    /// the staging's state, with the IaC version it was applied with.
+    fn destroy_bundle(&self, name: &str, bytes: &[u8]) -> Result<(), Failure> {
+        let failed = |e: anyhow::Error| fail("destroy", format!("bundle: {e:#}"), None);
+        let dir = self.staging_dir(name).join("destroy");
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(|e| failed(e.into()))?;
+        }
+        let meta = bundle::unpack(bytes, &dir).map_err(failed)?;
+        let version = self
+            .tofu
+            .version()
+            .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))?;
+        let here = Iac {
+            binary: self.tofu.name(),
+            version,
+        };
+        if meta.iac != here {
+            return Err(fail(
+                "destroy",
+                format!(
+                    "the bundle was applied with {} {}; this machine runs {} {}",
+                    meta.iac.binary, meta.iac.version, here.binary, here.version
+                ),
+                None,
+            ));
+        }
+        let stack = dir.join("stack");
+        let (backend, settings) = self.state.backend(name).map_err(failed)?;
+        Tofu::prepare(&stack, &backend, &settings, &meta.tfvars).map_err(|e| failed(e.into()))?;
+        self.tofu
+            .destroy(&stack, &self.config.env)
+            .map_err(|f| fail("destroy", f.message, Some(f.excerpt)))
     }
 }
 

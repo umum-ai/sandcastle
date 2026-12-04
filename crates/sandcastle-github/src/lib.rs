@@ -63,6 +63,18 @@ impl GitHub {
             .context("commit without sha")
     }
 
+    /// The SHA of a commit's root tree (`commit.tree.sha`), without its contents.
+    pub fn tree(&self, repo: &str, sha: &str) -> Result<String> {
+        let body = self.json(
+            &format!("/repos/{repo}/commits/{sha}"),
+            &format!("commit {sha} of {repo}"),
+        )?;
+        body["commit"]["tree"]["sha"]
+            .as_str()
+            .map(String::from)
+            .context("commit without commit.tree.sha")
+    }
+
     /// Unpacks the commit's tree into `dest`, which must not exist yet
     /// (GitHub's tarball holds one top directory; it becomes `dest`).
     pub fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> Result<()> {
