@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use reqwest::blocking::Client;
 use serde_json::{Value, json};
 
@@ -68,30 +69,44 @@ fn containers(key: &str, name: Option<&str>) -> Vec<String> {
 struct Stack {
     key: String,
     out: BTreeMap<String, String>,
-    /// The reconciler tick `serve` starts with (seconds); the stand's default if none.
-    tick: Option<u64>,
+    /// Variables every script of the stack gets (`SANDCASTLE_RECONCILE_EVERY`,
+    /// `SANDCASTLE_TTL`, `SANDCASTLE_BIN`).
+    vars: BTreeMap<String, String>,
 }
 
 impl Stack {
     /// A stack whose EPIC_ID is `t<pid>-<test>`.
     fn up(test: &str) -> Stack {
-        Stack::up_with(test, None)
+        Stack::up_vars(test, &[])
     }
 
     /// A stack whose `serve` runs a reconciler pass every `tick` seconds.
     fn up_with(test: &str, tick: Option<u64>) -> Stack {
+        let tick = tick.map(|tick| tick.to_string());
+        let vars: Vec<_> = tick
+            .iter()
+            .map(|tick| ("SANDCASTLE_RECONCILE_EVERY", tick.as_str()))
+            .collect();
+        Stack::up_vars(test, &vars)
+    }
+
+    /// A stack whose scripts get `vars`.
+    fn up_vars(test: &str, vars: &[(&str, &str)]) -> Stack {
         let key = format!("t{}-{test}", std::process::id());
         let mut stack = Stack {
             key,
             out: BTreeMap::new(),
-            tick,
+            vars: vars
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
         };
         stack.out = stack.script("stack-up.sh");
         stack
     }
 
-    /// Runs a script with only PATH, HOME, SHELL, TMPDIR, DOCKER_HOST, EPIC_ID
-    /// and EPIC_ROOT set; parses its `KEY=value` lines.
+    /// Runs a script with only PATH, HOME, SHELL, TMPDIR, DOCKER_HOST, EPIC_ID,
+    /// EPIC_ROOT and the stack's variables set; parses its `KEY=value` lines.
     fn run(&self, script: &str) -> std::process::Output {
         let root = root();
         let mut command = Command::new(root.join("scripts").join(script));
@@ -104,9 +119,7 @@ impl Stack {
             .env("TMPDIR", std::env::temp_dir())
             .env("EPIC_ID", &self.key)
             .env("EPIC_ROOT", &root);
-        if let Some(tick) = self.tick {
-            command.env("SANDCASTLE_RECONCILE_EVERY", tick.to_string());
-        }
+        command.envs(&self.vars);
         if let Ok(host) = std::env::var("DOCKER_HOST") {
             command.env("DOCKER_HOST", host);
         }
@@ -488,9 +501,13 @@ fn create_survives_a_serve_restart_and_destroy_removes_it() {
     for service in ["hello", "world"] {
         check_build(&stack, &block, service, "built");
     }
-    for later in ["basis", "digest", "approval", "expires_at"] {
+    for later in ["basis", "digest", "approval"] {
         assert_eq!(block.get(later), Some(&Value::Null), "{later}");
     }
+    assert!(
+        expires(&block) > Utc::now() + TimeDelta::hours(71),
+        "{block:#}"
+    );
     for phase in ["resolve", "build", "apply", "probe"] {
         assert!(block["phases"][phase].is_number(), "{phase}: {block:#}");
     }
@@ -893,6 +910,7 @@ fn parallel_stagings_are_listed_and_destroyed_independently() {
         json!({
             "name": block["name"], "seq": block["seq"],
             "status": block["status"], "composition": block["composition"],
+            "expires_at": block["expires_at"],
         })
     };
     assert_eq!(
@@ -933,15 +951,30 @@ fn a_destroyed_name_is_created_again() {
 fn a_milestone_1_journal_stays_usable() {
     let stack = Stack::up("legacy");
     let seq = stack.create("demo", &[]);
-    let block = stack.ready("demo", seq);
-    // The journal as milestone 1 wrote it: `{desired: {seq, op, overrides}, result}`.
+    let mut block = stack.ready("demo", seq);
+    // The journal as milestone 1 wrote it: `{desired: {seq, op, overrides}, result}`,
+    // the result's `expires_at` null.
+    block["expires_at"] = Value::Null;
     let old = json!({
         "desired": { "seq": seq, "op": "up", "overrides": {} },
         "result": block,
     });
     let journal = stack.data_dir().join("store/journal/demo");
+    let before = Utc::now();
     std::fs::write(&journal, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
 
+    // No receipt names its create: it expires one TTL (72h) after its first
+    // read, and keeps that expiry.
+    let first = stack.staging("demo");
+    let deadline = expires(&first);
+    let ttl = TimeDelta::hours(72);
+    assert!(
+        deadline >= before + ttl - TimeDelta::milliseconds(1),
+        "{first:#}"
+    );
+    assert!(deadline <= Utc::now() + ttl, "{first:#}");
+    block["expires_at"] = first["expires_at"].clone();
+    assert_eq!(first, block);
     assert_eq!(stack.staging("demo"), block);
     let waited = stack.wait_reply("demo", seq, 1);
     assert_eq!(
@@ -951,6 +984,7 @@ fn a_milestone_1_journal_stays_usable() {
     let listed = stack.list();
     assert_eq!(listed[0]["seq"], seq, "{listed:#}");
     assert_eq!(listed[0]["status"], "ready");
+    assert_eq!(listed[0]["expires_at"], block["expires_at"]);
 
     stack.destroy("demo", block["urls"]["hello"].as_str().unwrap());
     assert_eq!(stack.staging("demo")["seq"], seq + 1);
@@ -1992,4 +2026,488 @@ fn a_destroy_cut_short_after_its_cleanup_finishes_and_the_name_lives_again() {
     // A create followed at once by a destroy ends destroyed.
     stack.create("quick", &["world=yellow"]);
     stack.destroyed("quick");
+}
+
+/// A time as a record holds it (ISO 8601 UTC).
+fn time(value: &Value) -> DateTime<Utc> {
+    let text = value
+        .as_str()
+        .unwrap_or_else(|| panic!("not a time: {value}"));
+    assert!(text.ends_with('Z'), "{text}");
+    DateTime::parse_from_rfc3339(text)
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+/// A result block's (or list entry's) `expires_at`.
+fn expires(block: &Value) -> DateTime<Utc> {
+    time(&block["expires_at"])
+}
+
+/// A time as sandcastle writes it: milliseconds, `Z`.
+fn timestamp(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// The request id of the destroy queued for `name`'s expiry `block` shows.
+fn expiry_id(name: &str, block: &Value) -> String {
+    format!("expire-{name}-{}", expires(block).timestamp_millis())
+}
+
+/// The line a pass prints when it queues that destroy.
+fn expired_line(name: &str, block: &Value) -> String {
+    format!(
+        "expired {name} at {}: queued destroy, receipt {}",
+        block["expires_at"].as_str().unwrap(),
+        expiry_id(name, block)
+    )
+}
+
+/// The receipt of an expiry destroy: sandcastle's own, carrying its expiry.
+fn check_expiry_receipt(receipt: &Value, name: &str, seq: u64, expiry: &Value) {
+    assert_eq!(receipt["actor"], "sandcastle", "{receipt:#}");
+    assert_eq!(receipt["surface"], "reconciler", "{receipt:#}");
+    assert_eq!(receipt["op"], "down", "{receipt:#}");
+    assert_eq!(receipt["expiry"], *expiry, "{receipt:#}");
+    assert_eq!(receipt["handle"], json!({ "name": name, "seq": seq }));
+    assert_eq!(receipt["requested"], json!({}));
+}
+
+/// Expiry: the TTL of the stand, restarts of `serve` alone.
+impl Stack {
+    /// Restarts `serve` alone (`scripts/restart-serve.sh`) with the stack's
+    /// variables: same data, same instance key.
+    fn restart_serve(&mut self) {
+        self.out = self.script("restart-serve.sh");
+    }
+
+    /// Waits until the time `block` expires at has passed.
+    fn past(&self, block: &Value) {
+        let at = expires(block);
+        let secs = (at - Utc::now()).num_seconds().max(0) as u64 + 60;
+        until("the expiry to pass", secs, || {
+            (Utc::now() > at).then_some(())
+        });
+    }
+
+    /// Waits, with a deadline counted from `block`'s expiry, until the
+    /// reconciler admitted the destroy of that expiry; its seq.
+    fn expiry_seq(&self, name: &str, block: &Value) -> u64 {
+        let seq = block["seq"].as_u64().unwrap();
+        let secs = (expires(block) - Utc::now()).num_seconds().max(0) as u64 + 180;
+        until(&format!("the expiry destroy of {name}"), secs, || {
+            let now = self.try_call("get_staging", json!({ "name": name })).ok()?;
+            now["result"]["seq"].as_u64().filter(|now| *now > seq)
+        })
+    }
+
+    /// Adds (`Some`) or removes (`None`) the `TF_VAR_undestroyable` the
+    /// `undestroyable` stack needs in the config's `env`; each converge reads
+    /// the config when it starts.
+    fn undestroyable_var(&self, present: bool) {
+        let path = self.data_dir().join("config.yaml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let line = "  TF_VAR_undestroyable: \"yes\"\n";
+        let text = match present {
+            true => text.replacen("env:\n", &format!("env:\n{line}"), 1),
+            false => text.replacen(line, "", 1),
+        };
+        assert_eq!(text.contains(line), present, "{text}");
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text).unwrap();
+        std::fs::rename(tmp, path).unwrap();
+    }
+}
+
+#[test]
+fn expires_at_is_shown_moved_by_a_create_kept_over_a_ttl_change_and_null_once_destroyed() {
+    let mut stack = Stack::up_vars("expiry", &[("SANDCASTLE_TTL", "2h")]);
+    let ttl = TimeDelta::hours(2);
+    let before = Utc::now();
+    let first = stack.create("demo", &[]);
+    let after = Utc::now();
+    let block = stack.staging("demo");
+    let at = expires(&block);
+    assert!(at >= before + ttl - TimeDelta::milliseconds(1), "{block:#}");
+    assert!(at <= after + ttl, "{block:#}");
+    let waited = stack.wait_reply("demo", first, 1)["result"].clone();
+    assert_eq!(waited["expires_at"], block["expires_at"]);
+    assert_eq!(stack.list()[0]["expires_at"], block["expires_at"]);
+
+    // A second create moves it later.
+    let second = stack.create("demo", &["hello=feature"]);
+    let moved = stack.ready("demo", second);
+    assert!(expires(&moved) > at, "{moved:#}");
+    assert_eq!(stack.staging("demo")["expires_at"], moved["expires_at"]);
+    assert_eq!(stack.list()[0]["expires_at"], moved["expires_at"]);
+
+    // A new TTL, serve alone restarted: the live staging keeps its expiry,
+    // the next create gets the new TTL.
+    stack.vars.insert("SANDCASTLE_TTL".into(), "30m".into());
+    stack.restart_serve();
+    let config = std::fs::read_to_string(stack.data_dir().join("config.yaml")).unwrap();
+    assert!(
+        config.contains("limits: {stagings: 6, ttl: 30m}"),
+        "{config}"
+    );
+    assert_eq!(stack.staging("demo"), moved);
+    let before = Utc::now();
+    stack.create("next", &[]);
+    let after = Utc::now();
+    let next = stack.staging("next");
+    let ttl = TimeDelta::minutes(30);
+    assert!(expires(&next) >= before + ttl - TimeDelta::milliseconds(1));
+    assert!(expires(&next) <= after + ttl, "{next:#}");
+    let listed = stack.list();
+    assert_eq!(listed[0]["expires_at"], moved["expires_at"], "{listed:#}");
+    assert_eq!(listed[1]["expires_at"], next["expires_at"], "{listed:#}");
+
+    // Destroyed: no expiry.
+    let gone = stack.destroyed("demo");
+    assert_eq!(gone["expires_at"], Value::Null);
+    assert_eq!(stack.staging("demo")["expires_at"], Value::Null);
+    let listed = stack.list();
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed:#}");
+    assert_eq!(listed[0]["name"], "next");
+}
+
+#[test]
+fn an_expired_staging_is_destroyed_by_the_ticking_reconciler() {
+    let stack = Stack::up_vars(
+        "expire",
+        &[
+            ("SANDCASTLE_TTL", "90s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "2"),
+        ],
+    );
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    assert_eq!(stack.receipts().len(), 1);
+
+    // No call: the reconciler queues the destroy, which `wait` sees.
+    let destroy = stack.expiry_seq("demo", &block);
+    assert_eq!(destroy, seq + 1);
+    let destroyed = stack.wait("demo", destroy, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    assert_eq!(destroyed["expires_at"], Value::Null);
+    assert_eq!(stack.staging("demo"), destroyed);
+    stack.nothing_left("demo");
+    assert_eq!(answer(block["urls"]["hello"].as_str().unwrap()), None);
+    assert_eq!(stack.list(), json!([]));
+
+    let id = expiry_id("demo", &block);
+    let receipts = stack.receipts();
+    assert_eq!(receipts.len(), 2, "{receipts:?}");
+    assert!(receipts.contains(&id), "{receipts:?}");
+    let receipt = stack.receipt(&id, "done");
+    check_expiry_receipt(&receipt, "demo", destroy, &block["expires_at"]);
+    assert_eq!(stack.journal("demo")["desired"]["seq"], destroy);
+}
+
+#[test]
+fn on_a_long_tick_one_pass_queues_the_expired_staging_once() {
+    let stack = Stack::up_vars(
+        "expone",
+        &[
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+        ],
+    );
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    stack.past(&block);
+    assert_eq!(stack.staging("demo")["seq"], seq);
+
+    let out = stack.pass();
+    assert!(
+        out.lines().any(|line| line == expired_line("demo", &block)),
+        "{out}"
+    );
+    let again = stack.pass();
+    assert!(!again.contains("expired"), "{again}");
+    assert_eq!(stack.receipts().len(), 2);
+    let destroyed = stack.wait("demo", seq + 1, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    stack.nothing_left("demo");
+    let receipt = stack.receipt(&expiry_id("demo", &block), "done");
+    check_expiry_receipt(&receipt, "demo", seq + 1, &block["expires_at"]);
+    assert!(!stack.pass().contains("expired"));
+    assert_eq!(stack.staging("demo")["seq"], seq + 1);
+}
+
+#[test]
+fn concurrent_passes_queue_one_destroy_for_an_expiry() {
+    let stack = Stack::up_vars(
+        "exptwo",
+        &[
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+        ],
+    );
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    stack.past(&block);
+
+    let (one, two) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| stack.pass());
+        let two = scope.spawn(|| stack.pass());
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    let line = expired_line("demo", &block);
+    let queued = format!("{one}{two}").lines().filter(|l| *l == line).count();
+    assert_eq!(queued, 1, "{one}\n{two}");
+    assert_eq!(stack.receipts().len(), 2);
+    assert_eq!(stack.journal("demo")["desired"]["seq"], seq + 1);
+    let destroyed = stack.wait("demo", seq + 1, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    stack.nothing_left("demo");
+    assert_eq!(stack.receipts().len(), 2);
+}
+
+#[test]
+fn a_failed_expiry_destroy_is_not_queued_again_and_a_new_create_expires_again() {
+    let stack = Stack::up_vars(
+        "expfail",
+        &[
+            ("SANDCASTLE_TTL", "90s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "2"),
+        ],
+    );
+    // The `undestroyable` stack, its variable given for the create only.
+    stack.undestroyable_var(true);
+    let undestroyable = stack.sha_in(INFRA, "undestroyable");
+    stack.git_in(INFRA, &["update-ref", "refs/heads/main", &undestroyable]);
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    stack.undestroyable_var(false);
+
+    let destroy = stack.expiry_seq("demo", &block);
+    assert_eq!(destroy, seq + 1);
+    let failed = stack.wait("demo", destroy, 600);
+    assert_eq!(failed["status"], "failed", "{failed:#}");
+    assert_eq!(failed["seq"], destroy);
+    assert_eq!(failed["error"]["step"], "destroy", "{failed:#}");
+    let receipt = stack.receipt(&expiry_id("demo", &block), "done");
+    check_expiry_receipt(&receipt, "demo", destroy, &block["expires_at"]);
+
+    // Passes (on demand and the ticks between them) queue nothing more.
+    let receipts = stack.receipts();
+    for _ in 0..3 {
+        let out = stack.pass();
+        assert!(!out.contains("expired"), "{out}");
+    }
+    assert_eq!(stack.receipts(), receipts);
+    assert_eq!(stack.journal("demo")["desired"]["seq"], destroy);
+    assert_eq!(stack.staging("demo")["status"], "failed");
+
+    // A new create works, gets a new expiry and expires again.
+    stack.undestroyable_var(true);
+    let again = stack.create("demo", &[]);
+    let block = stack.ready("demo", again);
+    assert!(expires(&block) > expires(&failed), "{block:#}");
+    let destroy = stack.expiry_seq("demo", &block);
+    assert_eq!(destroy, again + 1);
+    let destroyed = stack.wait("demo", destroy, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    stack.nothing_left("demo");
+}
+
+#[test]
+fn a_create_during_a_held_expiry_destroy_wins_and_expires_again() {
+    let stack = Stack::up_vars(
+        "exphold",
+        &[
+            ("SANDCASTLE_TTL", "90s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "2"),
+        ],
+    );
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    stack.arm("destroy", "hold 1");
+    stack.hit("destroy", 1);
+    let destroy = stack.staging("demo")["seq"].as_u64().unwrap();
+    assert_eq!(destroy, seq + 1);
+
+    let create = stack.create("demo", &["hello=feature"]);
+    assert_eq!(create, destroy + 1);
+    stack.release("destroy");
+    let ready = stack.ready("demo", create);
+    assert!(expires(&ready) > expires(&block), "{ready:#}");
+    let receipt = stack.receipt(&expiry_id("demo", &block), "superseded");
+    check_expiry_receipt(&receipt, "demo", destroy, &block["expires_at"]);
+    assert_eq!(receipt["superseded_by"], create);
+
+    let again = stack.expiry_seq("demo", &ready);
+    assert_eq!(again, create + 1);
+    let destroyed = stack.wait("demo", again, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    stack.nothing_left("demo");
+}
+
+#[test]
+fn an_expiry_receipt_stuck_before_the_journal_is_rejected_after_a_create() {
+    let stack = Stack::up_vars(
+        "expstale",
+        &[
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+        ],
+    );
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    stack.past(&block);
+    let id = expiry_id("demo", &block);
+
+    // A pass stops between the expiry's receipt and the journal; a create wins.
+    stack.arm("receipt-journal", "hold 1");
+    let (create, ready) = std::thread::scope(|scope| {
+        let pass = scope.spawn(|| stack.reconcile());
+        let (pid, _) = stack.hit("receipt-journal", 1);
+        assert_eq!(stack.receipt(&id, "received")["handle"], Value::Null);
+        let create = stack.create("demo", &[]);
+        let ready = stack.ready("demo", create);
+        let killed = Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let (ok, _) = pass.join().unwrap();
+        assert!(!ok);
+        (create, ready)
+    });
+    assert_eq!(create, seq + 1);
+    assert!(expires(&ready) > expires(&block), "{ready:#}");
+
+    // A later pass resumes the receipt: refused, naming the expiry that changed.
+    let refusal = format!(
+        "the expiry {} of demo changed: expires_at is now {}",
+        block["expires_at"].as_str().unwrap(),
+        ready["expires_at"].as_str().unwrap()
+    );
+    let out = stack.pass();
+    assert!(
+        out.contains(&format!("resumed receipt {id}: refused: {refusal}")),
+        "{out}"
+    );
+    let receipt = stack.receipt(&id, "rejected");
+    assert_eq!(receipt["refusal"], refusal.as_str());
+    assert_eq!(receipt["actor"], "sandcastle");
+    assert_eq!(receipt["handle"], Value::Null);
+    assert_eq!(stack.ready("demo", create), ready);
+    assert_eq!(stack.journal("demo")["desired"]["seq"], create);
+    assert!(!stack.pass().contains("expired"));
+}
+
+#[test]
+fn an_expiry_destroy_in_the_journal_before_a_create_is_settled_superseded() {
+    let stack = Stack::up_vars(
+        "expswap",
+        &[
+            ("SANDCASTLE_TTL", "60s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "3600"),
+        ],
+    );
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    stack.past(&block);
+    let id = expiry_id("demo", &block);
+
+    // The expiry destroy entered the journal, its receipt not yet settled,
+    // when a create wins.
+    stack.arm("journal-receipt", "hold 1");
+    let (create, out) = std::thread::scope(|scope| {
+        let pass = scope.spawn(|| stack.pass());
+        stack.hit("journal-receipt", 1);
+        assert_eq!(stack.journal("demo")["desired"]["seq"], seq + 1);
+        let create = stack.create("demo", &["hello=feature"]);
+        stack.release("journal-receipt");
+        (create, pass.join().unwrap())
+    });
+    assert_eq!(create, seq + 2);
+    assert!(
+        out.contains(&format!("resumed receipt {id}: demo seq {}", seq + 1)),
+        "{out}"
+    );
+    let receipt = stack.receipt(&id, "superseded");
+    check_expiry_receipt(&receipt, "demo", seq + 1, &block["expires_at"]);
+    assert_eq!(receipt["superseded_by"], create);
+    let ready = stack.ready("demo", create);
+    assert!(expires(&ready) > expires(&block), "{ready:#}");
+    assert_eq!(stack.journal("demo")["desired"]["seq"], create);
+    assert_eq!(stack.receipts().len(), 3);
+    assert!(!stack.pass().contains("expired"));
+}
+
+/// The sandcastle of milestone 5 (commit 81196e0), built by
+/// `scripts/build-milestone-5.sh` into a directory it reuses.
+fn milestone_5_binary() -> String {
+    let root = root();
+    let mut command = Command::new(root.join("scripts/build-milestone-5.sh"));
+    command
+        .current_dir(&root)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap())
+        .env("HOME", std::env::var("HOME").unwrap());
+    for var in [
+        "XDG_CACHE_HOME",
+        "SANDCASTLE_M5_DIR",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+    ] {
+        if let Ok(value) = std::env::var(var) {
+            command.env(var, value);
+        }
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "build-milestone-5.sh failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+#[test]
+fn a_staging_of_milestone_5_expires_from_its_last_create_and_is_destroyed_by_this_build() {
+    let bin = milestone_5_binary();
+    let mut stack = Stack::up_vars(
+        "release",
+        &[
+            ("SANDCASTLE_BIN", &bin),
+            ("SANDCASTLE_TTL", "150s"),
+            ("SANDCASTLE_RECONCILE_EVERY", "2"),
+        ],
+    );
+    // Two creates admitted by milestone 5's serve: no expiry written.
+    for id in ["m5-first", "m5-second"] {
+        let handle = stack.call(
+            "create_staging",
+            json!({ "name": "demo", "request_id": id }),
+        );
+        stack.ready("demo", handle["seq"].as_u64().unwrap());
+    }
+    assert_eq!(stack.staging("demo")["expires_at"], Value::Null);
+    assert_eq!(stack.journal("demo")["expires_at"], Value::Null);
+    let issued = time(&stack.receipt("m5-second", "done")["issued_at"]);
+
+    // This build's serve on the same data and instance key.
+    stack.vars.remove("SANDCASTLE_BIN");
+    stack.restart_serve();
+    let block = stack.staging("demo");
+    assert_eq!(block["seq"], 2);
+    assert_eq!(
+        block["expires_at"],
+        timestamp(issued + TimeDelta::seconds(150)).as_str(),
+        "{block:#}"
+    );
+
+    let destroy = stack.expiry_seq("demo", &block);
+    assert_eq!(destroy, 3);
+    let destroyed = stack.wait("demo", destroy, 600);
+    assert_eq!(destroyed["status"], "destroyed", "{destroyed:#}");
+    stack.nothing_left("demo");
+    assert_eq!(stack.list(), json!([]));
+    let receipt = stack.receipt(&expiry_id("demo", &block), "done");
+    check_expiry_receipt(&receipt, "demo", destroy, &block["expires_at"]);
+    assert_eq!(stack.receipts().len(), 3);
 }

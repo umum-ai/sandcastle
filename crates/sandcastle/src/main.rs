@@ -119,10 +119,12 @@ enum Cmd {
         #[arg(long)]
         execution: String,
     },
-    /// Run one reconciler pass against a data directory: resume stuck
-    /// receipts, start an execution for every staging that needs one. Prints
-    /// what it started (`started <name> seq <seq> start <n>`) or `started
-    /// nothing`.
+    /// Run one reconciler pass against a data directory: queue the destroy
+    /// of every expired staging (once per expiry), resume stuck receipts,
+    /// start an execution for every staging that needs one. Prints each
+    /// expired staging it queued (`expired <name> at <expires_at>: queued
+    /// destroy, receipt <id>`), what it started (`started <name> seq <seq>
+    /// start <n>`) or `started nothing`.
     Reconcile {
         #[command(flatten)]
         instance: Instance,

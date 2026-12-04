@@ -16,8 +16,8 @@
 //! in `serve` or a pass resuming a receipt); `reserve-spawn` (between a
 //! start's reservation and its spawn, in whoever starts it); `claim-build`
 //! (a build key claimed in the build index, its build not yet submitted),
-//! `build`, `apply` (while the `buildx` or `tofu apply` child runs) and
-//! `probe` (converge).
+//! `build`, `apply`, `destroy` (while the `buildx`, `tofu apply` or `tofu
+//! destroy` child runs) and `probe` (converge).
 
 use std::path::Path;
 

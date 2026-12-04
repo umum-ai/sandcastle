@@ -250,3 +250,47 @@ the docker provider's `unable to list Docker images` for a `content digest`
 that is not found (the containerd image
 store fails a list while another build or stack-down loads or deletes an
 image on the shared daemon); any other apply failure is final at once.
+
+Agent choices from milestone 6, part 1, not yet confirmed by the owner:
+`limits.ttl` is a positive whole number and one unit of `s`, `m`, `h` or `d`
+(`90s`, `2m`, `72h`; at most `3650d`); anything else fails the config with
+an error naming `limits.ttl`; a config without `limits` (or `ttl`) gets
+`72h`; `limits.stagings` is parsed and read by nothing (milestone 8).
+`expires_at` is written like `issued_at` (ISO 8601 UTC with milliseconds,
+`Z`), so a legacy expiry is exactly `issued_at` + TTL. A create's admission
+time is that of its journal write; a destroy keeps the journal's
+`expires_at`; recording `destroyed` clears it (journal and result) in the
+same write; the result block mirrors the journal's value and reads fill it
+from the journal. The legacy rule as built: a journal with no `expires_at`
+whose observed status is not `destroyed` gets it, by a conditional write, on
+its first read by `get`, `wait`, `list_stagings` or a pass: the `issued_at`
+of the receipt of the highest seq in `receipts` (and `desired.receipt`) whose
+receipt is a create, plus the TTL, else now plus the TTL; a destroy admitted
+on an already destroyed staging (no expiry) falls under the same rule. The
+destroy of an expiry is a receipt with request id
+`expire-<name>-<expiry in ms since the epoch>`, written create-if-absent, so
+one expiry has one receipt whoever queues it; it has actor `sandcastle`,
+surface `reconciler`, op `down`, empty `requested` and `expiry` (the
+`expires_at` it was queued for; null on every other receipt, absent before
+milestone 6). Its existence is what "queued once per expiry" means (no
+journal marker), and a failed expiry destroy keeps its passed `expires_at`
+in the result. The check against the journal's expiry is part of
+admission's conditional journal write; a mismatch records the receipt
+`rejected` (also after its decision was recorded as `pinned`) with the
+refusal "the expiry <E> of <name> changed: expires_at is now <X or null>".
+A pass first queues expired stagings, then resumes `received` receipts, then
+starts executions; the pass that wrote the receipt prints `expired <name> at
+<E>: queued destroy, receipt <id>`. The kill point `destroy` (while the
+`tofu` destroy runs, like `apply`) is documented. The stand: `SANDCASTLE_TTL`
+(default `72h`) is written into a new `config.yaml` by `stack-up`;
+`scripts/restart-serve.sh` stops only `serve` (TERM, then KILL after 5 s),
+rewrites `limits.ttl` from `SANDCASTLE_TTL` when set, and starts `serve`
+again through `stack-up`; `SANDCASTLE_BIN` (an absolute path) makes
+`stack-up`, `restart-serve.sh` and `reconcile.sh` run that binary instead of
+building this checkout's; `scripts/build-milestone-5.sh` exports commit
+81196e0 with `git archive` and builds it (debug, `--locked`, through `mise
+x`) into `SANDCASTLE_M5_DIR` (default
+`~/.cache/sandcastle/milestone-5-81196e0`), reused once built. A failing
+expiry destroy is reproduced with the `undestroyable` stack and
+`TF_VAR_undestroyable` in the config's `env` for the create only (each
+converge reads `config.yaml` when it starts).

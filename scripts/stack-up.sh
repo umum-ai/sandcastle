@@ -6,15 +6,22 @@
 # SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR, SANDCASTLE_INSTANCE.
 # SANDCASTLE_RECONCILE_EVERY (seconds, default 3) is the reconciler tick of the
 # serve it starts; a serve already running keeps the tick it started with.
+# SANDCASTLE_TTL (default 72h) is the `limits.ttl` written into a new
+# config.yaml; an existing one is kept (scripts/restart-serve.sh changes it).
+# SANDCASTLE_BIN runs another sandcastle binary (e.g. the milestone-5 build of
+# scripts/build-milestone-5.sh) instead of building this checkout's.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/instance.sh"
 cd "$ROOT"
 
 log() { echo "stack-up: $*" >&2; }
-BIN="$ROOT/target/debug/sandcastle"
+TTL="${SANDCASTLE_TTL:-72h}"
+check_ttl "$TTL" || { log "SANDCASTLE_TTL=$TTL is not a duration like 90s, 2m, 72h or 3d"; exit 1; }
 
 # Tests do not go into the binary, so a newer test file is no reason to build.
-if [ ! -x "$BIN" ] || [ -n "$(find crates Cargo.toml Cargo.lock -name tests -prune -o -type f -newer "$BIN" -print -quit)" ]; then
+if [ -n "${SANDCASTLE_BIN:-}" ]; then
+  [ -x "$BIN" ] || { log "SANDCASTLE_BIN=$BIN is not an executable"; exit 1; }
+elif [ ! -x "$BIN" ] || [ -n "$(find crates Cargo.toml Cargo.lock -name tests -prune -o -type f -newer "$BIN" -print -quit)" ]; then
   log "building sandcastle"
   # Through mise, so the pinned toolchain builds it whatever cargo PATH finds first.
   if command -v mise >/dev/null; then
@@ -84,7 +91,7 @@ cloud:
   adapter: local
 iac: {binary: tofu, version: 1.13.11}
 allow: [sandcastle-dev]
-limits: {stagings: 6, ttl: 72h}
+limits: {stagings: 6, ttl: $TTL}
 repos: [sandcastle-fixtures/infra, sandcastle-fixtures/hello, sandcastle-fixtures/world]
 env:
   TF_VAR_instance: "$KEY"

@@ -10,7 +10,7 @@ edited in place (or straight back to the agent, failures included).
 Sandcastle is a Rust service and GitHub App you run yourself: this repository publishes the
 image, and each project installs its own instance in its own cloud account (Google Cloud first; the cloud is an adapter). Nothing runs on GitHub Actions minutes.
 
-Status: builds and bundles (roadmap milestone 5). The product requirements are in
+Status: expiry (roadmap milestone 6, part 1). The product requirements are in
 [docs/PRD.md](docs/PRD.md), the order of work in [docs/roadmap.md](docs/roadmap.md).
 
 ## Local instance
@@ -28,7 +28,8 @@ It prints `SANDCASTLE_REST_URL`, `SANDCASTLE_MCP_URL` (streamable HTTP MCP),
 `overrides: ["hello=<branch or SHA>", "world=<branch or SHA>"]`, `request_id`), `get_staging`,
 `wait_staging` (`name`, `seq`, `timeout` in seconds), `destroy_staging`,
 `list_stagings`. `get_staging` and `wait_staging` also answer `starts`: the
-executions started for the current seq.
+executions started for the current seq. Their result block, and each entry of
+`list_stagings`, carries `expires_at` (below).
 `EPIC_ID=mine ./scripts/stack-down.sh` removes the instance, its stagings and
 its data directory. Without `EPIC_ID` the key is `local`; an `EPIC_ID` outside
 `[a-z0-9][a-z0-9-]*` (40 characters at most) is stripped to those characters
@@ -104,6 +105,71 @@ Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   and no bundle of the staging; its journal, its receipts and the build index
   stay.
 
+### Expiry on the stand
+
+Every staging expires one TTL (`limits.ttl` of `config.yaml`: `72h`, `90s`,
+`2m`; units `s`, `m`, `h`, `d`) after its last admitted create:
+`get_staging`, `wait_staging` and `list_stagings` show it as `expires_at`
+(ISO 8601 UTC, milliseconds), `null` once destroyed. A create that updates a
+staging moves it later; a destroy leaves it. Below, `DATA` is the printed
+`SANDCASTLE_DATA_DIR`.
+
+- **A short TTL.** `SANDCASTLE_TTL=90s SANDCASTLE_RECONCILE_EVERY=3 EPIC_ID=mine
+  ./scripts/stack-up.sh` starts a stand whose `config.yaml` says `limits:
+  {stagings: 6, ttl: 90s}` (default `72h`). `stack-up` writes `config.yaml`
+  only when there is none.
+- **Expired, destroyed with no call.** A pass (`serve`'s tick, or
+  `./scripts/reconcile.sh`) queues the destroy of every staging that is not
+  destroyed and whose `expires_at` has passed, also one whose create still
+  converges (the create is superseded, as by any newer command): a command
+  like any other (a receipt, a new seq, the normal destroy path;
+  `wait_staging` on that seq sees it), once per expiry. Its receipt
+  `$DATA/store/receipts/expire-<name>-<ms>` (`<ms>`: the expiry in
+  milliseconds since the epoch) names `sandcastle` as `actor`, `reconciler`
+  as `surface` and the expiry it was queued for as `expiry`. The pass that
+  queued it prints `expired <name> at <expires_at>: queued destroy, receipt
+  <id>`; a later pass, a concurrent one or another `serve` queues nothing
+  more for that expiry. If that destroy fails, the staging stays `failed` on
+  its seq and is not queued again; a new create gives it a new expiry.
+- **Never by a stale expiry.** The destroy enters the journal only while the
+  journal still holds the expiry it was queued for. One whose pass stopped
+  before the journal and that is resumed after a create moved the expiry is
+  `rejected` with the refusal `the expiry <old> of <name> changed:
+  expires_at is now <new>`; one that entered the journal before the create
+  is settled `superseded` on its seq. A create while an expiry destroy runs
+  wins, as any newer command does.
+- **A new TTL** applies to the next create, never to a staging already live:
+  `SANDCASTLE_TTL=2m EPIC_ID=mine ./scripts/restart-serve.sh` rewrites
+  `limits.ttl` in `$DATA/config.yaml` and restarts only `serve` on the same
+  data and instance key (stagings, the fake GitHub and running converges
+  stay; the new `serve` answers at a new address, printed again).
+  `stack-down` is what removes the data.
+- **An expiry destroy that fails, reproducibly.** The `undestroyable` stack
+  needs `TF_VAR_undestroyable` on apply and on destroy; every converge reads
+  `config.yaml` (its `env`) when it starts, and destroy runs the recorded
+  bundle whatever became of the branch. Add the variable with
+  `sed -i 's/^env:$/env:\n  TF_VAR_undestroyable: "yes"/' "$DATA/config.yaml"`,
+  move the stack's `main` to `undestroyable` (see moving a fixture branch,
+  below), create the staging and wait for `ready`; then remove it with
+  `sed -i '/TF_VAR_undestroyable/d' "$DATA/config.yaml"` before the staging
+  expires: its expiry destroy ends `failed` and stays so. Add the variable
+  again before the next create: that create works, and its expiry destroys
+  it.
+- **Milestone 5 to this build.** `./scripts/build-milestone-5.sh` builds the
+  sandcastle of milestone 5 (commit 81196e0) outside this checkout, once,
+  into `~/.cache/sandcastle/milestone-5-81196e0` (`SANDCASTLE_M5_DIR`), and
+  prints its binary. `SANDCASTLE_BIN="$(./scripts/build-milestone-5.sh)"
+  SANDCASTLE_TTL=3m EPIC_ID=mine ./scripts/stack-up.sh` starts a stand on it
+  (`SANDCASTLE_BIN`, an absolute path, is the binary `stack-up`,
+  `restart-serve.sh` and `reconcile.sh` run); create a staging (twice, say),
+  then `EPIC_ID=mine ./scripts/restart-serve.sh` (no `SANDCASTLE_BIN`) swaps
+  its `serve` for this build on the same data. A journal written before
+  milestone 6 gets its expiry once, when this build first reads it: the
+  `issued_at` of the receipt of its last admitted create plus `limits.ttl`,
+  else (a milestone-1 journal, or no receipt names a create) the time of that
+  first read plus the TTL. It is then expired and destroyed like any other,
+  nothing of it left behind.
+
 ### Recovery on the stand
 
 Nothing has to act after a crash: a reconciler pass resumes commands stuck
@@ -122,7 +188,9 @@ printed `SANDCASTLE_DATA_DIR`.
   `sandcastle reconcile` against the stand's data, with the `tofu` and
   `buildx` paths a converge needs, so what it starts reaches `ready`. It
   prints `started <name> seq <seq> start <n>` for each execution it started
-  (and `resumed receipt …` lines), or `started nothing`.
+  (and `resumed receipt …` lines, and `expired <name> at <expires_at>: queued
+  destroy, receipt <id>` for each expired staging it queued), or `started
+  nothing`.
 - **A killed `serve`** (`kill -KILL "$(cat "$DATA/serve.pid")"`) comes back by
   running `stack-up` again with the same `EPIC_ID`: it starts `serve` on the
   same data, and the pass at its start resumes what was stuck. Running
@@ -157,7 +225,9 @@ printed `SANDCASTLE_DATA_DIR`.
   build index, its build not yet submitted: a converge killed there leaves a
   claim of a dead execution, which the next start needing the key takes
   over), `build` (while `buildx` builds), `apply`
-  (while `tofu apply` runs), `probe` (before the probes). A release build
+  (while `tofu apply` runs), `probe` (before the probes), `destroy` (while
+  the `tofu` destroy of a staging runs; a converge held there goes on with
+  the destroy when released). A release build
   ignores all of this: `./scripts/check-release-kill-points.sh` builds one and
   shows it contains no kill-point code.
 
