@@ -1162,7 +1162,7 @@ fn create_create_ends_ready_at_the_second() {
     let b = stack.create("demo", &["hello=feature"]);
     let block = stack.ready("demo", b);
     assert_eq!(block["composition"]["hello"]["sha"], feature.as_str());
-    assert_eq!(containers(stack.instance(), Some("demo")).len(), 2);
+    assert_eq!(containers(stack.instance(), Some("demo")).len(), 3);
     let waited = stack.wait_reply("demo", a, 1);
     assert_eq!(waited["superseded_by"], b);
     assert_eq!(waited["result"], block);
@@ -1225,7 +1225,7 @@ fn a_destroyed_name_is_created_again() {
     let waited = stack.wait_reply("demo", first, 1);
     assert_eq!(waited["superseded_by"], Value::Null);
     assert_eq!(waited["result"]["seq"], second);
-    assert_eq!(containers(stack.instance(), Some("demo")).len(), 2);
+    assert_eq!(containers(stack.instance(), Some("demo")).len(), 3);
 }
 
 #[test]
@@ -2120,6 +2120,7 @@ fn destroy_runs_the_bundle_whatever_became_of_branches_and_work_dirs() {
             "stack/main.tf",
             "stack/sandcastle.auto.tfvars.json",
             "svc/hello/main.tf",
+            "svc/page/main.tf",
             "svc/world/main.tf",
         ]
     );
@@ -2136,9 +2137,10 @@ fn destroy_runs_the_bundle_whatever_became_of_branches_and_work_dirs() {
         json!({
             "name": "demo",
             "images": { "hello": image("hello"), "world": image("world") },
-            "refs": { "hello": sha("hello"), "world": sha("world") },
+            "refs": { "hello": sha("hello"), "page": sha("page"), "world": sha("world") },
         })
     );
+    assert_eq!(meta["assets"], json!({ "page": image("page") }));
 
     // The branch it was created from is deleted.
     stack.git(&["branch", "-D", "doomed"]);
@@ -2254,7 +2256,7 @@ fn a_destroy_cut_short_after_its_cleanup_finishes_and_the_name_lives_again() {
         keys
     };
     let builds = index("builds");
-    assert_eq!(builds.len(), 2);
+    assert_eq!(builds.len(), 3);
 
     // As a destroy killed after deleting its bundles, before writing
     // `destroyed`, leaves it: the bundle named, its key gone but its value
@@ -3085,7 +3087,7 @@ fn a_converge_carrying_on_past_a_switch_of_the_release_source_uses_the_new_one()
         "the held execution carried on"
     );
     assert_eq!(stack.release_counts(), json!({}));
-    assert!(containers(stack.instance(), Some("demo")).len() == 2);
+    assert!(containers(stack.instance(), Some("demo")).len() == 3);
 }
 
 #[test]
@@ -3525,7 +3527,7 @@ fn with_its_version_unobtainable_a_destroy_fails_keeping_the_staging_until_it_is
     unreachable(&stack.failed_with("xx", seq));
     assert!(stack.staging("xx")["iac"].is_null(), "no IaC ran");
     assert_eq!(stack.staging("xx")["expires_at"], x_block["expires_at"]);
-    assert_eq!(containers(stack.instance(), Some("xx")).len(), 2);
+    assert_eq!(containers(stack.instance(), Some("xx")).len(), 3);
 
     // Kept across a restart without the variable; a pass of
     // `scripts/reconcile.sh` uses it for the expiry destroy of `y`.
@@ -3538,7 +3540,7 @@ fn with_its_version_unobtainable_a_destroy_fails_keeping_the_staging_until_it_is
     let block = stack.staging("yy");
     assert_eq!(block["expires_at"], y_block["expires_at"], "{block:#}");
     assert!(block["iac"].is_null(), "{block:#}");
-    assert_eq!(containers(stack.instance(), Some("yy")).len(), 2);
+    assert_eq!(containers(stack.instance(), Some("yy")).len(), 3);
     assert!(stack.cached().is_empty(), "{:?}", stack.cached());
     assert_eq!(stack.requests("1.12.13"), 2);
 
@@ -4008,7 +4010,9 @@ fn a_failed_asset_build_fails_at_build_and_is_attempted_again() {
                 .contains("missing.css")
         );
         logs.push(log);
-        assert_eq!(stack.build_logs(&key), logs, "attempt {attempt}");
+        let mut want = logs.clone();
+        want.sort();
+        assert_eq!(stack.build_logs(&key), want, "attempt {attempt}");
         let entry: Value = serde_json::from_slice(
             &std::fs::read(stack.data_dir().join("store/builds").join(&key)).unwrap(),
         )
@@ -4060,7 +4064,8 @@ fn a_recorded_artifact_missing_from_the_registry_fails_apply_and_destroy_naming_
         let message = block["error"]["message"].as_str().unwrap();
         assert!(message.contains(&gone), "{message}");
         assert!(message.contains("missing from the registry"), "{message}");
-        assert!(!stack.seq_logs(name, seq).contains("claimed build"));
+        let claimed = format!("claimed build {key}");
+        assert!(!stack.seq_logs(name, seq).contains(&claimed));
         block
     };
     let seq = stack.create("again", &["page=deleted"]);
