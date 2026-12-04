@@ -12,6 +12,8 @@ use reqwest::blocking::Client;
 use serde_json::{Value, json};
 
 const REPO: &str = "sandcastle-fixtures/hello";
+const WORLD: &str = "sandcastle-fixtures/world";
+const INFRA: &str = "sandcastle-fixtures/infra";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -277,7 +279,12 @@ impl Stack {
 
     /// Runs git on the fake GitHub's repository of the fixture `hello`.
     fn git(&self, args: &[&str]) {
-        let git_dir = self.data_dir().join("github").join(REPO).join(".git");
+        self.git_in(REPO, args);
+    }
+
+    /// Runs git on the fake GitHub's repository `repo`.
+    fn git_in(&self, repo: &str, args: &[&str]) {
+        let git_dir = self.data_dir().join("github").join(repo).join(".git");
         let status = Command::new("git")
             .arg(format!("--git-dir={}", git_dir.display()))
             .args(args)
@@ -287,35 +294,157 @@ impl Stack {
     }
 
     fn sha(&self, git_ref: &str) -> String {
+        self.sha_in(REPO, git_ref)
+    }
+
+    fn sha_in(&self, repo: &str, git_ref: &str) -> String {
         let url = format!(
-            "{}/repos/{REPO}/commits/{git_ref}",
+            "{}/repos/{repo}/commits/{git_ref}",
             self.get("SANDCASTLE_GITHUB_URL")
         );
         let body: Value = client().get(url).send().unwrap().json().unwrap();
         body["sha"].as_str().unwrap().to_string()
     }
 
-    /// Waits for `ready` and checks the URL answers the composition's SHA.
+    /// Waits for `ready` and checks that each service's URL answers its
+    /// SHA in the composition.
     fn ready(&self, name: &str, seq: u64) -> Value {
         let block = self.wait(name, seq, 600);
         assert_eq!(block["status"], "ready", "{block:#}");
         assert_eq!(block["seq"], seq);
-        let sha = block["composition"]["hello"]["sha"].as_str().unwrap();
-        let url = block["urls"]["hello"].as_str().unwrap();
-        assert_eq!(answer(url).as_deref(), Some(sha), "{url}");
+        let composition = block["composition"].as_object().unwrap();
+        assert_eq!(block["urls"].as_object().unwrap().len(), composition.len());
+        for (service, pin) in composition {
+            let sha = pin["sha"].as_str().unwrap();
+            let url = block["urls"][service].as_str().unwrap();
+            assert_eq!(answer(url).as_deref(), Some(sha), "{service}: {url}");
+        }
         block
     }
 
     /// Destroys a staging and checks that nothing of it is left.
     fn destroy(&self, name: &str, url: &str) {
+        self.destroyed(name);
+        assert_eq!(answer(url), None);
+    }
+
+    /// Destroys a staging, waits for `destroyed` and checks that nothing of
+    /// it is left; the result block.
+    fn destroyed(&self, name: &str) -> Value {
         let handle = self.call("destroy_staging", json!({ "name": name }));
         let seq = handle["seq"].as_u64().unwrap();
         let block = self.wait(name, seq, 600);
         assert_eq!(block["status"], "destroyed", "{block:#}");
         assert_eq!(self.staging(name)["status"], "destroyed");
-        assert_eq!(answer(url), None);
-        assert!(containers(self.instance(), Some(name)).is_empty());
+        self.nothing_left(name);
+        block
     }
+
+    /// Nothing of a destroyed staging remains: no labelled container, no
+    /// state, no working directory, no bundle; its journal says `destroyed`.
+    fn nothing_left(&self, name: &str) {
+        assert!(containers(self.instance(), Some(name)).is_empty());
+        let data = self.data_dir();
+        assert!(!data.join("state").join(name).exists(), "state of {name}");
+        assert!(!data.join("work").join(name).exists(), "work dir of {name}");
+        assert_eq!(
+            self.bundles(name),
+            Vec::<String>::new(),
+            "bundles of {name}"
+        );
+        let journal: Value =
+            serde_json::from_slice(&std::fs::read(data.join("store/journal").join(name)).unwrap())
+                .unwrap();
+        assert_eq!(journal["observed"]["status"], "destroyed");
+        assert_eq!(journal["bundles"], Value::Null, "{journal:#}");
+    }
+
+    /// The bundle keys of staging `name` in the store.
+    fn bundles(&self, name: &str) -> Vec<String> {
+        let dir = self.data_dir().join("store/bundles").join(name);
+        let mut keys: Vec<String> = match std::fs::read_dir(dir) {
+            Ok(entries) => entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|name| !name.contains('.'))
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        keys.sort();
+        keys
+    }
+
+    /// The build logs of build key `key`.
+    fn build_logs(&self, key: &str) -> Vec<String> {
+        let prefix = format!("build-{key}-");
+        let mut logs: Vec<String> = std::fs::read_dir(self.data_dir().join("logs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(&prefix)
+            })
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        logs.sort();
+        logs
+    }
+
+    /// The text of every converge log of staging `name`.
+    fn converge_logs(&self, name: &str) -> String {
+        let prefix = format!("converge-{name}-");
+        let mut text = String::new();
+        for entry in std::fs::read_dir(self.data_dir().join("logs")).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&prefix)
+            {
+                text.push_str(&std::fs::read_to_string(path).unwrap_or_default());
+            }
+        }
+        text
+    }
+
+    /// The journal of staging `name` as stored.
+    fn journal(&self, name: &str) -> Value {
+        let path = self.data_dir().join("store/journal").join(name);
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+}
+
+/// The build key a build log's name carries (`build-<key>-<attempt>.log`).
+fn key_of(log: &str) -> String {
+    let file = Path::new(log).file_name().unwrap().to_string_lossy();
+    file["build-".len().."build-".len() + 64].to_string()
+}
+
+/// Checks a service's entry in `builds`: `built` with its own build log
+/// holding the buildx output (the only build log of its key), or `reused`
+/// without a log. Its build key, when built.
+fn check_build(stack: &Stack, block: &Value, service: &str, status: &str) -> Option<String> {
+    let entry = &block["builds"][service];
+    assert_eq!(entry["status"], status, "{service}: {block:#}");
+    assert!(
+        entry["digest"].as_str().unwrap().starts_with("sha256:"),
+        "{block:#}"
+    );
+    if status == "reused" {
+        assert_eq!(entry["log"], Value::Null, "{block:#}");
+        return None;
+    }
+    let log = entry["log"].as_str().unwrap();
+    let key = key_of(log);
+    assert_eq!(stack.build_logs(&key), [log], "{service}");
+    let text = std::fs::read_to_string(log).unwrap();
+    assert!(
+        text.contains("naming to") || text.contains("DONE"),
+        "{text}"
+    );
+    Some(key)
 }
 
 impl Drop for Stack {
@@ -357,7 +486,10 @@ fn create_survives_a_serve_restart_and_destroy_removes_it() {
         json!({ "requested": "main", "sha": main })
     );
     assert_eq!(block["error"], Value::Null);
-    for later in ["basis", "digest", "builds", "approval", "expires_at"] {
+    for service in ["hello", "world"] {
+        check_build(&stack, &block, service, "built");
+    }
+    for later in ["basis", "digest", "approval", "expires_at"] {
         assert_eq!(block.get(later), Some(&Value::Null), "{later}");
     }
     for phase in ["resolve", "build", "apply", "probe"] {
@@ -408,6 +540,20 @@ fn a_broken_build_fails_with_an_excerpt() {
             .contains("fails on purpose"),
         "{error:#}"
     );
+
+    // No hit: the next create builds the key again, under a log of its own.
+    let message = error["message"].as_str().unwrap();
+    let log = message.rsplit("log ").next().unwrap();
+    let key = key_of(log);
+    assert_eq!(stack.build_logs(&key), [log]);
+    let index = stack.data_dir().join("store/builds").join(&key);
+    assert!(!index.exists(), "a failed build is in the index");
+    let again = stack.create("broken", &["hello=broken-build"]);
+    let block = stack.wait("broken", again, 600);
+    assert_eq!(block["status"], "failed", "{block:#}");
+    assert_eq!(block["error"]["step"], "build");
+    assert_eq!(stack.build_logs(&key).len(), 2);
+    assert!(!index.exists());
 }
 
 #[test]
@@ -714,7 +860,7 @@ fn create_create_ends_ready_at_the_second() {
     let b = stack.create("demo", &["hello=feature"]);
     let block = stack.ready("demo", b);
     assert_eq!(block["composition"]["hello"]["sha"], feature.as_str());
-    assert_eq!(containers(stack.instance(), Some("demo")).len(), 1);
+    assert_eq!(containers(stack.instance(), Some("demo")).len(), 2);
     let waited = stack.wait_reply("demo", a, 1);
     assert_eq!(waited["superseded_by"], b);
     assert_eq!(waited["result"], block);
@@ -776,7 +922,7 @@ fn a_destroyed_name_is_created_again() {
     let waited = stack.wait_reply("demo", first, 1);
     assert_eq!(waited["superseded_by"], Value::Null);
     assert_eq!(waited["result"]["seq"], second);
-    assert_eq!(containers(stack.instance(), Some("demo")).len(), 1);
+    assert_eq!(containers(stack.instance(), Some("demo")).len(), 2);
 }
 
 #[test]
@@ -1054,11 +1200,13 @@ fn an_apply_killed_with_its_group_ends_ready_or_with_the_name_in_use() {
             let error = &block["error"];
             assert_eq!(error["step"], "apply", "{block:#}");
             let text = format!("{} {}", error["message"], error["excerpt"]);
-            let name = format!("\"/sandcastle-{}.demo-hello\"", stack.instance());
-            assert!(
-                text.contains(&name) && text.contains("already in use"),
-                "{block:#}"
-            );
+            let named = ["hello", "world"].iter().any(|service| {
+                text.contains(&format!(
+                    "\"/sandcastle-{}.demo-{service}\"",
+                    stack.instance()
+                ))
+            });
+            assert!(named && text.contains("already in use"), "{block:#}");
         }
         _ => panic!("neither ready nor the name in use: {block:#}"),
     }
@@ -1071,8 +1219,12 @@ fn a_probe_killed_with_its_group_recovers() {
     let seq = stack.create("demo", &[]);
     let (converge, _) = stack.hit("probe", 1);
     gone(converge);
-    stack.ready("demo", seq);
+    let block = stack.ready("demo", seq);
     assert_eq!(stack.starts("demo"), 2);
+    // The restarted seq still shows what it built, with the original logs.
+    for service in ["hello", "world"] {
+        check_build(&stack, &block, service, "built");
+    }
 }
 
 #[test]
@@ -1267,9 +1419,10 @@ fn on_a_long_tick_a_command_or_a_reconcile_recovers_a_killed_converge() {
     stack.ready("demo", third);
     assert_eq!(stack.starts("demo"), 2);
 
-    // Two passes at once: exactly one starts it.
+    // Two passes at once: exactly one starts it. A branch not built yet,
+    // so the create reaches the build again.
     stack.arm("build", "kill 1");
-    let fourth = stack.create("demo", &[]);
+    let fourth = stack.create("demo", &["hello=blue"]);
     gone(stack.hit("build", 3).0);
     let (one, two) = std::thread::scope(|scope| {
         let one = scope.spawn(|| stack.pass());
@@ -1482,4 +1635,346 @@ fn a_milestone_2_journal_with_a_dead_lease_and_its_receipts_recover() {
     let up = stack.receipt("m2-up", "superseded");
     assert_eq!(up["handle"], json!({ "name": "demo", "seq": stuck }));
     stack.receipt("m2-next", "done");
+}
+
+/// The entries of a bundle (a gzipped tar) and its `bundle.json`.
+fn bundle_contents(path: &Path) -> (Vec<String>, Value) {
+    let list = Command::new("tar").arg("-tzf").arg(path).output().unwrap();
+    assert!(list.status.success());
+    let mut entries: Vec<String> = String::from_utf8(list.stdout)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    entries.sort();
+    let meta = Command::new("tar")
+        .arg("-xzOf")
+        .arg(path)
+        .arg("bundle.json")
+        .output()
+        .unwrap();
+    assert!(meta.status.success());
+    (entries, serde_json::from_slice(&meta.stdout).unwrap())
+}
+
+#[test]
+fn images_are_built_once_by_content_and_reused() {
+    let stack = Stack::up("index");
+    let seq = stack.create("first", &[]);
+    let first = stack.ready("first", seq);
+    check_build(&stack, &first, "hello", "built");
+    check_build(&stack, &first, "world", "built");
+    assert_eq!(
+        first["composition"]["world"],
+        json!({ "requested": "main", "sha": stack.sha_in(WORLD, "main") })
+    );
+
+    // Overriding one service to another tree builds only that one.
+    let seq = stack.create("first", &["world=feature"]);
+    let second = stack.ready("first", seq);
+    check_build(&stack, &second, "hello", "reused");
+    check_build(&stack, &second, "world", "built");
+    assert_eq!(second["builds"]["hello"], {
+        let mut reused = first["builds"]["hello"].clone();
+        reused["status"] = json!("reused");
+        reused["log"] = Value::Null;
+        reused
+    });
+    assert_ne!(
+        second["builds"]["world"]["digest"],
+        first["builds"]["world"]["digest"]
+    );
+    assert_eq!(
+        second["composition"]["world"]["sha"],
+        stack.sha_in(WORLD, "feature").as_str()
+    );
+
+    // Another staging with the same refs builds nothing.
+    let seq = stack.create("other", &["world=feature"]);
+    let other = stack.ready("other", seq);
+    check_build(&stack, &other, "hello", "reused");
+    check_build(&stack, &other, "world", "reused");
+
+    // A commit with the same tree under a new SHA builds nothing; its
+    // container reports the new SHA.
+    let empty = stack.sha("empty");
+    assert_ne!(empty, stack.sha("main"));
+    let seq = stack.create("empty", &["hello=empty"]);
+    let block = stack.ready("empty", seq);
+    assert_eq!(block["composition"]["hello"]["sha"], empty.as_str());
+    check_build(&stack, &block, "hello", "reused");
+    check_build(&stack, &block, "world", "reused");
+    assert_eq!(
+        block["builds"]["hello"]["digest"],
+        first["builds"]["hello"]["digest"]
+    );
+}
+
+#[test]
+fn concurrent_creates_needing_one_new_image_build_it_once() {
+    let stack = Stack::up("cold");
+    let (one, two) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| stack.create("one", &["world=red"]));
+        let two = scope.spawn(|| stack.create("two", &["world=red"]));
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    let one = stack.ready("one", one);
+    let two = stack.ready("two", two);
+    for service in ["hello", "world"] {
+        let (a, b) = (&one["builds"][service], &two["builds"][service]);
+        assert_eq!(a["digest"], b["digest"], "{service}");
+        let (built, reused) = if a["status"] == "built" {
+            (&one, &two)
+        } else {
+            (&two, &one)
+        };
+        check_build(&stack, built, service, "built");
+        check_build(&stack, reused, service, "reused");
+    }
+}
+
+#[test]
+fn a_kill_at_claim_build_is_taken_over_and_a_waiter_is_not_stuck() {
+    let stack = Stack::up("kclaim");
+    // Alone: the reconciler's start takes the dead claim over and builds.
+    stack.arm("claim-build", "kill 1");
+    let seq = stack.create("demo", &[]);
+    let (converge, child) = stack.hit("claim-build", 1);
+    assert_eq!(child, None);
+    gone(converge);
+    let block = stack.ready("demo", seq);
+    assert_eq!(stack.starts("demo"), 2);
+    check_build(&stack, &block, "hello", "built");
+    check_build(&stack, &block, "world", "built");
+
+    // Held there while a second staging waits on the claim, then killed.
+    stack.arm("claim-build", "hold 1");
+    let held = stack.create("held", &["world=green"]);
+    let (holder, _) = stack.hit("claim-build", 2);
+    let waiter = stack.create("waiter", &["world=green"]);
+    let line = until("the waiter to wait on the claim", 300, || {
+        let logs = stack.converge_logs("waiter");
+        let line = logs.lines().find(|l| l.contains("waiting for build"))?;
+        Some(line.to_string())
+    });
+    kill_group(holder);
+    let held = stack.ready("held", held);
+    let waiter = stack.ready("waiter", waiter);
+    assert_eq!(
+        held["builds"]["world"]["digest"],
+        waiter["builds"]["world"]["digest"]
+    );
+    let (built, reused) = if held["builds"]["world"]["status"] == "built" {
+        (&held, &waiter)
+    } else {
+        (&waiter, &held)
+    };
+    let key = check_build(&stack, built, "world", "built").unwrap();
+    check_build(&stack, reused, "world", "reused");
+    assert!(line.contains(&format!("waiting for build {key}")), "{line}");
+    for block in [&held, &waiter] {
+        check_build(&stack, block, "hello", "reused");
+    }
+}
+
+#[test]
+fn destroy_runs_the_bundle_whatever_became_of_branches_and_work_dirs() {
+    let mut stack = Stack::up("bundle");
+    let data = stack.data_dir();
+    stack.git(&["branch", "doomed", "feature"]);
+    let gone = stack.create("gone", &["hello=doomed"]);
+    let seq = stack.create("demo", &[]);
+    let gone = stack.ready("gone", gone);
+    let demo = stack.ready("demo", seq);
+
+    // The bundle: the stack and module files, the tfvars, the IaC identity.
+    let journal = stack.journal("demo");
+    assert_eq!(journal["bundles"]["pending"], Value::Null, "{journal:#}");
+    let digest = journal["bundles"]["last_good"].as_str().unwrap();
+    assert_eq!(stack.bundles("demo"), [digest]);
+    let (entries, meta) = bundle_contents(&data.join("store/bundles/demo").join(digest));
+    assert_eq!(
+        entries,
+        [
+            "bundle.json",
+            "stack/.terraform.lock.hcl",
+            "stack/main.tf",
+            "stack/sandcastle.auto.tfvars.json",
+            "svc/hello/main.tf",
+            "svc/world/main.tf",
+        ]
+    );
+    assert_eq!(meta["iac"]["binary"], "tofu");
+    let version = meta["iac"]["version"].as_str().unwrap();
+    assert!(
+        version.split('.').count() == 3 && version.starts_with(|c: char| c.is_ascii_digit()),
+        "{meta:#}"
+    );
+    let sha = |service: &str| demo["composition"][service]["sha"].clone();
+    let image = |service: &str| demo["builds"][service]["digest"].clone();
+    assert_eq!(
+        meta["tfvars"],
+        json!({
+            "name": "demo",
+            "images": { "hello": image("hello"), "world": image("world") },
+            "refs": { "hello": sha("hello"), "world": sha("world") },
+        })
+    );
+
+    // The branch it was created from is deleted.
+    stack.git(&["branch", "-D", "doomed"]);
+    stack.destroy("gone", gone["urls"]["hello"].as_str().unwrap());
+
+    // The stack's branch moves to a stack that cannot destroy it, its work
+    // directory goes, the fake GitHub stops.
+    let main = stack.sha_in(INFRA, "main");
+    let undestroyable = stack.sha_in(INFRA, "undestroyable");
+    stack.git_in(INFRA, &["update-ref", "refs/heads/main", &undestroyable]);
+    assert_eq!(stack.sha_in(INFRA, "main"), undestroyable);
+    std::fs::remove_dir_all(data.join("work/demo")).unwrap();
+    let github: u32 = std::fs::read_to_string(data.join("github.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    kill_group(github);
+    stack.destroy("demo", demo["urls"]["hello"].as_str().unwrap());
+    assert_eq!(answer(demo["urls"]["world"].as_str().unwrap()), None);
+
+    // GitHub back, the branch moved back: the same name is created again.
+    stack.kill_serve();
+    stack.restart();
+    stack.git_in(INFRA, &["update-ref", "refs/heads/main", &main]);
+    assert_eq!(stack.sha_in(INFRA, "main"), main);
+    let again = stack.create("demo", &[]);
+    stack.ready("demo", again);
+}
+
+#[test]
+fn a_module_failing_on_apply_is_destroyed_from_its_pending_bundle() {
+    let stack = Stack::up("applyfail");
+    let seq = stack.create("demo", &["world=apply-fails"]);
+    let block = stack.wait("demo", seq, 600);
+    assert_eq!(block["status"], "failed", "{block:#}");
+    assert_eq!(block["error"]["step"], "apply");
+    let excerpt = block["error"]["excerpt"].as_str().unwrap();
+    assert!(excerpt.contains("fails on purpose"), "{block:#}");
+    let world = format!("sandcastle-{}.demo-world", stack.instance());
+    assert!(containers(stack.instance(), Some("demo")).contains(&world));
+    let journal = stack.journal("demo");
+    assert_eq!(journal["bundles"]["last_good"], Value::Null, "{journal:#}");
+    let pending = journal["bundles"]["pending"].as_str().unwrap();
+    assert_eq!(stack.bundles("demo"), [pending]);
+
+    stack.destroyed("demo");
+    assert!(!stack.converge_logs("demo").contains("verifying only"));
+}
+
+#[test]
+fn a_staging_of_milestone_4_is_destroyed_from_its_work_dir() {
+    let mut stack = Stack::up("m4");
+    let data = stack.data_dir();
+    // The milestone-4 config, unchanged: one service, no `module`; the
+    // stack it applies is the one of that time.
+    let config = data.join("config.yaml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let old: String = text
+        .replace(", sandcastle-fixtures/world]", "]")
+        .replace("module: deploy, ", "")
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("world:"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert!(!old.contains("world") && !old.contains("module"), "{old}");
+    std::fs::write(&config, old).unwrap();
+    let one = stack.sha_in(INFRA, "one-service");
+    stack.git_in(INFRA, &["update-ref", "refs/heads/main", &one]);
+    stack.kill_serve();
+    stack.restart();
+
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    assert_eq!(block["urls"].as_object().unwrap().len(), 1, "{block:#}");
+    // As milestone 4 left it: no bundle, the prepared stack directory.
+    let mut journal = stack.journal("demo");
+    journal["bundles"] = Value::Null;
+    std::fs::write(
+        data.join("store/journal/demo"),
+        serde_json::to_vec_pretty(&journal).unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(data.join("store/bundles/demo")).unwrap();
+    let prepared = data.join("work/demo/infra/stack");
+    assert!(prepared.join("sandcastle_backend.tf.json").exists());
+    assert!(data.join("state/demo/terraform.tfstate").exists());
+
+    stack.destroy("demo", block["urls"]["hello"].as_str().unwrap());
+    assert!(!stack.converge_logs("demo").contains("verifying only"));
+}
+
+#[test]
+fn a_destroy_cut_short_after_its_cleanup_finishes_and_the_name_lives_again() {
+    let stack = Stack::up("cleanup");
+    let data = stack.data_dir();
+    let seq = stack.create("demo", &[]);
+    let block = stack.ready("demo", seq);
+    let bundles = stack.journal("demo")["bundles"].clone();
+    assert!(bundles["last_good"].is_string(), "{bundles:#}");
+    stack.destroy("demo", block["urls"]["hello"].as_str().unwrap());
+    let receipts = stack.receipts();
+    assert_eq!(receipts.len(), 2);
+    let index = |dir: &str| {
+        let mut keys: Vec<String> = std::fs::read_dir(data.join("store").join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.contains('.'))
+            .collect();
+        keys.sort();
+        keys
+    };
+    let builds = index("builds");
+    assert_eq!(builds.len(), 2);
+
+    // As a destroy killed after deleting its bundles, before writing
+    // `destroyed`, leaves it: the bundle named, gone, its execution dead.
+    let mut journal = stack.journal("demo");
+    let down = journal["desired"]["seq"].clone();
+    journal["observed"]["status"] = json!("converging");
+    journal["observed"]["step"] = json!("destroy");
+    journal["observed"]["starts"] = json!(1);
+    journal["bundles"] = bundles;
+    journal["lease"] = json!({ "execution": "dead-destroy", "reserved_ms": 1, "counted": down });
+    std::fs::write(
+        data.join("store/journal/demo"),
+        serde_json::to_vec_pretty(&journal).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stack.staging("demo")["status"], "converging");
+    stack.reaches("demo", "destroyed");
+    assert_eq!(stack.starts("demo"), 2);
+    stack.nothing_left("demo");
+    assert!(
+        stack
+            .converge_logs("demo")
+            .contains("is gone: verifying only")
+    );
+    assert_eq!(stack.receipts(), receipts);
+    assert_eq!(index("builds"), builds);
+
+    // The same name is created again.
+    let again = stack.create("demo", &[]);
+    let block = stack.ready("demo", again);
+    check_build(&stack, &block, "hello", "reused");
+    check_build(&stack, &block, "world", "reused");
+
+    // A staging that never applied is destroyed by verification alone.
+    let never = stack.create("never", &["hello=broken-build"]);
+    assert_eq!(stack.wait("never", never, 600)["status"], "failed");
+    assert!(stack.bundles("never").is_empty());
+    stack.destroyed("never");
+    assert!(stack.converge_logs("never").contains("nothing was applied"));
+
+    // A create followed at once by a destroy ends destroyed.
+    stack.create("quick", &["world=yellow"]);
+    stack.destroyed("quick");
 }
