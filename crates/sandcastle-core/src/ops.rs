@@ -574,8 +574,15 @@ impl Run<'_> {
     fn failure(&self, step: &str, e: &anyhow::Error) -> StagingError {
         let message = format!("{e:#}");
         let (output, excerpt) = match (e.downcast_ref::<ToolFailed>(), e.downcast_ref()) {
-            (Some(t), _) if !t.output.trim().is_empty() => (t.output.clone(), logs::excerpt(&t.output)),
-            (_, Some(ProbeFailed { excerpt, attempts, .. })) => (attempts.clone(), excerpt.clone()),
+            (Some(t), _) if !t.output.trim().is_empty() => {
+                (t.output.clone(), logs::excerpt(&t.output))
+            }
+            (
+                _,
+                Some(ProbeFailed {
+                    excerpt, attempts, ..
+                }),
+            ) => (attempts.clone(), excerpt.clone()),
             _ => (message.clone(), logs::excerpt(&message)),
         };
         let links = match self.keep(&output) {
@@ -755,17 +762,24 @@ impl Run<'_> {
                 answer = self.c.prober.get(&probe.url) => Some(answer),
             };
             let (last, body) = match attempt {
-                None => (format!("no answer within {}s", bound.as_secs()), String::new()),
+                None => (
+                    format!("no answer within {}s", bound.as_secs()),
+                    String::new(),
+                ),
                 Some(Ok(r)) if !probe.status.contains(&r.status) => {
                     (format!("status {}", r.status), r.body)
                 }
                 Some(Ok(r)) => match &probe.contains {
-                    Some(needle) if !r.body.contains(needle.as_str()) => {
-                        (format!("status {}, body without {needle:?}", r.status), r.body)
-                    }
+                    Some(needle) if !r.body.contains(needle.as_str()) => (
+                        format!("status {}, body without {needle:?}", r.status),
+                        r.body,
+                    ),
                     // an answer that arrives at or after the deadline is too late
                     _ if clock.now() < deadline => {
-                        attempts.push_str(&format!("{at} GET {}: status {}\n{}\n", probe.url, r.status, r.body));
+                        attempts.push_str(&format!(
+                            "{at} GET {}: status {}\n{}\n",
+                            probe.url, r.status, r.body
+                        ));
                         self.keep(&attempts)?;
                         return Ok(());
                     }
@@ -859,8 +873,12 @@ impl Run<'_> {
         // Both checks decide: an attempt that failed yet left nothing
         // behind still destroyed the staging.
         if !remains.is_empty() {
-            let failed = attempt.map_or(String::new(), |e| format!("; the IaC destroy failed: {e}"));
-            let message = format!("{name} is not destroyed; remaining {}{failed}", remains.join("; "));
+            let failed =
+                attempt.map_or(String::new(), |e| format!("; the IaC destroy failed: {e}"));
+            let message = format!(
+                "{name} is not destroyed; remaining {}{failed}",
+                remains.join("; ")
+            );
             return Err(match output {
                 Some(output) => ToolFailed { message, output }.into(),
                 None => anyhow::anyhow!(message),

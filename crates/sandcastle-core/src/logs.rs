@@ -113,7 +113,10 @@ mod tests {
         let head = "GET http://h/\nstatus 200, body without \"abc\"";
         assert_eq!(probe_excerpt(head, "ok"), format!("{head}\nok"));
         let e = probe_excerpt(head, &"page line\n".repeat(1000));
-        assert!(e.starts_with(head) && e.ends_with("[… body shortened]"), "{e}");
+        assert!(
+            e.starts_with(head) && e.ends_with("[… body shortened]"),
+            "{e}"
+        );
         assert!(e.lines().count() <= EXCERPT_LINES && e.len() <= EXCERPT_BYTES);
         let e = probe_excerpt(head, &"y".repeat(10_000));
         assert!(e.starts_with(head) && e.len() <= EXCERPT_BYTES);

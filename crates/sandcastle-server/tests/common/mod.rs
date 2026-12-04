@@ -500,7 +500,12 @@ pub struct FakeJobs {
 
 impl FakeJobs {
     pub fn jobs(&self) -> Vec<String> {
-        self.runs.lock().unwrap().iter().map(|r| r.0.clone()).collect()
+        self.runs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.0.clone())
+            .collect()
     }
 }
 
@@ -823,7 +828,11 @@ impl Harness {
             .get("content-type")
             .map_or(String::new(), |v| v.to_str().unwrap().to_owned());
         let body = response.into_body().collect().await.unwrap().to_bytes();
-        (status, content_type, String::from_utf8(body.to_vec()).unwrap())
+        (
+            status,
+            content_type,
+            String::from_utf8(body.to_vec()).unwrap(),
+        )
     }
 
     pub fn advance(&self, secs: u64) {

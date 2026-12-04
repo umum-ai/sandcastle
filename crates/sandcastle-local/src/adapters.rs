@@ -173,7 +173,13 @@ impl Jobs for DockerJobs {
     async fn run(&self, name: &str, job: &str) -> anyhow::Result<String> {
         // Only a container of this staging and instance: a stack cannot make
         // a job of another staging's container.
-        if !self.remnants().containers(name).await?.iter().any(|c| c == job) {
+        if !self
+            .remnants()
+            .containers(name)
+            .await?
+            .iter()
+            .any(|c| c == job)
+        {
             anyhow::bail!(
                 "migration job {job}: no container of that name labelled sandcastle={name}, sandcastle-instance={}",
                 self.instance
@@ -285,7 +291,8 @@ mod tests {
             if cmd.args[0] == "ps" {
                 return Ok(Output {
                     success: true,
-                    stdout: "sandcastle_epic-a_demo_hello_migrate\nsandcastle_epic-a_demo_web\n".into(),
+                    stdout: "sandcastle_epic-a_demo_hello_migrate\nsandcastle_epic-a_demo_web\n"
+                        .into(),
                     stderr: String::new(),
                 });
             }
@@ -319,11 +326,16 @@ mod tests {
         assert!(output.starts_with("EARLY-STDOUT\n") && output.ends_with("step\nLATE-STDERR\n"));
         let cmds = launcher.0.lock().unwrap();
         assert_eq!(cmds.len(), 2);
-        assert_eq!(cmds[0].args, DockerRemnants {
-            launcher: launcher.clone(),
-            binary: "docker".into(),
-            instance: "epic-a".into(),
-        }.command("demo").args);
+        assert_eq!(
+            cmds[0].args,
+            DockerRemnants {
+                launcher: launcher.clone(),
+                binary: "docker".into(),
+                instance: "epic-a".into(),
+            }
+            .command("demo")
+            .args
+        );
         assert_eq!(cmds[1].program, PathBuf::from("docker"));
         assert_eq!(cmds[1].args, ["start", "--attach", JOB]);
     }
@@ -341,7 +353,10 @@ mod tests {
     #[tokio::test]
     async fn a_job_without_its_labelled_container_is_not_started() {
         let (launcher, jobs) = jobs(true);
-        let e = jobs.run("demo", "sandcastle_epic-b_demo_hello_migrate").await.unwrap_err();
+        let e = jobs
+            .run("demo", "sandcastle_epic-b_demo_hello_migrate")
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("no container"), "{e}");
         assert_eq!(launcher.0.lock().unwrap().len(), 1);
     }

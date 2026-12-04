@@ -79,8 +79,7 @@ impl EventLog {
     fn bound(&mut self, limit: usize) {
         let mut total = self.to_vec().len();
         while total > limit {
-            if !matches!(self.events.get(1), Some(e) if matches!(e.what, What::Truncated { .. }))
-            {
+            if !matches!(self.events.get(1), Some(e) if matches!(e.what, What::Truncated { .. })) {
                 let at = self.events[0].at.clone();
                 let mark = Event {
                     at,
@@ -120,12 +119,7 @@ pub fn read(store: &dyn Store, name: &str, seq: u64) -> Result<Option<EventLog>,
 }
 
 /// Appends to the log of a seq, created if absent, with compare-and-swap.
-pub fn append(
-    store: &dyn Store,
-    name: &str,
-    seq: u64,
-    events: &[Event],
-) -> Result<(), StoreError> {
+pub fn append(store: &dyn Store, name: &str, seq: u64, events: &[Event]) -> Result<(), StoreError> {
     let key = events_key(name, seq);
     loop {
         let (generation, mut log) = match store.get(&key)? {

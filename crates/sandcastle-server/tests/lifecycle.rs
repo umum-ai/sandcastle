@@ -304,6 +304,11 @@ async fn expiry_destroys_a_staging_once_at_the_first_tick_past_expires_at() {
     let result = block(h.wait("demo", 2, 0).await.unwrap());
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
     assert!(h.docker.all().is_empty());
+    // the automatic down logged its run like any other
+    let logs = h.logs("demo", 2).await.unwrap();
+    let events = logs["events"].as_array().unwrap();
+    assert_eq!(events[0]["step"], "destroy");
+    assert_eq!(events.last().unwrap()["status"], "destroyed");
     for _ in 0..4 {
         h.tick().await;
     }

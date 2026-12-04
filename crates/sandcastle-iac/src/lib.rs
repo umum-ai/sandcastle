@@ -406,6 +406,16 @@ mod tests {
             assert!(failed.output.ends_with("exited immediately\nLATE-STDERR\n"));
             assert_eq!(failed.output.matches("progress").count(), 100);
         }
+        // a failing `output -json` keeps none of its output, only the runs'
+        let launcher = Arc::new(Recorder(Mutex::default(), Some("output")));
+        let data = tempfile::tempdir().unwrap();
+        let e = tofu(launcher.clone(), data.path())
+            .apply(&request())
+            .await
+            .unwrap_err();
+        let failed = e.downcast_ref::<ToolFailed>().unwrap();
+        assert_eq!(failed.message, "tofu output -json failed");
+        assert_eq!(failed.output, "tofu init ran\ntofu apply ran\n");
         // a failing init stops the run with init's output
         let launcher = Arc::new(Recorder(Mutex::default(), Some("init")));
         let data = tempfile::tempdir().unwrap();
