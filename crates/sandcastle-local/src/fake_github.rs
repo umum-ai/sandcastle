@@ -8,8 +8,11 @@
 //! - `GET /repos/{owner}/{repo}/branches/{branch}` → `{name, commit: {sha}}`
 //! - `GET /repos/{owner}/{repo}/commits/{ref}` → `{sha}`; a ref is a branch, a
 //!   full SHA or a unique prefix of 7+ characters; else 422
-//! - `GET /repos/{owner}/{repo}/tarball/{ref}` → the gzipped tar of the tree,
-//!   under the top directory `{owner}-{repo}-{sha7}/`
+//! - `GET /repos/{owner}/{repo}/tarball/{ref}` → 302 to
+//!   `/codeload/{owner}/{repo}/legacy.tar.gz/{ref}` for any ref of a known
+//!   repository, as GitHub redirects to its codeload host; that answers the
+//!   gzipped tar of the tree under the top directory `{owner}-{repo}-{sha7}/`,
+//!   or 404 for a ref that does not resolve
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 
@@ -124,6 +127,10 @@ pub fn router(repos: Repos) -> Router {
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
         .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
+        .route(
+            "/codeload/{owner}/{repo}/legacy.tar.gz/{reference}",
+            get(download),
+        )
         .with_state(Arc::new(repos))
 }
 
@@ -186,10 +193,18 @@ async fn tarball(
     State(repos): State<Arc<Repos>>,
     UrlPath((owner, repo, reference)): RepoRef,
 ) -> Response {
-    let full_name = format!("{owner}/{repo}");
-    if !repos.0.contains_key(&full_name) {
+    if !repos.0.contains_key(&format!("{owner}/{repo}")) {
         return not_found("Not Found");
     }
+    let location = format!("/codeload/{owner}/{repo}/legacy.tar.gz/{reference}");
+    (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+}
+
+async fn download(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, reference)): RepoRef,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
     let Some(b) = repos.find(&full_name, &reference) else {
         return not_found("Not Found");
     };
@@ -242,6 +257,14 @@ mod tests {
         )
     }
 
+    async fn redirect(path: &str) -> (StatusCode, String) {
+        let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+        let response = router(demo()).oneshot(request).await.unwrap();
+        let location = response.headers().get(header::LOCATION);
+        let location = location.map_or("", |l| l.to_str().unwrap()).to_owned();
+        (response.status(), location)
+    }
+
     async fn sha(path: &str) -> String {
         let (status, body) = get(path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
@@ -276,7 +299,17 @@ mod tests {
         );
         assert_eq!(get("/repos/demo/nope").await.0, StatusCode::NOT_FOUND);
 
-        let (status, body) = get(&format!("/repos/demo/hello/tarball/{main}")).await;
+        let (status, location) = redirect("/repos/demo/hello/tarball/nope").await;
+        assert_eq!(status, StatusCode::FOUND);
+        assert_eq!(get(&location).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get("/repos/demo/nope/tarball/main").await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        let (status, location) = redirect(&format!("/repos/demo/hello/tarball/{main}")).await;
+        assert_eq!(status, StatusCode::FOUND);
+        let (status, body) = get(&location).await;
         assert_eq!(status, StatusCode::OK);
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(body.as_slice()));
         let paths: Vec<String> = archive

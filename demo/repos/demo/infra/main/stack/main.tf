@@ -39,7 +39,8 @@ variable "host" {
 }
 
 resource "docker_container" "hello" {
-  name  = "sandcastle-${var.instance}-${var.name}-hello"
+  # `_` is in neither an instance key nor a staging name, so no two pairs meet.
+  name  = "sandcastle_${var.instance}_${var.name}_hello"
   image = var.images.hello
   env   = ["SANDCASTLE_SHA=${var.refs.hello}"]
 

@@ -48,6 +48,8 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("binding {listen}"))?;
+    // stack-up binds port 0 and reads the port the system chose from this line.
+    eprintln!("listening on {}", listener.local_addr()?);
     axum::serve(listener, router)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
