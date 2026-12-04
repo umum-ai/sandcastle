@@ -23,7 +23,8 @@ EPIC_ID=mine ./scripts/stack-up.sh    # builds if needed, starts in the backgrou
 
 It prints `SANDCASTLE_REST_URL`, `SANDCASTLE_MCP_URL` (streamable HTTP MCP),
 `SANDCASTLE_TOKEN` (the bearer token `/mcp` requires), `SANDCASTLE_GITHUB_URL`
-(the fake GitHub serving `fixtures/github`), `SANDCASTLE_DATA_DIR` and
+(the fake GitHub serving `fixtures/github`), `SANDCASTLE_REGISTRY_URL` (the
+stand's registry, below), `SANDCASTLE_DATA_DIR` and
 `SANDCASTLE_INSTANCE`. MCP tools: `create_staging` (`name`,
 `overrides: ["hello=<branch or SHA>", "world=<branch or SHA>"]`, `request_id`), `get_staging`,
 `wait_staging` (`name`, `seq`, `timeout` in seconds), `destroy_staging`,
@@ -41,6 +42,36 @@ key.
 A stand started before milestone 5 keeps its old one-service configuration
 (`stack-up` never rewrites `config.yaml`): recreate it with `stack-down.sh`
 then `stack-up.sh` (same `EPIC_ID`).
+
+### The stand's registry
+
+`stack-up` also runs the stand's own OCI registry: the container
+`sandcastle-registry-<key>` (`registry:2` pinned by digest, deletion
+enabled, a free port, label `sandcastle-instance=<key>` and no
+`sandcastle=<name>`, so no staging sees it), its storage the volume of the
+same name. It prints `SANDCASTLE_REGISTRY_URL` (`http://<host:port>`); the
+same `host:port` is in `$DATA/registry.addr`, where `serve`, `converge` and
+`reconcile` read it. Another `stack-up` with the same `EPIC_ID` keeps the
+registry and what it holds (a stopped one is started again); another
+`EPIC_ID` has its own; `stack-down` removes only its own, with its storage.
+
+```sh
+EPIC_ID=mine ./scripts/registry.sh list                   # <repository>@sha256:<hex>, untagged ones too
+EPIC_ID=mine ./scripts/registry.sh delete sha256:<hex>    # from every repository holding it
+```
+
+### An image-only stand
+
+`SANDCASTLE_ASSETS=none EPIC_ID=mine ./scripts/stack-up.sh` starts a stand
+without asset services: its `config.yaml` lists only `hello` and `world`, and
+the fake GitHub serves the stack of milestone 7 (branch `milestone-7` of
+`sandcastle-fixtures/infra`: no `assets` input) as that repository's `main`.
+So a milestone-7 binary runs on it unchanged:
+`SANDCASTLE_ASSETS=none SANDCASTLE_BIN="$(./scripts/build-milestone-7.sh)"
+EPIC_ID=mine ./scripts/stack-up.sh` (commit 67e0fe5, built once into
+`~/.cache/sandcastle/milestone-7-67e0fe5`, `SANDCASTLE_M7_DIR`). Like
+`SANDCASTLE_IAC_VERSION`, it applies to a new stand and is kept (in
+`$DATA/assets`).
 
 ### The fixtures
 
@@ -60,7 +91,8 @@ commit SHA the staging pinned for its service.
 - The stack (`sandcastle-fixtures/infra`, path `stack`), default `main`.
   `undestroyable` holds a stack no staging can be destroyed (or created)
   from: it needs a variable sandcastle never passes. `one-service` holds the
-  stack of milestone 4 (`hello` alone, no modules).
+  stack of milestone 4 (`hello` alone, no modules). `milestone-7` holds the
+  stack of milestone 7 (no `assets` input), the `main` of an image-only stand.
 
 ### Builds and bundles on the stand
 

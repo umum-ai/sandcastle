@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
 # Starts a local sandcastle instance in the background: the fake GitHub serving
-# fixtures/github, the fake OpenTofu release server and `sandcastle serve` with
-# the local adapter. Keyed by EPIC_ID (default key `local`); safe to run again.
+# fixtures/github, the fake OpenTofu release server, the stand's OCI registry
+# (a `registry:2` container) and `sandcastle serve` with the local adapter.
+# Keyed by EPIC_ID (default key `local`); safe to run again.
 # Prints, one per line: SANDCASTLE_REST_URL, SANDCASTLE_MCP_URL,
-# SANDCASTLE_TOKEN, SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
+# SANDCASTLE_TOKEN, SANDCASTLE_GITHUB_URL, SANDCASTLE_REGISTRY_URL (the stand's
+# registry, `http://<host:port>`; the same host:port is in $DATA/registry.addr,
+# where serve, converge and reconcile read it), SANDCASTLE_DATA_DIR,
 # SANDCASTLE_INSTANCE, SANDCASTLE_RELEASES_URL (the fake release server; absent
 # when SANDCASTLE_BIN has none) and SANDCASTLE_RELEASE_SOURCE (the base URL
 # serve and its converges download OpenTofu releases from).
+# The registry is the container `sandcastle-registry-<key>` (label
+# sandcastle-instance=<key>, never sandcastle=<name>), its storage the volume
+# of the same name; another start keeps both, stack-down.sh removes both.
+# scripts/registry.sh lists its artifacts and deletes one by digest.
+# SANDCASTLE_ASSETS=none starts an image-only stand: its config.yaml has only
+# the image services and the fake GitHub serves the `milestone-7` branch of
+# sandcastle-fixtures/infra as that repository's `main` (a stack with no
+# `assets` input), so a milestone-7 binary runs on it unchanged. Like
+# SANDCASTLE_IAC_VERSION it applies to a new stand; kept in $DATA/assets.
 # SANDCASTLE_RELEASE_SOURCE chooses that source when serve starts: `public`
 # (the default: the OpenTofu releases on GitHub), `fake` (the fake release
 # server), `unreachable` (a refused address) or an http(s) URL. It is kept in
@@ -36,6 +48,7 @@ SOURCE="${SANDCASTLE_RELEASE_SOURCE:-}"
   { log "SANDCASTLE_RELEASE_SOURCE=$SOURCE is not public, fake, unreachable or an http(s) URL"; exit 1; }
 IAC_VERSION="${SANDCASTLE_IAC_VERSION:-1.13.11}"
 check_yaml_value "$IAC_VERSION" || { log "SANDCASTLE_IAC_VERSION has a quote, backslash or control character"; exit 1; }
+case "${SANDCASTLE_ASSETS:-}" in "" | none) ;; *) log "SANDCASTLE_ASSETS=$SANDCASTLE_ASSETS is not none"; exit 1 ;; esac
 
 # Tests do not go into the binary, so a newer test file is no reason to build.
 if [ -n "${SANDCASTLE_BIN:-}" ]; then
@@ -58,6 +71,15 @@ SANDCASTLE_TOFU="${SANDCASTLE_TOFU:-$(tool tofu)}"
 SANDCASTLE_BUILDX="$(tool buildx)"
 
 mkdir -p "$DATA/logs"
+
+# The stand's kind (`assets`, the default, or `none`: image-only) is chosen
+# when its config.yaml is first written and kept.
+if [ ! -f "$DATA/config.yaml" ]; then
+  echo "${SANDCASTLE_ASSETS:-assets}" >"$DATA/assets"
+fi
+ASSETS="$(cat "$DATA/assets" 2>/dev/null || echo assets)"
+[ -z "${SANDCASTLE_ASSETS:-}" ] || [ "$SANDCASTLE_ASSETS" = "$ASSETS" ] ||
+  log "this stand is not image-only and stays so; stack-down.sh first"
 
 # Starts "$@" detached from this shell, its pid in $DATA/$name.pid.
 start() {
@@ -91,8 +113,19 @@ wait_answer() {
 }
 
 if ! ours "$DATA/github.pid"; then
+  FIXTURES="$ROOT/fixtures/github"
+  if [ "$ASSETS" = none ]; then
+    # Every fake GitHub (a milestone-7 one too) serves `main` as the default
+    # branch: an image-only stand serves a copy whose infra `main` is the
+    # milestone-7 stack (copied again at each start of the fake GitHub).
+    FIXTURES="$DATA/fixtures"
+    rm -rf "$FIXTURES"
+    cp -R "$ROOT/fixtures/github" "$FIXTURES"
+    rm -rf "$FIXTURES/sandcastle-fixtures/infra/main"
+    cp -R "$FIXTURES/sandcastle-fixtures/infra/milestone-7" "$FIXTURES/sandcastle-fixtures/infra/main"
+  fi
   log "starting the fake GitHub"
-  start github "$BIN" fake-github --data-dir "$DATA" --fixtures "$ROOT/fixtures/github"
+  start github "$BIN" fake-github --data-dir "$DATA" --fixtures "$FIXTURES"
 fi
 wait_answer github 200 /repos/sandcastle-fixtures/hello
 GITHUB_URL="http://$(cat "$DATA/github.addr")"
@@ -111,9 +144,51 @@ if [ ! -f "$DATA/token" ]; then
   (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$DATA/token")
 fi
 
+# Where ports the Docker daemon publishes answer from here; found once.
+if [ ! -s "$DATA/published-host" ]; then
+  "$BIN" published-host --instance "$KEY" >"$DATA/published-host.tmp"
+  mv "$DATA/published-host.tmp" "$DATA/published-host"
+fi
+HOST="$(cat "$DATA/published-host")"
+
+# The stand's OCI registry: deletion enabled, a free port, its storage in a
+# volume of its own. A stopped one is started again with its storage (and
+# may get another port: registry.addr is rewritten at every start).
+REGISTRY_IMAGE=registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+REGISTRY="sandcastle-registry-$KEY"
+case "$(docker inspect -f '{{.State.Running}}' "$REGISTRY" 2>/dev/null || true)" in
+  true) ;;
+  false)
+    log "starting the registry again"
+    docker start "$REGISTRY" >/dev/null
+    ;;
+  *)
+    log "starting the registry"
+    docker volume create --label "sandcastle-instance=$KEY" "$REGISTRY" >/dev/null
+    docker run -d --name "$REGISTRY" --label "sandcastle-instance=$KEY" \
+      -e REGISTRY_STORAGE_DELETE_ENABLED=true -v "$REGISTRY:/var/lib/registry" \
+      -p 0:5000 "$REGISTRY_IMAGE" >/dev/null
+    ;;
+esac
+PORT="$(docker port "$REGISTRY" 5000/tcp | head -n 1)"
+REGISTRY_ADDR="$HOST:${PORT##*:}"
+for i in $(seq 1 150); do
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://$REGISTRY_ADDR/v2/" || true)" = 200 ] && break
+  [ "$i" -lt 150 ] || { log "the registry does not answer at $REGISTRY_ADDR; see docker logs $REGISTRY"; exit 1; }
+  sleep 0.2
+done
+echo "$REGISTRY_ADDR" >"$DATA/registry.addr.tmp"
+mv "$DATA/registry.addr.tmp" "$DATA/registry.addr"
+
+# The default stand's asset services and their repositories, appended to
+# config.yaml's `services` (each led by a newline and two spaces) and
+# `repos` (each led by `, `); milestone 8 sets them unless the stand is
+# image-only (SANDCASTLE_ASSETS=none), which lists none.
+ASSET_REPOS=""
+ASSET_SERVICES=""
+
 if [ ! -f "$DATA/config.yaml" ]; then
   log "writing the configuration"
-  HOST="$("$BIN" published-host --instance "$KEY")"
   cat >"$DATA/config.yaml.tmp" <<EOF
 version: 1
 cloud:
@@ -121,14 +196,14 @@ cloud:
 $([ "$IAC_VERSION" = none ] || echo "iac: {binary: \"tofu\", version: \"$IAC_VERSION\"}")
 allow: [sandcastle-dev]
 limits: {stagings: 6, ttl: $TTL}
-repos: [sandcastle-fixtures/infra, sandcastle-fixtures/hello, sandcastle-fixtures/world]
+repos: [sandcastle-fixtures/infra, sandcastle-fixtures/hello, sandcastle-fixtures/world$ASSET_REPOS]
 env:
   TF_VAR_instance: "$KEY"
   TF_VAR_host: "$HOST"
 stack: {repo: sandcastle-fixtures/infra, path: stack}
 services:
   hello: {repo: sandcastle-fixtures/hello, module: deploy, build: {dockerfile: Dockerfile}}
-  world: {repo: sandcastle-fixtures/world, module: deploy, build: {dockerfile: Dockerfile}}
+  world: {repo: sandcastle-fixtures/world, module: deploy, build: {dockerfile: Dockerfile}}$ASSET_SERVICES
 roots: []
 EOF
   mv "$DATA/config.yaml.tmp" "$DATA/config.yaml"
@@ -162,6 +237,7 @@ echo "SANDCASTLE_REST_URL=$REST_URL"
 echo "SANDCASTLE_MCP_URL=$REST_URL/mcp"
 echo "SANDCASTLE_TOKEN=$(cat "$DATA/token")"
 echo "SANDCASTLE_GITHUB_URL=$GITHUB_URL"
+echo "SANDCASTLE_REGISTRY_URL=http://$REGISTRY_ADDR"
 echo "SANDCASTLE_DATA_DIR=$DATA"
 echo "SANDCASTLE_INSTANCE=$KEY"
 [ ! -f "$DATA/releases.addr" ] || echo "SANDCASTLE_RELEASES_URL=http://$(cat "$DATA/releases.addr")"

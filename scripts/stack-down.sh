@@ -3,7 +3,9 @@
 # everything it created: its processes (serve, the fake GitHub, the fake
 # release server, running
 # converge executions and their tofu/buildx children), the Docker containers
-# carrying its key, the image tags of its builds, and its data directory.
+# carrying its key (the stand's registry among them), the volumes carrying it
+# (the registry's storage), the image tags of its builds, and its data
+# directory.
 # Nothing of another key is touched.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/instance.sh"
@@ -53,7 +55,12 @@ containers="$(docker ps -aq --filter "label=sandcastle-instance=$KEY")"
 if [ -n "$containers" ]; then
   log "removing containers of $KEY"
   # shellcheck disable=SC2086
-  docker rm -f $containers >/dev/null
+  docker rm -f -v $containers >/dev/null
+fi
+volumes="$(docker volume ls -q --filter "label=sandcastle-instance=$KEY")"
+if [ -n "$volumes" ]; then
+  # shellcheck disable=SC2086
+  docker volume rm $volumes >/dev/null
 fi
 
 # The attempt tags of its builds: `sandcastle-build:<key>.<attempt>` (`.`

@@ -16,7 +16,8 @@
 //! checked before each use; `.tmp-*` are downloads in flight or cut short,
 //! never used),
 //! `serve.addr`, `github.addr` and `releases.addr` (where each listens, written
-//! once it answers).
+//! once it answers), `registry.addr` (`host:port` of the stand's OCI registry,
+//! rewritten by every `stack-up`; read at each use).
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};

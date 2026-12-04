@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the sandcastle of commit $1 outside this checkout, into directory $2,
-# and prints the absolute path of its binary: what build-milestone-5.sh and
-# build-milestone-6.sh run. The source is exported with `git archive` and
+# and prints the absolute path of its binary: what build-milestone-5.sh,
+# build-milestone-6.sh and build-milestone-7.sh run. The source is exported with `git archive` and
 # built (debug, `--locked`) into that directory, which later runs reuse: a
 # binary already there is not built again.
 set -euo pipefail

@@ -43,8 +43,23 @@ fn answer(url: &str) -> Option<String> {
         .then(|| response.text().unwrap())
 }
 
-/// Containers carrying an instance's key (and, if given, a staging's name).
+/// Containers carrying an instance's key (and, if given, a staging's name),
+/// but for the stand's own registry (`registry_container`).
 fn containers(key: &str, name: Option<&str>) -> Vec<String> {
+    let registry = registry_container(key);
+    stand_containers(key, name)
+        .into_iter()
+        .filter(|container| *container != registry)
+        .collect()
+}
+
+/// The name of the stand's registry container.
+fn registry_container(key: &str) -> String {
+    format!("sandcastle-registry-{key}")
+}
+
+/// Containers carrying an instance's key (and, if given, a staging's name).
+fn stand_containers(key: &str, name: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "ps".to_string(),
         "-a".into(),
@@ -108,9 +123,15 @@ impl Stack {
     /// Runs a script with only PATH, HOME, SHELL, TMPDIR, DOCKER_HOST, EPIC_ID,
     /// EPIC_ROOT and the stack's variables set; parses its `KEY=value` lines.
     fn run(&self, script: &str) -> std::process::Output {
+        self.run_args(script, &[])
+    }
+
+    /// `run` with arguments.
+    fn run_args(&self, script: &str, args: &[&str]) -> std::process::Output {
         let root = root();
         let mut command = Command::new(root.join("scripts").join(script));
         command
+            .args(args)
             .current_dir(&root)
             .env_clear()
             .env("PATH", std::env::var("PATH").unwrap())
@@ -654,6 +675,178 @@ fn distinct_epic_ids_share_no_data_dir_and_no_container_name() {
         let url = block["urls"]["hello"].as_str().unwrap();
         assert_eq!(answer(url).as_deref(), Some(sha), "{url}");
     }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let hex: String = Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
+/// Pushes a one-layer OCI artifact holding `content` to `repo` of the
+/// registry at `url`, by digest (untagged); its manifest's digest.
+fn push_artifact(url: &str, repo: &str, content: &[u8]) -> String {
+    let client = client();
+    let base = reqwest::Url::parse(url).unwrap();
+    for blob in [content, b"{}".as_slice()] {
+        let started = client
+            .post(base.join(&format!("/v2/{repo}/blobs/uploads/")).unwrap())
+            .send()
+            .unwrap();
+        assert_eq!(started.status(), 202);
+        let location = started.headers()["location"].to_str().unwrap();
+        let mut upload = base.join(location).unwrap();
+        upload
+            .query_pairs_mut()
+            .append_pair("digest", &sha256(blob));
+        let put = client
+            .put(upload)
+            .header("content-type", "application/octet-stream")
+            .body(blob.to_vec())
+            .send()
+            .unwrap();
+        assert_eq!(put.status(), 201);
+    }
+    let manifest = json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "artifactType": "application/vnd.sandcastle.test",
+        "config": { "mediaType": "application/vnd.oci.empty.v1+json",
+                    "digest": sha256(b"{}"), "size": 2 },
+        "layers": [{ "mediaType": "application/vnd.oci.image.layer.v1.tar",
+                     "digest": sha256(content), "size": content.len() }],
+    })
+    .to_string();
+    let digest = sha256(manifest.as_bytes());
+    let put = client
+        .put(
+            base.join(&format!("/v2/{repo}/manifests/{digest}"))
+                .unwrap(),
+        )
+        .header("content-type", "application/vnd.oci.image.manifest.v1+json")
+        .body(manifest)
+        .send()
+        .unwrap();
+    assert_eq!(put.status(), 201);
+    digest
+}
+
+/// The HTTP status of a GET of manifest `digest` of `repo` at `url`.
+fn manifest_status(url: &str, repo: &str, digest: &str) -> u16 {
+    client()
+        .get(format!("{url}/v2/{repo}/manifests/{digest}"))
+        .header("accept", "application/vnd.oci.image.manifest.v1+json")
+        .send()
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+fn docker_ok(args: &[&str]) -> bool {
+    Command::new("docker")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn each_stand_runs_a_registry_of_its_own() {
+    let first = Stack::up("reg");
+    let other = Stack::up("reg-other");
+    let url = first.get("SANDCASTLE_REGISTRY_URL").to_string();
+    let other_url = other.get("SANDCASTLE_REGISTRY_URL").to_string();
+    assert_ne!(url, other_url);
+    assert_eq!(answer(&format!("{url}/v2/")).as_deref(), Some("{}"));
+    let addr = std::fs::read_to_string(first.data_dir().join("registry.addr")).unwrap();
+    assert_eq!(format!("http://{}", addr.trim()), url);
+
+    // The instance's key, never a staging's name.
+    let name = registry_container(first.instance());
+    let labels = Command::new("docker")
+        .args(["inspect", "-f", "{{json .Config.Labels}}", &name])
+        .output()
+        .unwrap();
+    let labels: Value = serde_json::from_slice(&labels.stdout).unwrap();
+    assert_eq!(labels["sandcastle-instance"], first.instance());
+    assert_eq!(labels.get("sandcastle"), None);
+    assert!(stand_containers(first.instance(), None).contains(&name));
+
+    // Listed though untagged; in no other stand.
+    let list = |stack: &Stack| {
+        let out = stack.run_args("registry.sh", &["list"]);
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let digest = push_artifact(&url, "assets/page", b"a page");
+    assert_eq!(list(&first), format!("assets/page@{digest}\n"));
+    assert_eq!(list(&other), "");
+    assert_eq!(manifest_status(&other_url, "assets/page", &digest), 404);
+
+    // Another start keeps the registry, its address and what it holds.
+    assert_eq!(first.script("stack-up.sh"), first.out);
+    assert_eq!(list(&first), format!("assets/page@{digest}\n"));
+    assert_eq!(manifest_status(&url, "assets/page", &digest), 200);
+
+    // Deleted by digest: no longer listed nor pulled.
+    let delete = |digest: &str| first.run_args("registry.sh", &["delete", digest]);
+    let deleted = delete(&digest);
+    assert!(deleted.status.success(), "{deleted:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&deleted.stdout),
+        format!("assets/page@{digest}\n")
+    );
+    assert_eq!(list(&first), "");
+    assert_eq!(manifest_status(&url, "assets/page", &digest), 404);
+    assert!(!delete(&digest).status.success());
+
+    // stack-down removes the registry and its storage, not the other's.
+    let digest = push_artifact(&url, "assets/page", b"another page");
+    let theirs = push_artifact(&other_url, "assets/page", b"their page");
+    first.script("stack-down.sh");
+    assert!(!docker_ok(&["inspect", &name]));
+    assert!(!docker_ok(&["volume", "inspect", &name]));
+    assert_eq!(answer(&format!("{url}/v2/")), None);
+    assert_eq!(manifest_status(&other_url, "assets/page", &theirs), 200);
+    assert_ne!(digest, theirs);
+}
+
+#[test]
+fn an_image_only_stand_runs_the_milestone_7_build() {
+    let bin = earlier_binary("build-milestone-7.sh");
+    let stack = Stack::up_vars(
+        "image-only",
+        &[("SANDCASTLE_ASSETS", "none"), ("SANDCASTLE_BIN", &bin)],
+    );
+    let config = std::fs::read_to_string(stack.data_dir().join("config.yaml")).unwrap();
+    let services: Vec<&str> = config
+        .lines()
+        .skip_while(|line| *line != "services:")
+        .skip(1)
+        .take_while(|line| line.starts_with("  "))
+        .map(|line| line.trim_start().split(':').next().unwrap())
+        .collect();
+    assert_eq!(services, ["hello", "world"], "{config}");
+
+    // `main` of infra is the milestone-7 stack.
+    let tree = |git_ref: &str| {
+        let url = format!(
+            "{}/repos/{INFRA}/commits/{git_ref}",
+            stack.get("SANDCASTLE_GITHUB_URL")
+        );
+        let body: Value = client().get(url).send().unwrap().json().unwrap();
+        body["commit"]["tree"]["sha"].as_str().unwrap().to_string()
+    };
+    assert_eq!(tree("main"), tree("milestone-7"));
+
+    let seq = stack.create("demo", &[]);
+    stack.ready("demo", seq);
+    stack.destroyed("demo");
 }
 
 /// Every receipt field of milestone 2, and those of later milestones null.
@@ -2466,6 +2659,7 @@ fn earlier_binary(script: &str) -> String {
         "XDG_CACHE_HOME",
         "SANDCASTLE_M5_DIR",
         "SANDCASTLE_M6_DIR",
+        "SANDCASTLE_M7_DIR",
         "CARGO_HOME",
         "RUSTUP_HOME",
     ] {
