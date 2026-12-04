@@ -243,12 +243,15 @@ pub fn expire(store: &dyn Store, config: &Config, name: &str) -> Result<Option<S
 /// receipts stuck in `received`, oldest first, then starts an execution for
 /// every journal that needs work and has no live lease holder (or ends it
 /// `failed` after [`MAX_STARTS`] starts). Safe to run concurrently with
-/// commands and with other passes.
+/// commands and with other passes. `_expiry_retry` is the base of a failed
+/// expiry destroy's retry interval (`SANDCASTLE_EXPIRY_RETRY`), used from
+/// milestone 10, part 2.
 pub fn pass(
     store: &dyn Store,
     executor: &dyn Executor,
     github: &GitHub,
     config: &Config,
+    _expiry_retry: Duration,
 ) -> Result<Report> {
     let mut report = Report::default();
     for key in store.list("journal")? {
@@ -330,7 +333,14 @@ mod tests {
     use crate::provider::mem::{MemStore, Starts};
 
     fn run_pass(store: &MemStore, starts: &Starts) -> Vec<String> {
-        let report = pass(store, starts, &github(), &config()).unwrap();
+        let report = pass(
+            store,
+            starts,
+            &github(),
+            &config(),
+            Duration::from_secs(300),
+        )
+        .unwrap();
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         report.lines
     }

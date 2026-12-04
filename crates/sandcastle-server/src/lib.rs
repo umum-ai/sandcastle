@@ -55,6 +55,7 @@ impl App {
             self.executor.as_ref(),
             &github,
             &self.config,
+            self.expiry_retry,
         )
     }
 }
