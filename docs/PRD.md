@@ -183,7 +183,8 @@ expires_at: 2026-12-07T10:00:00Z
 `excerpt` is the end of the failing tool's output: at most 40 lines and 4 KiB
 (for a probe: the URL checked, the status and body it last got). `links` name
 the tool's full output. An events log (`events/<name>/<seq>`) is at most
-256 KiB.
+256 KiB: past that, step events in the middle are dropped with a mark, and the
+failure and the end of the run are always kept.
 
 ## 7. Architecture
 
@@ -231,8 +232,10 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
   failures with excerpts, links); `logs` reads it.
 - `logs/<name>/<seq>/<id>` — the full output of one tool run (build, IaC run,
   migration job, probe attempts) where the adapter has no log service of its
-  own (the local adapter): at most 1 MiB, the tail kept. `serve` serves it
-  read-only at the link that the events and the result block name.
+  own (the local adapter): at most 1 MiB, its first 256 KiB and its last
+  768 KiB with a mark where the middle was cut. `converge` records the link as
+  a path; `serve` serves it read-only there and prefixes its own base URL when
+  it answers.
 - `builds/<key>` — build index: artifact digest, build link.
 - `bundles/<digest>` — what re-apply and destroy need (§9.4).
 - `trust/<component-digest>`, `config/current` — in a separate, app-only area.
@@ -289,7 +292,7 @@ The core depends only on these traits; an adapter implements all of them.
 | `Secrets` | read a named secret | Secret Manager | env file |
 | `StateBackend` | backend config for a state prefix; read lock (id, generation); release lock by generation | `gcs` backend | `local` backend |
 | `Identity` | short-lived credentials for the IaC run and the builder | metadata server / ADC | none |
-| `Jobs` | run a migration job the stack declared, by name, to its end; exit status, output, log link | Cloud Run job executions | the stopped container the stack created under that name (`start = false`, labelled), started and awaited |
+| `Jobs` | run a migration job the stack declared, by name, to its end; exit status, output, log link | decided with the GCP adapter | the container the stack created under that name, stopped (`start = false`, `must_run = false`, both labels), started and awaited |
 
 Scheduling (the 5-minute tick) and the service deployment belong to the
 adapter's bootstrap module, not to a trait. A new adapter (e.g. AWS: S3 with
@@ -424,9 +427,10 @@ Identity is a GitHub account everywhere.
     refresh tokens for the interactive flow; the account is re-checked against
     `allow` / approvers on every request.
 
-Until the OAuth server exists (roadmap milestone 7), a link to a tool's full
-output is a capability URL: served without a bearer, it carries an unguessable
-random id and shows that one output and nothing else.
+On the local adapter, a link to a tool's full output is a capability URL:
+served without a bearer, it carries an unguessable random id and shows that
+one output and nothing else. How links are protected beyond that is decided
+with authentication (roadmap milestone 7).
 
 ### 11.3 Identities (GCP adapter)
 
