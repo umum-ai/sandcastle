@@ -68,16 +68,24 @@ the provider traits of §8), `sandcastle-github` (everything GitHub),
   PRD §9.1 references it. Destroy unpacks the pending bundle, else the last
   good one, into a fresh directory and runs it against the staging's state; it never reads
   the current branches or a working directory, except for a journal written
-  before bundles existed. It runs the IaC version the bundle names and fails
-  rather than run another one (until milestone 6, part 2).
-- IaC versions (PRD §9.2, milestone 6, part 2 — not yet built): an apply runs
-  the configuration's `iac` (only `tofu`), a destroy the version its bundle
-  recorded, never the one configured now. The instance is given one `tofu`
-  binary (`SANDCASTLE_TOFU`); any other version is downloaded once from the
-  official OpenTofu releases, verified against that release's published
-  SHA-256 checksums, and cached. Nothing unverified runs: a cached binary is
-  verified again before each use, and a failed download, a checksum mismatch
-  or a corrupted cache fails the step with an error that names the version.
+  before bundles existed. It runs the IaC binary and version the bundle names
+  (obtained as below when it is not the instance's own), never another one.
+- IaC versions (PRD §9.2, milestone 7): an apply runs the `iac` of the
+  configuration as read for the up command being applied (only `tofu`), a
+  destroy the version its bundle recorded, never the one configured now; a
+  destroy does not depend on the configured `iac` being valid. The instance is
+  given one `tofu` binary (`SANDCASTLE_TOFU`); no `iac`, or that binary's own
+  version, runs it with no download. Any other version is downloaded from the
+  instance's release source (the official OpenTofu releases unless the instance
+  names another, e.g. a mirror or a test's local server; one value per instance,
+  kept by the instance so every process of it uses the same), its archive
+  verified against that release's published SHA-256 checksums before anything
+  of it is unpacked or run, and cached, published only once verified, with the
+  SHA-256 of the extracted binary beside it. Nothing unverified runs: a cached
+  binary is verified against that record before each use (also before asking
+  it its version), and a failed download, a checksum mismatch or a corrupted
+  cache fails the step with an error that names the version and the cause;
+  no other version is run instead.
 - Expiry (PRD §6.6, §7.5, milestone 6, part 1): every admitted create sets the
   journal's `expires_at` to its admission time plus `limits.ttl` read then (a
   later TTL change moves no live staging); the result block carries it
