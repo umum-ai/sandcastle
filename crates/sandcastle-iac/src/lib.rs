@@ -1,5 +1,7 @@
 //! Running OpenTofu on a prepared working directory.
 
+pub mod fake;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -19,6 +21,35 @@ pub struct Tofu {
     /// Called with the subcommand (`init`, `apply`, …) and the pid of each
     /// tofu child once it runs, before it is waited for.
     spawned: fn(&str, u32),
+}
+
+/// The default release source of an instance: the public OpenTofu releases.
+/// A source is a base URL; a release's files are `<base>/v<version>/<file>`.
+pub const PUBLIC_RELEASES: &str = "https://github.com/opentofu/opentofu/releases/download";
+
+/// The release platform of this machine as OpenTofu names it (`linux_arm64`).
+pub fn platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        arch => arch,
+    };
+    format!("{os}_{arch}")
+}
+
+/// The archive of release `version` for this platform: `tofu_<V>_<platform>.tar.gz`.
+pub fn archive_name(version: &str) -> String {
+    format!("tofu_{version}_{}.tar.gz", platform())
+}
+
+/// The checksum file of release `version`: `tofu_<V>_SHA256SUMS`.
+pub fn sums_name(version: &str) -> String {
+    format!("tofu_{version}_SHA256SUMS")
 }
 
 /// The backend file [`Tofu::prepare`] writes into a stack directory.

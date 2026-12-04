@@ -1,9 +1,21 @@
 #!/usr/bin/env bash
 # Starts a local sandcastle instance in the background: the fake GitHub serving
-# fixtures/github and `sandcastle serve` with the local adapter. Keyed by
-# EPIC_ID (default key `local`); safe to run again. Prints, one per line:
-# SANDCASTLE_REST_URL, SANDCASTLE_MCP_URL, SANDCASTLE_TOKEN,
-# SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR, SANDCASTLE_INSTANCE.
+# fixtures/github, the fake OpenTofu release server and `sandcastle serve` with
+# the local adapter. Keyed by EPIC_ID (default key `local`); safe to run again.
+# Prints, one per line: SANDCASTLE_REST_URL, SANDCASTLE_MCP_URL,
+# SANDCASTLE_TOKEN, SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
+# SANDCASTLE_INSTANCE, SANDCASTLE_RELEASES_URL (the fake release server; absent
+# when SANDCASTLE_BIN has none) and SANDCASTLE_RELEASE_SOURCE (the base URL
+# serve and its converges download OpenTofu releases from).
+# SANDCASTLE_RELEASE_SOURCE chooses that source when serve starts: `public`
+# (the default: the OpenTofu releases on GitHub), `fake` (the fake release
+# server), `unreachable` (a refused address) or an http(s) URL. It is kept in
+# $DATA/release-source; unset, a later start keeps it; a serve already running
+# keeps its own (scripts/restart-serve.sh switches it). The fake release server
+# serves synthetic releases (`9.9.8-synthetic`, `9.9.9-mismatch`) and the real
+# assets under SANDCASTLE_TOFU_RELEASES_DIR (scripts/fetch-tofu-release.sh).
+# SANDCASTLE_IAC_VERSION (default 1.13.11, `none`: no `iac` key) is the
+# `iac.version` of a new config.yaml (scripts/set-iac.sh changes it).
 # SANDCASTLE_RECONCILE_EVERY (seconds, default 3) is the reconciler tick of the
 # serve it starts; a serve already running keeps the tick it started with.
 # SANDCASTLE_TTL (default 72h) is the `limits.ttl` written into a new
@@ -17,6 +29,11 @@ cd "$ROOT"
 log() { echo "stack-up: $*" >&2; }
 TTL="${SANDCASTLE_TTL:-72h}"
 check_ttl "$TTL" || { log "SANDCASTLE_TTL=$TTL is not a duration like 90s, 2m, 72h or 3d"; exit 1; }
+SOURCE="${SANDCASTLE_RELEASE_SOURCE:-}"
+[ -z "$SOURCE" ] || check_release_source "$SOURCE" ||
+  { log "SANDCASTLE_RELEASE_SOURCE=$SOURCE is not public, fake, unreachable or an http(s) URL"; exit 1; }
+IAC_VERSION="${SANDCASTLE_IAC_VERSION:-1.13.11}"
+printf '%s' "$IAC_VERSION" | grep -Eqx '[^"\\[:cntrl:]]*' || { log "SANDCASTLE_IAC_VERSION has a quote, backslash or control character"; exit 1; }
 
 # Tests do not go into the binary, so a newer test file is no reason to build.
 if [ -n "${SANDCASTLE_BIN:-}" ]; then
@@ -78,6 +95,15 @@ fi
 wait_answer github 200 /repos/sandcastle-fixtures/hello
 GITHUB_URL="http://$(cat "$DATA/github.addr")"
 
+# A binary of an earlier milestone (SANDCASTLE_BIN) has no fake release server.
+if "$BIN" fake-releases --help >/dev/null 2>&1; then
+  if ! ours "$DATA/releases.pid"; then
+    log "starting the fake release server"
+    start releases "$BIN" fake-releases --data-dir "$DATA" --releases "$TOFU_RELEASES_DIR"
+  fi
+  wait_answer releases 200 /counts
+fi
+
 if [ ! -f "$DATA/token" ]; then
   (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$DATA/token")
 fi
@@ -89,7 +115,7 @@ if [ ! -f "$DATA/config.yaml" ]; then
 version: 1
 cloud:
   adapter: local
-iac: {binary: tofu, version: 1.13.11}
+$([ "$IAC_VERSION" = none ] || echo "iac: {binary: \"tofu\", version: \"$IAC_VERSION\"}")
 allow: [sandcastle-dev]
 limits: {stagings: 6, ttl: $TTL}
 repos: [sandcastle-fixtures/infra, sandcastle-fixtures/hello, sandcastle-fixtures/world]
@@ -106,10 +132,18 @@ EOF
 fi
 
 if ! ours "$DATA/serve.pid"; then
-  log "starting serve"
+  if [ -n "$SOURCE" ]; then
+    echo "$SOURCE" >"$DATA/release-source.tmp"
+    mv "$DATA/release-source.tmp" "$DATA/release-source"
+  fi
+  export SANDCASTLE_IAC_RELEASES
+  SANDCASTLE_IAC_RELEASES="$(release_url)"
+  log "starting serve (release source $SANDCASTLE_IAC_RELEASES)"
   start serve "$BIN" serve --data-dir "$DATA" --instance "$KEY" --github-url "$GITHUB_URL" \
     --reconcile-every "${SANDCASTLE_RECONCILE_EVERY:-3}"
 fi
+[ -z "$SOURCE" ] || [ "$SOURCE" = "$(cat "$DATA/release-source" 2>/dev/null || echo public)" ] ||
+  log "serve runs and keeps its release source; scripts/restart-serve.sh switches it"
 wait_answer serve 200 /v1/health
 wait_answer serve 401 /mcp POST
 REST_URL="http://$(cat "$DATA/serve.addr")"
@@ -120,3 +154,5 @@ echo "SANDCASTLE_TOKEN=$(cat "$DATA/token")"
 echo "SANDCASTLE_GITHUB_URL=$GITHUB_URL"
 echo "SANDCASTLE_DATA_DIR=$DATA"
 echo "SANDCASTLE_INSTANCE=$KEY"
+[ ! -f "$DATA/releases.addr" ] || echo "SANDCASTLE_RELEASES_URL=http://$(cat "$DATA/releases.addr")"
+echo "SANDCASTLE_RELEASE_SOURCE=$(release_url)"

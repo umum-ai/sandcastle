@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Stops the local instance keyed by EPIC_ID (default key `local`) and removes
-# everything it created: its processes (serve, the fake GitHub, running
+# everything it created: its processes (serve, the fake GitHub, the fake
+# release server, running
 # converge executions and their tofu/buildx children), the Docker containers
 # carrying its key, the image tags of its builds, and its data directory.
 # Nothing of another key is touched.
@@ -45,7 +46,7 @@ if [ -d "$DATA" ]; then
   for group in $(converge_groups); do
     kill -KILL -- "-$group" 2>/dev/null || true
   done
-  stop "$DATA/github.pid"
+  stop "$DATA/github.pid" "$DATA/releases.pid"
 fi
 
 containers="$(docker ps -aq --filter "label=sandcastle-instance=$KEY")"

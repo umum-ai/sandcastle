@@ -32,3 +32,37 @@ ours() {
   pid="$(cat "$1")"
   [ -n "$pid" ] && ps -o args= -p "$pid" 2>/dev/null | grep -qF -- "--data-dir $DATA "
 }
+
+# The real OpenTofu release assets the fake release server serves besides its
+# synthetic ones, shared by every stand and test (scripts/fetch-tofu-release.sh
+# fills it): SANDCASTLE_TOFU_RELEASES_DIR, laid out `v<version>/<file>`.
+TOFU_RELEASES_DIR="${SANDCASTLE_TOFU_RELEASES_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/sandcastle/tofu-releases}"
+PUBLIC_RELEASES=https://github.com/opentofu/opentofu/releases/download
+# Port 1 (tcpmux): nothing listens there, so a connection is refused at once.
+UNREACHABLE_RELEASES=http://127.0.0.1:1
+
+# True when $1 is a release source the stand takes: public, fake,
+# unreachable, or an http(s) URL.
+check_release_source() {
+  case "$1" in
+    public | fake | unreachable) return 0 ;;
+    http://* | https://*) printf '%s' "$1" | grep -Eqx '[!-~]+' ;;
+    *) return 1 ;;
+  esac
+}
+
+# The base URL of the stand's release source, kept in $DATA/release-source
+# (absent: public).
+release_url() {
+  local source
+  source="$(cat "$DATA/release-source" 2>/dev/null || echo public)"
+  case "$source" in
+    public) echo "$PUBLIC_RELEASES" ;;
+    unreachable) echo "$UNREACHABLE_RELEASES" ;;
+    fake)
+      [ -f "$DATA/releases.addr" ] || { echo "the fake release server of $KEY is not running" >&2; return 1; }
+      echo "http://$(cat "$DATA/releases.addr")"
+      ;;
+    *) echo "$source" ;;
+  esac
+}

@@ -173,6 +173,40 @@ staging moves it later; a destroy leaves it. Below, `DATA` is the printed
   first read plus the TTL. It is then expired and destroyed like any other,
   nothing of it left behind.
 
+### IaC versions on the stand
+
+The stand's `config.yaml` says `iac: {binary: "tofu", version: "1.13.11"}`
+(the stand's own `tofu`) unless `SANDCASTLE_IAC_VERSION` chose another
+version (`none`: no `iac` key) for a new config. Releases come from the
+stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
+
+- **Changing `iac` on a running stand.** `SANDCASTLE_IAC_VERSION=1.12.13
+  EPIC_ID=mine ./scripts/set-iac.sh` rewrites the `iac` line of
+  `$DATA/config.yaml` (`SANDCASTLE_IAC_BINARY`, default `tofu`;
+  `SANDCASTLE_IAC_VERSION=none` removes the key) without a restart, and
+  checks nothing, so a bad value can be written on purpose.
+  `restart-serve.sh` takes the same variables.
+- **The release source** is chosen when `serve` starts by
+  `SANDCASTLE_RELEASE_SOURCE`: `public` (default, the OpenTofu releases on
+  GitHub), `fake` (the stand's fake release server), `unreachable`
+  (`http://127.0.0.1:1`, refused) or an http(s) URL. It is kept in
+  `$DATA/release-source` and handed to `serve`, the converges it starts and
+  `scripts/reconcile.sh` as `SANDCASTLE_IAC_RELEASES` (sandcastle's
+  `--iac-releases`). `stack-up` prints it as `SANDCASTLE_RELEASE_SOURCE`.
+  `SANDCASTLE_RELEASE_SOURCE=unreachable EPIC_ID=mine
+  ./scripts/restart-serve.sh` switches it; restarting without the variable
+  keeps it. Stagings, data and the fake release server with its counts stay.
+- **The fake release server** (`sandcastle fake-releases`, printed as
+  `SANDCASTLE_RELEASES_URL`, keyed like the rest of the stand, stopped by
+  `stack-down`) serves `/v<V>/<file>` as the public releases lay them out:
+  the synthetic `9.9.8-synthetic` (archive matching its sums) and
+  `9.9.9-mismatch` (archive not matching), written into `$DATA/releases/`,
+  and the real assets under `SANDCASTLE_TOFU_RELEASES_DIR` (default
+  `~/.cache/sandcastle/tofu-releases`), which
+  `./scripts/fetch-tofu-release.sh 1.12.13` fills once from the public
+  release, checked and published atomically. `GET /counts` answers the
+  requests it received per version, e.g. `{"1.12.13": 2}`.
+
 ### Recovery on the stand
 
 Nothing has to act after a crash: a reconciler pass resumes commands stuck

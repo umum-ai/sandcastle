@@ -1138,6 +1138,7 @@ dependencies = [
  "sandcastle-local",
  "sandcastle-server",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -1176,7 +1177,13 @@ dependencies = [
 name = "sandcastle-iac"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "axum",
+ "flate2",
  "serde_json",
+ "sha2",
+ "tar",
+ "tokio",
 ]
 
 [[package]]

@@ -1,13 +1,17 @@
 //! The `sandcastle` binary: `serve`, `converge`, `reconcile`, and the local
-//! pieces `stack-up` and the tests start (`fake-github`, `published-host`).
+//! pieces `stack-up` and the tests start (`fake-github`, `fake-releases`,
+//! `published-host`).
 //!
 //! Data directory layout: `config.yaml` (PRD §12), `token` (the bearer token
 //! `/mcp` accepts), `store/` (`journal/<name>`, `receipts/<request-id>`),
 //! `builds/<key>` (the build index), `bundles/<name>/<digest>`),
 //! `state/<name>/` (tofu state), `work/<name>/` (checkouts and tofu working
 //! directories), `logs/` (converge logs, `build-<key>-<attempt>.log`),
-//! `faults/` (armed kill points, debug builds only), `github/` (the fake GitHub's repositories), `serve.addr` and `github.addr`
-//! (where each listens, written once it answers).
+//! `faults/` (armed kill points, debug builds only), `github/` (the fake GitHub's repositories),
+//! `releases/` (the fake release server's synthetic releases), `release-source`
+//! (the stand's release source: `public`, `fake`, `unreachable` or a URL),
+//! `serve.addr`, `github.addr` and `releases.addr` (where each listens, written
+//! once it answers).
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -43,6 +47,10 @@ struct Instance {
     /// Base URL of the GitHub REST API.
     #[arg(long)]
     github_url: String,
+    /// Base URL of the OpenTofu releases (`<base>/v<version>/<file>`); one
+    /// value per instance, handed to every process of it.
+    #[arg(long, env = "SANDCASTLE_IAC_RELEASES", default_value = sandcastle_iac::PUBLIC_RELEASES)]
+    iac_releases: String,
 }
 
 impl Instance {
@@ -54,6 +62,8 @@ impl Instance {
             self.instance.clone(),
             "--github-url".into(),
             self.github_url.clone(),
+            "--iac-releases".into(),
+            self.iac_releases.clone(),
         ]
     }
 
@@ -139,6 +149,18 @@ enum Cmd {
         #[arg(long, default_value = "127.0.0.1:0")]
         listen: SocketAddr,
     },
+    /// Serve OpenTofu releases from files, with synthetic ones written at
+    /// start into `<data-dir>/releases`, and per-version request counts at
+    /// `/counts`.
+    FakeReleases {
+        #[arg(long)]
+        data_dir: PathBuf,
+        /// More directories of `v<version>/<file>` (e.g. real release assets).
+        #[arg(long)]
+        releases: Vec<PathBuf>,
+        #[arg(long, default_value = "127.0.0.1:0")]
+        listen: SocketAddr,
+    },
     /// Print the host at which ports published by the Docker daemon answer.
     PublishedHost {
         #[arg(long)]
@@ -207,6 +229,19 @@ async fn main() -> Result<()> {
             let addr = listener.local_addr()?;
             let ready = data_dir.join("github.addr");
             sandcastle_github::fake::serve(&fixtures, &data_dir.join("github"), listener, || {
+                write_addr(&ready, addr)
+            })
+            .await?;
+        }
+        Cmd::FakeReleases {
+            data_dir,
+            releases,
+            listen,
+        } => {
+            let listener = tokio::net::TcpListener::bind(listen).await?;
+            let addr = listener.local_addr()?;
+            let ready = data_dir.join("releases.addr");
+            sandcastle_iac::fake::serve(&data_dir.join("releases"), &releases, listener, || {
                 write_addr(&ready, addr)
             })
             .await?;

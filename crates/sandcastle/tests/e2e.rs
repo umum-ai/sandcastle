@@ -2573,3 +2573,115 @@ fn an_expiry_destroy_carried_out_by_a_milestone_5_execution_keeps_its_expiry() {
     check_expiry_receipt(&receipt, "demo", destroy, &block["expires_at"]);
     assert_eq!(stack.receipts().len(), 3);
 }
+
+/// The stand's IaC release source (milestone 7).
+impl Stack {
+    /// The fake release server's requests per version (`/counts`).
+    fn release_counts(&self) -> Value {
+        let url = format!("{}/counts", self.get("SANDCASTLE_RELEASES_URL"));
+        client().get(url).send().unwrap().json().unwrap()
+    }
+
+    /// The `SANDCASTLE_IAC_RELEASES` the running `serve` was started with.
+    fn serve_releases(&self) -> String {
+        let pid = std::fs::read_to_string(self.data_dir().join("serve.pid")).unwrap();
+        let environ = std::fs::read(format!("/proc/{}/environ", pid.trim())).unwrap();
+        String::from_utf8_lossy(&environ)
+            .split('\0')
+            .find_map(|var| var.strip_prefix("SANDCASTLE_IAC_RELEASES="))
+            .unwrap()
+            .to_string()
+    }
+}
+
+#[test]
+fn the_release_source_is_chosen_at_start_and_switched_by_a_restart_of_serve() {
+    use sha2::{Digest, Sha256};
+    // A shared release directory that does not exist: nothing real is served.
+    let none = std::env::temp_dir().join(format!("sandcastle-no-releases-{}", std::process::id()));
+    let mut stack = Stack::up_vars(
+        "releases",
+        &[
+            ("SANDCASTLE_RELEASE_SOURCE", "fake"),
+            ("SANDCASTLE_TOFU_RELEASES_DIR", none.to_str().unwrap()),
+        ],
+    );
+    let fake = stack.get("SANDCASTLE_RELEASES_URL").to_string();
+    assert_eq!(stack.get("SANDCASTLE_RELEASE_SOURCE"), fake);
+    assert_eq!(stack.serve_releases(), fake);
+    assert_eq!(stack.release_counts(), json!({}));
+    let config = std::fs::read_to_string(stack.data_dir().join("config.yaml")).unwrap();
+    assert!(
+        config.contains(r#"iac: {binary: "tofu", version: "1.13.11"}"#),
+        "{config}"
+    );
+
+    let get = |path: String| client().get(format!("{fake}{path}")).send().unwrap();
+    for (version, matching) in [("9.9.8-synthetic", true), ("9.9.9-mismatch", false)] {
+        let sums = get(format!(
+            "/v{version}/{}",
+            sandcastle_iac::sums_name(version)
+        ));
+        assert_eq!(sums.status(), 200);
+        let sums = sums.text().unwrap();
+        let name = sandcastle_iac::archive_name(version);
+        let archive = get(format!("/v{version}/{name}")).bytes().unwrap();
+        let digest: String = Sha256::digest(&archive)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            sums.contains(&format!("{digest}  {name}\n")),
+            matching,
+            "{sums}"
+        );
+        assert!(sums.contains(&format!("  {name}\n")), "{sums}");
+    }
+    assert_eq!(
+        get("/v1.12.13/tofu_1.12.13_SHA256SUMS".into()).status(),
+        404
+    );
+    let counts = json!({ "1.12.13": 1, "9.9.8-synthetic": 2, "9.9.9-mismatch": 2 });
+    assert_eq!(stack.release_counts(), counts);
+
+    // Switched by restart-serve.sh; the release server and its counts stay.
+    stack
+        .vars
+        .insert("SANDCASTLE_RELEASE_SOURCE".into(), "unreachable".into());
+    stack.restart_serve();
+    assert_eq!(stack.get("SANDCASTLE_RELEASE_SOURCE"), "http://127.0.0.1:1");
+    assert_eq!(stack.serve_releases(), "http://127.0.0.1:1");
+    assert_eq!(stack.get("SANDCASTLE_RELEASES_URL"), fake);
+    assert_eq!(stack.release_counts(), counts);
+    // Without the variable the source is kept.
+    stack.vars.remove("SANDCASTLE_RELEASE_SOURCE");
+    stack.restart_serve();
+    assert_eq!(stack.serve_releases(), "http://127.0.0.1:1");
+    stack
+        .vars
+        .insert("SANDCASTLE_RELEASE_SOURCE".into(), "fake".into());
+    stack.restart_serve();
+    assert_eq!(stack.serve_releases(), fake);
+    stack.vars.remove("SANDCASTLE_RELEASE_SOURCE");
+    stack.script("reconcile.sh");
+
+    // `iac` is rewritten on the running stand, bad values included.
+    stack
+        .vars
+        .insert("SANDCASTLE_IAC_VERSION".into(), "1.12.13".into());
+    stack
+        .vars
+        .insert("SANDCASTLE_IAC_BINARY".into(), "terraform".into());
+    stack.script("set-iac.sh");
+    let config = std::fs::read_to_string(stack.data_dir().join("config.yaml")).unwrap();
+    assert!(
+        config.contains(r#"iac: {binary: "terraform", version: "1.12.13"}"#),
+        "{config}"
+    );
+    stack
+        .vars
+        .insert("SANDCASTLE_IAC_VERSION".into(), "none".into());
+    stack.script("set-iac.sh");
+    let config = std::fs::read_to_string(stack.data_dir().join("config.yaml")).unwrap();
+    assert!(!config.contains("iac:"), "{config}");
+}
