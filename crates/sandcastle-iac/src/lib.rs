@@ -16,6 +16,7 @@ pub struct Failure {
     pub excerpt: String,
 }
 
+#[derive(Clone)]
 pub struct Tofu {
     binary: String,
     plugin_cache: PathBuf,
@@ -23,6 +24,9 @@ pub struct Tofu {
     /// tofu child once it runs, before it is waited for; and with `download`
     /// (no pid) while a release download is in flight.
     spawned: fn(&str, Option<u32>),
+    /// A cached release: its version and cache directory, whose record the
+    /// binary is checked against before every run of it.
+    cached: Option<(String, PathBuf)>,
 }
 
 /// The default release source of an instance: the public OpenTofu releases.
@@ -93,6 +97,7 @@ impl Tofu {
             binary,
             plugin_cache,
             spawned: |_, _| {},
+            cached: None,
         })
     }
 
@@ -106,16 +111,37 @@ impl Tofu {
         }
     }
 
-    /// The same runner with another binary (a cached release).
-    fn with_binary(&self, binary: String) -> Tofu {
+    /// The same runner with the cached release `version` of `dir`.
+    fn cached(&self, version: &str, dir: PathBuf) -> Tofu {
         Tofu {
-            binary,
+            binary: dir.join("tofu").to_string_lossy().into_owned(),
             plugin_cache: self.plugin_cache.clone(),
             spawned: self.spawned,
+            cached: Some((version.into(), dir)),
         }
     }
 
-    /// The binary's name (`tofu`), as a bundle records it.
+    /// The executable path this runner spawns.
+    pub fn path(&self) -> &str {
+        &self.binary
+    }
+
+    /// A cached binary must still match its record: checked right before
+    /// each spawn, so bytes changed after resolution never run.
+    // shortcut: a change between this check and exec(2) is not seen; exec
+    // from a sealed copy (memfd) if the cache is ever shared with untrusted writers.
+    fn check(&self) -> Result<(), Failure> {
+        match &self.cached {
+            Some((version, dir)) => release::verify(dir).map_err(|cause| Failure {
+                message: format!("tofu {version}: {cause}"),
+                excerpt: String::new(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The default binary's file name: what milestone 6 recorded in a bundle
+    /// as its binary.
     pub fn name(&self) -> String {
         Path::new(&self.binary)
             .file_name()
@@ -124,6 +150,7 @@ impl Tofu {
 
     /// The version the binary reports (`tofu version -json`).
     pub fn version(&self) -> Result<String, Failure> {
+        self.check()?;
         let output = Command::new(&self.binary)
             .args(["version", "-json"])
             .stdin(Stdio::null())
@@ -191,6 +218,7 @@ impl Tofu {
             message: format!("cannot run {}: {e}", self.binary),
             excerpt: String::new(),
         };
+        self.check()?;
         let child = Command::new(&self.binary)
             .arg(format!("-chdir={}", dir.display()))
             .arg(args[0])

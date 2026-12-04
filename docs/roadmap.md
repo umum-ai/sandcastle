@@ -331,11 +331,20 @@ verified binary must also report the version it was taken for. Downloads:
 15 s to connect, 600 s in all, reqwest's redirect policy (10 hops), TLS by
 rustls (reqwest's `rustls` feature: aws-lc-rs and the platform's
 certificates). The kill point `download` sits after the archive's response
-headers, before its body is read. The result block's `iac` is set when the
-binary is obtained (an apply that failed later still names it; one that
-could not obtain it leaves `null`); a destroy from a bundle names the
-bundle's binary and version before obtaining it, so a destroy that failed
-for want of it names it. Log lines: `converge <name>: <apply|destroy> with
+headers, before its body is read; the 600 s are a deadline checked
+between reads, each request's timeout (which bounds a read) the time left
+but at most 60 s. A cached binary is checked against its record right
+before each `tofu` spawn, not only at resolution (a change between that
+check and exec is not seen). The result block's `iac` is cleared at the
+start of each command and set right before its first `tofu init` (a
+create or destroy that failed before, e.g. for want of its version, leaves
+`null`). A bundle and a result name the binary `tofu`, never the
+executable's file name; a bundle whose binary is the default binary's file
+name (milestone 6 recorded the file name) is read as `tofu`.
+`SANDCASTLE_TOFU`, when given, is the stand's default binary (`stack-up`,
+`reconcile.sh`). `fetch-tofu-release.sh` serializes cold fetches with
+`flock` on `.fetch.lock` in the shared directory and takes
+`SANDCASTLE_FETCH_FROM` as its source (the tests' fake release server). Log lines: `converge <name>: <apply|destroy> with
 tofu <V>: the default binary <path>` / `cached <path>, verified` /
 `downloaded <url>, archive SHA-256 <hex> verified against its SHA256SUMS
 entry; cached <path>`, and `iac: running <path> <subcommand>` for each

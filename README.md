@@ -195,7 +195,8 @@ stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   the config says now (and whether it is valid); a staging of milestone 4
   (no bundle) is destroyed with the default binary. No `iac` (or no
   `version`), or the default binary's own version, runs the default binary
-  (`SANDCASTLE_TOFU`, the stand's mise `tofu` 1.13.11) and asks the release
+  (`SANDCASTLE_TOFU`, the stand's mise `tofu` 1.13.11 unless `stack-up` is
+  given another absolute path in it) and asks the release
   source nothing. `iac.binary` is only `tofu`, `iac.version` a release
   version (`X.Y.Z`, optionally `-prerelease` of `[0-9A-Za-z.]`): anything
   else fails the create applying it with an error naming the key, and
@@ -211,14 +212,20 @@ stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   published by one rename (two converges downloading one version at once
   both end with the published one; a download killed midway leaves only
   its private directory, swept by the next download). A cached binary is
-  checked against its record before every use. A download that fails
+  checked against its record before every `tofu` it spawns (also `version`),
+  so bytes changed after an `init` fail the next subcommand. A download that fails
   (`could not be reached`, an HTTP error, no sums entry, `checksum
   mismatch`) or a `corrupted` cached binary fails the apply or destroy with
   an error naming `tofu <V>` and the cause; nothing runs, nothing is
   published and no other version is used. Removing `$DATA/iac-cache`
-  empties the cache. A download has 15 s to connect and 10 minutes in all.
-- **What a run used.** The result's `iac`, the bundle's `bundle.json`
-  (`iac`), and the converge log: `converge <name>: apply with tofu <V>:
+  empties the cache. A download has 15 s to connect and 10 minutes in all
+  (checked between reads; a stalled read is cut within a minute).
+- **What a run used.** The result's `iac` (set once a `tofu` of that
+  command is spawned: a create or destroy that failed before, e.g. for want
+  of its version, says `null`), the bundle's `bundle.json` (`iac`, binary
+  always `tofu` whatever the executable's file name; a milestone-6 bundle
+  naming the default binary's file name is read as `tofu`), and the
+  converge log: `converge <name>: apply with tofu <V>:
   the default binary <path>`, `…: cached <path>, verified` or `…:
   downloaded <url>, archive SHA-256 <hex> verified against its SHA256SUMS
   entry; cached <path>` (the same with `destroy`), and `iac: running <path>
@@ -258,7 +265,9 @@ stand's release source. Below, `DATA` is the printed `SANDCASTLE_DATA_DIR`.
   `~/.cache/sandcastle/tofu-releases`), which
   `./scripts/fetch-tofu-release.sh 1.12.13` fills once from the public
   release, checked and published atomically (a directory lacking either
-  file is fetched again, and one it cannot replace is an error). `GET /counts` answers the
+  file is fetched again, and one it cannot replace is an error); concurrent
+  runs wait on a lock (`.fetch.lock` in that directory) and fetch it once.
+  `SANDCASTLE_FETCH_FROM` fetches from another source (a mirror). `GET /counts` answers the
   requests it received per version, whatever it answered, e.g. `{"1.12.13": 2}`.
 
 ### Recovery on the stand

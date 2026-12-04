@@ -6,7 +6,10 @@
 # `v<V>/tofu_<V>_SHA256SUMS` and `v<V>/tofu_<V>_<os>_<arch>.tar.gz`, the
 # archive checked against its sums entry. Published by an atomic rename, so
 # concurrent runs (tests in parallel) never see half a release; one already
-# there is not fetched again. Prints the release's directory.
+# there is not fetched again, and concurrent runs fetch it once (a lock in the
+# shared directory). SANDCASTLE_FETCH_FROM fetches from another release
+# source (a mirror; the tests' fake release server). Prints the release's
+# directory.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/instance.sh"
 
@@ -21,15 +24,21 @@ esac
 ARCHIVE="tofu_${V}_${os}_${arch}.tar.gz"
 SUMS="tofu_${V}_SHA256SUMS"
 DIR="$TOFU_RELEASES_DIR/v$V"
+FROM="${SANDCASTLE_FETCH_FROM:-$PUBLIC_RELEASES}"
 
 complete() { [ -f "$DIR/$SUMS" ] && [ -f "$DIR/$ARCHIVE" ]; }
 if ! complete; then
   mkdir -p "$TOFU_RELEASES_DIR"
+  # One fetch at a time; who waited here takes what the first one published.
+  exec 9>"$TOFU_RELEASES_DIR/.fetch.lock"
+  flock 9
+fi
+if ! complete; then
   tmp="$(mktemp -d "$TOFU_RELEASES_DIR/.fetch-XXXXXX")"
   trap 'rm -rf "$tmp"' EXIT
   echo "fetch-tofu-release: fetching $ARCHIVE" >&2
   for file in "$SUMS" "$ARCHIVE"; do
-    curl -fsSL --max-time 300 -o "$tmp/$file" "$PUBLIC_RELEASES/v$V/$file"
+    curl -fsSL --max-time 300 -o "$tmp/$file" "$FROM/v$V/$file"
   done
   want="$(awk -v f="$ARCHIVE" '$2 == f { print $1 }' "$tmp/$SUMS")"
   got="$({ sha256sum 2>/dev/null || shasum -a 256; } <"$tmp/$ARCHIVE" | cut -d' ' -f1)"

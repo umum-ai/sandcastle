@@ -22,6 +22,8 @@
 # config.yaml; an existing one is kept (scripts/restart-serve.sh changes it).
 # SANDCASTLE_BIN runs another sandcastle binary (e.g. the milestone-5 build of
 # scripts/build-milestone-5.sh) instead of building this checkout's.
+# SANDCASTLE_TOFU (an absolute path, default the mise-pinned tofu) is the
+# instance's default binary; scripts/reconcile.sh takes it the same way.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/instance.sh"
 cd "$ROOT"
@@ -52,7 +54,7 @@ fi
 # mise shims do not resolve: hand them absolute paths.
 tool() { mise which "$1" 2>/dev/null || command -v "$1"; }
 export SANDCASTLE_TOFU SANDCASTLE_BUILDX
-SANDCASTLE_TOFU="$(tool tofu)"
+SANDCASTLE_TOFU="${SANDCASTLE_TOFU:-$(tool tofu)}"
 SANDCASTLE_BUILDX="$(tool buildx)"
 
 mkdir -p "$DATA/logs"

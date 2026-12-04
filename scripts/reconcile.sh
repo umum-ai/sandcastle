@@ -14,7 +14,7 @@ cd "$ROOT"
 # Converges run outside the repository, where mise shims do not resolve.
 tool() { mise which "$1" 2>/dev/null || command -v "$1"; }
 export SANDCASTLE_TOFU SANDCASTLE_BUILDX
-SANDCASTLE_TOFU="$(tool tofu)"
+SANDCASTLE_TOFU="${SANDCASTLE_TOFU:-$(tool tofu)}"
 SANDCASTLE_BUILDX="$(tool buildx)"
 export SANDCASTLE_IAC_RELEASES
 SANDCASTLE_IAC_RELEASES="$(release_url)"

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use sandcastle_github::GitHub;
 use sandcastle_iac::Tofu;
-use sandcastle_iac::release::Resolved;
+use sandcastle_iac::release::{Resolved, TOFU};
 use serde_json::{Value, json};
 
 use crate::build::{self, Index};
@@ -182,6 +182,8 @@ impl Converge<'_> {
                 desired.seq, journal.observed.starts
             );
             let mut block = journal.observed.result.clone();
+            // Named again once this command's IaC runs (result `iac`).
+            block.iac = None;
             let outcome = match desired.op {
                 Op::Up => self.up(name, me, &desired, &mut block),
                 Op::Down => self.down(name, me, &mut block),
@@ -265,7 +267,6 @@ impl Converge<'_> {
             let failed = |e: anyhow::Error| fail("apply", format!("{e:#}"), None);
             let wanted = (self.iac)().map_err(failed)?;
             let run = self.resolve(name, "apply", wanted.as_ref())?;
-            block.iac = Some(identity(&run));
             checkout(
                 self.github,
                 &config.stack.repo,
@@ -282,6 +283,7 @@ impl Converge<'_> {
             let digest = self
                 .record_bundle(name, me, identity(&run), tfvars)
                 .map_err(failed)?;
+            block.iac = Some(identity(&run));
             let output = run
                 .tofu
                 .apply(&dir, &config.env)
@@ -497,9 +499,13 @@ impl Converge<'_> {
         if dir.exists() {
             std::fs::remove_dir_all(&dir).map_err(|e| failed(e.into()))?;
         }
-        let meta = bundle::unpack(bytes, &dir).map_err(failed)?;
-        block.iac = Some(meta.iac.clone());
+        let mut meta = bundle::unpack(bytes, &dir).map_err(failed)?;
+        // Milestone 6 recorded the default binary by its file name.
+        if meta.iac.binary == self.tofu.name() {
+            meta.iac.binary = TOFU.into();
+        }
         let run = self.resolve(name, "destroy", Some(&meta.iac))?;
+        block.iac = Some(identity(&run));
         let stack = dir.join("stack");
         let (backend, settings) = self.state.backend(name).map_err(failed)?;
         Tofu::prepare(&stack, &backend, &settings, &meta.tfvars).map_err(|e| failed(e.into()))?;
@@ -512,7 +518,7 @@ impl Converge<'_> {
 /// The binary and version a run used, as a bundle and a result record them.
 fn identity(run: &Resolved) -> Iac {
     Iac {
-        binary: run.tofu.name(),
+        binary: TOFU.into(),
         version: run.version.clone(),
     }
 }

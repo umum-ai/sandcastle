@@ -7,20 +7,25 @@
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
 use crate::{Failure, Tofu, archive_name, sums_name};
 
+/// The name of OpenTofu's binary, as a bundle and a result record it
+/// (whatever the file name of the executable).
+pub const TOFU: &str = "tofu";
 /// The binaries sandcastle runs (`iac.binary`).
-pub const BINARIES: &[&str] = &["tofu"];
+pub const BINARIES: &[&str] = &[TOFU];
 
 /// The record of a cached binary's SHA-256, beside it.
 const RECORD: &str = "tofu.sha256";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-/// The longest a whole download (sums and archive) may take.
+/// The longest a whole download (sums and archive) may take; a read that
+/// stalls is cut after at most [`READ_STALL`], so it ends within both.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+const READ_STALL: Duration = Duration::from_secs(60);
 
 /// An error naming the key when `binary` is not one sandcastle runs.
 pub fn check_binary(binary: &str) -> Result<(), String> {
@@ -77,7 +82,7 @@ pub struct Resolved {
 impl Resolved {
     /// One line for the converge log: binary, version, origin and path.
     pub fn describe(&self) -> String {
-        let path = &self.tofu.binary;
+        let path = self.tofu.path();
         let origin = match &self.origin {
             Origin::Default => format!("the default binary {path}"),
             Origin::Cache => format!("cached {path}, verified"),
@@ -86,7 +91,7 @@ impl Resolved {
                  entry; cached {path}"
             ),
         };
-        format!("{} {}: {origin}", self.tofu.name(), self.version)
+        format!("{TOFU} {}: {origin}", self.version)
     }
 }
 
@@ -137,12 +142,23 @@ impl Tofu {
         cache: &Path,
         source: &dyn Fn() -> String,
     ) -> Result<Resolved, Failure> {
+        self.resolve_within(version, cache, source, DOWNLOAD_TIMEOUT)
+    }
+
+    /// [`Tofu::resolve`] with a download limited to `limit`.
+    fn resolve_within(
+        &self,
+        version: Option<&str>,
+        cache: &Path,
+        source: &dyn Fn() -> String,
+        limit: Duration,
+    ) -> Result<Resolved, Failure> {
         let default = self.version()?;
         let version = match version {
             Some(version) if version != default => version,
             _ => {
                 return Ok(Resolved {
-                    tofu: self.with_binary(self.binary.clone()),
+                    tofu: self.clone(),
                     version: default,
                     origin: Origin::Default,
                 });
@@ -156,17 +172,18 @@ impl Tofu {
         let dir = cache.join(version);
         let origin = match dir.exists() {
             true => Origin::Cache,
-            false => self.download(version, cache, &source()).map_err(failed)?,
+            false => self
+                .download(version, cache, &source(), limit)
+                .map_err(failed)?,
         };
-        let binary = dir.join("tofu");
-        verify(&dir).map_err(failed)?;
-        let tofu = self.with_binary(binary.to_string_lossy().into_owned());
-        // Verified just now; it must also be the version it was taken for.
+        // Verified against its record before `version` is asked of it; it
+        // must also be the version it was taken for.
+        let tofu = self.cached(version, dir);
         let reported = tofu.version()?;
         if reported != version {
             return Err(failed(format!(
                 "the binary {} reports version {reported}",
-                binary.display()
+                tofu.path()
             )));
         }
         Ok(Resolved {
@@ -179,17 +196,26 @@ impl Tofu {
     /// Downloads release `version` from `base` into a private directory of
     /// `cache`, verifies it and publishes it as `<cache>/<version>`; the
     /// origin to report. A concurrent publisher that came first wins.
-    fn download(&self, version: &str, cache: &Path, base: &str) -> Result<Origin, String> {
+    fn download(
+        &self,
+        version: &str,
+        cache: &Path,
+        base: &str,
+        limit: Duration,
+    ) -> Result<Origin, String> {
         let base = base.trim_end_matches('/');
         let archive = archive_name(version);
+        let deadline = Instant::now() + limit;
         let client = reqwest::blocking::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(DOWNLOAD_TIMEOUT)
             .build()
             .map_err(|e| chain(&e))?;
         let get = |file: &str| {
             let url = format!("{base}/v{version}/{file}");
-            let response = client.get(&url).send().map_err(|e| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            // The client's timeout bounds each read, not the whole body.
+            let request = client.get(&url).timeout(left.min(READ_STALL));
+            let response = request.send().map_err(|e| {
                 format!(
                     "the release source {base} could not be reached: {}",
                     chain(&e)
@@ -201,10 +227,29 @@ impl Tofu {
             }
         };
         let sums_file = sums_name(version);
+        // The body of `response`, read before the deadline.
+        let body = |url: &str, mut response: reqwest::blocking::Response| {
+            let mut bytes = Vec::new();
+            let mut buf = vec![0; 1 << 16];
+            let late = || format!("downloading {url}: not done within {limit:?}");
+            loop {
+                if Instant::now() > deadline {
+                    return Err(late());
+                }
+                let n = response
+                    .read(&mut buf)
+                    .map_err(|e| match Instant::now() > deadline {
+                        true => late(),
+                        false => format!("downloading {url}: {}", chain(&e)),
+                    })?;
+                if n == 0 {
+                    return Ok(bytes);
+                }
+                bytes.extend_from_slice(&buf[..n]);
+            }
+        };
         let (sums_url, sums) = get(&sums_file)?;
-        let sums = sums
-            .text()
-            .map_err(|e| format!("reading {sums_url}: {}", chain(&e)))?;
+        let sums = String::from_utf8_lossy(&body(&sums_url, sums)?).into_owned();
         let want = sums
             .lines()
             .filter_map(|line| {
@@ -217,13 +262,10 @@ impl Tofu {
 
         std::fs::create_dir_all(cache).map_err(|e| format!("create {}: {e}", cache.display()))?;
         let tmp = Private::new(cache, version)?;
-        let (url, mut response) = get(&archive)?;
+        let (url, response) = get(&archive)?;
         eprintln!("iac: downloading {url}");
         (self.spawned)("download", None);
-        let mut bytes = Vec::new();
-        response
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("downloading {url}: {}", chain(&e)))?;
+        let bytes = body(&url, response)?;
         let got = sha256_hex(&bytes);
         if got != want {
             return Err(format!(
@@ -246,7 +288,7 @@ impl Tofu {
 }
 
 /// Checks the cached binary of `dir` against its recorded SHA-256.
-fn verify(dir: &Path) -> Result<(), String> {
+pub(crate) fn verify(dir: &Path) -> Result<(), String> {
     let binary = dir.join("tofu");
     let corrupted =
         |why: String| format!("the cached binary {} is corrupted: {why}", binary.display());
@@ -428,6 +470,7 @@ mod tests {
             binary: default.to_string_lossy().into_owned(),
             plugin_cache: dir.clone(),
             spawned: |_, _| {},
+            cached: None,
         };
 
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -474,8 +517,8 @@ mod tests {
             run.tofu.binary,
             cache.join(SYNTHETIC).join("tofu").to_string_lossy()
         );
-        let run = tofu.resolve(Some(SYNTHETIC), &cache, &source).unwrap();
-        assert_eq!(run.origin, Origin::Cache);
+        let held = tofu.resolve(Some(SYNTHETIC), &cache, &source).unwrap();
+        assert_eq!(held.origin, Origin::Cache);
         assert_eq!(counts()[SYNTHETIC], 2);
 
         let error = tofu.resolve(Some(MISMATCH), &cache, &source).err().unwrap();
@@ -509,6 +552,10 @@ mod tests {
         let mut altered = std::fs::read(&binary).unwrap();
         altered.extend(b"\n");
         std::fs::write(&binary, altered).unwrap();
+        // A runner resolved before the change spawns nothing of it.
+        let error = held.tofu.apply(&dir, &Default::default()).err().unwrap();
+        assert!(error.message.contains(SYNTHETIC), "{}", error.message);
+        assert!(error.message.contains("corrupted"), "{}", error.message);
         let error = tofu
             .resolve(Some(SYNTHETIC), &cache, &source)
             .err()
@@ -516,6 +563,64 @@ mod tests {
         assert!(error.message.contains(SYNTHETIC), "{}", error.message);
         assert!(error.message.contains("corrupted"), "{}", error.message);
         assert_eq!(counts()[SYNTHETIC], 2, "no download instead");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An archive that keeps arriving, each read within the stall limit,
+    /// past the whole download's limit fails naming the version, and
+    /// nothing is published.
+    #[test]
+    fn a_slow_download_ends_at_its_deadline() {
+        use std::io::{BufRead, BufReader};
+        let dir = std::env::temp_dir().join(format!("sandcastle-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    let mut request = String::new();
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    reader.read_line(&mut request).unwrap();
+                    while reader.read_line(&mut String::new()).unwrap() > 2 {}
+                    if request.contains("SHA256SUMS") {
+                        let sums = format!("{}  {}\n", "0".repeat(64), archive_name("1.2.3"));
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{sums}",
+                            sums.len()
+                        );
+                        return;
+                    }
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: 100000\r\n\r\n");
+                    while stream.write_all(b"x").and_then(|_| stream.flush()).is_ok() {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                });
+            }
+        });
+        let tofu = Tofu {
+            binary: "/nonexistent".into(),
+            plugin_cache: dir.clone(),
+            spawned: |_, _| {},
+            cached: None,
+        };
+        let cache = dir.join("cache");
+        let started = Instant::now();
+        let error = tofu
+            .download("1.2.3", &cache, &base, Duration::from_millis(400))
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(3), "{error}");
+        assert!(error.contains("not done within"), "{error}");
+        let error = format!("tofu 1.2.3: {error}");
+        assert!(error.contains("1.2.3"));
+        assert_eq!(
+            std::fs::read_dir(&cache).unwrap().count(),
+            0,
+            "nothing published"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

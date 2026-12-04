@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
@@ -2835,6 +2835,81 @@ fn fetch_tofu_release_takes_only_a_complete_release() {
     assert!(!String::from_utf8_lossy(&complete.stderr).contains("fetching"));
 }
 
+/// Two fetches of one release into an empty shared directory at once (each
+/// request slowed, so they overlap): both succeed, and the source served one
+/// request per file.
+#[test]
+fn concurrent_fetches_of_a_release_fetch_it_once() {
+    use sandcastle_iac::fake::SYNTHETIC;
+    let dir = std::env::temp_dir().join(format!("sandcastle-fetch-once-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let curl = Command::new("sh")
+        .args(["-c", "command -v curl"])
+        .output()
+        .unwrap();
+    let curl = String::from_utf8(curl.stdout).unwrap();
+    std::fs::write(
+        bin.join("curl"),
+        format!("#!/bin/sh\nsleep 1\nexec {} \"$@\"\n", curl.trim()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(bin.join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let own = dir.join("own");
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                sandcastle_iac::fake::serve(&own, &[], listener, || Ok(ready_tx.send(())?))
+                    .await
+                    .unwrap();
+            })
+    });
+    ready_rx.recv().unwrap();
+
+    let shared = dir.join("shared");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let fetches: Vec<_> = (0..2)
+        .map(|_| {
+            Command::new(root().join("scripts/fetch-tofu-release.sh"))
+                .arg(SYNTHETIC)
+                .env("SANDCASTLE_TOFU_RELEASES_DIR", &shared)
+                .env("SANDCASTLE_FETCH_FROM", &base)
+                .env("PATH", &path)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for fetch in fetches {
+        let output = fetch.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            shared.join(format!("v{SYNTHETIC}")).to_str().unwrap()
+        );
+    }
+    let counts: Value = reqwest::blocking::get(format!("{base}/counts"))
+        .unwrap()
+        .json()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(counts[SYNTHETIC], 2, "one request per file: {counts}");
+}
+
 /// The real assets of OpenTofu release `version`, fetched once into the
 /// shared directory every stand's fake release server serves
 /// (`scripts/fetch-tofu-release.sh`); the entry of its archive in its
@@ -3132,7 +3207,7 @@ fn with_its_version_unobtainable_a_destroy_fails_keeping_the_staging_until_it_is
     let handle = stack.call("destroy_staging", json!({ "name": "xx" }));
     let seq = handle["seq"].as_u64().unwrap();
     unreachable(&stack.failed_with("xx", seq));
-    assert_eq!(stack.staging("xx")["iac"], tofu("1.12.13"));
+    assert!(stack.staging("xx")["iac"].is_null(), "no IaC ran");
     assert_eq!(stack.staging("xx")["expires_at"], x_block["expires_at"]);
     assert_eq!(containers(stack.instance(), Some("xx")).len(), 2);
 
@@ -3146,6 +3221,7 @@ fn with_its_version_unobtainable_a_destroy_fails_keeping_the_staging_until_it_is
     unreachable(&stack.failed_with("yy", seq));
     let block = stack.staging("yy");
     assert_eq!(block["expires_at"], y_block["expires_at"], "{block:#}");
+    assert!(block["iac"].is_null(), "{block:#}");
     assert_eq!(containers(stack.instance(), Some("yy")).len(), 2);
     assert!(stack.cached().is_empty(), "{:?}", stack.cached());
     assert_eq!(stack.requests("1.12.13"), 2);
@@ -3257,6 +3333,28 @@ fn a_download_killed_midway_recovers_and_concurrent_creates_share_a_new_version(
         spawned(&stack, name, seq, &stack.cached_tofu("1.12.13"), "apply");
     }
     assert_eq!(stack.cached(), ["1.12.13"]);
+
+    // The cached binary altered while a converge runs its `init`: nothing
+    // after it is spawned from the changed bytes.
+    stack.arm("init", "hold 1");
+    let h = stack.create("hh", &[]);
+    stack.hit("init", 1);
+    let binary = stack.cached_tofu("1.12.13");
+    let mut altered = std::fs::read(&binary).unwrap();
+    altered.extend(b"altered");
+    // Replaced, not written in place: the running `init` holds the old one.
+    let new = format!("{binary}.new");
+    std::fs::write(&new, altered).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&new, &binary).unwrap();
+    stack.release("init");
+    let message = stack.failed_with("hh", h);
+    assert!(message.contains("tofu 1.12.13"), "{message}");
+    assert!(message.contains("corrupted"), "{message}");
+    let log = stack.seq_logs("hh", h);
+    assert!(!log.contains(&format!("{binary} apply")), "{log}");
+    assert!(containers(stack.instance(), Some("hh")).is_empty());
 }
 
 #[test]
@@ -3345,14 +3443,39 @@ fn a_release_downloads_from_the_public_source() {
 #[test]
 fn a_staging_of_milestone_6_is_destroyed_by_this_build_with_its_recorded_version() {
     let bin = earlier_binary("build-milestone-6.sh");
-    let mut stack = Stack::up_vars("m6", &[("SANDCASTLE_BIN", &bin)]);
+    // The default binary by a file name of its own: milestone 6 recorded the
+    // file name as the binary, this build records `tofu` whatever it is.
+    let dir = std::env::temp_dir().join(format!("sandcastle-m6-tofu-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let real = Command::new("mise")
+        .args(["which", "tofu"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap();
+    let link = dir.join("tofu-1.13.11");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(real.trim(), &link).unwrap();
+    let link = link.to_str().unwrap();
+    let mut stack = Stack::up_vars("m6", &[("SANDCASTLE_BIN", &bin), ("SANDCASTLE_TOFU", link)]);
     let seq = stack.create("demo", &[]);
     let block = stack.ready("demo", seq);
     assert_eq!(block.get("iac"), None, "milestone 6 knows no iac");
-    assert_eq!(stack.bundle_iac("demo"), tofu("1.13.11"));
+    let recorded = json!({ "binary": "tofu-1.13.11", "version": "1.13.11" });
+    assert_eq!(stack.bundle_iac("demo"), recorded);
 
-    // This build, the config moved to another version.
+    // This build: a staging of its own records `tofu` and is destroyed.
     stack.vars.remove("SANDCASTLE_BIN");
+    stack.restart_serve();
+    let seq = stack.create("fresh", &[]);
+    let block = stack.ready("fresh", seq);
+    assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+    assert_eq!(stack.bundle_iac("fresh"), tofu("1.13.11"));
+    spawned(&stack, "fresh", seq, link, "apply");
+    let block = stack.destroyed("fresh");
+    assert_eq!(block["iac"], tofu("1.13.11"), "{block:#}");
+
+    // The config moved to another version.
     stack
         .vars
         .insert("SANDCASTLE_IAC_VERSION".into(), "1.12.13".into());
@@ -3365,4 +3488,7 @@ fn a_staging_of_milestone_6_is_destroyed_by_this_build_with_its_recorded_version
     let the_default = format!("the default binary {default}\n");
     ran_with(&stack, "demo", seq, "destroy", "1.13.11", &the_default);
     spawned(&stack, "demo", seq, &default, "destroy");
+    assert_eq!(default, link);
+    assert!(containers(stack.instance(), None).is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
