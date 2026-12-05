@@ -387,6 +387,8 @@ fn a_limit_that_is_no_duration_is_refused() {
 /// the roles of serve and the fake GitHub; dropping it kills their groups.
 struct Stand {
     state: tempfile::TempDir,
+    /// XDG_STATE_HOME of `lib`: the state directory, or a directory in it.
+    home: std::path::PathBuf,
     children: Vec<std::process::Child>,
 }
 
@@ -398,8 +400,20 @@ impl Stand {
     /// A stand whose serve has the port `serve` and whose fake GitHub the URL
     /// `github`.
     fn with(serve: u16, github: &str) -> Self {
+        Self::under(None, serve, github)
+    }
+
+    /// The same, with `lib`'s XDG_STATE_HOME the directory `sub` of the
+    /// state directory, if given.
+    fn under(sub: Option<&str>, serve: u16, github: &str) -> Self {
+        let state = tempfile::tempdir().unwrap();
+        let home = match sub {
+            Some(sub) => state.path().join(sub),
+            None => state.path().to_owned(),
+        };
         let stand = Self {
-            state: tempfile::tempdir().unwrap(),
+            state,
+            home,
             children: Vec::new(),
         };
         let dir = stand.dir();
@@ -415,7 +429,7 @@ impl Stand {
     }
 
     fn dir(&self) -> std::path::PathBuf {
-        self.state.path().join("sandcastle/stacks/t")
+        self.home.join("sandcastle/stacks/t")
     }
 
     /// Runs `script` after stack-lib.sh: its code, stdout and stderr.
@@ -424,7 +438,9 @@ impl Stand {
             .arg("-c")
             .arg(format!("source scripts/stack-lib.sh; {script}"))
             .current_dir(ROOT)
-            .env("XDG_STATE_HOME", self.state.path())
+            .env("XDG_STATE_HOME", &self.home)
+            // where stand scripts are linked when the stand's directory needs quoting
+            .env("TMPDIR", self.state.path())
             .env("EPIC_ID", "t")
             // only a fresh start of stack-up tears down: an inherited value does not count
             .env("TEARDOWN", "1")
@@ -1881,46 +1897,53 @@ fn the_printed_refresh_command_prints_the_new_pair_or_the_error() {
 /// SANDCASTLE_TOKEN, so one the caller exports reaches the CLI.
 #[test]
 fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_directory() {
-    let s = Stand::new();
-    let bin = s.dir().join("bin/sandcastle");
-    assert_eq!(printed(&s, "SANDCASTLE_BIN"), bin.display().to_string());
-    let tokens = s.dir().join("cli-tokens");
-    assert_eq!(
-        evaluated(&s, "SANDCASTLE_CLI_TOKENS"),
-        tokens.display().to_string()
-    );
-    s.bin(r#"printf '%s\n' "$0" "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}" "${SANDCASTLE_TOKEN-unset}""#);
-    let command = printed(&s, "SANDCASTLE_CLI");
-    let run = |env: &[(&str, &str)]| {
-        let out = Command::new("sh")
-            .args(["-c", &format!("{command} wait demo --seq '2 3'")])
-            .current_dir("/")
-            .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap())
-            .envs(env.iter().copied())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
+    // the second stand's directory needs quoting
+    for s in [
+        Stand::new(),
+        Stand::under(Some("with space"), 4242, "http://127.0.0.1:1"),
+    ] {
+        let bin = s.dir().join("bin/sandcastle");
+        assert_eq!(evaluated(&s, "SANDCASTLE_BIN"), bin.display().to_string());
+        let tokens = s.dir().join("cli-tokens");
+        assert_eq!(
+            evaluated(&s, "SANDCASTLE_CLI_TOKENS"),
+            tokens.display().to_string()
         );
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let (bin, tokens) = (bin.display(), tokens.display());
-    assert_eq!(
-        run(&[]),
-        format!("{bin}\nwait\ndemo\n--seq\n2 3\nhttp://127.0.0.1:4242\n{tokens}\nunset\n")
-    );
-    let theirs = [
-        ("SANDCASTLE_URL", "https://elsewhere.test"),
-        ("SANDCASTLE_TOKEN_DIR", "/tmp/fresh"),
-        ("SANDCASTLE_TOKEN", "exported"),
-    ];
-    assert_eq!(
-        run(&theirs),
-        format!("{bin}\nwait\ndemo\n--seq\n2 3\nhttps://elsewhere.test\n/tmp/fresh\nexported\n")
-    );
+        s.bin(r#"printf '%s\n' "$0" "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}" "${SANDCASTLE_TOKEN-unset}""#);
+        let command = printed(&s, "SANDCASTLE_CLI");
+        let run = |env: &[(&str, &str)]| {
+            let out = Command::new("sh")
+                .args(["-c", &format!("{command} wait demo --seq '2 3'")])
+                .current_dir("/")
+                .env_clear()
+                .env("PATH", std::env::var("PATH").unwrap())
+                .envs(env.iter().copied())
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let (bin, tokens) = (bin.display(), tokens.display());
+        assert_eq!(
+            run(&[]),
+            format!("{bin}\nwait\ndemo\n--seq\n2 3\nhttp://127.0.0.1:4242\n{tokens}\nunset\n")
+        );
+        let theirs = [
+            ("SANDCASTLE_URL", "https://elsewhere.test"),
+            ("SANDCASTLE_TOKEN_DIR", "/tmp/fresh"),
+            ("SANDCASTLE_TOKEN", "exported"),
+        ];
+        assert_eq!(
+            run(&theirs),
+            format!(
+                "{bin}\nwait\ndemo\n--seq\n2 3\nhttps://elsewhere.test\n/tmp/fresh\nexported\n"
+            )
+        );
+    }
 }
 
 /// The config names the App's client id and GitHub's web base, both the fake

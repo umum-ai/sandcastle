@@ -246,8 +246,9 @@ stack_scripts() {
   done
   # the CLI: the stand's binary, its URL and throwaway token directory unless
   # the caller exports others; it does not source stack.env, whose
-  # SANDCASTLE_TOKEN would override a stored token
-  printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)"\nexport SANDCASTLE_URL="${SANDCASTLE_URL:-$url}" SANDCASTLE_TOKEN_DIR="${SANDCASTLE_TOKEN_DIR:-%q}"\nexec %q "$@"\n' \
+  # SANDCASTLE_TOKEN would override a stored token; the quoted directory is
+  # assigned first, since a %q inside "${…:-…}" keeps its backslashes
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)" dir=%q\nexport SANDCASTLE_URL="${SANDCASTLE_URL:-$url}" SANDCASTLE_TOKEN_DIR="${SANDCASTLE_TOKEN_DIR:-$dir}"\nexec %q "$@"\n' \
     "$STACK_DIR/stack.env" "$STACK_DIR/cli-tokens" "$BIN" >"$STACK_DIR/cli"
   chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh}
   for name in $STAND_SCRIPTS; do
