@@ -234,7 +234,11 @@ port_of() { local p="${1#http://127.0.0.1:}"; echo "${p%%/*}"; }
 # rerun of stack-up from another shell reaches the daemon serve uses.
 REGISTRY_NAME="sandcastle-registry-$EPIC_ID"
 REGISTRY_IMAGE=registry:3.0.0
-stand_docker() { "$STACK_DIR/bin/tools" docker "$@"; }
+# Before stack_scripts wrote bin/tools (a start that failed early, which made
+# nothing on a daemon) the caller's docker stands in.
+stand_docker() {
+  if [[ -x "$STACK_DIR/bin/tools" ]]; then "$STACK_DIR/bin/tools" docker "$@"; else docker "$@"; fi
+}
 registry_run() { # host-port, empty: one the daemon picks
   stand_docker run -d --name "$REGISTRY_NAME" --label "$INSTANCE_LABEL" \
     -e REGISTRY_STORAGE_DELETE_ENABLED=true \

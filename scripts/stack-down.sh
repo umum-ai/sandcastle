@@ -3,7 +3,8 @@
 # created: its process groups (serve and the fake GitHub with every child, such
 # as converge, tofu and buildx), the containers, images, volumes and networks
 # labelled sandcastle-instance=$EPIC_ID (the stand's registry container and
-# its volume among them), and its data directory. Nothing of
+# its volume among them), on the daemon the stand saved (stand_docker), not the
+# caller's, and its data directory. Nothing of
 # another EPIC_ID is touched. Exits nonzero, keeping the data directory so that
 # it can run again, when a process does not end or Docker cannot be cleaned.
 set -euo pipefail
@@ -37,18 +38,18 @@ wait_gone 50 || { signal KILL; wait_gone 25; } || {
   exit 1
 }
 
-if ! docker info >/dev/null 2>&1; then
+if ! stand_docker info >/dev/null 2>&1; then
   echo "stack-down: Docker is not reachable; containers and images of $EPIC_ID remain; state kept, run stack-down again" >&2
   exit 1
 fi
-ids="$(docker ps -aq --filter "label=$INSTANCE_LABEL")"
-[[ -z "$ids" ]] || docker rm -f $ids >/dev/null
-ids="$(docker images -q --filter "label=$INSTANCE_LABEL" | sort -u)"
-[[ -z "$ids" ]] || docker rmi -f $ids >/dev/null
-ids="$(docker volume ls -q --filter "label=$INSTANCE_LABEL")"
-[[ -z "$ids" ]] || docker volume rm -f $ids >/dev/null
-ids="$(docker network ls -q --filter "label=$INSTANCE_LABEL")"
-[[ -z "$ids" ]] || docker network rm $ids >/dev/null
+ids="$(stand_docker ps -aq --filter "label=$INSTANCE_LABEL")"
+[[ -z "$ids" ]] || stand_docker rm -f $ids >/dev/null
+ids="$(stand_docker images -q --filter "label=$INSTANCE_LABEL" | sort -u)"
+[[ -z "$ids" ]] || stand_docker rmi -f $ids >/dev/null
+ids="$(stand_docker volume ls -q --filter "label=$INSTANCE_LABEL")"
+[[ -z "$ids" ]] || stand_docker volume rm -f $ids >/dev/null
+ids="$(stand_docker network ls -q --filter "label=$INSTANCE_LABEL")"
+[[ -z "$ids" ]] || stand_docker network rm $ids >/dev/null
 
 for name in $STAND_SCRIPTS; do
   link="$(script_path "$name")"

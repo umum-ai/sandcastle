@@ -864,3 +864,67 @@ case "$1" in inspect) exit 1 ;; port) echo 127.0.0.1:5555 ;; esac"#,
     assert_ne!(code, 0);
     assert_eq!(calls, ["inspect -f", "volume create", "run -d"]);
 }
+
+/// stack-down removes the instance's labelled containers and volumes (the
+/// registry's among them) on the daemon the stand saved (bin/tools), even
+/// when the caller's docker reaches another daemon that holds none of them.
+#[test]
+fn stack_down_removes_the_registry_through_the_saved_docker() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let fake = |dir: &std::path::Path, script: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        let docker = dir.join("docker");
+        std::fs::write(&docker, format!("#!/usr/bin/env bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let saved = s.state.path().join("saved");
+    let caller = s.state.path().join("caller");
+    let log = s.state.path().join("docker.log");
+    fake(
+        &saved,
+        r#"echo "$*" >>"$DOCKER_LOG"
+case "$1 $2" in "ps -aq") echo registry-id ;; "volume ls") echo sandcastle-registry-t ;; esac"#,
+    );
+    // reachable, and holding nothing of the instance
+    fake(&caller, r#"echo "caller $*" >>"$DOCKER_LOG""#);
+    let (code, _, err) = s.lib(&format!(
+        r#"export PATH={}:"$PATH"; stack_scripts"#,
+        saved.display()
+    ));
+    assert_eq!(code, 0, "{err}");
+
+    let out = Command::new("bash")
+        .arg("scripts/stack-down.sh")
+        .current_dir(ROOT)
+        .env("XDG_STATE_HOME", s.state.path())
+        .env("EPIC_ID", "t")
+        .env("DOCKER_LOG", &log)
+        .env(
+            "PATH",
+            format!("{}:{}", caller.display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let calls: Vec<&str> = calls.lines().collect();
+    let label = "label=sandcastle-instance=t";
+    assert_eq!(
+        calls,
+        [
+            "info".to_owned(),
+            format!("ps -aq --filter {label}"),
+            "rm -f registry-id".to_owned(),
+            format!("images -q --filter {label}"),
+            format!("volume ls -q --filter {label}"),
+            "volume rm -f sandcastle-registry-t".to_owned(),
+            format!("network ls -q --filter {label}"),
+        ]
+    );
+    assert!(!s.dir().exists());
+}
