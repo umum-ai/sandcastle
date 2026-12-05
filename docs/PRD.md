@@ -193,7 +193,9 @@ composition:
 digest: 95700604398d
 urls: {web: https://…, api: https://…}
 phases: {resolve: 2, build: 140, apply: 95, migrate: 12, probe: 20}
-builds: [https://…]
+builds:                  # per service: the image run and where it came from
+  api: {digest: sha256:…, built: true, from: {name: api-76, seq: 3}, link: https://…}
+  web: {digest: sha256:…, built: false, from: {name: api-70, seq: 1}, link: https://…}
 error: null              # {step, message, excerpt, links} when failed
 approval: null           # {id, components: [{repo, path, diff_url}]} when awaiting_approval
 expires_at: 2026-12-07T10:00:00Z
@@ -256,7 +258,10 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
   that prints sensitive values (`tofu output -json`). `converge` records the
   link as a path; `serve` serves it read-only as `text/plain; charset=utf-8`
   there and prefixes its own base URL when it answers.
-- `builds/<key>` — build index: artifact digest, build link.
+- `builds/<key>` — build index: the claim of a miss (the claiming execution,
+  its attempt id) until the build succeeds, then the artifact digest, the build
+  link and the build that made it (name, seq). A failed or abandoned claim does
+  not block the key.
 - `bundles/<digest>` — what re-apply and destroy need (§9.4).
 - `trust/<component-digest>`, `config/current` — in a separate, app-only area.
 
@@ -352,7 +357,8 @@ works through the same runner; it is supported, not maintained.
 
 ### 9.3 Builds
 
-- Key = hash of the build context's git tree, the Dockerfile, the target, the
+- Key = hash of the build context's tree (its git tree, or the fetched files:
+  paths, contents, exec bit), the Dockerfile, the target, the
   build arguments (after `{name}` templating), the output kind and the builder
   version. Floating base-image tags are accepted drift.
 - A hit is only a `builds/<key>` entry written by the executor; registry tags are
