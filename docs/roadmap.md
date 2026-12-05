@@ -255,9 +255,19 @@ infrastructure roots.
 
 ## Ahead
 
-12. Isolated stagings: builds reused only within one staging; a destroyed or
-    expired staging's images, asset artifacts (registry blobs included),
-    build entries and bundles removed with it.
+12. Isolated stagings (part 1 of 2): builds reused only within one staging
+    incarnation; a destroyed or expired staging's images, asset artifacts
+    (manifest, tags and its blobs unlinked in its own repository), build
+    entries and bundles removed with it; a superseded seq's holds lapse once
+    a later seq ended `ready`, so the sweeper takes what an update left.
+12b. Isolated stagings (part 2): the registry's stored bytes of a removed
+    staging reclaimed. Known constraint: `registry:3.0.0` frees bytes only by
+    offline `registry garbage-collect`, unsafe during a push; registry-wide,
+    so it also collects foreign blobs no manifest uses. To settle: write
+    exclusion tied to the collector's own lifetime (a collector started by
+    `docker exec` outlives a killed caller), `serve`'s way to the stand's
+    container, the blob-descriptor cache, and a stand-checkable criterion
+    (an exclusion held from outside, then released).
 13. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
     protected resource metadata, re-check against `allow` (mandatory for MCP
     and REST); the optional password on output links, disabled by default.

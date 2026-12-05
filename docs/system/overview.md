@@ -29,8 +29,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   repository of its own) and its `bundles/`. Another staging, or the same
   name created again, never hits them, even with identical inputs, and its
   removal never reaches what another incarnation made: an image ID two
-  incarnations built alike goes only with its last tag, and stored bytes two
-  artifacts share go only with the last artifact that uses them.
+  incarnations built alike goes only with its last tag, and a blob two
+  artifacts share stays in the other's repository.
 - Builds are keyed (PRD §9.3): an image's key hashes its build inputs (the
   context's contents, Dockerfile, target, templated args, output kind, builder
   version), never the commit SHA, within its incarnation. Only a `builds/`
@@ -91,9 +91,11 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   bundle written or found already stored) first takes a hold on the
   artifact's sweep record in the Store, naming its staging and seq (and, after
   a build, the tag it issued), and only then writes the journal; a hold counts
-  until its staging is destroyed (the journal keeps the seq of its last
-  destroy through the creates after it, so a recreated name does not revive
-  older holds). A destroyed staging references nothing; a
+  until a later seq of its incarnation has ended `ready` (what that seq
+  needs it holds itself, and the bundles its journal lists stay
+  referenced) or until its incarnation is destroyed (the journal keeps the
+  seq of its last destroy through the creates after it, so a recreated name
+  does not revive older holds). A destroyed staging references nothing; a
   failed one that is not destroyed still does (its TTL destroys it). The
   sweep record is per incarnation and, in it, per image ID, per bundle
   digest and per asset digest (keys encoded to what
@@ -191,13 +193,14 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
 - Removal with the staging: when a seq ends `destroyed` (a destroy command
   or TTL expiry), everything of that incarnation's build is removed: the
   image tags issued for its builds (indexed or not: a claim's attempt tag
-  too), its asset artifacts (manifest, tags and blobs in its repository,
-  and the registry's stored bytes no other artifact uses), its `builds/`
+  too, kept on its entry until the attempt's outcome and removal are
+  settled, since a push or build can land before its hold), its asset
+  artifacts (manifest, tags and blobs in its repository), its `builds/`
   entries in every state, its sweep records and its `bundles/`, without the
   sweeper's wait. It runs in the reconciler passes (the first one after the
   destroy at the latest), with the same marks, conditional deletes and
   take-over of a dead remover as the sweeper, so a crash at any point is
-  finished by a later pass and overlapping passes remove each thing once.
+  finished by a later pass (once the take-over is due) and overlapping passes remove each thing once.
   What remains to remove is found in the Store by the incarnation, never in
   its journal (a destroy clears the journal's bundles): a record is deleted
   only after what it names is gone. A seq that does not end `destroyed` (a
@@ -205,18 +208,15 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   bundles are needed again. Events and logs stay. Each removal is one line
   naming what was removed and the incarnation (name and seq), on the same
   channel as the sweeper's.
-- The registry's stored bytes: a manifest delete leaves its blobs, so a
-  removal also deletes the artifact's blobs by digest in its repository
-  (where another incarnation's artifact has the same blob, its own
-  repository keeps it) and then has the bytes nothing uses any more
-  reclaimed: by the registry itself where it does that (Artifact Registry),
-  on the local adapter by the registry's garbage collection run in the
-  stand's registry container (`cloud.local`), which is not safe during a
-  push. Every asset push of the instance on that host holds a shared lock
-  from its first upload to its manifest, and a collection holds it
-  exclusive; the operating system releases the lock of a process that dies,
-  so no crash leaves it held. A removal's step of collection is resumable
-  like its others and may run more than once.
+- The registry's stored bytes: a manifest delete leaves its blobs. When an
+  incarnation is removed, the blobs of each of its artifacts are deleted by
+  digest in its repository too (the digests to delete are recorded before
+  the manifest goes, so a crash between the two is finished), so the
+  registry answers not found for them there; another incarnation's artifact
+  with the same blob keeps it in its own repository. The sweeper of a live
+  incarnation deletes only the manifest: its other artifacts may share a
+  blob (every asset has the same empty config). The bytes stay in the
+  registry's storage until milestone 12b reclaims them.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new
