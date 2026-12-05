@@ -10,7 +10,8 @@
 #   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS,
 #   SANDCASTLE_RECONCILE (a shell command line, for `eval`: one reconciler pass
 #   of this instance's binary against its config.yaml, with the PATH serve
-#   has, from any directory and shell)
+#   has and the variables that choose docker's daemon and buildx's builder,
+#   from any directory and shell)
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs;
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
 # limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
@@ -25,8 +26,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 check_limits
 cd "$ROOT"
 # Children (converge, tofu, buildx) run outside the repository, where mise's
-# shims find no version: hand them the real tool paths.
+# shims find no version: hand them the real tool paths, each absolute, so that
+# serve finds them as the printed reconcile command does (stack_env).
 if command -v mise >/dev/null; then eval "$(mise env -s bash)"; fi
+PATH="$(absolute_path "$PATH")"
 
 if [[ -f "$STACK_DIR/stack.env" ]]; then
   source "$STACK_DIR/stack.env"

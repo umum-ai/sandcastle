@@ -24,7 +24,7 @@ every later staging of it reuses that build. For a build that is slow again
 (to kill an execution during a build once more, or to create two stagings that
 need the same unbuilt image), ask for a ref no one asked for before:
 `slow-build-<x>`, where `<x>` is any new suffix of lowercase letters, digits and
-`-` (for instance the time: `slow-build-$(date +%H%M%S)`). The running fake
+`-` that starts with a letter or a digit (for instance the time: `slow-build-$(date +%H%M%S)`). The running fake
 GitHub serves it on request, without a restart and without a change to
 `repos/`: the tree of `slow-build` under a SHA of its own, with the greeting
 `hello from slow-build-<x>`. Its Dockerfile copies the greeting before the slow

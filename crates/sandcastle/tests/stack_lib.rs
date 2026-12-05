@@ -197,23 +197,39 @@ fn stack_up_prints_the_limits_in_effect() {
 }
 
 /// SANDCASTLE_RECONCILE, evaluated, runs the stand's own binary with its
-/// config.yaml and the PATH stack-up had (where serve's executions find
-/// buildx, tofu and docker), also when the state directory has a space in
-/// it, and the same from another directory in a shell whose PATH has none
-/// of those tools.
+/// config.yaml and serve's tool environment: the PATH stack-up had (where
+/// serve's executions find buildx, tofu and docker) with its relative
+/// entries made absolute, and the variable that chooses Docker's daemon. It
+/// does so also when the state directory has a space in it, and the same
+/// from another directory in a shell whose environment has none of those.
 #[test]
 fn stack_env_prints_the_reconcile_command_of_the_stand() {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: &std::path::Path, script: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
     let state = tempfile::tempdir().unwrap();
     let state = state.path().join("with space");
-    let tools = "/opt/mise/installs/buildx/bin:/opt/mise/installs/opentofu/bin:/usr/bin:/bin";
-    let script = r#"source scripts/stack-lib.sh
-stack_env 1 gh tok"#;
+    // stack-up's directory, with a tool found through a relative PATH entry
+    let launch = tempfile::tempdir().unwrap();
+    let launch = launch.path().canonicalize().unwrap();
+    executable(
+        &launch.join("tools/buildx"),
+        "#!/bin/sh\necho buildx found\n",
+    );
+    let tools = "/opt/mise/installs/opentofu/bin:/usr/bin:/bin";
+    let docker_host = "unix:///run/user/1000/docker.sock";
+    let script = format!("source {ROOT}/scripts/stack-lib.sh\nstack_env 1 gh tok");
     let out = Command::new("bash")
-        .args(["-c", script])
-        .current_dir(ROOT)
+        .args(["-c", &script])
+        .current_dir(&launch)
+        .env_clear()
         .env("XDG_STATE_HOME", &state)
         .env("EPIC_ID", "t")
-        .env("PATH", tools)
+        .env("PATH", format!("tools:{tools}"))
+        .env("DOCKER_HOST", docker_host)
         .output()
         .unwrap();
     assert!(
@@ -222,17 +238,13 @@ stack_env 1 gh tok"#;
         String::from_utf8_lossy(&out.stderr)
     );
     let printed = String::from_utf8(out.stdout).unwrap();
-    // The stand's binary, here one that prints its PATH, directory and argv.
+    // The stand's binary, here one that prints its PATH, Docker endpoint,
+    // directory, what buildx answers and its argv.
     let stand = state.join("sandcastle/stacks/t");
-    std::fs::create_dir_all(stand.join("bin")).unwrap();
-    let bin = stand.join("bin/sandcastle");
-    std::fs::write(
-        &bin,
-        "#!/bin/sh\necho \"$PATH\"; pwd; printf '%s\\n' \"$@\"\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    executable(
+        &stand.join("bin/sandcastle"),
+        "#!/bin/sh\necho \"$PATH\"; echo \"$DOCKER_HOST\"; pwd; buildx; printf '%s\\n' \"$@\"\n",
+    );
     let elsewhere = tempfile::tempdir().unwrap();
     for shell in ["bash", "sh"] {
         // another directory, an environment with only a bare PATH
@@ -255,11 +267,14 @@ stack_env 1 gh tok"#;
             .map(str::to_owned)
             .collect();
         let dir = elsewhere.path().canonicalize().unwrap();
+        let path = format!("{}/tools:{tools}", launch.display());
         assert_eq!(
             lines,
             [
-                tools,
+                path.as_str(),
+                docker_host,
                 dir.to_str().unwrap(),
+                "buildx found",
                 "reconcile",
                 "--config",
                 stand.join("config.yaml").to_str().unwrap(),
@@ -267,6 +282,15 @@ stack_env 1 gh tok"#;
             "{shell}"
         );
     }
+}
+
+/// A PATH's relative entries, an empty one among them, are made absolute
+/// against the current directory; absolute ones are kept as they are.
+#[test]
+fn absolute_path_anchors_relative_entries_in_the_current_directory() {
+    let (code, out) = lib(None, r#"cd /tmp && absolute_path "a/b::/usr/bin:.:""#);
+    assert_eq!(code, 0);
+    assert_eq!(out, "/tmp/a/b:/tmp:/usr/bin:/tmp/.:/tmp");
 }
 
 #[test]

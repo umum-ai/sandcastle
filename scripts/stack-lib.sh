@@ -69,11 +69,40 @@ limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $
 YAML
 }
 
+# A PATH with each relative entry (an empty one is the current directory)
+# made absolute against the current directory, so that it finds the same
+# tools from any other.
+absolute_path() { # path
+  local rest="$1:" e out=""
+  while [[ -n "$rest" ]]; do
+    e="${rest%%:*}"
+    rest="${rest#*:}"
+    [[ "$e" == /* ]] || e="$PWD${e:+/$e}"
+    out+=":$e"
+  done
+  printf '%s' "${out#:}"
+}
+
+# The variables by which docker, buildx and tofu choose their daemon, builder
+# and configuration: serve's executions read them from serve's environment.
+TOOL_VARS=(DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_CERT_PATH DOCKER_TLS_VERIFY
+  DOCKER_API_VERSION BUILDX_BUILDER BUILDX_CONFIG TF_CLI_CONFIG_FILE TF_PLUGIN_CACHE_DIR)
+
+# serve's tool environment as `env` arguments (shell-quoted): its PATH, made
+# absolute, and those of TOOL_VARS that are set.
+tool_env() {
+  local v
+  printf 'PATH=%q' "$(absolute_path "$PATH")"
+  for v in "${TOOL_VARS[@]}"; do
+    [[ -z "${!v+set}" ]] || printf ' %s=%q' "$v" "${!v}"
+  done
+}
+
 # The values stack-up prints once the instance is ready (stdout, one
 # shell-quoted KEY=value per line, `eval`-able): the values in effect. The
-# reconcile command carries the PATH serve was started with, where its
-# executions find buildx, tofu and docker, and only absolute paths: it runs
-# the same from any directory and any shell.
+# reconcile command carries serve's tool environment (tool_env), where its
+# executions find buildx, tofu and docker and the daemon they use, and only
+# absolute paths: it runs the same from any directory and any shell.
 stack_env() { # serve-port github-url token
   printf '%s=%q\n' \
     SANDCASTLE_EPIC_ID "$EPIC_ID" \
@@ -85,7 +114,7 @@ stack_env() { # serve-port github-url token
     SANDCASTLE_TTL "$TTL" \
     SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" \
     SANDCASTLE_STAGINGS "$STAGINGS" \
-    SANDCASTLE_RECONCILE "$(printf 'env PATH=%q %q reconcile --config %q' "$PATH" "$BIN" "$STACK_DIR/config.yaml")"
+    SANDCASTLE_RECONCILE "$(printf 'env %s %q reconcile --config %q' "$(tool_env)" "$BIN" "$STACK_DIR/config.yaml")"
 }
 # HTTP over bash's /dev/tcp: no client to install, and the token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,
