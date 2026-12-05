@@ -30,9 +30,17 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
 - A service whose build has `output: assets` (and a `target`) is built into an
   asset bundle (PRD §9.3): the stage's files exported with `--output
   type=local` and pushed as an OCI artifact to the instance's `Registry`
-  (PRD §8; on the local adapter a registry container of the stand), addressed
-  by its digest. It goes through the same index, claims, waiters, attempt tag
-  and recovery as an image; the output kind is part of the key. Before an
+  (PRD §8; on the local adapter a registry container of the stand, spoken to
+  with `oci-client` over plain HTTP at `cloud.local.registry`, by every
+  execution whoever launched it), in the instance's repository
+  (`sandcastle/<instance>-i/assets`), addressed by its digest. It goes
+  through the same index, claims, waiters, attempt tag and recovery as an
+  image (the push is tagged with the attempt, and a claim taken from a dead
+  execution finds its artifact by that tag in the registry); the output kind
+  is part of the key. The events show the asset as a miss or a hit
+  (`asset`), its push (`asset_pushed`) and each pull (`asset_pulled`), each
+  naming the full reference `<registry>/<repository>@<digest>`; the result
+  block shows it under `builds` as an image, with that `reference`. Before an
   apply, a destroy or the replay of a dead apply, each asset is pulled by
   digest into a local directory, which the stack gets as `assets{svc}`; the
   bundle records the digest, never the path, so destroy and replay pull again

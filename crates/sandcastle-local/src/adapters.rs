@@ -917,6 +917,15 @@ mod tests {
         );
     }
 
+    /// `serve` and every execution build their HTTP clients at start: with
+    /// the TLS backend oci-client brings into the workspace, each still
+    /// builds (a missing crypto provider panics there).
+    #[test]
+    fn the_http_clients_build() {
+        HttpProber::new().unwrap();
+        crate::registry::OciRegistry::new(Some("127.0.0.1:1".into()), "epic-a");
+    }
+
     #[tokio::test]
     async fn an_asset_build_exports_its_target_stage_into_a_directory_and_makes_no_image() {
         let launcher = Arc::new(Recording::default());

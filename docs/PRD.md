@@ -193,9 +193,10 @@ composition:
 digest: 95700604398d
 urls: {web: https://…, api: https://…}
 phases: {resolve: 2, build: 140, apply: 95, migrate: 12, probe: 20}
-builds:                  # per service: the image run and where it came from
+builds:                  # per service: the image run (or asset bundle) and where it came from
   api: {digest: sha256:…, built: true, from: {name: api-76, seq: 3}, link: https://…}
-  web: {digest: sha256:…, built: false, from: {name: api-70, seq: 1}, link: https://…}
+  web: {digest: sha256:…, built: false, from: {name: api-70, seq: 1}, link: https://…,
+        reference: registry…/assets@sha256:…}   # an asset bundle: its full reference
 error: null              # {step, message, excerpt, links} when failed
 approval: null           # {id, components: [{repo, path, diff_url}]} when awaiting_approval
 expires_at: 2026-12-07T10:00:00Z
@@ -313,7 +314,7 @@ The core depends only on these traits; an adapter implements all of them.
 | `Store` | get / put-if-generation / create-if-absent / list / delete | Cloud Storage (generation preconditions) | filesystem with atomic rename + lock file |
 | `Executor` | start a converge execution with args; liveness; terminal state | Cloud Run job executions | child processes |
 | `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit, registry cache) | standalone `buildx` against the local Docker daemon |
-| `Registry` | artifact exists by digest; push/pull OCI artifacts; delete | Artifact Registry | local OCI registry container |
+| `Registry` | push an artifact tagged with its attempt; find an attempt's digest by its tag; pull by digest into a directory; artifact exists by digest and delete (with their sweeping, roadmap 10b) | Artifact Registry | the stand's OCI registry container (`registry:3.0.0`), plain HTTP without authentication, through `oci-client` |
 | `Secrets` | read a named secret | Secret Manager | env file |
 | `StateBackend` | backend config for a state prefix; read lock (id, generation); release lock by generation | `gcs` backend | `local` backend |
 | `Identity` | short-lived credentials for the IaC run and the builder | metadata server / ADC | none |
@@ -369,7 +370,13 @@ works through the same runner; it is supported, not maintained.
 - The commit SHA reaches services at runtime (module input `refs`), never as a
   build argument, so identical contents build once.
 - Asset bundles: a Dockerfile stage exported with `--output type=local` and pushed
-  as an OCI artifact, pulled into a local directory before apply.
+  as an OCI artifact (an empty config, one gzipped tar of the files, artifact
+  type `application/vnd.sandcastle.assets.v1`) to the instance's repository,
+  tagged with its attempt id; the index entry holds its digest, and a lost
+  submit is recovered by the tag in the registry. It is pulled by digest into
+  a local directory before every apply, destroy and replay; a failed push or
+  pull fails its step naming the digest and the registry. The events name the
+  push and the pull by full reference (`<registry>/<repository>@<digest>`).
 - One shared build cache for all stagings: one trust domain, accepted; staging
   artifacts are never promoted.
 

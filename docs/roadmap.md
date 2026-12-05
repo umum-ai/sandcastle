@@ -217,7 +217,10 @@ infrastructure roots.
     stand, pulled before apply (and destroy) into `assets{svc}`, keyed and
     reused like images, pinned by bundles and swept; a demo service of static
     assets; the stand keeps `serve.log` across restarts. Planned in two
-    parts: this one without the sweeping of assets.
+    parts: this one without the sweeping of assets. Part 1 is built, awaiting
+    QA: a `Registry` provider (push tagged with the attempt, find by tag,
+    pull by digest) on `oci-client`; asset artifacts get no sweep record or
+    hold, and the sweeper leaves them and their `builds/` entries alone.
 10b. Sweeping asset bundles: sweep records for asset artifacts, pinned by the
     bundles naming them, deleted from the registry with their `builds/`
     entries. Open: a registry deletes a manifest by digest, unconditionally,

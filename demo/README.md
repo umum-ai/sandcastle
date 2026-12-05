@@ -3,7 +3,8 @@
 `repos/<owner>/<repo>/<ref>/` is one ref of a repository the stand's fake
 GitHub serves (it reads `repos/` once, when it starts; a ref's SHA is a hash of
 its files). `demo/infra` holds the stack, `demo/web` the second service,
-`demo/hello` the service whose refs show how a staging behaves:
+`demo/site` the asset service (below), `demo/hello` the service whose refs
+show how a staging behaves:
 
 | ref of `demo/hello` | what it does |
 |---|---|
@@ -16,10 +17,38 @@ its files). `demo/infra` holds the stack, `demo/web` the second service,
 
 The slow refs otherwise behave like `main`: the staging ends `ready`.
 
+## The asset service: `demo/site`
+
+`site` is built into an asset bundle, not an image (`output: assets`, the
+stage `assets`): its Dockerfile's `assets` stage holds the files of
+`public/`, its `index.html` templated with the build arg `STAGING`, which the
+config sets to `{name}`, the staging's name. So each staging name has a build
+of its own, reused by the updates and the re-creations of that name. The
+build exports the stage's files (`buildx build --output type=local`), pushes
+them to the stand's registry as an OCI artifact and indexes its digest. Before
+every apply and destroy, the files are pulled by that digest into a local
+directory, `assets.site` in the stack, which copies them into a busybox
+`httpd` container (`upload` blocks, no bind mount: the stand's Docker daemon
+may not see the host's directories). `urls.site` serves the page "Assets of
+`<name>`", and the stack's probe checks that it shows the name.
+
+| ref of `demo/site` | what it does |
+|---|---|
+| `main` | the page "Assets of `<name>`", "site from main", a sans-serif stylesheet |
+| `second` | other content: "site from second: new content", another stylesheet; a new build, another digest |
+| `broken-build` | a step of the asset stage fails: the staging fails at build |
+
+The events of a seq show the asset: `asset` (with `image.built` true for a
+miss, false for a hit, and `image.reference`), `asset_pushed` (on a miss, the
+full reference `<registry>/sandcastle/<EPIC_ID>-i/assets@sha256:…`) and
+`asset_pulled` (before the `apply_bundle`, and before a `destroy_bundle`).
+`"$SANDCASTLE_REGISTRY_GET" <reference>` asks the registry for it.
+
 ## A fresh slow build miss
 
 Builds are keyed by their inputs (the fetched files, the Dockerfile, the
-target, the build args, the builder's version), so `slow-build` builds once and
+target, the build args, the output kind, the builder's version), so
+`slow-build` builds once and
 every later staging of it reuses that build. For a build that is slow again
 (to kill an execution during a build once more, or to create two stagings that
 need the same unbuilt image), ask for a ref no one asked for before:

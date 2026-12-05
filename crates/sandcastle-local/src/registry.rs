@@ -36,10 +36,6 @@ pub struct OciRegistry {
 
 impl OciRegistry {
     pub fn new(address: Option<String>, instance: &str) -> Self {
-        // oci-client's reqwest builds its TLS setup even for plain HTTP, and
-        // needs a crypto provider for it; another one installed first is
-        // as good.
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let client = Client::new(ClientConfig {
             protocol: ClientProtocol::Http,
             use_monolithic_push: true,
