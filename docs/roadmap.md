@@ -39,6 +39,12 @@ infrastructure roots.
   milestones 11 and 12 is accepted as planned.
 - 2026-12-05: release tags carry the prefix `v`; every assumption the runs
   left to the owner so far stands.
+- 2026-12-05: every note to the owner gives a forecast of how many
+  milestones remain (rough; it may change).
+- 2026-12-05: Sandcastle's tokens need no revocation of a single token and no
+  scopes for now: a token lives its hour, and access ends by removing the
+  account from `allow`, checked on every call. A token exchange by an account
+  not in `allow` gets an OAuth error, not a token: accepted.
 
 ## Done
 
@@ -315,39 +321,58 @@ infrastructure roots.
     - the loop again did not run `./scripts/ci.sh`; run by the architect
       at `30392e6`: 363 tests in 34 s, inside the 300 s budget.
 
+14. **Sandcastle's own tokens, headless** (passed QA in run 1, 14/14). Token
+    exchange (RFC 8693) of a GitHub token at `POST /oauth/token`, issued only
+    to an account in `allow` (the GitHub token only identifies the account,
+    never stored, logged or echoed); signed HS256 JWTs of one hour on the
+    injected clock, issuer and audience the config's `public_url` (required
+    by all three commands); a persistent random key in the data directory;
+    Protected Resource Metadata and Authorization Server Metadata; a 401
+    `WWW-Authenticate` challenge on `/mcp`; `allow` re-checked on every call;
+    the static tokens of the config gone. `stack-up` prints the instance URL,
+    a Sandcastle token got by exchange, the fake GitHub's tokens of an allowed
+    and a not-allowed demo account and a ready exchange command. CI run by
+    the architect at `61adc5e`: 379 tests in 33 s, green. Learned:
+    - no key rotation and no revocation of a single token (the owner agrees);
+      one `serve` per data directory, so two first starts could disagree on
+      the key; a GitHub outage at exchange answers 503
+      `temporarily_unavailable`, a repeated parameter `invalid_request`;
+    - the metadata advertises no response types yet: the browser flow
+      (milestone 15) adds `code`, PKCE and the authorization endpoint;
+    - a repeated `stack-up` prints the saved token, which may have expired;
+      the printed exchange command gets a fresh one;
+    - the loop again ran raw Cargo checks, not `./scripts/ci.sh`.
 
 ## Ahead
 
-Forecast on 2026-12-05: about ten milestones (14 to 23), more if some split.
+Forecast on 2026-12-05: about ten milestones (15 to 24), more if some split.
 
-14. Sandcastle's own tokens, headless: token exchange (RFC 8693) of a GitHub
-    token at `/oauth/token`, signed one-hour JWTs bound to the instance URL,
-    protected resource and authorization server metadata, the
-    `WWW-Authenticate` challenge on `/mcp`, `allow` re-checked on every call;
-    the static tokens of the config go.
 15. The browser flow: `/authorize` with PKCE through the GitHub user
-    authorization, Client ID Metadata Documents with pre-registration as
-    fallback, refresh tokens; the optional password on output links,
-    disabled by default.
-16. REST and the CLI (`login` included) over the same core operations, with
-    structured error codes.
-17. Trust and approvals: component digests, service modules (`../svc/<name>`)
+    authorization (the fake GitHub's on the stand), clients by Client ID
+    Metadata Documents or pre-registered in the config, refresh tokens.
+16. REST over the core operations with structured error codes and
+    `Idempotency-Key`; the optional password on output links, disabled by
+    default.
+17. The CLI over REST: the commands of §6.4 so far built, `login` (browser
+    flow with a loopback redirect, or `--github-token`), tokens kept per
+    instance, `SANDCASTLE_TOKEN`.
+18. Trust and approvals: component digests, service modules (`../svc/<name>`)
     in the bundle, `awaiting_approval`, `approve`, config from the control
     repository with `approve-config`, `validate`; approvers and their test
     token on the stand; IaC binary versions downloaded with checksum
     verification (§9.2).
-18. Ambiguous outcomes: `needs_attention` for a resource created but not in
+19. Ambiguous outcomes: `needs_attention` for a resource created but not in
     state (with the import command), cleared by an approver's command;
     `unlock`; the start-count gap of a double crash (milestone 6).
-19. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
+20. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
     fork), the watermark against redelivered old commands, webhook redelivery;
     TLS for the real GitHub.
-20. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
-21. Google Cloud adapter, `bootstrap/gcp` and the example stack (signing key
+21. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
+22. Google Cloud adapter, `bootstrap/gcp` and the example stack (signing key
     in the secret store); contract tests against the project `fixmate-r0`.
     To settle: a remote build (Cloud Build) that outlives its execution and
     ends after its staging was removed must not leave an image or artifact
     of it.
-22. Long-lived infrastructure roots (§14).
-23. Release pipeline (binaries, multi-arch image), documentation complete, the
+23. Long-lived infrastructure roots (§14).
+24. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
