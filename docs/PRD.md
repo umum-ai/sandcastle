@@ -390,7 +390,7 @@ stated otherwise.
 |---|---|
 | `serve` crashes or is redeployed | Executions are separate and unaffected. MCP/API callers retry with the same idempotency key; `wait` resumes from the journal. Failed GitHub deliveries are redelivered by the reconciler; receipts make it idempotent. |
 | The executor dies (OOM, node loss, timeout, image update) | `desired.seq ≠ observed.seq` with a dead lease holder; the reconciler starts a new execution, which converges from the top. |
-| …during a build | The build continues in the builder; the new execution finds it by tag or its artifact in the index. |
+| …during a build | A remote builder (Cloud Build) continues the build; the new execution finds it by tag or its artifact in the index. A local build (`buildx`) ends with its execution; the new execution takes the image if the attempt finished, else builds again. |
 | …during apply | The attempt is `running` with a terminal execution. Only the executor's identity can write staging state (enforced by the adapter's IAM), so the lock belongs to a dead execution: released automatically after checking its generation, and the same pending bundle is applied again. A resource created but not yet in state ends in `needs_attention` with the resource and the import command. The executor stops the IaC binary gracefully ten minutes before its own timeout so this stays rare. |
 | …during migration | The migration job runs on; the new execution waits for it or reruns it. |
 | …during probes or reporting | Repeated; replies re-rendered from the journal. |
