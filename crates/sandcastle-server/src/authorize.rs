@@ -671,15 +671,15 @@ pub fn rotate(auth: &Auth, form: &HashMap<String, String>) -> Response {
             "refresh_token and client_id are required",
         );
     };
-    let taken = refresh::take(&*auth.ops.store, auth.now(), token, client, |a| {
+    let rotated = refresh::rotate(&*auth.ops.store, auth.now(), token, client, |a| {
         auth.allowed(a)
     });
-    match taken {
-        Ok(Ok(account)) => {
+    match rotated {
+        Ok(Ok((account, token))) => {
             auth.say(&format!(
                 "refresh of client {client}: a new pair for {account}"
             ));
-            with_refresh(auth, client, &account)
+            issued(auth, &account, json!({"refresh_token": token}))
         }
         Ok(Err(why)) => oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", why),
         Err(e) => unstored(auth, client, &e),

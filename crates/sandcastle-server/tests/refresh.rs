@@ -66,9 +66,11 @@ async fn assert_refused(router: &Router, token: &str, client: &str) {
 #[tokio::test]
 async fn a_refresh_gives_a_new_pair_and_uses_the_presented_token_up() {
     let h = Harness::new();
-    let (_, token) = pair(&h).await;
+    let (access, token) = pair(&h).await;
+    // the clock stays put: both tokens still change
     let (new_access, new_token) = refreshed(&h.router, &token, CLIENT).await;
     assert_ne!(new_token, token);
+    assert_ne!(new_access, access);
     assert_eq!(mcp_status(&h.router, &new_access).await, 200);
     assert_refused(&h.router, &token, CLIENT).await;
     // the new one is good once in turn
@@ -175,6 +177,34 @@ async fn an_unknown_token_another_clients_or_an_account_out_of_allow_gets_invali
     refreshed(&h.router, &demo, CLIENT).await;
     let (access, _) = refreshed(&h.router, &document, DOC).await;
     assert_eq!(mcp_status(&h.router, &access).await, 200);
+}
+
+/// A Store that fails the new record's write, or the use of the presented
+/// one, answers `temporarily_unavailable` and leaves the presented token
+/// good, and no other.
+#[tokio::test]
+async fn a_store_failing_a_refresh_leaves_the_presented_token_good() {
+    let h = Harness::new();
+    let (_, token) = pair(&h).await;
+    let before = h.store.records();
+    // dropping the sender fails the gated write at once
+    drop(h.store.hold(|key, _| key.starts_with("refresh/")));
+    let (status, body) = refresh(&h.router, &token, CLIENT).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (503, Some("temporarily_unavailable"))
+    );
+    drop(h.store.hold_delete(|key| key.starts_with("refresh/")));
+    let (status, body) = refresh(&h.router, &token, CLIENT).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (503, Some("temporarily_unavailable"))
+    );
+    assert_eq!(
+        h.store.records().keys().collect::<Vec<_>>(),
+        before.keys().collect::<Vec<_>>()
+    );
+    refreshed(&h.router, &token, CLIENT).await;
 }
 
 #[tokio::test]

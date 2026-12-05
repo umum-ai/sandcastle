@@ -50,17 +50,19 @@ pub fn issue(
     Ok(token)
 }
 
-/// Uses up `token`, presented by `client` at `now`, and gives its account;
-/// or why it is refused: unknown, expired or used, another client's, or its
-/// account no longer `allowed`. A refused presentation uses nothing up (an
-/// expired record is dropped, as it is refused for ever anyway).
-pub fn take(
+/// Uses up `token`, presented by `client` at `now`, for a new token of the
+/// same client and account; or why it is refused: unknown, expired or used,
+/// another client's, or its account no longer `allowed`. A refused
+/// presentation uses nothing up (an expired record is dropped, as it is
+/// refused for ever anyway). The new record is written before the presented
+/// one is used up, so a failing Store leaves the presented token good.
+pub fn rotate(
     store: &dyn Store,
     now: u64,
     token: &str,
     client: &str,
     allowed: impl Fn(&str) -> bool,
-) -> Result<Result<String, &'static str>, StoreError> {
+) -> Result<Result<(String, String), &'static str>, StoreError> {
     const GONE: &str = "the refresh token is unknown, expired or already used";
     let key = key(token);
     let Some(read) = store.get(&key)? else {
@@ -78,8 +80,18 @@ pub fn take(
     if !allowed(&record.account) {
         return Ok(Err("the account is no longer allowed on this instance"));
     }
-    match store.delete(&key, read.generation) {
-        Ok(()) => Ok(Ok(record.account)),
+    let new = issue(store, now, client, &record.account)?;
+    let used = store.delete(&key, read.generation);
+    if used.is_err() {
+        // the new token is given to nobody: drop its record (a failure leaves
+        // a record nobody can present)
+        let new = self::key(&new);
+        if let Ok(Some(r)) = store.get(&new) {
+            let _ = store.delete(&new, r.generation);
+        }
+    }
+    match used {
+        Ok(()) => Ok(Ok((record.account, new))),
         // another presentation used it up first
         Err(StoreError::Conflict(_)) => Ok(Err(GONE)),
         Err(e) => Err(e),

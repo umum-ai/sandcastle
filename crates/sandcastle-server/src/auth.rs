@@ -26,7 +26,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
-use sandcastle_core::ops::Ops;
+use sandcastle_core::{ops::Ops, pkce};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -57,6 +57,9 @@ struct Claims {
     sub: String,
     iat: u64,
     exp: u64,
+    /// Unique per issue: a refresh in the same second as the token it
+    /// replaces still gives a new one (signing is deterministic).
+    jti: String,
 }
 
 impl Auth {
@@ -86,6 +89,7 @@ impl Auth {
             sub: account.into(),
             iat: now,
             exp: now + LIFETIME,
+            jti: pkce::random(),
         };
         jsonwebtoken::encode(&Header::default(), &claims, &self.encoding)
             .expect("HS256 signs any claims")
