@@ -1,5 +1,5 @@
 //! Bundles (PRD §9.4, milestone 8a): each apply first writes its bundle to
-//! the Store as `bundles/<digest>`, and the journal references its bundles
+//! the Store as `bundles/<incarnation>/<digest>`, and the journal references its bundles
 //! by digest. Destroy, expiry and the replay of a dead apply run from the
 //! stored bundle, with its files, inputs, IaC environment and executable,
 //! and call GitHub not at all.
@@ -7,7 +7,10 @@
 mod common;
 
 use common::{CONFIG, FakeDocker, Harness, TTL, Tree, block, sha, ticks_until};
-use sandcastle_core::{bundles::Bundle, staging::Status};
+use sandcastle_core::{
+    bundles::{self, Bundle},
+    staging::Status,
+};
 use serde_json::{Value, json};
 
 /// The config with the IaC executable `binary` and the host `host` in the
@@ -64,8 +67,9 @@ fn journal(h: &Harness, name: &str) -> Value {
     serde_json::from_slice(&record.value).unwrap()
 }
 
-fn bundle(h: &Harness, digest: &str) -> Bundle {
-    let record = &h.store.dump()[&format!("bundles/{digest}")];
+/// The bundle `digest` stored for the incarnation `inc`.
+fn bundle(h: &Harness, inc: &str, digest: &str) -> Bundle {
+    let record = &h.store.dump()[&bundles::bundle_key(inc, digest)];
     serde_json::from_slice(&record.value).unwrap()
 }
 
@@ -111,7 +115,7 @@ async fn an_apply_writes_its_bundle_before_it_runs_and_the_journal_and_events_na
         // the apply runs: its bundle is stored, and pending in the journal
         let keys = bundle_keys(&h);
         assert_eq!(keys.len(), 1);
-        let digest = keys[0].strip_prefix("bundles/").unwrap().to_owned();
+        let digest = keys[0].strip_prefix("bundles/demo-1/").unwrap().to_owned();
         let j = journal(&h, "demo");
         assert_eq!(j["bundles"], json!([digest]));
         assert_eq!(j["good"], Value::Null);
@@ -128,7 +132,7 @@ async fn an_apply_writes_its_bundle_before_it_runs_and_the_journal_and_events_na
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
 
     // what the apply ran, whole
-    let stored = bundle(&h, &digest);
+    let stored = bundle(&h, "demo-1", &digest);
     assert_eq!(stored.digest(), digest);
     let files: Vec<(&str, bool, &[u8])> = stored
         .files
@@ -171,16 +175,17 @@ async fn an_apply_writes_its_bundle_before_it_runs_and_the_journal_and_events_na
 }
 
 #[tokio::test]
-async fn identical_content_is_one_digest_stored_once_and_a_changed_ref_or_name_another() {
+async fn identical_content_is_one_record_per_incarnation_and_a_changed_ref_or_name_another() {
     let h = harness();
     h.ready("demo", json!({})).await;
     let first = journal(&h, "demo")["good"].as_str().unwrap().to_owned();
+    let key = bundles::bundle_key("demo-1", &first);
     // the same refs again: the same bundle, written once
     h.ready("demo", json!({})).await;
     assert_eq!(journal(&h, "demo")["good"], json!(first));
     assert_eq!(named(&h, "demo", 2).await, [format!("apply {first}")]);
-    assert_eq!(bundle_keys(&h), [format!("bundles/{first}")]);
-    assert_eq!(h.store.dump()[&format!("bundles/{first}")].generation, 1);
+    assert_eq!(bundle_keys(&h), [key.as_str()]);
+    assert_eq!(h.store.dump()[&key].generation, 1);
     // a changed ref: another bundle, the only one the journal references
     h.ready("demo", json!({"web": "feature"})).await;
     let changed = journal(&h, "demo")["good"].as_str().unwrap().to_owned();
@@ -191,6 +196,16 @@ async fn identical_content_is_one_digest_stored_once_and_a_changed_ref_or_name_a
     let other = journal(&h, "other")["good"].as_str().unwrap().to_owned();
     assert!(other != first && other != changed);
     assert_eq!(bundle_keys(&h).len(), 3);
+    // the name created again, at the first refs: the same content, a record
+    // of the new incarnation beside the old one's
+    h.destroyed("demo").await;
+    let again = h.ready("demo", json!({})).await;
+    assert_eq!(again.seq, 5);
+    assert_eq!(journal(&h, "demo")["good"], json!(first));
+    let new = bundles::bundle_key("demo-5", &first);
+    assert_eq!(h.store.dump()[&new].generation, 1);
+    assert_eq!(bundle(&h, "demo-5", &first), bundle(&h, "demo-1", &first));
+    assert_eq!(bundle_keys(&h).len(), 4);
 }
 
 /// A ready staging whose update's new stack fails `init`: its journal
@@ -255,8 +270,11 @@ async fn a_destroy_runs_offline_from_the_bundles_with_their_environment_files_an
     assert!(!h.iac.state_dir.join("demo.tfstate").exists());
     let j = journal(&h, "demo");
     assert_eq!((&j["bundles"], &j["good"]), (&json!([]), &Value::Null));
-    // the bundles stay (the sweeper is milestone 8b)
+    // the bundles stay until the next reconciler pass removes them with the
+    // staging
     assert_eq!(bundle_keys(&h).len(), 2);
+    pass(&h).await;
+    assert!(bundle_keys(&h).is_empty());
 }
 
 #[tokio::test]
@@ -363,7 +381,10 @@ async fn a_dead_apply_is_replayed_from_its_pending_bundle_without_a_build_or_git
     );
     let applies = h.iac.applies.lock().unwrap().clone();
     assert_eq!(applies.len(), 1);
-    assert_eq!(applies[0].request.inputs, bundle(&h, &digest).inputs);
+    assert_eq!(
+        applies[0].request.inputs,
+        bundle(&h, "demo-1", &digest).inputs
+    );
     let j = journal(&h, "demo");
     assert_eq!(j["good"], json!(digest));
     assert_eq!(j["pending"], Value::Null);

@@ -28,6 +28,9 @@ const EMPTY_CONFIG: &str = "application/vnd.oci.empty.v1+json";
 
 pub struct OciRegistry {
     client: Client,
+    /// For the deletes oci-client has no call for: one client, its
+    /// connections reused.
+    http: reqwest::Client,
     /// `host:port`, as `cloud.local.registry` names it; with none, every
     /// call fails saying so.
     address: Option<String>,
@@ -46,6 +49,7 @@ impl OciRegistry {
         });
         Self {
             client,
+            http: reqwest::Client::new(),
             address,
             instance: format!("sandcastle/{instance}-i"),
         }
@@ -144,7 +148,8 @@ impl OciRegistry {
     async fn delete_at(&self, inc: &str, what: &str, digest: &str) -> anyhow::Result<()> {
         let address = self.address()?;
         let url = format!("http://{address}/v2/{}/{what}", self.repository(inc));
-        let status = reqwest::Client::new()
+        let status = self
+            .http
             .delete(&url)
             .send()
             .await

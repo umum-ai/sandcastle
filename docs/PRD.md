@@ -196,7 +196,7 @@ phases: {resolve: 2, build: 140, apply: 95, migrate: 12, probe: 20}
 builds:                  # per service: the image run (or asset bundle) and the seq of this staging that built it
   api: {digest: sha256:…, built: true, from: {name: api-76, seq: 3}, link: https://…}
   web: {digest: sha256:…, built: false, from: {name: api-76, seq: 1}, link: https://…,
-        reference: registry…/assets@sha256:…}   # an asset bundle: its full reference
+        reference: registry…/sandcastle/<instance>-i/api-76-1@sha256:…}   # an asset bundle: its full reference, in its incarnation's repository
                          # from never names another staging (nothing is shared between stagings)
 error: null              # {step, message, excerpt, links} when failed
 approval: null           # {id, components: [{repo, path, diff_url}]} when awaiting_approval

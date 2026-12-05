@@ -783,6 +783,9 @@ pub struct FakeRegistry {
     pub trapped: Arc<Notify>,
 }
 
+/// A trapped call's wait for its answer, if it is trapped.
+type Waiting = Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>;
+
 /// One repository of the registry.
 #[derive(Debug, Clone, Default)]
 pub struct Repo {
@@ -938,10 +941,7 @@ impl FakeRegistry {
     }
 
     /// Waits as `call`'s trap says; `Err` when it is to fail.
-    fn wait(
-        &self,
-        call: Call,
-    ) -> Result<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>, ()> {
+    fn wait(&self, call: Call) -> Result<Waiting, ()> {
         Ok(match self.trapped(call) {
             Some(Trap::Fail) => return Err(()),
             Some(Trap::Delay(by)) => {

@@ -22,10 +22,13 @@ The slow refs otherwise behave like `main`: the staging ends `ready`.
 `site` is built into an asset bundle, not an image (`output: assets`, the
 stage `assets`): its Dockerfile's `assets` stage holds the files of
 `public/`, its `index.html` templated with the build arg `STAGING`, which the
-config sets to `{name}`, the staging's name. So each staging name has a build
-of its own, reused by the updates and the re-creations of that name. The
+config sets to `{name}`, the staging's name. Each staging builds its own
+(no staging ever reuses another's build, even an identical one), and its
+updates reuse it while it is unchanged; a staging created again under a
+destroyed name builds it anew. The
 build exports the stage's files (`buildx build --output type=local`), pushes
-them to the stand's registry as an OCI artifact and indexes its digest. Before
+them to the staging's own repository of the stand's registry as an OCI
+artifact and indexes its digest. Before
 every apply and destroy, the files are pulled by that digest into a local
 directory, `assets.site` in the stack, which copies them into a busybox
 `httpd` container (`upload` blocks, no bind mount: the stand's Docker daemon
@@ -40,18 +43,22 @@ may not see the host's directories). `urls.site` serves the page "Assets of
 
 The events of a seq show the asset: `asset` (with `image.built` true for a
 miss, false for a hit, and `image.reference`), `asset_pushed` (on a miss, the
-full reference `<registry>/sandcastle/<EPIC_ID>-i/assets@sha256:…`) and
+full reference `<registry>/sandcastle/<EPIC_ID>-i/<name>-<seq>@sha256:…`,
+where `<seq>` is the seq of the create that began the staging: the same for
+all its updates, a new one once the name is created again) and
 `asset_pulled` (before the `apply_bundle`, and before a `destroy_bundle`).
 `"$SANDCASTLE_REGISTRY_GET" <reference>` asks the registry for it.
 
 ## A fresh slow build miss
 
 Builds are keyed by their inputs (the fetched files, the Dockerfile, the
-target, the build args, the output kind, the builder's version), so
-`slow-build` builds once and
-every later staging of it reuses that build. For a build that is slow again
-(to kill an execution during a build once more, or to create two stagings that
-need the same unbuilt image), ask for a ref no one asked for before:
+target, the build args, the output kind, the builder's version) within one
+staging, so its updates reuse its build of `slow-build`. Every other staging
+builds it again, but the Docker daemon's layer cache is shared by all, so that
+build finds its slow step cached and is quick. For a build that is slow again
+(to kill an execution during a build once more, or to have an update of a
+staging wait for the build its older seq claimed), ask for a ref no one asked
+for before:
 `slow-build-<x>`, where `<x>` is any new suffix of lowercase letters, digits and
 `-` that starts with a letter or a digit (for instance the time: `slow-build-$(date +%H%M%S)`). The running fake
 GitHub serves it on request, without a restart and without a change to
@@ -65,7 +72,8 @@ ref="slow-build-$(date +%H%M%S)"
 # create_staging {"name": "x", "overrides": {"hello": "'"$ref"'"}}
 ```
 
-Two stagings created with the same new `<x>` share its one build.
+Two stagings created with the same new `<x>` each build it: the first one's
+build runs the slow step, the second one's finds it in the layer cache.
 
 ## GitHub down: stop and restore the fake GitHub
 
@@ -109,15 +117,47 @@ address. `stack-down` removes the container and its volume. `serve`'s log
 (`$SANDCASTLE_DATA_DIR/logs/serve.log`) is appended to when the stand
 restarts `serve`: the earlier lines stay.
 
-The sweeper deletes an asset from this registry once no staging that is not
-destroyed has used it for more than twice `limits.ttl` (about 4 to 5 minutes
-on the stand after the destroy): the manifest by digest, with every tag, in
-the instance's repository only, and the build index's entries naming it. A
-reconciler pass of `serve` logs one line, `swept asset
-<registry>/sandcastle/<EPIC_ID>-i/assets@sha256:…; last held by <name> seq
-<n>` (`sandcastle reconcile` prints it); then
-`"$SANDCASTLE_REGISTRY_GET"` answers 404 for it, and a staging that needs it
-again builds and pushes it anew (`asset` with `built` true, `asset_pushed`).
-An artifact pushed by hand under a digest Sandcastle never recorded, or
-kept in another repository, is never deleted (a tag pushed by hand onto a
-recorded digest goes with that manifest); the registry's blob storage is left to its own garbage collection.
+## Removal with the staging
+
+When a staging ends `destroyed` (a `destroy_staging`, or its TTL expiring),
+everything of its build goes with it at the next reconciler pass at the
+latest (`serve`'s, every `limits.expiry_interval`, 30s on the stand; or
+`sandcastle reconcile`): the image tags issued for its builds (an image
+another staging also built stays with that one's tags), its asset manifests,
+then every blob it pushed to its repository, its build index entries and its
+bundles. Each removal is one line in `serve`'s log (or printed by `sandcastle
+reconcile`), naming what and the staging: `removed image sha256:… (untagged
+…); of staging <name> created at seq <n>`, `removed asset
+<registry>/sandcastle/<EPIC_ID>-i/<name>-<n>@sha256:…; of staging …`,
+`removed blob <registry>/sandcastle/<EPIC_ID>-i/<name>-<n>@sha256:…; of
+staging …`, `removed bundle …`, `removed builds/<name>-<n>/<key> …`. Then
+`"$SANDCASTLE_REGISTRY_GET"` answers 404 for the asset, and the registry
+answers 404 for each of its blobs in that repository
+(`curl -sI "http://$SANDCASTLE_REGISTRY/v2/sandcastle/<EPIC_ID>-i/<name>-<n>/blobs/sha256:…"`).
+Its events and logs stay readable (`get_staging_logs`, the links to full
+output). A destroy that fails (remnants named) and a failed staging that is
+not destroyed remove nothing: a retried destroy still needs the bundle.
+Until milestone 12b the registry keeps the removed blobs' bytes in its
+storage; nothing can fetch them.
+
+## The sweeper
+
+While a staging lives, an update can leave artifacts behind: an asset (or an
+image, a bundle) its earlier seq built and its current one no longer uses.
+Once a later seq ended `ready`, the sweeper removes such an artifact when it
+has been unreferenced for more than twice `limits.ttl` (about 4 to 5 minutes
+on the stand) since the first pass that found it so: an asset's manifest by
+digest, with every tag, in the staging's repository only (its blobs stay
+there until the staging is removed), with the build index's entries naming
+it. A reconciler pass logs one line, `swept asset
+<registry>/sandcastle/<EPIC_ID>-i/<name>-<n>@sha256:…; last held by <name>
+seq <m>`; then `"$SANDCASTLE_REGISTRY_GET"` answers 404 for it. To see it,
+keep the staging live past its TTL with updates, each before its TTL ends
+(an update renews it) and none returning to the old content: for instance
+create with `site` at `second`, update to `main`, then update to `main`
+again every minute or so until the line shows. Nothing the staging's
+current or pending seq pins is removed. A staging's repository is
+Sandcastle's own; content in any other repository (`qa/…`, say) is never
+touched, and a manifest pushed by hand into a staging's repository under a
+digest Sandcastle never recorded is not deleted (a tag pushed by hand onto a
+recorded digest goes with that manifest).

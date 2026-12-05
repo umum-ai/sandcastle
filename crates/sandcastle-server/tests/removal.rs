@@ -441,7 +441,7 @@ async fn an_attempt_still_running_at_the_destroy_keeps_its_claim_until_a_pass_se
     // running: its claim stays, through any number of passes
     for _ in 0..2 {
         pass(&h).await;
-        assert_eq!(keys(&h, "aa-1"), [key.clone()]);
+        assert_eq!(keys(&h, "aa-1"), std::slice::from_ref(&key));
     }
     // it ends, tagged; the next pass removes its tag, then its claim
     h.builder.finish(&attempt);

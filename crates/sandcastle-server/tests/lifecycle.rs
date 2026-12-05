@@ -1,8 +1,8 @@
 //! Destroy, list and TTL expiry over MCP (PRD §6.1, §6.6, §7.3, §7.5): a
 //! `down` at the next seq runs from what the staging was applied from,
-//! verifies that nothing of it remains and leaves only its journal and run
-//! history; the
-//! expiry check `serve` runs queues one automatic `down` per create.
+//! verifies that nothing of it remains and, with the next reconciler pass,
+//! leaves only its journal and run history; the expiry check `serve` runs
+//! queues one automatic `down` per create.
 
 mod common;
 
@@ -19,6 +19,23 @@ use serde_json::json;
 fn refused(answer: Result<serde_json::Value, String>, code: &str) {
     let error = answer.unwrap_err();
     assert!(error.starts_with(&format!("{code}: ")), "{error}");
+}
+
+/// A reconciler pass through the entry `sandcastle reconcile` calls.
+async fn pass(h: &Harness) {
+    sandcastle_server::reconcile(&h.ops).await;
+}
+
+/// The Store keys of what a staging's builds and applies made: its build
+/// index, bundles and sweep records.
+fn made(h: &Harness) -> Vec<String> {
+    let keys = h.store.records().into_keys();
+    keys.filter(|k| {
+        ["builds/", "bundles/", "sweep/"]
+            .iter()
+            .any(|p| k.starts_with(p))
+    })
+    .collect()
 }
 
 fn failed_at_destroy(result: &ResultBlock, remnant: &str) {
@@ -79,28 +96,49 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_hist
     assert!(h.docker.all().is_empty());
     assert!(!state.exists());
     assert!(!h.work().join("demo").exists());
+    // the build index, the bundle and the sweep records of both stay until
+    // the next reconciler pass, which removes them with the staging
+    let made_before = made(&h);
+    let prefixes = ["builds/demo-1/", "bundles/demo-1/", "sweep/demo-1/"];
+    for (prefix, n) in prefixes.into_iter().zip([2, 1, 3]) {
+        let of = made_before.iter().filter(|k| k.starts_with(prefix));
+        assert_eq!(of.count(), n, "{prefix}: {made_before:?}");
+    }
+    let tagged = h.docker.tags.lock().unwrap().len();
+    assert_eq!(tagged, 2);
+    pass(&h).await;
+    assert_eq!(made(&h), Vec::<String>::new());
+    assert!(h.docker.tags.lock().unwrap().is_empty());
     let keys: Vec<String> = h.store.records().into_keys().collect();
     let (history, rest): (Vec<&String>, Vec<&String>) = keys
         .iter()
         .partition(|k| k.starts_with("events/") || k.starts_with("logs/"));
-    // the journal, the record of the names holding the staging limit's slots,
-    // the build index, whose images outlive the staging (shared by key), the
-    // bundle and the sweep records of both, which stay until the sweeper
-    // removes them after their grace
-    let (index, rest): (Vec<&String>, Vec<&String>) =
-        rest.iter().partition(|k| k.starts_with("builds/"));
-    assert_eq!(index.len(), 2);
-    let (bundles, rest): (Vec<&String>, Vec<&String>) =
-        rest.iter().partition(|k| k.starts_with("bundles/"));
-    assert_eq!(bundles.len(), 1);
-    let (sweep, rest): (Vec<&String>, Vec<&String>) =
-        rest.iter().partition(|k| k.starts_with("sweep/"));
-    assert_eq!(sweep.len(), 3);
+    // the journal and the record of the names holding the staging limit's
+    // slots
     assert_eq!(rest, ["journal/demo", "live"]);
     assert!(history.contains(&&"events/demo/1".to_owned()));
     assert!(history.contains(&&"events/demo/2".to_owned()));
     // builds, apply, migration, probes and destroy each kept their output
     assert_eq!(history.len() - 2, 7);
+    // and the logs still answer, with the links to the full output
+    for seq in [1, 2] {
+        let logs = h.logs("demo", seq).await.unwrap();
+        let events = logs["events"].as_array().unwrap();
+        let links = events
+            .iter()
+            .flat_map(|e| e["links"].as_array().into_iter().flatten());
+        for link in links {
+            let (status, _, _) = h.open(link.as_str().unwrap()).await;
+            assert_eq!(status, 200, "{link}");
+        }
+    }
+    let built = &h.logs("demo", 1).await.unwrap()["events"];
+    let built = built
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["step"] == "build" && e["event"] == "ended");
+    assert_eq!(built.unwrap()["links"].as_array().unwrap().len(), 2);
     assert_eq!(
         block(h.get("demo").await.unwrap()).status,
         Status::Destroyed
@@ -119,12 +157,30 @@ async fn a_resource_left_in_the_state_fails_the_destroy_until_it_is_gone() {
     assert!(h.docker.labelled("demo", "test").is_empty());
     assert!(h.data.path().join("state/demo.tfstate").exists());
     assert!(h.work().join("demo").exists());
+    // a destroy that did not end destroyed removes nothing, even after a
+    // pass: its bundles, build entries and image tags stay
+    let (kept, tags) = (made(&h), h.docker.tags.lock().unwrap().clone());
+    assert!(
+        kept.iter().any(|k| k.starts_with("bundles/demo-1/")),
+        "{kept:?}"
+    );
+    assert!(
+        kept.iter().any(|k| k.starts_with("builds/demo-1/")),
+        "{kept:?}"
+    );
+    assert_eq!(tags.len(), 2);
+    pass(&h).await;
+    assert_eq!(made(&h), kept);
+    assert_eq!(*h.docker.tags.lock().unwrap(), tags);
 
     *h.iac.leave.lock().unwrap() = None;
     let result = h.destroyed("demo").await;
     assert_eq!((result.seq, result.status), (3, Status::Destroyed));
     assert!(!h.data.path().join("state/demo.tfstate").exists());
     assert!(!h.work().join("demo").exists());
+    pass(&h).await;
+    assert_eq!(made(&h), Vec::<String>::new());
+    assert!(h.docker.tags.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

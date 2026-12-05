@@ -1,20 +1,22 @@
 //! Asset bundles (milestone 10, part 1; PRD §8 `Registry`, §9.3, §9.4): a
 //! service whose build has `output: assets` is built into the files of its
 //! target stage, pushed to the instance's registry as an artifact by digest,
-//! keyed, claimed, waited for and recovered like an image; pulled by digest
-//! into `assets{svc}` before every apply, destroy and replay; swept by
-//! digest (milestone 11: the cases of its removal are `asset_sweep.rs`).
+//! keyed, claimed and recovered like an image, in a repository of its
+//! staging's incarnation and reused only by it (milestone 12); pulled by
+//! digest into `assets{svc}` before every apply, destroy and replay; removed
+//! with its staging; swept by digest (milestone 11: the cases of its removal
+//! by the sweeper are `asset_sweep.rs`).
 
 mod common;
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use common::{
-    BASE, Call, FakeDocker, Harness, INTERVAL, PushError, REGISTRY, TTL, Trap, assets_config, block,
+    BASE, Call, FakeDocker, Harness, PushError, REGISTRY, Trap, assets_config, block, empty_config,
 };
 use sandcastle_core::{
     builds::Entry,
-    bundles::Bundle,
+    bundles::{self, Bundle},
     config::{Config, Output},
     staging::{BuildRef, ImageBuild, Status},
     store::Store,
@@ -83,9 +85,9 @@ async fn of_kind(h: &Harness, name: &str, seq: u64, kind: &str) -> Vec<Value> {
     events.into_iter().filter(|e| e["event"] == kind).collect()
 }
 
-/// The asset's sweep record.
-fn record(h: &Harness, digest: &str) -> Option<Record> {
-    let read = sweep::read(&*h.store, &sweep::asset_key(digest)).unwrap();
+/// The asset's sweep record in the incarnation `inc`.
+fn record(h: &Harness, inc: &str, digest: &str) -> Option<Record> {
+    let read = sweep::read(&*h.store, &sweep::asset_key(inc, digest)).unwrap();
     read.map(|(_, r)| r)
 }
 
@@ -93,13 +95,13 @@ fn holds(entries: &[(&str, u64)]) -> BTreeMap<String, u64> {
     entries.iter().map(|(n, s)| ((*n).into(), *s)).collect()
 }
 
-fn reference(h: &Harness, digest: &str) -> String {
-    format!("{REGISTRY}/sandcastle/{}-i/assets@{digest}", h.instance)
+/// The full reference of the asset `digest` in the repository of `inc`.
+fn reference(h: &Harness, inc: &str, digest: &str) -> String {
+    format!("{REGISTRY}/sandcastle/{}-i/{inc}@{digest}", h.instance)
 }
 
-fn bundle(h: &Harness, digest: &str) -> Bundle {
-    let record = &h.store.dump()[&format!("bundles/{digest}")];
-    serde_json::from_slice(&record.value).unwrap()
+fn bundle(h: &Harness, inc: &str, digest: &str) -> Bundle {
+    bundles::read(&*h.store, inc, digest).unwrap()
 }
 
 fn github_down(h: &Harness) -> usize {
@@ -153,16 +155,42 @@ async fn an_asset_and_an_image_of_the_same_inputs_have_two_keys_and_two_builds()
 }
 
 #[tokio::test]
-async fn a_templated_asset_arg_is_a_key_of_each_staging_and_a_fixed_one_is_shared() {
-    for (args, keys) in [(STAGED, 2), (FIXED, 1)] {
+async fn two_stagings_with_the_same_asset_inputs_each_build_and_push_their_own_into_their_own_repository()
+ {
+    for (args, same) in [(STAGED, false), (FIXED, true)] {
         let h = harness(args);
         h.ready("aa", json!({})).await;
         h.ready("bb", json!({})).await;
         let (a, b) = (site(&h, "aa").await, site(&h, "bb").await);
-        assert_eq!(asset_builds(&h).len(), keys, "{args}");
-        assert_eq!(h.registry.pushes.lock().unwrap().len(), keys, "{args}");
-        assert_eq!(a.digest == b.digest, keys == 1, "{args}");
-        assert_eq!(!b.built, keys == 1, "{args}");
+        assert_eq!(a.digest == b.digest, same, "{args}");
+        assert_eq!(asset_builds(&h).len(), 2, "{args}");
+        assert_eq!(h.registry.pushes.lock().unwrap().len(), 2, "{args}");
+        for (name, site) in [("aa", &a), ("bb", &b)] {
+            let inc = format!("{name}-1");
+            let at = reference(&h, &inc, &site.digest);
+            assert_eq!(
+                (site.built, &site.from, site.reference.as_deref()),
+                (true, &from(name, 1), Some(at.as_str())),
+                "{args}"
+            );
+            // its repository holds its artifact alone, held by it alone
+            let repo = h.registry.repo(&inc);
+            assert_eq!(repo.manifests.keys().collect::<Vec<_>>(), [&site.digest]);
+            assert_eq!(
+                record(&h, &inc, &site.digest).unwrap().holds,
+                holds(&[(name, 1)])
+            );
+            // its events name its own reference
+            for (kind, field) in [
+                ("asset_pushed", "/reference"),
+                ("asset_pulled", "/reference"),
+                ("asset", "/image/reference"),
+            ] {
+                let events = of_kind(&h, name, 1, kind).await;
+                assert_eq!(events.len(), 1, "{args} {name} {kind}");
+                assert_eq!(events[0].pointer(field).unwrap(), at.as_str());
+            }
+        }
     }
 }
 
@@ -171,7 +199,7 @@ async fn an_asset_miss_builds_and_pushes_once_and_its_events_name_its_reference(
     let h = harness(STAGED);
     let ready = h.ready("aa", json!({})).await;
     let site = &ready.builds["site"];
-    let at = reference(&h, &site.digest);
+    let at = reference(&h, "aa-1", &site.digest);
     assert!(site.digest.starts_with("sha256:"));
     assert_eq!(
         (site.built, &site.from, site.reference.as_deref()),
@@ -185,8 +213,12 @@ async fn an_asset_miss_builds_and_pushes_once_and_its_events_name_its_reference(
     // pushed once, tagged with its attempt; the registry holds its files
     let attempt = built[0].request.attempt.clone();
     assert_eq!(*h.registry.pushes.lock().unwrap(), [attempt.as_str()]);
-    assert_eq!(h.registry.tags.lock().unwrap()[&attempt], site.digest);
-    let artifact = h.registry.artifacts.lock().unwrap()[&site.digest].clone();
+    assert_eq!(
+        h.registry.tagged("aa-1", &attempt),
+        Some(site.digest.clone())
+    );
+    let artifact = h.registry.files("aa-1", &site.digest).unwrap();
+    assert_eq!(h.registry.blobs_of("aa-1", &site.digest)[1], empty_config());
     assert_eq!(
         String::from_utf8(artifact["index.html"].clone()).unwrap(),
         "<h1>aa</h1> site from main\n"
@@ -239,31 +271,38 @@ async fn an_asset_miss_builds_and_pushes_once_and_its_events_name_its_reference(
 }
 
 #[tokio::test]
-async fn a_fixed_asset_is_a_hit_for_a_second_staging_and_for_an_update_of_another_service() {
-    let h = harness(FIXED);
+async fn an_update_of_another_service_reuses_the_asset_from_its_own_earlier_seq() {
+    let h = harness(STAGED);
     h.ready("aa", json!({})).await;
     let built = site(&h, "aa").await;
-    h.ready("bb", json!({})).await;
     let update = h.ready("aa", json!({"hello": "feature"})).await;
-    for (name, seq) in [("bb", 1), ("aa", update.seq)] {
-        assert_eq!(
-            site(&h, name).await,
-            ImageBuild {
-                built: false,
-                ..built.clone()
-            },
-            "{name}"
-        );
-        let asset = of_kind(&h, name, seq, "asset").await;
-        assert_eq!(asset[0]["image"]["built"], false, "{name}");
-        assert!(of_kind(&h, name, seq, "asset_pushed").await.is_empty());
-    }
+    assert_eq!(
+        site(&h, "aa").await,
+        ImageBuild {
+            built: false,
+            ..built.clone()
+        }
+    );
+    assert_eq!(built.from, from("aa", 1));
+    let asset = of_kind(&h, "aa", update.seq, "asset").await;
+    assert_eq!(asset[0]["image"]["built"], false);
+    assert!(
+        of_kind(&h, "aa", update.seq, "asset_pushed")
+            .await
+            .is_empty()
+    );
     assert_eq!(asset_builds(&h).len(), 1);
     assert_eq!(h.registry.pushes.lock().unwrap().len(), 1);
+    let held = record(&h, "aa-1", &built.digest).unwrap().holds;
+    assert_eq!(held, holds(&[("aa", update.seq)]));
 }
 
+/// A staging has one execution at a time: an update admitted while its
+/// older seq builds the asset is converged by that execution once the
+/// build ends, and gets the digest of its own claim, built once.
 #[tokio::test]
-async fn a_waiter_on_a_live_asset_claim_gets_the_claimants_digest() {
+async fn an_update_admitted_while_the_older_seq_builds_its_asset_gets_that_digest_without_a_second_build()
+ {
     // the site alone, so that the build held is the asset's
     let only = assets_config(FIXED)
         .replace(
@@ -276,29 +315,21 @@ async fn a_waiter_on_a_live_asset_claim_gets_the_claimants_digest() {
         );
     let h = Harness::with_config("test", Arc::default(), &only);
     h.create("aa", json!({})).await.unwrap();
-    h.create("bb", json!({})).await.unwrap();
     let release = h.gates.hold("build", "aa");
-    let (_, aa) = h.spawn_run("aa", 1);
+    let (_, run) = h.spawn_run("aa", 1);
     h.gates.entered.notified().await;
-    let (_, bb) = h.spawn_run("bb", 1);
-    // bb waits for the asset claim aa holds, building nothing meanwhile
-    h.clock.until_sleeping(1).await;
-    let waiting = of_kind(&h, "bb", 1, "waiting_for_build").await;
-    assert_eq!(waiting.len(), 1);
-    assert_eq!(waiting[0]["service"], "site");
+    h.create("aa", json!({})).await.unwrap();
     assert_eq!(asset_builds(&h).len(), 1);
     release.send(()).unwrap();
-    let (aa, bb) = h.driven(async { (aa.await, bb.await) }).await;
-    let (aa, bb) = (aa.unwrap().unwrap(), bb.unwrap().unwrap());
-    assert_eq!((aa.status, bb.status), (Status::Ready, Status::Ready));
-    let (a, b) = (&aa.builds["site"], &bb.builds["site"]);
-    assert_eq!((&a.digest, &a.from), (&b.digest, &b.from));
-    assert!(a.built && !b.built);
+    let result = h.driven(run).await.unwrap().unwrap();
+    assert_eq!((result.seq, result.status), (2, Status::Ready));
+    let site = &result.builds["site"];
+    assert_eq!((site.built, &site.from), (false, &from("aa", 1)));
     assert_eq!(asset_builds(&h).len(), 1);
     assert_eq!(h.registry.pushes.lock().unwrap().len(), 1);
-    // each holds the asset: the claimant by its build, the waiter by its hit
-    let held = record(&h, &a.digest).unwrap().holds;
-    assert_eq!(held, holds(&[("aa", 1), ("bb", 1)]));
+    // held by the claimant's build, then by the update's hit
+    let held = record(&h, "aa-1", &site.digest).unwrap().holds;
+    assert_eq!(held, holds(&[("aa", 2)]));
 }
 
 #[tokio::test]
@@ -309,7 +340,7 @@ async fn a_lost_push_answer_is_recovered_by_the_attempt_tag_without_a_second_bui
     // the artifact is in the registry under the attempt's tag; the index
     // still holds the dead execution's claim
     let attempt = asset_builds(&h)[0].request.attempt.clone();
-    let digest = h.registry.tags.lock().unwrap()[&attempt].clone();
+    let digest = h.registry.tagged("aa-1", &attempt).unwrap();
     assert!(
         index(&h)
             .values()
@@ -348,7 +379,10 @@ async fn a_lost_push_answer_is_recovered_by_the_attempt_tag_without_a_second_bui
         "{note}"
     );
     // the dead execution died before its hold: the taker's is the one
-    assert_eq!(record(&h, &digest).unwrap().holds, holds(&[("aa", 1)]));
+    assert_eq!(
+        record(&h, "aa-1", &digest).unwrap().holds,
+        holds(&[("aa", 1)])
+    );
 }
 
 #[tokio::test]
@@ -361,7 +395,7 @@ async fn the_stack_gets_the_pulled_files_in_a_local_directory_and_the_bundle_onl
     // a local directory of this run, holding the artifact's files
     let dir = &applied.request.inputs.assets["site"];
     assert!(dir.starts_with(&h.work().display().to_string()), "{dir}");
-    let artifact = h.registry.artifacts.lock().unwrap()[&digest].clone();
+    let artifact = h.registry.files("aa-1", &digest).unwrap();
     assert_eq!(applied.assets["site"], artifact);
     assert_eq!(applied.request.inputs.assets.len(), 1);
     assert!(!applied.request.inputs.images.contains_key("site"));
@@ -371,7 +405,7 @@ async fn the_stack_gets_the_pulled_files_in_a_local_directory_and_the_bundle_onl
         .iter()
         .find(|e| e["event"] == "apply_bundle")
         .unwrap();
-    let stored = bundle(&h, applying["bundle"].as_str().unwrap());
+    let stored = bundle(&h, "aa-1", applying["bundle"].as_str().unwrap());
     assert_eq!(
         stored.inputs.assets,
         BTreeMap::from([("site".into(), digest.clone())])
@@ -384,7 +418,7 @@ async fn the_stack_gets_the_pulled_files_in_a_local_directory_and_the_bundle_onl
         .collect();
     let pulled = kinds.iter().position(|k| *k == "asset_pulled").unwrap();
     assert!(pulled < kinds.iter().position(|k| *k == "apply_bundle").unwrap());
-    assert_eq!(events[pulled]["reference"], reference(&h, &digest));
+    assert_eq!(events[pulled]["reference"], reference(&h, "aa-1", &digest));
     assert_eq!(events[pulled]["service"], "site");
 }
 
@@ -394,6 +428,7 @@ async fn destroy_and_the_replay_of_a_dead_apply_pull_by_digest_with_github_down(
     let h = harness(STAGED);
     let ready = h.ready("aa", json!({})).await;
     let digest = ready.builds["site"].digest.clone();
+    let artifact = h.registry.files("aa-1", &digest).unwrap();
     let calls = github_down(&h);
     let destroyed = h.destroyed("aa").await;
     assert_eq!(destroyed.status, Status::Destroyed, "{:?}", destroyed.error);
@@ -403,11 +438,10 @@ async fn destroy_and_the_replay_of_a_dead_apply_pull_by_digest_with_github_down(
         [digest.clone(), digest.clone()]
     );
     let destroys = h.iac.destroys.lock().unwrap().clone();
-    let artifact = h.registry.artifacts.lock().unwrap()[&digest].clone();
     assert_eq!(destroys[0].assets["site"], artifact);
     assert!(h.docker.labelled("aa", "test").is_empty());
     let pulled = of_kind(&h, "aa", destroyed.seq, "asset_pulled").await;
-    assert_eq!(pulled[0]["reference"], reference(&h, &digest));
+    assert_eq!(pulled[0]["reference"], reference(&h, "aa-1", &digest));
 
     // the replay of an apply its execution died in
     let h = harness(STAGED);
@@ -417,13 +451,16 @@ async fn destroy_and_the_replay_of_a_dead_apply_pull_by_digest_with_github_down(
     let calls = github_down(&h);
     pass(&h).await;
     let digest = site(&h, "aa").await.digest;
-    let key = sweep::asset_key(&digest);
+    let key = sweep::asset_key("aa-1", &digest);
     let before = h.store.get(&key).unwrap().unwrap().generation;
     let result = h.run("aa", 1).await;
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
     // the replay holds the record its pending bundle pins
     assert!(h.store.get(&key).unwrap().unwrap().generation > before);
-    assert_eq!(record(&h, &digest).unwrap().holds, holds(&[("aa", 1)]));
+    assert_eq!(
+        record(&h, "aa-1", &digest).unwrap().holds,
+        holds(&[("aa", 1)])
+    );
     assert_eq!(*h.github.calls.lock().unwrap(), calls);
     assert_eq!(asset_builds(&h).len(), built);
     let digest = result.builds["site"].digest.clone();
@@ -432,7 +469,7 @@ async fn destroy_and_the_replay_of_a_dead_apply_pull_by_digest_with_github_down(
         [digest.clone(), digest.clone()]
     );
     let applies = h.iac.applies.lock().unwrap().clone();
-    let artifact = h.registry.artifacts.lock().unwrap()[&digest].clone();
+    let artifact = h.registry.files("aa-1", &digest).unwrap();
     assert_eq!(applies.last().unwrap().assets["site"], artifact);
     assert!(page(&h, "aa").await.starts_with("<h1>aa</h1>"));
 }
@@ -522,7 +559,8 @@ async fn a_push_the_registry_refused_fails_the_build_and_frees_the_key() {
             .values()
             .any(|e| matches!(e, Entry::Failed { attempt: a, .. } if *a == attempt))
     );
-    assert!(h.registry.tags.lock().unwrap().is_empty());
+    let repo = h.registry.repo("aa-1");
+    assert!(repo.tags.is_empty() && repo.manifests.is_empty());
 }
 
 /// A registry commits the manifest and its tag before it answers: a push
@@ -535,7 +573,7 @@ async fn a_push_whose_answer_is_lost_is_found_by_its_tag_with_no_second_build() 
     let result = h.run("aa", 1).await;
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
     let attempt = asset_builds(&h)[0].request.attempt.clone();
-    let digest = h.registry.tags.lock().unwrap()[&attempt].clone();
+    let digest = h.registry.tagged("aa-1", &attempt).unwrap();
     let site = site(&h, "aa").await;
     assert_eq!((&site.digest, site.built), (&digest, true));
     assert!(
@@ -544,7 +582,10 @@ async fn a_push_whose_answer_is_lost_is_found_by_its_tag_with_no_second_build() 
             .any(|e| matches!(e, Entry::Built { digest: d, .. } if *d == digest))
     );
     let pushed = of_kind(&h, "aa", 1, "asset_pushed").await;
-    assert_eq!(pushed[0]["reference"], json!(reference(&h, &digest)));
+    assert_eq!(
+        pushed[0]["reference"],
+        json!(reference(&h, "aa-1", &digest))
+    );
     assert_eq!(asset_builds(&h).len(), 1);
     assert_eq!(h.registry.pushes.lock().unwrap().len(), 1);
 }
@@ -557,7 +598,10 @@ async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_regi
     // the registry fails the pull alone: the build's presence check is answered
     let pull_fails = || h.registry.trap(Call::Pull, Trap::Fail);
     let named = |message: &str| {
-        assert!(message.contains(&reference(&h, &digest)), "{message}");
+        assert!(
+            message.contains(&reference(&h, "aa-1", &digest)),
+            "{message}"
+        );
         assert!(
             message.contains(&format!("the registry {REGISTRY}")),
             "{message}"
@@ -588,67 +632,66 @@ async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_regi
     assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
 }
 
-/// `aa` ready, destroyed, and swept past twice the TTL: its asset's digest
-/// and the sweep's lines.
-async fn swept(h: &Harness) -> (ImageBuild, Vec<String>) {
+/// `aa` ready, destroyed, and one pass: its asset, its blobs (layer and
+/// config) and the pass's lines of removals.
+async fn removed(h: &Harness) -> (ImageBuild, [String; 2], Vec<String>) {
     let ready = h.ready("aa", json!({})).await;
     let site = ready.builds["site"].clone();
-    assert_eq!(record(h, &site.digest).unwrap().holds, holds(&[("aa", 1)]));
+    let held = record(h, "aa-1", &site.digest).unwrap().holds;
+    assert_eq!(held, holds(&[("aa", 1)]));
+    let blobs = h.registry.blobs_of("aa-1", &site.digest);
     h.destroyed("aa").await;
-    let sweeps = |lines: Vec<String>| -> Vec<String> {
-        lines
-            .into_iter()
-            .filter(|l| l.starts_with("swept "))
-            .collect()
-    };
-    assert!(sweeps(pass(h).await).is_empty());
-    let found = h.now().as_secs();
-    // through twice the TTL it stays, with its entry
-    while h.now().as_secs() + INTERVAL <= found + 2 * TTL {
-        h.advance(INTERVAL);
-        assert!(sweeps(pass(h).await).is_empty());
-        assert!(h.registry.holds(&site.digest));
-        assert_eq!(keys_of(h, &site.digest).len(), 1);
-    }
-    h.advance(found + 2 * TTL + 1 - h.now().as_secs());
-    let lines = sweeps(pass(h).await);
-    (site, lines)
+    let lines = pass(h).await;
+    let removals = lines.into_iter().filter(|l| l.starts_with("removed "));
+    (site, blobs, removals.collect())
 }
 
 #[tokio::test]
-async fn a_destroyed_stagings_asset_stays_through_twice_the_ttl_then_goes_with_its_entries_and_record_in_one_line()
- {
+async fn a_destroyed_stagings_asset_goes_at_the_next_pass_with_its_blobs_entries_and_record() {
     let h = harness(STAGED);
-    let (site, lines) = swept(&h).await;
-    let (digest, at) = (&site.digest, reference(&h, &site.digest));
-    // the two images with their entries, the bundle, and the asset
-    assert_eq!(lines.len(), 6, "{lines:?}");
+    let (site, blobs, lines) = removed(&h).await;
+    let (digest, at) = (&site.digest, reference(&h, "aa-1", &site.digest));
+    let of = "of staging aa created at seq 1";
     let named: Vec<_> = lines.iter().filter(|l| l.contains(digest)).collect();
-    assert_eq!(named, [&format!("swept asset {at}; last held by aa seq 1")]);
+    assert_eq!(named, [&format!("removed asset {at}; {of}")]);
+    // its manifest, then its blobs, in its own repository
     assert_eq!(h.registry.deletes(), [format!("deleted {at}")]);
-    assert!(!h.registry.holds(digest));
+    assert!(!h.registry.holds("aa-1", digest));
+    for blob in &blobs {
+        assert!(!h.registry.has_blob("aa-1", blob), "{blob}");
+        let line = format!("removed blob {}; {of}", reference(&h, "aa-1", blob));
+        assert!(lines.contains(&line), "{lines:?}");
+    }
+    assert_eq!(h.registry.blob_deletes().len(), 2);
+    assert!(h.registry.repo("aa-1").tags.is_empty());
     assert!(keys_of(&h, digest).is_empty());
-    assert!(record(&h, digest).is_none());
-    assert!(h.registry.tags.lock().unwrap().is_empty());
+    assert!(record(&h, "aa-1", digest).is_none());
+    assert!(sweep::read_blobs(&*h.store, "aa-1").unwrap().is_none());
     let again = pass(&h).await;
     assert!(again[0].starts_with("nothing to do"), "{again:?}");
 }
 
 #[tokio::test]
-async fn recreated_after_its_sweep_a_staging_builds_and_pushes_its_asset_again_and_serves_it() {
+async fn recreated_a_staging_builds_and_pushes_its_asset_again_and_serves_it() {
     let h = harness(STAGED);
-    let (site, _) = swept(&h).await;
+    let (site, _, _) = removed(&h).await;
     let again = h.ready("aa", json!({})).await;
     let rebuilt = &again.builds["site"];
-    assert_eq!((&rebuilt.digest, rebuilt.built), (&site.digest, true));
-    let at = reference(&h, &site.digest);
+    // the same files: the same digest, in the new incarnation's repository
+    let inc = format!("aa-{}", again.seq);
+    let at = reference(&h, &inc, &site.digest);
+    assert_eq!(
+        (&rebuilt.digest, rebuilt.built, rebuilt.reference.as_deref()),
+        (&site.digest, true, Some(at.as_str()))
+    );
     let pushed = of_kind(&h, "aa", again.seq, "asset_pushed").await;
     assert_eq!(pushed.len(), 1);
     assert_eq!(pushed[0]["reference"], at.as_str());
     let pulled = of_kind(&h, "aa", again.seq, "asset_pulled").await;
     assert_eq!(pulled.len(), 1);
     assert_eq!(pulled[0]["reference"], at.as_str());
-    assert!(h.registry.holds(&site.digest));
+    assert!(h.registry.holds(&inc, &site.digest));
+    assert!(!h.registry.holds("aa-1", &site.digest));
     assert_eq!(asset_builds(&h).len(), 2);
     assert!(
         page(&h, "aa")

@@ -358,7 +358,11 @@ struct Of<'a> {
 
 impl Of<'_> {
     fn verb(&self) -> &'static str {
-        if self.live.is_some() { "swept" } else { "removed" }
+        if self.live.is_some() {
+            "swept"
+        } else {
+            "removed"
+        }
     }
 
     /// Whose a line says it was: its last holder, or the destroyed
@@ -994,7 +998,10 @@ impl ImageSweep<'_> {
             .map(String::as_str)
             .collect();
         done.push(if kept.is_empty() {
-            format!("{verb} image {id} (untagged {}); {whose}", untagged.join(", "))
+            format!(
+                "{verb} image {id} (untagged {}); {whose}",
+                untagged.join(", ")
+            )
         } else {
             format!(
                 "untagged image {id} ({}); it stays, still tagged {}; {whose}",

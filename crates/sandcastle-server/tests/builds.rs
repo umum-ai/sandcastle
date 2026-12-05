@@ -1,7 +1,9 @@
 //! Builds by key (PRD §6.6 `builds`, §7.2 `builds/<key>`, §9.3, §10 "…during
-//! a build"): an image is built once per key, claimed in the build index,
-//! waited for by every other execution that needs it, recovered by tag when
-//! its execution dies, and run by its digest.
+//! a build"): an image is built once per key within its staging's
+//! incarnation, claimed in the build index, waited for by every other
+//! execution of it that needs it, recovered by tag when its execution dies,
+//! and run by its digest; another staging, or the name created again,
+//! builds its own.
 
 mod common;
 
@@ -101,7 +103,7 @@ async fn answers(h: &Harness, name: &str, reference: &str) {
 }
 
 #[tokio::test]
-async fn a_second_staging_and_a_re_create_reuse_hellos_build_with_its_source_and_link() {
+async fn a_second_staging_and_a_re_create_build_their_own_hello_with_their_own_source_and_link() {
     let h = Harness::new();
     h.ready("aa", json!({})).await;
     let built = image(&h, "aa", "hello").await;
@@ -112,37 +114,32 @@ async fn a_second_staging_and_a_re_create_reuse_hellos_build_with_its_source_and
     assert_eq!(build_links(&h, "aa", 1).await.len(), 2);
     assert_eq!(h.builder.builds.lock().unwrap().len(), 2);
 
+    // equal inputs, another staging: nothing is shared, it builds its own
     h.ready("bb", json!({})).await;
-    let reused = image(&h, "bb", "hello").await;
-    assert_eq!(
-        reused,
-        ImageBuild {
-            built: false,
-            ..built.clone()
-        }
-    );
-    // no build of its own: no submission, no output in its build step
-    assert_eq!(h.builder.builds.lock().unwrap().len(), 2);
-    assert!(build_links(&h, "bb", 1).await.is_empty());
+    let own = image(&h, "bb", "hello").await;
+    assert!(own.built);
+    assert_eq!(own.from, from("bb", 1));
+    assert!(own.link.starts_with(&format!("{BASE}/logs/bb/1/")));
+    assert_eq!(h.builder.builds.lock().unwrap().len(), 4);
+    assert_eq!(build_links(&h, "bb", 1).await.len(), 2);
     let shown = events(&h, "bb", 1, "image").await;
     assert_eq!(shown.len(), 2);
     assert_eq!(shown[0]["service"], "hello");
-    assert_eq!(shown[0]["image"], json!(reused));
+    assert_eq!(shown[0]["image"], json!(own));
+    assert!(shown.iter().all(|e| e["image"]["built"] == true));
     answers(&h, "aa", "main").await;
     answers(&h, "bb", "main").await;
 
-    // destroyed and created again with the same contents
+    // destroyed and created again with the same contents: a new incarnation,
+    // every build built again, nothing reused
     h.destroyed("aa").await;
     let again = h.ready("aa", json!({})).await;
     assert_eq!(again.seq, 3);
-    assert_eq!(
-        image(&h, "aa", "hello").await,
-        ImageBuild {
-            built: false,
-            ..built
-        }
-    );
-    assert_eq!(h.builder.builds.lock().unwrap().len(), 2);
+    for svc in ["hello", "web"] {
+        let image = image(&h, "aa", svc).await;
+        assert_eq!((image.built, &image.from), (true, &from("aa", 3)), "{svc}");
+    }
+    assert_eq!(h.builder.builds.lock().unwrap().len(), 6);
     answers(&h, "aa", "main").await;
 }
 
@@ -203,11 +200,12 @@ async fn the_same_contents_at_another_sha_have_the_same_key_and_no_build() {
     h.ready("aa", json!({})).await;
     let tree = h.github.tree(&sha("hello-main"));
     h.github.set_commit(HELLO, "copy", &sha("hello-copy"), tree);
-    let copy = h.ready("bb", json!({"hello": "copy"})).await;
+    let copy = h.ready("aa", json!({"hello": "copy"})).await;
     assert_eq!(h.builder.builds.lock().unwrap().len(), 2);
-    assert_eq!(image(&h, "bb", "hello").await.from, from("aa", 1));
+    let hello = image(&h, "aa", "hello").await;
+    assert_eq!((hello.built, hello.from), (false, from("aa", 1)));
     assert_eq!(index(&h).len(), 2);
-    // the image is shared; the SHA it reports is the staging's own
+    // the image is the earlier seq's; the SHA it reports is the update's
     let page = h.targets.get(&copy.urls["hello"]).await.unwrap().body;
     assert_eq!(
         page,
@@ -309,7 +307,7 @@ fn tree_with_variants() -> Tree {
 }
 
 #[tokio::test]
-async fn a_templated_arg_is_a_key_of_each_staging_and_a_fixed_one_is_shared() {
+async fn a_templated_arg_is_built_with_each_stagings_name_and_kept_by_its_updates() {
     let h = Harness::with_config(
         "test",
         Arc::default(),
@@ -326,9 +324,11 @@ async fn a_templated_arg_is_a_key_of_each_staging_and_a_fixed_one_is_shared() {
         image(&h, "aa", "hello").await.digest,
         image(&h, "bb", "hello").await.digest
     );
-    // web has no templated arg: one build for both
-    assert_eq!(h.builder.of("web from main\n").len(), 1);
-    assert!(!image(&h, "bb", "web").await.built);
+    // the same name gives the same key: an update reuses its earlier seq's
+    h.ready("aa", json!({})).await;
+    assert_eq!(h.builder.of("hello from main\n").len(), 2);
+    let hello = image(&h, "aa", "hello").await;
+    assert_eq!((hello.built, hello.from), (false, from("aa", 1)));
 }
 
 /// Two services of one staging built from the same inputs (an API and its
@@ -385,7 +385,7 @@ async fn the_stack_runs_each_image_by_the_digest_of_its_index_entry() {
             assert!(image.starts_with("sha256:") && image.len() == 71, "{image}");
         }
     }
-    // aa's update and bb run the same hello image
+    // aa's update and bb each built hello alike: the same image ID
     assert_eq!(
         applies[1].request.inputs.images["hello"],
         applies[2].request.inputs.images["hello"]
@@ -398,75 +398,98 @@ async fn the_stack_runs_each_image_by_the_digest_of_its_index_entry() {
 }
 
 #[tokio::test]
-async fn two_stagings_at_once_with_the_same_unbuilt_contents_submit_one_build() {
+async fn two_stagings_at_once_with_the_same_unbuilt_contents_each_build_their_own() {
     let h = Harness::new();
     h.create("aa", json!({"hello": "feature"})).await.unwrap();
     h.create("bb", json!({"hello": "feature"})).await.unwrap();
     let release = h.gates.hold("build", "aa");
     let (_, aa) = h.spawn_run("aa", 1);
     h.gates.entered.notified().await;
-    let (_, bb) = h.spawn_run("bb", 1);
-    h.clock.until_sleeping(1).await;
-    // bb waits for aa's attempt, and builds nothing meanwhile
-    let waiting = events(&h, "bb", 1, "waiting_for_build").await;
-    assert_eq!(waiting.len(), 1);
-    assert_eq!(waiting[0]["service"], "hello");
-    assert_eq!(h.builder.builds.lock().unwrap().len(), 1);
+    // aa's build of the same key is in flight: bb neither waits for it nor
+    // reuses it
+    let bb = h.run("bb", 1).await;
+    assert_eq!(bb.status, Status::Ready, "{:?}", bb.error);
+    assert!(events(&h, "bb", 1, "waiting_for_build").await.is_empty());
     release.send(()).unwrap();
-    let (aa, bb) = h.driven(async { (aa.await, bb.await) }).await;
-    let (aa, bb) = (aa.unwrap().unwrap(), bb.unwrap().unwrap());
-    assert_eq!((aa.status, bb.status), (Status::Ready, Status::Ready));
+    let aa = h.driven(aa).await.unwrap().unwrap();
+    assert_eq!(aa.status, Status::Ready, "{:?}", aa.error);
+    assert_eq!(h.builder.of("hello from feature\n").len(), 2);
+    assert_eq!(h.builder.of("web from main\n").len(), 2);
+    for name in ["aa", "bb"] {
+        let hello = image(&h, name, "hello").await;
+        assert_eq!((hello.built, &hello.from), (true, &from(name, 1)), "{name}");
+        let shown = events(&h, name, 1, "image").await;
+        assert!(shown.iter().all(|e| e["image"]["built"] == true), "{name}");
+        answers(&h, name, "feature").await;
+    }
+}
+
+/// An update admitted while its older seq builds is converged once that
+/// build step ends (a step in flight is never interrupted): it reuses what
+/// the older seq built, and submits nothing of its own.
+#[tokio::test]
+async fn an_update_admitted_while_its_older_seq_builds_reuses_that_build() {
+    let h = Harness::new();
+    h.create("aa", json!({"hello": "feature"})).await.unwrap();
+    let release = h.gates.hold("build", "aa");
+    let (_, aa) = h.spawn_run("aa", 1);
+    h.gates.entered.notified().await;
+    let update = h.create("aa", json!({"hello": "feature"})).await.unwrap();
+    assert_eq!(update["seq"], 2);
+    // no start of its own: the execution of seq 1 converges it next
+    assert_eq!(h.executor.starts().len(), 1);
+    release.send(()).unwrap();
+    let result = h.driven(aa).await.unwrap().unwrap();
+    assert_eq!(
+        (result.seq, result.status),
+        (2, Status::Ready),
+        "{:?}",
+        result.error
+    );
     assert_eq!(h.builder.of("hello from feature\n").len(), 1);
     assert_eq!(h.builder.of("web from main\n").len(), 1);
-    let (a, b) = (
-        image(&h, "aa", "hello").await,
-        image(&h, "bb", "hello").await,
-    );
-    assert!(a.built && !b.built);
-    assert_eq!((&a.digest, &a.from, &a.link), (&b.digest, &b.from, &b.link));
+    let hello = image(&h, "aa", "hello").await;
+    assert_eq!((hello.built, hello.from), (false, from("aa", 1)));
+    assert!(build_links(&h, "aa", 2).await.is_empty());
     answers(&h, "aa", "feature").await;
-    answers(&h, "bb", "feature").await;
 }
 
 #[tokio::test]
-async fn a_failed_build_frees_its_key_its_waiter_neither_hangs_nor_builds_alongside() {
+async fn a_failed_build_frees_its_key_for_the_update_admitted_meanwhile_which_builds_it_after() {
     let h = Harness::new();
     *h.builder.fail.lock().unwrap() =
         Some("#4 ERROR: process \"/bin/sh -c make\" did not complete".into());
     h.create("aa", json!({"hello": "feature"})).await.unwrap();
-    h.create("bb", json!({"hello": "feature"})).await.unwrap();
     let release = h.gates.hold("build", "aa");
     let (_, aa) = h.spawn_run("aa", 1);
     h.gates.entered.notified().await;
-    let (_, bb) = h.spawn_run("bb", 1);
-    h.clock.until_sleeping(1).await;
+    h.create("aa", json!({"hello": "feature"})).await.unwrap();
     assert_eq!(h.builder.builds.lock().unwrap().len(), 1);
     release.send(()).unwrap();
-    let (aa, bb) = h.driven(async { (aa.await, bb.await) }).await;
-    let (aa, bb) = (aa.unwrap().unwrap(), bb.unwrap().unwrap());
-    for result in [&aa, &bb] {
-        assert_eq!(result.status, Status::Failed);
-        let error = result.error.as_ref().unwrap();
-        assert_eq!(error.step, "build");
-        assert!(
-            error.excerpt.contains("did not complete"),
-            "{}",
-            error.excerpt
-        );
-        assert_eq!(error.links.len(), 1);
-    }
+    let result = h.driven(aa).await.unwrap().unwrap();
+    assert_eq!((result.seq, result.status), (2, Status::Failed));
+    let error = result.error.as_ref().unwrap();
+    assert_eq!(error.step, "build");
+    assert!(
+        error.excerpt.contains("did not complete"),
+        "{}",
+        error.excerpt
+    );
+    assert_eq!(error.links.len(), 1);
     let error = block(h.get("aa").await.unwrap()).error.unwrap();
     assert!(
         opened(&h, &error.links[0])
             .await
             .contains("did not complete")
     );
-    // bb took the key only once aa's attempt had failed: two attempts, one
-    // after the other
+    // seq 1's failure stays in its log, before its supersession
+    let ended = events(&h, "aa", 1, "ended").await;
+    assert!(ended.iter().any(|e| e["step"] == "build"), "{ended:?}");
+    // the update claimed the key again only once seq 1's attempt had
+    // failed: two attempts, one after the other
     let attempts = h.builder.of("hello from feature\n");
     assert_eq!(attempts.len(), 2);
-    assert_eq!(attempts[0].staging, "aa");
-    assert_eq!(attempts[1].staging, "bb");
+    assert_ne!(attempts[0].request.attempt, attempts[1].request.attempt);
     assert!(matches!(
         index(&h).into_values().next(),
         Some(Entry::Failed { .. })
@@ -480,6 +503,9 @@ async fn a_failed_build_frees_its_key_its_waiter_neither_hangs_nor_builds_alongs
     answers(&h, "aa", "feature").await;
 }
 
+/// Within one staging a claim's execution can be found dead by a pass (its
+/// lease goes to a next start) and answer again: its claim, live, is waited
+/// for and never taken over.
 #[tokio::test]
 async fn a_claim_of_a_live_execution_is_never_taken_over() {
     let h = Harness::new();
@@ -489,12 +515,14 @@ async fn a_claim_of_a_live_execution_is_never_taken_over() {
     let (live, aa) = h.spawn_run("aa", 1);
     reached.await.unwrap();
     let claim = index(&h);
-    h.create("bb", json!({"hello": "feature"})).await.unwrap();
-    let (_, mut bb) = h.spawn_run("bb", 1);
+    h.executor.kill(&live);
+    pass(&h).await;
+    h.executor.alive.lock().unwrap().insert(live.clone());
+    let (_, mut next) = h.spawn_run("aa", 1);
     for _ in 0..120 {
         tokio::select! {
             biased;
-            ended = &mut bb => panic!("bb did not wait: {ended:?}"),
+            ended = &mut next => panic!("the next start did not wait: {ended:?}"),
             () = h.clock.until_sleeping(1) => h.advance(1),
         }
     }
@@ -502,63 +530,68 @@ async fn a_claim_of_a_live_execution_is_never_taken_over() {
     assert_eq!(index(&h), claim);
     assert!(h.builder.builds.lock().unwrap().is_empty());
     assert!(h.builder.finds.lock().unwrap().is_empty());
-    assert!(events(&h, "bb", 1, "claim_taken").await.is_empty());
-    assert!(!bb.is_finished());
+    assert!(events(&h, "aa", 1, "claim_taken").await.is_empty());
+    let waiting = events(&h, "aa", 1, "waiting_for_build").await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0]["holder"], live.as_str());
+    assert!(!next.is_finished());
     aa.abort();
-    bb.abort();
+    next.abort();
 }
 
+/// Two starts of one staging read an abandoned claim at once (the first's
+/// check of the claimant is held while it is found dead itself and a pass
+/// starts the second): one takes it, the other loses the write at the
+/// generation it read and waits for the winner's claim.
 #[tokio::test]
-async fn a_claim_abandoned_before_its_submit_is_taken_by_one_of_its_own_next_start_and_a_waiter() {
+async fn a_claim_abandoned_before_its_submit_is_taken_once_by_two_starts_at_once() {
     let h = Harness::new();
     h.create("aa", json!({"hello": "feature"})).await.unwrap();
-    let reached = h.faults.arm("after-build-claim");
-    let (dead, aa) = h.spawn_run("aa", 1);
-    reached.await.unwrap();
+    let dead = h.crash_at("after-build-claim", "aa", 1).await;
     let Some(Entry::Claimed { attempt, .. }) = index(&h).into_values().next() else {
         panic!("no claim")
     };
-    // bb waits for aa's live claim
-    h.create("bb", json!({"hello": "feature"})).await.unwrap();
-    let (_, bb) = h.spawn_run("bb", 1);
-    h.clock.until_sleeping(1).await;
-    assert_eq!(events(&h, "bb", 1, "waiting_for_build").await.len(), 1);
-    // aa's execution dies; its next start comes
-    aa.abort();
-    h.executor.kill(&dead);
     pass(&h).await;
-    // aa's new start reads the abandoned claim; its check of the claimant's
-    // liveness is held while bb reads the same claim and takes it
     let release = h.executor.hold_alive(&dead);
-    let (_, aa) = h.spawn_run("aa", 1);
+    let (first, first_run) = h.spawn_run("aa", 1);
     h.executor.alive_held.notified().await;
-    h.advance(1);
-    let taken = loop {
-        if let Some(e) = events(&h, "bb", 1, "claim_taken").await.pop() {
+    h.executor.kill(&first);
+    pass(&h).await;
+    // the second takes the claim; its build is held
+    let built = h.gates.hold("build", "aa");
+    let (second, second_run) = h.spawn_run("aa", 1);
+    h.gates.entered.notified().await;
+    // the first's take, at the generation it read, loses: it waits
+    release.send(()).unwrap();
+    let waiting = loop {
+        if let Some(e) = events(&h, "aa", 1, "waiting_for_build").await.pop() {
             break e;
         }
         tokio::task::yield_now().await;
     };
-    // aa's take, at the generation it read, then loses: it waits for bb's
-    release.send(()).unwrap();
-    let (aa, bb) = h.driven(async { (aa.await, bb.await) }).await;
-    let (aa, bb) = (aa.unwrap().unwrap(), bb.unwrap().unwrap());
-    assert_eq!((aa.status, bb.status), (Status::Ready, Status::Ready));
-    assert_eq!(taken["attempt"], attempt.as_str());
-    assert_eq!(taken["holder"], dead.as_str());
-    assert_eq!(taken["found"], "absent");
-    assert_eq!(taken["then"], "builds again");
-    assert!(events(&h, "aa", 1, "claim_taken").await.is_empty());
-    // one submission between them, by the waiter, under a new attempt
+    assert_eq!(waiting["holder"], second.as_str());
+    built.send(()).unwrap();
+    let (first_run, second_run) = h
+        .driven(async { (first_run.await, second_run.await) })
+        .await;
+    // the first lost the lease: it ends without a result of its own
+    assert!(first_run.unwrap().is_err());
+    let result = second_run.unwrap().unwrap();
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    let taken = events(&h, "aa", 1, "claim_taken").await;
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0]["attempt"], attempt.as_str());
+    assert_eq!(taken[0]["holder"], dead.as_str());
+    assert_eq!(taken[0]["found"], "absent");
+    assert_eq!(taken[0]["then"], "builds again");
+    // one submission between them, by the second, under a new attempt
     let hellos = h.builder.of("hello from feature\n");
     assert_eq!(hellos.len(), 1);
-    assert_eq!(hellos[0].staging, "bb");
     assert_ne!(hellos[0].request.attempt, attempt);
     assert_eq!(*h.builder.finds.lock().unwrap(), [attempt]);
     let hello = image(&h, "aa", "hello").await;
-    assert_eq!((hello.built, hello.from), (false, from("bb", 1)));
+    assert_eq!((hello.built, hello.from), (true, from("aa", 1)));
     answers(&h, "aa", "feature").await;
-    answers(&h, "bb", "feature").await;
 }
 
 #[tokio::test]
@@ -653,17 +686,17 @@ async fn a_finished_attempt_not_yet_indexed_is_indexed_as_the_claimants_build() 
                 "{text}"
             );
         }
-        // another staging reuses it, with that source and link
-        h.ready("bb", json!({"hello": "feature"})).await;
+        // an update reuses it, with that source and link
+        h.ready("aa", json!({"hello": "feature"})).await;
         assert_eq!(
-            image(&h, "bb", "hello").await,
+            image(&h, "aa", "hello").await,
             ImageBuild {
                 built: false,
                 ..hello
             }
         );
         assert_eq!(h.builder.of("hello from feature\n").len(), 1);
-        answers(&h, "bb", "feature").await;
+        answers(&h, "aa", "feature").await;
     }
 }
 
@@ -760,7 +793,7 @@ async fn every_staging_answers_its_own_ref_through_kills_and_recoveries() {
     h.ready("xx", json!({"hello": "main"})).await;
     answers(&h, "xx", "main").await;
     answers(&h, "yy", "main").await;
-    // slow-probe was built once, for both
-    assert_eq!(h.builder.of("hello from slow-probe\n").len(), 1);
+    // slow-probe was built once by each: nothing is shared between stagings
+    assert_eq!(h.builder.of("hello from slow-probe\n").len(), 2);
     assert_eq!(h.builder.of("hello from slow-build-x1\n").len(), 2);
 }
