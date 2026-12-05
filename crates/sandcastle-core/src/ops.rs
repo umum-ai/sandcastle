@@ -376,7 +376,7 @@ enum Found {
 pub struct Sender<'a> {
     /// The account it was authenticated as.
     pub actor: &'a str,
-    /// `mcp` (later `api`, `cli`, `comment`).
+    /// `mcp` or `api` (REST; later `cli`, `comment`).
     pub surface: &'a str,
     /// The client's request id; without one the server makes one.
     pub request_id: Option<&'a str>,
