@@ -116,9 +116,17 @@ pub trait Remnants: Send + Sync {
 #[async_trait]
 pub trait Jobs: Send + Sync {
     /// Runs the job `job` of the staging `name` to its end and returns its
-    /// whole output; a job that does not succeed returns a
-    /// [`crate::process::ToolFailed`] with its output.
-    async fn run(&self, name: &str, job: &str) -> Result<String>;
+    /// exit status and whole output; an error only when it could not run.
+    async fn run(&self, name: &str, job: &str) -> Result<JobRun>;
+}
+
+/// A migration job run to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobRun {
+    /// The exit code; `None` when a signal ended the job.
+    pub code: Option<i32>,
+    /// stdout, then stderr.
+    pub output: String,
 }
 
 pub struct ProbeResponse {

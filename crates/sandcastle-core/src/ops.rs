@@ -778,9 +778,19 @@ impl Run<'_> {
     }
 
     async fn migrate(&self, job: &str) -> anyhow::Result<()> {
-        let output = self.c.jobs.run(self.name(), job).await?;
-        self.keep(&output)?;
-        Ok(())
+        let run = self.c.jobs.run(self.name(), job).await?;
+        let link = self.keep(&run.output)?;
+        let message = match run.code {
+            Some(0) => return Ok(()),
+            Some(code) => format!("migration job {job} exited with code {code}"),
+            None => format!("migration job {job} was ended by a signal"),
+        };
+        Err(Kept {
+            message,
+            output: run.output,
+            link,
+        }
+        .into())
     }
 
     async fn probe_all(&self, probes: &[Probe]) -> anyhow::Result<()> {

@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 use sandcastle_core::{
     process::{Cmd, Launcher},
-    providers::{BuildRequest, Builder, Executor, Jobs, Logged, ProbeResponse, Prober, Remnants},
+    providers::{BuildRequest, Builder, Executor, JobRun, Jobs, Logged, ProbeResponse, Prober, Remnants},
 };
 
 /// Starts `sandcastle converge` as a child process of `serve`.
@@ -170,7 +170,7 @@ impl DockerJobs {
 
 #[async_trait]
 impl Jobs for DockerJobs {
-    async fn run(&self, name: &str, job: &str) -> anyhow::Result<String> {
+    async fn run(&self, name: &str, job: &str) -> anyhow::Result<JobRun> {
         // Only a container of this staging and instance: a stack cannot make
         // a job of another staging's container.
         if !self
@@ -185,12 +185,11 @@ impl Jobs for DockerJobs {
                 self.instance
             );
         }
-        let out = self
-            .launcher
-            .run(&self.command(job))
-            .await?
-            .check(&format!("migration job {job}"))?;
-        Ok(out.combined())
+        let out = self.launcher.run(&self.command(job)).await?;
+        Ok(JobRun {
+            code: out.code,
+            output: out.combined(),
+        })
     }
 }
 
@@ -241,7 +240,7 @@ mod tests {
         async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
             self.0.lock().unwrap().push(cmd.clone());
             Ok(Output {
-                success: true,
+                code: Some(0),
                 stdout: "sandcastle_epic-a_demo_web\nsandcastle_epic-a_demo_hello\n".into(),
                 stderr: String::new(),
             })
@@ -281,8 +280,8 @@ mod tests {
     }
 
     /// Answers `docker ps` with the job's container and `docker start` with
-    /// output on both streams and the exit status given; a build likewise.
-    struct Scripted(std::sync::Mutex<Vec<Cmd>>, bool);
+    /// output on both streams and the exit code given; a build likewise.
+    struct Scripted(std::sync::Mutex<Vec<Cmd>>, i32);
 
     #[async_trait]
     impl Launcher for Scripted {
@@ -290,14 +289,14 @@ mod tests {
             self.0.lock().unwrap().push(cmd.clone());
             if cmd.args[0] == "ps" {
                 return Ok(Output {
-                    success: true,
+                    code: Some(0),
                     stdout: "sandcastle_epic-a_demo_hello_migrate\nsandcastle_epic-a_demo_web\n"
                         .into(),
                     stderr: String::new(),
                 });
             }
             Ok(Output {
-                success: self.1,
+                code: Some(self.1),
                 stdout: format!("EARLY-STDOUT\n{}", "step\n".repeat(50)),
                 stderr: "LATE-STDERR\n".into(),
             })
@@ -307,8 +306,8 @@ mod tests {
         }
     }
 
-    fn jobs(success: bool) -> (Arc<Scripted>, DockerJobs) {
-        let launcher = Arc::new(Scripted(Default::default(), success));
+    fn jobs(code: i32) -> (Arc<Scripted>, DockerJobs) {
+        let launcher = Arc::new(Scripted(Default::default(), code));
         let jobs = DockerJobs {
             launcher: launcher.clone(),
             binary: "docker".into(),
@@ -321,8 +320,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_job_is_its_labelled_container_started_and_awaited() {
-        let (launcher, jobs) = jobs(true);
-        let output = jobs.run("demo", JOB).await.unwrap();
+        let (launcher, jobs) = jobs(0);
+        let JobRun { code, output } = jobs.run("demo", JOB).await.unwrap();
+        assert_eq!(code, Some(0));
         assert!(output.starts_with("EARLY-STDOUT\n") && output.ends_with("step\nLATE-STDERR\n"));
         let cmds = launcher.0.lock().unwrap();
         assert_eq!(cmds.len(), 2);
@@ -341,18 +341,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_job_that_exits_non_zero_fails_with_its_whole_output() {
-        let (_, jobs) = jobs(false);
-        let e = jobs.run("demo", JOB).await.unwrap_err();
-        let failed = e.downcast_ref::<ToolFailed>().unwrap();
-        assert_eq!(failed.message, format!("migration job {JOB} failed"));
-        assert!(failed.output.starts_with("EARLY-STDOUT\n"));
-        assert!(failed.output.ends_with("LATE-STDERR\n"));
+    async fn a_job_that_exits_non_zero_returns_its_code_and_whole_output() {
+        for code in [1, 42] {
+            let (_, jobs) = jobs(code);
+            let run = jobs.run("demo", JOB).await.unwrap();
+            assert_eq!(run.code, Some(code));
+            assert!(run.output.starts_with("EARLY-STDOUT\n"));
+            assert!(run.output.ends_with("step\nLATE-STDERR\n"));
+            assert_eq!(run.output.matches("step").count(), 50);
+        }
     }
 
     #[tokio::test]
     async fn a_job_without_its_labelled_container_is_not_started() {
-        let (launcher, jobs) = jobs(true);
+        let (launcher, jobs) = jobs(0);
         let e = jobs
             .run("demo", "sandcastle_epic-b_demo_hello_migrate")
             .await
@@ -371,9 +373,9 @@ mod tests {
             dockerfile: "Dockerfile".into(),
             args: BTreeMap::new(),
         };
-        for success in [true, false] {
+        for code in [0, 1] {
             let buildx = Buildx {
-                launcher: Arc::new(Scripted(Default::default(), success)),
+                launcher: Arc::new(Scripted(Default::default(), code)),
                 binary: "buildx".into(),
                 instance: "epic-a".into(),
             };

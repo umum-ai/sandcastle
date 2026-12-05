@@ -31,12 +31,17 @@ impl Cmd {
 
 #[derive(Debug, Clone, Default)]
 pub struct Output {
-    pub success: bool,
+    /// The exit code; `None` when a signal ended the tool.
+    pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
 
 impl Output {
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+
     /// The whole output: stdout, then stderr.
     pub fn combined(&self) -> String {
         let sep = if self.stdout.is_empty() || self.stdout.ends_with('\n') {
@@ -50,7 +55,7 @@ impl Output {
     /// The output, or a [`ToolFailed`] naming the command with its whole
     /// output.
     pub fn check(self, what: &str) -> anyhow::Result<Self> {
-        if self.success {
+        if self.success() {
             return Ok(self);
         }
         Err(ToolFailed {

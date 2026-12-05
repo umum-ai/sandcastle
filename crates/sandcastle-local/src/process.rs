@@ -26,7 +26,7 @@ impl Launcher for SystemLauncher {
             .await
             .map_err(|e| anyhow::anyhow!("starting {}: {e}", cmd.program.display()))?;
         Ok(Output {
-            success: output.status.success(),
+            code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })

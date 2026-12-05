@@ -22,7 +22,7 @@ use sandcastle_core::{
     ops::{Converge, Ops},
     process::ToolFailed,
     providers::{
-        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Jobs, Logged, Probe,
+        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, JobRun, Jobs, Logged, Probe,
         ProbeResponse, Prober, Remnants, StackOutput,
     },
     staging::{ResultBlock, Status},
@@ -497,7 +497,7 @@ pub struct FakeJobs {
     targets: Arc<FakeTargets>,
     instance: String,
     pub runs: Mutex<Vec<(String, usize)>>,
-    pub outputs: Mutex<BTreeMap<String, (bool, String)>>,
+    pub outputs: Mutex<BTreeMap<String, (i32, String)>>,
 }
 
 impl FakeJobs {
@@ -513,7 +513,7 @@ impl FakeJobs {
 
 #[async_trait]
 impl Jobs for FakeJobs {
-    async fn run(&self, name: &str, job: &str) -> anyhow::Result<String> {
+    async fn run(&self, name: &str, job: &str) -> anyhow::Result<JobRun> {
         anyhow::ensure!(
             self.docker.has(job, name, &self.instance),
             "migration job {job}: no container of that name labelled sandcastle={name}"
@@ -521,17 +521,17 @@ impl Jobs for FakeJobs {
         let probes = self.targets.calls.lock().unwrap().len();
         self.runs.lock().unwrap().push((job.into(), probes));
         self.clock.advance(Duration::from_secs(2));
-        let (success, output) = self
+        let (code, output) = self
             .outputs
             .lock()
             .unwrap()
             .get(job)
             .cloned()
-            .unwrap_or_else(|| (true, format!("migrated {job}: 1 applied\n")));
-        if !success {
-            return Err(tool_failed(&format!("migration job {job} failed"), output));
-        }
-        Ok(output)
+            .unwrap_or_else(|| (0, format!("migrated {job}: 1 applied\n")));
+        Ok(JobRun {
+            code: Some(code),
+            output,
+        })
     }
 }
 

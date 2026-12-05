@@ -185,7 +185,7 @@ async fn a_long_migrate_list_stays_within_the_bound_and_keeps_its_failure_and_en
         .outputs
         .lock()
         .unwrap()
-        .insert(last.clone(), (false, "ERROR: the last job failed\n".into()));
+        .insert(last.clone(), (1, "ERROR: the last job failed\n".into()));
     h.create("demo", json!({})).await.unwrap();
     assert_eq!(h.run("demo", 1).await.status, Status::Failed);
     assert_eq!(h.jobs.jobs().len(), 60);

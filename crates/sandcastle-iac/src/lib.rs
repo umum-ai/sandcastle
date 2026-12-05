@@ -72,7 +72,7 @@ impl Tofu {
         let init = init.combined();
         let ran = self.launcher.run(&run).await?;
         let output = format!("{init}{}", ran.combined());
-        if !ran.success {
+        if !ran.success() {
             return Err(ToolFailed {
                 message: format!("tofu {verb} failed"),
                 output,
@@ -96,7 +96,7 @@ impl IacRunner for Tofu {
         // here and never kept, a failure included.
         let read = self.cmd(request, &["output", "-json", "-no-color", &state]);
         let read = self.launcher.run(&read).await.and_then(|o| {
-            anyhow::ensure!(o.success, "tofu output -json failed");
+            anyhow::ensure!(o.success(), "tofu output -json failed");
             parse_output(&o.stdout)
         });
         match read {
@@ -229,7 +229,7 @@ mod tests {
             let verb = cmd.args.get(1).map_or("", String::as_str);
             if Some(verb) == self.1 {
                 return Ok(Output {
-                    success: false,
+                    code: Some(1),
                     stdout: format!("EARLY-STDOUT\n{}", "progress\n".repeat(100)),
                     stderr: "Error: container exited immediately\nLATE-STDERR\n".into(),
                 });
@@ -242,7 +242,7 @@ mod tests {
                 format!("tofu {verb} ran\n")
             };
             Ok(Output {
-                success: true,
+                code: Some(0),
                 stdout,
                 stderr: String::new(),
             })

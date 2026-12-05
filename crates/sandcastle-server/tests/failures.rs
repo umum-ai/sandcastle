@@ -87,9 +87,13 @@ async fn a_failing_job_fails_at_migrate_without_probing_and_keeps_the_urls() {
         .outputs
         .lock()
         .unwrap()
-        .insert(JOB.into(), (false, output.clone()));
+        .insert(JOB.into(), (42, output.clone()));
     let error = failed_at(&h, "migrate").await;
-    assert!(error.message.contains(JOB), "{}", error.message);
+    assert_eq!(
+        error.message,
+        format!("migration job {JOB} exited with code 42")
+    );
+    assert_eq!(error.links.len(), 1);
     assert!(
         error.excerpt.ends_with("already exists"),
         "{}",
@@ -109,7 +113,7 @@ async fn a_successful_job_s_output_is_found_through_its_migrate_event() {
     let h = Harness::new();
     h.jobs.outputs.lock().unwrap().insert(
         JOB.into(),
-        (true, "hello migrate: applied 001_create_greetings\n".into()),
+        (0, "hello migrate: applied 001_create_greetings\n".into()),
     );
     h.ready("demo", json!({})).await;
     let logs = h.logs("demo", 1).await.unwrap();
@@ -339,7 +343,7 @@ async fn a_staging_failed_at_migrate_is_destroyed_with_its_job_container() {
         .outputs
         .lock()
         .unwrap()
-        .insert(JOB.into(), (false, "boom\n".into()));
+        .insert(JOB.into(), (1, "boom\n".into()));
     failed_at(&h, "migrate").await;
     assert!(h.docker.has(JOB, "demo", "test"));
     let result = h.destroyed("demo").await;
