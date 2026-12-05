@@ -13,6 +13,7 @@ use crate::{
     store::{Store, StoreError},
 };
 
+// shortcut: a record never presented again stays after its expiry; sweep `refresh/` in the reconciler pass once their count matters.
 pub const REFRESH: &str = "refresh/";
 /// How long a refresh token lives from its own issue, in seconds (30 days).
 pub const LIFETIME: u64 = 30 * 24 * 3600;
