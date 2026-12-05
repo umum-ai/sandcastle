@@ -2,21 +2,23 @@
 //! service whose build has `output: assets` is built into the files of its
 //! target stage, pushed to the instance's registry as an artifact by digest,
 //! keyed, claimed, waited for and recovered like an image; pulled by digest
-//! into `assets{svc}` before every apply, destroy and replay. Not swept yet
-//! (roadmap 10b).
+//! into `assets{svc}` before every apply, destroy and replay; swept by
+//! digest (milestone 11: the cases of its removal are `asset_sweep.rs`).
 
 mod common;
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use common::{
-    BASE, Call, FakeDocker, Harness, PushError, REGISTRY, TTL, Trap, assets_config, block,
+    BASE, Call, FakeDocker, Harness, INTERVAL, PushError, REGISTRY, TTL, Trap, assets_config, block,
 };
 use sandcastle_core::{
     builds::Entry,
     bundles::Bundle,
     config::{Config, Output},
     staging::{BuildRef, ImageBuild, Status},
+    store::Store,
+    sweep::{self, Record},
 };
 use serde_json::{Value, json};
 
@@ -79,6 +81,16 @@ async fn events(h: &Harness, name: &str, seq: u64) -> Vec<Value> {
 async fn of_kind(h: &Harness, name: &str, seq: u64, kind: &str) -> Vec<Value> {
     let events = events(h, name, seq).await;
     events.into_iter().filter(|e| e["event"] == kind).collect()
+}
+
+/// The asset's sweep record.
+fn record(h: &Harness, digest: &str) -> Option<Record> {
+    let read = sweep::read(&*h.store, &sweep::asset_key(digest)).unwrap();
+    read.map(|(_, r)| r)
+}
+
+fn holds(entries: &[(&str, u64)]) -> BTreeMap<String, u64> {
+    entries.iter().map(|(n, s)| ((*n).into(), *s)).collect()
 }
 
 fn reference(h: &Harness, digest: &str) -> String {
@@ -284,6 +296,9 @@ async fn a_waiter_on_a_live_asset_claim_gets_the_claimants_digest() {
     assert!(a.built && !b.built);
     assert_eq!(asset_builds(&h).len(), 1);
     assert_eq!(h.registry.pushes.lock().unwrap().len(), 1);
+    // each holds the asset: the claimant by its build, the waiter by its hit
+    let held = record(&h, &a.digest).unwrap().holds;
+    assert_eq!(held, holds(&[("aa", 1), ("bb", 1)]));
 }
 
 #[tokio::test]
@@ -332,6 +347,8 @@ async fn a_lost_push_answer_is_recovered_by_the_attempt_tag_without_a_second_bui
         note.contains(&format!("the registry holds its asset bundle {digest}")),
         "{note}"
     );
+    // the dead execution died before its hold: the taker's is the one
+    assert_eq!(record(&h, &digest).unwrap().holds, holds(&[("aa", 1)]));
 }
 
 #[tokio::test]
@@ -399,8 +416,14 @@ async fn destroy_and_the_replay_of_a_dead_apply_pull_by_digest_with_github_down(
     let built = asset_builds(&h).len();
     let calls = github_down(&h);
     pass(&h).await;
+    let digest = site(&h, "aa").await.digest;
+    let key = sweep::asset_key(&digest);
+    let before = h.store.get(&key).unwrap().unwrap().generation;
     let result = h.run("aa", 1).await;
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    // the replay holds the record its pending bundle pins
+    assert!(h.store.get(&key).unwrap().unwrap().generation > before);
+    assert_eq!(record(&h, &digest).unwrap().holds, holds(&[("aa", 1)]));
     assert_eq!(*h.github.calls.lock().unwrap(), calls);
     assert_eq!(asset_builds(&h).len(), built);
     let digest = result.builds["site"].digest.clone();
@@ -565,50 +588,71 @@ async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_regi
     assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
 }
 
-#[tokio::test]
-async fn the_sweeper_leaves_asset_artifacts_and_their_entries_and_sweeps_images_as_before() {
-    let h = harness(STAGED);
+/// `aa` ready, destroyed, and swept past twice the TTL: its asset's digest
+/// and the sweep's lines.
+async fn swept(h: &Harness) -> (ImageBuild, Vec<String>) {
     let ready = h.ready("aa", json!({})).await;
-    let digest = ready.builds["site"].digest.clone();
-    let site_key = keys_of(&h, &digest);
+    let site = ready.builds["site"].clone();
+    assert_eq!(record(h, &site.digest).unwrap().holds, holds(&[("aa", 1)]));
     h.destroyed("aa").await;
-    pass(&h).await;
-    h.advance(2 * TTL + 1);
-    let lines: Vec<_> = pass(&h)
-        .await
-        .into_iter()
-        .filter(|l| l.starts_with("swept "))
-        .collect();
-    // the two images with their entries, and the bundle: as without assets
-    assert_eq!(lines.len(), 5, "{lines:?}");
-    assert!(
+    let sweeps = |lines: Vec<String>| -> Vec<String> {
         lines
-            .iter()
-            .all(|l| !l.contains(&digest) && !l.contains(&site_key[0])),
-        "{lines:?}"
-    );
-    for svc in ["hello", "web"] {
-        let id = &ready.builds[svc].digest;
-        assert!(!h.docker.holds(id), "{svc}");
-        assert!(keys_of(&h, id).is_empty(), "{svc}");
+            .into_iter()
+            .filter(|l| l.starts_with("swept "))
+            .collect()
+    };
+    assert!(sweeps(pass(h).await).is_empty());
+    let found = h.now().as_secs();
+    // through twice the TTL it stays, with its entry
+    while h.now().as_secs() + INTERVAL <= found + 2 * TTL {
+        h.advance(INTERVAL);
+        assert!(sweeps(pass(h).await).is_empty());
+        assert!(h.registry.holds(&site.digest));
+        assert_eq!(keys_of(h, &site.digest).len(), 1);
     }
-    // the asset stays in the registry and in the index, with no sweep record
-    assert_eq!(keys_of(&h, &digest), site_key);
-    assert!(h.registry.artifacts.lock().unwrap().contains_key(&digest));
-    let records: Vec<_> = h
-        .store
-        .records()
-        .into_keys()
-        .filter(|k| k.starts_with("sweep/"))
-        .collect();
-    assert!(records.is_empty(), "{records:?}");
-    // and is a hit for the name created again
+    h.advance(found + 2 * TTL + 1 - h.now().as_secs());
+    let lines = sweeps(pass(h).await);
+    (site, lines)
+}
+
+#[tokio::test]
+async fn a_destroyed_stagings_asset_stays_through_twice_the_ttl_then_goes_with_its_entries_and_record_in_one_line()
+ {
+    let h = harness(STAGED);
+    let (site, lines) = swept(&h).await;
+    let (digest, at) = (&site.digest, reference(&h, &site.digest));
+    // the two images with their entries, the bundle, and the asset
+    assert_eq!(lines.len(), 6, "{lines:?}");
+    let named: Vec<_> = lines.iter().filter(|l| l.contains(digest)).collect();
+    assert_eq!(named, [&format!("swept asset {at}; last held by aa seq 1")]);
+    assert_eq!(h.registry.deletes(), [format!("deleted {at}")]);
+    assert!(!h.registry.holds(digest));
+    assert!(keys_of(&h, digest).is_empty());
+    assert!(record(&h, digest).is_none());
+    assert!(h.registry.tags.lock().unwrap().is_empty());
+    let again = pass(&h).await;
+    assert!(again[0].starts_with("nothing to do"), "{again:?}");
+}
+
+#[tokio::test]
+async fn recreated_after_its_sweep_a_staging_builds_and_pushes_its_asset_again_and_serves_it() {
+    let h = harness(STAGED);
+    let (site, _) = swept(&h).await;
     let again = h.ready("aa", json!({})).await;
-    assert_eq!(
-        (
-            again.builds["site"].digest.as_str(),
-            again.builds["site"].built
-        ),
-        (digest.as_str(), false)
+    let rebuilt = &again.builds["site"];
+    assert_eq!((&rebuilt.digest, rebuilt.built), (&site.digest, true));
+    let at = reference(&h, &site.digest);
+    let pushed = of_kind(&h, "aa", again.seq, "asset_pushed").await;
+    assert_eq!(pushed.len(), 1);
+    assert_eq!(pushed[0]["reference"], at.as_str());
+    let pulled = of_kind(&h, "aa", again.seq, "asset_pulled").await;
+    assert_eq!(pulled.len(), 1);
+    assert_eq!(pulled[0]["reference"], at.as_str());
+    assert!(h.registry.holds(&site.digest));
+    assert_eq!(asset_builds(&h).len(), 2);
+    assert!(
+        page(&h, "aa")
+            .await
+            .starts_with("<h1>aa</h1> site from main\n")
     );
 }
