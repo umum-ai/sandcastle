@@ -38,7 +38,7 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   and fetch nothing from GitHub (a replay of the seq whose apply died applies
   that seq's pending bundle without building again); a binary or version not
   available locally fails, naming the version. Until the sweeper (milestone
-  8b) built images and bundles stay.
+  9) built images and bundles stay.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new

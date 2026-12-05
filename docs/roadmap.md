@@ -42,7 +42,7 @@ infrastructure roots.
    - published ports are reached as `host.docker.internal` by default;
      `SANDCASTLE_PUBLISH_HOST` overrides it where that does not resolve;
    - the HTTP client has no TLS yet: real GitHub and HTTPS probes need it
-     (milestones 10 and 12);
+     (the GitHub App and the Google Cloud adapter, milestones 15 and 17);
    - QA's browser is headless Chromium (T3's built-in browser was blocked on
      the host); cold CI on a fresh GitHub runner is still unverified.
 
@@ -118,7 +118,7 @@ infrastructure roots.
      a receipt;
    - a refusal carries no request id; errors over MCP are a code prefixed to
      the message text, which a client must parse (structured codes come with
-     REST, milestone 9);
+     REST, milestone 12);
    - the loop did not run `./scripts/ci.sh` itself; run by the architect at
      `3d48c52`: 138 tests in 16 s warm, inside the 300 s budget.
 
@@ -134,13 +134,13 @@ infrastructure roots.
    CI: 13 s warm. Left open, planned below:
    - when launcher and child both die before either records the child, the
      launch can reuse a start number and escape the three-start count (a
-     double crash; milestone 12);
+     double crash; milestone 14);
    - `sandcastle reconcile` run from a shell outside the repository lacked the
      repository's tool setup (`buildx`) and its recovered build failed
      (milestone 7);
    - a `slow-probe` staging answered with `slow-build`'s greeting at the right
      SHA: a staging ran an image not built from its ref (milestone 7);
-   - destroy and expiry leave the built images behind (milestone 8b: once
+   - destroy and expiry leave the built images behind (milestone 9: once
      images are shared by key, only the sweeper may remove them);
    - repeating a slow build needs `docker builder prune --force`, which drops
      the daemon's whole build cache; with a build index a repeat is a hit, so
@@ -168,49 +168,53 @@ infrastructure roots.
    - the loop ran raw Cargo checks instead of `./scripts/ci.sh` (run after:
      green); a workflow matter, not the product's.
 
+8. **Bundles** (8a of the plan; passed QA in run 1, 7/7). Every apply stored
+   as `bundles/<digest>` (the stack's files as applied, inputs, the apply's
+   IaC environment, the IaC binary's name and version), referenced by the
+   journal (pending, last good, earlier ones whose state still holds
+   resources); destroy, expiry and the replay of a dead apply run from it
+   and fetch nothing from GitHub; a successful apply stays pending until
+   recorded good; the stand has a documented stop and restore of the fake
+   GitHub; the printed reconcile command runs as copied (through a symlink
+   under `TMPDIR` or `/tmp` when the stand's path needs quoting). CI run by
+   the architect at `9e99256`: 216 tests in 17 s. Learned:
+   - the sweeper (8b) was not built: images, index entries and bundles
+     still stay after destroy — milestone 9;
+   - a bundle records the IaC binary's name and reported version, not its
+     bytes or checksum (checksums come with §9.2, milestone 13); bundle
+     files are regular files with UTF-8 paths;
+   - the loop again did not run `./scripts/ci.sh` itself and wrote the
+     first round's acceptance tests after the code: workflow matters, not
+     the product's.
+
 ## Ahead
 
-8. Bundles and the sweeper, in two epics, each planned whole:
-   - 8a. Bundles: every apply's bundle stored as `bundles/<digest>` (stack
-     files, inputs, the apply's IaC environment, IaC binary name and
-     version); destroy, expiry and the replay of a dead apply run from it and
-     need nothing from GitHub; the stand gets a documented stop and restore
-     of the fake GitHub; the stand's printed reconcile command fixed.
-   - 8b. The sweeper: unreferenced images (only Sandcastle's own tags, only
-     this instance's label), their index entries and bundles removed once
-     unreferenced for more than twice the TTL, on every reconciler pass,
-     each removal named (`reconcile` on stdout, `serve` in its log). Its plan
-     must hold: a reference counts only from a journal of a staging that is
-     not destroyed, directly or through a bundle that journal references, so
-     a destroyed staging's image, index entry and bundle go in one pass; the
-     first-unreferenced time is in the Store, not in one reconciler's memory;
-     no interleaving of a sweep with a build hit or with the reuse of an
-     existing bundle (an update back to earlier refs, a recreation) leaves a
-     live journal referencing an image or bundle that is gone; criteria per
-     artifact (a tag QA added keeps the image ID; a build shared with a live
-     staging keeps its tag and entry). Open for the owner: does a failed
-     staging holding no resources pin its artifacts until destroy?
-9. Asset bundles: the `assets` output kind exported with `--output
-   type=local`, pushed as OCI artifacts to a local registry container on the
-   stand, pulled before apply into `assets{svc}`, pinned by bundles and swept.
-10. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
+9. The sweeper: unreferenced images (only Sandcastle's own, only this
+   instance's), their `builds/` entries and bundles removed once
+   unreferenced for more than twice the TTL, on every reconciler pass, each
+   removal named. A failed staging that is not destroyed still pins its
+   artifacts (it is destroyed at its TTL anyway).
+10. Asset bundles: the `assets` output kind exported with `--output
+    type=local`, pushed as OCI artifacts to a local registry container on the
+    stand, pulled before apply into `assets{svc}`, pinned by bundles and swept.
+11. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
     protected resource metadata, re-check against `allow`; the optional
     password on output links. Open: does the owner's "auth is optional" reach
     past the output links to the MCP/REST authentication of §11.2?
-11. REST and the CLI (`login` included) over the same core operations, with
+12. REST and the CLI (`login` included) over the same core operations, with
     structured error codes.
-12. Trust and approvals: component digests, service modules (`../svc/<name>`)
+13. Trust and approvals: component digests, service modules (`../svc/<name>`)
     in the bundle, `awaiting_approval`, `approve`, config from the control
     repository with `approve-config`, `validate`; IaC binary versions
     downloaded with checksum verification (§9.2).
-13. Ambiguous outcomes: `needs_attention` for a resource created but not in
+14. Ambiguous outcomes: `needs_attention` for a resource created but not in
     state (with the import command), cleared by an approver's command;
     `unlock`; the start-count gap of a double crash (milestone 6).
-14. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
+15. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
     fork), the watermark against redelivered old commands, webhook redelivery.
-15. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
-16. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
+16. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
+17. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
     against the project `fixmate-r0`.
-17. Long-lived infrastructure roots (§14).
-18. Release pipeline (binaries, multi-arch image), documentation complete, the
+18. Long-lived infrastructure roots (§14).
+19. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
