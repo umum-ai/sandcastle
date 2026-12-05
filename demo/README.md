@@ -37,3 +37,23 @@ ref="slow-build-$(date +%H%M%S)"
 ```
 
 Two stagings created with the same new `<x>` share its one build.
+
+## GitHub down: stop and restore the fake GitHub
+
+Destroy and TTL expiry run from the bundle the apply stored, without GitHub.
+To see it, stop the stand's fake GitHub alone, and start it again afterwards.
+`stack-up` prints both commands, each the path of a script that runs as it is
+copied, from any directory:
+
+```sh
+"$SANDCASTLE_GITHUB_STOP"    # or the printed path itself, e.g. ~/.local/state/sandcastle/stacks/<EPIC_ID>/github-stop
+"$SANDCASTLE_GITHUB_START"   # .../stacks/<EPIC_ID>/github-start
+```
+
+Stopping ends the fake GitHub's process only: `serve`, the data directory and
+the running stagings stay; GitHub calls fail meanwhile (a create fails to
+resolve its refs). Starting it again binds the same address
+(`SANDCASTLE_GITHUB_URL`) and serves `repos/` as before, so the same refs
+resolve to the same SHAs. Running `stack-up` again while the fake GitHub is
+stopped restores it the same way (as it restarts a `serve` that died), and
+prints the same values.

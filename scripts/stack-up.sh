@@ -8,10 +8,14 @@
 #   SANDCASTLE_EPIC_ID, SANDCASTLE_MCP_URL, SANDCASTLE_HEALTH_URL,
 #   SANDCASTLE_TOKEN, SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
 #   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS,
-#   SANDCASTLE_RECONCILE (a shell command line, for `eval`: one reconciler pass
-#   of this instance's binary against its config.yaml, with the PATH serve
-#   has and the variables that choose docker's daemon and buildx's builder,
-#   from any directory and shell)
+#   SANDCASTLE_RECONCILE (the path of a script: one reconciler pass of this
+#   instance's binary against its config.yaml, with the PATH serve has and the
+#   variables that choose docker's daemon and buildx's builder; it runs as
+#   copied, from any directory and shell, and as `"$SANDCASTLE_RECONCILE"` or,
+#   where the stand's directory needs no quoting (the default), `eval`),
+#   SANDCASTLE_GITHUB_STOP, SANDCASTLE_GITHUB_START (paths of scripts, run as
+#   copied: stop the fake GitHub alone, and start it again on the same address
+#   serving the same refs; serve, the data and the running stagings stay)
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs;
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
 # limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
@@ -19,8 +23,9 @@
 # The `stack-up` entry of t3.json runs it with 2m, 30s and 3.
 # Running it again for a live instance prints the same values; when only its
 # serve died, it starts serve again on the same address with the same config,
-# token and tool environment (the saved reconcile command's), keeping the data,
-# the fake GitHub and the running executions.
+# token and tool environment (the saved bin/run's), keeping the data, the fake
+# GitHub and the running executions; when only the fake GitHub is gone (as
+# SANDCASTLE_GITHUB_STOP leaves it), it starts that one again the same way.
 set -euo pipefail
 umask 077 # the token is in config.yaml and stack.env
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
@@ -41,8 +46,8 @@ if [[ -f "$STACK_DIR/stack.env" ]]; then
       cat "$STACK_DIR/stack.env"
       exit 0
       ;;
-    restart)
-      restart_serve
+    restore)
+      restore
       cat "$STACK_DIR/stack.env"
       exit 0
       ;;
@@ -81,5 +86,6 @@ until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN"; do
   pause
 done
 
+stack_scripts
 stack_env "$SERVE_PORT" "$GITHUB_URL" "$TOKEN" >"$STACK_DIR/stack.env"
 cat "$STACK_DIR/stack.env"

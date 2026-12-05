@@ -196,7 +196,7 @@ fn stack_up_prints_the_limits_in_effect() {
     assert!(set.lines().any(|l| l == "SANDCASTLE_STAGINGS=4"), "{set}");
 }
 
-/// SANDCASTLE_RECONCILE, evaluated, runs the stand's own binary with its
+/// SANDCASTLE_RECONCILE, copied as printed or evaluated, runs the stand's own binary with its
 /// config.yaml and serve's tool environment: the PATH stack-up had (where
 /// serve's executions find buildx, tofu and docker) with its relative
 /// entries made absolute, and the variables that choose Docker's daemon and
@@ -229,7 +229,7 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
         "{\"currentContext\":\"x\"}",
     )
     .unwrap();
-    let script = format!("source {ROOT}/scripts/stack-lib.sh\nstack_env 1 gh tok");
+    let script = format!("source {ROOT}/scripts/stack-lib.sh\nstack_scripts\nstack_env 1 gh tok");
     let out = Command::new("bash")
         .args(["-c", &script])
         .current_dir(&launch)
@@ -258,11 +258,25 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
         ),
     );
     let elsewhere = tempfile::tempdir().unwrap();
-    for shell in ["bash", "sh"] {
+    // the value as printed after `SANDCASTLE_RECONCILE=`, copied into a shell
+    let copied = printed
+        .lines()
+        .find_map(|l| l.strip_prefix("SANDCASTLE_RECONCILE="))
+        .unwrap();
+    // the printed values evaluated, then the path run (with a space in it,
+    // `eval "$SANDCASTLE_RECONCILE"` would split it; a stand's default
+    // directory needs no quoting, and the restart test evaluates it)
+    let evaluated = r#"eval "$printed"; "$SANDCASTLE_RECONCILE""#;
+    for (shell, line) in [
+        ("bash", evaluated),
+        ("sh", evaluated),
+        ("bash", copied),
+        ("sh", copied),
+    ] {
         // another directory, an environment with only a bare PATH and a
         // Docker endpoint of the caller's
         let out = Command::new(shell)
-            .args(["-c", r#"eval "$printed"; eval "$SANDCASTLE_RECONCILE""#])
+            .args(["-c", line])
             .current_dir(elsewhere.path())
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -295,7 +309,7 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
                 "--config",
                 stand.join("config.yaml").to_str().unwrap(),
             ],
-            "{shell}"
+            "{shell}: {line}"
         );
     }
 }
@@ -346,8 +360,9 @@ impl Stand {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
         std::fs::write(dir.join("config.yaml"), "version: 1\n").unwrap();
-        let (code, _, err) =
-            stand.lib(r#"stack_env 4242 http://127.0.0.1:1 tok >"$STACK_DIR/stack.env""#);
+        let (code, _, err) = stand.lib(
+            r#"stack_scripts && stack_env 4242 http://127.0.0.1:1 tok >"$STACK_DIR/stack.env""#,
+        );
         assert_eq!(code, 0, "{err}");
         stand
     }
@@ -455,7 +470,7 @@ impl Drop for Stand {
 }
 
 #[test]
-fn stack_up_restarts_serve_only_when_its_leader_is_gone_and_the_fake_github_runs() {
+fn stack_up_restores_serve_only_when_its_leader_is_gone_and_the_fake_github_runs() {
     let mut s = Stand::new();
     let plan = |s: &Stand, answers: bool| s.up(&format!("ready() {{ {answers}; }}; stand_plan")).1;
     let github = s.spawn("github", "exec sleep 60");
@@ -467,7 +482,7 @@ fn stack_up_restarts_serve_only_when_its_leader_is_gone_and_the_fake_github_runs
     s.kill_leader(serve);
     assert_eq!(
         plan(&s, false),
-        "restart",
+        "restore",
         "the leader is dead, not reaped yet"
     );
     s.reap(serve);
@@ -476,7 +491,7 @@ fn stack_up_restarts_serve_only_when_its_leader_is_gone_and_the_fake_github_runs
         .status()
         .unwrap();
     assert!(group.success(), "the child lives on in serve's group");
-    assert_eq!(plan(&s, false), "restart");
+    assert_eq!(plan(&s, false), "restore");
     assert_eq!(plan(&s, true), "print");
 
     // a live process holding the pid recorded for serve is not serve
@@ -484,7 +499,7 @@ fn stack_up_restarts_serve_only_when_its_leader_is_gone_and_the_fake_github_runs
     let reused = format!("{other} Thu Jan  1 00:00:00 1970\n");
     std::fs::write(s.dir().join("serve.id"), reused).unwrap();
     assert!(!s.alive("serve"));
-    assert_eq!(plan(&s, false), "restart");
+    assert_eq!(plan(&s, false), "restore");
 
     s.kill_leader(github);
     assert_eq!(plan(&s, false), "rebuild", "the fake GitHub is gone too");
@@ -496,9 +511,7 @@ fn stack_up_restarts_serve_only_when_its_leader_is_gone_and_the_fake_github_runs
 #[test]
 fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and_records_it() {
     let mut s = Stand::new();
-    let (code, _, err) = s.lib(
-        r#"DOCKER_HOST=unix:///saved.sock stack_env 4242 http://127.0.0.1:1 tok >"$STACK_DIR/stack.env""#,
-    );
+    let (code, _, err) = s.lib(r#"DOCKER_HOST=unix:///saved.sock stack_scripts"#);
     assert_eq!(code, 0, "{err}");
     s.spawn("github", "exec sleep 60");
     s.bin(concat!(
@@ -563,4 +576,73 @@ touch \"$0.ran\"\n",
     );
     assert!(s.dir().join("stack.env").exists() && s.dir().join("data").exists());
     assert!(s.alive("github"));
+}
+
+/// SANDCASTLE_GITHUB_STOP and SANDCASTLE_GITHUB_START, copied as stack-up
+/// prints them and run from another directory with a bare environment, stop
+/// the fake GitHub alone and start it again on the address stack.env records,
+/// serving the same demo/repos; serve, the data and stack.env stay, and
+/// stack-down finds the new process among the groups it stops. Meanwhile
+/// stack-up would restore the stand, not rebuild it.
+#[test]
+fn the_printed_github_stop_and_start_restart_the_fake_github_on_its_address_keeping_the_stand() {
+    let mut s = Stand::new();
+    s.spawn("serve", "exec sleep 60");
+    s.spawn("github", "exec sleep 60");
+    std::fs::write(s.dir().join("data/journal"), "kept").unwrap();
+    s.bin(r#"printf '%s\n' "$@" >"$0.$1"; echo "listening on ${*: -1}"; exec sleep 60"#);
+    let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
+    let copied = |key: &str| {
+        env.lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=")))
+            .unwrap()
+            .to_owned()
+    };
+    let run = |line: String| {
+        let out = Command::new("sh")
+            .args(["-c", &line])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{line}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run(copied("SANDCASTLE_GITHUB_STOP"));
+    assert!(!s.alive("github"));
+    assert!(s.alive("serve"));
+    let plan = s.up("ready() { false; }; stand_plan").1;
+    assert_eq!(plan, "restore", "the fake GitHub alone is gone");
+
+    run(copied("SANDCASTLE_GITHUB_START"));
+    assert!(s.alive("github") && s.alive("serve"));
+    let repos = std::path::Path::new(ROOT).canonicalize().unwrap();
+    let repos = repos.join("demo/repos");
+    let ran = std::fs::read_to_string(s.dir().join("bin/sandcastle.fake-github")).unwrap();
+    assert_eq!(
+        ran.lines().collect::<Vec<_>>(),
+        [
+            "fake-github",
+            "--repos",
+            repos.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:1"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir().join("data/journal")).unwrap(),
+        "kept"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir().join("stack.env")).unwrap(),
+        env
+    );
+    let id = std::fs::read_to_string(s.dir().join("github.id")).unwrap();
+    let pids = std::fs::read_to_string(s.dir().join("pids")).unwrap();
+    assert!(pids.ends_with(&id), "{id} in {pids}");
 }

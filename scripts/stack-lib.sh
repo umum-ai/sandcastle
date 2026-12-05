@@ -115,11 +115,33 @@ tool_env() {
   done
 }
 
+# The stand's scripts, each one path that runs as it is copied, from any
+# directory and shell, so that stack-up prints it without quoting:
+# - bin/run: the stand's binary with serve's tool environment (tool_env), where
+#   its executions find buildx, tofu and docker and the daemon they use; a
+#   restarted serve runs through it;
+# - reconcile: one reconciler pass of that binary against config.yaml;
+# - github-stop, github-start: stop the fake GitHub, and start it again on the
+#   address stack.env records, serving the same demo/repos (so the same refs
+#   at the same SHAs); serve, data/ and the running stagings stay.
+RUN="$STACK_DIR/bin/run"
+stack_scripts() {
+  local action
+  mkdir -p "$STACK_DIR/bin"
+  printf '#!/usr/bin/env bash\nexec env %s %q "$@"\n' "$(tool_env)" "$BIN" >"$RUN"
+  printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
+    >"$STACK_DIR/reconcile"
+  for action in stop start; do
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\ngithub_%s\n' \
+      "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "$action" \
+      >"$STACK_DIR/github-$action"
+  done
+  chmod u+x "$RUN" "$STACK_DIR/reconcile" "$STACK_DIR"/github-{stop,start}
+}
+
 # The values stack-up prints once the instance is ready (stdout, one
-# shell-quoted KEY=value per line, `eval`-able): the values in effect. The
-# reconcile command carries serve's tool environment (tool_env), where its
-# executions find buildx, tofu and docker and the daemon they use, and only
-# absolute paths: it runs the same from any directory and any shell.
+# shell-quoted KEY=value per line, `eval`-able): the values in effect, and the
+# paths of the stand's scripts (stack_scripts).
 stack_env() { # serve-port github-url token
   printf '%s=%q\n' \
     SANDCASTLE_EPIC_ID "$EPIC_ID" \
@@ -131,7 +153,9 @@ stack_env() { # serve-port github-url token
     SANDCASTLE_TTL "$TTL" \
     SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" \
     SANDCASTLE_STAGINGS "$STAGINGS" \
-    SANDCASTLE_RECONCILE "$(printf 'env %s %q reconcile --config %q' "$(tool_env)" "$BIN" "$STACK_DIR/config.yaml")"
+    SANDCASTLE_RECONCILE "$STACK_DIR/reconcile" \
+    SANDCASTLE_GITHUB_STOP "$STACK_DIR/github-stop" \
+    SANDCASTLE_GITHUB_START "$STACK_DIR/github-start"
 }
 # HTTP over bash's /dev/tcp: no client to install, and the token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,
@@ -207,37 +231,78 @@ alive() { # name
 }
 
 # What stack-up does with a stand whose stack.env it sourced: `print` its values
-# when it answers; `restart` serve when serve is gone and the fake GitHub runs;
-# else `rebuild` it (stack-down, then a fresh start).
+# when it answers; `restore` it when one of serve and the fake GitHub is gone
+# and the other runs; else `rebuild` it (stack-down, then a fresh start).
 stand_plan() {
+  local gone=0
+  alive serve || gone=$((gone + 1))
+  alive github || gone=$((gone + 1))
   if ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$(port_of "$SANDCASTLE_HEALTH_URL")" "$SANDCASTLE_TOKEN"; then
     echo print
-  elif ! alive serve && alive github; then
-    echo restart
+  elif ((gone == 1)); then
+    echo restore
   else
     echo rebuild
   fi
 }
 
+# Starts what of the stand is gone (the fake GitHub, then serve) again.
+restore() {
+  alive github || github_start
+  alive serve || restart_serve
+}
+
 # Starts serve again on the stand's address with its config.yaml (the same
 # token and limits) and returns once it answers; data/, the fake GitHub and
 # the running executions stay. A failure leaves the stand as it is.
-# serve runs with the tool environment the stand saved in its printed
-# reconcile command (`env … <BIN>`), not this shell's: the restarted serve and
-# a manual reconcile reach the same daemon and tools.
+# serve runs with the tool environment the stand saved in bin/run, not this
+# shell's: the restarted serve and a manual reconcile reach the same daemon
+# and tools.
 restart_serve() {
   local port
-  local -a saved
   port="$(port_of "$SANDCASTLE_HEALTH_URL")"
   echo "stack-up: serve of $EPIC_ID is gone; starting it again on port $port" >&2
   TEARDOWN=""
   deadline=$((SECONDS + 60))
-  eval "saved=($SANDCASTLE_RECONCILE)"
-  # without its last three words (reconcile --config <cfg>): `env … <BIN>`
-  start serve "127.0.0.1:$port" "${saved[@]:0:${#saved[@]}-3}" serve --config "$STACK_DIR/config.yaml" >/dev/null
+  start serve "127.0.0.1:$port" "$RUN" serve --config "$STACK_DIR/config.yaml" >/dev/null
   until ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$port" "$SANDCASTLE_TOKEN"; do
     alive serve || fail "serve exited"
     ((SECONDS < deadline)) || fail "serve did not answer in 60s"
     pause
   done
+}
+
+# Stops the fake GitHub alone (its process group), as when GitHub does not
+# answer: serve, data/ and the running stagings stay. github_start (or
+# stack-up) starts it again.
+github_stop() {
+  local pid _start
+  if ! alive github; then
+    echo "the fake GitHub of $EPIC_ID is not running" >&2
+    return 0
+  fi
+  read -r pid _start <"$STACK_DIR/github.id"
+  deadline=$((SECONDS + 10))
+  kill -TERM -- "-$pid" 2>/dev/null || true
+  while alive github; do
+    ((SECONDS < deadline)) || kill -KILL -- "-$pid" 2>/dev/null || true
+    pause
+  done
+  echo "the fake GitHub of $EPIC_ID stopped; $SANDCASTLE_GITHUB_START starts it again" >&2
+}
+
+# Starts the fake GitHub again on the address stack.env records, serving
+# demo/repos as at the stand's start (a ref's SHA is a hash of its files), and
+# returns once it listens; a failure leaves the rest of the stand as it is.
+github_start() {
+  local port
+  port="$(port_of "$SANDCASTLE_GITHUB_URL")"
+  if alive github; then
+    echo "the fake GitHub of $EPIC_ID runs already" >&2
+    return 0
+  fi
+  TEARDOWN=""
+  deadline=$((SECONDS + 60))
+  start github "127.0.0.1:$port" "$BIN" fake-github --repos "$ROOT/demo/repos" >/dev/null
+  echo "the fake GitHub of $EPIC_ID serves on port $port again" >&2
 }
