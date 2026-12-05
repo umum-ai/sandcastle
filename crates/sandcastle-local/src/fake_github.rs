@@ -1167,7 +1167,17 @@ mod tests {
     #[tokio::test]
     async fn a_directory_at_a_commit_is_a_page_of_its_files_with_their_contents() {
         let main = sha("/repos/demo/infra/branches/main").await;
-        let (status, page) = get(&format!("/demo/infra/tree/{main}/stack")).await;
+        // the core's diff_url of the stack component is this page
+        let github = sandcastle_core::config::GitHub {
+            url: "http://api".into(),
+            web: Some("http://gh/".into()),
+            client_id: None,
+        };
+        let component =
+            sandcastle_core::staging::Component::at(&github, "demo/infra", &main, "stack/");
+        assert_eq!(component.path, "stack");
+        let url = component.diff_url.strip_prefix("http://gh").unwrap();
+        let (status, page) = get(url).await;
         let page = String::from_utf8(page).unwrap();
         assert_eq!(status, StatusCode::OK, "{page}");
         assert!(

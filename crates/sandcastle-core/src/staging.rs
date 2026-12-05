@@ -121,6 +121,20 @@ pub struct Component {
     pub diff_url: String,
 }
 
+impl Component {
+    /// The component of the directory `path` of `repo` (`owner/name`) at the
+    /// commit `sha`, linked on GitHub's web (`github.web`, else `github.url`).
+    pub fn at(github: &crate::config::GitHub, repo: &str, sha: &str, path: &str) -> Self {
+        let web = github.web.as_deref().unwrap_or(&github.url);
+        let path = path.trim_matches('/');
+        Self {
+            repo: repo.to_owned(),
+            path: path.to_owned(),
+            diff_url: format!("{}/{repo}/tree/{sha}/{path}", web.trim_end_matches('/')),
+        }
+    }
+}
+
 /// What `approve` answers: the approval it accepted (its components now
 /// trusted) and each staging it restarted, at the seq that goes on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
