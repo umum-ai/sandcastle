@@ -400,10 +400,14 @@ async fn every_refusal_is_a_json_code_under_its_documented_status() {
             .await
             .error(status, code);
     }
+    let before = h.store.dump();
     for body in [
         "{",
         "",
         "[]",
+        r#"["demo", {}]"#,
+        r#"["demo"]"#,
+        r#""demo""#,
         r#"{"overrides": {}}"#,
         r#"{"name": 7}"#,
         r#"{"name": "demo", "overrides": ["hello"]}"#,
@@ -413,6 +417,7 @@ async fn every_refusal_is_a_json_code_under_its_documented_status() {
             .await
             .error(400, "invalid_body");
     }
+    assert_eq!(h.store.dump(), before);
     rest(&h, "GET", "/v1/stagings/nope", "")
         .await
         .error(404, "not_found");
@@ -432,6 +437,10 @@ async fn every_refusal_is_a_json_code_under_its_documented_status() {
         "/v1/stagings/%FF",
         "/v1/stagings/%FF/wait?seq=1",
         "/v1/stagings/%C3/logs?seq=1",
+        "/v1/stagings/demo%2G",
+        "/v1/stagings/a%20b/wait?seq=1",
+        "/v1/stagings/.demo/logs?seq=1",
+        "/v1/stagings/a%2Fb",
     ] {
         rest(&h, "GET", path, "").await.error(400, "invalid_path");
     }
@@ -467,6 +476,8 @@ async fn every_refusal_is_a_json_code_under_its_documented_status() {
         ("PUT", "/v1/stagings"),
         ("POST", "/v1/stagings/demo/wait"),
         ("DELETE", "/v1/stagings"),
+        ("PATCH", "/v1/health"),
+        ("POST", "/v1/health"),
     ] {
         rest(&h, method, path, r#"{"name": "demo"}"#)
             .await
@@ -536,7 +547,7 @@ async fn a_retry_meeting_an_admission_in_progress_is_told_to_come_back() {
 
 /// Every route under /v1 but health, a known method on it and one it lacks,
 /// an unknown path.
-const GUARDED: [(&str, &str); 10] = [
+const GUARDED: [(&str, &str); 11] = [
     ("GET", "/v1/stagings"),
     ("POST", "/v1/stagings"),
     ("GET", "/v1/stagings/demo"),
@@ -547,6 +558,7 @@ const GUARDED: [(&str, &str); 10] = [
     ("GET", "/v1/nope"),
     ("GET", "/v1/stagings/%FF"),
     ("POST", "/v1"),
+    ("PATCH", "/v1/health"),
 ];
 
 /// Asserts the 401 of the bearer check: the challenge, and the JSON

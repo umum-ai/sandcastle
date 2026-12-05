@@ -22,6 +22,7 @@ use axum::{
         Path, Query, Request, State,
         rejection::{BytesRejection, PathRejection, QueryRejection},
     },
+    handler::Handler,
     http::{HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -31,6 +32,7 @@ use sandcastle_core::{
     events::StagingLogs,
     ops::{OpError, Ops, Sender},
     staging::{DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock},
+    store::valid_key,
 };
 use serde::Deserialize;
 
@@ -108,9 +110,15 @@ pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
         .fallback(unknown_route)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(Rest { ops })
-        .layer(middleware::from_fn_with_state(auth, auth::require_token_v1));
+        .layer(middleware::from_fn_with_state(
+            auth.clone(),
+            auth::require_token_v1,
+        ));
+    // a method health lacks is guarded too: the bearer check comes first
+    let health_405 =
+        method_not_allowed.layer(middleware::from_fn_with_state(auth, auth::require_token_v1));
     Router::new()
-        .route("/health", get(health).fallback(method_not_allowed))
+        .route("/health", get(health).fallback(health_405))
         .merge(guarded)
         .layer(middleware::from_fn(no_body_on_head))
 }
@@ -166,9 +174,17 @@ struct LogsQuery {
     seq: u64,
 }
 
+/// The staging's name of the path: one segment, decoded, that can be a
+/// Store key (any other could name no staging, and the Store refuses it).
 fn name(path: Result<Path<String>, PathRejection>) -> Result<String, Refusal> {
-    path.map(|Path(name)| name)
-        .map_err(|e| refusal("invalid_path", e.body_text()))
+    let Path(name) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
+    match valid_key(&name) && !name.contains('/') {
+        true => Ok(name),
+        false => Err(refusal(
+            "invalid_path",
+            format!("{name:?} is not a segment of [A-Za-z0-9._-]"),
+        )),
+    }
 }
 
 fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, Refusal> {
@@ -216,12 +232,17 @@ async fn create(
     body: Result<Bytes, BytesRejection>,
 ) -> Answer<Handle> {
     let body = body.map_err(|e| refusal("invalid_body", e.body_text()))?;
-    let CreateBody { name, overrides } = serde_json::from_slice(&body).map_err(|e| {
-        refusal(
-            "invalid_body",
-            format!("the body is not {{\"name\": …, \"overrides\": {{…}}}}: {e}"),
-        )
-    })?;
+    // an object only: serde would take a JSON array as the fields in order
+    let CreateBody { name, overrides } = serde_json::from_slice(&body)
+        .and_then(|map: serde_json::Map<String, serde_json::Value>| {
+            serde_json::from_value(map.into())
+        })
+        .map_err(|e| {
+            refusal(
+                "invalid_body",
+                format!("the body is not {{\"name\": …, \"overrides\": {{…}}}}: {e}"),
+            )
+        })?;
     let sender = sender(&account, &headers)?;
     Ok(Json(rest.ops.create(&sender, &name, &overrides).await?))
 }
