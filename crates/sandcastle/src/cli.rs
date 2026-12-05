@@ -415,7 +415,13 @@ impl At {
             .or_else(|| cx.var("SANDCASTLE_URL"))
             .ok_or_else(|| said("no instance: give --url <instance URL> or set SANDCASTLE_URL"))?;
         let base = instance_url(given).map_err(said)?;
+        // every request the CLI sends carries its mark (attribution only)
+        let mark = reqwest::header::HeaderMap::from_iter([(
+            reqwest::header::HeaderName::from_static(SURFACE_HEADER),
+            reqwest::header::HeaderValue::from_static("cli"),
+        )]);
         let http = reqwest::Client::builder()
+            .default_headers(mark)
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()
@@ -489,11 +495,7 @@ impl At {
         if !call.query.is_empty() {
             url.query_pairs_mut().extend_pairs(&call.query);
         }
-        let mut request = self
-            .http
-            .request(call.method, url)
-            .bearer_auth(token)
-            .header(SURFACE_HEADER, "cli");
+        let mut request = self.http.request(call.method, url).bearer_auth(token);
         if let Some(key) = call.key {
             request = request.header("idempotency-key", key);
         }

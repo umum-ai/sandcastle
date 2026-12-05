@@ -567,7 +567,9 @@ refusals:
   not reached, a redirect, no token, an expired token that cannot be
   renewed. `wait` prints the block and exits 0 only on `ready` or
   `destroyed`, 1 on any other ending (the timeout, `failed`,
-  `superseded`). A usage error exits 2.
+  `superseded`). A usage error exits 2. A staging's name `.` or `..`,
+  which the URL would drop from the route, is refused as REST refuses a
+  segment starting with `.` (`invalid_path`), before a request is sent.
 - The instance is `--url`, else `SANDCASTLE_URL`, else the CLI says so. It
   is `https`, or plain `http` to a loopback address only (`127.0.0.0/8`,
   `[::1]`; not the name `localhost`), with no query, fragment or user;
@@ -577,8 +579,8 @@ refusals:
   without a trailing `/`). The CLI follows no redirect (a 3xx is said, with
   its `Location`, and fails) and uses no proxy: a token, code or refresh
   token goes to the instance only.
-- Every REST request of the CLI carries `Sandcastle-Surface: cli`, and a
-  command so marked records the surface `cli` in its receipt; a REST call
+- Every request of the CLI (REST and `/oauth/token`) carries
+  `Sandcastle-Surface: cli`, and a REST command so marked records the surface `cli` in its receipt; a REST call
   without it records `api`. The mark is attribution, not authority:
   anyone may send it.
 - `login --github-token` reads a GitHub token from standard input (never
@@ -610,10 +612,11 @@ refusals:
   (`expires_at` in seconds since the epoch on the CLI's clock; no
   `refresh_token` after a token exchange). A command uses
   `SANDCASTLE_TOKEN` when it is set and not empty, else the stored access
-  token; one that expires within 60 s is first renewed with the stored
-  refresh token (`grant_type=refresh_token`, client `sandcastle-cli`) and
-  the rotated pair is stored. Without a refresh token, or when the
-  instance refuses it, the command says to run `sandcastle login` again
+  token; with a refresh token stored, one that expires within 60 s is
+  first renewed with it (`grant_type=refresh_token`, client
+  `sandcastle-cli`) and the rotated pair is stored; without one, the token
+  is used until it expires. Once it has expired without a refresh token,
+  or when the instance refuses the refresh token, the command says to run `sandcastle login` again
   and fails. To make the stored access token look expired, set its
   `expires_at` to 0:
   `sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$SANDCASTLE_TOKEN_DIR"/*.json`
@@ -650,8 +653,11 @@ printf %s "$SANDCASTLE_GITHUB_TOKEN_DENIED" | "$cli" login --github-token
 # a receipt records cli; one of curl (SANDCASTLE_TOKEN from the exchange script) api
 grep -o '"surface":"[a-z]*"' "$SANDCASTLE_DATA_DIR/data/store/receipts/cli-demo-1"   # "surface":"cli"
 # the endings of wait other than ready and destroyed exit 1, printing the block
-"$cli" create demo && "$cli" wait demo --timeout 5s             # status: converging (exit 1)
-"$cli" create demo web=feature && "$cli" wait demo --seq 3      # status: superseded, superseded_by: 4 (exit 1)
+# (a fresh slow build, about 30 s: seq 3 is still building when seq 4 comes)
+slow="hello=slow-build-$(date +%H%M%S)"
+"$cli" create demo "$slow" && "$cli" wait demo --timeout 5s     # seq 3, status: converging (exit 1)
+"$cli" create demo "$slow" web=feature
+"$cli" wait demo --seq 3                                        # status: superseded, superseded_by: 4 (exit 1)
 "$cli" create broken hello=broken-build && "$cli" wait broken  # status: failed, its error (exit 1)
 # refusals: <code>: <message> on standard error, exit 1
 "$cli" create Bad                                  # invalid_name: …
@@ -677,7 +683,9 @@ out="$(mktemp)"; jar="$(mktemp)"
 until url="$(grep '/authorize?' "$out")"; do sleep 1; done
 id="$(curl -sS -c "$jar" "$url" | sed -n 's/.*name="id" value="\([^"]*\)".*/\1/p')"
 github="$(curl -sS -b "$jar" -o /dev/null -w '%{redirect_url}' \
-  -d "id=$id&decision=approve" "$SANDCASTLE_URL/authorize")"   # decision=decline: access_denied
+  -d "id=$id&decision=approve" "$SANDCASTLE_URL/authorize")"
+# (with decision=decline, $github is the CLI's callback with access_denied:
+#  `curl -sS "$github"`, and `login` ends with it; the lines below are skipped)
 back="$(curl -sS -o /dev/null -w '%{redirect_url}' \
   -d "${github#*\?}&login=demo-agent" "${github%%\?*}")"        # login=demo-outsider, or cancel=1: access_denied
 to_cli="$(curl -sS -b "$jar" -o /dev/null -w '%{redirect_url}' "$back")"

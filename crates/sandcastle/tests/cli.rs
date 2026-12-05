@@ -359,6 +359,40 @@ async fn login_by_github_token_outside_allow_ends_with_the_oauth_error_and_store
     }
 }
 
+/// The CLI marks each request it sends, its token exchange as its REST calls.
+#[tokio::test]
+async fn every_request_of_the_cli_carries_its_mark() {
+    let h = Harness::new();
+    let (listener, url) = listen().await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let router = instance(&h, &url, KEY).layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| {
+            let mark = request.headers().get("sandcastle-surface").cloned();
+            let path = request.uri().path().to_owned();
+            record.lock().unwrap().push((path, mark));
+            next.run(request)
+        },
+    ));
+    serve(listener, router);
+    let tokens = tempfile::tempdir().unwrap();
+    let vars = BTreeMap::from([
+        ("SANDCASTLE_URL".to_string(), url),
+        (TOKEN_DIR.to_string(), tokens.path().display().to_string()),
+    ]);
+    let login = cli(&h, vars.clone(), ALLOWED, &["login", "--github-token"]).await;
+    assert_eq!(login.code, 0, "{login:?}");
+    assert_eq!(cli(&h, vars, "", &["list"]).await.code, 0);
+    let mark = Some(axum::http::HeaderValue::from_static("cli"));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("/oauth/token".to_owned(), mark.clone()),
+            ("/v1/stagings".to_owned(), mark)
+        ]
+    );
+}
+
 /// How the person answers the browser login.
 enum How {
     Approve(&'static str),
