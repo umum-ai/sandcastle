@@ -108,9 +108,11 @@ async fn a_dead_execution_s_lock_is_released_at_its_generation_and_the_same_bund
     pass(&h).await;
     let result = h.run("demo", 1).await;
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
-    let applies = h.iac.applies.lock().unwrap();
-    assert_eq!(applies.len(), 2);
-    assert_eq!(applies[1].request, pending);
+    {
+        let applies = h.iac.applies.lock().unwrap();
+        assert_eq!(applies.len(), 2);
+        assert_eq!(applies[1].request, pending);
+    }
     assert!(h.iac.locks.lock().unwrap().is_empty());
     assert_eq!(
         recovery(&h, "demo", 1).await,
