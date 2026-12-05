@@ -70,6 +70,11 @@ pub struct Record {
 /// removes and nothing else.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Removal {
+    /// The generation of the record the mark was written at: it names this
+    /// removal, as a generation is never written twice, also once the record
+    /// is deleted and made again. A pass acts only on the removal it marked
+    /// or resumed, never on a later one.
+    pub at: u64,
     /// The issued tags still to remove; one issued again by a build is
     /// taken off.
     pub tags: BTreeSet<String>,
@@ -138,7 +143,12 @@ pub fn hold(
         };
         match take {
             Take::Reuse(k, g) => {
-                if record.removing.as_ref().and_then(|r| r.keys.get(k)) == Some(&g) {
+                let taken = record.removing.as_ref().and_then(|r| r.keys.get(k)) == Some(&g);
+                // Read after the record: a removal deletes `k` only after its
+                // mark, which the put below then loses. Changed or gone, it is
+                // no longer what was read (a removal ended, and the record is
+                // one made anew since).
+                if taken || store.get(k)?.map(|v| v.generation) != Some(g) {
                     return Ok(false);
                 }
             }
@@ -265,6 +275,7 @@ fn mark(
     // Read before the mark: what is written after it comes after a hold.
     let keys = keys()?;
     record.removing = Some(Removal {
+        at: generation,
         tags,
         keys,
         last: record.last.clone(),
@@ -298,14 +309,15 @@ fn remove_keys(
     Ok(())
 }
 
-/// Ends the removal of the record `key`: it is deleted, or, held anew since
-/// its mark, kept without the mark. The removal when this pass ended it.
-fn finish(store: &dyn Store, key: &str) -> Result<Option<Removal>, StoreError> {
+/// Ends the removal `at` of the record `key`: it is deleted, or, held anew
+/// since its mark, kept without the mark. The removal when this pass ended
+/// it; a later removal of the same record is left to the pass that has it.
+fn finish(store: &dyn Store, key: &str, at: u64) -> Result<Option<Removal>, StoreError> {
     loop {
         let Some((generation, mut record)) = read(store, key)? else {
             return Ok(None);
         };
-        let Some(removal) = record.removing.take() else {
+        let Some(removal) = record.removing.take_if(|r| r.at == at) else {
             return Ok(None);
         };
         let ended = if record.holds.is_empty() {
@@ -381,7 +393,7 @@ fn sweep_bundle(
     let removal = record.removing.as_ref().expect("marked");
     let line = |_: &str| format!("swept bundle {}", record.artifact);
     remove_keys(store, removal, line, done)?;
-    finish(store, key)?;
+    finish(store, key, removal.at)?;
     Ok(())
 }
 
@@ -446,16 +458,17 @@ impl ImageSweep<'_> {
         if !mark(store, key, generation, &mut record, issued, || Ok(entries))? {
             return Ok(());
         }
+        let at = record.removing.as_ref().expect("marked").at;
         let tags = self.listed(&id).await?.cloned().unwrap_or_default();
         for tag in tags {
             // Only a tag this image carries when listed (also on a retry),
-            // and only while the removal lists it: one a build issued again
-            // since stays.
+            // and only while this removal lists it: one a build issued again
+            // since stays, and so does one of a later removal.
             // shortcut: docker removes a tag by name, not on a condition; a
             // tag moved to another image between the listing and its removal
             // goes with it.
             let still = read(store, key)?.and_then(|(_, r)| r.removing);
-            if !still.is_some_and(|r| r.tags.contains(&tag)) {
+            if !still.is_some_and(|r| r.at == at && r.tags.contains(&tag)) {
                 continue;
             }
             self.listed = None;
@@ -466,7 +479,7 @@ impl ImageSweep<'_> {
         let removal = record.removing.as_ref().expect("marked");
         let line = |entry: &str| format!("swept {entry} (image {id})");
         remove_keys(store, removal, line, done)?;
-        let Some(removal) = finish(store, key)? else {
+        let Some(removal) = finish(store, key, at)? else {
             return Ok(());
         };
         let untagged: Vec<_> = removal.tags.iter().map(String::as_str).collect();

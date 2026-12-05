@@ -105,14 +105,20 @@ fn twin(h: &Harness) {
         .set_commit("demo/hello", "twin", &sha("hello-twin"), tree);
 }
 
-/// How many `builds/` entries name the image `id`.
-fn entries_of(h: &Harness, id: &str) -> usize {
+/// The `builds/` entries that name the image `id`.
+fn entries_naming(h: &Harness, id: &str) -> Vec<String> {
     let keys = h.store.list("builds/").unwrap();
-    let named = keys.iter().filter_map(|k| {
-        let entry: Value = serde_json::from_slice(&h.store.get(k).unwrap()?.value).unwrap();
-        (entry["digest"] == id).then_some(())
+    let named = keys.into_iter().filter(|k| {
+        let Some(entry) = h.store.get(k).unwrap() else {
+            return false;
+        };
+        serde_json::from_slice::<Value>(&entry.value).unwrap()["digest"] == id
     });
-    named.count()
+    named.collect()
+}
+
+fn entries_of(h: &Harness, id: &str) -> usize {
+    entries_naming(h, id).len()
 }
 
 /// `demo` ready, then destroyed; the next pass finds its artifacts
@@ -736,11 +742,26 @@ async fn a_bundle_written_anew_outlives_every_pass_on_the_removal_it_met() {
     }
 }
 
+/// The hit's entry is gone, also when another key has built the same ID
+/// again (and made its sweep record anew) before the hold lands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hit_whose_hold_lands_after_the_whole_removal_builds_the_image_anew() {
+    for other in [false, true] {
+        hit_after_the_removal(other).await;
+    }
+}
+
+async fn hit_after_the_removal(other: bool) {
     let h = Harness::new();
+    twin(&h);
     let ready = eligible(&h).await;
     let hello = ready.builds["hello"].digest.clone();
+    let greeting = "hello from main\n".to_owned();
+    h.builder
+        .ids
+        .lock()
+        .unwrap()
+        .insert(greeting, hello.clone());
     let key = sweep::image_key(&hello);
     let release = h.store.hold(move |k, v| {
         let v: Value = serde_json::from_slice(v).unwrap_or_default();
@@ -753,12 +774,66 @@ async fn a_hit_whose_hold_lands_after_the_whole_removal_builds_the_image_anew() 
     let named = format!("swept image {hello} ");
     assert!(lines.iter().any(|l| l.starts_with(&named)), "{lines:?}");
     assert!(!h.docker.holds(&hello));
+    if other {
+        let cc = h.ready("cc", json!({"hello": "twin"})).await;
+        assert!(cc.builds["hello"].built && cc.builds["hello"].digest == hello);
+    }
     release.send(()).unwrap();
     let bb = run.await.unwrap().unwrap();
     assert_eq!(bb.status, Status::Ready, "{:?}", bb.error);
     assert!(bb.builds["hello"].built && bb.builds["hello"].digest == hello);
-    assert_eq!(entries_of(&h, &hello), 1);
+    assert_eq!(
+        entries_of(&h, &hello),
+        1 + usize::from(other),
+        "one per key"
+    );
     consistent(&h);
+}
+
+/// A pass paused in a removal that another pass finished acts on nothing
+/// of a later removal of the same image ID: one Docker refused stays marked
+/// for a later pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_pass_leaves_a_later_removal_of_the_same_id_to_a_later_pass() {
+    let h = Harness::new();
+    let ready = eligible(&h).await;
+    let hello = ready.builds["hello"].digest.clone();
+    let entry = entries_naming(&h, &hello).remove(0);
+    let gate = entry.clone();
+    let old = h.store.hold_delete(move |k| k == gate);
+    let a = spawn_pass(&h);
+    h.store.entered.notified().await;
+    let b = swept(&pass(&h).await);
+    assert!(b.iter().any(|l| l.contains(&entry)), "{b:?}");
+    assert!(!h.docker.holds(&hello));
+
+    // built again (the same ID, a new tag), destroyed, past a new grace;
+    // Docker refuses the new tag
+    let again = h.ready("demo", json!({})).await;
+    assert_eq!(again.builds["hello"].digest, hello);
+    let tag = h.docker.tags_of(&hello).remove(0);
+    h.destroyed("demo").await;
+    nothing(&pass(&h).await);
+    h.advance(GRACE + 1);
+    h.docker.refused.lock().unwrap().insert(tag.clone());
+    let c = swept(&pass(&h).await);
+    assert!(!c.iter().any(|l| l.contains(&hello)), "{c:?}");
+
+    old.send(()).unwrap();
+    let a = swept(&a.await.unwrap());
+    assert!(!a.iter().any(|l| l.contains(&tag)), "{a:?}");
+    let key = sweep::image_key(&hello);
+    let record = h.store.get(&key).unwrap().expect("the later removal's");
+    assert!(is_mark(&key, &record.value));
+    assert_eq!(h.docker.tags_of(&hello), std::slice::from_ref(&tag));
+
+    h.docker.refused.lock().unwrap().clear();
+    let d = swept(&pass(&h).await);
+    let named = format!("swept image {hello} (untagged {tag}); last held by demo seq 3");
+    assert!(d.contains(&named), "{d:?}");
+    assert!(d.iter().any(|l| l.contains(&entry)), "{d:?}");
+    assert!(!h.docker.holds(&hello));
+    assert_eq!(entries_of(&h, &hello), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

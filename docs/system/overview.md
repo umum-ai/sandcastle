@@ -70,7 +70,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   past a delete, so a generation read before never matches again). A hold
   taken first makes the removal lose and the artifact stays. A reuse is
   bound to the entry or bundle at the generation it read: with no record
-  left, or with that very generation in a mark, it takes the artifact as
+  left, with that very generation in a mark, or with the entry or bundle
+  no longer at that generation when its hold lands (a removal ended, and
+  the record is one made anew since), it takes the artifact as
   absent and builds or writes it anew (a hit writes nothing and claims its
   key over the entry, so the removal's delete loses). What is made anew is
   held as made: its tag is taken off the mark's, its writes get generations
@@ -78,7 +80,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   ends by dropping the mark and keeping the record with the new holds,
   instead of deleting it. An image that still carries another tag stays and
   is no longer a candidate; one the tool refuses to untag stays marked, and
-  a later pass takes the removal up. Overlapping passes remove each thing
+  a later pass takes the removal up. A mark is named by the record
+  generation it was written at, and a pass untags and ends only the
+  removal it marked or took up, never a later one of the same record.
+  Overlapping passes remove each thing
   once: each takes up a marked removal, a delete another pass won is done,
   and a line comes only from the delete that won (the image's line from the
   pass that ended the mark).
