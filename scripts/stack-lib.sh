@@ -75,3 +75,103 @@ stack_env() { # serve-port github-url token
     SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" \
     SANDCASTLE_STAGINGS "$STAGINGS"
 }
+# HTTP over bash's /dev/tcp: no client to install, and the token never shows in
+# a process's arguments. Succeeds when the answer is 200 and, given a needle,
+# its body holds it (an empty needle: any body); gives up at the deadline.
+http_ok() { # port needle request-command...
+  local left=$((deadline - SECONDS)) line code
+  ((left > 0)) || return 1
+  { exec 3<>"/dev/tcp/127.0.0.1/$1"; } 2>/dev/null || return 1
+  "${@:3}" >&3
+  read -r -t "$left" _ code _ <&3 || code=""
+  if [[ "$code" == 200 && -n "$2" ]]; then
+    code=""
+    while left=$((deadline - SECONDS)) && ((left > 0)) && read -r -t "$left" line <&3; do
+      [[ "$line" == *"$2"* ]] && code=200 && break
+    done
+  fi
+  exec 3<&-
+  [[ "$code" == 200 ]]
+}
+get() { printf 'GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' "$1"; }
+tools_list() {
+  local body='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"stack-up","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
+  printf 'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/list\r\nContent-Length: %s\r\n\r\n%s' \
+    "$1" "${#body}" "$body"
+}
+ready() { # github-port serve-port token
+  http_ok "$1" "" get /repos/demo/hello &&
+    http_ok "$2" "" get /v1/health &&
+    http_ok "$2" '"wait_staging"' tools_list "$3"
+}
+port_of() { local p="${1#http://127.0.0.1:}"; echo "${p%%/*}"; }
+
+
+# Ends stack-up with $1 and the last lines of the logs. With TEARDOWN set (a
+# fresh start), stack-down removes what was started; else (a restart of serve)
+# the stand stays as it is, its data and running stagings with it.
+fail() {
+  echo "stack-up: $1; the logs:" >&2
+  tail -n 20 "$STACK_DIR"/logs/*.log >&2 || true
+  [[ -z "${TEARDOWN:-}" ]] || "$ROOT/scripts/stack-down.sh" >&2
+  exit 1
+}
+
+# Starts `command... --listen <address>` as the leader of its own process group
+# (job control), so stack-down can end it with every child it starts (converge,
+# tofu, buildx), and records "<pid> <start>" in <name>.id and in pids, which
+# stack-down reads. Prints the port it logs that it listens on.
+start() { # name address command...
+  local name="$1" address="$2" log="$STACK_DIR/logs/$1.log" pid port=""
+  shift 2
+  set -m
+  "$@" --listen "$address" >"$log" 2>&1 </dev/null &
+  pid=$!
+  set +m
+  echo "$pid $(started "$pid")" >"$STACK_DIR/$name.id"
+  cat "$STACK_DIR/$name.id" >>"$STACK_DIR/pids"
+  until port="$(sed -n 's/^listening on 127\.0\.0\.1:\([0-9]*\)$/\1/p' "$log")" && [[ -n "$port" ]]; do
+    kill -0 "$pid" 2>/dev/null || fail "$name exited"
+    ((SECONDS < deadline)) || fail "$name did not listen in 60s"
+    sleep 0.2
+  done
+  echo "$port"
+}
+
+# The process <name>.id records still runs: the same pid with the same start
+# (a pid handed to a new process does not count, nor a group whose leader is
+# gone while children of it live on).
+alive() { # name
+  local pid start
+  read -r pid start <"$STACK_DIR/$1.id" 2>/dev/null || return 1
+  [[ -n "$start" && "$(started "$pid")" == "$start" ]]
+}
+
+# What stack-up does with a stand whose stack.env it sourced: `print` its values
+# when it answers; `restart` serve when serve is gone and the fake GitHub runs;
+# else `rebuild` it (stack-down, then a fresh start).
+stand_plan() {
+  if ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$(port_of "$SANDCASTLE_HEALTH_URL")" "$SANDCASTLE_TOKEN"; then
+    echo print
+  elif ! alive serve && alive github; then
+    echo restart
+  else
+    echo rebuild
+  fi
+}
+
+# Starts serve again on the stand's address with its config.yaml (the same
+# token and limits) and returns once it answers; data/, the fake GitHub and
+# the running executions stay. A failure leaves the stand as it is.
+restart_serve() {
+  local port
+  port="$(port_of "$SANDCASTLE_HEALTH_URL")"
+  echo "stack-up: serve of $EPIC_ID is gone; starting it again on port $port" >&2
+  deadline=$((SECONDS + 60))
+  start serve "127.0.0.1:$port" "$BIN" serve --config "$STACK_DIR/config.yaml" >/dev/null
+  until ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$port" "$SANDCASTLE_TOKEN"; do
+    alive serve || fail "serve exited"
+    ((SECONDS < deadline)) || fail "serve did not answer in 60s"
+    sleep 0.2
+  done
+}

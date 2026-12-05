@@ -213,3 +213,179 @@ fn a_limit_that_is_no_duration_is_refused() {
         assert_eq!(lib(Some("a"), &script).0, 2, "{env}");
     }
 }
+
+/// A stand of EPIC_ID `t` under a state directory of the test's own, saved
+/// as stack-up saves it (serve on port 4242), with processes of the test in
+/// the roles of serve and the fake GitHub; dropping it kills their groups.
+struct Stand {
+    state: tempfile::TempDir,
+    children: Vec<std::process::Child>,
+}
+
+impl Stand {
+    fn new() -> Self {
+        let stand = Self {
+            state: tempfile::tempdir().unwrap(),
+            children: Vec::new(),
+        };
+        let dir = stand.dir();
+        for sub in ["bin", "logs", "data"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("config.yaml"), "version: 1\n").unwrap();
+        let (code, _, err) =
+            stand.lib(r#"stack_env 4242 http://127.0.0.1:1 tok >"$STACK_DIR/stack.env""#);
+        assert_eq!(code, 0, "{err}");
+        stand
+    }
+
+    fn dir(&self) -> std::path::PathBuf {
+        self.state.path().join("sandcastle/stacks/t")
+    }
+
+    /// Runs `script` after stack-lib.sh: its code, stdout and stderr.
+    fn lib(&self, script: &str) -> (i32, String, String) {
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!("source scripts/stack-lib.sh; {script}"))
+            .current_dir(ROOT)
+            .env("XDG_STATE_HOME", self.state.path())
+            .env("EPIC_ID", "t")
+            .env_remove("TEARDOWN")
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim().to_owned();
+        (
+            out.status.code().unwrap(),
+            text(out.stdout),
+            text(out.stderr),
+        )
+    }
+
+    /// Runs `script` as stack-up does on a saved stand: after stack-lib.sh
+    /// and the stand's stack.env.
+    fn up(&self, script: &str) -> (i32, String, String) {
+        self.lib(&format!(
+            r#"source "$STACK_DIR/stack.env"; deadline=$((SECONDS + 10)); {script}"#
+        ))
+    }
+
+    /// Starts `bash -c script` leading a process group of its own, as
+    /// stack-up starts each process, and records it as `role`.
+    fn spawn(&mut self, role: &str, script: &str) -> u32 {
+        use std::os::unix::process::CommandExt;
+        let child = Command::new("bash")
+            .args(["-c", script])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        self.children.push(child);
+        let record = format!(r#"echo "{pid} $(started {pid})" >"$STACK_DIR/{role}.id""#);
+        assert_eq!(self.lib(&record).0, 0);
+        pid
+    }
+
+    /// Kills the leader `pid` alone (as `kill -9 <pid>`) and reaps it.
+    fn kill_leader(&mut self, pid: u32) {
+        let at = self.children.iter().position(|c| c.id() == pid).unwrap();
+        let mut child = self.children.remove(at);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        self.children.push(child);
+    }
+
+    fn alive(&self, role: &str) -> bool {
+        self.lib(&format!("alive {role}")).0 == 0
+    }
+
+    /// The stand's copy of the binary: a script of the test.
+    fn bin(&self, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.dir().join("bin/sandcastle");
+        std::fs::write(&bin, format!("#!/usr/bin/env bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+impl Drop for Stand {
+    fn drop(&mut self) {
+        let recorded = std::fs::read_to_string(self.dir().join("pids")).unwrap_or_default();
+        let groups = recorded.lines().filter_map(|l| l.split(' ').next());
+        let children: Vec<String> = self.children.iter().map(|c| c.id().to_string()).collect();
+        for group in groups.chain(children.iter().map(String::as_str)) {
+            let _ = Command::new("kill")
+                .args(["-s", "KILL", "--", &format!("-{group}")])
+                .output();
+        }
+        for child in &mut self.children {
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+fn stack_up_restarts_serve_only_when_its_leader_is_gone_and_the_fake_github_runs() {
+    let mut s = Stand::new();
+    let plan = |s: &Stand, answers: bool| s.up(&format!("ready() {{ {answers}; }}; stand_plan")).1;
+    let github = s.spawn("github", "exec sleep 60");
+    // serve leads its group with a child of its own, as a converge
+    let serve = s.spawn("serve", "sleep 60 & wait");
+    assert_eq!(plan(&s, true), "print");
+    assert_eq!(plan(&s, false), "rebuild", "serve runs and does not answer");
+
+    s.kill_leader(serve);
+    let group = Command::new("kill")
+        .args(["-0", "--", &format!("-{serve}")])
+        .status()
+        .unwrap();
+    assert!(group.success(), "the child lives on in serve's group");
+    assert_eq!(plan(&s, false), "restart");
+    assert_eq!(plan(&s, true), "print");
+
+    // a live process holding the pid recorded for serve is not serve
+    let other = s.spawn("other", "exec sleep 60");
+    let reused = format!("{other} Thu Jan  1 00:00:00 1970\n");
+    std::fs::write(s.dir().join("serve.id"), reused).unwrap();
+    assert!(!s.alive("serve"));
+    assert_eq!(plan(&s, false), "restart");
+
+    s.kill_leader(github);
+    assert_eq!(plan(&s, false), "rebuild", "the fake GitHub is gone too");
+}
+
+#[test]
+fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_records_it() {
+    let mut s = Stand::new();
+    s.spawn("github", "exec sleep 60");
+    s.bin(r#"printf '%s\n' "$@" >"$0.args"; echo "listening on ${*: -1}"; exec sleep 60"#);
+    let (code, _, err) = s.up("ready() { alive serve; }; restart_serve");
+    assert_eq!(code, 0, "{err}");
+    let args = std::fs::read_to_string(s.dir().join("bin/sandcastle.args")).unwrap();
+    let config = s.dir().join("config.yaml");
+    let config = config.to_str().unwrap();
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        ["serve", "--config", config, "--listen", "127.0.0.1:4242"]
+    );
+    // stack-down finds the new serve among the groups it stops
+    assert!(s.alive("serve"));
+    let id = std::fs::read_to_string(s.dir().join("serve.id")).unwrap();
+    let pids = std::fs::read_to_string(s.dir().join("pids")).unwrap();
+    assert!(pids.ends_with(&id), "{id} in {pids}");
+}
+
+#[test]
+fn a_failed_restart_fails_and_leaves_the_stand_as_it_is() {
+    let mut s = Stand::new();
+    s.spawn("github", "exec sleep 60");
+    s.bin("echo 'binding 127.0.0.1:4242: address in use'; exit 1");
+    let (code, _, err) = s.up("ready() { false; }; restart_serve");
+    assert_eq!(code, 1);
+    assert!(
+        err.contains("serve exited") && err.contains("address in use"),
+        "{err}"
+    );
+    assert!(s.dir().join("stack.env").exists() && s.dir().join("data").exists());
+    assert!(s.alive("github"));
+}

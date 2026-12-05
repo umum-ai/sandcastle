@@ -13,7 +13,9 @@
 # limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
 # SANDCASTLE_STAGINGS sets limits.stagings (a positive number; unset: 6).
 # The `stack-up` entry of t3.json runs it with 2m, 30s and 3.
-# Running it again for a live instance prints the same values.
+# Running it again for a live instance prints the same values; when only its
+# serve died, it starts serve again on the same address with the same config
+# and token, keeping the data, the fake GitHub and the running executions.
 set -euo pipefail
 umask 077 # the token is in config.yaml and stack.env
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
@@ -23,44 +25,20 @@ cd "$ROOT"
 # shims find no version: hand them the real tool paths.
 if command -v mise >/dev/null; then eval "$(mise env -s bash)"; fi
 
-# HTTP over bash's /dev/tcp: no client to install, and the token never shows in
-# a process's arguments. Succeeds when the answer is 200 and, given a needle,
-# its body holds it (an empty needle: any body); gives up at the deadline.
-http_ok() { # port needle request-command...
-  local left=$((deadline - SECONDS)) line code
-  ((left > 0)) || return 1
-  { exec 3<>"/dev/tcp/127.0.0.1/$1"; } 2>/dev/null || return 1
-  "${@:3}" >&3
-  read -r -t "$left" _ code _ <&3 || code=""
-  if [[ "$code" == 200 && -n "$2" ]]; then
-    code=""
-    while left=$((deadline - SECONDS)) && ((left > 0)) && read -r -t "$left" line <&3; do
-      [[ "$line" == *"$2"* ]] && code=200 && break
-    done
-  fi
-  exec 3<&-
-  [[ "$code" == 200 ]]
-}
-get() { printf 'GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' "$1"; }
-tools_list() {
-  local body='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"stack-up","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
-  printf 'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/list\r\nContent-Length: %s\r\n\r\n%s' \
-    "$1" "${#body}" "$body"
-}
-ready() { # github-port serve-port token
-  http_ok "$1" "" get /repos/demo/hello &&
-    http_ok "$2" "" get /v1/health &&
-    http_ok "$2" '"wait_staging"' tools_list "$3"
-}
-port_of() { local p="${1#http://127.0.0.1:}"; echo "${p%%/*}"; }
-
 if [[ -f "$STACK_DIR/stack.env" ]]; then
   source "$STACK_DIR/stack.env"
   deadline=$((SECONDS + 10))
-  if ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$(port_of "$SANDCASTLE_HEALTH_URL")" "$SANDCASTLE_TOKEN"; then
-    cat "$STACK_DIR/stack.env"
-    exit 0
-  fi
+  case "$(stand_plan)" in
+    print)
+      cat "$STACK_DIR/stack.env"
+      exit 0
+      ;;
+    restart)
+      restart_serve
+      cat "$STACK_DIR/stack.env"
+      exit 0
+      ;;
+  esac
   echo "stack-up: $EPIC_ID left over and not answering; removing it first" >&2
 fi
 [[ -d "$STACK_DIR" ]] && "$ROOT/scripts/stack-down.sh" >&2
@@ -82,35 +60,12 @@ fi
 TOKEN="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
 
 deadline=$((SECONDS + 60))
-fail() {
-  echo "stack-up: $1; the logs:" >&2
-  tail -n 20 "$STACK_DIR"/logs/*.log >&2 || true
-  "$ROOT/scripts/stack-down.sh" >&2
-  exit 1
-}
-# Each process leads its own process group (job control), so stack-down can end
-# it with every child it starts (converge, tofu, buildx). It binds port 0 and
-# logs the port the system chose. Prints that port.
-start() {
-  local name="$1" log="$STACK_DIR/logs/$1.log" pid port=""
-  shift
-  set -m
-  "$@" --listen 127.0.0.1:0 >"$log" 2>&1 </dev/null &
-  pid=$!
-  set +m
-  echo "$pid $(started "$pid")" >>"$STACK_DIR/pids"
-  until port="$(sed -n 's/^listening on 127\.0\.0\.1:\([0-9]*\)$/\1/p' "$log")" && [[ -n "$port" ]]; do
-    kill -0 "$pid" 2>/dev/null || fail "$name exited"
-    ((SECONDS < deadline)) || fail "$name did not listen in 60s"
-    sleep 0.2
-  done
-  echo "$port"
-}
-GITHUB_PORT="$(start github "$BIN" fake-github --repos "$ROOT/demo/repos")"
+TEARDOWN=1 # a failed start removes what it started
+GITHUB_PORT="$(start github 127.0.0.1:0 "$BIN" fake-github --repos "$ROOT/demo/repos")"
 GITHUB_URL="http://127.0.0.1:$GITHUB_PORT"
 
 stack_config "$TOKEN" "$GITHUB_URL" "$PUBLISH_HOST" >"$STACK_DIR/config.yaml"
-SERVE_PORT="$(start serve "$BIN" serve --config "$STACK_DIR/config.yaml")"
+SERVE_PORT="$(start serve 127.0.0.1:0 "$BIN" serve --config "$STACK_DIR/config.yaml")"
 
 until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN"; do
   while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"
