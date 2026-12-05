@@ -81,7 +81,8 @@ stack_env() { # serve-port github-url token
     SANDCASTLE_DATA_DIR "$STACK_DIR" \
     SANDCASTLE_TTL "$TTL" \
     SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" \
-    SANDCASTLE_STAGINGS "$STAGINGS"
+    SANDCASTLE_STAGINGS "$STAGINGS" \
+    SANDCASTLE_RECONCILE "$(printf '%q reconcile --config %q' "$BIN" "$STACK_DIR/config.yaml")"
 }
 # HTTP over bash's /dev/tcp: no client to install, and the token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,

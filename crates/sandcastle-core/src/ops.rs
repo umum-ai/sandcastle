@@ -1739,6 +1739,7 @@ impl Run<'_> {
         let journal = &self.journal;
         let name = self.name();
         let iac = &self.c.iac;
+        self.unlock().await?;
         // The IaC destroy runs only for what its state manages: an apply that
         // failed before writing state (at init, say) left nothing to destroy,
         // and a destroy would fail the same way.

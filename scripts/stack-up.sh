@@ -7,7 +7,9 @@
 # KEY=value per line, `eval`-able; logs go to stderr):
 #   SANDCASTLE_EPIC_ID, SANDCASTLE_MCP_URL, SANDCASTLE_HEALTH_URL,
 #   SANDCASTLE_TOKEN, SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
-#   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS
+#   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS,
+#   SANDCASTLE_RECONCILE (a shell command line, for `eval`: one reconciler pass
+#   of this instance's binary against its config.yaml)
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs;
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
 # limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);

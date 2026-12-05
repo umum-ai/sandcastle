@@ -117,6 +117,7 @@ locals {
 }
 
 # One probe per service, each requiring that service's own pinned SHA.
+# hello gets 60s: its slow-probe ref listens only after about 30s.
 output "sandcastle" {
   value = {
     urls    = { hello = local.hello_url, web = local.web_url }
@@ -126,7 +127,7 @@ output "sandcastle" {
         url      = "${local.hello_url}/"
         status   = [200]
         contains = var.refs.hello
-        timeout  = "30s"
+        timeout  = "60s"
       },
       {
         url      = "${local.web_url}/"

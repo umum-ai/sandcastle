@@ -196,6 +196,44 @@ fn stack_up_prints_the_limits_in_effect() {
     assert!(set.lines().any(|l| l == "SANDCASTLE_STAGINGS=4"), "{set}");
 }
 
+/// SANDCASTLE_RECONCILE, evaluated, runs the stand's own binary with its
+/// config.yaml, also when the state directory has a space in it.
+#[test]
+fn stack_env_prints_the_reconcile_command_of_the_stand() {
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path().join("with space");
+    let script = r#"source scripts/stack-lib.sh
+eval "$(stack_env 1 gh tok)"
+eval "set -- $SANDCASTLE_RECONCILE"
+printf '%s\n' "$@""#;
+    let out = Command::new("bash")
+        .args(["-c", script])
+        .current_dir(ROOT)
+        .env("XDG_STATE_HOME", &state)
+        .env("EPIC_ID", "t")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stand = state.join("sandcastle/stacks/t");
+    let argv = [
+        stand.join("bin/sandcastle").to_str().unwrap().to_owned(),
+        "reconcile".into(),
+        "--config".into(),
+        stand.join("config.yaml").to_str().unwrap().to_owned(),
+    ];
+    assert_eq!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        argv
+    );
+}
+
 #[test]
 fn a_limit_that_is_no_duration_is_refused() {
     for env in [
