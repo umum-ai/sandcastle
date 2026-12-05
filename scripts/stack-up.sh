@@ -7,7 +7,9 @@
 # a token with its 401 challenge, within 60s, and prints (stdout, one
 # shell-quoted KEY=value per line, `eval`-able; logs go to stderr):
 #   SANDCASTLE_EPIC_ID, SANDCASTLE_URL (the instance URL, the tokens'
-#   audience), SANDCASTLE_MCP_URL, SANDCASTLE_HEALTH_URL,
+#   audience), SANDCASTLE_MCP_URL, SANDCASTLE_REST_URL (REST's base,
+#   $SANDCASTLE_URL/v1: docs/system/overview.md shows a call of each route),
+#   SANDCASTLE_HEALTH_URL,
 #   SANDCASTLE_TOKEN (a Sandcastle token of demo-agent, got by exchange at
 #   the start; it lasts an hour: SANDCASTLE_EXCHANGE gives a fresh one),
 #   SANDCASTLE_GITHUB_TOKEN, SANDCASTLE_GITHUB_TOKEN_DENIED (the fake
@@ -105,6 +107,19 @@
 # the Store ($SANDCASTLE_DATA_DIR/data/store) and stack-up's output, e.g.
 #   grep -rE 'ghu_|fakecode_' "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/data/store"
 #   grep -rF -f "$SANDCASTLE_DATA_DIR/data/github-app-client-secret" "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/data/store"
+# The optional password on links to full output (/logs/...) is another file
+# of that secret area, $SANDCASTLE_DATA_DIR/data/link-password, absent on a
+# fresh stand (links open without one). serve reads it at its start, and
+# does not start when others than its owner may read it or it is empty.
+# Setting it, then unsetting it, each followed by the restart of serve as
+# for allow above (links in results do not change):
+#   (umask 077 && printf %s 'a-test-password' >"$SANDCASTLE_DATA_DIR/data/link-password")
+#   rm "$SANDCASTLE_DATA_DIR/data/link-password"
+# Where to search for a leak of it, or of the Basic credential sent with it
+# (its base64 form, e.g. printf 'any:%s' "$(cat …/link-password)" | base64):
+# serve's log, config.yaml, the Store and serve's environment, e.g.
+#   grep -rF -f "$SANDCASTLE_DATA_DIR/data/link-password" "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/config.yaml" "$SANDCASTLE_DATA_DIR/data/store"
+#   tr '\0' '\n' </proc/"$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"/environ | grep -F -f "$SANDCASTLE_DATA_DIR/data/link-password"
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs (not the
 # registry's: that is where its loopback-published port answers here);
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and

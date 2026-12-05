@@ -269,6 +269,7 @@ stack_env() { # serve-port github-url token registry
     SANDCASTLE_EPIC_ID "$EPIC_ID" \
     SANDCASTLE_URL "$(instance_url "$1")" \
     SANDCASTLE_MCP_URL "$(instance_url "$1")/mcp" \
+    SANDCASTLE_REST_URL "$(instance_url "$1")/v1" \
     SANDCASTLE_HEALTH_URL "$(instance_url "$1")/v1/health" \
     SANDCASTLE_TOKEN "$3" \
     SANDCASTLE_GITHUB_TOKEN "$GITHUB_TOKEN_ALLOWED" \

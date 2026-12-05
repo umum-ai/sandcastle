@@ -196,6 +196,7 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
         "SANDCASTLE_STAGINGS=3",
         "SANDCASTLE_URL=http://127.0.0.1:8080",
         "SANDCASTLE_MCP_URL=http://127.0.0.1:8080/mcp",
+        "SANDCASTLE_REST_URL=http://127.0.0.1:8080/v1",
         "SANDCASTLE_TOKEN=tok",
         "SANDCASTLE_REGISTRY=reg:5000",
         "SANDCASTLE_REGISTRY_CONTAINER=sandcastle-registry-default",
@@ -1592,6 +1593,11 @@ fn the_listen_address_the_public_url_and_the_printed_instance_url_agree() {
     assert!(
         env.lines()
             .any(|l| l == format!("SANDCASTLE_MCP_URL={url}/mcp")),
+        "{env}"
+    );
+    assert!(
+        env.lines()
+            .any(|l| l == format!("SANDCASTLE_REST_URL={url}/v1")),
         "{env}"
     );
 }
