@@ -110,10 +110,11 @@ async fn a_seq_whose_execution_fails_to_start_logs_that_failure() {
     *h.executor.fail.lock().unwrap() = Some("no such file: sandcastle".into());
     h.create("demo", json!({})).await.unwrap();
     let logs = h.logs("demo", 1).await.unwrap();
-    let mut expected = up(&["resolve"]);
+    let mut expected = up(&["resolve", "start"]);
     expected.extend(["failed start".into(), "finished failed".into()]);
     assert_eq!(steps(&logs), expected);
-    assert_eq!(logs["events"][2]["message"], "no such file: sandcastle");
+    assert!(logs["events"][3]["duration_ms"].is_u64(), "{logs}");
+    assert_eq!(logs["events"][4]["message"], "no such file: sandcastle");
 }
 
 #[tokio::test]

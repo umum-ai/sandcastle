@@ -246,8 +246,36 @@ impl Ops {
     }
 
     /// One start, no retry: a launch that fails ends the seq at `start`.
+    /// Its attempt is a `start` step in the events log only when it fails:
+    /// a started execution logs its own steps.
     async fn start(&self, name: &str, seq: u64) -> Result<(), OpError> {
+        let started = self.clock.now();
         if let Err(e) = self.executor.start(name, seq).await {
+            let ended = self.clock.now();
+            let step = || "start".to_owned();
+            events::append(
+                &*self.store,
+                name,
+                seq,
+                &[
+                    Event {
+                        at: rfc3339(started),
+                        what: What::Started {
+                            step: step(),
+                            job: None,
+                        },
+                    },
+                    Event {
+                        at: rfc3339(ended),
+                        what: What::Ended {
+                            step: step(),
+                            job: None,
+                            duration_ms: millis(ended - started),
+                            links: Vec::new(),
+                        },
+                    },
+                ],
+            )?;
             let error = StagingError {
                 step: "start".into(),
                 message: format!("{e:#}"),
