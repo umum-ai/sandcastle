@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Starts a local sandcastle instance for EPIC_ID in the background: `serve` on
+# the local adapter and a fake GitHub serving demo/repos, each on a free port,
+# recorded in the instance's directory (serve's is its URL, config.yaml's
+# public_url: the issuer and audience of its tokens). Returns once the fake
+# GitHub serves demo/hello, /v1/health answers and /mcp answers a call without
+# a token with its 401 challenge, within 60s, and prints (stdout, one
+# shell-quoted KEY=value per line, `eval`-able; logs go to stderr):
+#   SANDCASTLE_EPIC_ID, SANDCASTLE_URL (the instance URL, the tokens'
+#   audience), SANDCASTLE_MCP_URL, SANDCASTLE_REST_URL (REST's base,
+#   $SANDCASTLE_URL/v1: docs/system/overview.md shows a call of each route),
+#   SANDCASTLE_HEALTH_URL,
+#   SANDCASTLE_TOKEN (a Sandcastle token of demo-agent, got by exchange at
+#   the start; it lasts an hour: SANDCASTLE_EXCHANGE gives a fresh one),
+#   SANDCASTLE_GITHUB_TOKEN, SANDCASTLE_GITHUB_TOKEN_DENIED (the fake
+#   GitHub's tokens of demo-agent, allowed, and demo-outsider, not allowed),
+#   SANDCASTLE_EXCHANGE (the path of a script, run as copied with a GitHub
+#   token: exchanges it at /oauth/token and prints the access_token alone;
+#   on an OAuth error it prints no token and exits non-zero),
+#   SANDCASTLE_AUTHORIZE_URL (in single quotes: the URL is what is between
+#   them; the browser flow's ready authorization URL of
+#   the pre-registered client demo-client: state demo-state, the S256
+#   challenge of SANDCASTLE_CODE_VERIFIER; it ends on the fake GitHub's demo
+#   page, $SANDCASTLE_GITHUB_URL/demo/callback, showing the code and the
+#   state, or the error), SANDCASTLE_CODE_VERIFIER (that URL's PKCE
+#   verifier, made once per stand),
+#   SANDCASTLE_DOCUMENT_CLIENT (the client id of the document client: the
+#   URL of its Client ID Metadata Document, served by the fake GitHub,
+#   $SANDCASTLE_GITHUB_URL/clients/demo.json, named "Sandcastle demo
+#   document client", its redirect URI the same demo page),
+#   SANDCASTLE_DOCUMENT_AUTHORIZE_URL (in single quotes, as
+#   SANDCASTLE_AUTHORIZE_URL: the same request for the document client),
+#   SANDCASTLE_REDEEM (the path of a script, run as copied with a code and
+#   the id of the client it was issued to, demo-client when left out, e.g.
+#   "$SANDCASTLE_REDEEM" <code> "$SANDCASTLE_DOCUMENT_CLIENT": redeems it at
+#   /oauth/token with that id, the demo page's redirect URI and the verifier
+#   and prints two lines, access_token=<token> and refresh_token=<token>; on
+#   an OAuth error it prints no token, says the error's code, e.g.
+#   invalid_grant, on stderr and exits non-zero),
+#   SANDCASTLE_REFRESH (the path of a script, run as copied with a refresh
+#   token and its client's id, demo-client when left out: refreshes at
+#   /oauth/token and prints the new pair as SANDCASTLE_REDEEM does, and
+#   fails as it does),
+#   SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
+#   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS,
+#   SANDCASTLE_RECONCILE (the path of a script: one reconciler pass of this
+#   instance's binary against its config.yaml, with the PATH serve has and the
+#   variables that choose docker's daemon and buildx's builder; it runs as
+#   copied, from any directory and shell, and as `"$SANDCASTLE_RECONCILE"` or
+#   `eval "$SANDCASTLE_RECONCILE"`: a path that needs no quoting, a link
+#   under TMPDIR where the stand's directory would need it),
+#   SANDCASTLE_GITHUB_STOP, SANDCASTLE_GITHUB_START (paths of scripts, run as
+#   copied: stop the fake GitHub alone, and start it again on the same address
+#   serving the same refs; serve, the data and the running stagings stay),
+#   SANDCASTLE_REGISTRY (host:port of the stand's OCI registry, plain HTTP,
+#   no authentication; config.yaml's cloud.local.registry),
+#   SANDCASTLE_REGISTRY_CONTAINER (its container: `docker stop` it to make the
+#   registry fail; stack-up starts it again on its address, holding the
+#   registry gate <container>-gate, and leaves it to a reclamation of the
+#   registry's stored bytes that holds the gate, which starts it itself),
+#   SANDCASTLE_REGISTRY_GET (the path of a script, run as copied with the full
+#   reference an event names, <registry>/<repository>@sha256:<digest>: prints
+#   the artifact's manifest and succeeds when the registry has it),
+#   SANDCASTLE_REGISTRY_BLOB (the path of a script, run as copied with a blob
+#   or manifest digest, sha256:<hex>: reads the registry's volume read-only
+#   and prints `<digest> stored <bytes>` and succeeds when its storage holds
+#   that digest's data, `<digest> not stored` and exits 1 when its data file
+#   is confirmed missing, and exits 3 when the storage could not be read)
+# The byte count of the registry's blob data (all repositories' blobs and
+# manifests, stored once each), read from its volume:
+#   "$SANDCASTLE_DATA_DIR/bin/tools" docker run --rm \
+#     --volumes-from "$SANDCASTLE_REGISTRY_CONTAINER:ro" --entrypoint du \
+#     registry:3.0.0 -sb /var/lib/registry/docker/registry/v2/blobs
+# config.yaml allows plain http client ids (allow_http_client_ids), for the
+# fake GitHub's documents. Beside the document client's, the fake GitHub
+# serves one wrong document per refusal, each refused at /authorize with
+# Sandcastle's error page and no redirect when given as client_id (with the
+# same redirect URI, state and challenge as SANDCASTLE_DOCUMENT_AUTHORIZE_URL):
+#   $SANDCASTLE_GITHUB_URL/clients/wrong-client-id.json   (another client_id)
+#   $SANDCASTLE_GITHUB_URL/clients/unlisted-redirect.json (the demo page not listed)
+#   $SANDCASTLE_GITHUB_URL/clients/not-json.json          (not JSON)
+#   $SANDCASTLE_GITHUB_URL/clients/too-large.json         (valid, over 64 KiB)
+#   $SANDCASTLE_GITHUB_URL/clients/with-secret.json       (a client_secret)
+#   $SANDCASTLE_GITHUB_URL/clients/secret-auth.json       (auth method client_secret_basic)
+# and http://127.0.0.1:1/clients/demo.json is a document URL that cannot be
+# reached (nothing listens there).
+# config.yaml pre-registers a second client, demo-other-client, with the
+# same redirect URI: only to check that a code is bound to its client (a code
+# of demo-client presented with client_id=demo-other-client is refused).
+# The fake GitHub's user authorization page offers demo-agent (allowed) and
+# demo-outsider (not), and a cancel.
+# Taking demo-agent out of allow, and putting it back, so that the restart of
+# serve by stack-up keeps it (the restart reads config.yaml as it is):
+#   sed -i 's/^allow: \[demo-agent\]$/allow: []/' "$SANDCASTLE_DATA_DIR/config.yaml"
+#   kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
+#   EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
+# and back the same way with
+#   sed -i 's/^allow: \[\]$/allow: [demo-agent]/' "$SANDCASTLE_DATA_DIR/config.yaml"
+# The GitHub App's client secret is a file of serve's secret area, beside the
+# signing key and outside the Store:
+# $SANDCASTLE_DATA_DIR/data/github-app-client-secret (to search for, not a
+# leak itself; config.yaml names only the App's client id). Where to search
+# for a leaked GitHub user token (prefix ghu_), upstream code (prefix
+# fakecode_), a Sandcastle code or refresh token seen in the walk (grep -F
+# for its value; the Store keeps a refresh token only as the SHA-256 in the
+# name of its record under refresh/) or that secret: serve's log ($SANDCASTLE_DATA_DIR/logs/serve.log),
+# the Store ($SANDCASTLE_DATA_DIR/data/store) and stack-up's output, e.g.
+#   grep -rE 'ghu_|fakecode_' "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/data/store"
+#   grep -rF -f "$SANDCASTLE_DATA_DIR/data/github-app-client-secret" "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/data/store"
+# The optional password on links to full output (/logs/...) is another file
+# of that secret area, $SANDCASTLE_DATA_DIR/data/link-password, absent on a
+# fresh stand (links open without one). serve reads it at its start, and
+# does not start when others than its owner may read it or it is empty.
+# Setting it, then unsetting it, each followed by the restart of serve as
+# for allow above (links in results do not change):
+#   (umask 077 && printf %s 'a-test-password' >"$SANDCASTLE_DATA_DIR/data/link-password")
+#   rm "$SANDCASTLE_DATA_DIR/data/link-password"
+# Where to search for a leak of it, or of the Basic credential sent with it
+# (its base64 form, e.g. printf 'any:%s' "$(cat …/link-password)" | base64):
+# serve's log, config.yaml, the Store and serve's environment, e.g.
+#   grep -rF -f "$SANDCASTLE_DATA_DIR/data/link-password" "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/config.yaml" "$SANDCASTLE_DATA_DIR/data/store"
+#   tr '\0' '\n' </proc/"$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"/environ | grep -F -f "$SANDCASTLE_DATA_DIR/data/link-password"
+# SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs (not the
+# registry's: that is where its loopback-published port answers here);
+# SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
+# limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
+# SANDCASTLE_STAGINGS sets limits.stagings (a positive number; unset: 6).
+# The `stack-up` entry of t3.json runs it with 2m, 30s and 3.
+# The registry's content is on a volume: it lives as long as the stand, through
+# restarts of serve and of the registry's container. serve's log
+# (logs/serve.log under SANDCASTLE_DATA_DIR) is appended to, never overwritten.
+# Running it again for a live instance prints the same values, the token too,
+# which may have expired (whether the stand lives is judged without it, see
+# `ready` in stack-lib.sh; starting the
+# registry's container again when it was stopped and no reclamation holds
+# the registry gate; while one does, it returns without failing and leaves
+# the registry to it); a stand it would remove and start anew (neither serve
+# nor the fake GitHub answers) is removed only holding the registry gate, and
+# left as it is, failing, while another holds it; when only its
+# serve died, it starts serve again on the same address with the same config,
+# signing key and tool environment (the saved bin/run's), keeping the data, the fake
+# GitHub and the running executions; when only the fake GitHub is gone (as
+# SANDCASTLE_GITHUB_STOP leaves it), it starts that one again the same way.
+set -euo pipefail
+umask 077 # the tokens are in stack.env, the signing key in data/
+source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
+check_limits
+anchor_tools # the caller's relative paths, before the cd
+cd "$ROOT"
+# Children (converge, tofu, buildx) run outside the repository, where mise's
+# shims find no version: hand them the real tool paths and tool settings, each absolute, so that
+# serve finds them as the printed reconcile command does (stack_env).
+if command -v mise >/dev/null; then eval "$(mise env -s bash)"; fi
+anchor_tools
+
+if [[ -f "$STACK_DIR/stack.env" ]]; then
+  source "$STACK_DIR/stack.env"
+  deadline=$((SECONDS + 10))
+  plan="$(stand_plan)"
+  if [[ "$plan" != rebuild ]]; then
+    gated=0
+    registry_up "${SANDCASTLE_REGISTRY##*:}" >/dev/null || {
+      (($? == 3)) || fail "the registry of $EPIC_ID did not start"
+      gated=1 # a reclamation holds the registry and starts it itself
+    }
+    [[ "$plan" == print ]] || restore
+    deadline=$((SECONDS + 60))
+    until ((gated)) || http_ok "$SANDCASTLE_REGISTRY" "" get /v2/; do
+      if registry_gate_held; then
+        echo "stack-up: a reclamation holds the registry of $EPIC_ID; it starts it again itself" >&2
+        break
+      fi
+      ((SECONDS < deadline)) || fail "the registry $SANDCASTLE_REGISTRY did not answer in 60s"
+      pause
+    done
+    cat "$STACK_DIR/stack.env"
+    exit 0
+  fi
+  echo "stack-up: $EPIC_ID left over and not answering; removing it first" >&2
+fi
+if [[ -d "$STACK_DIR" ]]; then teardown || exit 1; fi
+
+for tool in cargo docker tofu buildx; do
+  command -v "$tool" >/dev/null || { echo "stack-up: $tool is not on PATH" >&2; exit 1; }
+done
+docker info >/dev/null 2>&1 || { echo "stack-up: Docker is not reachable" >&2; exit 1; }
+
+cargo build --locked -p sandcastle >&2
+mkdir -p "$STACK_DIR"/{bin,logs,data}
+cp target/debug/sandcastle "$BIN"
+stack_scripts # bin/tools first: the registry is handled through it
+# Where the daemon's published ports answer: on this machine, unless it runs
+# beside the daemon (in a container, or Docker Desktop/OrbStack's VM).
+PUBLISH_HOST="${SANDCASTLE_PUBLISH_HOST:-}"
+if [[ -z "$PUBLISH_HOST" ]]; then
+  if getent hosts host.docker.internal >/dev/null 2>&1; then PUBLISH_HOST=host.docker.internal; else PUBLISH_HOST=localhost; fi
+fi
+
+deadline=$((SECONDS + 60))
+TEARDOWN=1 # a failed start removes what it started
+app_secret || fail "could not make the GitHub App's client secret"
+GITHUB_PORT="$(github_launch 127.0.0.1:0)"
+GITHUB_URL="http://127.0.0.1:$GITHUB_PORT"
+REGISTRY_PORT="$(registry_up)" || fail "the registry of $EPIC_ID did not start"
+until REGISTRY="$(registry_address "$REGISTRY_PORT")"; do
+  ((SECONDS < deadline)) || fail "the registry of $EPIC_ID did not answer on port $REGISTRY_PORT in 60s"
+  pause
+done
+
+SERVE_PORT="$(serve_fresh "$GITHUB_URL" "$PUBLISH_HOST" "$REGISTRY")"
+fresh_env "$SERVE_PORT" "$GITHUB_URL" "$REGISTRY" >"$STACK_DIR/stack.env"
+cat "$STACK_DIR/stack.env"

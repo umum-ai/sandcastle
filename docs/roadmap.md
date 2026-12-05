@@ -1,0 +1,153 @@
+# Roadmap
+
+## Goal
+
+Sandcastle ([PRD](PRD.md)): a self-hosted Rust service and GitHub App that
+creates, updates and destroys throwaway stagings composed of chosen refs of
+several repositories — builds the images, applies the adopter's OpenTofu stack,
+migrates, probes, and reports over MCP, REST, CLI and GitHub comments. It
+survives crashes mid-deploy, runs stagings in parallel, trusts only approved
+infrastructure code, has a cloud-agnostic core (Google Cloud first, a local
+adapter for development and tests) and also replaces Digger for long-lived
+infrastructure roots. What is built and how: [system overview](system/overview.md).
+
+## Owner's decisions
+
+- 2026-12-04: masking secrets in logs and tool output is a nice-to-have, not
+  required; plan it when it is cheap, not before the features of the goal.
+- 2026-12-04: once a staging is destroyed, its logs and run history may be
+  wiped. Keeping them (as now) is allowed too.
+- 2026-12-04: links to full output are capability URLs; an optional simple
+  password check on them, disabled by default, is wanted if easy.
+- 2026-12-04: the Google Cloud project `fixmate-r0` may be used for
+  experiments and the paid contract tests through `gcloud`.
+- 2026-12-05: OAuth 2.1 tokens for MCP and REST (§11.2) are mandatory; only
+  the password on links to full output is optional (disabled by default).
+- 2026-12-05: nothing is shared between stagings: each staging is autonomous
+  and isolated, and reuses builds only of its own (across its updates). This
+  replaces the cross-staging reuse of §9.3 and §6.6 (`from` another staging).
+- 2026-12-05: a destroyed staging takes with it everything of its build:
+  images, asset artifacts (the registry's stored blobs included), build index
+  entries and bundles. Its events and logs may stay.
+- 2026-12-05: the builder's layer cache (BuildKit) stays shared: isolation
+  is of a staging's artifacts and resources. Removal on the next reconciler
+  pass after destroy or expiry is soon enough.
+- 2026-12-05: release tags carry the prefix `v`; every choice the runs
+  reported to the owner up to that day stands.
+- 2026-12-05: every note to the owner gives a forecast of how many
+  milestones remain (rough; it may change).
+- 2026-12-05: Sandcastle's tokens need no revocation of a single token and no
+  scopes for now: a token lives its hour, and access ends by removing the
+  account from `allow`, checked on every call. A token exchange by an account
+  not in `allow` gets an OAuth error, not a token.
+
+## Done
+
+1. Skeleton: workspace, `scripts/ci.sh` with its budget, fake GitHub,
+   `stack-up`/`stack-down`, MCP create/get/wait of one service — passed QA.
+2. Destroy, two services, TTL expiry, `list_stagings` — passed QA.
+3. Failures over MCP: migrations, events log, full output links, excerpts —
+   did not pass (live expiry unseen), closed by 4.
+4. Update and supersession, destroy while converging, parallel stagings,
+   the staging limit, live expiry on the stand — passed QA.
+5. Receipts and request ids, resumed at startup; `stack-up` restarts a dead
+   `serve` — passed QA.
+6. Execution recovery: leases, reconciler, three starts per seq, lock
+   release, fault injection — passed QA.
+7. Builds by key: build index with claims, images pinned by ID, reuse,
+   recovery of a lost build — passed QA in run 2.
+8. Bundles: every apply stored and replayed from the Store; destroy and
+   expiry fetch nothing from GitHub — passed QA.
+9. The sweeper of images, build entries and bundles — passed QA.
+10. Asset bundles as OCI artifacts in the stand's registry — passed QA in
+    run 2.
+11. Sweeping asset artifacts — passed QA.
+12. Isolated stagings part 1: artifacts per incarnation, removed after
+    destroy or expiry — passed QA.
+13. Isolated stagings part 2: the registry's stored bytes reclaimed — passed
+    QA.
+14. Sandcastle's own tokens by token exchange, metadata, 401 challenge —
+    passed QA.
+15. The browser flow part 1: pre-registered clients, consent, GitHub App
+    upstream through the fake, single-use PKCE codes, the stand's demo flow
+    — passed QA (25/25). Client ID Metadata Documents and refresh tokens
+    left out: milestone 16.
+16. The browser flow part 2: Client ID Metadata Document clients, rotating
+    refresh tokens in the Store — passed QA (22/22), issue #60.
+17. REST over the six staging operations, structured errors,
+    `Idempotency-Key`, the optional link password — passed QA (28/28),
+    issue #61.
+
+## What still holds
+
+- Only `root`: one repository. The loop and its reviews tend to run raw
+  Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
+  the architect runs it at merge (after 17: full CI in 37 s with a warm build, budget 300 s).
+- A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
+  GitHub runner is unverified.
+- reqwest has rustls through feature unification with `oci-client`, but no
+  HTTPS call to a real service (GitHub, a client's metadata document) has
+  been exercised.
+- QA's browser is headless Chromium; it was once blocked by AppArmor and
+  pages were checked with curl.
+- The stand (`stack-up` of `t3.json`) runs with `SANDCASTLE_TTL=2m
+  SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3`; a running stand
+  keeps its values. A task that needs QA to see expiry says so.
+- Published ports are reached as `host.docker.internal`
+  (`SANDCASTLE_PUBLISH_HOST` overrides).
+- Errors over MCP are a code prefixed to the message text (`OpError` codes of
+  `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
+  the HTTP status of the overview's one table. A refusal carries no request
+  id. No surface takes a basis yet (21).
+- Links to full output are capability URLs; an optional link password (one
+  per instance, HTTP Basic, any user name) guards them when set. No
+  per-user passwords.
+- One live `serve` per Store and data directory is assumed (receipts, the
+  signing key's first start) until leases cover them.
+- A double crash (launcher and child before either records the child) can
+  reuse a start number and escape the three-start count: milestone 20.
+- A local build dies with its execution; recovery rebuilds it.
+- A bundle records the IaC binary's name and version, not its checksum:
+  milestone 19 (§9.2).
+- Accepted leaks and residual risks of removal: Store tombstones, sweep
+  records of hand-moved tags, empty registry repositories, a removal line
+  lost on a crash, Docker removing a tag by name, a dead remover's late
+  registry DELETE. A reclamation stops the stand's registry for seconds; a
+  failed one may keep it stopped until the next pass.
+- MCP sessions are lost when `serve` restarts (clients initialize again);
+  one unreproduced `wait_staging` hang: watched.
+- Tokens: HS256, one hour, no key rotation, no single-token revocation, no
+  scopes; `allow` re-checked on every call. Refresh tokens (30 days, rotated
+  on use, kept in the Store as a hash) have no revocation of a family when a
+  used one is presented again, no absolute session lifetime, and expired
+  ones never presented stay in the Store. Pending authorizations and codes
+  live in `serve`'s memory: a restart loses them. A client's metadata
+  document is fetched at every `/authorize`, uncached, from any address its
+  URL resolves to (no filtering of private addresses). The consent page
+  shows a document's host without its port. A repeated
+  `stack-up` prints its saved token, which may have expired.
+- Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
+  token on REST, a browser's own prompt for the link password (checked with
+  curl). Check them when an environment allows.
+- The demo templates `{name}` into the asset's build argument: reuse shows
+  on an update or a same-name recreation only.
+
+## Ahead
+
+Forecast on 2026-12-06: about eight milestones (18 to 25), more if some split.
+
+18. The CLI over REST: the commands of §6.4 built so far, `login` (browser
+    flow with a loopback redirect, or `--github-token`), tokens per instance.
+19. Trust and approvals: component digests, service modules in the bundle,
+    `awaiting_approval`, `approve`, `approve-config`, `validate`; IaC
+    binaries with checksum verification (§9.2).
+20. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
+21. GitHub App: comments, mirroring, basis resolution, refusals, the
+    watermark, webhook redelivery; real GitHub over TLS.
+22. MCP skills extension and the two skills.
+23. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
+    `fixmate-r0`. Open: a remote build ending after its staging's removal
+    must leave nothing behind.
+24. Long-lived infrastructure roots (§14).
+25. Release pipeline, documentation complete, the first `v*` release and
+    scenario 6. Open: the owner's go-ahead for the tag.

@@ -1,0 +1,160 @@
+//! The full output of a tool run, kept in the Store under
+//! `logs/<name>/<seq>/<id>` (PRD §7.2), and the excerpt a failure shows of it
+//! (PRD §6.6).
+
+use crate::store::{Store, StoreError};
+
+/// The most of an output kept whole; past it, its first and last half.
+pub const OUTPUT_LIMIT: usize = 16 << 20;
+/// An excerpt holds at most this many lines and bytes.
+pub const EXCERPT_LINES: usize = 40;
+pub const EXCERPT_BYTES: usize = 4096;
+
+pub const LOGS: &str = "logs/";
+
+/// The link `serve` answers for a record, before its base URL; the path
+/// mirrors the Store key.
+pub fn link(name: &str, seq: u64, id: &str) -> String {
+    format!("/{LOGS}{name}/{seq}/{id}")
+}
+
+/// The Store key of a link's path, when the path is one `link` gives: a
+/// valid name, a seq and an id of 32 lowercase hex digits.
+pub fn key_of(name: &str, seq: &str, id: &str) -> Option<String> {
+    let id_ok = id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    let seq: u64 = seq.parse().ok()?;
+    (crate::staging::valid_name(name) && id_ok).then(|| format!("{LOGS}{name}/{seq}/{id}"))
+}
+
+/// Keeps `output` (bounded) under a new unguessable id; returns its link.
+pub fn keep(store: &dyn Store, name: &str, seq: u64, output: &str) -> Result<String, StoreError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| StoreError::Io(format!("random id: {e}")))?;
+    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let text = bound(output, OUTPUT_LIMIT);
+    store.put(&format!("{LOGS}{name}/{seq}/{id}"), text.as_bytes(), 0)?;
+    Ok(link(name, seq, &id))
+}
+
+/// `text` whole up to `limit` bytes; past it, its first and last `limit / 2`
+/// bytes with a mark where the middle was cut.
+pub fn bound(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let head = text.floor_char_boundary(limit / 2);
+    let tail = text.ceil_char_boundary(text.len() - limit / 2);
+    format!(
+        "{}\n[… {} bytes cut here …]\n{}",
+        &text[..head],
+        tail - head,
+        &text[tail..]
+    )
+}
+
+/// The end of a tool's output: its last 40 lines, at most their last 4 KiB,
+/// without leading blank lines.
+pub fn excerpt(output: &str) -> String {
+    let output = output.trim_end();
+    let start = output
+        .rmatch_indices('\n')
+        .nth(EXCERPT_LINES - 1)
+        .map_or(0, |(i, _)| i + 1);
+    let start = start.max(output.ceil_char_boundary(output.len().saturating_sub(EXCERPT_BYTES)));
+    output[start..].trim_start_matches('\n').to_owned()
+}
+
+/// A probe's excerpt: `head` (the URL and what the attempt got) whole, then
+/// as much of the body's start as the bounds leave, marked when shortened.
+pub fn probe_excerpt(head: &str, body: &str) -> String {
+    let whole = format!("{head}\n{body}");
+    let whole = whole.trim_end();
+    if whole.lines().count() <= EXCERPT_LINES && whole.len() <= EXCERPT_BYTES {
+        return whole.to_owned();
+    }
+    let mark = "\n[… body shortened]";
+    // shortcut: a head too long for a body and its mark is cut alone; only a
+    // URL of near 4 KiB gets here.
+    if head.len() + 1 + mark.len() > EXCERPT_BYTES {
+        return head[..head.floor_char_boundary(EXCERPT_BYTES)].to_owned();
+    }
+    let lines = EXCERPT_LINES.saturating_sub(head.lines().count() + 1);
+    let bytes = EXCERPT_BYTES.saturating_sub(head.len() + 1 + mark.len());
+    let end = body
+        .match_indices('\n')
+        .nth(lines.saturating_sub(1))
+        .map_or(body.len(), |(i, _)| i);
+    let end = body.floor_char_boundary(end.min(bytes));
+    format!("{head}\n{}{mark}", &body[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_output_past_the_limit_keeps_its_head_and_tail() {
+        assert_eq!(bound("short", 8), "short");
+        let cut = bound("aaaa-middle-zzzz", 8);
+        assert_eq!(cut, "aaaa\n[… 8 bytes cut here …]\nzzzz");
+        // never inside a character
+        let cut = bound("ééééé", 4);
+        assert_eq!(cut, "é\n[… 6 bytes cut here …]\né");
+    }
+
+    #[test]
+    fn an_excerpt_is_the_last_40_lines_and_4_kib() {
+        let lines: String = (1..=100).map(|n| format!("line {n}\n")).collect();
+        let e = excerpt(&lines);
+        assert!(e.starts_with("line 61\n") && e.ends_with("line 100"), "{e}");
+        assert_eq!(e.lines().count(), 40);
+        let long = format!("start\n{}\nend", "x".repeat(10_000));
+        let e = excerpt(&long);
+        assert_eq!(e.len(), EXCERPT_BYTES);
+        assert!(e.ends_with("x\nend"));
+        // no blank line leads it
+        let e = excerpt(&format!("a\n{}\n\nlast", "b\n".repeat(38)));
+        assert!(e.starts_with("b\n"), "{e}");
+    }
+
+    #[test]
+    fn a_probe_excerpt_keeps_the_url_and_status_and_shortens_the_body() {
+        let head = "GET http://h/\nstatus 200, body without \"abc\"";
+        assert_eq!(probe_excerpt(head, "ok"), format!("{head}\nok"));
+        let e = probe_excerpt(head, &"page line\n".repeat(1000));
+        assert!(
+            e.starts_with(head) && e.ends_with("[… body shortened]"),
+            "{e}"
+        );
+        assert!(e.lines().count() <= EXCERPT_LINES && e.len() <= EXCERPT_BYTES);
+        let e = probe_excerpt(head, &"y".repeat(10_000));
+        assert!(e.starts_with(head) && e.len() <= EXCERPT_BYTES);
+        // a URL that leaves no room for the body and its mark
+        for len in [4000, 4062, 4080] {
+            let head = format!("GET http://h/{}\nstatus 503", "u".repeat(len));
+            let e = probe_excerpt(&head, &"unavailable\n".repeat(50));
+            assert!(e.len() <= EXCERPT_BYTES, "{len}: {}", e.len());
+            if head.len() <= EXCERPT_BYTES {
+                assert!(e.starts_with(&head), "{len}");
+            }
+            if len == 4000 {
+                assert!(e.ends_with("\n[… body shortened]"), "{e}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_link_maps_back_to_its_key_only_when_well_formed() {
+        let id = "0123456789abcdef0123456789abcdef";
+        assert_eq!(link("demo", 2, id), format!("/logs/demo/2/{id}"));
+        assert_eq!(key_of("demo", "2", id), Some(format!("logs/demo/2/{id}")));
+        for (name, seq, id) in [
+            ("..", "2", id),
+            ("demo", "x", id),
+            ("demo", "2", "0123"),
+            ("demo", "2", &id.to_uppercase()),
+        ] {
+            assert_eq!(key_of(name, seq, id), None, "{name} {seq} {id}");
+        }
+    }
+}

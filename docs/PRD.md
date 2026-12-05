@@ -107,6 +107,24 @@ PR's branch > the default branch. Without a basis only overrides and default
 branches apply. Refs resolve to commit SHAs once, at admission. Fork PRs are
 refused; ambiguity is an error.
 
+**Request ids**: a request id is `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; any
+other is refused with `invalid_request_id`. Without one the server makes one;
+a handle answers the request id its command was recorded under (given or
+made), a refusal answers as any refusal, without it. The same request id sent
+again by its actor with the same command (operation, name, overrides) answers
+what the first one answered (the handle, or the refusal at admission),
+whatever happened to the staging since: nothing new is admitted. The same
+request id with another command is refused with `request_id_reused` and
+changes nothing. Receipts are one namespace and record the actor; what another
+actor gets for a used id with the same command is not settled yet.
+
+**A superseded seq**: `wait` on a seq that a newer command superseded answers
+at once, as a normal result (not an error): the result block (§6.6) holding
+only name, that seq, the status `superseded` and `superseded_by`, the seq whose
+admission superseded it (the next admitted seq of the name); its other fields
+are empty or null. The status is never stored and never answered by `get` or
+`list`.
+
 **Names**: lowercase `[a-z][a-z0-9-]*`, 2–29 characters. Without a name, the
 basis gives one (`<repo>-<number>`). A name with a basis is bound to that basis;
 another basis cannot address it.
@@ -166,7 +184,8 @@ Versioned `sandcastle-result/v1`, schema compiled into the release, returned by
 ```yaml
 name: api-76
 seq: 3
-status: ready            # converging | ready | failed | awaiting_approval | needs_attention | destroyed
+status: ready            # converging | ready | failed | awaiting_approval | needs_attention | destroyed | superseded (wait only)
+superseded_by: null      # the seq that superseded this one; with superseded, the other fields are empty
 basis: acme/platform#214 # or null
 composition:
   api: {requested: "#76", sha: 3f9c…}
@@ -174,11 +193,21 @@ composition:
 digest: 95700604398d
 urls: {web: https://…, api: https://…}
 phases: {resolve: 2, build: 140, apply: 95, migrate: 12, probe: 20}
-builds: [https://…]
+builds:                  # per service: the image run (or asset bundle) and the seq of this staging that built it
+  api: {digest: sha256:…, built: true, from: {name: api-76, seq: 3}, link: https://…}
+  web: {digest: sha256:…, built: false, from: {name: api-76, seq: 1}, link: https://…,
+        reference: registry…/sandcastle/<instance>-i/api-76-1@sha256:…}   # an asset bundle: its full reference, in its incarnation's repository
+                         # from never names another staging (nothing is shared between stagings)
 error: null              # {step, message, excerpt, links} when failed
 approval: null           # {id, components: [{repo, path, diff_url}]} when awaiting_approval
 expires_at: 2026-12-07T10:00:00Z
 ```
+
+`excerpt` is the end of the failing tool's output: at most 40 lines and 4 KiB
+(for a probe: the URL checked, the status and body it last got). `links` name
+the tool's full output. An events log (`events/<name>/<seq>`) is at most
+256 KiB: past that, step events in the middle are dropped with a mark, and the
+failure and the end of the run are always kept.
 
 ## 7. Architecture
 
@@ -224,8 +253,19 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
   admitted `issued_at`), `expires_at`, release.
 - `events/<name>/<seq>` — bounded structured event log of a run (steps,
   failures with excerpts, links); `logs` reads it.
-- `builds/<key>` — build index: artifact digest, build link.
-- `bundles/<digest>` — what re-apply and destroy need (§9.4).
+- `logs/<name>/<seq>/<id>` — the full output of one tool run (build, IaC run,
+  migration job, probe attempts) where the adapter has no log service of its
+  own (the local adapter): whole up to 16 MiB, past that its first and last
+  8 MiB with a mark where the middle was cut. Never the output of a command
+  that prints sensitive values (`tofu output -json`). `converge` records the
+  link as a path; `serve` serves it read-only as `text/plain; charset=utf-8`
+  there and prefixes its own base URL when it answers.
+- `builds/<incarnation>/<key>` — build index, per staging incarnation: the
+  claim of a miss (the claiming execution, its attempt id) until the build
+  succeeds, then the artifact digest, the build link and the build that made
+  it (name, seq). A failed or abandoned claim does not block the key.
+- `bundles/<incarnation>/<digest>` — what re-apply and destroy need (§9.4),
+  per staging incarnation (a name from its create to its destroy).
 - `trust/<component-digest>`, `config/current` — in a separate, app-only area.
 
 ### 7.3 Converge
@@ -265,7 +305,8 @@ Redeliver failed GitHub webhook deliveries from the App's delivery log; resume
 receipts stuck in `received`; start an execution for every journal with
 `desired.seq ≠ observed.seq` and no live lease holder (three starts per seq,
 then `failed`); queue `down` for expired TTLs and closed bases (once); publish
-unpublished replies; sweep unreferenced artifacts older than twice the TTL.
+unpublished replies; remove everything a destroyed staging built (at once);
+sweep a live staging's unreferenced artifacts older than twice the TTL.
 
 ## 8. Cloud adapter
 
@@ -276,10 +317,11 @@ The core depends only on these traits; an adapter implements all of them.
 | `Store` | get / put-if-generation / create-if-absent / list / delete | Cloud Storage (generation preconditions) | filesystem with atomic rename + lock file |
 | `Executor` | start a converge execution with args; liveness; terminal state | Cloud Run job executions | child processes |
 | `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit, registry cache) | standalone `buildx` against the local Docker daemon |
-| `Registry` | artifact exists by digest; push/pull OCI artifacts; delete | Artifact Registry | local OCI registry container |
+| `Registry` | in a repository per staging incarnation: push an artifact tagged with its attempt; find an attempt's digest by its tag; pull by digest into a directory; artifact exists by digest; delete an artifact (manifest and tags; its blobs in that repository when its incarnation is removed); free the stored bytes of given digests no repository still links (nothing more on Artifact Registry, which frees a deleted version's bytes itself) | Artifact Registry | the stand's OCI registry container (`registry:3.0.0`), plain HTTP without authentication, through `oci-client` |
 | `Secrets` | read a named secret | Secret Manager | env file |
 | `StateBackend` | backend config for a state prefix; read lock (id, generation); release lock by generation | `gcs` backend | `local` backend |
 | `Identity` | short-lived credentials for the IaC run and the builder | metadata server / ADC | none |
+| `Jobs` | run a migration job the stack declared, by name, to its end; exit status, output, log link | decided with the GCP adapter | the container the stack created under that name, stopped (`start = false`, `must_run = false`, both labels), started and awaited |
 
 Scheduling (the 5-minute tick) and the service deployment belong to the
 adapter's bootstrap module, not to a trait. A new adapter (e.g. AWS: S3 with
@@ -319,20 +361,37 @@ works through the same runner; it is supported, not maintained.
 
 ### 9.3 Builds
 
-- Key = hash of the build context's git tree, the Dockerfile, the target, the
+- Key = hash of the build context's tree (its git tree, or the fetched files:
+  paths, contents, exec bit), the Dockerfile, the target, the
   build arguments (after `{name}` templating), the output kind and the builder
-  version. Floating base-image tags are accepted drift.
+  version, within the staging's incarnation (its name from a create to its
+  destroy): nothing is reused across stagings or by a name created again.
+  Floating base-image tags are accepted drift.
 - A hit is only a `builds/<key>` entry written by the executor; registry tags are
-  never trusted.
+  never trusted. An update reuses what earlier seqs of its incarnation built.
 - A miss is claimed with create-if-absent on `builds/<key>`; the claimant submits
   one build tagged with its attempt id; others needing the key wait for it. A
   lost submit response is recovered by the tag.
 - The commit SHA reaches services at runtime (module input `refs`), never as a
-  build argument, so identical contents build once.
+  build argument, so identical contents build once per staging.
 - Asset bundles: a Dockerfile stage exported with `--output type=local` and pushed
-  as an OCI artifact, pulled into a local directory before apply.
-- One shared build cache for all stagings: one trust domain, accepted; staging
-  artifacts are never promoted.
+  as an OCI artifact (an empty config, one gzipped tar of the files, artifact
+  type `application/vnd.sandcastle.assets.v1`) to the staging incarnation's
+  repository (under the instance's), tagged with its attempt id; the index entry holds its digest, and a lost
+  submit is recovered by the tag in the registry. A push that fails is asked
+  of the registry by that tag at once (a registry commits the manifest and
+  its tag before it answers): found, the push counts as done; absent, the key
+  is marked failed; the registry not answering, the claim stays for the
+  execution that takes it over. It is pulled by digest into
+  a local directory before every apply, destroy and replay; a failed push or
+  pull fails its step naming the digest and the registry. The events name the
+  push and the pull by full reference (`<registry>/<repository>@<digest>`).
+- Stagings are isolated: each builds its own images and asset bundles, and a
+  destroyed staging takes them with it (images, asset artifacts with their
+  blobs, build index entries, bundles; the registry's stored bytes from
+  milestone 13; its events and logs
+  stay). Only the builder's layer cache is shared: one trust domain,
+  accepted. Staging artifacts are never promoted.
 
 ### 9.4 Bundles
 
@@ -340,7 +399,8 @@ A bundle is exactly the files of the approved components, the tfvars (image and
 asset digests), and the IaC binary and version. Assets are referenced by digest
 and pulled again when needed. A bundle never depends on a branch still existing;
 destroy runs with the binary version the staging was created with. Retained
-bundles and live journals pin their artifacts against the sweeper.
+bundles and live journals pin their artifacts against the sweeper; a
+destroyed staging's bundles go with it.
 
 ## 10. Failure and restart behaviour
 
@@ -351,7 +411,7 @@ stated otherwise.
 |---|---|
 | `serve` crashes or is redeployed | Executions are separate and unaffected. MCP/API callers retry with the same idempotency key; `wait` resumes from the journal. Failed GitHub deliveries are redelivered by the reconciler; receipts make it idempotent. |
 | The executor dies (OOM, node loss, timeout, image update) | `desired.seq ≠ observed.seq` with a dead lease holder; the reconciler starts a new execution, which converges from the top. |
-| …during a build | The build continues in the builder; the new execution finds it by tag or its artifact in the index. |
+| …during a build | A remote builder (Cloud Build) continues the build; the new execution finds it by tag or its artifact in the index. A local build (`buildx`) ends with its execution; the new execution takes the image if the attempt finished, else builds again. |
 | …during apply | The attempt is `running` with a terminal execution. Only the executor's identity can write staging state (enforced by the adapter's IAM), so the lock belongs to a dead execution: released automatically after checking its generation, and the same pending bundle is applied again. A resource created but not yet in state ends in `needs_attention` with the resource and the import command. The executor stops the IaC binary gracefully ten minutes before its own timeout so this stays rare. |
 | …during migration | The migration job runs on; the new execution waits for it or reruns it. |
 | …during probes or reporting | Repeated; replies re-rendered from the journal. |
@@ -413,6 +473,11 @@ Identity is a GitHub account everywhere.
   - tokens: signed JWTs (key in the adapter's secret store), one hour, with
     refresh tokens for the interactive flow; the account is re-checked against
     `allow` / approvers on every request.
+
+On the local adapter, a link to a tool's full output is a capability URL:
+served without a bearer, it carries an unguessable random id and shows that
+one output and nothing else. How links are protected beyond that is decided
+with authentication (roadmap milestone 7).
 
 ### 11.3 Identities (GCP adapter)
 
@@ -529,7 +594,12 @@ escapes), and the stack contract offline.
   they create is keyed by `EPIC_ID` when set (ports, data directory), so two
   stacks run side by side. `stack-up` prints the REST and MCP URLs, a ready
   test token for an allowed account and one for an approver, and the fake
-  GitHub's URL for posting comments.
+  GitHub's URL for posting comments. It also starts the instance's registry
+  (a local OCI registry container, plain HTTP, its data on a volume labelled
+  with the instance) and prints its address and a ready command that asks it
+  for an artifact by the full reference the events name, and one that
+  tells whether the registry still stores a blob's bytes; `stack-down`
+  removes both.
 
 ## 14. Long-lived infrastructure roots (replaces Digger)
 
@@ -575,7 +645,8 @@ also walked end to end on the stand with the real tools, outside `ci`; one
 marked (GCP) runs only on the owner's request.
 
 1. (E2E) An agent creates a two-service staging over MCP, `wait`s, gets `ready`
-   with URLs that answer; destroys it; the store and state are empty afterwards.
+   with URLs that answer; destroys it; the IaC state is empty and no labelled
+   resource remains afterwards, and the run history stays readable.
 2. The same through REST, the CLI and a GitHub comment, with the comment edited
    in place.
 3. A failing build, apply, migration and probe each come back over MCP with the

@@ -1,0 +1,43 @@
+# Rules
+
+Binding on every change. The PRD (§13) is the source; this is the part every
+session needs.
+
+## Tests
+
+- A behaviour is held first by an acceptance test. It runs in the test's own
+  process: the real ways in (the MCP handler, later REST, webhooks, the CLI's
+  commands) and the real core, on an in-memory `Store`, with a clock the test
+  moves and a double for everything outside the product (`Executor`,
+  `Builder`, `Registry`, `StateBackend`, the IaC runner, GitHub, the targets
+  of probes).
+- No test in `ci` starts a process of the product, a container, `buildx` or
+  `tofu`, or waits for real time.
+  Every TTL, interval, retry and timeout of the product reads the injected
+  clock.
+- A double does what the documentation of the real tool says, and nothing it
+  does not.
+- What only the assembled product shows is walked on the stand (`stack-up`),
+  never in `ci`.
+- A test of recovery stops an execution at a named fault-injection point and
+  starts the next one itself. The points exist only in test builds; the
+  binary `stack-up` builds has none.
+
+## Time is a budget
+
+- One test takes at most `TEST_BUDGET_SECONDS` (default 20) and the whole
+  `ci` at most `CI_BUDGET_SECONDS` (default 300). Set them in `[env]` of
+  `mise.toml` only to depart from the defaults. A test or a run that reaches
+  its budget fails, locally and on GitHub.
+
+## Toolchain
+
+- Rust edition 2024, `rust-version = "1.92"`; tools pinned in `mise.toml`.
+  Docker and those tools are all a machine needs.
+- `ci` is clean: `cargo fmt --check`, clippy with `-D warnings`, the tests.
+
+## No compatibility before a release
+
+- Nothing is released before the first `v*` tag: no data, record format,
+  interface or binary of an earlier state of the build is a contract. Change
+  them freely; write no migration or compatibility code for them.

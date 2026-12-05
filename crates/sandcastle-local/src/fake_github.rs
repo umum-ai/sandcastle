@@ -1,0 +1,1285 @@
+//! A fake GitHub for the local stack: the part of the GitHub REST API that
+//! sandcastle reads, serving repositories from a directory laid out as
+//! `<owner>/<repo>/<branch>/<files…>`. The default branch is `main`. A
+//! branch's commit SHA is a SHA-1 of its repository, name and files, so it is
+//! stable across restarts and differs between branches.
+//!
+//! - `GET /repos/{owner}/{repo}` → `{full_name, name, default_branch}`
+//! - `GET /repos/{owner}/{repo}/branches/{branch}` → `{name, commit: {sha}}`
+//! - `GET /repos/{owner}/{repo}/commits/{ref}` → `{sha}`; a ref is a branch, a
+//!   full SHA or a unique prefix of 7+ characters; else 422
+//! - `GET /repos/{owner}/{repo}/tarball/{ref}` → 302 to
+//!   `/codeload/{owner}/{repo}/legacy.tar.gz/{ref}` for any ref of a known
+//!   repository, as GitHub redirects to its codeload host; that answers the
+//!   gzipped tar of the tree under the top directory `{owner}-{repo}-{sha7}/`,
+//!   or 404 for a ref that does not resolve
+//!
+//! - `GET /user` with `Authorization: Bearer <token>` (or `token <token>`)
+//!   → `{login, id, type}` of the demo account [`USERS`] gives that token;
+//!   any other token, or none, → 401 `{message: "Bad credentials"}`
+//!
+//! - with a GitHub App ([`router_with_app`]), its user authorization as
+//!   GitHub documents it: `GET /login/oauth/authorize` (`client_id`,
+//!   `redirect_uri`, `state`, `code_challenge`, `code_challenge_method=S256`)
+//!   shows a page where the person picks a demo account or cancels; its
+//!   `POST` sends the browser to `redirect_uri` with a code ([`CODE_PREFIX`])
+//!   and the state, or with `error=access_denied`; `POST
+//!   /login/oauth/access_token` (form: `client_id`, `client_secret`, `code`,
+//!   `redirect_uri`, `code_verifier`) redeems a code once for a user token
+//!   ([`TOKEN_PREFIX`]) that `/user` answers for, and answers a refusal with
+//!   200 and an `error` field, as GitHub does; JSON with `Accept:
+//!   application/json`, else form-encoded
+//! - `GET /demo/callback`: the stand's demo redirect page, showing the code
+//!   and state, or the error and its description, it was sent
+//! - `GET /clients/{name}`: Client ID Metadata Documents of the stand's
+//!   demo clients, each naming URLs at the host the request was sent to
+//!   (`Host`): [`DEMO_DOCUMENT`], a public client whose redirect URI is the
+//!   demo page, and [`WRONG_DOCUMENTS`], each unusable in one way
+//!
+//! An unknown repository or branch answers 404 `{message}` as GitHub does.
+//!
+//! A file's exec bit is kept: in its commit's SHA and in the tarball's mode.
+//! A repository with a `slow-build` branch also serves, on request, any
+//! branch `slow-build-<x>` (`<x>` of `[a-z0-9-]`, from a letter or digit): the
+//! tree of `slow-build` with its `greeting.txt` reading `<repo> from
+//! slow-build-<x>`, under a SHA of its own, so that each new `<x>` is a build
+//! no index and no layer cache holds yet (demo/README.md).
+
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use anyhow::{Context, bail};
+use axum::{
+    Json, Router,
+    extract::{Form, Path as UrlPath, Query, State},
+    http::{StatusCode, header},
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use serde_json::json;
+use sha1::{Digest, Sha1};
+
+pub const DEFAULT_BRANCH: &str = "main";
+
+/// The demo accounts and their GitHub tokens: `demo-agent` is the one the
+/// stand allows, `demo-outsider` one it does not (`stack-lib.sh` prints both).
+pub const USERS: [(&str, &str); 2] = [
+    ("demo-agent", "gho_fake_demo_agent_0123456789abcdef"),
+    ("demo-outsider", "gho_fake_demo_outsider_0123456789abc"),
+];
+
+#[derive(Debug, Default)]
+pub struct Repos {
+    repos: BTreeMap<String, BTreeMap<String, Branch>>,
+    /// The `slow-build-<x>` branches served so far, by repository.
+    derived: Mutex<BTreeMap<String, BTreeMap<String, Branch>>>,
+}
+
+#[derive(Debug, Clone)]
+struct Branch {
+    sha: String,
+    /// Path (with `/`) → contents and exec bit, sorted by path.
+    files: BTreeMap<String, File>,
+}
+
+#[derive(Debug, Clone)]
+struct File {
+    contents: Vec<u8>,
+    exec: bool,
+}
+
+/// The branch a `slow-build-<x>` ref derives from.
+const SLOW_BUILD: &str = "slow-build";
+
+impl Repos {
+    /// Reads `<dir>/<owner>/<repo>/<branch>/…`.
+    pub fn load(dir: &Path) -> anyhow::Result<Self> {
+        let mut repos = BTreeMap::new();
+        for owner in subdirs(dir)? {
+            for repo in subdirs(&dir.join(&owner))? {
+                let full_name = format!("{owner}/{repo}");
+                let mut branches = BTreeMap::new();
+                for branch in subdirs(&dir.join(&owner).join(&repo))? {
+                    let mut files = BTreeMap::new();
+                    read_tree(&dir.join(&owner).join(&repo).join(&branch), "", &mut files)?;
+                    let sha = commit_sha(&full_name, &branch, &files);
+                    branches.insert(branch, Branch { sha, files });
+                }
+                if !branches.contains_key(DEFAULT_BRANCH) {
+                    bail!("{full_name} has no branch {DEFAULT_BRANCH}");
+                }
+                repos.insert(full_name, branches);
+            }
+        }
+        Ok(Self {
+            repos,
+            derived: Mutex::default(),
+        })
+    }
+
+    /// The SHA a ref of `owner/repo` resolves to.
+    pub fn resolve(&self, full_name: &str, reference: &str) -> Option<String> {
+        self.find(full_name, reference).map(|b| b.sha)
+    }
+
+    /// The branch `name`: one of the directory, or a `slow-build-<x>`
+    /// derived now or earlier.
+    fn branch(&self, full_name: &str, name: &str) -> Option<Branch> {
+        let branches = self.repos.get(full_name)?;
+        if let Some(branch) = branches.get(name) {
+            return Some(branch.clone());
+        }
+        let mut derived = self.derived.lock().unwrap();
+        let derived = derived.entry(full_name.into()).or_default();
+        if !derived.contains_key(name) {
+            derived.insert(name.into(), derive(full_name, branches, name)?);
+        }
+        derived.get(name).cloned()
+    }
+
+    /// A branch, or the commit a full SHA or a unique prefix of 7+ names.
+    fn find(&self, full_name: &str, reference: &str) -> Option<Branch> {
+        if let Some(branch) = self.branch(full_name, reference) {
+            return Some(branch);
+        }
+        if reference.len() < 7 || !reference.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let derived = self.derived.lock().unwrap();
+        let derived = derived
+            .get(full_name)
+            .into_iter()
+            .flat_map(BTreeMap::values);
+        let mut found = self.repos[full_name]
+            .values()
+            .chain(derived)
+            .filter(|b| b.sha.starts_with(reference));
+        let branch = found.next()?;
+        found
+            .all(|other| other.sha == branch.sha)
+            .then(|| branch.clone())
+    }
+}
+
+/// The branch `slow-build-<x>` of a repository that has `slow-build`.
+fn derive(full_name: &str, branches: &BTreeMap<String, Branch>, reference: &str) -> Option<Branch> {
+    let x = reference.strip_prefix(SLOW_BUILD)?.strip_prefix('-')?;
+    let valid = x.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && x.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    if !valid {
+        return None;
+    }
+    let mut files = branches.get(SLOW_BUILD)?.files.clone();
+    let repo = full_name.rsplit('/').next().unwrap_or(full_name);
+    files.insert(
+        "greeting.txt".into(),
+        File {
+            contents: format!("{repo} from {reference}\n").into_bytes(),
+            exec: false,
+        },
+    );
+    let sha = commit_sha(full_name, reference, &files);
+    Some(Branch { sha, files })
+}
+
+fn subdirs(dir: &Path) -> anyhow::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            names.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    Ok(names)
+}
+
+fn read_tree(dir: &Path, prefix: &str, files: &mut BTreeMap<String, File>) -> anyhow::Result<()> {
+    for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
+        let path = format!("{prefix}{}", entry.file_name().to_string_lossy());
+        if entry.file_type()?.is_dir() {
+            read_tree(&entry.path(), &format!("{path}/"), files)?;
+        } else {
+            let exec = {
+                use std::os::unix::fs::PermissionsExt;
+                entry.metadata()?.permissions().mode() & 0o111 != 0
+            };
+            let contents = fs::read(entry.path())?;
+            files.insert(path, File { contents, exec });
+        }
+    }
+    Ok(())
+}
+
+fn commit_sha(full_name: &str, branch: &str, files: &BTreeMap<String, File>) -> String {
+    let mut hash = Sha1::new();
+    hash.update(format!("{full_name}\0{branch}\0"));
+    for (path, file) in files {
+        let mode = if file.exec { "755" } else { "644" };
+        hash.update(format!("{path}\0{mode}\0{}\0", file.contents.len()));
+        hash.update(&file.contents);
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The GitHub App whose user authorization the fake serves: its client id
+/// and client secret.
+#[derive(Debug, Clone)]
+pub struct App {
+    pub client_id: String,
+    pub client_secret: String,
+}
+
+/// The prefix of the codes the user authorization issues, so a search can
+/// find one that leaked (GitHub's own codes have none).
+pub const CODE_PREFIX: &str = "fakecode_";
+/// The prefix of the user tokens it issues, GitHub's for a GitHub App's user
+/// token.
+pub const TOKEN_PREFIX: &str = "ghu_";
+
+/// The user authorization's state: the codes not redeemed yet and the user
+/// tokens issued, in memory.
+#[derive(Default)]
+struct Oauth {
+    app: Option<App>,
+    codes: Mutex<HashMap<String, Grant>>,
+    tokens: Mutex<HashMap<String, String>>,
+}
+
+/// What a code was issued for.
+struct Grant {
+    login: String,
+    redirect_uri: String,
+    challenge: Option<String>,
+}
+
+/// The path of the demo client's metadata document (its client id is its
+/// URL), and its `client_name`.
+pub const DEMO_DOCUMENT: &str = "/clients/demo.json";
+pub const DEMO_DOCUMENT_NAME: &str = "Sandcastle demo document client";
+/// The paths of the documents that Sandcastle must refuse, each with what
+/// is wrong with it.
+pub const WRONG_DOCUMENTS: [(&str, &str); 6] = [
+    (
+        "/clients/wrong-client-id.json",
+        "its client_id is another URL",
+    ),
+    (
+        "/clients/unlisted-redirect.json",
+        "its redirect_uris do not list the demo page",
+    ),
+    ("/clients/not-json.json", "it is not JSON"),
+    (
+        "/clients/too-large.json",
+        "valid, but larger than Sandcastle's limit of 64 KiB",
+    ),
+    (
+        "/clients/with-secret.json",
+        "not a public client: a client_secret",
+    ),
+    (
+        "/clients/secret-auth.json",
+        "not a public client: token_endpoint_auth_method client_secret_basic",
+    ),
+];
+
+/// The metadata document at `path` of the fake reached at `host`.
+fn document(host: &str, path: &str) -> Option<Response> {
+    let base = format!("http://{host}");
+    let mut doc = json!({
+        "client_id": format!("{base}{path}"),
+        "client_name": DEMO_DOCUMENT_NAME,
+        "redirect_uris": [format!("{base}/demo/callback")],
+        "token_endpoint_auth_method": "none",
+    });
+    match path {
+        DEMO_DOCUMENT => {}
+        "/clients/wrong-client-id.json" => {
+            doc["client_id"] = json!(format!("{base}{DEMO_DOCUMENT}"))
+        }
+        "/clients/unlisted-redirect.json" => {
+            doc["redirect_uris"] = json!([format!("{base}/elsewhere/callback")]);
+        }
+        "/clients/not-json.json" => return Some("client_name: not JSON\n".into_response()),
+        "/clients/too-large.json" => doc["padding"] = json!("x".repeat(70 * 1024)),
+        "/clients/with-secret.json" => doc["client_secret"] = json!("a-secret-of-the-document"),
+        "/clients/secret-auth.json" => {
+            doc["token_endpoint_auth_method"] = json!("client_secret_basic")
+        }
+        _ => return None,
+    }
+    Some(Json(doc).into_response())
+}
+
+async fn client_document(headers: header::HeaderMap, UrlPath(name): UrlPath<String>) -> Response {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    document(host.unwrap_or("127.0.0.1"), &format!("/clients/{name}"))
+        .unwrap_or_else(|| not_found("Not Found"))
+}
+
+pub fn router(repos: Repos) -> Router {
+    router_with_app(repos, None)
+}
+
+/// The fake GitHub with the user authorization of `app`.
+pub fn router_with_app(repos: Repos, app: Option<App>) -> Router {
+    let oauth = Arc::new(Oauth {
+        app,
+        ..Default::default()
+    });
+    let authorize = get(authorize_page).post(authorize_decision);
+    let oauth = Router::new()
+        .route("/login/oauth/authorize", authorize)
+        .route(
+            "/login/oauth/access_token",
+            axum::routing::post(access_token),
+        )
+        .route("/user", get(user))
+        .route("/demo/callback", get(demo_callback))
+        .route("/clients/{name}", get(client_document))
+        .with_state(oauth);
+    Router::new()
+        .route("/repos/{owner}/{repo}", get(repository))
+        .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
+        .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
+        .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
+        .route(
+            "/codeload/{owner}/{repo}/legacy.tar.gz/{reference}",
+            get(download),
+        )
+        .with_state(Arc::new(repos))
+        .merge(oauth)
+}
+
+async fn user(State(oauth): State<Arc<Oauth>>, headers: header::HeaderMap) -> Response {
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or(v.strip_prefix("token ")))
+        .unwrap_or_default();
+    let issued = oauth.tokens.lock().unwrap().get(presented).cloned();
+    let login = issued.or_else(|| {
+        let fixed = USERS.iter().find(|(_, token)| *token == presented);
+        fixed.map(|(login, _)| login.to_string())
+    });
+    match login.and_then(|login| Some((USERS.iter().position(|(l, _)| *l == login)? + 1, login))) {
+        Some((id, login)) => {
+            Json(json!({"login": login, "id": id, "type": "User"})).into_response()
+        }
+        None => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"message": "Bad credentials"})),
+        )
+            .into_response(),
+    }
+}
+
+/// Escapes text for HTML, in content and in attribute values.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn page(status: StatusCode, title: &str, body: &str) -> Response {
+    let html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1>{body}</body></html>"
+    );
+    (status, [(header::CACHE_CONTROL, "no-store")], Html(html)).into_response()
+}
+
+type Params = HashMap<String, String>;
+
+/// The App the request names, or the page GitHub shows for another.
+fn app_of<'a>(oauth: &'a Oauth, params: &Params) -> Result<&'a App, Response> {
+    oauth
+        .app
+        .as_ref()
+        .filter(|app| params.get("client_id") == Some(&app.client_id))
+        .ok_or_else(|| {
+            page(
+                StatusCode::NOT_FOUND,
+                "Not Found",
+                "<p>No such application.</p>",
+            )
+        })
+}
+
+/// The user authorization page: a demo account to sign in as, or cancel.
+async fn authorize_page(State(oauth): State<Arc<Oauth>>, Query(params): Query<Params>) -> Response {
+    let app = match app_of(&oauth, &params) {
+        Ok(app) => app,
+        Err(page) => return page,
+    };
+    // shortcut: any redirect_uri is taken, where GitHub takes only the App's
+    // callback URLs; check it once the fake knows the App's callback.
+    if params.get("redirect_uri").is_none_or(String::is_empty) {
+        return page(
+            StatusCode::BAD_REQUEST,
+            "Bad request",
+            "<p>redirect_uri is missing.</p>",
+        );
+    }
+    if params.contains_key("code_challenge")
+        && params.get("code_challenge_method").map(String::as_str) != Some("S256")
+    {
+        return page(
+            StatusCode::BAD_REQUEST,
+            "Bad request",
+            "<p>code_challenge_method must be S256.</p>",
+        );
+    }
+    let hidden: String = ["client_id", "redirect_uri", "state", "code_challenge"]
+        .iter()
+        .filter_map(|name| params.get(*name).map(|value| (name, value)))
+        .map(|(name, value)| {
+            format!(
+                "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
+                escape(value)
+            )
+        })
+        .collect();
+    let accounts: String = USERS
+        .iter()
+        .map(|(login, _)| {
+            format!("<button name=\"login\" value=\"{login}\">Sign in as {login}</button> ")
+        })
+        .collect();
+    let body = format!(
+        "<p>The GitHub App {} asks to know your account.</p><form method=\"post\" action=\"/login/oauth/authorize\">{hidden}{accounts}<button name=\"cancel\" value=\"1\">Cancel</button></form>",
+        escape(&app.client_id)
+    );
+    page(StatusCode::OK, "Authorize the GitHub App", &body)
+}
+
+/// The person's choice: back to `redirect_uri` with a code and the state, or
+/// with `access_denied`.
+async fn authorize_decision(
+    State(oauth): State<Arc<Oauth>>,
+    Form(params): Form<Params>,
+) -> Response {
+    if let Err(page) = app_of(&oauth, &params) {
+        return page;
+    }
+    let Some(redirect_uri) = params.get("redirect_uri") else {
+        return page(
+            StatusCode::BAD_REQUEST,
+            "Bad request",
+            "<p>redirect_uri is missing.</p>",
+        );
+    };
+    let Ok(mut back) = reqwest::Url::parse(redirect_uri) else {
+        return page(
+            StatusCode::BAD_REQUEST,
+            "Bad request",
+            "<p>redirect_uri is no URL.</p>",
+        );
+    };
+    let login = params
+        .get("login")
+        .filter(|l| USERS.iter().any(|(u, _)| u == *l));
+    match login {
+        Some(login) if !params.contains_key("cancel") => {
+            let code = format!("{CODE_PREFIX}{}", random_hex(20));
+            let grant = Grant {
+                login: login.clone(),
+                redirect_uri: redirect_uri.clone(),
+                challenge: params.get("code_challenge").cloned(),
+            };
+            oauth.codes.lock().unwrap().insert(code.clone(), grant);
+            back.query_pairs_mut().append_pair("code", &code);
+        }
+        _ => {
+            back.query_pairs_mut()
+                .append_pair("error", "access_denied")
+                .append_pair("error_description", "The user has denied your application access.")
+                .append_pair(
+                    "error_uri",
+                    "https://docs.github.com/apps/managing-oauth-apps/troubleshooting-authorization-request-errors/#access-denied",
+                );
+        }
+    }
+    if let Some(state) = params.get("state") {
+        back.query_pairs_mut().append_pair("state", state);
+    }
+    (StatusCode::FOUND, [(header::LOCATION, back.to_string())]).into_response()
+}
+
+/// `n` random hexadecimal digits.
+fn random_hex(n: usize) -> String {
+    let mut bytes = vec![0u8; n.div_ceil(2)];
+    getrandom::fill(&mut bytes).expect("the system's random source");
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    hex[..n].into()
+}
+
+/// Redeems a code once for a user token, checking the App's credentials,
+/// the `redirect_uri` the code was sent to and the PKCE verifier.
+async fn access_token(
+    State(oauth): State<Arc<Oauth>>,
+    headers: header::HeaderMap,
+    Form(params): Form<Params>,
+) -> Response {
+    let json = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("json"));
+    let answer = |fields: &[(&str, &str)]| {
+        if json {
+            let map: serde_json::Map<String, serde_json::Value> = fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), json!(v)))
+                .collect();
+            Json(map).into_response()
+        } else {
+            let mut form = reqwest::Url::parse("http://x/").unwrap();
+            form.query_pairs_mut().extend_pairs(fields);
+            let body = form.query().unwrap_or_default().to_owned();
+            (
+                [(header::CONTENT_TYPE, "application/x-www-form-urlencoded")],
+                body,
+            )
+                .into_response()
+        }
+    };
+    let refuse = |error: &str, description: &str| {
+        answer(&[("error", error), ("error_description", description)])
+    };
+    let app_ok = oauth.app.as_ref().is_some_and(|app| {
+        params.get("client_id") == Some(&app.client_id)
+            && params.get("client_secret") == Some(&app.client_secret)
+    });
+    if !app_ok {
+        return refuse(
+            "incorrect_client_credentials",
+            "The client_id and/or client_secret passed are incorrect.",
+        );
+    }
+    // A code is redeemed once, whatever the outcome of its presentation.
+    let code = params.get("code").map(String::as_str).unwrap_or_default();
+    let Some(grant) = oauth.codes.lock().unwrap().remove(code) else {
+        return refuse(
+            "bad_verification_code",
+            "The code passed is incorrect or expired.",
+        );
+    };
+    if params
+        .get("redirect_uri")
+        .is_some_and(|r| *r != grant.redirect_uri)
+    {
+        return refuse(
+            "redirect_uri_mismatch",
+            "The redirect_uri MUST match the registered callback URL for this application.",
+        );
+    }
+    if let Some(challenge) = &grant.challenge {
+        let verifier = params.get("code_verifier").map(String::as_str);
+        if verifier.map(sandcastle_core::pkce::s256).as_ref() != Some(challenge) {
+            return refuse(
+                "bad_verification_code",
+                "The code passed is incorrect or expired.",
+            );
+        }
+    }
+    let token = format!("{TOKEN_PREFIX}{}", random_hex(36));
+    oauth
+        .tokens
+        .lock()
+        .unwrap()
+        .insert(token.clone(), grant.login);
+    answer(&[
+        ("access_token", &token),
+        ("token_type", "bearer"),
+        ("scope", ""),
+    ])
+}
+
+/// The stand's demo redirect page: what the authorization sent back.
+async fn demo_callback(Query(params): Query<Params>) -> Response {
+    let shown = |name: &str| escape(params.get(name).map(String::as_str).unwrap_or(""));
+    let body = if params.contains_key("error") {
+        format!(
+            "<p>error: <code id=\"error\">{}</code></p><p>error_description: <span id=\"error_description\">{}</span></p><p>state: <code id=\"state\">{}</code></p>",
+            shown("error"),
+            shown("error_description"),
+            shown("state")
+        )
+    } else {
+        format!(
+            "<p>code: <code id=\"code\">{}</code></p><p>state: <code id=\"state\">{}</code></p>",
+            shown("code"),
+            shown("state")
+        )
+    };
+    page(StatusCode::OK, "Sandcastle demo client", &body)
+}
+
+type Repo = UrlPath<(String, String)>;
+type RepoRef = UrlPath<(String, String, String)>;
+
+fn not_found(message: &str) -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({"message": message}))).into_response()
+}
+
+fn no_commit(reference: &str) -> Response {
+    let message = format!("No commit found for SHA: {reference}");
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({"message": message})),
+    )
+        .into_response()
+}
+
+async fn repository(State(repos): State<Arc<Repos>>, UrlPath((owner, repo)): Repo) -> Response {
+    if !repos.repos.contains_key(&format!("{owner}/{repo}")) {
+        return not_found("Not Found");
+    }
+    Json(json!({
+        "full_name": format!("{owner}/{repo}"),
+        "name": repo,
+        "default_branch": DEFAULT_BRANCH,
+    }))
+    .into_response()
+}
+
+async fn branch(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, name)): RepoRef,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
+    if !repos.repos.contains_key(&full_name) {
+        return not_found("Not Found");
+    }
+    match repos.branch(&full_name, &name) {
+        Some(b) => Json(json!({"name": name, "commit": {"sha": b.sha}})).into_response(),
+        None => not_found("Branch not found"),
+    }
+}
+
+async fn commit(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, reference)): RepoRef,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
+    if !repos.repos.contains_key(&full_name) {
+        return not_found("Not Found");
+    }
+    match repos.find(&full_name, &reference) {
+        Some(b) => Json(json!({"sha": b.sha})).into_response(),
+        None => no_commit(&reference),
+    }
+}
+
+async fn tarball(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, reference)): RepoRef,
+) -> Response {
+    if !repos.repos.contains_key(&format!("{owner}/{repo}")) {
+        return not_found("Not Found");
+    }
+    let location = format!("/codeload/{owner}/{repo}/legacy.tar.gz/{reference}");
+    (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
+}
+
+async fn download(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, reference)): RepoRef,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
+    let Some(b) = repos.find(&full_name, &reference) else {
+        return not_found("Not Found");
+    };
+    match tar_gz(&format!("{owner}-{repo}-{}", &b.sha[..7]), &b.files) {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "application/x-gzip")], bytes).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+fn tar_gz(top: &str, files: &BTreeMap<String, File>) -> std::io::Result<Vec<u8>> {
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut tar = tar::Builder::new(gz);
+    for (path, file) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(file.contents.len() as u64);
+        header.set_mode(if file.exec { 0o755 } else { 0o644 });
+        let contents = file.contents.as_slice();
+        tar.append_data(&mut header, format!("{top}/{path}"), contents)?;
+    }
+    tar.into_inner()?.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    fn demo() -> Repos {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+        Repos::load(&dir).unwrap()
+    }
+
+    async fn get(path: &str) -> (StatusCode, Vec<u8>) {
+        get_from(router(demo()), path).await
+    }
+
+    async fn get_from(router: Router, path: &str) -> (StatusCode, Vec<u8>) {
+        let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        (
+            status,
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+    }
+
+    #[tokio::test]
+    async fn user_names_the_demo_account_of_a_token_and_refuses_any_other() {
+        let user = |auth: Option<String>| async move {
+            let mut request = axum::http::Request::get("/user");
+            if let Some(auth) = auth {
+                request = request.header(header::AUTHORIZATION, auth);
+            }
+            let response = router(demo())
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            )
+        };
+        for (login, token) in USERS {
+            for scheme in ["Bearer", "token"] {
+                let (status, body) = user(Some(format!("{scheme} {token}"))).await;
+                assert_eq!(
+                    (status, body["login"].as_str()),
+                    (StatusCode::OK, Some(login))
+                );
+            }
+        }
+        for auth in [
+            Some("Bearer gho_unknown".into()),
+            Some(USERS[0].1.into()),
+            None,
+        ] {
+            let (status, body) = user(auth.clone()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{auth:?}");
+            assert_eq!(body["message"], "Bad credentials");
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_the_demo_clients_document_and_each_wrong_one_at_the_host_it_is_reached_at() {
+        let fetch = |path: &str| {
+            let request = axum::http::Request::get(path)
+                .header(header::HOST, "gh.test:81")
+                .body(Body::empty())
+                .unwrap();
+            async move {
+                let response = router(demo()).oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                (status, body.to_vec())
+            }
+        };
+        let doc = |body: &[u8]| serde_json::from_slice::<serde_json::Value>(body).unwrap();
+        let (status, body) = fetch(DEMO_DOCUMENT).await;
+        assert_eq!(status, StatusCode::OK);
+        let demo = json!({
+            "client_id": "http://gh.test:81/clients/demo.json",
+            "client_name": DEMO_DOCUMENT_NAME,
+            "redirect_uris": ["http://gh.test:81/demo/callback"],
+            "token_endpoint_auth_method": "none",
+        });
+        assert_eq!(doc(&body), demo);
+        let mut served = Vec::new();
+        for (path, _) in WRONG_DOCUMENTS {
+            let (status, body) = fetch(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            served.push(body);
+        }
+        let [wrong_id, unlisted, not_json, large, secret, auth] = &served[..] else {
+            unreachable!()
+        };
+        let with = |field: &str, value: serde_json::Value, url: &str| {
+            let mut d = demo.clone();
+            d["client_id"] = json!(format!("http://gh.test:81{url}"));
+            d[field] = value;
+            d
+        };
+        assert_eq!(
+            doc(wrong_id),
+            with(
+                "client_id",
+                json!("http://gh.test:81/clients/demo.json"),
+                ""
+            )
+        );
+        assert_eq!(
+            doc(unlisted),
+            with(
+                "redirect_uris",
+                json!(["http://gh.test:81/elsewhere/callback"]),
+                WRONG_DOCUMENTS[1].0
+            )
+        );
+        assert!(serde_json::from_slice::<serde_json::Value>(not_json).is_err());
+        assert!(large.len() > 64 * 1024, "{}", large.len());
+        let mut large = doc(large);
+        large.as_object_mut().unwrap().remove("padding").unwrap();
+        assert_eq!(
+            large,
+            with(
+                "client_name",
+                json!(DEMO_DOCUMENT_NAME),
+                WRONG_DOCUMENTS[3].0
+            )
+        );
+        let mut secret = doc(secret);
+        assert_eq!(secret["token_endpoint_auth_method"], "none");
+        assert!(
+            secret
+                .as_object_mut()
+                .unwrap()
+                .remove("client_secret")
+                .is_some()
+        );
+        assert_eq!(
+            secret,
+            with(
+                "client_name",
+                json!(DEMO_DOCUMENT_NAME),
+                WRONG_DOCUMENTS[4].0
+            )
+        );
+        assert_eq!(
+            doc(auth),
+            with(
+                "token_endpoint_auth_method",
+                json!("client_secret_basic"),
+                WRONG_DOCUMENTS[5].0
+            )
+        );
+        assert_eq!(fetch("/clients/none.json").await.0, StatusCode::NOT_FOUND);
+    }
+
+    /// The fake with an App, and a request to it: status, location, body.
+    fn with_app() -> Router {
+        let app = App {
+            client_id: "Iv23.x".into(),
+            client_secret: "the-secret".into(),
+        };
+        router_with_app(demo(), Some(app))
+    }
+
+    async fn call(
+        router: &Router,
+        request: axum::http::request::Builder,
+        body: &str,
+    ) -> (StatusCode, String, String) {
+        let request = request.body(Body::from(body.to_owned())).unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let location = response.headers().get(header::LOCATION);
+        let location = location.map_or("", |l| l.to_str().unwrap()).to_owned();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, location, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    fn post(path: &str) -> axum::http::request::Builder {
+        axum::http::Request::post(path)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+    }
+
+    fn query(url: &str) -> HashMap<String, String> {
+        reqwest::Url::parse(url)
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_user_authorization_page_signs_a_demo_account_in_or_cancels_back_to_the_redirect_uri()
+     {
+        let app = with_app();
+        let challenge = sandcastle_core::pkce::s256("v".repeat(43).as_str());
+        let params = format!(
+            "client_id=Iv23.x&redirect_uri=http%3A%2F%2Fc.test%2Fcb%3Fx%3D1&state=%3Ca%22b%3E&code_challenge={challenge}"
+        );
+        let get = |extra: &str| {
+            axum::http::Request::get(format!("/login/oauth/authorize?{params}{extra}"))
+        };
+        let (status, _, page) = call(&app, get("&code_challenge_method=S256"), "").await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        for shown in [
+            "demo-agent",
+            "demo-outsider",
+            "Cancel",
+            "value=\"&lt;a&quot;b&gt;\"",
+        ] {
+            assert!(page.contains(shown), "{shown} in {page}");
+        }
+        assert!(!page.contains("<a\"b>"), "{page}");
+        assert_eq!(
+            call(&app, get("&code_challenge_method=plain"), "").await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let other = axum::http::Request::get(
+            "/login/oauth/authorize?client_id=Iv23.other&redirect_uri=http%3A%2F%2Fc.test%2F",
+        );
+        assert_eq!(call(&app, other, "").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            call(&router(demo()), get("&code_challenge_method=S256"), "")
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+
+        // signed in: back with a code and the state, to the redirect_uri as given
+        let (status, location, _) = call(
+            &app,
+            post("/login/oauth/authorize"),
+            &format!("{params}&login=demo-outsider"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FOUND);
+        assert!(
+            location.starts_with("http://c.test/cb?x=1&code=fakecode_"),
+            "{location}"
+        );
+        let back = query(&location);
+        assert_eq!(back["state"], "<a\"b>");
+        // cancelled: access_denied and the state, no code
+        let (status, location, _) = call(
+            &app,
+            post("/login/oauth/authorize"),
+            &format!("{params}&cancel=1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FOUND);
+        let denied = query(&location);
+        assert_eq!(
+            (denied["error"].as_str(), denied["state"].as_str()),
+            ("access_denied", "<a\"b>")
+        );
+        assert!(!denied.contains_key("code"));
+
+        // the code, form-encoded as GitHub answers without Accept: JSON
+        let redeem = |secret: &str| {
+            format!(
+                "client_id=Iv23.x&client_secret={secret}&code={}&redirect_uri=http%3A%2F%2Fc.test%2Fcb%3Fx%3D1&code_verifier={}",
+                back["code"],
+                "v".repeat(43)
+            )
+        };
+        let (status, _, refused) =
+            call(&app, post("/login/oauth/access_token"), &redeem("wrong")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            refused.starts_with("error=incorrect_client_credentials&"),
+            "{refused}"
+        );
+        let (status, _, answer) = call(
+            &app,
+            post("/login/oauth/access_token"),
+            &redeem("the-secret"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let token = answer
+            .strip_prefix("access_token=")
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+        assert!(
+            token.starts_with("ghu_") && answer.ends_with("&token_type=bearer&scope="),
+            "{answer}"
+        );
+        let user = axum::http::Request::get("/user")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"));
+        let (status, _, user) = call(&app, user, "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(user.contains("\"login\":\"demo-outsider\""), "{user}");
+        // redeemed once
+        let (_, _, again) = call(
+            &app,
+            post("/login/oauth/access_token").header(header::ACCEPT, "application/json"),
+            &redeem("the-secret"),
+        )
+        .await;
+        assert!(
+            again.contains("\"error\":\"bad_verification_code\""),
+            "{again}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_demo_page_shows_the_code_and_state_or_the_error_and_its_description_escaped() {
+        let app = router(demo());
+        let get = |query: &str| axum::http::Request::get(format!("/demo/callback?{query}"));
+        let (status, _, page) = call(&app, get("code=fakecode_1%3Cb%3E&state=s%26t"), "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            page.contains("fakecode_1&lt;b&gt;") && page.contains("s&amp;t"),
+            "{page}"
+        );
+        assert!(!page.contains("error"), "{page}");
+        let (_, _, page) = call(
+            &app,
+            get("error=access_denied&error_description=%3Cscript%3Ex&state=st"),
+            "",
+        )
+        .await;
+        assert!(
+            page.contains("access_denied")
+                && page.contains("&lt;script&gt;x")
+                && page.contains("st"),
+            "{page}"
+        );
+        assert!(
+            !page.contains("<script>") && !page.contains("code:"),
+            "{page}"
+        );
+    }
+
+    async fn redirect(path: &str) -> (StatusCode, String) {
+        let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+        let response = router(demo()).oneshot(request).await.unwrap();
+        let location = response.headers().get(header::LOCATION);
+        let location = location.map_or("", |l| l.to_str().unwrap()).to_owned();
+        (response.status(), location)
+    }
+
+    async fn sha(path: &str) -> String {
+        let (status, body) = get(path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        value["sha"]
+            .as_str()
+            .or(value["commit"]["sha"].as_str())
+            .unwrap()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn serves_the_demo_project() {
+        let (status, body) = get("/repos/demo/hello").await;
+        assert_eq!(status, StatusCode::OK);
+        let repo: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(repo["default_branch"], "main");
+
+        let main = sha("/repos/demo/hello/branches/main").await;
+        let feature = sha("/repos/demo/hello/branches/feature").await;
+        assert_ne!(main, feature);
+        assert_eq!(sha("/repos/demo/hello/commits/main").await, main);
+        assert_eq!(
+            sha(&format!("/repos/demo/hello/commits/{}", &feature[..7])).await,
+            feature
+        );
+        sha("/repos/demo/infra/commits/main").await;
+
+        let mut web = Vec::new();
+        for branch in ["main", "feature", "broken"] {
+            web.push(sha(&format!("/repos/demo/web/branches/{branch}")).await);
+        }
+        web.sort();
+        web.dedup();
+        assert_eq!(web.len(), 3, "{web:?}");
+        let mut site = Vec::new();
+        for branch in ["main", "second", "broken-build"] {
+            site.push(sha(&format!("/repos/demo/site/branches/{branch}")).await);
+        }
+        site.sort();
+        site.dedup();
+        assert_eq!(site.len(), 3, "{site:?}");
+
+        assert_eq!(
+            get("/repos/demo/hello/commits/nope").await.0,
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(get("/repos/demo/nope").await.0, StatusCode::NOT_FOUND);
+
+        let (status, location) = redirect("/repos/demo/hello/tarball/nope").await;
+        assert_eq!(status, StatusCode::FOUND);
+        assert_eq!(get(&location).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get("/repos/demo/nope/tarball/main").await.0,
+            StatusCode::NOT_FOUND
+        );
+
+        let (status, location) = redirect(&format!("/repos/demo/hello/tarball/{main}")).await;
+        assert_eq!(status, StatusCode::FOUND);
+        let (status, body) = get(&location).await;
+        assert_eq!(status, StatusCode::OK);
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(body.as_slice()));
+        let paths: Vec<String> = archive
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap().path().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            paths.contains(&format!("demo-hello-{}/Dockerfile", &main[..7])),
+            "{paths:?}"
+        );
+    }
+
+    /// The files of a tarball the fake answers: path → (mode, contents).
+    async fn tarball(
+        router: Router,
+        owner_repo: &str,
+        reference: &str,
+    ) -> BTreeMap<String, (u32, String)> {
+        let (status, body) = get_from(
+            router,
+            &format!("/codeload/{owner_repo}/legacy.tar.gz/{reference}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reference}");
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(body.as_slice()));
+        let mut files = BTreeMap::new();
+        for entry in archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let path = entry.path().unwrap().to_string_lossy().into_owned();
+            let path = path.split_once('/').unwrap().1.to_owned();
+            let mode = entry.header().mode().unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
+            files.insert(path, (mode, text));
+        }
+        files
+    }
+
+    #[tokio::test]
+    async fn a_files_exec_bit_is_kept_in_its_commits_sha_and_its_tarball() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("o/r/main");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(main.join("run.sh"), "echo hi\n").unwrap();
+        std::fs::write(main.join("data.txt"), "x\n").unwrap();
+        let mode = |m| {
+            std::fs::set_permissions(main.join("run.sh"), fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(0o644);
+        let plain = Repos::load(dir.path())
+            .unwrap()
+            .resolve("o/r", "main")
+            .unwrap();
+        mode(0o755);
+        let repos = Repos::load(dir.path()).unwrap();
+        let exec = repos.resolve("o/r", "main").unwrap();
+        // only the exec bit changed: another commit
+        assert_ne!(plain, exec);
+        let files = tarball(router(repos), "o/r", &exec).await;
+        assert_eq!(files["run.sh"].0, 0o755);
+        assert_eq!(files["data.txt"].0, 0o644);
+        // the demo's migration script is executable
+        let main = demo().resolve("demo/hello", "main").unwrap();
+        let files = tarball(router(demo()), "demo/hello", &main).await;
+        assert_eq!(files["migrate.sh"].0, 0o755);
+        assert_eq!(files["Dockerfile"].0, 0o644);
+    }
+
+    #[tokio::test]
+    async fn a_slow_build_ref_of_any_suffix_is_served_on_request_with_its_own_greeting_and_sha() {
+        // One running fake, never reloaded.
+        let app = router(demo());
+        let slow = demo().resolve("demo/hello", "slow-build").unwrap();
+        let mut shas = vec![slow.clone()];
+        for x in ["a1", "2026-12-05-b"] {
+            let reference = format!("slow-build-{x}");
+            let (status, body) = get_from(
+                app.clone(),
+                &format!("/repos/demo/hello/commits/{reference}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{reference}");
+            let sha = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["sha"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let (status, body) = get_from(
+                app.clone(),
+                &format!("/repos/demo/hello/branches/{reference}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let branch: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(branch["commit"]["sha"], sha.as_str());
+            // fetched by its SHA: slow-build's tree with a greeting of its own
+            let files = tarball(app.clone(), "demo/hello", &sha).await;
+            let base = tarball(app.clone(), "demo/hello", &slow).await;
+            assert_eq!(files["greeting.txt"].1, format!("hello from {reference}\n"));
+            assert_eq!(files["Dockerfile"], base["Dockerfile"]);
+            assert_eq!(files["migrate.sh"], base["migrate.sh"]);
+            assert_eq!(files.len(), base.len());
+            // by a prefix too, and the same again on the next request
+            let (status, _) = get_from(
+                app.clone(),
+                &format!("/repos/demo/hello/commits/{}", &sha[..7]),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let (_, again) = get_from(
+                app.clone(),
+                &format!("/repos/demo/hello/commits/{reference}"),
+            )
+            .await;
+            assert!(String::from_utf8(again).unwrap().contains(&sha));
+            shas.push(sha);
+        }
+        shas.dedup();
+        assert_eq!(shas.len(), 3, "{shas:?}");
+        // slow-build's Dockerfile copies the greeting before its slow step,
+        // so a new greeting misses the layer cache of that step
+        let dockerfile = &tarball(app.clone(), "demo/hello", &slow).await["Dockerfile"].1;
+        let copy = dockerfile.find("COPY greeting.txt").unwrap();
+        let sleep = dockerfile.find("sleep 30").unwrap();
+        assert!(copy < sleep, "{dockerfile}");
+        // no other suffix and no other repository derives a ref
+        for (repo, reference) in [
+            ("demo/hello", "slow-build-"),
+            ("demo/hello", "slow-build-A"),
+            ("demo/hello", "slow-build--x"),
+            ("demo/hello", "slow-probe-x"),
+            ("demo/web", "slow-build-x"),
+        ] {
+            let (status, _) =
+                get_from(app.clone(), &format!("/repos/{repo}/commits/{reference}")).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{repo} {reference}"
+            );
+        }
+    }
+}

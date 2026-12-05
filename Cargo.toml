@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.92"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+sandcastle-core = { path = "crates/sandcastle-core" }
+sandcastle-server = { path = "crates/sandcastle-server" }
+sandcastle-local = { path = "crates/sandcastle-local" }
+sandcastle-github = { path = "crates/sandcastle-github" }
+sandcastle-iac = { path = "crates/sandcastle-iac" }
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+getrandom = "0.4"
+http-body-util = "0.1"
+# HS256 over the aws-lc-rs that rustls already brings.
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+libc = "0.2"
+rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server"] }
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+reqwest = { version = "0.13", default-features = false }
+# oci-client needs a TLS backend in reqwest even for plain HTTP; with the
+# features unified, every reqwest client of the workspace gets rustls, and this
+# one brings its default crypto provider (without one, building a client panics).
+oci-client = { version = "0.18", default-features = false, features = ["rustls-tls"] }
+sha1 = "0.10"
+sha2 = "0.11"
+subtle = "2"
+tar = "0.4"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+url = "2"

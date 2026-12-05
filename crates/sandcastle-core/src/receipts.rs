@@ -1,0 +1,141 @@
+//! Receipts (PRD §7.2): `receipts/<request-id>`, one per create or destroy,
+//! written before the command is resolved and admitted, holding the answer
+//! that a retry with the same request id gets again (PRD §6.1).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    staging::{Op, Status},
+    store::{Store, StoreError},
+};
+
+pub const RECEIPTS: &str = "receipts/";
+
+pub fn receipt_key(id: &str) -> String {
+    format!("{RECEIPTS}{id}")
+}
+
+/// What a request id names: the operation, the staging and the overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    pub op: Op,
+    pub name: String,
+    pub overrides: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Received,
+    Admitted,
+    Rejected,
+    /// Not written yet (PRD §7.4).
+    Superseded,
+    /// Not written yet.
+    Done,
+}
+
+/// The first answer to the command, answered again to every retry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Handle {
+        name: String,
+        seq: u64,
+        status: Status,
+    },
+    Refusal {
+        code: String,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Receipt {
+    /// The account the command was authenticated as.
+    pub actor: String,
+    /// `mcp` (later `api`, `cli`, `comment`).
+    pub surface: String,
+    pub command: Command,
+    /// RFC3339 UTC, from the injected clock.
+    pub issued_at: String,
+    pub state: State,
+    /// Set with `admitted` or `rejected`.
+    pub answer: Option<Answer>,
+    /// The process admitting it (`serve`, `sandcastle reconcile`): the one
+    /// that wrote it, or one that took it over once that one was dead. No
+    /// other process settles it while the admitter lives.
+    pub admitter: String,
+}
+
+/// PRD §6.1: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, so it never leaves the
+/// key space of `receipts/`.
+pub fn valid_request_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (1..=128).contains(&b.len())
+        && b[0].is_ascii_alphanumeric()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+}
+
+/// A request id for a command sent without one: 32 random hex digits.
+pub fn new_request_id() -> Result<String, StoreError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| StoreError::Io(format!("random id: {e}")))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Receipt)>, StoreError> {
+    let Some(record) = store.get(&receipt_key(id))? else {
+        return Ok(None);
+    };
+    let receipt = serde_json::from_slice(&record.value)
+        .map_err(|e| StoreError::Io(format!("{}: {e}", receipt_key(id))))?;
+    Ok(Some((record.generation, receipt)))
+}
+
+/// Writes `receipt` if the record is still at `generation` (0: only if
+/// absent); `false` when another write came first.
+pub fn put(
+    store: &dyn Store,
+    id: &str,
+    receipt: &Receipt,
+    generation: u64,
+) -> Result<bool, StoreError> {
+    let value = serde_json::to_vec(receipt).expect("a receipt serializes");
+    match store.put(&receipt_key(id), &value, generation) {
+        Ok(_) => Ok(true),
+        Err(StoreError::Conflict(_)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_ids_follow_prd_6_1() {
+        let longest = "a".repeat(128);
+        for ok in ["a", "0", "A.b_c-d", "r-1", longest.as_str()] {
+            assert!(valid_request_id(ok), "{ok}");
+        }
+        let too_long = "a".repeat(129);
+        for bad in [
+            "",
+            ".a",
+            "-a",
+            "_a",
+            "a/b",
+            "a b",
+            "../a",
+            "é",
+            too_long.as_str(),
+        ] {
+            assert!(!valid_request_id(bad), "{bad}");
+        }
+        assert!(valid_request_id(&new_request_id().unwrap()));
+    }
+}

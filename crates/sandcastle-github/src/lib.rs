@@ -1,0 +1,285 @@
+//! The GitHub client: the repository contents sandcastle reads over the REST
+//! API (default branch, ref → SHA, the tree at a SHA), and the account a
+//! caller's GitHub token names, and the GitHub App's user authorization (the
+//! upstream leg of the browser flow). This milestone talks to the fake GitHub
+//! of the local stack, over plain HTTP; only `user` sends a token, and only
+//! `exchange_code` the App's client secret.
+
+mod documents;
+
+use std::path::{Component, Path};
+
+use anyhow::{Context, bail};
+use async_trait::async_trait;
+use reqwest::StatusCode;
+use sandcastle_core::providers::GitHub;
+use serde_json::Value;
+
+pub use documents::HttpDocuments;
+
+pub struct HttpGitHub {
+    base: String,
+    // Follows redirects by default: the tarball answers with one.
+    client: reqwest::Client,
+    app: Option<App>,
+}
+
+/// The GitHub App of the user authorization: GitHub's web base, its client
+/// id and its client secret.
+struct App {
+    web: String,
+    client_id: String,
+    secret: String,
+}
+
+impl HttpGitHub {
+    pub fn new(base: &str) -> Self {
+        Self {
+            base: base.trim_end_matches('/').into(),
+            client: reqwest::Client::new(),
+            app: None,
+        }
+    }
+
+    /// The same, with the GitHub App whose user authorization lives under
+    /// GitHub's web base `web` (`https://github.com`).
+    pub fn with_app(self, web: &str, client_id: &str, secret: &str) -> Self {
+        let app = App {
+            web: web.trim_end_matches('/').into(),
+            client_id: client_id.into(),
+            secret: secret.into(),
+        };
+        Self {
+            app: Some(app),
+            ..self
+        }
+    }
+
+    fn app(&self) -> anyhow::Result<&App> {
+        self.app
+            .as_ref()
+            .context("no GitHub App is configured (github.client_id and its client secret)")
+    }
+
+    /// GETs `/repos/{repo}/{rest...}`, each part one percent-encoded path
+    /// segment: a ref like `main?x` or `../x` must not be read as anything else.
+    async fn get(&self, repo: &str, rest: &[&str]) -> anyhow::Result<reqwest::Response> {
+        let mut url = reqwest::Url::parse(&self.base)?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
+            .pop_if_empty()
+            .push("repos")
+            .extend(repo.splitn(2, '/'))
+            .extend(rest);
+        self.client
+            .get(url.clone())
+            .header("accept", "application/vnd.github+json")
+            .header("user-agent", "sandcastle")
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))
+    }
+
+    async fn json(&self, repo: &str) -> anyhow::Result<Value> {
+        let response = self.get(repo, &[]).await?;
+        let status = response.status();
+        let body = response.bytes().await?;
+        if !status.is_success() {
+            bail!("GET {repo}: {status} {}", String::from_utf8_lossy(&body));
+        }
+        Ok(serde_json::from_slice(&body)?)
+    }
+}
+
+#[async_trait]
+impl GitHub for HttpGitHub {
+    async fn default_branch(&self, repo: &str) -> anyhow::Result<String> {
+        let value = self.json(repo).await?;
+        value["default_branch"]
+            .as_str()
+            .map(str::to_owned)
+            .with_context(|| format!("{repo} has no default_branch"))
+    }
+
+    async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {
+        // `commits/{ref}` takes a branch or a SHA; GitHub answers 422 for a ref
+        // that names no commit, and 404 for one it cannot find.
+        let path = format!("{repo} commits/{reference}");
+        let response = self.get(repo, &["commits", reference]).await?;
+        match response.status() {
+            StatusCode::NOT_FOUND | StatusCode::UNPROCESSABLE_ENTITY => Ok(None),
+            status if status.is_success() => {
+                let value: Value = serde_json::from_slice(&response.bytes().await?)?;
+                let sha = value["sha"].as_str().context("a commit without sha")?;
+                Ok(Some(sha.into()))
+            }
+            status => bail!("GET {path}: {status}"),
+        }
+    }
+
+    async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
+        let path = format!("{repo} tarball/{sha}");
+        let response = self.get(repo, &["tarball", sha]).await?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("GET {path}: {status}");
+        }
+        let bytes = response.bytes().await?;
+        unpack(&bytes, dest).with_context(|| format!("unpacking {repo}@{sha}"))
+    }
+
+    async fn user(&self, token: &str) -> anyhow::Result<Option<String>> {
+        let url = format!("{}/user", self.base);
+        // The errors name the URL and the status, never the token or GitHub's body.
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(token)
+            .header("accept", "application/vnd.github+json")
+            .header("user-agent", "sandcastle")
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED => Ok(None),
+            status if status.is_success() => {
+                let value: Value = serde_json::from_slice(&response.bytes().await?)?;
+                let login = value["login"].as_str().context("a user without login")?;
+                Ok(Some(login.into()))
+            }
+            status => bail!("GET {url}: {status}"),
+        }
+    }
+
+    fn authorize_url(
+        &self,
+        state: &str,
+        challenge: &str,
+        redirect_uri: &str,
+    ) -> anyhow::Result<String> {
+        let app = self.app()?;
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}/login/oauth/authorize", app.web),
+            [
+                ("client_id", app.client_id.as_str()),
+                ("redirect_uri", redirect_uri),
+                ("state", state),
+                ("code_challenge", challenge),
+                ("code_challenge_method", "S256"),
+            ],
+        )?;
+        Ok(url.into())
+    }
+
+    async fn exchange_code(
+        &self,
+        code: &str,
+        verifier: &str,
+        redirect_uri: &str,
+    ) -> anyhow::Result<String> {
+        let app = self.app()?;
+        let url = format!("{}/login/oauth/access_token", app.web);
+        // The errors name the URL, the status and GitHub's error code, never
+        // the code, the verifier, the secret, the token or GitHub's text.
+        let response = self
+            .client
+            .post(&url)
+            .header("accept", "application/json")
+            .header("user-agent", "sandcastle")
+            .form(&[
+                ("client_id", app.client_id.as_str()),
+                ("client_secret", app.secret.as_str()),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("code_verifier", verifier),
+            ])
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("POST {url}: {status}");
+        }
+        let value: Value = serde_json::from_slice(&response.bytes().await?)
+            .map_err(|_| anyhow::anyhow!("POST {url}: an answer that is not JSON"))?;
+        // GitHub answers a refused code with 200 and an error code.
+        if let Some(error) = value.get("error") {
+            let error = error
+                .as_str()
+                .filter(|e| e.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'));
+            bail!(
+                "POST {url}: GitHub refused the code: {}",
+                error.unwrap_or("an error")
+            );
+        }
+        match value["access_token"].as_str() {
+            Some(token) if !token.is_empty() => Ok(token.into()),
+            _ => bail!("POST {url}: an answer without access_token"),
+        }
+    }
+}
+
+/// Unpacks a GitHub tarball into `dest`, without its top directory
+/// (`{owner}-{repo}-{sha7}/`). An entry that would land outside is refused.
+fn unpack(tar_gz: &[u8], dest: &Path) -> anyhow::Result<()> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tar_gz));
+    // Files get the time of the fetch, not the header's (a commit's time,
+    // or none): BuildKit's incremental context sync skips a file whose size
+    // and mtime match its cached copy, and would build an older content.
+    // The mode, and so the exec bit, is still applied.
+    archive.set_preserve_mtime(false);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?.into_owned();
+        let mut parts = path.components();
+        parts.next(); // the top directory
+        let inner = parts.as_path();
+        if inner.as_os_str().is_empty() {
+            continue;
+        }
+        if !inner
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        {
+            bail!("entry {} leaves the tree", path.display());
+        }
+        // shortcut: links are refused rather than checked to stay inside the
+        // tree; allow them once a service repository needs one.
+        let kind = entry.header().entry_type();
+        if kind.is_symlink() || kind.is_hard_link() {
+            bail!("entry {} is a link", path.display());
+        }
+        let target = dest.join(inner);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        entry.unpack(&target)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Write, os::unix::fs::PermissionsExt, time::SystemTime};
+
+    use super::unpack;
+
+    #[test]
+    fn a_file_unpacks_with_the_time_of_the_fetch_and_keeps_its_exec_bit() {
+        let before = SystemTime::now() - std::time::Duration::from_secs(1);
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o755);
+        header.set_mtime(0);
+        tar.append_data(&mut header, "o-r-1234567/run.sh", &b"hi\n"[..])
+            .unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        gz.write_all(&tar.into_inner().unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unpack(&gz.finish().unwrap(), dir.path()).unwrap();
+        let meta = std::fs::metadata(dir.path().join("run.sh")).unwrap();
+        assert!(meta.modified().unwrap() >= before, "{:?}", meta.modified());
+        assert_eq!(meta.permissions().mode() & 0o111, 0o111);
+    }
+}

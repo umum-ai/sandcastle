@@ -1,0 +1,21 @@
+//! The core of sandcastle: the domain model and records, the core operations
+//! and the converge run, on the provider traits of PRD §8 and an injected
+//! clock. Adapters implement the traits.
+
+pub mod builds;
+pub mod bundles;
+pub mod clock;
+pub mod config;
+pub mod events;
+pub mod faults;
+pub mod logs;
+pub mod ops;
+pub mod pkce;
+pub mod process;
+pub mod providers;
+pub mod receipts;
+pub mod reclaim;
+pub mod refresh;
+pub mod staging;
+pub mod store;
+pub mod sweep;

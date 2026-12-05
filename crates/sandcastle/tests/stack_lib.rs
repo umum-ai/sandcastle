@@ -1,0 +1,2025 @@
+//! What `scripts/stack-lib.sh` derives from `EPIC_ID` for `stack-up` and
+//! `stack-down`: the data directory, the Docker label and the pattern that
+//! selects the instance's processes. Ports are not derived: each daemon binds
+//! port 0 and the system gives it a free one.
+
+use std::process::Command;
+
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+/// Sources stack-lib.sh with `EPIC_ID` (unset for `None`) and runs `script`.
+fn lib(epic_id: Option<&str>, script: &str) -> (i32, String) {
+    let mut bash = Command::new("bash");
+    bash.arg("-c")
+        .arg(format!("source scripts/stack-lib.sh; {script}"))
+        .current_dir(ROOT)
+        .env("XDG_STATE_HOME", "/state")
+        .env_remove("EPIC_ID")
+        .env_remove("SANDCASTLE_TTL")
+        .env_remove("SANDCASTLE_EXPIRY_INTERVAL")
+        .env_remove("SANDCASTLE_STAGINGS");
+    if let Some(id) = epic_id {
+        bash.env("EPIC_ID", id);
+    }
+    let out = bash.output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    (out.status.code().unwrap(), text.trim().into())
+}
+
+fn derived(epic_id: Option<&str>) -> Vec<String> {
+    let (code, out) = lib(
+        epic_id,
+        r#"printf '%s\n' "$STACK_DIR" "$INSTANCE_LABEL" "$BIN""#,
+    );
+    assert_eq!(code, 0);
+    out.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn an_unset_id_gives_the_default_instance() {
+    assert_eq!(
+        derived(None),
+        [
+            "/state/sandcastle/stacks/default",
+            "sandcastle-instance=default",
+            "/state/sandcastle/stacks/default/bin/sandcastle",
+        ]
+    );
+}
+
+#[test]
+fn two_ids_share_nothing() {
+    let (a, b) = (derived(Some("epic-a")), derived(Some("epic-a-2")));
+    for (a, b) in a.iter().zip(&b) {
+        assert_ne!(a, b);
+        assert!(!b.starts_with(&format!("{a}/")) && !a.starts_with(&format!("{b}/")));
+    }
+}
+
+#[test]
+fn an_invalid_id_is_refused() {
+    for bad in ["", "Epic", "-a", "a_b", "a/b", &"a".repeat(41)] {
+        assert_eq!(lib(Some(bad), "true").0, 2, "{bad:?}");
+    }
+}
+
+#[test]
+fn the_cleanup_of_one_id_selects_none_of_another() {
+    // stack-down signals the processes whose command line matches BIN_RE
+    // (pkill -f, an ERE) and removes the Docker objects with INSTANCE_LABEL.
+    let matches = |id: &str, cmdline: &str| {
+        let script = format!(r#"[[ {cmdline:?} =~ $BIN_RE ]] && echo yes || echo no"#);
+        lib(Some(id), &script).1 == "yes"
+    };
+    let bin = |id: &str| format!("/state/sandcastle/stacks/{id}/bin/sandcastle");
+    assert!(matches("a", &format!("{} converge --name demo", bin("a"))));
+    assert!(matches("a", &bin("a")));
+    for other in ["a-2", "b", "aa"] {
+        assert!(
+            !matches("a", &format!("{} serve --config x", bin(other))),
+            "{other}"
+        );
+    }
+    assert!(!matches("a", &format!("{}-old serve", bin("a"))));
+    assert!(!matches("a", &format!("vim {}", bin("a"))));
+    assert_ne!(derived(Some("a"))[1], derived(Some("a-2"))[1]);
+}
+
+/// The config `stack_config` writes, parsed as `serve` parses it.
+fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
+    let mut bash = Command::new("bash");
+    bash.arg("-c")
+        .arg(
+            "source scripts/stack-lib.sh; check_limits && stack_config 4242 http://gh host reg:5000",
+        )
+        .current_dir(ROOT)
+        .env("XDG_STATE_HOME", "/state")
+        .env("EPIC_ID", "epic-a")
+        .env_remove("SANDCASTLE_TTL")
+        .env_remove("SANDCASTLE_EXPIRY_INTERVAL")
+        .env_remove("SANDCASTLE_STAGINGS")
+        .envs(env.iter().copied());
+    let out = bash.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("tokens"), "{text}");
+    sandcastle_core::config::Config::from_yaml(&text).unwrap()
+}
+
+#[test]
+fn the_config_holds_the_three_services_and_the_limits() {
+    use std::time::Duration;
+    let c = config(&[]);
+    // serve's URL is the tokens' issuer and audience; demo-agent alone is allowed
+    assert_eq!(c.public_url, "http://127.0.0.1:4242");
+    assert_eq!(c.allow, ["demo-agent"]);
+    assert_eq!(
+        c.services.keys().collect::<Vec<_>>(),
+        ["hello", "site", "web"]
+    );
+    assert_eq!(
+        c.repos,
+        ["demo/infra", "demo/hello", "demo/web", "demo/site"]
+    );
+    // the site is an asset bundle of its `assets` stage, keyed per staging
+    let site = &c.services["site"].build;
+    assert_eq!(site.output, sandcastle_core::config::Output::Assets);
+    assert_eq!(site.target.as_deref(), Some("assets"));
+    assert_eq!(site.args_for("demo-1")["STAGING"], "demo-1");
+    let local = c.cloud.local.unwrap();
+    assert_eq!(local.instance, "epic-a");
+    assert_eq!(local.registry.as_deref(), Some("reg:5000"));
+    assert_eq!(
+        local.registry_container.as_deref(),
+        Some("sandcastle-registry-epic-a")
+    );
+    assert_eq!(c.limits.ttl, Duration::from_secs(72 * 3600));
+    assert_eq!(c.limits.expiry_interval, Duration::from_secs(300));
+    assert_eq!(c.limits.stagings, 6);
+    let c = config(&[
+        ("SANDCASTLE_TTL", "2m"),
+        ("SANDCASTLE_EXPIRY_INTERVAL", "30s"),
+        ("SANDCASTLE_STAGINGS", "3"),
+    ]);
+    assert_eq!(c.limits.ttl, Duration::from_secs(120));
+    assert_eq!(c.limits.expiry_interval, Duration::from_secs(30));
+    assert_eq!(c.limits.stagings, 3);
+}
+
+/// The `stack-up` entry of t3.json, as the workflow runs it in a bare
+/// environment, starts the stand with 2m, 30s and 3.
+#[test]
+fn the_t3_entry_starts_the_stand_with_short_limits() {
+    let t3: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{ROOT}/t3.json")).unwrap()).unwrap();
+    let entry = t3["scripts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "stack-up")
+        .unwrap();
+    let command = entry["command"].as_str().unwrap();
+    assert_eq!(
+        command,
+        "env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
+    );
+
+    // The entry's own environment in an empty one, with stack-up's limit
+    // check, config and printed values in place of the start of services.
+    let prefix = command.strip_suffix("./scripts/stack-up.sh").unwrap();
+    let in_entry = |script: &str| {
+        let line =
+            format!("{prefix}bash -c 'source scripts/stack-lib.sh; check_limits && {script}'");
+        let out = Command::new("sh")
+            .args(["-c", &line])
+            .current_dir(ROOT)
+            .env_clear()
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{line}: {stderr}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let config = in_entry("stack_config 8080 http://gh host reg:5000");
+    let c = sandcastle_core::config::Config::from_yaml(&config).unwrap();
+    assert_eq!(c.limits.ttl, std::time::Duration::from_secs(120));
+    assert_eq!(c.limits.expiry_interval, std::time::Duration::from_secs(30));
+    assert_eq!(c.limits.stagings, 3);
+    let printed = in_entry("stack_env 8080 http://gh tok reg:5000");
+    for line in [
+        "SANDCASTLE_TTL=2m",
+        "SANDCASTLE_EXPIRY_INTERVAL=30s",
+        "SANDCASTLE_STAGINGS=3",
+        "SANDCASTLE_URL=http://127.0.0.1:8080",
+        "SANDCASTLE_MCP_URL=http://127.0.0.1:8080/mcp",
+        "SANDCASTLE_REST_URL=http://127.0.0.1:8080/v1",
+        "SANDCASTLE_TOKEN=tok",
+        "SANDCASTLE_REGISTRY=reg:5000",
+        "SANDCASTLE_REGISTRY_CONTAINER=sandcastle-registry-default",
+    ] {
+        assert!(printed.lines().any(|l| l == line), "{line} in {printed}");
+    }
+}
+
+/// What stack-up prints with the script's own defaults and an override.
+#[test]
+fn stack_up_prints_the_limits_in_effect() {
+    let printed = |env: &str| {
+        let script = "source scripts/stack-lib.sh; check_limits && stack_env 1 gh tok reg:5000";
+        lib(Some("a"), &format!("{env} bash -c '{script}'")).1
+    };
+    let defaults = printed("");
+    for line in [
+        "SANDCASTLE_TTL=72h",
+        "SANDCASTLE_EXPIRY_INTERVAL=5m",
+        "SANDCASTLE_STAGINGS=6",
+    ] {
+        assert!(defaults.lines().any(|l| l == line), "{line} in {defaults}");
+    }
+    assert!(
+        defaults
+            .lines()
+            .any(|l| l.starts_with("SANDCASTLE_REGISTRY_BLOB=") && l.ends_with("/registry-blob")),
+        "{defaults}"
+    );
+    let set = printed("SANDCASTLE_STAGINGS=4");
+    assert!(set.lines().any(|l| l == "SANDCASTLE_STAGINGS=4"), "{set}");
+}
+
+/// SANDCASTLE_RECONCILE, copied as printed, or run as a path or with `eval`
+/// once the printed values are evaluated, runs the stand's own binary with its
+/// config.yaml and serve's tool environment: the PATH stack-up had (where
+/// serve's executions find buildx, tofu and docker) with its relative
+/// entries made absolute, and the variables that choose Docker's daemon and
+/// configuration: a relative config directory made absolute, the named
+/// context kept, and the endpoint serve had unset left unset. It does so also
+/// when the state directory has a space in it, and the same from another
+/// directory in a shell whose environment has none of those, or another
+/// Docker endpoint.
+#[test]
+fn stack_env_prints_the_reconcile_command_of_the_stand() {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: &std::path::Path, script: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let state = tempfile::tempdir().unwrap();
+    let state = state.path().join("with space");
+    let tmp = tempfile::tempdir().unwrap();
+    // stack-up's directory, with a tool found through a relative PATH entry
+    let launch = tempfile::tempdir().unwrap();
+    let launch = launch.path().canonicalize().unwrap();
+    executable(
+        &launch.join("tools/buildx"),
+        "#!/bin/sh\necho buildx found\n",
+    );
+    let tools = "/opt/mise/installs/opentofu/bin:/usr/bin:/bin";
+    std::fs::create_dir_all(launch.join("docker-conf")).unwrap();
+    std::fs::write(
+        launch.join("docker-conf/config.json"),
+        "{\"currentContext\":\"x\"}",
+    )
+    .unwrap();
+    let script =
+        format!("source {ROOT}/scripts/stack-lib.sh\nstack_scripts\nstack_env 1 gh tok reg:5000");
+    let out = Command::new("bash")
+        .args(["-c", &script])
+        .current_dir(&launch)
+        .env_clear()
+        .env("XDG_STATE_HOME", &state)
+        .env("TMPDIR", tmp.path())
+        .env("EPIC_ID", "t")
+        .env("PATH", format!("tools:{tools}"))
+        .env("DOCKER_CONFIG", "docker-conf")
+        .env("DOCKER_CONTEXT", "rootless")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let printed = String::from_utf8(out.stdout).unwrap();
+    // The stand's binary, here one that prints its PATH, Docker endpoint,
+    // context and config, directory, what buildx answers and its argv.
+    let stand = state.join("sandcastle/stacks/t");
+    executable(
+        &stand.join("bin/sandcastle"),
+        concat!(
+            "#!/bin/sh\necho \"$PATH\"; echo \"${DOCKER_HOST-unset}\"; echo \"$DOCKER_CONTEXT\"\n",
+            "cat \"$DOCKER_CONFIG/config.json\"; echo; pwd; buildx; printf '%s\\n' \"$@\"\n",
+        ),
+    );
+    let elsewhere = tempfile::tempdir().unwrap();
+    // the value as printed after `SANDCASTLE_RECONCILE=`, copied into a shell
+    let copied = printed
+        .lines()
+        .find_map(|l| l.strip_prefix("SANDCASTLE_RECONCILE="))
+        .unwrap();
+    // the stand's directory needs quoting: the printed path is a link under TMPDIR
+    assert!(copied.starts_with(tmp.path().to_str().unwrap()), "{copied}");
+    // the printed values evaluated, then the value run as a path or evaluated
+    let quoted = r#"eval "$printed"; "$SANDCASTLE_RECONCILE""#;
+    let evaluated = r#"eval "$printed"; eval "$SANDCASTLE_RECONCILE""#;
+    for (shell, line) in [
+        ("bash", quoted),
+        ("sh", quoted),
+        ("bash", evaluated),
+        ("sh", evaluated),
+        ("bash", copied),
+        ("sh", copied),
+    ] {
+        // another directory, an environment with only a bare PATH and a
+        // Docker endpoint of the caller's
+        let out = Command::new(shell)
+            .args(["-c", line])
+            .current_dir(elsewhere.path())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("DOCKER_HOST", "tcp://elsewhere:2375")
+            .env("printed", &printed)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{shell}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lines: Vec<String> = String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let dir = elsewhere.path().canonicalize().unwrap();
+        let path = format!("{}/tools:{tools}", launch.display());
+        assert_eq!(
+            lines,
+            [
+                path.as_str(),
+                "unset",
+                "rootless",
+                r#"{"currentContext":"x"}"#,
+                dir.to_str().unwrap(),
+                "buildx found",
+                "reconcile",
+                "--config",
+                stand.join("config.yaml").to_str().unwrap(),
+            ],
+            "{shell}: {line}"
+        );
+    }
+}
+
+/// A PATH's relative entries, an empty one among them, are made absolute
+/// against the current directory; absolute ones are kept as they are.
+#[test]
+fn absolute_path_anchors_relative_entries_in_the_current_directory() {
+    let (code, out) = lib(None, r#"cd /tmp && absolute_path "a/b::/usr/bin:.:""#);
+    assert_eq!(code, 0);
+    assert_eq!(out, "/tmp/a/b:/tmp:/usr/bin:/tmp/.:/tmp");
+}
+
+#[test]
+fn a_limit_that_is_no_duration_is_refused() {
+    for env in [
+        "SANDCASTLE_TTL=3d",
+        "SANDCASTLE_EXPIRY_INTERVAL=0s",
+        "SANDCASTLE_TTL=0m0s",
+        "SANDCASTLE_TTL=",
+        "SANDCASTLE_EXPIRY_INTERVAL=",
+        "SANDCASTLE_STAGINGS=0",
+        "SANDCASTLE_STAGINGS=",
+        "SANDCASTLE_STAGINGS=-1",
+        "SANDCASTLE_STAGINGS=3x",
+    ] {
+        let script = format!("{env}; source scripts/stack-lib.sh; check_limits");
+        assert_eq!(lib(Some("a"), &script).0, 2, "{env}");
+    }
+}
+
+/// A stand of EPIC_ID `t` under a state directory of the test's own, saved
+/// as stack-up saves it (serve on port 4242), with processes of the test in
+/// the roles of serve and the fake GitHub; dropping it kills their groups.
+struct Stand {
+    state: tempfile::TempDir,
+    children: Vec<std::process::Child>,
+}
+
+impl Stand {
+    fn new() -> Self {
+        Self::with(4242, "http://127.0.0.1:1")
+    }
+
+    /// A stand whose serve has the port `serve` and whose fake GitHub the URL
+    /// `github`.
+    fn with(serve: u16, github: &str) -> Self {
+        let stand = Self {
+            state: tempfile::tempdir().unwrap(),
+            children: Vec::new(),
+        };
+        let dir = stand.dir();
+        for sub in ["bin", "logs", "data"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("config.yaml"), "version: 1\n").unwrap();
+        let (code, _, err) = stand.lib(&format!(
+            r#"stack_scripts && stack_env {serve} {github} tok 127.0.0.1:4243 >"$STACK_DIR/stack.env""#
+        ));
+        assert_eq!(code, 0, "{err}");
+        stand
+    }
+
+    fn dir(&self) -> std::path::PathBuf {
+        self.state.path().join("sandcastle/stacks/t")
+    }
+
+    /// Runs `script` after stack-lib.sh: its code, stdout and stderr.
+    fn lib(&self, script: &str) -> (i32, String, String) {
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(format!("source scripts/stack-lib.sh; {script}"))
+            .current_dir(ROOT)
+            .env("XDG_STATE_HOME", self.state.path())
+            .env("EPIC_ID", "t")
+            // only a fresh start of stack-up tears down: an inherited value does not count
+            .env("TEARDOWN", "1")
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim().to_owned();
+        (
+            out.status.code().unwrap(),
+            text(out.stdout),
+            text(out.stderr),
+        )
+    }
+
+    /// Runs `script` as stack-up does on a saved stand: after stack-lib.sh
+    /// and the stand's stack.env, its polling loops spinning instead of
+    /// sleeping.
+    fn up(&self, script: &str) -> (i32, String, String) {
+        self.lib(&format!(
+            r#"source "$STACK_DIR/stack.env"; deadline=$((SECONDS + 10)); pause() {{ :; }}; {script}"#
+        ))
+    }
+
+    /// Starts `bash -c script` leading a process group of its own, as
+    /// stack-up starts each process, and records it as `role`.
+    fn spawn(&mut self, role: &str, script: &str) -> u32 {
+        use std::os::unix::process::CommandExt;
+        let child = Command::new("bash")
+            .args(["-c", script])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        self.children.push(child);
+        let record = format!(r#"echo "{pid} $(started {pid})" >"$STACK_DIR/{role}.id""#);
+        assert_eq!(self.lib(&record).0, 0);
+        pid
+    }
+
+    /// Kills the leader `pid` alone (as `kill -9 <pid>`) and leaves it a
+    /// zombie: dead, not reaped yet, its pid and start still in `ps`.
+    fn kill_leader(&mut self, pid: u32) {
+        self.child(pid).kill().unwrap();
+        // SIGKILL is delivered asynchronously: wait for the exit, leaving it unreaped (WNOWAIT)
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let waited =
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8(state.stdout).unwrap().starts_with('Z'));
+    }
+
+    fn reap(&mut self, pid: u32) {
+        self.child(pid).wait().unwrap();
+    }
+
+    fn child(&mut self, pid: u32) -> &mut std::process::Child {
+        self.children.iter_mut().find(|c| c.id() == pid).unwrap()
+    }
+
+    fn alive(&self, role: &str) -> bool {
+        self.lib(&format!("alive {role}")).0 == 0
+    }
+
+    /// The stand's copy of the binary: a script of the test.
+    fn bin(&self, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = self.dir().join("bin/sandcastle");
+        std::fs::write(&bin, format!("#!/usr/bin/env bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+impl Drop for Stand {
+    fn drop(&mut self) {
+        let recorded = std::fs::read_to_string(self.dir().join("pids")).unwrap_or_default();
+        let groups = recorded.lines().filter_map(|l| l.split(' ').next());
+        let children: Vec<String> = self.children.iter().map(|c| c.id().to_string()).collect();
+        for group in groups.chain(children.iter().map(String::as_str)) {
+            let _ = Command::new("kill")
+                .args(["-s", "KILL", "--", &format!("-{group}")])
+                .output();
+        }
+        for child in &mut self.children {
+            let _ = child.wait();
+        }
+    }
+}
+
+#[test]
+fn stack_up_restores_serve_only_when_its_leader_is_gone_and_the_fake_github_runs() {
+    let mut s = Stand::new();
+    let plan = |s: &Stand, answers: bool| s.up(&format!("ready() {{ {answers}; }}; stand_plan")).1;
+    let github = s.spawn("github", "exec sleep 60");
+    // serve leads its group with a child of its own, as a converge
+    let serve = s.spawn("serve", "sleep 60 & wait");
+    assert_eq!(plan(&s, true), "print");
+    assert_eq!(plan(&s, false), "rebuild", "serve runs and does not answer");
+
+    s.kill_leader(serve);
+    assert_eq!(
+        plan(&s, false),
+        "restore",
+        "the leader is dead, not reaped yet"
+    );
+    s.reap(serve);
+    let group = Command::new("kill")
+        .args(["-0", "--", &format!("-{serve}")])
+        .status()
+        .unwrap();
+    assert!(group.success(), "the child lives on in serve's group");
+    assert_eq!(plan(&s, false), "restore");
+    assert_eq!(plan(&s, true), "print");
+
+    // a live process holding the pid recorded for serve is not serve
+    let other = s.spawn("other", "exec sleep 60");
+    let reused = format!("{other} Thu Jan  1 00:00:00 1970\n");
+    std::fs::write(s.dir().join("serve.id"), reused).unwrap();
+    assert!(!s.alive("serve"));
+    assert_eq!(plan(&s, false), "restore");
+
+    s.kill_leader(github);
+    assert_eq!(plan(&s, false), "rebuild", "the fake GitHub is gone too");
+}
+
+/// The restarted serve gets the stand's saved tool environment, not the
+/// restarting shell's: it and the printed reconcile command, run from
+/// another directory with yet another Docker endpoint, reach the same one.
+#[test]
+fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and_records_it() {
+    let mut s = Stand::new();
+    let (code, _, err) = s.lib(r#"DOCKER_HOST=unix:///saved.sock stack_scripts"#);
+    assert_eq!(code, 0, "{err}");
+    // what the serve that died logged, its port line among it
+    let log = s.dir().join("logs/serve.log");
+    std::fs::write(&log, "listening on 127.0.0.1:4242\nremoved image x\n").unwrap();
+    s.spawn("github", "exec sleep 60");
+    s.bin(concat!(
+        r#"printf '%s\n' "${DOCKER_HOST-unset}" "$@" >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
+        r#"echo "listening on ${*: -1}"; exec sleep 60"#
+    ));
+    let (code, _, err) =
+        s.up("export DOCKER_HOST=unix:///restarting.sock; ready() { alive serve; }; restart_serve");
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) =
+        s.up(r#"cd /; export DOCKER_HOST=unix:///caller.sock; eval "$SANDCASTLE_RECONCILE""#);
+    assert_eq!(code, 0, "{err}");
+    let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
+    let config = s.dir().join("config.yaml");
+    let config = config.to_str().unwrap();
+    assert_eq!(
+        ran("serve").unwrap().lines().collect::<Vec<_>>(),
+        [
+            "unix:///saved.sock",
+            "serve",
+            "--config",
+            config,
+            "--listen",
+            "127.0.0.1:4242"
+        ]
+    );
+    assert_eq!(
+        ran("reconcile").unwrap().lines().collect::<Vec<_>>(),
+        ["unix:///saved.sock", "reconcile", "--config", config]
+    );
+    // the restart appends to serve's log: the earlier lines stay
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        log.starts_with(
+            "listening on 127.0.0.1:4242\nremoved image x\nlistening on 127.0.0.1:4242\n"
+        ),
+        "{log}"
+    );
+    // stack-down finds the new serve among the groups it stops
+    assert!(s.alive("serve"));
+    let id = std::fs::read_to_string(s.dir().join("serve.id")).unwrap();
+    let pids = std::fs::read_to_string(s.dir().join("pids")).unwrap();
+    assert!(pids.ends_with(&id), "{id} in {pids}");
+}
+
+#[test]
+fn a_failed_restart_fails_and_leaves_the_stand_as_it_is() {
+    let mut s = Stand::new();
+    s.spawn("github", "exec sleep 60");
+    s.bin("echo 'binding 127.0.0.1:4242: address in use'; exit 1");
+    // a stand-in for stack-down, which a failed restart must not run
+    let down = s.state.path().join("scripts/stack-down.sh");
+    std::fs::create_dir_all(down.parent().unwrap()).unwrap();
+    std::fs::write(
+        &down,
+        "#!/usr/bin/env bash
+touch \"$0.ran\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&down, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (code, _, err) = s.up(&format!(
+        "ROOT={:?}; ready() {{ false; }}; restart_serve",
+        s.state.path()
+    ));
+    assert_eq!(code, 1);
+    assert!(!s.state.path().join("scripts/stack-down.sh.ran").exists());
+    assert!(
+        err.contains("serve exited") && err.contains("address in use"),
+        "{err}"
+    );
+    assert!(s.dir().join("stack.env").exists() && s.dir().join("data").exists());
+    assert!(s.alive("github"));
+}
+
+/// SANDCASTLE_GITHUB_STOP and SANDCASTLE_GITHUB_START, copied as stack-up
+/// prints them and run from another directory with a bare environment, stop
+/// the fake GitHub alone and start it again on the address stack.env records,
+/// serving the same demo/repos; serve, the data and stack.env stay, and
+/// stack-down finds the new process among the groups it stops. Meanwhile
+/// stack-up would restore the stand, not rebuild it.
+#[test]
+fn the_printed_github_stop_and_start_restart_the_fake_github_on_its_address_keeping_the_stand() {
+    let mut s = Stand::new();
+    s.spawn("serve", "exec sleep 60");
+    s.spawn("github", "exec sleep 60");
+    std::fs::write(s.dir().join("data/journal"), "kept").unwrap();
+    s.bin(r#"printf '%s\n' "$@" >"$0.$1"; echo "listening on ${*: -1}"; exec sleep 60"#);
+    let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
+    let copied = |key: &str| {
+        env.lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=")))
+            .unwrap()
+            .to_owned()
+    };
+    let run = |line: String| {
+        let out = Command::new("sh")
+            .args(["-c", &line])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{line}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+
+    run(copied("SANDCASTLE_GITHUB_STOP"));
+    assert!(!s.alive("github"));
+    assert!(s.alive("serve"));
+    let plan = s.up("ready() { false; }; stand_plan").1;
+    assert_eq!(plan, "restore", "the fake GitHub alone is gone");
+
+    run(copied("SANDCASTLE_GITHUB_START"));
+    assert!(s.alive("github") && s.alive("serve"));
+    let repos = std::path::Path::new(ROOT).canonicalize().unwrap();
+    let repos = repos.join("demo/repos");
+    let ran = std::fs::read_to_string(s.dir().join("bin/sandcastle.fake-github")).unwrap();
+    assert_eq!(
+        ran.lines().collect::<Vec<_>>(),
+        [
+            "fake-github",
+            "--repos",
+            repos.to_str().unwrap(),
+            "--client-id",
+            "Iv23.sandcastle-stand",
+            "--client-secret-file",
+            s.dir()
+                .join("data/github-app-client-secret")
+                .to_str()
+                .unwrap(),
+            "--listen",
+            "127.0.0.1:1"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir().join("data/journal")).unwrap(),
+        "kept"
+    );
+    assert_eq!(
+        std::fs::read_to_string(s.dir().join("stack.env")).unwrap(),
+        env
+    );
+    let id = std::fs::read_to_string(s.dir().join("github.id")).unwrap();
+    let pids = std::fs::read_to_string(s.dir().join("pids")).unwrap();
+    assert!(pids.ends_with(&id), "{id} in {pids}");
+}
+
+/// A registry double serving the OCI Distribution API's `GET
+/// /v2/<name>/manifests/<digest>`: 200 with the manifest for the one it
+/// holds, 404 for any other. Answers `n` requests, recording each request
+/// line, then ends.
+fn registry_double(holds: &'static str, n: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..n {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let first = first.trim_end().to_owned();
+            let path = format!("GET /v2/{holds} HTTP/1.1").replace('@', "/manifests/");
+            let (status, body) = if first == path {
+                (
+                    "200 OK",
+                    r#"{"mediaType":"application/vnd.oci.image.manifest.v1+json"}"#,
+                )
+            } else {
+                (
+                    "404 Not Found",
+                    r#"{"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#,
+                )
+            };
+            write!(
+                conn,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            seen.push(first);
+        }
+        seen
+    });
+    (port, served)
+}
+
+/// SANDCASTLE_REGISTRY_GET, copied as printed and run from another directory
+/// with a bare environment, asks the stand's registry for the manifest of the
+/// full reference an event names (the registry's address, the repository and
+/// the digest): it prints the manifest and succeeds when the registry has it,
+/// fails naming the status when not, and refuses a reference that is not one.
+#[test]
+fn the_printed_registry_get_asks_the_stands_registry_for_a_reference() {
+    const DIGEST: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let held: &'static str = Box::leak(format!("sandcastle/assets@{DIGEST}").into_boxed_str());
+    let (port, served) = registry_double(held, 2);
+    let s = Stand::new();
+    let registry = format!("127.0.0.1:{port}");
+    let (code, _, err) = s.lib(&format!(
+        r#"stack_env 4242 http://127.0.0.1:1 tok {registry} >"$STACK_DIR/stack.env""#
+    ));
+    assert_eq!(code, 0, "{err}");
+    let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
+    let copied = env
+        .lines()
+        .find_map(|l| l.strip_prefix("SANDCASTLE_REGISTRY_GET="))
+        .unwrap()
+        .to_owned();
+    let run = |reference: &str| {
+        let out = Command::new("sh")
+            .args(["-c", &format!("{copied} {reference}")])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (
+            out.status.code().unwrap(),
+            text(out.stdout),
+            text(out.stderr),
+        )
+    };
+
+    let (code, out, err) = run(&format!("{registry}/{held}"));
+    assert_eq!(code, 0, "{err}");
+    // the manifest's bytes exactly, so that they hash to the digest asked for
+    assert_eq!(
+        out,
+        r#"{"mediaType":"application/vnd.oci.image.manifest.v1+json"}"#
+    );
+    let other = format!("{registry}/sandcastle/assets@sha256:{}", "b".repeat(64));
+    let (code, _, err) = run(&other);
+    assert_eq!(code, 1);
+    assert!(err.contains("404"), "{err}");
+    assert_eq!(
+        served.join().unwrap(),
+        [
+            format!("GET /v2/sandcastle/assets/manifests/{DIGEST} HTTP/1.1"),
+            format!(
+                "GET /v2/sandcastle/assets/manifests/sha256:{} HTTP/1.1",
+                "b".repeat(64)
+            ),
+        ]
+    );
+    for bad in [
+        "",
+        "sandcastle/assets@sha256:{DIGEST} extra",
+        "sandcastle/assets",
+        "sandcastle/assets:latest",
+        "x@sha256:abc",
+    ] {
+        let bad = bad.replace("sha256:{DIGEST}", DIGEST);
+        assert_eq!(run(&bad).0, 2, "{bad}");
+    }
+}
+
+/// registry_up handles the registry's container with the docker the stand
+/// saved (bin/tools), never the caller's, and stops at the first docker
+/// command that fails: a failed volume create runs no container (docker would
+/// make an unlabelled volume for it), a failed run fails the start.
+#[test]
+fn registry_up_uses_the_saved_docker_and_stops_at_its_first_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let fake = |dir: &std::path::Path, script: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        let docker = dir.join("docker");
+        std::fs::write(&docker, format!("#!/usr/bin/env bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let saved = s.state.path().join("saved");
+    let caller = s.state.path().join("caller");
+    let log = s.state.path().join("docker.log");
+    // no container yet; the daemon picks port 5555
+    fake(
+        &saved,
+        r#"echo "$*" >>"$DOCKER_LOG"
+[[ "$*" != "$FAIL"* ]] || exit 1
+case "$1" in inspect) exit 1 ;; create) echo gate-id ;; port) echo 127.0.0.1:5555 ;; esac"#,
+    );
+    fake(&caller, r#"echo "caller $*" >>"$DOCKER_LOG"; exit 1"#);
+    let (code, _, err) = s.lib(&format!(
+        r#"export PATH={}:"$PATH"; stack_scripts"#,
+        saved.display()
+    ));
+    assert_eq!(code, 0, "{err}");
+    let up = |fail: &str| {
+        let _ = std::fs::remove_file(&log);
+        let (code, out, _) = s.lib(&format!(
+            r#"export PATH={}:"$PATH" DOCKER_LOG={} FAIL={fail:?}; registry_up"#,
+            caller.display(),
+            log.display()
+        ));
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        let calls: Vec<String> = calls
+            .lines()
+            .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        (code, out, calls)
+    };
+
+    let (code, out, calls) = up("none");
+    assert_eq!((code, out.as_str()), (0, "5555"));
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            // decided again and started under the registry gate, released after
+            "create --name",
+            "inspect -f",
+            "volume create",
+            "run -d",
+            "port sandcastle-registry-t",
+            "rm -f",
+            "run -d",
+            "rm -v",
+            "port sandcastle-registry-t"
+        ]
+    );
+    let (code, _, calls) = up("volume create");
+    assert_ne!(code, 0);
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            "create --name",
+            "inspect -f",
+            "volume create",
+            "rm -v"
+        ]
+    );
+    let (code, _, calls) = up("run");
+    assert_ne!(code, 0);
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            "create --name",
+            "inspect -f",
+            "volume create",
+            "run -d",
+            "rm -v"
+        ]
+    );
+}
+
+/// The registry gate: a stopped registry is started only by the holder of
+/// `<container>-gate`. While a reclamation holds it (dead or alive: its taker
+/// starts the registry), or a live stack-up, registry_up returns 3 and
+/// starts nothing; a gate a dead stack-up left is removed by its id and taken.
+/// A running registry is left as it is, without the gate.
+#[test]
+fn registry_up_starts_a_stopped_registry_only_holding_the_gate() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let bin = s.state.path().join("fake");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("docker"),
+        r#"#!/usr/bin/env bash
+echo "$*" >>"$DOCKER_LOG"
+case "$1 $3" in
+  "inspect {{.State.Running}}") echo "$RUNNING" ;;
+  "inspect {{.Id}}"*) [[ -z "$GATE" ]] || echo "$GATE" ;;
+  "inspect "*) [[ -n "$GATE" ]] ;;
+  "create "*) [[ -z "$GATE" ]] && echo mine ;;
+  "rm "*) echo "$2" ;;
+  "port "*) [[ -z "$STOPPED" ]] && echo 127.0.0.1:5555 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = s.state.path().join("docker.log");
+    let up_on = |running: &str, gate: &str, call: &str| {
+        let _ = std::fs::remove_file(&log);
+        let (code, out, _) = s.lib(&format!(
+            // the fake docker; a removed gate is gone for the next create
+            r#"export PATH={}:"$PATH" DOCKER_LOG={} RUNNING={running} GATE={gate:?}
+stand_docker() {{ if [[ "$1 $3" == "rm old-id" ]]; then GATE=""; fi; GATE="$GATE" docker "$@"; }}
+{call}"#,
+            bin.display(),
+            log.display()
+        ));
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        let calls: Vec<String> = calls
+            .lines()
+            .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        (code, out, calls)
+    };
+    let up = |running: &str, gate: &str| up_on(running, gate, "registry_up");
+    // running: no gate taken, nothing started
+    let (code, out, calls) = up("true", "");
+    assert_eq!((code, out.as_str()), (0, "5555"));
+    assert_eq!(calls, ["inspect -f", "port sandcastle-registry-t"]);
+    // a reclamation stops it right after the check, which clears its
+    // published port: the saved port (print, restore) is not looked up
+    let (code, out, calls) = up_on("true", "", "STOPPED=1 registry_up 4243");
+    assert_eq!((code, out.as_str()), (0, "4243"));
+    assert_eq!(calls, ["inspect -f"]);
+    // stopped by hand, no gate: started under the gate
+    let (code, _, calls) = up("false", "");
+    assert_eq!(code, 0);
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            "create --name",
+            "inspect -f",
+            "start sandcastle-registry-t",
+            "rm -v",
+            "port sandcastle-registry-t"
+        ]
+    );
+    // a reclamation holds it, even one whose holder is dead
+    for holder in ["1@1", "999999999@1"] {
+        let (code, out, calls) = up("false", &format!("rec-id reclaim {holder}"));
+        assert_eq!((code, out.as_str()), (3, ""));
+        assert_eq!(calls, ["inspect -f", "create --name", "inspect -f"]);
+    }
+    // a live stack-up holds it: here this test's process
+    let (code, me, _) = s.lib("proc_identity $PPID");
+    assert_eq!(code, 0);
+    assert!(me.starts_with(&format!("{}@", std::process::id())), "{me}");
+    let (code, _, calls) = up("false", &format!("live-id stack-up {me}"));
+    assert_eq!(code, 3);
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("rm") || c.starts_with("start"))
+    );
+    // a killed stack-up's gate is removed by its id, then taken
+    let (code, _, calls) = up("false", "old-id stack-up 999999999@1");
+    assert_eq!(code, 0);
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            "create --name",
+            "inspect -f",
+            "rm -v",
+            "create --name",
+            "inspect -f",
+            "start sandcastle-registry-t",
+            "rm -v",
+            "port sandcastle-registry-t"
+        ]
+    );
+}
+
+/// The stack-up gate is held by a worker that outlives a killed stack-up:
+/// with the parent killed while docker blocks in `start`, the gate stays
+/// held by a live holder (another stack-up leaves it alone), and the worker
+/// releases it by id once the start has returned.
+#[test]
+fn the_gate_outlives_a_stack_up_killed_during_the_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let bin = s.state.path().join("fake");
+    let d = s.state.path().join("d");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&d).unwrap();
+    for fifo in ["started", "go", "released"] {
+        assert!(
+            Command::new("mkfifo")
+                .arg(d.join(fifo))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    // the gate is a file naming its id, kind and holder; `start` blocks
+    std::fs::write(
+        bin.join("docker"),
+        r#"#!/usr/bin/env bash
+echo "$*" >>"$D/log"
+case "$1 $3" in
+  "inspect {{.State.Running}}") echo false ;;
+  "inspect {{.Id}}"*) [[ -f "$D/gate" ]] && cat "$D/gate" ;;
+  "inspect "*) [[ -f "$D/gate" ]] ;;
+  "create "*)
+    [[ ! -f "$D/gate" ]] || exit 1
+    for a; do [[ "$a" != sandcastle-gate-holder=* ]] || h="${a#*=}"; done
+    echo "mine stack-up $h" >"$D/gate" && echo mine ;;
+  "start "*) echo started >"$D/started" && read -r _ <"$D/go" ;;
+  "rm "*) rm "$D/gate" && echo released >"$D/released" ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (code, _, err) = s.lib(&format!(
+        r#"export PATH={}:"$PATH"; stack_scripts"#,
+        bin.display()
+    ));
+    assert_eq!(code, 0, "{err}");
+    let mut up = Command::new("bash")
+        .args(["-c", "source scripts/stack-lib.sh; registry_up 4243"])
+        .current_dir(ROOT)
+        .env("XDG_STATE_HOME", s.state.path())
+        .env("EPIC_ID", "t")
+        .env("D", &d)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::fs::read_to_string(d.join("started")).unwrap();
+    up.kill().unwrap();
+    up.wait().unwrap();
+
+    let gate = std::fs::read_to_string(d.join("gate")).unwrap();
+    let holder = gate.split_whitespace().nth(2).unwrap();
+    assert!(!holder.starts_with(&format!("{}@", up.id())), "{gate}");
+    let (code, _, _) = Command::new("bash")
+        .args(["-c", "source scripts/stack-lib.sh; registry_gate_take $$"])
+        .current_dir(ROOT)
+        .env("XDG_STATE_HOME", s.state.path())
+        .env("EPIC_ID", "t")
+        .env("D", &d)
+        .output()
+        .map(|o| (o.status.code().unwrap(), (), ()))
+        .unwrap();
+    assert_eq!(code, 3, "a live worker holds the gate");
+
+    std::fs::write(d.join("go"), "go\n").unwrap();
+    std::fs::read_to_string(d.join("released")).unwrap();
+    assert!(!d.join("gate").exists());
+    let log = std::fs::read_to_string(d.join("log")).unwrap();
+    assert!(log.lines().any(|l| l == "rm -v mine"), "{log}");
+}
+
+/// A stand stack-up would remove (the rebuild of a stand that does not
+/// answer, the teardown of a fresh start that failed) is removed only while
+/// stack-up holds the registry gate: while a reclamation holds it, nothing
+/// of the stand is removed and stack-up fails. With the gate free, it is
+/// taken before stack-down runs.
+#[test]
+fn a_held_gate_keeps_the_stand_from_its_teardown() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let bin = s.state.path().join("fake");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("docker"),
+        r#"#!/usr/bin/env bash
+echo "$*" >>"$DOCKER_LOG"
+case "$1" in
+  create) [[ -z "$GATE" ]] && echo mine || exit 1 ;;
+  inspect) [[ -n "$GATE" ]] && echo "$GATE" || exit 1 ;;
+  info) [[ -z "$NO_INFO" ]] || exit 1 ;; # stack-up goes no further than its teardown
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = s.state.path().join("docker.log");
+    let (code, _, err) = s.lib(&format!(
+        r#"export PATH={}:"$PATH"; stack_scripts"#,
+        bin.display()
+    ));
+    assert_eq!(code, 0, "{err}");
+    let calls = || {
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        calls
+            .lines()
+            .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect::<Vec<_>>()
+    };
+    let reclaim = "rec-id reclaim 1@1";
+
+    // rebuild: neither serve nor the fake GitHub of the saved stand answers
+    let out = Command::new("bash")
+        .arg("scripts/stack-up.sh")
+        .current_dir(ROOT)
+        .env("XDG_STATE_HOME", s.state.path())
+        .env("EPIC_ID", "t")
+        .env("DOCKER_LOG", &log)
+        .env("GATE", reclaim)
+        .env("NO_INFO", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("left as it is"), "{err}");
+    assert_eq!(calls(), ["create --name", "inspect -f"]);
+    assert!(s.dir().join("stack.env").exists());
+
+    // a fresh start that failed, with TEARDOWN set
+    let (code, _, err) = s.up(&format!(
+        r#"export GATE={reclaim:?} DOCKER_LOG={}; TEARDOWN=1; fail "it broke""#,
+        log.display()
+    ));
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(calls(), ["create --name", "inspect -f"]);
+    assert!(s.dir().join("stack.env").exists());
+
+    // the gate free: taken, then stack-down removes the stand (and the gate)
+    let (code, _, err) = s.up(&format!(
+        r#"export GATE= DOCKER_LOG={}; teardown"#,
+        log.display()
+    ));
+    assert_eq!(code, 0, "{err}");
+    let calls = calls();
+    assert_eq!(calls[..2], ["create --name", "info"]);
+    assert!(!s.dir().exists());
+}
+
+/// The printed registry-blob reads the registry's volume through the saved
+/// docker, read-only, with its own probe (run here by the docker double on a
+/// directory standing for the volume): stored with its bytes (0), not stored
+/// only for a confirmed missing file (1), a malformed digest (2), a volume
+/// that could not be read or a lookup that failed otherwise (3).
+#[test]
+fn the_printed_registry_blob_tells_whether_the_storage_holds_a_digest() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let bin = s.state.path().join("fake");
+    let volume = s.state.path().join("volume");
+    std::fs::create_dir_all(&bin).unwrap();
+    // docker run ... --entrypoint sh <image> -c <probe> sh <path>: the probe
+    // runs with the path under the volume's directory
+    std::fs::write(
+        bin.join("docker"),
+        r#"#!/usr/bin/env bash
+echo "$*" >>"$DOCKER_LOG"
+[[ -z "$BROKEN" ]] || exit 1
+exec sh -c "${@: -3:1}" sh "$VOLUME${@: -1}"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let blobs = volume.join("var/lib/registry/docker/registry/v2/blobs/sha256");
+    let hex = |p: &str| format!("{p}{}", "0".repeat(62));
+    // ab…: 42 bytes; ee…: empty; cd…: none; ef: a file where a directory is
+    for (p, size) in [("ab", 42), ("ee", 0)] {
+        std::fs::create_dir_all(blobs.join(p).join(hex(p))).unwrap();
+        std::fs::write(blobs.join(p).join(hex(p)).join("data"), vec![0; size]).unwrap();
+    }
+    std::fs::write(blobs.join("ef"), "").unwrap();
+    let log = s.state.path().join("docker.log");
+    let (code, _, err) = s.lib(&format!(
+        r#"export PATH={}:"$PATH"; stack_scripts"#,
+        bin.display()
+    ));
+    assert_eq!(code, 0, "{err}");
+    let blob = |arg: &str, broken: &str| {
+        let out = Command::new(s.dir().join("registry-blob"))
+            .arg(arg)
+            .env("DOCKER_LOG", &log)
+            .env("BROKEN", broken)
+            .env("VOLUME", &volume)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+        )
+    };
+    let d = |p: &str| format!("sha256:{}", hex(p));
+    assert_eq!(blob(&d("ab"), ""), (0, format!("{} stored 42\n", d("ab"))));
+    assert_eq!(blob(&d("ee"), ""), (0, format!("{} stored 0\n", d("ee"))));
+    assert_eq!(blob(&d("cd"), ""), (1, format!("{} not stored\n", d("cd"))));
+    assert_eq!(blob(&d("ef"), ""), (3, String::new()));
+    assert_eq!(blob("sha256:zz", "").0, 2);
+    assert_eq!(blob(&d("ab"), "1").0, 3);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.lines().all(|l| l.starts_with(
+            "run --rm --label sandcastle-instance=t --volumes-from sandcastle-registry-t:ro "
+        )),
+        "{calls}"
+    );
+}
+
+/// stack-down removes the instance's labelled containers and volumes (the
+/// registry's among them) on the daemon the stand saved (bin/tools), even
+/// when the caller's docker reaches another daemon that holds none of them,
+/// and when `docker context use` has since made another context current.
+#[test]
+fn stack_down_removes_the_registry_through_the_saved_docker() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let fake = |dir: &std::path::Path, script: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        let docker = dir.join("docker");
+        std::fs::write(&docker, format!("#!/usr/bin/env bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let saved = s.state.path().join("saved");
+    let caller = s.state.path().join("caller");
+    let log = s.state.path().join("docker.log");
+    // as docker does, DOCKER_CONTEXT or else the config's current context;
+    // only the context `stand` holds the instance's objects
+    fake(
+        &saved,
+        r#"ctx="${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOCKER_CONFIG/config.json")}"
+[[ "$1 $2" != "context show" ]] || { echo "$ctx"; exit; }
+echo "$ctx $*" >>"$DOCKER_LOG"
+[[ "$ctx" == stand ]] || exit 0
+case "$1 $2" in "ps -aq") printf '%s\n' registry-id gate-id collector-id ;; "volume ls") echo sandcastle-registry-t ;; esac"#,
+    );
+    // reachable, and holding nothing of the instance
+    fake(&caller, r#"echo "caller $*" >>"$DOCKER_LOG""#);
+    let conf = s.state.path().join("docker-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    let current = |ctx: &str| {
+        std::fs::write(
+            conf.join("config.json"),
+            format!(r#"{{"currentContext":"{ctx}"}}"#),
+        )
+        .unwrap()
+    };
+    current("stand");
+    let (code, _, err) = s.lib(&format!(
+        r#"unset DOCKER_HOST DOCKER_CONTEXT; export PATH={}:"$PATH" DOCKER_CONFIG={}; stack_scripts"#,
+        saved.display(),
+        conf.display()
+    ));
+    assert_eq!(code, 0, "{err}");
+    // `docker context use other` after the stand was made
+    current("other");
+
+    let out = Command::new("bash")
+        .arg("scripts/stack-down.sh")
+        .current_dir(ROOT)
+        .env("XDG_STATE_HOME", s.state.path())
+        .env("EPIC_ID", "t")
+        .env("DOCKER_LOG", &log)
+        .env(
+            "PATH",
+            format!("{}:{}", caller.display(), std::env::var("PATH").unwrap()),
+        )
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let calls: Vec<&str> = calls.lines().collect();
+    let label = "label=sandcastle-instance=t";
+    assert_eq!(
+        calls,
+        [
+            "stand info".to_owned(),
+            format!("stand ps -aq --filter {label}"),
+            // the registry, the registry gate and a collector, all labelled
+            // with the instance
+            "stand rm -fv registry-id gate-id collector-id".to_owned(),
+            format!("stand images -q --filter {label}"),
+            format!("stand volume ls -q --filter {label}"),
+            "stand volume rm -f sandcastle-registry-t".to_owned(),
+            format!("stand network ls -q --filter {label}"),
+        ]
+    );
+    assert!(!s.dir().exists());
+}
+
+/// A fresh serve starts as a restarted one does (serve_start, through
+/// bin/run): after `docker context use other`, its docker commands and the
+/// printed reconcile command still reach the context the stand was made in.
+#[test]
+fn a_fresh_serve_and_reconcile_keep_the_docker_context_of_the_stand() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let fake = s.state.path().join("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    // as docker does, DOCKER_CONTEXT or else the config's current context
+    std::fs::write(
+        fake.join("docker"),
+        r#"#!/usr/bin/env bash
+echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOCKER_CONFIG/config.json")}"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(fake.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let conf = s.state.path().join("docker-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    let current = |ctx: &str| {
+        let json = format!(r#"{{"currentContext":"{ctx}"}}"#);
+        std::fs::write(conf.join("config.json"), json).unwrap()
+    };
+    let shell = format!(
+        r#"unset DOCKER_HOST DOCKER_CONTEXT; export PATH={}:"$PATH" DOCKER_CONFIG={}"#,
+        fake.display(),
+        conf.display()
+    );
+    current("stand");
+    let (code, _, err) = s.lib(&format!("{shell}; stack_scripts"));
+    assert_eq!(code, 0, "{err}");
+    current("other");
+    s.bin(concat!(
+        r#"docker context show >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
+        r#"echo "listening on ${*: -1}"; exec sleep 60"#
+    ));
+
+    let (code, port, err) = s.up(&format!("{shell}; serve_fresh http://gh host reg:5000"));
+    assert_eq!(code, 0, "{err}");
+    assert!(port.parse::<u16>().is_ok(), "{port}");
+    let (code, _, err) = s.up(&format!(r#"{shell}; "$SANDCASTLE_RECONCILE""#));
+    assert_eq!(code, 0, "{err}");
+    let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
+    assert_eq!(ran("serve").unwrap(), "stand\n");
+    assert_eq!(ran("reconcile").unwrap(), "stand\n");
+    // stack-up starts serve no other way
+    let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
+    assert!(up.contains(r#"SERVE_PORT="$(serve_fresh "#), "{up}");
+    assert!(!up.contains("start serve"), "{up}");
+}
+
+/// With the built-in `default` context in effect (no `contexts/` under
+/// DOCKER_CONFIG; DOCKER_CONTEXT unset or `default`, DOCKER_HOST unset or
+/// set), the stand pins the daemon as DOCKER_HOST (the inspected endpoint, or
+/// the caller's DOCKER_HOST), never DOCKER_CONTEXT=default, which tofu's
+/// docker provider cannot look up and puts before DOCKER_HOST; after `docker
+/// context use other`, serve, reconcile and bin/tools still reach it.
+#[test]
+fn the_default_context_is_pinned_by_its_endpoint() {
+    let inspected = "unix:///var/run/docker.sock";
+    default_context_pinned_by_its_endpoint("unset DOCKER_HOST DOCKER_CONTEXT", inspected);
+    default_context_pinned_by_its_endpoint(
+        "unset DOCKER_HOST; export DOCKER_CONTEXT=default",
+        inspected,
+    );
+    default_context_pinned_by_its_endpoint(
+        "export DOCKER_HOST=unix:///run/explicit.sock DOCKER_CONTEXT=default",
+        "unix:///run/explicit.sock",
+    );
+}
+
+fn default_context_pinned_by_its_endpoint(select: &str, endpoint: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let fake = s.state.path().join("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    // as docker does: DOCKER_HOST, else DOCKER_CONTEXT, else the config's
+    // current context, else `default`
+    std::fs::write(
+        fake.join("docker"),
+        r#"#!/usr/bin/env bash
+ctx="${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOCKER_CONFIG/config.json" 2>/dev/null)}"
+case "$1 $2" in
+  "context show") echo "${ctx:-default}" ;;
+  "context inspect") [[ $3 == default ]] && echo unix:///var/run/docker.sock ;;
+  *) echo "${DOCKER_HOST:-context ${ctx:-default}}" ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(fake.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let conf = s.state.path().join("docker-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    let shell = format!(
+        r#"{select}; export PATH={}:"$PATH" DOCKER_CONFIG={}"#,
+        fake.display(),
+        conf.display()
+    );
+    let (code, _, err) = s.lib(&format!("{shell}; stack_scripts"));
+    assert_eq!(code, 0, "{err}");
+    for script in ["bin/run", "bin/tools"] {
+        let text = std::fs::read_to_string(s.dir().join(script)).unwrap();
+        assert!(!text.contains("DOCKER_CONTEXT="), "{script}: {text}");
+        assert!(
+            text.contains(&format!(" DOCKER_HOST={endpoint}")),
+            "{script}: {text}"
+        );
+    }
+    // `docker context use other` after the stand was made
+    std::fs::write(conf.join("config.json"), r#"{"currentContext":"other"}"#).unwrap();
+    s.bin(concat!(
+        r#"docker where >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
+        r#"echo "listening on ${*: -1}"; exec sleep 60"#
+    ));
+
+    let (code, port, err) = s.up(&format!("{shell}; serve_fresh http://gh host reg:5000"));
+    assert_eq!(code, 0, "{err}");
+    assert!(port.parse::<u16>().is_ok(), "{port}");
+    let (code, _, err) = s.up(&format!(r#"{shell}; "$SANDCASTLE_RECONCILE""#));
+    assert_eq!(code, 0, "{err}");
+    let (code, tools, err) = s.lib(&format!(r#"{shell}; "$STACK_DIR/bin/tools" docker where"#));
+    assert_eq!(code, 0, "{err}");
+    let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
+    assert_eq!(ran("serve").unwrap().trim(), endpoint);
+    assert_eq!(ran("reconcile").unwrap().trim(), endpoint);
+    assert_eq!(tools, endpoint);
+}
+
+/// The access_token the [`stand_double`] issues for demo-agent's GitHub token
+/// and for the code [`CODE`].
+const ISSUED: &str = "sandcastle-token-from-the-double";
+const CODE: &str = "the-code-of-the-double";
+/// The refresh token the double issues, and the one it refreshes.
+const REFRESHED: &str = "refresh-token-from-the-double";
+const REFRESH: &str = "the-refresh-token-of-the-double";
+
+/// One HTTP double in the roles of serve and the fake GitHub: 200 on `GET
+/// /v1/health` and `GET /repos/demo/hello`, 401 with the challenge on `POST
+/// /mcp`, and at `POST /oauth/token` the RFC 8693 answer for the fake
+/// GitHub's demo-agent token as subject_token, a pair for the code [`CODE`]
+/// or the refresh token [`REFRESH`], and an OAuth 400 for any other.
+/// Serves until the test ends, recording each request line and body.
+fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let allowed = sandcastle_local::fake_github::USERS[0].1;
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let (mut line, mut length) = (String::new(), 0);
+            while reader.read_line(&mut line).unwrap() > 2 {
+                let lower = line.to_ascii_lowercase();
+                if let Some(n) = lower.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body = String::from_utf8(body).unwrap();
+            let first = first.trim_end().to_owned();
+            let ok = r#"{"status":"ok"}"#.to_owned();
+            let (status, extra, answer) = match first.as_str() {
+                "GET /v1/health HTTP/1.1" | "GET /repos/demo/hello HTTP/1.1" => ("200 OK", "", ok),
+                "POST /mcp HTTP/1.1" => (
+                    "401 Unauthorized",
+                    "WWW-Authenticate: Bearer resource_metadata=\"x\"\r\n",
+                    String::new(),
+                ),
+                "POST /oauth/token HTTP/1.1"
+                    if body
+                        .split('&')
+                        .any(|f| f == format!("subject_token={allowed}")) =>
+                {
+                    let token = format!(
+                        r#"{{"access_token":"{ISSUED}","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}}"#
+                    );
+                    ("200 OK", "", token)
+                }
+                "POST /oauth/token HTTP/1.1"
+                    if body.split('&').any(|f| {
+                        f == format!("code={CODE}") || f == format!("refresh_token={REFRESH}")
+                    }) =>
+                {
+                    let token = format!(
+                        r#"{{"access_token":"{ISSUED}","expires_in":3600,"refresh_token":"{REFRESHED}","token_type":"Bearer"}}"#
+                    );
+                    ("200 OK", "", token)
+                }
+                "POST /oauth/token HTTP/1.1" if body.contains("grant_type=refresh_token") => (
+                    "400 Bad Request",
+                    "",
+                    r#"{"error":"invalid_grant","error_description":"no such refresh token"}"#
+                        .into(),
+                ),
+                "POST /oauth/token HTTP/1.1" if body.contains("grant_type=authorization_code") => (
+                    "400 Bad Request",
+                    "",
+                    r#"{"error":"invalid_grant","error_description":"no such code"}"#.into(),
+                ),
+                "POST /oauth/token HTTP/1.1" => (
+                    "400 Bad Request",
+                    "",
+                    r#"{"error":"invalid_request","error_description":"no allowed account"}"#
+                        .into(),
+                ),
+                _ => ("404 Not Found", "", String::new()),
+            };
+            let _ = write!(
+                conn,
+                "HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+            record.lock().unwrap().push(format!("{first} {body}"));
+        }
+    });
+    (port, seen)
+}
+
+/// The value of `key` in the stand's stack.env, as printed.
+fn printed(s: &Stand, key: &str) -> String {
+    let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
+    env.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("{key} in {env}"))
+        .to_owned()
+}
+
+/// A fresh start's serve listens on the port its config.yaml names as
+/// public_url, the URL stack_env prints.
+#[test]
+fn the_listen_address_the_public_url_and_the_printed_instance_url_agree() {
+    let s = Stand::new();
+    s.bin(r#"printf '%s\n' "$@" >"$0.$1"; echo "listening on ${*: -1}"; exec sleep 60"#);
+    let (code, port, err) = s.up("serve_fresh http://127.0.0.1:1 host reg:5000");
+    assert_eq!(code, 0, "{err}");
+    let url = format!("http://127.0.0.1:{port}");
+    let config = std::fs::read_to_string(s.dir().join("config.yaml")).unwrap();
+    let config = sandcastle_core::config::Config::from_yaml(&config).unwrap();
+    assert_eq!(config.public_url, url);
+    let ran = std::fs::read_to_string(s.dir().join("bin/sandcastle.serve")).unwrap();
+    assert!(
+        ran.ends_with(&format!("--listen\n127.0.0.1:{port}\n")),
+        "{ran}"
+    );
+    let (_, env, _) = s.lib(&format!("stack_env {port} http://gh tok reg:5000"));
+    assert!(
+        env.lines().any(|l| l == format!("SANDCASTLE_URL={url}")),
+        "{env}"
+    );
+    assert!(
+        env.lines()
+            .any(|l| l == format!("SANDCASTLE_MCP_URL={url}/mcp")),
+        "{env}"
+    );
+    assert!(
+        env.lines()
+            .any(|l| l == format!("SANDCASTLE_REST_URL={url}/v1")),
+        "{env}"
+    );
+}
+
+/// SANDCASTLE_EXCHANGE, copied as printed and run from another directory in an
+/// empty environment, sends an RFC 8693 exchange of the GitHub token it is
+/// given and prints the access_token alone; an OAuth error makes it fail
+/// printing no token. The printed GitHub tokens are the fake GitHub's.
+#[test]
+fn the_printed_exchange_command_prints_a_fresh_token_or_fails_printing_none() {
+    let (port, seen) = stand_double();
+    let s = Stand::with(port, "http://127.0.0.1:1");
+    let [(_, allowed), (_, denied)] = sandcastle_local::fake_github::USERS;
+    assert_eq!(printed(&s, "SANDCASTLE_GITHUB_TOKEN"), allowed);
+    assert_eq!(printed(&s, "SANDCASTLE_GITHUB_TOKEN_DENIED"), denied);
+    let command = printed(&s, "SANDCASTLE_EXCHANGE");
+    let run = |token: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{command} {token}")])
+            .current_dir("/")
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    let out = run(allowed);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{ISSUED}\n")
+    );
+    let sent = seen.lock().unwrap().last().unwrap().clone();
+    let (line, form) = sent.split_once(" HTTP/1.1 ").unwrap();
+    assert_eq!(line, "POST /oauth/token");
+    let mut fields: Vec<&str> = form.split('&').collect();
+    fields.sort();
+    assert_eq!(
+        fields,
+        [
+            "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange".to_owned(),
+            format!("subject_token={allowed}"),
+            "subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token".into(),
+        ]
+    );
+    let out = run(denied);
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("400") && stderr.contains("invalid_request"),
+        "{stderr}"
+    );
+}
+
+/// A fresh start prints the token it got by exchange of demo-agent's GitHub
+/// token, judging the stand ready without any token.
+#[test]
+fn the_fresh_start_prints_the_token_of_its_exchange() {
+    let (port, seen) = stand_double();
+    let s = Stand::new();
+    let (code, env, err) = s.up(&format!(
+        "fresh_env {port} http://127.0.0.1:{port} reg:5000"
+    ));
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        env.lines()
+            .any(|l| l == format!("SANDCASTLE_TOKEN={ISSUED}")),
+        "{env}"
+    );
+    let allowed = sandcastle_local::fake_github::USERS[0].1;
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|r| r.starts_with("POST /oauth/token") && r.contains(allowed)),
+        "{seen:?}"
+    );
+    // the readiness checks sent no token
+    assert!(
+        seen.iter()
+            .all(|r| r.starts_with("POST /oauth/token") || !r.contains("Bearer")),
+        "{seen:?}"
+    );
+}
+
+/// Whether the stand lives is judged without the printed token: serve's
+/// health and /mcp's 401 challenge make it print or restore, never rebuild,
+/// and a restart of a dead serve succeeds on them; with the fake GitHub gone
+/// it does not print.
+#[test]
+fn the_stand_lives_on_health_and_the_challenge_whatever_the_printed_token() {
+    let (port, _) = stand_double();
+    let mut s = Stand::with(port, &format!("http://127.0.0.1:{port}"));
+    s.spawn("github", "exec sleep 60");
+    let serve = s.spawn("serve", "exec sleep 60");
+    assert_eq!(s.up("stand_plan").1, "print");
+    s.kill_leader(serve);
+    s.reap(serve);
+    assert_ne!(s.up("stand_plan").1, "rebuild");
+    s.bin(r#"echo "listening on ${*: -1}"; exec sleep 60"#);
+    let (code, _, err) = s.up("restart_serve");
+    assert_eq!(code, 0, "{err}");
+    assert!(s.alive("serve"));
+
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let github = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let mut s = Stand::with(port, &github);
+    s.spawn("serve", "exec sleep 60");
+    assert_ne!(s.up("stand_plan").1, "print");
+}
+
+/// The value of `key` in the stand's stack.env, as `eval` gives it.
+fn evaluated(s: &Stand, key: &str) -> String {
+    let (code, value, err) = s.lib(&format!(
+        r#"source "$STACK_DIR/stack.env"; printf %s "${key}""#
+    ));
+    assert_eq!(code, 0, "{err}");
+    value
+}
+
+/// SANDCASTLE_AUTHORIZE_URL is the demo client's request with a fixed
+/// state and the challenge of the printed verifier, its redirect URI the
+/// fake GitHub's demo page, and SANDCASTLE_DOCUMENT_AUTHORIZE_URL the same
+/// for the document client, whose id is the URL of its document at the fake
+/// GitHub; SANDCASTLE_REDEEM, copied as printed and run in an empty
+/// environment, redeems the code it is given with the client's id (by
+/// default demo-client), the redirect URI and the verifier and prints the
+/// access and refresh token, or fails printing none.
+#[test]
+fn the_printed_authorization_urls_and_redeem_command_are_the_demo_clients() {
+    use std::collections::BTreeMap;
+    let (port, seen) = stand_double();
+    let s = Stand::with(port, "http://127.0.0.1:1");
+    let verifier = evaluated(&s, "SANDCASTLE_CODE_VERIFIER");
+    assert!(
+        sandcastle_core::pkce::valid_verifier(&verifier),
+        "{verifier}"
+    );
+    assert_ne!(
+        evaluated(&Stand::new(), "SANDCASTLE_CODE_VERIFIER"),
+        verifier
+    );
+    let document = evaluated(&s, "SANDCASTLE_DOCUMENT_CLIENT");
+    assert_eq!(
+        document,
+        format!(
+            "http://127.0.0.1:1{}",
+            sandcastle_local::fake_github::DEMO_DOCUMENT
+        )
+    );
+    let challenge = sandcastle_core::pkce::s256(&verifier);
+    for (key, client) in [
+        ("SANDCASTLE_AUTHORIZE_URL", "demo-client"),
+        ("SANDCASTLE_DOCUMENT_AUTHORIZE_URL", document.as_str()),
+    ] {
+        let printed_url = printed(&s, key);
+        let url = url::Url::parse(printed_url.trim_matches('\'')).unwrap();
+        assert_eq!(evaluated(&s, key), url.as_str());
+        assert_eq!(
+            url.as_str().split('?').next().unwrap(),
+            format!("http://127.0.0.1:{port}/authorize")
+        );
+        let params: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+        let expected = [
+            ("client_id", client),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+            ("redirect_uri", "http://127.0.0.1:1/demo/callback"),
+            ("response_type", "code"),
+            ("state", "demo-state"),
+        ];
+        let expected: BTreeMap<String, String> = expected
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(params, expected, "{key}");
+    }
+
+    let command = printed(&s, "SANDCASTLE_REDEEM");
+    let run = |args: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{command} {args}")])
+            .current_dir("/")
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    for (args, client) in [
+        (CODE.to_owned(), "demo-client"),
+        (
+            format!("{CODE} {document}"),
+            "http%3A%2F%2F127.0.0.1%3A1%2Fclients%2Fdemo.json",
+        ),
+    ] {
+        let out = run(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("access_token={ISSUED}\nrefresh_token={REFRESHED}\n")
+        );
+        let sent = seen.lock().unwrap().last().unwrap().clone();
+        let (line, form) = sent.split_once(" HTTP/1.1 ").unwrap();
+        assert_eq!(line, "POST /oauth/token");
+        let mut fields: Vec<&str> = form.split('&').collect();
+        fields.sort();
+        assert_eq!(
+            fields,
+            [
+                format!("client_id={client}"),
+                format!("code={CODE}"),
+                format!("code_verifier={verifier}"),
+                "grant_type=authorization_code".into(),
+                "redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2Fdemo%2Fcallback".into(),
+            ]
+        );
+    }
+    let out = run("not-a-code-of-the-double");
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("redeem: invalid_grant (400"), "{stderr}");
+}
+
+/// SANDCASTLE_REFRESH, copied as printed and run in an empty environment,
+/// refreshes with the token and the client's id it is given (by default
+/// demo-client) and prints the new pair; on an OAuth error it prints the
+/// error's code and no token, and fails.
+#[test]
+fn the_printed_refresh_command_prints_the_new_pair_or_the_error() {
+    let (port, seen) = stand_double();
+    let s = Stand::with(port, "http://127.0.0.1:1");
+    let command = printed(&s, "SANDCASTLE_REFRESH");
+    let run = |args: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{command} {args}")])
+            .current_dir("/")
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    for (args, client) in [
+        (REFRESH.to_owned(), "demo-client"),
+        (
+            format!("{REFRESH} http://127.0.0.1:1/clients/demo.json"),
+            "http%3A%2F%2F127.0.0.1%3A1%2Fclients%2Fdemo.json",
+        ),
+    ] {
+        let out = run(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("access_token={ISSUED}\nrefresh_token={REFRESHED}\n")
+        );
+        let sent = seen.lock().unwrap().last().unwrap().clone();
+        let (_, form) = sent.split_once(" HTTP/1.1 ").unwrap();
+        let mut fields: Vec<&str> = form.split('&').collect();
+        fields.sort();
+        assert_eq!(
+            fields,
+            [
+                format!("client_id={client}"),
+                "grant_type=refresh_token".into(),
+                format!("refresh_token={REFRESH}"),
+            ]
+        );
+    }
+    let out = run("a-used-refresh-token");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("refresh: invalid_grant (400"), "{stderr}");
+    assert_eq!(run("").status.code(), Some(2));
+}
+
+/// The config names the App's client id and GitHub's web base, both the fake
+/// GitHub's, and the two pre-registered clients with the demo page as their
+/// redirect URI.
+#[test]
+fn the_config_names_the_app_and_the_two_demo_clients() {
+    let c = config(&[]);
+    assert_eq!(c.github.client_id.as_deref(), Some("Iv23.sandcastle-stand"));
+    assert_eq!(c.github.web.as_deref(), Some("http://gh"));
+    let clients: Vec<(&str, &[String])> = c
+        .clients
+        .iter()
+        .map(|c| (c.id.as_str(), c.redirect_uris.as_slice()))
+        .collect();
+    let page = ["http://gh/demo/callback".to_owned()];
+    assert_eq!(
+        clients,
+        [("demo-client", &page[..]), ("demo-other-client", &page[..])]
+    );
+    // the document client's id is a plain http URL of the fake GitHub
+    assert!(c.allow_http_client_ids);
+}
+
+/// The App's client secret is made once, readable only by its owner, in the
+/// secret area of serve's data directory; the fake GitHub is given its file
+/// at a fresh start (before serve), at github-start and at a restore, and the
+/// secret is in no output, not in config.yaml or stack.env, and not in
+/// serve's environment.
+#[test]
+fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Stand::new();
+    let mut outputs = Vec::new();
+    let mut run = |s: &Stand, script: &str| {
+        let (code, out, err) = s.up(script);
+        assert_eq!(code, 0, "{script}: {err}");
+        outputs.push(format!("{out}\n{err}"));
+    };
+    run(&s, "app_secret");
+    let file = s.dir().join("data/github-app-client-secret");
+    let secret = std::fs::read_to_string(&file).unwrap();
+    assert!(secret.len() >= 32, "{secret:?}");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    run(&s, "app_secret");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), secret);
+
+    s.bin(concat!(
+        r#"cmd=$1; env >"$0.env.$cmd"; "#,
+        r#"for ((i = 1; i < $#; i++)); do j=$((i + 1)); [[ ${!i} != --client-secret-file ]] || cat "${!j}" >>"$0.given"; done; "#,
+        r#"echo "listening on ${*: -1}"; exec sleep 60"#
+    ));
+    let given_file = s.dir().join("bin/sandcastle.given");
+    let given = || std::fs::read_to_string(&given_file).unwrap();
+    // the fresh start: the secret first, then the fake GitHub, then serve
+    run(&s, "github_launch 127.0.0.1:0");
+    assert_eq!(given(), secret);
+    let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
+    let at = |line: &str| up.find(line).unwrap_or_else(|| panic!("{line}"));
+    assert!(at("app_secret ||") < at("github_launch 127.0.0.1:0"));
+    assert!(at("github_launch 127.0.0.1:0") < at("serve_fresh "));
+    // github-start, and the restore of a stand whose fake GitHub is gone
+    run(&s, "github_stop; github_start");
+    assert_eq!(given(), secret.repeat(2));
+    s.spawn("serve", "exec sleep 60");
+    run(&s, "github_stop; restore");
+    assert_eq!(given(), secret.repeat(3));
+    // serve, fresh: neither its config nor its environment has the secret
+    run(&s, "serve_fresh http://127.0.0.1:1 host reg:5000");
+    let serve_env = std::fs::read_to_string(s.dir().join("bin/sandcastle.env.serve")).unwrap();
+    let config = std::fs::read_to_string(s.dir().join("config.yaml")).unwrap();
+    let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
+    for (what, text) in [
+        ("serve's environment", &serve_env),
+        ("config.yaml", &config),
+        ("stack.env", &env),
+    ]
+    .into_iter()
+    .chain(outputs.iter().map(|o| ("an output", o)))
+    {
+        assert!(!text.contains(&secret), "{what}");
+    }
+    assert!(
+        config.contains("client_id: \"Iv23.sandcastle-stand\""),
+        "{config}"
+    );
+}
+
+/// The header of stack-up.sh names the browser flow's printed values, the
+/// second client, the leak search's places and prefixes and the secret's
+/// file; its commands that take demo-agent out of `allow` and put it back
+/// do so on the config.yaml stack_config writes.
+#[test]
+fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_leaks() {
+    use sandcastle_local::fake_github::{CODE_PREFIX, TOKEN_PREFIX};
+    let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
+    let header: Vec<&str> = up
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with('#'))
+        .collect();
+    let text = header.join("\n");
+    for needed in [
+        "SANDCASTLE_AUTHORIZE_URL",
+        "SANDCASTLE_CODE_VERIFIER",
+        "SANDCASTLE_REDEEM",
+        "SANDCASTLE_REFRESH",
+        "SANDCASTLE_DOCUMENT_CLIENT",
+        "SANDCASTLE_DOCUMENT_AUTHORIZE_URL",
+        "http://127.0.0.1:1/clients/demo.json",
+        "refresh/",
+        "demo-client",
+        "demo-other-client",
+        "/demo/callback",
+        "logs/serve.log",
+        "data/store",
+        "$SANDCASTLE_DATA_DIR/data/github-app-client-secret",
+        CODE_PREFIX,
+        TOKEN_PREFIX,
+    ] {
+        assert!(text.contains(needed), "{needed} in the header");
+    }
+    for (path, _) in sandcastle_local::fake_github::WRONG_DOCUMENTS {
+        let url = format!("$SANDCASTLE_GITHUB_URL{path}");
+        assert!(text.contains(&url), "{url} in the header");
+    }
+    let seds: Vec<&str> = header
+        .iter()
+        .filter_map(|l| l.strip_prefix("#   sed -i "))
+        .collect();
+    assert_eq!(seds.len(), 2, "{text}");
+    let dir = tempfile::tempdir().unwrap();
+    let (code, yaml) = lib(Some("a"), "stack_config 1 http://gh host reg:5000");
+    assert_eq!(code, 0);
+    std::fs::write(dir.path().join("config.yaml"), yaml).unwrap();
+    let allow = |sed: &str| {
+        let out = Command::new("bash")
+            .args(["-c", &format!("sed -i {sed}")])
+            .env("SANDCASTLE_DATA_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{sed}");
+        let text = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+        sandcastle_core::config::Config::from_yaml(&text)
+            .unwrap()
+            .allow
+    };
+    assert!(allow(seds[0]).is_empty());
+    assert_eq!(allow(seds[1]), ["demo-agent"]);
+}

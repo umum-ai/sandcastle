@@ -1,0 +1,297 @@
+//! The real GitHub client against the fake GitHub's handler, served inside
+//! the test process.
+
+use std::path::{Path, PathBuf};
+
+use sandcastle_core::providers::GitHub;
+use sandcastle_github::HttpGitHub;
+use sandcastle_local::fake_github::{Repos, router};
+
+async fn fake() -> HttpGitHub {
+    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+    let app = router(Repos::load(&repos).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    HttpGitHub::new(&base)
+}
+
+fn read(dir: &Path, file: &str) -> String {
+    std::fs::read_to_string(dir.join(file)).unwrap()
+}
+
+#[tokio::test]
+async fn resolves_refs_and_fetches_trees_at_a_sha() {
+    let github = fake().await;
+    assert_eq!(github.default_branch("demo/hello").await.unwrap(), "main");
+    let main = github.resolve("demo/hello", "main").await.unwrap().unwrap();
+    let feature = github
+        .resolve("demo/hello", "feature")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(main, feature);
+    assert_eq!(main.len(), 40);
+    assert_eq!(
+        github.resolve("demo/hello", &feature).await.unwrap(),
+        Some(feature.clone())
+    );
+    assert_eq!(github.resolve("demo/hello", "nope").await.unwrap(), None);
+    // a ref is one path segment: no suffix can turn it into a query, a
+    // fragment or another path that resolves
+    for bad in [
+        "main?typo",
+        "main#x",
+        "main/x",
+        "../hello/commits/main",
+        "%6Dain",
+        "..",
+        ".",
+    ] {
+        assert_eq!(
+            github.resolve("demo/hello", bad).await.unwrap(),
+            None,
+            "{bad}"
+        );
+    }
+    assert_eq!(github.resolve("demo/nope", "main").await.unwrap(), None);
+
+    for (sha, greeting) in [(&main, "hello from main"), (&feature, "hello from feature")] {
+        let dir = tempfile::tempdir().unwrap();
+        github.fetch("demo/hello", sha, dir.path()).await.unwrap();
+        assert_eq!(read(dir.path(), "greeting.txt").trim(), greeting);
+        assert!(read(dir.path(), "Dockerfile").contains("SANDCASTLE_SHA"));
+    }
+
+    // hello's main and feature carry the migration its job runs
+    for sha in [&main, &feature] {
+        let dir = tempfile::tempdir().unwrap();
+        github.fetch("demo/hello", sha, dir.path()).await.unwrap();
+        assert!(read(dir.path(), "Dockerfile").contains("COPY migrate.sh"));
+        assert!(read(dir.path(), "migrate.sh").contains("applied"));
+        // its exec bit kept from the tree to the fetched file
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |f: &str| {
+            std::fs::metadata(dir.path().join(f))
+                .unwrap()
+                .permissions()
+                .mode()
+        };
+        assert_eq!(mode("migrate.sh") & 0o111, 0o111);
+        assert_eq!(mode("greeting.txt") & 0o111, 0);
+    }
+
+    // a fresh slow ref, resolved and fetched by its SHA from the running fake
+    let slow = github
+        .resolve("demo/hello", "slow-build-q7")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        slow,
+        github
+            .resolve("demo/hello", "slow-build")
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    github.fetch("demo/hello", &slow, dir.path()).await.unwrap();
+    assert_eq!(
+        read(dir.path(), "greeting.txt"),
+        "hello from slow-build-q7\n"
+    );
+
+    // a ref that fails at each step, each distinct from main and the others
+    let mut shas = vec![main.clone(), feature.clone()];
+    for (repo, branch) in [
+        ("demo/hello", "broken-build"),
+        ("demo/hello", "broken-apply"),
+        ("demo/hello", "broken-migrate"),
+        ("demo/web", "broken"),
+    ] {
+        let sha = github.resolve(repo, branch).await.unwrap();
+        let sha = sha.unwrap_or_else(|| panic!("{repo} has no {branch}"));
+        assert!(!shas.contains(&sha), "{repo}@{branch}");
+        shas.push(sha);
+    }
+    let web_main = github.resolve("demo/web", "main").await.unwrap().unwrap();
+    assert!(!shas.contains(&web_main));
+
+    assert_eq!(github.default_branch("demo/infra").await.unwrap(), "main");
+    let infra = github.resolve("demo/infra", "main").await.unwrap().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    github
+        .fetch("demo/infra", &infra, dir.path())
+        .await
+        .unwrap();
+    let stack = read(dir.path(), "stack/main.tf");
+    assert!(stack.contains(r#"output "sandcastle""#));
+    assert!(stack.contains("migrate = [docker_container.hello_migrate.name]"));
+
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        github
+            .fetch("demo/hello", &"0".repeat(40), dir.path())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn user_names_the_account_of_each_demo_token_and_reports_a_refusal() {
+    use sandcastle_local::fake_github::USERS;
+    let github = fake().await;
+    for (login, token) in USERS {
+        assert_eq!(github.user(token).await.unwrap().as_deref(), Some(login));
+    }
+    assert_eq!(github.user("gho_not_a_demo_token").await.unwrap(), None);
+    // a GitHub that does not answer is an error, which never names the token
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone = HttpGitHub::new(&format!("http://{}", listener.local_addr().unwrap()));
+    drop(listener);
+    let error = format!("{:#}", gone.user(USERS[0].1).await.unwrap_err());
+    assert!(error.contains("/user"), "{error}");
+    assert!(!error.contains(USERS[0].1), "{error}");
+}
+
+const CLIENT_ID: &str = "Iv23.stand-app";
+const SECRET: &str = "the-stand-apps-client-secret-42";
+const CALLBACK: &str = "http://127.0.0.1:9/oauth/callback";
+const VERIFIER: &str = "a-verifier-of-sandcastle-0123456789-abcdefghij";
+
+/// The fake GitHub with its App, served in the test process: its base URL.
+async fn fake_with_app() -> String {
+    use sandcastle_local::fake_github::{App, router_with_app};
+    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+    let app = App {
+        client_id: CLIENT_ID.into(),
+        client_secret: SECRET.into(),
+    };
+    let router = router_with_app(Repos::load(&repos).unwrap(), Some(app));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    base
+}
+
+/// A browser at the user authorization `url` that signs in as `login`: the
+/// code GitHub sends it back with, after checking the state.
+async fn sign_in(url: &str, login: &str) -> String {
+    let browser = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let page = browser.get(url).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(page.text().await.unwrap().contains(login));
+    let url = reqwest::Url::parse(url).unwrap();
+    let mut fields: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    fields.push(("login".into(), login.into()));
+    let mut action = url.clone();
+    action.set_query(None);
+    let back = browser.post(action).form(&fields).send().await.unwrap();
+    assert_eq!(back.status(), 302);
+    let location = reqwest::Url::parse(back.headers()["location"].to_str().unwrap()).unwrap();
+    assert!(location.as_str().starts_with(CALLBACK), "{location}");
+    let params: std::collections::HashMap<_, _> = location.query_pairs().into_owned().collect();
+    assert_eq!(params["state"], "st");
+    params["code"].clone()
+}
+
+#[tokio::test]
+async fn the_user_authorization_gives_a_code_that_the_app_exchanges_once_for_a_user_token() {
+    use sandcastle_core::pkce::s256;
+    let base = fake_with_app().await;
+    let github = HttpGitHub::new(&base).with_app(&base, CLIENT_ID, SECRET);
+    let url = github
+        .authorize_url("st", &s256(VERIFIER), CALLBACK)
+        .unwrap();
+    let parsed = reqwest::Url::parse(&url).unwrap();
+    assert_eq!(parsed.path(), "/login/oauth/authorize");
+    let params: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+    assert_eq!(params["client_id"], CLIENT_ID);
+    assert_eq!(params["redirect_uri"], CALLBACK);
+    assert_eq!(params["code_challenge"], s256(VERIFIER));
+    assert_eq!(params["code_challenge_method"], "S256");
+
+    let code = sign_in(&url, "demo-agent").await;
+    assert!(code.starts_with("fakecode_"), "{code}");
+    let token = github
+        .exchange_code(&code, VERIFIER, CALLBACK)
+        .await
+        .unwrap();
+    assert!(token.starts_with("ghu_"), "{token}");
+    assert_eq!(
+        github.user(&token).await.unwrap().as_deref(),
+        Some("demo-agent")
+    );
+    // a code is redeemed once
+    let error = format!(
+        "{:#}",
+        github
+            .exchange_code(&code, VERIFIER, CALLBACK)
+            .await
+            .unwrap_err()
+    );
+    assert!(error.contains("bad_verification_code"), "{error}");
+
+    // GitHub's 200 with an error: a code it never issued, a wrong verifier,
+    // another redirect_uri, a wrong secret; no error shows a secret or a code
+    let wrong_secret = HttpGitHub::new(&base).with_app(&base, CLIENT_ID, "not-the-secret");
+    for (github, code, verifier, redirect, error) in [
+        (
+            &github,
+            "fakecode_never_issued".to_owned(),
+            VERIFIER,
+            CALLBACK,
+            "bad_verification_code",
+        ),
+        (
+            &github,
+            sign_in(&url, "demo-outsider").await,
+            "another-verifier-0123456789-abcdefghijklmn",
+            CALLBACK,
+            "bad_verification_code",
+        ),
+        (
+            &github,
+            sign_in(&url, "demo-agent").await,
+            VERIFIER,
+            "http://127.0.0.1:9/other",
+            "redirect_uri_mismatch",
+        ),
+        (
+            &wrong_secret,
+            sign_in(&url, "demo-agent").await,
+            VERIFIER,
+            CALLBACK,
+            "incorrect_client_credentials",
+        ),
+    ] {
+        let message = format!(
+            "{:#}",
+            github
+                .exchange_code(&code, verifier, redirect)
+                .await
+                .unwrap_err()
+        );
+        assert!(message.contains(error), "{message}");
+        for hidden in [code.as_str(), verifier, SECRET, "not-the-secret"] {
+            assert!(!message.contains(hidden), "{message}");
+        }
+    }
+    // without an App there is no user authorization
+    let plain = HttpGitHub::new(&base);
+    assert!(
+        plain
+            .authorize_url("st", &s256(VERIFIER), CALLBACK)
+            .is_err()
+    );
+    assert!(
+        plain
+            .exchange_code("fakecode_x", VERIFIER, CALLBACK)
+            .await
+            .is_err()
+    );
+}

@@ -1,0 +1,22 @@
+[package]
+name = "sandcastle-github"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sandcastle-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+flate2.workspace = true
+reqwest = { workspace = true, features = ["form"] }
+serde_json.workspace = true
+tar.workspace = true
+
+[dev-dependencies]
+sandcastle-local.workspace = true
+axum.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
