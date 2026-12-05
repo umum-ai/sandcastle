@@ -120,24 +120,33 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   conditional on the record still being at the mark's generation (no hold
   landed since), the record is set *deleting*, naming its remover (the
   `serve` or `sandcastle reconcile` process, so a later pass can tell it is
-  dead, as the reconciler tells a dead execution) — the point of no
+  dead, as the reconciler tells a dead execution) and when — the point of no
   return; the registry delete by digest (an answer that the manifest is
-  absent counts as done); the delete of the record, conditional on its
-  generation, by which the pass that wins writes the removal's one line. A
+  absent counts as done; one that fails or does not answer leaves the
+  record *deleting* for a later pass); the delete of the record, conditional
+  on its generation, by which the pass that wins writes the removal's one
+  line (a crash between that delete and the line loses the line, not the
+  safety). A
   hold that lands before *deleting* makes the removal lose: the mark is
   dropped and the artifact stays (an entry already deleted only makes the
-  next build of its key a miss). A *deleting* record is finished only by
-  its remover, or, once that process is dead, by a later pass that takes
-  it up with a write conditional on its generation that names itself as
-  remover; never by a holder and never by elapsed time alone. No hold lands
-  on a *deleting* record: a holder that meets one waits (within the wait
-  limit of a claim, past which its step fails naming the digest) until the
+  next build of its key a miss). A hit on an entry generation the mark
+  names takes the asset as absent, as for images: it claims its key over
+  the entry and builds. A *deleting* record is finished only by its
+  remover, or by a later pass that takes it up with a write conditional on
+  its generation naming itself as remover, and only once the remover is
+  confirmed dead (a probe that cannot tell counts as alive) and the record
+  has been *deleting* for more than one `limits.expiry_interval` (so a
+  request the dead remover already sent has long been answered); never by
+  a holder. No hold lands on a *deleting* record: a holder that meets one
+  waits, polling on the clock as a waiter on a live claim does, until the
   record is gone. Every hold of an asset is followed by a check that the
   digest is in the registry, before the holder writes its `builds/<key>`
   entry or its journal: a build that finds it absent pushes its export
   again, a hit, a waiter or a recovered attempt (none has an export) takes
   it as a miss and builds, and a replay (which holds the record its pending
-  bundle pins, bound to no entry) fails its step naming the digest. With
+  bundle pins, bound to no entry) fails its step naming the digest. A
+  check the registry does not answer fails the step naming the full
+  reference; it is never taken as absent. With
   the hold landed, no removal can reach *deleting* on that record, so what
   the check saw stays. The line names the full reference
   `<registry>/<repository>@<digest>` and the last holder.
