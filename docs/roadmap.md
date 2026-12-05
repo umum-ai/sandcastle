@@ -107,9 +107,14 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 - MCP sessions are lost when `serve` restarts (clients initialize again);
   one unreproduced `wait_staging` hang: watched.
 - Tokens: HS256, one hour, no key rotation, no single-token revocation, no
-  scopes; `allow` re-checked on every call. Pending authorizations and codes
-  live in `serve`'s memory: a restart loses them. A repeated `stack-up`
-  prints its saved token, which may have expired.
+  scopes; `allow` re-checked on every call. Refresh tokens (30 days, rotated
+  on use, kept in the Store as a hash) have no revocation of a family when a
+  used one is presented again, no absolute session lifetime, and expired
+  ones never presented stay in the Store. Pending authorizations and codes
+  live in `serve`'s memory: a restart loses them. A client's metadata
+  document is fetched at every `/authorize`, uncached, from any address its
+  URL resolves to (no filtering of private addresses). A repeated
+  `stack-up` prints its saved token, which may have expired.
 - The demo templates `{name}` into the asset's build argument: reuse shows
   on an update or a same-name recreation only.
 

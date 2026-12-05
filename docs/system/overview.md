@@ -28,14 +28,27 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   /oauth/token` (RFC 8693 token exchange): the instance asks the configured
   GitHub which account the token names; the GitHub token serves only that
   question and is never stored, logged or echoed. In a browser: by the OAuth
-  2.1 authorization code flow with PKCE (S256 only) of a public client
-  pre-registered in the config (`clients`: id, name, exact redirect URIs;
-  any other client id, a URL included, is unknown). `GET /authorize` shows
-  Sandcastle's own error page, never a redirect, for an unknown client or
-  an unregistered redirect URI; other errors of the request go to the
+  2.1 authorization code flow with PKCE (S256 only) of a public client,
+  identified by a Client ID Metadata Document or pre-registered. A client
+  id that starts with `https://` or `http://` is the URL of the client's
+  document (even where `clients` lists the same string); `http://` only
+  where the config's `allow_http_client_ids` is true. Sandcastle fetches it
+  at `/authorize` through the `Documents` port (its adapter follows no
+  redirect and stops reading past 64 KiB) within 5 s on the injected clock,
+  body included, and uses it only when it is JSON, its `client_id` is the
+  URL exactly, its `redirect_uris` hold the requested redirect URI exactly,
+  and it is a public client (no `client_secret`, and
+  `token_endpoint_auth_method` `none`). Any other client id, one with a
+  colon such as `urn:…` included, is looked up in the config's `clients`
+  (id, name, exact redirect URIs); one not there is unknown. `GET
+  /authorize` shows Sandcastle's own error page, never a redirect, for an
+  unknown client, an unregistered redirect URI, a scheme not allowed, a
+  document that cannot be fetched in time or fails a check; other errors of
+  the request go to the
   redirect URI as OAuth errors with the client's `state`; a valid request
-  gets Sandcastle's consent page (the client's name and its redirect URI's
-  host; framing refused), bound to the browser by an `HttpOnly`,
+  gets Sandcastle's consent page (the client's name, the host of a
+  document client's URL beside it, a document's `client_name` or else its
+  URL, and the redirect URI's host; framing refused), bound to the browser by an `HttpOnly`,
   `SameSite=Lax` cookie (`Secure` with an `https` URL). Approval sends the
   browser to the GitHub App's user authorization (`github.web`,
   `github.client_id`) with a PKCE and a state of Sandcastle's own; the
@@ -52,21 +65,38 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   with `grant_type=authorization_code` redeems a code on its first
   presentation, whatever its outcome (so concurrent ones give one token),
   and answers `invalid_grant` for any mismatch, a verifier that is wrong or
-  not of RFC 7636's form, an expired or used code. `scope` and `resource`
+  not of RFC 7636's form, an expired or used code. Pending authorizations,
+  codes and refresh tokens of a document client are bound to its URL as
+  their client id. A redeemed code gives an access token and a refresh
+  token (a token exchange gives none). `grant_type=refresh_token` with the
+  same `client_id` uses the presented refresh token up and returns a new
+  access token of one hour and a new refresh token; a refresh token lives
+  30 days from its own issue on the injected clock. Refresh tokens are kept
+  in the Store (`refresh/<SHA-256 of the token>`, base64url; the record
+  holds the client, the account and the expiry, never the token), so they
+  outlive a restart of `serve`; using one up is the delete of its record
+  conditional on the generation read, so of two presentations at once one
+  wins. `invalid_grant` answers a refresh token that is unknown, expired or
+  used, presented by another client, or whose account is out of `allow` at
+  the refresh; a refused presentation does not use the token up (once its
+  account is back in `allow`, or its own client presents it, it works),
+  and an expired record is dropped when presented. `scope` and `resource`
   are ignored: a token's audience is always the instance. `allow` is
   checked again at issue and on every call, so removing an account refuses
   its unexpired tokens. A missing or refused token gets 401 with a
   `WWW-Authenticate: Bearer` challenge pointing at the Protected Resource
   Metadata (RFC 9728); the Authorization Server Metadata (RFC 8414) names
   the authorization and token endpoints, response type `code`, PKCE `S256`,
-  the grants `authorization_code` and the token exchange and client auth
-  `none`, and no registration endpoint. The signing key is made at the
+  the grants `authorization_code`, `refresh_token` and the token exchange,
+  client auth `none`, `client_id_metadata_document_supported: true`, and no
+  registration endpoint. The signing key is made at the
   first start of `serve` and kept in the adapter's secret area (local: a
   file of the data directory readable only by its owner, as the App's
   client secret is), so tokens outlive a restart. `/v1/health`, the
   metadata and the links to full output need no token. The static tokens
-  of the config are gone. Not yet: clients by Client ID Metadata Document
-  and refresh tokens.
+  of the config are gone. A document is fetched at every `/authorize`,
+  uncached; no revocation of a refresh token family, and no absolute
+  session lifetime.
 - Nothing is shared between stagings. A staging's incarnation is its name from
   a create to the destroy that ends it, named by the name and the seq of that
   create (the journal keeps seqs through a destroy, so a name created again is
@@ -374,9 +404,20 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   the fake GitHub's tokens of an allowed and a not-allowed demo account, a
   ready command that exchanges a GitHub token for a fresh Sandcastle token,
   and for the browser flow a ready authorization URL of the pre-registered
-  `demo-client` (a fixed state, the challenge of a verifier made once per
-  stand, which it prints too) and a ready command that redeems a code of it
-  for a token. The fake GitHub is also the stand's GitHub App: its user
+  `demo-client` and one of the document client (each a fixed state, the
+  challenge of a verifier made once per stand, which it prints too), the
+  document client's id, a ready command that redeems a code of either
+  client (its id given, `demo-client` by default) and prints the access
+  and the refresh token, and a ready command that, given a refresh token
+  and its client, prints the new pair, or the OAuth error's code (e.g.
+  `invalid_grant`) and fails; the exchange command still prints the
+  access token alone. The fake GitHub serves the document client's Client
+  ID Metadata Document (`/clients/demo.json`, its redirect URI the demo
+  page, its URLs at the host the request reached), and one wrong document
+  per refusal: another `client_id`, the demo page not listed, not JSON,
+  valid but over 64 KiB, a `client_secret`, and auth method
+  `client_secret_basic`; the config allows plain `http` client ids for
+  them. The fake GitHub is also the stand's GitHub App: its user
   authorization page (pick `demo-agent`, `demo-outsider` or cancel), its
   token endpoint (client id and secret, PKCE verifier, `redirect_uri`;
   GitHub's 200 with `error` for a refusal; user tokens `ghu_…`, codes
@@ -387,8 +428,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   config pre-registers a second client, `demo-other-client`, with the same
   redirect URI, to check that a code is bound to its client. Its header
   says how to take an account out of `allow` and back across a restart of
-  `serve` by `stack-up`, and where to search for leaked GitHub tokens,
-  codes or the secret.
+  `serve` by `stack-up`, where the wrong documents are and which document
+  URL cannot be reached (`http://127.0.0.1:1/clients/demo.json`), and where
+  to search for leaked GitHub tokens, codes, refresh tokens or the secret.
   Whether the stand is alive or `serve` is back up is judged without the
   printed token (it expires, and its account may be out of `allow`): a
   refused token never makes `stack-up` tear the stand down.
