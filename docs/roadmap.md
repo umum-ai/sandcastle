@@ -23,6 +23,7 @@ infrastructure roots.
   password check, disabled by default. Until then links stay capability URLs.
 - 2026-12-04: the Google Cloud project `fixmate-r0` may be used for
   experiments and the paid contract tests through `gcloud`.
+- 2026-12-05: the agent choices reported with milestones 1 to 5 stand.
 
 ## Done
 
@@ -121,30 +122,54 @@ infrastructure roots.
    - the loop did not run `./scripts/ci.sh` itself; run by the architect at
      `3d48c52`: 138 tests in 16 s warm, inside the 300 s budget.
 
+6. **Execution recovery** (passed QA, 21/21). Leases and the liveness of
+   executions (a local execution is its PID with the process start time),
+   also those an earlier `serve` launched; the reconciler (in `serve` and
+   `sandcastle reconcile`) starts a dead seq again, three starts per seq,
+   then `failed`; stuck marks, slots and receipts recovered; a dead
+   execution's state lock released by generation and the same apply replayed;
+   a migration found running is awaited or rerun; recovery events in the dead
+   seq's log; fault-injection points behind a test-only feature; `slow-build`
+   and `slow-probe` demo refs (about 30 s, inside the stand's 2 min TTL).
+   CI: 13 s warm. Left open, planned below:
+   - when launcher and child both die before either records the child, the
+     launch can reuse a start number and escape the three-start count (a
+     double crash; milestone 12);
+   - `sandcastle reconcile` run from a shell outside the repository lacked the
+     repository's tool setup (`buildx`) and its recovered build failed
+     (milestone 7);
+   - a `slow-probe` staging answered with `slow-build`'s greeting at the right
+     SHA: a staging ran an image not built from its ref (milestone 7);
+   - destroy and expiry leave the built images behind (milestone 8: once
+     images are shared by key, only the sweeper may remove them);
+   - repeating a slow build needs `docker builder prune --force`, which drops
+     the daemon's whole build cache; with a build index a repeat is a hit, so
+     milestone 7 gives the stand its own way to a fresh slow build.
+
 ## Ahead
 
-6. Execution recovery: leases and the liveness of executions (also those an
-   earlier `serve` launched), the reconciler restarting dead ones (three starts
-   per seq, then `failed`), stuck marks and slots cleared, a dead execution's
-   state lock released, fault-injection points, `sandcastle reconcile`.
-7. Builds: build keys and index, claims, build only what changed, asset bundles
-   through the local OCI registry; kill between claim and build submit.
-8. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
+7. Builds by key: build key and index, claims, images run by digest, only
+   what changed is built, a lost or killed build recovered; closes the image
+   mix-up and the `reconcile` environment of milestone 6.
+8. Artifacts: asset bundles through the local OCI registry, bundles
+   (`bundles/<digest>`), the sweeper of unreferenced artifacts (images left
+   by destroy and expiry).
+9. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
    protected resource metadata, re-check against `allow`; the optional
    password on output links. Open: does the owner's "auth is optional" reach
    past the output links to the MCP/REST authentication of §11.2?
-9. REST and the CLI (`login` included) over the same core operations, with
-   structured error codes.
-10. Trust and approvals: component digests, `awaiting_approval`, `approve`,
+10. REST and the CLI (`login` included) over the same core operations, with
+    structured error codes.
+11. Trust and approvals: component digests, `awaiting_approval`, `approve`,
     config from the control repository with `approve-config`, `validate`.
-11. Ambiguous outcomes: `needs_attention` for a resource created but not in
+12. Ambiguous outcomes: `needs_attention` for a resource created but not in
     state (with the import command), cleared by an approver's command;
-    `unlock`.
-12. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
+    `unlock`; the start-count gap of a double crash (milestone 6).
+13. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
     fork), the watermark against redelivered old commands, webhook redelivery.
-13. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
-14. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
+14. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
+15. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
     against the project `fixmate-r0`.
-15. Long-lived infrastructure roots (§14).
-16. Release pipeline (binaries, multi-arch image), documentation complete, the
+16. Long-lived infrastructure roots (§14).
+17. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
