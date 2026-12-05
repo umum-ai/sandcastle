@@ -90,7 +90,7 @@ fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
     let mut bash = Command::new("bash");
     bash.arg("-c")
         .arg(
-            "source scripts/stack-lib.sh; check_limits && stack_config tok http://gh host reg:5000",
+            "source scripts/stack-lib.sh; check_limits && stack_config 4242 http://gh host reg:5000",
         )
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", "/state")
@@ -105,13 +105,18 @@ fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    sandcastle_core::config::Config::from_yaml(&String::from_utf8(out.stdout).unwrap()).unwrap()
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("tokens"), "{text}");
+    sandcastle_core::config::Config::from_yaml(&text).unwrap()
 }
 
 #[test]
 fn the_config_holds_the_three_services_and_the_limits() {
     use std::time::Duration;
     let c = config(&[]);
+    // serve's URL is the tokens' issuer and audience; demo-agent alone is allowed
+    assert_eq!(c.public_url, "http://127.0.0.1:4242");
+    assert_eq!(c.allow, ["demo-agent"]);
     assert_eq!(
         c.services.keys().collect::<Vec<_>>(),
         ["hello", "site", "web"]
@@ -179,7 +184,7 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
         assert!(out.status.success(), "{line}: {stderr}");
         String::from_utf8(out.stdout).unwrap()
     };
-    let config = in_entry("stack_config tok http://gh host reg:5000");
+    let config = in_entry("stack_config 8080 http://gh host reg:5000");
     let c = sandcastle_core::config::Config::from_yaml(&config).unwrap();
     assert_eq!(c.limits.ttl, std::time::Duration::from_secs(120));
     assert_eq!(c.limits.expiry_interval, std::time::Duration::from_secs(30));
@@ -189,6 +194,7 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
         "SANDCASTLE_TTL=2m",
         "SANDCASTLE_EXPIRY_INTERVAL=30s",
         "SANDCASTLE_STAGINGS=3",
+        "SANDCASTLE_URL=http://127.0.0.1:8080",
         "SANDCASTLE_MCP_URL=http://127.0.0.1:8080/mcp",
         "SANDCASTLE_TOKEN=tok",
         "SANDCASTLE_REGISTRY=reg:5000",
@@ -385,6 +391,12 @@ struct Stand {
 
 impl Stand {
     fn new() -> Self {
+        Self::with(4242, "http://127.0.0.1:1")
+    }
+
+    /// A stand whose serve has the port `serve` and whose fake GitHub the URL
+    /// `github`.
+    fn with(serve: u16, github: &str) -> Self {
         let stand = Self {
             state: tempfile::tempdir().unwrap(),
             children: Vec::new(),
@@ -394,9 +406,9 @@ impl Stand {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
         std::fs::write(dir.join("config.yaml"), "version: 1\n").unwrap();
-        let (code, _, err) = stand.lib(
-            r#"stack_scripts && stack_env 4242 http://127.0.0.1:1 tok 127.0.0.1:4243 >"$STACK_DIR/stack.env""#,
-        );
+        let (code, _, err) = stand.lib(&format!(
+            r#"stack_scripts && stack_env {serve} {github} tok 127.0.0.1:4243 >"$STACK_DIR/stack.env""#
+        ));
         assert_eq!(code, 0, "{err}");
         stand
     }
@@ -1348,11 +1360,12 @@ echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOC
     current("other");
     s.bin(concat!(
         r#"docker context show >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
-        r#"echo "listening on 127.0.0.1:4242"; exec sleep 60"#
+        r#"echo "listening on ${*: -1}"; exec sleep 60"#
     ));
 
-    let (code, port, err) = s.up(&format!("{shell}; serve_start 127.0.0.1:0"));
-    assert_eq!((code, port.as_str()), (0, "4242"), "{err}");
+    let (code, port, err) = s.up(&format!("{shell}; serve_fresh http://gh host reg:5000"));
+    assert_eq!(code, 0, "{err}");
+    assert!(port.parse::<u16>().is_ok(), "{port}");
     let (code, _, err) = s.up(&format!(r#"{shell}; "$SANDCASTLE_RECONCILE""#));
     assert_eq!(code, 0, "{err}");
     let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
@@ -1360,7 +1373,7 @@ echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOC
     assert_eq!(ran("reconcile").unwrap(), "stand\n");
     // stack-up starts serve no other way
     let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
-    assert!(up.contains(r#"SERVE_PORT="$(serve_start 127.0.0.1:0)""#));
+    assert!(up.contains(r#"SERVE_PORT="$(serve_fresh "#), "{up}");
     assert!(!up.contains("start serve"), "{up}");
 }
 
@@ -1425,11 +1438,12 @@ esac
     std::fs::write(conf.join("config.json"), r#"{"currentContext":"other"}"#).unwrap();
     s.bin(concat!(
         r#"docker where >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
-        r#"echo "listening on 127.0.0.1:4242"; exec sleep 60"#
+        r#"echo "listening on ${*: -1}"; exec sleep 60"#
     ));
 
-    let (code, port, err) = s.up(&format!("{shell}; serve_start 127.0.0.1:0"));
-    assert_eq!((code, port.as_str()), (0, "4242"), "{err}");
+    let (code, port, err) = s.up(&format!("{shell}; serve_fresh http://gh host reg:5000"));
+    assert_eq!(code, 0, "{err}");
+    assert!(port.parse::<u16>().is_ok(), "{port}");
     let (code, _, err) = s.up(&format!(r#"{shell}; "$SANDCASTLE_RECONCILE""#));
     assert_eq!(code, 0, "{err}");
     let (code, tools, err) = s.lib(&format!(r#"{shell}; "$STACK_DIR/bin/tools" docker where"#));
@@ -1438,4 +1452,219 @@ esac
     assert_eq!(ran("serve").unwrap().trim(), endpoint);
     assert_eq!(ran("reconcile").unwrap().trim(), endpoint);
     assert_eq!(tools, endpoint);
+}
+
+/// The access_token the [`stand_double`] issues for demo-agent's GitHub token.
+const ISSUED: &str = "sandcastle-token-from-the-double";
+
+/// One HTTP double in the roles of serve and the fake GitHub: 200 on `GET
+/// /v1/health` and `GET /repos/demo/hello`, 401 with the challenge on `POST
+/// /mcp`, and at `POST /oauth/token` the RFC 8693 answer for the fake
+/// GitHub's demo-agent token as subject_token and an OAuth 400 for any other.
+/// Serves until the test ends, recording each request line and body.
+fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let allowed = sandcastle_local::fake_github::USERS[0].1;
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let (mut line, mut length) = (String::new(), 0);
+            while reader.read_line(&mut line).unwrap() > 2 {
+                let lower = line.to_ascii_lowercase();
+                if let Some(n) = lower.strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body = String::from_utf8(body).unwrap();
+            let first = first.trim_end().to_owned();
+            let ok = r#"{"status":"ok"}"#.to_owned();
+            let (status, extra, answer) = match first.as_str() {
+                "GET /v1/health HTTP/1.1" | "GET /repos/demo/hello HTTP/1.1" => ("200 OK", "", ok),
+                "POST /mcp HTTP/1.1" => (
+                    "401 Unauthorized",
+                    "WWW-Authenticate: Bearer resource_metadata=\"x\"\r\n",
+                    String::new(),
+                ),
+                "POST /oauth/token HTTP/1.1"
+                    if body
+                        .split('&')
+                        .any(|f| f == format!("subject_token={allowed}")) =>
+                {
+                    let token = format!(
+                        r#"{{"access_token":"{ISSUED}","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}}"#
+                    );
+                    ("200 OK", "", token)
+                }
+                "POST /oauth/token HTTP/1.1" => (
+                    "400 Bad Request",
+                    "",
+                    r#"{"error":"invalid_request","error_description":"no allowed account"}"#
+                        .into(),
+                ),
+                _ => ("404 Not Found", "", String::new()),
+            };
+            let _ = write!(
+                conn,
+                "HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+            record.lock().unwrap().push(format!("{first} {body}"));
+        }
+    });
+    (port, seen)
+}
+
+/// The value of `key` in the stand's stack.env, as printed.
+fn printed(s: &Stand, key: &str) -> String {
+    let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
+    env.lines()
+        .find_map(|l| l.strip_prefix(&format!("{key}=")))
+        .unwrap_or_else(|| panic!("{key} in {env}"))
+        .to_owned()
+}
+
+/// A fresh start's serve listens on the port its config.yaml names as
+/// public_url, the URL stack_env prints.
+#[test]
+fn the_listen_address_the_public_url_and_the_printed_instance_url_agree() {
+    let s = Stand::new();
+    s.bin(r#"printf '%s\n' "$@" >"$0.$1"; echo "listening on ${*: -1}"; exec sleep 60"#);
+    let (code, port, err) = s.up("serve_fresh http://127.0.0.1:1 host reg:5000");
+    assert_eq!(code, 0, "{err}");
+    let url = format!("http://127.0.0.1:{port}");
+    let config = std::fs::read_to_string(s.dir().join("config.yaml")).unwrap();
+    let config = sandcastle_core::config::Config::from_yaml(&config).unwrap();
+    assert_eq!(config.public_url, url);
+    let ran = std::fs::read_to_string(s.dir().join("bin/sandcastle.serve")).unwrap();
+    assert!(
+        ran.ends_with(&format!("--listen\n127.0.0.1:{port}\n")),
+        "{ran}"
+    );
+    let (_, env, _) = s.lib(&format!("stack_env {port} http://gh tok reg:5000"));
+    assert!(
+        env.lines().any(|l| l == format!("SANDCASTLE_URL={url}")),
+        "{env}"
+    );
+    assert!(
+        env.lines()
+            .any(|l| l == format!("SANDCASTLE_MCP_URL={url}/mcp")),
+        "{env}"
+    );
+}
+
+/// SANDCASTLE_EXCHANGE, copied as printed and run from another directory in an
+/// empty environment, sends an RFC 8693 exchange of the GitHub token it is
+/// given and prints the access_token alone; an OAuth error makes it fail
+/// printing no token. The printed GitHub tokens are the fake GitHub's.
+#[test]
+fn the_printed_exchange_command_prints_a_fresh_token_or_fails_printing_none() {
+    let (port, seen) = stand_double();
+    let s = Stand::with(port, "http://127.0.0.1:1");
+    let [(_, allowed), (_, denied)] = sandcastle_local::fake_github::USERS;
+    assert_eq!(printed(&s, "SANDCASTLE_GITHUB_TOKEN"), allowed);
+    assert_eq!(printed(&s, "SANDCASTLE_GITHUB_TOKEN_DENIED"), denied);
+    let command = printed(&s, "SANDCASTLE_EXCHANGE");
+    let run = |token: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{command} {token}")])
+            .current_dir("/")
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    let out = run(allowed);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{ISSUED}\n")
+    );
+    let sent = seen.lock().unwrap().last().unwrap().clone();
+    let (line, form) = sent.split_once(" HTTP/1.1 ").unwrap();
+    assert_eq!(line, "POST /oauth/token");
+    let mut fields: Vec<&str> = form.split('&').collect();
+    fields.sort();
+    assert_eq!(
+        fields,
+        [
+            "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange".to_owned(),
+            format!("subject_token={allowed}"),
+            "subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token".into(),
+        ]
+    );
+    let out = run(denied);
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("400") && stderr.contains("invalid_request"),
+        "{stderr}"
+    );
+}
+
+/// A fresh start prints the token it got by exchange of demo-agent's GitHub
+/// token, judging the stand ready without any token.
+#[test]
+fn the_fresh_start_prints_the_token_of_its_exchange() {
+    let (port, seen) = stand_double();
+    let s = Stand::new();
+    let (code, env, err) = s.up(&format!(
+        "fresh_env {port} http://127.0.0.1:{port} reg:5000"
+    ));
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        env.lines()
+            .any(|l| l == format!("SANDCASTLE_TOKEN={ISSUED}")),
+        "{env}"
+    );
+    let allowed = sandcastle_local::fake_github::USERS[0].1;
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter()
+            .any(|r| r.starts_with("POST /oauth/token") && r.contains(allowed)),
+        "{seen:?}"
+    );
+    // the readiness checks sent no token
+    assert!(
+        seen.iter()
+            .all(|r| r.starts_with("POST /oauth/token") || !r.contains("Bearer")),
+        "{seen:?}"
+    );
+}
+
+/// Whether the stand lives is judged without the printed token: serve's
+/// health and /mcp's 401 challenge make it print or restore, never rebuild,
+/// and a restart of a dead serve succeeds on them; with the fake GitHub gone
+/// it does not print.
+#[test]
+fn the_stand_lives_on_health_and_the_challenge_whatever_the_printed_token() {
+    let (port, _) = stand_double();
+    let mut s = Stand::with(port, &format!("http://127.0.0.1:{port}"));
+    s.spawn("github", "exec sleep 60");
+    let serve = s.spawn("serve", "exec sleep 60");
+    assert_eq!(s.up("stand_plan").1, "print");
+    s.kill_leader(serve);
+    s.reap(serve);
+    assert_ne!(s.up("stand_plan").1, "rebuild");
+    s.bin(r#"echo "listening on ${*: -1}"; exec sleep 60"#);
+    let (code, _, err) = s.up("restart_serve");
+    assert_eq!(code, 0, "{err}");
+    assert!(s.alive("serve"));
+
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let github = format!("http://{}", gone.local_addr().unwrap());
+    drop(gone);
+    let mut s = Stand::with(port, &github);
+    s.spawn("serve", "exec sleep 60");
+    assert_ne!(s.up("stand_plan").1, "print");
 }

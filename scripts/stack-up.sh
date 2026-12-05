@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
 # Starts a local sandcastle instance for EPIC_ID in the background: `serve` on
-# the local adapter and a fake GitHub serving demo/repos, each on a free port
-# the system assigns, recorded in the instance's directory. Returns once the
-# fake GitHub serves demo/hello, /v1/health answers and an MCP tools/list with
-# the token lists the tools, within 60s, and prints (stdout, one shell-quoted
-# KEY=value per line, `eval`-able; logs go to stderr):
-#   SANDCASTLE_EPIC_ID, SANDCASTLE_MCP_URL, SANDCASTLE_HEALTH_URL,
-#   SANDCASTLE_TOKEN, SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
+# the local adapter and a fake GitHub serving demo/repos, each on a free port,
+# recorded in the instance's directory (serve's is its URL, config.yaml's
+# public_url: the issuer and audience of its tokens). Returns once the fake
+# GitHub serves demo/hello, /v1/health answers and /mcp answers a call without
+# a token with its 401 challenge, within 60s, and prints (stdout, one
+# shell-quoted KEY=value per line, `eval`-able; logs go to stderr):
+#   SANDCASTLE_EPIC_ID, SANDCASTLE_URL (the instance URL, the tokens'
+#   audience), SANDCASTLE_MCP_URL, SANDCASTLE_HEALTH_URL,
+#   SANDCASTLE_TOKEN (a Sandcastle token of demo-agent, got by exchange at
+#   the start; it lasts an hour: SANDCASTLE_EXCHANGE gives a fresh one),
+#   SANDCASTLE_GITHUB_TOKEN, SANDCASTLE_GITHUB_TOKEN_DENIED (the fake
+#   GitHub's tokens of demo-agent, allowed, and demo-outsider, not allowed),
+#   SANDCASTLE_EXCHANGE (the path of a script, run as copied with a GitHub
+#   token: exchanges it at /oauth/token and prints the access_token alone;
+#   on an OAuth error it prints no token and exits non-zero),
+#   SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
 #   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS,
 #   SANDCASTLE_RECONCILE (the path of a script: one reconciler pass of this
 #   instance's binary against its config.yaml, with the PATH serve has and the
@@ -45,18 +54,20 @@
 # The registry's content is on a volume: it lives as long as the stand, through
 # restarts of serve and of the registry's container. serve's log
 # (logs/serve.log under SANDCASTLE_DATA_DIR) is appended to, never overwritten.
-# Running it again for a live instance prints the same values (starting the
+# Running it again for a live instance prints the same values, the token too,
+# which may have expired (whether the stand lives is judged without it, see
+# `ready` in stack-lib.sh; starting the
 # registry's container again when it was stopped and no reclamation holds
 # the registry gate; while one does, it returns without failing and leaves
 # the registry to it); a stand it would remove and start anew (neither serve
 # nor the fake GitHub answers) is removed only holding the registry gate, and
 # left as it is, failing, while another holds it; when only its
 # serve died, it starts serve again on the same address with the same config,
-# token and tool environment (the saved bin/run's), keeping the data, the fake
+# signing key and tool environment (the saved bin/run's), keeping the data, the fake
 # GitHub and the running executions; when only the fake GitHub is gone (as
 # SANDCASTLE_GITHUB_STOP leaves it), it starts that one again the same way.
 set -euo pipefail
-umask 077 # the token is in config.yaml and stack.env
+umask 077 # the tokens are in stack.env, the signing key in data/
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 check_limits
 anchor_tools # the caller's relative paths, before the cd
@@ -109,7 +120,6 @@ PUBLISH_HOST="${SANDCASTLE_PUBLISH_HOST:-}"
 if [[ -z "$PUBLISH_HOST" ]]; then
   if getent hosts host.docker.internal >/dev/null 2>&1; then PUBLISH_HOST=host.docker.internal; else PUBLISH_HOST=localhost; fi
 fi
-TOKEN="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
 
 deadline=$((SECONDS + 60))
 TEARDOWN=1 # a failed start removes what it started
@@ -121,14 +131,6 @@ until REGISTRY="$(registry_address "$REGISTRY_PORT")"; do
   pause
 done
 
-stack_config "$TOKEN" "$GITHUB_URL" "$PUBLISH_HOST" "$REGISTRY" >"$STACK_DIR/config.yaml"
-SERVE_PORT="$(serve_start 127.0.0.1:0)"
-
-until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN"; do
-  while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"
-  ((SECONDS < deadline)) || fail "$EPIC_ID did not become ready in 60s"
-  pause
-done
-
-stack_env "$SERVE_PORT" "$GITHUB_URL" "$TOKEN" "$REGISTRY" >"$STACK_DIR/stack.env"
+SERVE_PORT="$(serve_fresh "$GITHUB_URL" "$PUBLISH_HOST" "$REGISTRY")"
+fresh_env "$SERVE_PORT" "$GITHUB_URL" "$REGISTRY" >"$STACK_DIR/stack.env"
 cat "$STACK_DIR/stack.env"

@@ -47,19 +47,31 @@ check_limits() {
 # YAML double-quoted scalar, so a path keeps any character.
 q() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; printf '"%s"' "${s//$'\t'/\\t}"; }
 
+# The instance's URL for serve's port: what config.yaml names as public_url
+# (the issuer and audience of its tokens), where serve listens (serve_fresh)
+# and what stack_env prints, so the three agree.
+instance_url() { echo "http://127.0.0.1:$1"; }
+
+# The fake GitHub's demo accounts' tokens (USERS of sandcastle-local's
+# fake_github.rs): demo-agent's, which the stand allows, and demo-outsider's,
+# which it does not. They are the stand's own: stack.env and the helpers
+# print them, config.yaml and the data directory never hold them.
+GITHUB_TOKEN_ALLOWED=gho_fake_demo_agent_0123456789abcdef
+GITHUB_TOKEN_DENIED=gho_fake_demo_outsider_0123456789abc
+
 # The config.yaml of this instance (stdout): the demo project (hello and web
 # images, the site's asset bundle, templated with the staging's name)
-# served by the fake GitHub, keyed by EPIC_ID, with the limits above and the
-# address of the stand's registry (registry_up).
-stack_config() { # token github-url publish-host registry
+# served by the fake GitHub, keyed by EPIC_ID, with the limits above, the
+# address of the stand's registry (registry_up) and serve's URL.
+stack_config() { # serve-port github-url publish-host registry
   cat <<YAML
 version: 1
 cloud:
   adapter: local
   local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$4"), registry_container: $(q "$REGISTRY_NAME")}
 iac: {binary: tofu, version: 1.13.11}
+public_url: $(q "$(instance_url "$1")")
 allow: [demo-agent]
-tokens: {demo-agent: $(q "$1")}
 github: {url: $(q "$2")}
 repos: [demo/infra, demo/hello, demo/web, demo/site]
 env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$3")}
@@ -155,7 +167,9 @@ tool_env() {
 #   address stack.env records, serving the same demo/repos (so the same refs
 #   at the same SHAs); serve, data/ and the running stagings stay;
 # - registry-get: registry_get of its one argument against the stand's registry;
-# - registry-blob: registry_blob of its one argument (a digest).
+# - registry-blob: registry_blob of its one argument (a digest);
+# - exchange: exchange of its one argument (a GitHub token) at the stand's
+#   serve, printing a fresh Sandcastle token alone.
 # Each is printed as a path that needs no quoting, so that it also runs as
 # `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
 # directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
@@ -175,12 +189,12 @@ stack_scripts() {
   printf '#!/usr/bin/env bash\nexec env %s "$@"\n' "$(tool_env)" >"$STACK_DIR/bin/tools"
   printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
     >"$STACK_DIR/reconcile"
-  for action in github-stop github-start registry-get registry-blob; do
+  for action in github-stop github-start registry-get registry-blob exchange; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
   done
-  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob}
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -192,7 +206,7 @@ stack_scripts() {
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
-STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob"
+STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange"
 
 # The values stack-up prints once the instance is ready (stdout, one
 # shell-quoted KEY=value per line, `eval`-able): the values in effect, and the
@@ -200,9 +214,13 @@ STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob"
 stack_env() { # serve-port github-url token registry
   printf '%s=%q\n' \
     SANDCASTLE_EPIC_ID "$EPIC_ID" \
-    SANDCASTLE_MCP_URL "http://127.0.0.1:$1/mcp" \
-    SANDCASTLE_HEALTH_URL "http://127.0.0.1:$1/v1/health" \
+    SANDCASTLE_URL "$(instance_url "$1")" \
+    SANDCASTLE_MCP_URL "$(instance_url "$1")/mcp" \
+    SANDCASTLE_HEALTH_URL "$(instance_url "$1")/v1/health" \
     SANDCASTLE_TOKEN "$3" \
+    SANDCASTLE_GITHUB_TOKEN "$GITHUB_TOKEN_ALLOWED" \
+    SANDCASTLE_GITHUB_TOKEN_DENIED "$GITHUB_TOKEN_DENIED" \
+    SANDCASTLE_EXCHANGE "$(script_path exchange)" \
     SANDCASTLE_GITHUB_URL "$2" \
     SANDCASTLE_DATA_DIR "$STACK_DIR" \
     SANDCASTLE_TTL "$TTL" \
@@ -216,12 +234,14 @@ stack_env() { # serve-port github-url token registry
     SANDCASTLE_REGISTRY_GET "$(script_path registry-get)" \
     SANDCASTLE_REGISTRY_BLOB "$(script_path registry-blob)"
 }
-# HTTP over bash's /dev/tcp: no client to install, and the token never shows in
+# HTTP over bash's /dev/tcp: no client to install, and a token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,
 # its body holds it (an empty needle: any body); gives up at the deadline.
-# A bare port is one on 127.0.0.1.
-http_ok() { # port|host:port needle request-command...
-  local left=$((deadline - SECONDS)) line code at="$1"
+# A bare port is one on 127.0.0.1. http_is: the same for another status.
+http_ok() { http_is 200 "$@"; }
+http_is() { # status port|host:port needle request-command...
+  local want="$1" left=$((deadline - SECONDS)) line code at="$2"
+  shift
   ((left > 0)) || return 1
   [[ "$at" == *:* ]] || at="127.0.0.1:$at"
   { exec 3<>"/dev/tcp/${at%:*}/${at##*:}"; } 2>/dev/null || return 1
@@ -234,18 +254,65 @@ http_ok() { # port|host:port needle request-command...
     done
   fi
   exec 3<&-
-  [[ "$code" == 200 ]]
+  [[ "$code" == "$want" ]]
 }
 get() { printf 'GET %s HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n' "$1"; }
 tools_list() {
   local body='{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"stack-up","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
-  printf 'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/list\r\nContent-Length: %s\r\n\r\n%s' \
-    "$1" "${#body}" "$body"
+  printf 'POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nAccept: application/json, text/event-stream\r\nMcp-Protocol-Version: 2026-07-28\r\nMcp-Method: tools/list\r\nContent-Length: %s\r\n\r\n%s' \
+    "${#body}" "$body"
 }
-ready() { # github-port serve-port token
+# Whether the stand answers, judged without any token (the printed one
+# expires, and its account may be out of allow): the fake GitHub serves
+# demo/hello, serve's health answers, and /mcp answers (its 401 challenge to a
+# call without a token counts).
+ready() { # github-port serve-port
   http_ok "$1" "" get /repos/demo/hello &&
     http_ok "$2" "" get /v1/health &&
-    http_ok "$2" '"wait_staging"' tools_list "$3"
+    http_is 401 "$2" "" tools_list
+}
+
+# Exchanges the GitHub token <token> at the stand's POST /oauth/token (RFC
+# 8693, $SANDCASTLE_URL) and prints the Sandcastle access_token alone; on an
+# OAuth error, or no answer, prints no token, says why on stderr and fails.
+# Bash builtins only: it runs in an empty environment, and the GitHub token
+# goes only into the request.
+exchange() { # github-token
+  if (($# != 1)) || [[ -z "$1" ]]; then
+    echo "exchange: give one GitHub token" >&2
+    return 2
+  fi
+  local at="${SANDCASTLE_URL#http://}" body code line json="" re='"access_token":"([^"]+)"'
+  at="${at%%/*}"
+  body="grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token&subject_token=$(urlencode "$1")"
+  { exec 3<>"/dev/tcp/${at%:*}/${at##*:}"; } 2>/dev/null || {
+    echo "exchange: $SANDCASTLE_URL does not answer" >&2
+    return 1
+  }
+  printf 'POST /oauth/token HTTP/1.1\r\nHost: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: %s\r\n\r\n%s' \
+    "$at" "${#body}" "$body" >&3
+  read -r -t 10 _ code _ <&3 || code=""
+  while IFS= read -r -t 10 line <&3 && [[ -n "${line%$'\r'}" ]]; do :; done
+  IFS= read -r -d '' -t 10 json <&3 || true # the body, to the end of the connection
+  exec 3<&-
+  if [[ "$code" == 200 && "$json" =~ $re ]]; then
+    echo "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  echo "exchange: ${code:-no answer} from $SANDCASTLE_URL/oauth/token: $json" >&2
+  return 1
+}
+# Percent-encodes a form value byte by byte.
+urlencode() { # value
+  local LC_ALL=C s="$1" out="" c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "$c" in
+      [A-Za-z0-9._~-]) out+="$c" ;;
+      *) printf -v c '%%%02X' "'$c" && out+="$c" ;;
+    esac
+  done
+  printf '%s' "$out"
 }
 port_of() { local p="${1#http://127.0.0.1:}"; echo "${p%%/*}"; }
 
@@ -507,7 +574,7 @@ stand_plan() {
   local gone=0
   alive serve || gone=$((gone + 1))
   alive github || gone=$((gone + 1))
-  if ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$(port_of "$SANDCASTLE_HEALTH_URL")" "$SANDCASTLE_TOKEN"; then
+  if ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$(port_of "$SANDCASTLE_HEALTH_URL")"; then
     echo print
   elif ((gone == 1)); then
     echo restore
@@ -530,9 +597,53 @@ serve_start() { # address
   start serve "$1" "$RUN" serve --config "$STACK_DIR/config.yaml"
 }
 
+# A port of 127.0.0.1 nothing listens on: config.yaml names serve's URL
+# before serve binds it. shortcut: another process may bind it between this
+# check and serve's start, which then fails and stack-up removes the stand;
+# let serve bind port 0 and report its URL once that bites.
+free_port() {
+  local port i
+  for ((i = 0; i < 50; i++)); do
+    port=$((20000 + RANDOM % 12000)) # below Linux's ephemeral ports
+    if { exec 3<>"/dev/tcp/127.0.0.1/$port"; } 2>/dev/null; then
+      exec 3<&-
+      continue
+    fi
+    echo "$port"
+    return 0
+  done
+  return 1
+}
+
+# A fresh start's serve: on a free port, written into config.yaml as
+# public_url (instance_url) and listened on, and prints that port.
+serve_fresh() { # github-url publish-host registry
+  local port
+  port="$(free_port)" || fail "found no free port for serve"
+  stack_config "$port" "$1" "$2" "$3" >"$STACK_DIR/config.yaml"
+  serve_start "127.0.0.1:$port" >/dev/null
+  echo "$port"
+}
+
+# After a fresh start: waits until the stand is ready, gets the token to print
+# by the same exchange as SANDCASTLE_EXCHANGE (of demo-agent's GitHub
+# token), and prints the values of stack.env.
+fresh_env() { # serve-port github-url registry
+  local token
+  until ready "$(port_of "$2")" "$1"; do
+    while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"
+    ((SECONDS < deadline)) || fail "$EPIC_ID did not become ready in 60s"
+    pause
+  done
+  token="$(SANDCASTLE_URL="$(instance_url "$1")" exchange "$GITHUB_TOKEN_ALLOWED")" ||
+    fail "the exchange of demo-agent's GitHub token failed"
+  stack_env "$1" "$2" "$token" "$3"
+}
+
 # Starts serve again on the stand's address with its config.yaml (the same
-# token and limits) and returns once it answers; data/, the fake GitHub and
-# the running executions stay. A failure leaves the stand as it is.
+# public URL, allow and limits) and returns once it answers (ready: no token
+# needed); data/ with the signing key, the fake GitHub and the running
+# executions stay. A failure leaves the stand as it is.
 # serve runs with the tool environment the stand saved in bin/run (serve_start), not this
 # shell's: the restarted serve and a manual reconcile reach the same daemon
 # and tools.
@@ -543,7 +654,7 @@ restart_serve() {
   TEARDOWN=""
   deadline=$((SECONDS + 60))
   serve_start "127.0.0.1:$port" >/dev/null
-  until ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$port" "$SANDCASTLE_TOKEN"; do
+  until ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$port"; do
     alive serve || fail "serve exited"
     ((SECONDS < deadline)) || fail "serve did not answer in 60s"
     pause
