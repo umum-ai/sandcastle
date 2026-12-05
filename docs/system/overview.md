@@ -117,8 +117,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   asset). Its removal runs in this order, each step resumable: the mark
   (the digest, the entries naming it at the generations read, the last
   holder); the delete of those entries at those generations; then,
-  conditional on the record still being at the mark's generation (no hold
-  landed since), the record is set *deleting*, naming its remover (the
+  while no hold landed since the mark (the mark clears the holds, so the
+  record still holds none; the write is conditional on the generation that
+  showed it), the record is set *deleting*, naming its remover (the
   `serve` or `sandcastle reconcile` process, so a later pass can tell it is
   dead, as the reconciler tells a dead execution) and when — the point of no
   return; the registry delete by digest (an answer that the manifest is
@@ -139,17 +140,21 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   request the dead remover already sent has long been answered); never by
   a holder. No hold lands on a *deleting* record: a holder that meets one
   waits, polling on the clock as a waiter on a live claim does, until the
-  record is gone. Every hold of an asset is followed by a check that the
-  digest is in the registry, before the holder writes its `builds/<key>`
-  entry or its journal: a build that finds it absent pushes its export
-  again, a hit, a waiter or a recovered attempt (none has an export) takes
+  record is gone. A build pushes before it takes its hold, so a build that
+  waited out a removal holds a record made anew. Every hold of an asset is
+  followed by a check that the digest is in the registry (the `Registry`'s
+  presence check by digest, in this instance's repository), before the
+  holder writes its `builds/<key>` entry or its journal: a build that finds
+  it absent pushes its export again (and checks again), a hit, a waiter or a recovered attempt (none has an export) takes
   it as a miss and builds, and a replay (which holds the record its pending
   bundle pins, bound to no entry) fails its step naming the digest. A
   check the registry does not answer fails the step naming the full
   reference; it is never taken as absent. With
   the hold landed, no removal can reach *deleting* on that record, so what
   the check saw stays. The line names the full reference
-  `<registry>/<repository>@<digest>` and the last holder.
+  `<registry>/<repository>@<digest>` and the last holder (`swept asset
+  <reference>; last held by <staging> seq <seq>`); the entries deleted with
+  it get no line of their own, unlike an image's.
   Overlapping passes remove each thing
   once: each takes up a marked removal, a delete another pass won is done,
   and a line comes only from the delete that won (the image's line from the

@@ -108,3 +108,15 @@ and pulls fail; `docker start` (or `stack-up`) starts it again on the same
 address. `stack-down` removes the container and its volume. `serve`'s log
 (`$SANDCASTLE_DATA_DIR/logs/serve.log`) is appended to when the stand
 restarts `serve`: the earlier lines stay.
+
+The sweeper deletes an asset from this registry once no staging that is not
+destroyed has used it for more than twice `limits.ttl` (about 4 to 5 minutes
+on the stand after the destroy): the manifest by digest, with every tag, in
+the instance's repository only, and the build index's entries naming it. A
+reconciler pass of `serve` logs one line, `swept asset
+<registry>/sandcastle/<EPIC_ID>-i/assets@sha256:…; last held by <name> seq
+<n>` (`sandcastle reconcile` prints it); then
+`"$SANDCASTLE_REGISTRY_GET"` answers 404 for it, and a staging that needs it
+again builds and pushes it anew (`asset` with `built` true, `asset_pushed`).
+An artifact pushed by hand, or kept in another repository, is never
+deleted; the registry's blob storage is left to its own garbage collection.
