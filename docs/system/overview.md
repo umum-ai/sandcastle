@@ -342,6 +342,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   tokens' audience), a ready Sandcastle token of the allowed demo account,
   the fake GitHub's tokens of an allowed and a not-allowed demo account, and
   a ready command that exchanges a GitHub token for a fresh Sandcastle token.
+  Whether the stand is alive or `serve` is back up is judged without the
+  printed token (it expires, and its account may be out of `allow`): a
+  refused token never makes `stack-up` tear the stand down.
   `stack-down` removes the registry,
   any collector and the gate. When the stand exists and
   only `serve` died, `stack-up` starts `serve` again on the same address with
