@@ -40,33 +40,37 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   available locally fails, naming the version.
 - The sweeper is the last part of every reconciler pass (`serve`'s loop and
   `sandcastle reconcile` alike). It removes an artifact once it has been
-  unreferenced for more than twice `limits.ttl`: an image labelled with this
-  instance that still carries a tag Sandcastle gave it, its `builds/<key>`
-  entry (an entry goes with its image), a `bundles/<digest>`. Only the
-  journal of a staging that is not destroyed references anything: the bundles
-  it lists (pending, last good, earlier ones whose state still holds
-  resources), the images those bundles name, and the images its builds record
-  (those of a seq still converging included). A destroyed staging references
-  nothing; a failed one that is not destroyed still does (its TTL destroys
-  it). What the sweeper knows of an artifact (who referenced it last, the
-  time it was first seen unreferenced) is kept in the Store, so a restart of
-  `serve` keeps it and `serve` and `sandcastle reconcile` agree on it; a
-  reuse or a pass that finds it referenced again clears that time, and the
-  grace starts over at the next unreferenced observation. Removing an image
-  removes only the Sandcastle tags the pass saw when it decided: an image
-  that still carries another tag keeps it and stays, and is no longer a
-  candidate; one the tool refuses to remove (a container uses it) stays until
-  a later pass. Removal is safe against reuse: a reuse (a hit on an entry, a
-  waiter on a claim, an apply whose bundle is already stored) and a removal
-  compete on one record of the Store, so either the reuse wins and the
-  artifact stays, or the removal wins and the reuse finds the artifact gone
-  and builds or writes it again; overlapping passes remove each thing once
-  and take what the other removed as removed. Each removal is one line of
-  the pass, naming what and the staging and seq that last referenced it
-  when a pass saw it referenced: `sandcastle reconcile` prints it, `serve`
-  logs it. Not swept: the build cache, containers (destroy removes them),
-  other instances' images, claims of failed or abandoned builds, events and
-  logs.
+  unreferenced for more than twice `limits.ttl`: an image (by ID) with the
+  tags Sandcastle issued for it, the `builds/<key>` entries naming that ID,
+  a `bundles/<digest>`. Only a staging that is not destroyed references
+  anything: the bundles its journal lists (pending, last good, earlier ones
+  whose state still holds resources), the images those bundles name, and
+  every artifact it holds. Every path that gives an artifact to a journal (a
+  hit on an entry, a waiter on a claim, the index after a build of its own, a
+  bundle written or found already stored) first takes a hold on the
+  artifact's sweep record in the Store, naming its staging and seq (and, after
+  a build, the tag it issued), and only then writes the journal; a hold counts
+  until its staging is destroyed. A destroyed staging references nothing; a
+  failed one that is not destroyed still does (its TTL destroys it). The
+  sweep record is per image ID and per bundle digest (keys encoded to what
+  every Store accepts) and keeps the holds, the last holder and the time the
+  artifact was first seen unreferenced, so a restart of `serve` keeps it and
+  `serve` and `sandcastle reconcile` agree on it; a hold clears that time.
+  Only an image whose record names tags Sandcastle issued, labelled with this
+  instance, is a candidate. A removal first marks the record removing,
+  conditional on the generation it checked references against, and then
+  removes only what it saw: the issued tags (by tag, never by ID or with
+  force), the entries and the bundle at the generations it read. A hold
+  taken first makes the removal lose and the artifact stays; a path that
+  meets a removing mark takes the artifact as absent and builds or writes it
+  anew, and what it made outlives that removal. An image that still carries
+  another tag stays and is no longer a candidate; one the tool refuses to
+  untag stays until a later pass. Overlapping passes remove each thing once.
+  Each removal is one line, naming what and the last holder (staging and
+  seq): `sandcastle reconcile` prints it, `serve` logs it. Not swept: the
+  build cache, containers (destroy removes them), images Sandcastle has no
+  record of issuing (those of failed or abandoned builds), other instances'
+  images, events and logs.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new
