@@ -2100,14 +2100,22 @@ impl Run<'_> {
         })?;
         fault!(self.c.faults, "after-pending");
         let ran = during!(self.c.faults, "mid-apply", self.c.iac.apply(&request)).await;
-        update(store, name, |j| j.pending = None)?;
-        let ran = ran?;
+        let ran = match ran {
+            Ok(ran) => ran,
+            Err(e) => {
+                update(store, name, |j| j.pending = None)?;
+                return Err(e);
+            }
+        };
+        // Pending until the one write that makes it the good bundle: an
+        // execution that dies in between leaves it to be replayed.
         self.keep(&ran.output)?;
         let output = ran.value;
         let seq = self.seq();
         update(store, name, |j| {
             j.bundles = vec![digest.clone()];
             j.good = Some(digest.clone());
+            j.pending = None;
             if j.result.seq == seq {
                 j.result.urls = output.urls.clone();
             }
@@ -2267,12 +2275,22 @@ impl Run<'_> {
         // The IaC destroy runs only for what its state manages: an apply that
         // failed before writing state (at init, say) left nothing to destroy,
         // and a destroy would fail the same way.
-        let mut binary = self.configured_binary();
+        // The executable of the last bundle visited: what its destroy left is
+        // read with it, so an older bundle's executable is needed only while
+        // the state still holds resources.
+        let mut binary: Option<String> = None;
         let (mut output, mut attempt, mut kept) = (None, None, None);
         for digest in journal.bundles.iter().rev() {
+            if let Some(b) = &binary
+                && iac.state(name, b).await?.is_empty()
+            {
+                break;
+            }
             let bundle = bundles::read(store, digest)?;
-            binary = self.binary(digest, &bundle).await?.to_owned();
-            if iac.state(name, &binary).await?.is_empty() {
+            let b = self.binary(digest, &bundle).await?.to_owned();
+            let empty = binary.is_none() && iac.state(name, &b).await?.is_empty();
+            binary = Some(b);
+            if empty {
                 break;
             }
             self.event(What::DestroyBundle {
@@ -2296,6 +2314,7 @@ impl Run<'_> {
                 .transpose()?;
         }
         let mut remains = Vec::new();
+        let binary = binary.unwrap_or_else(|| self.configured_binary());
         let state = iac.state(name, &binary).await?;
         if !state.is_empty() {
             remains.push(format!("in the IaC state: {}", state.join(", ")));

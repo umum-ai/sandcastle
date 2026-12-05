@@ -78,6 +78,8 @@ pub struct FakeGitHub {
     pub fetches: Mutex<Vec<(String, String)>>,
     /// Every fetch fails with this message, as a dropped connection does.
     pub fetch_fails: Mutex<Option<String>>,
+    /// Every call made, answered or failed.
+    pub calls: Mutex<usize>,
 }
 
 /// A source tree: path → contents and exec bit.
@@ -136,6 +138,7 @@ impl FakeGitHub {
 #[async_trait]
 impl GitHub for FakeGitHub {
     async fn default_branch(&self, repo: &str) -> anyhow::Result<String> {
+        *self.calls.lock().unwrap() += 1;
         if let Some(message) = self.down.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
@@ -147,6 +150,7 @@ impl GitHub for FakeGitHub {
     }
 
     async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {
+        *self.calls.lock().unwrap() += 1;
         self.gates.pass("resolve", repo).await;
         if let Some(message) = self.down.lock().unwrap().clone() {
             anyhow::bail!(message);
@@ -164,6 +168,7 @@ impl GitHub for FakeGitHub {
 
     /// Writes the tree at a SHA, each file with its exec bit.
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
+        *self.calls.lock().unwrap() += 1;
         use std::os::unix::fs::PermissionsExt;
         if let Some(message) = self.fetch_fails.lock().unwrap().clone() {
             anyhow::bail!(message);

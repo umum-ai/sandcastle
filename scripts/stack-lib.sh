@@ -124,9 +124,20 @@ tool_env() {
 # - github-stop, github-start: stop the fake GitHub, and start it again on the
 #   address stack.env records, serving the same demo/repos (so the same refs
 #   at the same SHAs); serve, data/ and the running stagings stay.
+# Each is printed as a path that needs no quoting, so that it also runs as
+# `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
+# directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
+# to the script in a directory of this user's under TMPDIR (or /tmp, when
+# TMPDIR needs quoting too), named by EPIC_ID.
 RUN="$STACK_DIR/bin/run"
+script_path() { # name
+  local p="$STACK_DIR/$1" t="${TMPDIR:-/tmp}"
+  [[ "$(printf %q "$p")" == "$p" ]] && echo "$p" && return
+  [[ "$(printf %q "$t")" == "$t" ]] || t=/tmp
+  echo "$t/sandcastle-$(id -u)/$EPIC_ID-$1"
+}
 stack_scripts() {
-  local action
+  local action name link
   mkdir -p "$STACK_DIR/bin"
   printf '#!/usr/bin/env bash\nexec env %s %q "$@"\n' "$(tool_env)" "$BIN" >"$RUN"
   printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
@@ -137,6 +148,14 @@ stack_scripts() {
       >"$STACK_DIR/github-$action"
   done
   chmod u+x "$RUN" "$STACK_DIR/reconcile" "$STACK_DIR"/github-{stop,start}
+  for name in reconcile github-stop github-start; do
+    link="$(script_path "$name")"
+    [[ "$link" != "$STACK_DIR/$name" ]] || continue
+    mkdir -p -m 700 "${link%/*}"
+    # a directory someone else made could redirect the link
+    [[ -O "${link%/*}" ]] || { echo "${link%/*} is not this user's" >&2; return 1; }
+    ln -sfn "$STACK_DIR/$name" "$link"
+  done
 }
 
 # The values stack-up prints once the instance is ready (stdout, one
@@ -153,9 +172,9 @@ stack_env() { # serve-port github-url token
     SANDCASTLE_TTL "$TTL" \
     SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" \
     SANDCASTLE_STAGINGS "$STAGINGS" \
-    SANDCASTLE_RECONCILE "$STACK_DIR/reconcile" \
-    SANDCASTLE_GITHUB_STOP "$STACK_DIR/github-stop" \
-    SANDCASTLE_GITHUB_START "$STACK_DIR/github-start"
+    SANDCASTLE_RECONCILE "$(script_path reconcile)" \
+    SANDCASTLE_GITHUB_STOP "$(script_path github-stop)" \
+    SANDCASTLE_GITHUB_START "$(script_path github-start)"
 }
 # HTTP over bash's /dev/tcp: no client to install, and the token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,

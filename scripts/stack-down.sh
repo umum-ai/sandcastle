@@ -49,5 +49,9 @@ ids="$(docker volume ls -q --filter "label=$INSTANCE_LABEL")"
 ids="$(docker network ls -q --filter "label=$INSTANCE_LABEL")"
 [[ -z "$ids" ]] || docker network rm $ids >/dev/null
 
+for name in reconcile github-stop github-start; do
+  link="$(script_path "$name")"
+  [[ "$link" == "$STACK_DIR/$name" ]] || rm -f "$link"
+done
 rm -rf "$STACK_DIR"
 echo "stack-down: $EPIC_ID removed" >&2

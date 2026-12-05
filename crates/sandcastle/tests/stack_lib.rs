@@ -196,7 +196,8 @@ fn stack_up_prints_the_limits_in_effect() {
     assert!(set.lines().any(|l| l == "SANDCASTLE_STAGINGS=4"), "{set}");
 }
 
-/// SANDCASTLE_RECONCILE, copied as printed or evaluated, runs the stand's own binary with its
+/// SANDCASTLE_RECONCILE, copied as printed, or run as a path or with `eval`
+/// once the printed values are evaluated, runs the stand's own binary with its
 /// config.yaml and serve's tool environment: the PATH stack-up had (where
 /// serve's executions find buildx, tofu and docker) with its relative
 /// entries made absolute, and the variables that choose Docker's daemon and
@@ -215,6 +216,7 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
     };
     let state = tempfile::tempdir().unwrap();
     let state = state.path().join("with space");
+    let tmp = tempfile::tempdir().unwrap();
     // stack-up's directory, with a tool found through a relative PATH entry
     let launch = tempfile::tempdir().unwrap();
     let launch = launch.path().canonicalize().unwrap();
@@ -235,6 +237,7 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
         .current_dir(&launch)
         .env_clear()
         .env("XDG_STATE_HOME", &state)
+        .env("TMPDIR", tmp.path())
         .env("EPIC_ID", "t")
         .env("PATH", format!("tools:{tools}"))
         .env("DOCKER_CONFIG", "docker-conf")
@@ -263,11 +266,14 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
         .lines()
         .find_map(|l| l.strip_prefix("SANDCASTLE_RECONCILE="))
         .unwrap();
-    // the printed values evaluated, then the path run (with a space in it,
-    // `eval "$SANDCASTLE_RECONCILE"` would split it; a stand's default
-    // directory needs no quoting, and the restart test evaluates it)
-    let evaluated = r#"eval "$printed"; "$SANDCASTLE_RECONCILE""#;
+    // the stand's directory needs quoting: the printed path is a link under TMPDIR
+    assert!(copied.starts_with(tmp.path().to_str().unwrap()), "{copied}");
+    // the printed values evaluated, then the value run as a path or evaluated
+    let quoted = r#"eval "$printed"; "$SANDCASTLE_RECONCILE""#;
+    let evaluated = r#"eval "$printed"; eval "$SANDCASTLE_RECONCILE""#;
     for (shell, line) in [
+        ("bash", quoted),
+        ("sh", quoted),
         ("bash", evaluated),
         ("sh", evaluated),
         ("bash", copied),

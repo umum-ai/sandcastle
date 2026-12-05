@@ -11,8 +11,9 @@
 #   SANDCASTLE_RECONCILE (the path of a script: one reconciler pass of this
 #   instance's binary against its config.yaml, with the PATH serve has and the
 #   variables that choose docker's daemon and buildx's builder; it runs as
-#   copied, from any directory and shell, and as `"$SANDCASTLE_RECONCILE"` or,
-#   where the stand's directory needs no quoting (the default), `eval`),
+#   copied, from any directory and shell, and as `"$SANDCASTLE_RECONCILE"` or
+#   `eval "$SANDCASTLE_RECONCILE"`: a path that needs no quoting, a link
+#   under TMPDIR where the stand's directory would need it),
 #   SANDCASTLE_GITHUB_STOP, SANDCASTLE_GITHUB_START (paths of scripts, run as
 #   copied: stop the fake GitHub alone, and start it again on the same address
 #   serving the same refs; serve, the data and the running stagings stay)

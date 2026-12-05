@@ -91,11 +91,11 @@ async fn named(h: &Harness, name: &str, seq: u64) -> Vec<String> {
 }
 
 /// From now on every call of the GitHub double fails, as when it does not
-/// answer.
+/// answer. Returns the number of calls made so far.
 fn github_down(h: &Harness) -> usize {
     *h.github.down.lock().unwrap() = Some("connection refused".into());
     *h.github.fetch_fails.lock().unwrap() = Some("connection refused".into());
-    h.github.fetches.lock().unwrap().len()
+    *h.github.calls.lock().unwrap()
 }
 
 #[tokio::test]
@@ -222,7 +222,7 @@ async fn a_destroy_runs_offline_from_the_bundles_with_their_environment_files_an
     let applied = h.iac.applies.lock().unwrap()[0].clone();
     // the config moves on: another environment, another executable
     h.reconfigure(&config(B, "elsewhere"));
-    let fetches = github_down(&h);
+    let calls = github_down(&h);
     h.iac.invoked.lock().unwrap().clear();
 
     let result = h.destroyed("demo").await;
@@ -250,7 +250,7 @@ async fn a_destroy_runs_offline_from_the_bundles_with_their_environment_files_an
         "{invoked:?}"
     );
     // nothing was asked of GitHub
-    assert_eq!(h.github.fetches.lock().unwrap().len(), fetches);
+    assert_eq!(*h.github.calls.lock().unwrap(), calls);
     assert!(h.docker.labelled("demo", "test").is_empty());
     assert!(!h.iac.state_dir.join("demo.tfstate").exists());
     let j = journal(&h, "demo");
@@ -270,7 +270,7 @@ async fn expiry_destroys_offline_from_the_bundle() {
     let digest = journal(&h, "demo")["good"].as_str().unwrap().to_owned();
     let applied = h.iac.applies.lock().unwrap()[0].clone();
     h.reconfigure(&config(B, "elsewhere"));
-    let fetches = github_down(&h);
+    let calls = github_down(&h);
     h.iac.invoked.lock().unwrap().clear();
 
     ticks_until(&h, expires, "demo", 1).await;
@@ -286,7 +286,7 @@ async fn expiry_destroys_offline_from_the_bundle() {
         !invoked.is_empty() && invoked.iter().all(|b| b == A),
         "{invoked:?}"
     );
-    assert_eq!(h.github.fetches.lock().unwrap().len(), fetches);
+    assert_eq!(*h.github.calls.lock().unwrap(), calls);
     assert!(h.docker.labelled("demo", "test").is_empty());
     assert!(!h.iac.state_dir.join("demo.tfstate").exists());
 }
@@ -347,14 +347,14 @@ async fn a_dead_apply_is_replayed_from_its_pending_bundle_without_a_build_or_git
     );
     let builds = j["result"]["builds"].clone();
     let built = h.builder.builds.lock().unwrap().len();
-    let fetches = github_down(&h);
+    let calls = github_down(&h);
 
     pass(&h).await;
     let result = h.run("demo", 1).await;
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
     // no build, no GitHub call: the dead execution's bundle and builds
     assert_eq!(h.builder.builds.lock().unwrap().len(), built);
-    assert_eq!(h.github.fetches.lock().unwrap().len(), fetches);
+    assert_eq!(*h.github.calls.lock().unwrap(), calls);
     assert_eq!(serde_json::to_value(&result.builds).unwrap(), builds);
     // the dead start's apply, then the replay of its bundle
     assert_eq!(
@@ -400,5 +400,81 @@ async fn a_newer_seq_admitted_before_recovery_applies_its_own_inputs_not_the_dea
     assert_eq!(
         journal(&h, "demo")["bundles"],
         json!([named[0].strip_prefix("apply ").unwrap()])
+    );
+}
+
+/// Once the journal names a pending bundle, every later write of it names
+/// that digest as pending or as good: an execution that dies at the output
+/// write of its successful apply (held here) leaves the bundle to replay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_successful_apply_stays_pending_until_its_bundle_is_recorded_good() {
+    let h = harness();
+    h.create("demo", json!({})).await.unwrap();
+    let lost = std::sync::Arc::new(std::sync::Mutex::new((None::<String>, Vec::new())));
+    let seen = lost.clone();
+    let release = h.store.hold(move |key, value| {
+        if key == "journal/demo" {
+            let j: Value = serde_json::from_slice(value).unwrap();
+            let mut seen = seen.lock().unwrap();
+            if let Some(digest) = j["pending"]["bundle"].as_str() {
+                seen.0 = Some(digest.to_owned());
+            } else if let Some(digest) = seen.0.clone()
+                && j["good"] != json!(digest)
+            {
+                seen.1.push(j);
+            }
+        }
+        String::from_utf8_lossy(value).contains("Apply complete!")
+    });
+    let converge = h.converge();
+    let run = tokio::spawn(async move { converge.run("demo", 1).await });
+    h.store.entered.notified().await;
+    let j = journal(&h, "demo");
+    let digest = lost.lock().unwrap().0.clone().unwrap();
+    assert_eq!(j["pending"]["bundle"], json!(digest));
+    release.send(()).unwrap();
+    let result = run.await.unwrap().unwrap();
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    let j = journal(&h, "demo");
+    assert_eq!((&j["good"], &j["pending"]), (&json!(digest), &Value::Null));
+    assert_eq!(lost.lock().unwrap().1, Vec::<Value>::new());
+}
+
+/// A destroy reads what the newest bundle's destroy left with that bundle's
+/// executable: when it emptied the state, an older bundle whose executable
+/// is gone is not needed, and not started.
+#[tokio::test]
+async fn a_destroy_that_empties_the_state_needs_no_older_bundles_executable() {
+    let h = harness();
+    h.ready("demo", json!({})).await;
+    let first = journal(&h, "demo")["good"].as_str().unwrap().to_owned();
+    // the update runs B and fails partway, its container created
+    h.reconfigure(&config(B, "localhost"));
+    *h.iac.fail.lock().unwrap() = Some("Error: provider crashed".into());
+    h.create("demo", json!({"web": "feature"})).await.unwrap();
+    let result = h.run("demo", 2).await;
+    assert_eq!(result.status, Status::Failed);
+    let j = journal(&h, "demo");
+    let failed = j["bundles"][1].as_str().unwrap().to_owned();
+    assert_eq!(j["bundles"], json!([first, failed]));
+    *h.iac.fail.lock().unwrap() = None;
+    let calls = github_down(&h);
+    h.iac.versions.lock().unwrap().remove(A);
+    h.iac.invoked.lock().unwrap().clear();
+
+    let result = h.destroyed("demo").await;
+    assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
+    assert_eq!(named(&h, "demo", 3).await, [format!("destroy {failed}")]);
+    assert_eq!(*h.github.calls.lock().unwrap(), calls);
+    let invoked = h.iac.invoked.lock().unwrap().clone();
+    assert!(
+        !invoked.is_empty() && invoked.iter().all(|b| b == B),
+        "{invoked:?}"
+    );
+    assert!(h.docker.labelled("demo", "test").is_empty());
+    let j = journal(&h, "demo");
+    assert_eq!(
+        (&j["bundles"], &j["good"], &j["pending"]),
+        (&json!([]), &Value::Null, &Value::Null)
     );
 }
