@@ -74,12 +74,15 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
     left out: milestone 16.
 16. The browser flow part 2: Client ID Metadata Document clients, rotating
     refresh tokens in the Store — passed QA (22/22), issue #60.
+17. REST over the six staging operations, structured errors,
+    `Idempotency-Key`, the optional link password — passed QA (28/28),
+    issue #61.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
-  the architect runs it at merge (at `57ac457`: 427 tests in 42 s with a warm build, budget 300 s).
+  the architect runs it at merge (after 17: full CI in 37 s with a warm build, budget 300 s).
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`, but no
@@ -123,15 +126,16 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   URL resolves to (no filtering of private addresses). The consent page
   shows a document's host without its port. A repeated
   `stack-up` prints its saved token, which may have expired.
+- Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
+  token on REST, a browser's own prompt for the link password (checked with
+  curl). Check them when an environment allows.
 - The demo templates `{name}` into the asset's build argument: reuse shows
   on an update or a same-name recreation only.
 
 ## Ahead
 
-Forecast on 2026-12-06: about nine milestones (17 to 25), more if some split.
+Forecast on 2026-12-06: about eight milestones (18 to 25), more if some split.
 
-17. REST over the core operations with structured error codes and
-    `Idempotency-Key`; the optional password on output links.
 18. The CLI over REST: the commands of §6.4 built so far, `login` (browser
     flow with a loopback redirect, or `--github-token`), tokens per instance.
 19. Trust and approvals: component digests, service modules in the bundle,
