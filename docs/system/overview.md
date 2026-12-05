@@ -64,13 +64,12 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   `sandcastle reconcile` alike). It removes an artifact once it has been
   unreferenced for more than twice `limits.ttl`: an image (by ID) with the
   tags Sandcastle issued for it, the `builds/<key>` entries naming that ID,
-  a `bundles/<digest>`. Asset artifacts and their `builds/<key>` entries are
-  not swept yet (roadmap 10b): the sweeper leaves them alone, and they have
-  no sweep record, hold or mark until then; everything below about records
-  and holds is about images and bundles. Only a staging that is not
+  a `bundles/<digest>`, an asset artifact (by digest, deleted from this
+  instance's registry repository) with the `builds/<key>` entries naming
+  that digest. Only a staging that is not
   destroyed references anything: the bundles its journal lists (pending, last good, earlier ones
-  whose state still holds resources), the images those bundles name, and
-  every artifact it holds. Every path that gives an artifact to a journal (a
+  whose state still holds resources), the images and assets those bundles
+  name, and every artifact it holds. Every path that gives an artifact to a journal (a
   hit on an entry, a waiter on a claim, the index after a build of its own, a
   bundle written or found already stored) first takes a hold on the
   artifact's sweep record in the Store, naming its staging and seq (and, after
@@ -79,7 +78,7 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   destroy through the creates after it, so a recreated name does not revive
   older holds). A destroyed staging references nothing; a
   failed one that is not destroyed still does (its TTL destroys it). The
-  sweep record is per image ID and per bundle digest (keys encoded to what
+  sweep record is per image ID, per bundle digest and per asset digest (keys encoded to what
   every Store accepts) and keeps the holds, the last holder and the time the
   artifact was first seen unreferenced, so a restart of `serve` keeps it and
   `serve` and `sandcastle reconcile` agree on it; a hold clears that time.
@@ -108,6 +107,32 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   a later pass takes the removal up. A mark is named by the record
   generation it was written at, and a pass untags and ends only the
   removal it marked or took up, never a later one of the same record.
+  An asset is removed differently, because a registry deletes a manifest by
+  digest, unconditionally and with all its tags, and a rebuild of the same
+  contents pushes the same digest. Only a digest with an asset sweep record
+  is a candidate, and only in this instance's repository; nothing in the
+  registry is listed or deleted otherwise. Assets are swept after bundles
+  in a pass. Its removal runs in this order, each step resumable by a
+  later pass: the mark (the digest, the entries naming it at the
+  generations read, the last holder); the delete of those entries at those
+  generations; then, conditional on the record still being at the mark's
+  generation (no hold landed since), the record is set *deleting*, the
+  point of no return; the registry delete by digest (an answer that the
+  manifest is absent counts as done); the delete of the record. A hold that
+  lands before *deleting* makes the removal lose: the mark is dropped and
+  the artifact stays in the registry (an entry already deleted only makes
+  the next build of its key a miss, which pushes the same digest again). No
+  hold lands on a *deleting* record: a hit, a waiter, an update or a build
+  that meets one waits until the removal ended, then takes the asset as
+  absent: it builds (or pushes its own export) anew, after the registry
+  delete, and holds a fresh record before it writes its entry or its
+  journal. A build holds before it writes its `builds/<key>` entry, so no
+  entry ever names a digest a removal deleted. A *deleting* record names
+  when it was set; one older than a bound (longer than the remover's
+  registry call may take, and the remover does not start that call past it)
+  is taken up by a later pass or by the holder waiting on it, so a removal
+  that crashed at any step is finished. The line names the full reference
+  `<registry>/<repository>@<digest>` and the last holder.
   Overlapping passes remove each thing
   once: each takes up a marked removal, a delete another pass won is done,
   and a line comes only from the delete that won (the image's line from the
@@ -117,7 +142,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   `serve` logs it, and nothing else of its passes. Not swept: the
   build cache, containers (destroy removes them), images Sandcastle has no
   record of issuing (those of failed or abandoned builds), other instances'
-  images, events and logs.
+  images, registry content Sandcastle has no asset record of, the
+  registry's blob storage (its own garbage collection), events and logs.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new
