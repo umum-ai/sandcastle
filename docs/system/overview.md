@@ -20,6 +20,13 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   the execution and released in its terminal write), which reads the journal
   between steps and converges the newest seq; older ones end superseded.
   Different stagings converge in parallel, at most `limits.stagings` live.
+- Builds are keyed (PRD §9.3): an image's key hashes its build inputs (the
+  context's contents, Dockerfile, target, templated args, output kind, builder
+  version), never the commit SHA. Only a `builds/<key>` entry an execution
+  wrote after a successful build is a hit; a miss is claimed create-if-absent
+  and built once, others needing the key wait for it; a failed or abandoned
+  claim does not block the key, a live one is never taken over. The stack
+  runs each image by its digest, never by a reusable tag.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new
