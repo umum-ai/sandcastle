@@ -32,7 +32,7 @@ use crate::{
         Status, journal_key, rfc3339, valid_name,
     },
     store::{Store, StoreError},
-    sweep,
+    sweep::{self, Take},
 };
 
 /// How often `wait` re-reads the record and a failing probe is tried again.
@@ -229,6 +229,7 @@ fn end(journal: &mut Journal, outcome: &Result<Status, StagingError>) {
             journal.result.status = *status;
             if *status == Status::Destroyed {
                 journal.result.urls.clear();
+                journal.destroyed = journal.result.seq;
             }
         }
         Err(error) => {
@@ -712,6 +713,7 @@ impl Ops {
                 pending: None,
                 superseded: BTreeSet::new(),
                 receipts: BTreeMap::new(),
+                destroyed: prior.as_ref().map_or(0, |(_, p)| p.destroyed),
             };
             match prior {
                 Some((_, prior)) if prior.result.status != Status::Destroyed => {
@@ -1870,16 +1872,16 @@ impl Run<'_> {
                 None => (0, None),
             };
             let (attempt, from, holder) = match entry {
-                // Held before the journal names it; one the sweeper is
-                // removing is taken as absent: claimed over its entry and built.
+                // Held before the journal names it; an entry a removal took
+                // is taken as absent: claimed over at the generation read, so
+                // that the removal loses it, and built.
                 Some(Entry::Built { digest, link, from })
                     if sweep::hold(
                         store,
                         &sweep::image_key(&digest),
                         &digest,
                         &self.me(),
-                        None,
-                        false,
+                        Take::Reuse(&builds::builds_key(key), generation),
                     )? =>
                 {
                     let built = from == self.me();
@@ -2015,7 +2017,7 @@ impl Run<'_> {
     ) -> anyhow::Result<ImageBuild> {
         let store = &*self.c.store;
         let record = sweep::image_key(&digest);
-        sweep::hold(store, &record, &digest, &self.me(), Some(tag), true)?;
+        sweep::hold(store, &record, &digest, &self.me(), Take::Made(Some(tag)))?;
         let entry = Entry::Built {
             digest: digest.clone(),
             link: link.clone(),
@@ -2109,13 +2111,23 @@ impl Run<'_> {
                 let bundle = self.bundle(images, &root).await?;
                 let digest = bundle.digest();
                 let (record, me) = (sweep::bundle_key(&digest), self.me());
-                // Held before the journal names it; one the sweeper is
-                // removing is written anew, then held.
-                if sweep::hold(store, &record, &digest, &me, None, false)? {
-                    bundles::store(store, &bundle, false)?;
-                } else {
+                // Held before the journal names it. One absent, or taken by
+                // a removal at the generation read, is held as made and
+                // written anew, which that removal then loses.
+                let key = bundles::bundle_key(&digest);
+                let held = match store.get(&key)? {
+                    Some(b) => sweep::hold(
+                        store,
+                        &record,
+                        &digest,
+                        &me,
+                        Take::Reuse(&key, b.generation),
+                    )?,
+                    None => false,
+                };
+                if !held {
+                    sweep::hold(store, &record, &digest, &me, Take::Made(None))?;
                     bundles::store(store, &bundle, true)?;
-                    sweep::hold(store, &record, &digest, &me, None, true)?;
                 }
                 (digest, bundle, false)
             }

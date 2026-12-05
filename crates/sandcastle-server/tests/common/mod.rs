@@ -362,6 +362,7 @@ impl Gates {
 pub struct GatedStore {
     inner: MemStore,
     gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+    delete_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
     pub entered: Notify,
 }
 
@@ -388,16 +389,27 @@ impl GatedStore {
         *self.gate.lock().unwrap() = Some((Box::new(when), wait));
         release
     }
-}
 
-impl Store for GatedStore {
-    fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
-        self.inner.get(key)
+    /// Holds the next delete of a key `when` accepts, as [`Self::hold`].
+    pub fn hold_delete(
+        &self,
+        when: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> std::sync::mpsc::Sender<()> {
+        let (release, wait) = std::sync::mpsc::channel();
+        *self.delete_gate.lock().unwrap() = Some((Box::new(move |k, _| when(k)), wait));
+        release
     }
 
-    fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+    /// Waits at `gate` when its filter accepts the write; `false` when the
+    /// write is to be discarded.
+    fn pass(
+        &self,
+        gate: &Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+        key: &str,
+        value: &[u8],
+    ) -> bool {
         let held = {
-            let mut gate = self.gate.lock().unwrap();
+            let mut gate = gate.lock().unwrap();
             match gate.take() {
                 Some((when, wait)) if when(key, value) => Some(wait),
                 other => {
@@ -406,16 +418,30 @@ impl Store for GatedStore {
                 }
             }
         };
-        if let Some(wait) = held {
-            self.entered.notify_one();
-            if wait.recv().is_err() {
-                return Err(StoreError::Io(format!("{key}: the write was discarded")));
-            }
+        let Some(wait) = held else {
+            return true;
+        };
+        self.entered.notify_one();
+        wait.recv().is_ok()
+    }
+}
+
+impl Store for GatedStore {
+    fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
+        self.inner.get(key)
+    }
+
+    fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        if !self.pass(&self.gate, key, value) {
+            return Err(StoreError::Io(format!("{key}: the write was discarded")));
         }
         self.inner.put(key, value, if_generation)
     }
 
     fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        if !self.pass(&self.delete_gate, key, &[]) {
+            return Err(StoreError::Io(format!("{key}: the delete was discarded")));
+        }
         self.inner.delete(key, if_generation)
     }
 

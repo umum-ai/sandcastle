@@ -12,7 +12,7 @@ use common::{FakeDocker, Harness, INTERVAL, TTL, sha};
 use sandcastle_core::{
     staging::{BuildRef, Journal, ResultBlock, Status},
     store::Store,
-    sweep,
+    sweep::{self, Take},
 };
 use serde_json::{Value, json};
 
@@ -78,19 +78,41 @@ fn consistent(h: &Harness) {
 /// Passes every interval until the clock is past `until`, re-creating
 /// `alive` with its refs before it expires; each pass's sweep lines.
 async fn passes_until(h: &Harness, until: u64, alive: Option<&str>) -> Vec<String> {
+    passes_keeping(h, until, alive.map(|name| (name, json!({})))).await
+}
+
+async fn passes_keeping(h: &Harness, until: u64, alive: Option<(&str, Value)>) -> Vec<String> {
     let mut lines = Vec::new();
     let mut created = h.now().as_secs();
     while h.now().as_secs() <= until {
         h.advance(INTERVAL);
-        if let Some(name) = alive
+        if let Some((name, refs)) = &alive
             && h.now().as_secs() - created >= TTL - INTERVAL
         {
-            h.ready(name, json!({})).await;
+            h.ready(name, refs.clone()).await;
             created = h.now().as_secs();
         }
         lines.extend(swept(&pass(h).await));
     }
     lines
+}
+
+/// A `twin` ref of demo/hello: another build key of hello.
+fn twin(h: &Harness) {
+    let mut tree = h.github.tree(&sha("hello-main"));
+    tree.insert("extra.txt".into(), ("twin\n".into(), false));
+    h.github
+        .set_commit("demo/hello", "twin", &sha("hello-twin"), tree);
+}
+
+/// How many `builds/` entries name the image `id`.
+fn entries_of(h: &Harness, id: &str) -> usize {
+    let keys = h.store.list("builds/").unwrap();
+    let named = keys.iter().filter_map(|k| {
+        let entry: Value = serde_json::from_slice(&h.store.get(k).unwrap()?.value).unwrap();
+        (entry["digest"] == id).then_some(())
+    });
+    named.count()
 }
 
 /// `demo` ready, then destroyed; the next pass finds its artifacts
@@ -279,7 +301,7 @@ async fn an_image_tagged_by_hand_keeps_that_tag_and_stays_and_others_images_are_
         seq: 1,
     };
     let held = sweep::image_key("sha256:held");
-    sweep::hold(&*h.store, &held, "sha256:held", &demo, None, false).unwrap();
+    sweep::hold(&*h.store, &held, "sha256:held", &demo, Take::Made(None)).unwrap();
     let records = other.store.records();
 
     h.destroyed("demo").await;
@@ -387,7 +409,7 @@ async fn eligible(h: &Harness) -> ResultBlock {
 
 fn is_mark(key: &str, value: &[u8]) -> bool {
     let value: Value = serde_json::from_slice(value).unwrap_or_default();
-    key.starts_with("sweep/") && value["removing"] == true
+    key.starts_with("sweep/") && value["removing"].is_object()
 }
 
 /// A pass of its own Ops, as a task.
@@ -418,10 +440,7 @@ async fn a_hit_completed_after_the_reference_check_makes_the_removal_lose() {
 async fn a_waiter_on_a_claim_completed_after_the_reference_check_makes_the_removal_lose() {
     let h = Harness::new();
     // `twin` is another key of hello whose build gives the same image ID
-    let mut tree = h.github.tree(&sha("hello-main"));
-    tree.insert("extra.txt".into(), ("twin\n".into(), false));
-    h.github
-        .set_commit("demo/hello", "twin", &sha("hello-twin"), tree);
+    twin(&h);
     let id = format!("sha256:{}", "ab".repeat(32));
     let greeting = "hello from main\n".to_owned();
     h.builder.ids.lock().unwrap().insert(greeting, id.clone());
@@ -537,8 +556,16 @@ async fn a_rebuild_of_the_same_id_while_its_removal_is_paused_outlives_the_remov
     assert_eq!(rebuilt.len(), 2);
     release.send(()).unwrap();
     let lines = pass.await.unwrap();
-    assert!(!lines.iter().any(|l| l.contains(&hello)), "{lines:?}");
     let kept: Vec<_> = rebuilt.into_iter().filter(|t| *t != issued[0]).collect();
+    // what it saw went, the image stays with what bb's build issued
+    let named: Vec<_> = lines.iter().filter(|l| l.contains(&hello)).collect();
+    assert_eq!(
+        named,
+        [&format!(
+            "untagged image {hello} ({}); it stays, still tagged {}; last held by demo seq 1",
+            issued[0], kept[0]
+        )]
+    );
     assert_eq!(h.docker.tags_of(&hello), kept);
     assert!(artifacts(&h).1.len() == 2);
     consistent(&h);
@@ -547,10 +574,7 @@ async fn a_rebuild_of_the_same_id_while_its_removal_is_paused_outlives_the_remov
 #[tokio::test]
 async fn a_hit_on_a_second_key_of_one_id_interleaved_with_its_sweep_builds_it_anew() {
     let h = Harness::new();
-    let mut tree = h.github.tree(&sha("hello-main"));
-    tree.insert("extra.txt".into(), ("twin\n".into(), false));
-    h.github
-        .set_commit("demo/hello", "twin", &sha("hello-twin"), tree);
+    twin(&h);
     let id = format!("sha256:{}", "cd".repeat(32));
     let greeting = "hello from main\n".to_owned();
     h.builder.ids.lock().unwrap().insert(greeting, id.clone());
@@ -603,4 +627,171 @@ async fn overlapping_passes_remove_each_artifact_once_and_neither_fails() {
         assert_eq!(all.iter().filter(|l| l.contains(&key)).count(), 1, "{key}");
     }
     assert_eq!(artifacts(&h), (vec![], vec![], vec![]));
+}
+
+#[tokio::test]
+async fn holds_taken_before_a_destroy_end_there_also_once_the_name_is_created_again() {
+    let h = Harness::new();
+    twin(&h);
+    let old = h.ready("demo", json!({})).await;
+    let old_bundle = artifacts(&h).2[0].replace("bundles/", "swept bundle ");
+    h.destroyed("demo").await;
+    // created again with another hello before any pass saw it destroyed
+    let refs = json!({"hello": "twin"});
+    let new = h.ready("demo", refs.clone()).await;
+    let hello = &old.builds["hello"].digest;
+    assert_ne!(new.builds["hello"].digest, *hello);
+    assert_eq!(new.builds["web"].digest, old.builds["web"].digest);
+    let current = artifacts(&h);
+
+    let start = h.now().as_secs();
+    let lines = passes_keeping(&h, start + GRACE + 3 * INTERVAL, Some(("demo", refs))).await;
+    assert_eq!(
+        lines.len(),
+        3,
+        "the old hello, its entry, the old bundle: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with(&format!("swept image {hello} ")))
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with(&old_bundle)),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|l| l.ends_with("; last held by demo seq 1"))
+    );
+    let now = artifacts(&h);
+    assert_eq!(now.0, ids(&new).into_iter().collect::<Vec<_>>());
+    assert_eq!(now.1.len(), 2);
+    assert_eq!(now.2.len(), 1);
+    assert!(current.2.contains(&now.2[0]), "the current bundle stays");
+    consistent(&h);
+}
+
+#[tokio::test]
+async fn an_issued_tag_moved_to_another_instances_image_is_never_removed() {
+    let docker = Arc::new(FakeDocker::default());
+    let h = Harness::with("test", docker.clone());
+    let ready = h.ready("demo", json!({})).await;
+    let hello = ready.builds["hello"].digest.clone();
+    let issued = docker.tags_of(&hello);
+    docker.tag(&hello, "mine:keep");
+    docker.build("sha256:foreign", "", "foreign:1", "other");
+    docker.tag("sha256:foreign", &issued[0]);
+    h.destroyed("demo").await;
+    nothing(&pass(&h).await);
+    h.advance(GRACE + 1);
+    let lines = swept(&pass(&h).await);
+    // hello carries no tag Sandcastle issued any more: no candidate
+    assert!(!lines.iter().any(|l| l.contains(&hello)), "{lines:?}");
+    let foreign: BTreeSet<_> = docker.tags_of("sha256:foreign").into_iter().collect();
+    assert_eq!(
+        foreign,
+        BTreeSet::from(["foreign:1".into(), issued[0].clone()])
+    );
+    assert_eq!(docker.tags_of(&hello), ["mine:keep"]);
+    assert!(!h.images.untagged.lock().unwrap().contains(&issued[0]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bundle_written_anew_outlives_every_pass_on_the_removal_it_met() {
+    for early in [false, true] {
+        let h = Harness::new();
+        eligible(&h).await;
+        let bundle = artifacts(&h).2[0].clone();
+        let gate = bundle.clone();
+        let first = h.store.hold_delete(move |k| k == gate);
+        let a = spawn_pass(&h);
+        h.store.entered.notified().await;
+        // demo again: it meets the mark, holds the bundle as made and
+        // writes it anew
+        h.create("demo", json!({})).await.unwrap();
+        let gate = bundle.clone();
+        let write = h.store.hold(move |k, _| k == gate);
+        let (_, run) = h.spawn_run("demo", 3);
+        h.store.entered.notified().await;
+        // a second pass resumes the removal, before or after the write
+        let (b, ready) = if early {
+            write.send(()).unwrap();
+            let ready = run.await.unwrap().unwrap();
+            (sandcastle_server::reconcile(&h.new_ops()).await, ready)
+        } else {
+            let b = sandcastle_server::reconcile(&h.new_ops()).await;
+            write.send(()).unwrap();
+            (b, run.await.unwrap().unwrap())
+        };
+        first.send(()).unwrap();
+        let mut lines = swept(&a.await.unwrap());
+        lines.extend(swept(&b));
+        assert_eq!(ready.status, Status::Ready, "{:?}", ready.error);
+        assert!(h.store.get(&bundle).unwrap().is_some());
+        let gone = lines.iter().filter(|l| l.starts_with("swept bundle "));
+        assert_eq!(gone.count(), usize::from(!early), "{lines:?}");
+        consistent(&h);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hit_whose_hold_lands_after_the_whole_removal_builds_the_image_anew() {
+    let h = Harness::new();
+    let ready = eligible(&h).await;
+    let hello = ready.builds["hello"].digest.clone();
+    let key = sweep::image_key(&hello);
+    let release = h.store.hold(move |k, v| {
+        let v: Value = serde_json::from_slice(v).unwrap_or_default();
+        k == key && v["holds"]["bb"].is_u64()
+    });
+    h.create("bb", json!({})).await.unwrap();
+    let (_, run) = h.spawn_run("bb", 1);
+    h.store.entered.notified().await;
+    let lines = swept(&pass(&h).await);
+    let named = format!("swept image {hello} ");
+    assert!(lines.iter().any(|l| l.starts_with(&named)), "{lines:?}");
+    assert!(!h.docker.holds(&hello));
+    release.send(()).unwrap();
+    let bb = run.await.unwrap().unwrap();
+    assert_eq!(bb.status, Status::Ready, "{:?}", bb.error);
+    assert!(bb.builds["hello"].built && bb.builds["hello"].digest == hello);
+    assert_eq!(entries_of(&h, &hello), 1);
+    consistent(&h);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rebuild_of_one_key_and_a_hit_on_another_of_one_id_outlive_its_paused_removal() {
+    let h = Harness::new();
+    twin(&h);
+    let id = format!("sha256:{}", "ef".repeat(32));
+    let greeting = "hello from main\n".to_owned();
+    h.builder.ids.lock().unwrap().insert(greeting, id.clone());
+    h.ready("tw", json!({"hello": "twin"})).await;
+    h.destroyed("tw").await;
+    eligible(&h).await;
+    assert_eq!(entries_of(&h, &id), 2);
+    let issued = h.docker.tags_of(&id);
+    let release = h.gates.hold("untag", &issued[0]);
+    let pass = spawn_pass(&h);
+    h.gates.entered.notified().await;
+    // bb needs the first key, cc the second, while the removal is paused
+    let bb = h.ready("bb", json!({})).await;
+    let cc = h.ready("cc", json!({"hello": "twin"})).await;
+    release.send(()).unwrap();
+    pass.await.unwrap();
+    for r in [&bb, &cc] {
+        assert_eq!(r.status, Status::Ready, "{:?}", r.error);
+        assert_eq!(r.builds["hello"].digest, id);
+    }
+    assert!(h.docker.holds(&id));
+    assert!(h.docker.tags_of(&id).iter().all(|t| !issued.contains(t)));
+    assert_eq!(entries_of(&h, &id), 2, "each live key keeps its entry");
+    // and they live on past a grace
+    let start = h.now().as_secs();
+    let lines = passes_until(&h, start + GRACE + INTERVAL, None).await;
+    assert!(!lines.iter().any(|l| l.contains(&id)), "{lines:?}");
+    assert_eq!(entries_of(&h, &id), 2);
+    consistent(&h);
 }

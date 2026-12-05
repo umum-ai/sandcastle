@@ -169,6 +169,9 @@ pub struct Journal {
     /// `down` has none): the evidence that a receipt was admitted when its
     /// own update never landed.
     pub receipts: BTreeMap<u64, String>,
+    /// The newest seq whose destroy succeeded (0: none), kept across the
+    /// creates after it: a sweep hold of an earlier seq no longer counts.
+    pub destroyed: u64,
 }
 
 /// Who holds a staging's lease, and which start of which seq it is.
