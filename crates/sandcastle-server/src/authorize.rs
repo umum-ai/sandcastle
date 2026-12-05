@@ -119,10 +119,13 @@ impl Params {
         let mut values = HashMap::new();
         let mut repeated = HashSet::new();
         for (name, value) in fields {
-            if values.contains_key(&name) {
-                repeated.insert(name);
-            } else {
-                values.insert(name, value);
+            match values.entry(name) {
+                std::collections::hash_map::Entry::Occupied(seen) => {
+                    repeated.insert(seen.key().clone());
+                }
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(value);
+                }
             }
         }
         Self { values, repeated }
