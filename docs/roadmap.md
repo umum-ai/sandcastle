@@ -77,12 +77,16 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 17. REST over the six staging operations, structured errors,
     `Idempotency-Key`, the optional link password — passed QA (28/28),
     issue #61.
+18. The CLI over REST: `login` (browser flow with a loopback redirect, or
+    `--github-token`), tokens per instance, the staging commands — passed QA
+    (39/39), issue #62.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
-  the architect runs it at merge (after 17: full CI in 37 s with a warm build, budget 300 s).
+  the architect runs it at merge (after 18: 459 tests, full CI in 41 s with a
+  warm build, budget 300 s).
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`, but no
@@ -98,17 +102,21 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of the overview's one table. A refusal carries no request
-  id. No surface takes a basis yet (21).
+  id. No surface takes a basis yet (24).
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
 - A double crash (launcher and child before either records the child) can
-  reuse a start number and escape the three-start count: milestone 20.
+  reuse a start number and escape the three-start count: milestone 23.
 - A local build dies with its execution; recovery rebuilds it.
 - A bundle records the IaC binary's name and version, not its checksum:
-  milestone 19 (§9.2).
+  milestone 22 (§9.2).
+- No trust yet (§11.1): any stack content runs, the bundle holds the stack's
+  directory only (no local module outside it), services have no `module`,
+  the config is a local file of `serve`, not the control repository's
+  `config/current`. Without a basis the stack follows its default branch.
 - Accepted leaks and residual risks of removal: Store tombstones, sweep
   records of hand-moved tags, empty registry repositories, a removal line
   lost on a crash, Docker removing a tag by name, a dead remover's late
@@ -132,9 +140,13 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   refresh token: one rotation wins, the other is refused (`invalid_grant`)
   and says to log in again; the file is replaced whole, so it is never torn.
   The CLI's `https` to an instance is unexercised (tests and the stand use
-  plain `http` on loopback). Agents' choices, open to the owner: loopback is
+  plain `http` on loopback). When GitHub fails during the browser login,
+  `login` fails as it should but the browser's loopback page gets an empty
+  answer: fix with the next CLI work (21). Agents' choices, open to the
+  owner: loopback is
   an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
-  the CLI uses no proxy; a stored token is renewed 60 s before its expiry;
+  the CLI uses no proxy; a stored token with a refresh token is renewed 60 s
+  before its expiry, one without is used up to its expiry;
   the token directory's variable is `SANDCASTLE_TOKEN_DIR`, its files are
   named by the SHA-256 of the instance URL; the mark is the header
   `Sandcastle-Surface`; the built-in client id is `sandcastle-cli` with the
@@ -149,20 +161,26 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 
 ## Ahead
 
-Forecast on 2026-12-06: about eight milestones (18 to 25), more if some split.
+Forecast on 2026-12-06: about ten milestones (19 to 28), more if some split.
 
-18. The CLI over REST: the commands of §6.4 built so far, `login` (browser
-    flow with a loopback redirect, or `--github-token`), tokens per instance.
-19. Trust and approvals: component digests, service modules in the bundle,
-    `awaiting_approval`, `approve`, `approve-config`, `validate`; IaC
-    binaries with checksum verification (§9.2).
-20. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
-21. GitHub App: comments, mirroring, basis resolution, refusals, the
-    watermark, webhook redelivery; real GitHub over TLS.
-22. MCP skills extension and the two skills.
-23. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
-    `fixmate-r0`. Open: a remote build ending after its staging's removal
-    must leave nothing behind.
-24. Long-lived infrastructure roots (§14).
-25. Release pipeline, documentation complete, the first `v*` release and
+19. Trust of the stack: its component digest with its local module closure,
+    `awaiting_approval`, `approve` over REST and the CLI by approvers, the
+    restart of waiting stagings.
+20. Service modules as components (`module` per service, `../svc/<name>` in
+    the bundle); remote modules only from listed repositories, pinned.
+21. The config in the control repository (`config/current`),
+    `approve-config`, offline `validate`; the login page on a GitHub failure.
+22. IaC binaries other than the shipped one, downloaded with checksum
+    verification (§9.2).
+23. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
+24. GitHub App: comments (approvals by comment too), mirroring, basis
+    resolution, refusals, the watermark, webhook redelivery; real GitHub
+    over TLS.
+25. MCP skills extension and the two skills.
+26. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
+    `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
+    remote build ending after its staging's removal must leave nothing
+    behind.
+27. Long-lived infrastructure roots (§14).
+28. Release pipeline, documentation complete, the first `v*` release and
     scenario 6. Open: the owner's go-ahead for the tag.
