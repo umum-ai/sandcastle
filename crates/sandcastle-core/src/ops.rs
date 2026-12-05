@@ -22,8 +22,8 @@ use crate::{
     logs,
     process::ToolFailed,
     providers::{
-        ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, Jobs, Probe,
-        Prober, Remnants, StackInputs, StackOutput, StateBackend,
+        ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, Images, Jobs,
+        Probe, Prober, Remnants, StackInputs, StackOutput, StateBackend,
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     staging::{
@@ -32,6 +32,7 @@ use crate::{
         Status, journal_key, rfc3339, valid_name,
     },
     store::{Store, StoreError},
+    sweep,
 };
 
 /// How often `wait` re-reads the record and a failing probe is tried again.
@@ -376,6 +377,8 @@ pub struct Ops {
     pub store: Arc<dyn Store>,
     pub github: Arc<dyn GitHub>,
     pub executor: Arc<dyn Executor>,
+    /// This instance's images, for the sweeper.
+    pub images: Arc<dyn Images>,
     pub clock: Arc<dyn Clock>,
     pub faults: Faults,
     /// This process's id, by which the `Executor` tells whether it lives: the
@@ -391,6 +394,7 @@ impl Ops {
         store: Arc<dyn Store>,
         github: Arc<dyn GitHub>,
         executor: Arc<dyn Executor>,
+        images: Arc<dyn Images>,
         clock: Arc<dyn Clock>,
         me: String,
     ) -> Self {
@@ -399,6 +403,7 @@ impl Ops {
             store,
             github,
             executor,
+            images,
             clock,
             faults: Faults::default(),
             me,
@@ -1207,9 +1212,12 @@ impl Ops {
 
     /// The background work `serve` runs (PRD §7.5): a reconciler pass at
     /// its start and then every `limits.expiry_interval` on the clock.
+    /// Its log (stderr) gets the sweep's lines, and only those.
     pub async fn background(&self) {
         loop {
-            self.reconcile("serve").await;
+            for line in self.pass("serve").await.1 {
+                eprintln!("{line}");
+            }
             self.clock.sleep(self.config.limits.expiry_interval).await;
         }
     }
@@ -1220,12 +1228,20 @@ impl Ops {
     /// next start of that seq, or `failed` after the last), a lease left on
     /// a terminal staging is cleared and the reservations nothing holds are
     /// returned; one automatic `down` is queued per create past its
-    /// `expires_at`. A part that fails is reported on stderr and the pass
+    /// `expires_at`; last, the sweeper removes what has been unreferenced for
+    /// more than twice `limits.ttl` ([`sweep`]). A part that fails is reported on stderr and the pass
     /// goes on. The starts it launches name `by` (`serve`, `sandcastle
     /// reconcile`) as their launcher; it returns one line per thing it did,
     /// none when it found nothing to do. Each part adds its lines to the
     /// pass's as it acts, so that an error later in the pass loses none.
     pub async fn reconcile(&self, by: &str) -> Vec<String> {
+        let (mut done, swept) = self.pass(by).await;
+        done.extend(swept);
+        done
+    }
+
+    /// A pass: the lines of its first parts, and the sweep's.
+    async fn pass(&self, by: &str) -> (Vec<String>, Vec<String>) {
         let mut done = Vec::new();
         if let Err(e) = self.resume(by, &mut done).await {
             eprintln!("receipts: {e}");
@@ -1236,7 +1252,13 @@ impl Ops {
         if let Err(e) = self.expire(by, &mut done).await {
             eprintln!("expiry check: {e}");
         }
-        done
+        let mut swept = Vec::new();
+        let grace = self.config.limits.ttl * 2;
+        let (store, images) = (&*self.store, &*self.images);
+        if let Err(e) = sweep::sweep(store, images, self.clock.now(), grace, &mut swept).await {
+            eprintln!("sweep: {e}");
+        }
+        (done, swept)
     }
 
     async fn recover(&self, by: &str, done: &mut Vec<String>) -> Result<(), OpError> {
@@ -1848,7 +1870,18 @@ impl Run<'_> {
                 None => (0, None),
             };
             let (attempt, from, holder) = match entry {
-                Some(Entry::Built { digest, link, from }) => {
+                // Held before the journal names it; one the sweeper is
+                // removing is taken as absent: claimed over its entry and built.
+                Some(Entry::Built { digest, link, from })
+                    if sweep::hold(
+                        store,
+                        &sweep::image_key(&digest),
+                        &digest,
+                        &self.me(),
+                        None,
+                        false,
+                    )? =>
+                {
                     let built = from == self.me();
                     return Ok(ImageBuild {
                         digest,
@@ -1857,7 +1890,7 @@ impl Run<'_> {
                         link,
                     });
                 }
-                None | Some(Entry::Failed { .. }) => {
+                None | Some(Entry::Failed { .. } | Entry::Built { .. }) => {
                     request.attempt = builds::attempt_id()?;
                     let claim = Entry::Claimed {
                         execution: c.execution.clone(),
@@ -1925,7 +1958,8 @@ impl Run<'_> {
                     )
                 });
                 let link = self.keep(&output)?;
-                return self.index(key, generation, digest, link, from);
+                let tag = c.builder.tag(&attempt);
+                return self.index(key, generation, digest, &tag, link, from);
             }
             request.attempt = builds::attempt_id()?;
             let claim = Entry::Claimed {
@@ -1963,25 +1997,31 @@ impl Run<'_> {
             }
         };
         let link = self.keep(&built.output)?;
-        self.index(key, generation, built.value, link, self.me())
+        let tag = self.c.builder.tag(&request.attempt);
+        self.index(key, generation, built.value, &tag, link, self.me())
     }
 
-    /// Writes the hit of `key` over the claim at `generation`. Should the
-    /// claim have been taken meanwhile, its taker indexes the same attempt.
+    /// Writes the hit of `key` over the claim at `generation`, after the
+    /// hold of this seq with the tag the build issued. Should the claim have
+    /// been taken meanwhile, its taker indexes the same attempt.
     fn index(
         &self,
         key: &str,
         generation: u64,
         digest: String,
+        tag: &str,
         link: String,
         from: BuildRef,
     ) -> anyhow::Result<ImageBuild> {
+        let store = &*self.c.store;
+        let record = sweep::image_key(&digest);
+        sweep::hold(store, &record, &digest, &self.me(), Some(tag), true)?;
         let entry = Entry::Built {
             digest: digest.clone(),
             link: link.clone(),
             from: from.clone(),
         };
-        builds::write(&*self.c.store, key, &entry, generation)?;
+        builds::write(store, key, &entry, generation)?;
         Ok(ImageBuild {
             built: from == self.me(),
             digest,
@@ -2067,7 +2107,17 @@ impl Run<'_> {
         let (digest, bundle, replay) = match images {
             Some(images) => {
                 let bundle = self.bundle(images, &root).await?;
-                (bundles::store(store, &bundle)?, bundle, false)
+                let digest = bundle.digest();
+                let (record, me) = (sweep::bundle_key(&digest), self.me());
+                // Held before the journal names it; one the sweeper is
+                // removing is written anew, then held.
+                if sweep::hold(store, &record, &digest, &me, None, false)? {
+                    bundles::store(store, &bundle, false)?;
+                } else {
+                    bundles::store(store, &bundle, true)?;
+                    sweep::hold(store, &record, &digest, &me, None, true)?;
+                }
+                (digest, bundle, false)
             }
             None => {
                 let pending = self.journal.pending.as_ref().expect("a replay's pending");

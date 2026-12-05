@@ -1,6 +1,7 @@
 //! The filesystem Store: one file per key under a directory, written by
 //! atomic rename under an exclusive lock file, so that `serve` and every
-//! `converge` process share it safely.
+//! `converge` process share it safely. A deleted key leaves a tombstone,
+//! `.<name>.gone` beside it, holding its last generation.
 
 use std::{
     fs,
@@ -8,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use sandcastle_core::store::{Store, StoreError, Versioned};
+use sandcastle_core::store::{Store, StoreError, Versioned, check_key};
 
 pub struct FsStore {
     root: PathBuf,
@@ -25,18 +26,39 @@ impl FsStore {
     }
 
     fn path(&self, key: &str) -> Result<PathBuf, StoreError> {
-        let valid = |part: &str| {
-            !part.is_empty()
-                && !part.starts_with('.')
-                && part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-        };
-        if !key.split('/').all(valid) {
-            return Err(StoreError::Io(format!("invalid key {key:?}")));
-        }
+        check_key(key)?;
         Ok(self.root.join(key))
     }
+
+    /// Holds the store's lock until the returned file drops.
+    fn lock(&self) -> Result<fs::File, StoreError> {
+        let lock = fs::File::create(self.root.join(".lock")).map_err(io)?;
+        lock.lock().map_err(io)?;
+        Ok(lock)
+    }
+
+    /// Writes `bytes` to `path` by an atomic rename.
+    fn publish(&self, path: &Path, bytes: &[&[u8]]) -> Result<(), StoreError> {
+        let dir = path.parent().expect("a key has a parent");
+        fs::create_dir_all(dir).map_err(io)?;
+        let temp = self.root.join(".tmp");
+        let mut file = fs::File::create(&temp).map_err(io)?;
+        bytes
+            .iter()
+            .try_for_each(|b| file.write_all(b))
+            .and_then(|()| file.sync_all())
+            .map_err(io)?;
+        fs::rename(&temp, path).map_err(io)
+    }
+}
+
+/// The tombstone of the record at `path`.
+fn tombstone(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .expect("a key names a file")
+        .to_string_lossy();
+    path.with_file_name(format!(".{name}.gone"))
 }
 
 /// A record file holds its generation on the first line, then the value.
@@ -61,23 +83,30 @@ impl Store for FsStore {
 
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
         let path = self.path(key)?;
-        let lock = fs::File::create(self.root.join(".lock")).map_err(io)?;
-        lock.lock().map_err(io)?; // released when `lock` drops
+        let _lock = self.lock()?;
         let current = read(&path)?.map_or(0, |r| r.generation);
         if current != if_generation {
             return Err(StoreError::Conflict(key.into()));
         }
-        let generation = current + 1;
-        let dir = path.parent().expect("a key has a parent");
-        fs::create_dir_all(dir).map_err(io)?;
-        let temp = self.root.join(".tmp");
-        let mut file = fs::File::create(&temp).map_err(io)?;
-        file.write_all(format!("{generation}\n").as_bytes())
-            .and_then(|()| file.write_all(value))
-            .and_then(|()| file.sync_all())
-            .map_err(io)?;
-        fs::rename(&temp, &path).map_err(io)?;
+        let gone = match fs::read_to_string(tombstone(&path)) {
+            Ok(text) => text.trim().parse().map_err(io)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(io(e)),
+        };
+        let generation = current.max(gone) + 1;
+        self.publish(&path, &[format!("{generation}\n").as_bytes(), value])?;
         Ok(generation)
+    }
+
+    fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        let path = self.path(key)?;
+        let _lock = self.lock()?;
+        if read(&path)?.map(|r| r.generation) != Some(if_generation) {
+            return Err(StoreError::Conflict(key.into()));
+        }
+        // The tombstone first: a delete stopped in between left the record.
+        self.publish(&tombstone(&path), &[if_generation.to_string().as_bytes()])?;
+        fs::remove_file(&path).map_err(io)
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
@@ -119,8 +148,12 @@ mod tests {
         sandcastle_core::store::contract(&store);
         // A second handle on the same directory sees the same records.
         let again = FsStore::open(dir.path()).unwrap();
-        assert_eq!(again.get("journal/a").unwrap().unwrap().generation, 2);
+        assert_eq!(again.get("journal/a").unwrap().unwrap().generation, 3);
         assert!(store.get("../escape").is_err());
         assert!(store.put("journal/.lock", b"", 0).is_err());
+        // A tombstone is no key, and a second handle sees its generation.
+        assert_eq!(again.list("journal/").unwrap(), ["journal/a", "journal/ab"]);
+        again.delete("journal/a", 3).unwrap();
+        assert_eq!(store.put("journal/a", b"four", 0).unwrap(), 4);
     }
 }

@@ -104,6 +104,32 @@ pub trait Builder: Send + Sync {
     async fn find(&self, attempt: &str) -> Result<Attempt>;
     /// The builder's version, a part of every build key.
     async fn version(&self) -> Result<String>;
+    /// The tag the build of `attempt` issues to its image: the sweeper
+    /// removes only tags Sandcastle issued.
+    fn tag(&self, attempt: &str) -> String;
+}
+
+/// An image of this instance, as the image store lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    /// Its ID, `sha256:<hex>`.
+    pub id: String,
+    /// Every tag it carries (`repository:tag`), Sandcastle's or not.
+    pub tags: Vec<String>,
+}
+
+/// The images of this instance in the local image store (Docker's), for the
+/// sweeper.
+#[async_trait]
+pub trait Images: Send + Sync {
+    /// The images labelled with this instance (`sandcastle-instance`), each
+    /// with its tags; none of another instance.
+    async fn list(&self) -> Result<Vec<Image>>;
+    /// Removes the tag `tag`, by the tag alone and never forced: the store
+    /// deletes the image with its last tag unless a container uses it.
+    /// `false` when no image carries the tag; an error when the store
+    /// refuses.
+    async fn untag(&self, tag: &str) -> Result<bool>;
 }
 
 /// The inputs of the stack contract (PRD §9.1).

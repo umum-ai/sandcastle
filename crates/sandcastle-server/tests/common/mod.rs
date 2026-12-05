@@ -2,8 +2,8 @@
 //! Store, a clock the test moves, the fault-injection points, and recording
 //! doubles for GitHub, the Executor (with liveness), the Builder, the IaC
 //! runner with its state backend, the migration jobs, the remnant check and
-//! the probes' targets. The IaC runner, the jobs, the remnant check
-//! and the targets share a Docker daemon double, which two harnesses (two instances) may share too. Each
+//! the probes' targets, and the image store the sweeper untags. The IaC runner, the jobs, the remnant check,
+//! the images and the targets share a Docker daemon double, which two harnesses (two instances) may share too. Each
 //! double does what its real counterpart is documented to do, and nothing more.
 #![allow(dead_code)] // each test file uses part of it
 
@@ -24,8 +24,9 @@ use sandcastle_core::{
     ops::{Converge, Ops},
     process::ToolFailed,
     providers::{
-        ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, JobRun, Jobs,
-        Logged, Probe, ProbeResponse, Prober, Remnants, StackOutput, StateBackend, StateLock,
+        ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, Image, Images,
+        JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Remnants, StackOutput, StateBackend,
+        StateLock,
     },
     staging::{ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
@@ -414,6 +415,10 @@ impl Store for GatedStore {
         self.inner.put(key, value, if_generation)
     }
 
+    fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        self.inner.delete(key, if_generation)
+    }
+
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
         self.inner.list(prefix)
     }
@@ -432,15 +437,19 @@ pub struct Built {
 /// The builder: `buildx build` prints its steps; with `fail` it fails
 /// printing that output instead; with `launch` it cannot be started at all
 /// and prints nothing. The image's digest derives from the context it reads
-/// when the build starts (its files, the Dockerfile, target and args); the
-/// image answers with the context's `greeting.txt`, and is loaded into the
-/// Docker double when the build finishes. Each attempt is recorded under its
+/// when the build starts (its files, the Dockerfile, target and args) and
+/// the instance label, as BuildKit's does: a key built again gives the same
+/// ID; a greeting in `ids` gives the ID named there instead, so two keys can
+/// give one ID. The image answers with the context's `greeting.txt`, and is
+/// loaded into the Docker double when the build finishes, tagged with its
+/// attempt and labelled with the instance. Each attempt is recorded under its
 /// tag: running from its submission, finished with its digest and output,
 /// absent once it failed. A local build (the default) dies with its
 /// execution: an attempt whose caller is gone mid-build is absent. With
 /// `remote` it runs on in the builder until the test [`FakeBuilder::finish`]es
 /// it, as Cloud Build does.
 pub struct FakeBuilder {
+    instance: String,
     clock: Arc<ManualClock>,
     gates: Arc<Gates>,
     docker: Arc<FakeDocker>,
@@ -453,6 +462,8 @@ pub struct FakeBuilder {
     pub version: Mutex<String>,
     /// Every `find`, by attempt.
     pub finds: Mutex<Vec<String>>,
+    /// Greeting → the image ID its builds give.
+    pub ids: Mutex<BTreeMap<String, String>>,
 }
 
 impl FakeBuilder {
@@ -503,7 +514,9 @@ impl FakeBuilder {
 
     fn finished(&self, built: &Built) -> String {
         let output = Self::output(built);
-        self.docker.load(&built.digest, &built.greeting);
+        let tag = self.tag(&built.request.attempt);
+        let docker = &self.docker;
+        docker.build(&built.digest, &built.greeting, &tag, &self.instance);
         self.attempts.lock().unwrap().insert(
             built.request.attempt.clone(),
             Attempt::Finished {
@@ -541,13 +554,15 @@ impl Builder for FakeBuilder {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        let hash = sandcastle_core::builds::key(request, Output::Image, "image")?;
+        let label = format!("sandcastle-instance={}", self.instance);
+        let hash = sandcastle_core::builds::key(request, Output::Image, &label)?;
         let greeting =
             std::fs::read_to_string(request.context.join("greeting.txt")).unwrap_or_default();
+        let ids = self.ids.lock().unwrap().get(&greeting).cloned();
         let built = Built {
             request: request.clone(),
             staging: staging.clone(),
-            digest: format!("sha256:{hash}"),
+            digest: ids.unwrap_or_else(|| format!("sha256:{hash}")),
             greeting,
         };
         self.builds.lock().unwrap().push(built.clone());
@@ -589,6 +604,10 @@ impl Builder for FakeBuilder {
     async fn version(&self) -> anyhow::Result<String> {
         Ok(self.version.lock().unwrap().clone())
     }
+
+    fn tag(&self, attempt: &str) -> String {
+        format!("sandcastle/{}-i/build:{attempt}", self.instance)
+    }
 }
 
 /// A container of the Docker daemon double.
@@ -620,6 +639,12 @@ pub struct FakeDocker {
     pub down: Mutex<bool>,
     /// The images loaded: image ID → the greeting it answers with.
     pub images: Mutex<BTreeMap<String, String>>,
+    /// Each tag and the image ID it names.
+    pub tags: Mutex<BTreeMap<String, String>>,
+    /// The `sandcastle-instance` label of each image that has one.
+    pub labels: Mutex<BTreeMap<String, String>>,
+    /// Tags whose removal the daemon refuses.
+    pub refused: Mutex<BTreeSet<String>>,
 }
 
 impl FakeDocker {
@@ -627,6 +652,72 @@ impl FakeDocker {
     pub fn load(&self, id: &str, greeting: &str) {
         let mut images = self.images.lock().unwrap();
         images.insert(id.into(), greeting.into());
+    }
+
+    /// Loads a build's image labelled with `instance` and tags it `tag`
+    /// (an image of that ID already there gains the tag).
+    pub fn build(&self, id: &str, greeting: &str, tag: &str, instance: &str) {
+        self.load(id, greeting);
+        self.labels
+            .lock()
+            .unwrap()
+            .insert(id.into(), instance.into());
+        self.tag(id, tag);
+    }
+
+    /// `docker tag`: `tag` names the image `id` (moved from another one).
+    pub fn tag(&self, id: &str, tag: &str) {
+        self.tags.lock().unwrap().insert(tag.into(), id.into());
+    }
+
+    /// Whether the daemon holds the image `id`.
+    pub fn holds(&self, id: &str) -> bool {
+        self.images.lock().unwrap().contains_key(id)
+    }
+
+    /// The tags of the image `id`.
+    pub fn tags_of(&self, id: &str) -> Vec<String> {
+        let tags = self.tags.lock().unwrap();
+        tags.iter()
+            .filter(|(_, i)| *i == id)
+            .map(|(t, _)| t.clone())
+            .collect()
+    }
+
+    /// `docker image ls --filter label=sandcastle-instance=<instance>`.
+    pub fn image_ls(&self, instance: &str) -> Vec<Image> {
+        let labels = self.labels.lock().unwrap().clone();
+        let images = self.images.lock().unwrap().clone();
+        images
+            .into_keys()
+            .filter(|id| labels.get(id).map(String::as_str) == Some(instance))
+            .map(|id| Image {
+                tags: self.tags_of(&id),
+                id,
+            })
+            .collect()
+    }
+
+    /// `docker image rm <tag>`: the tag goes, and the image with its last
+    /// tag, unless a container uses it (Docker refuses then, as for a tag in
+    /// `refused`). `false` for a tag no image carries ("No such image").
+    pub fn image_rm(&self, tag: &str) -> anyhow::Result<bool> {
+        let Some(id) = self.tags.lock().unwrap().get(tag).cloned() else {
+            return Ok(false);
+        };
+        let used = self.all().iter().any(|c| c.image == id);
+        let last = self.tags_of(&id).len() == 1;
+        if self.refused.lock().unwrap().contains(tag) || (last && used) {
+            anyhow::bail!(
+                "Error response from daemon: conflict: unable to remove repository reference \"{tag}\" (must force)"
+            );
+        }
+        self.tags.lock().unwrap().remove(tag);
+        if last {
+            self.images.lock().unwrap().remove(&id);
+            self.labels.lock().unwrap().remove(&id);
+        }
+        Ok(true)
     }
 
     /// Runs a container of the image `image` (replacing one of the same
@@ -1159,6 +1250,29 @@ impl Prober for FakeTargets {
     }
 }
 
+/// The image store of the Docker double, as this instance sees it. An
+/// untag can be held (step `untag`, the tag) by `gates`.
+pub struct FakeImages {
+    pub docker: Arc<FakeDocker>,
+    pub instance: String,
+    pub gates: Arc<Gates>,
+    /// Every tag asked to be removed.
+    pub untagged: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Images for FakeImages {
+    async fn list(&self) -> anyhow::Result<Vec<Image>> {
+        Ok(self.docker.image_ls(&self.instance))
+    }
+
+    async fn untag(&self, tag: &str) -> anyhow::Result<bool> {
+        self.gates.pass("untag", tag).await;
+        self.untagged.lock().unwrap().push(tag.into());
+        self.docker.image_rm(tag)
+    }
+}
+
 /// Where a fresh daemon double publishes the first staging's services.
 pub const HELLO_URL: &str = "http://localhost:49153";
 pub const HELLO_PROBE: &str = "http://localhost:49153/";
@@ -1175,6 +1289,7 @@ pub struct Harness {
     pub iac: Arc<FakeIac>,
     pub jobs: Arc<FakeJobs>,
     pub docker: Arc<FakeDocker>,
+    pub images: Arc<FakeImages>,
     pub targets: Arc<FakeTargets>,
     pub config: Arc<Config>,
     /// The config the executions run with: `config` unless the test
@@ -1227,11 +1342,18 @@ impl Harness {
         let store = Arc::new(GatedStore::default());
         let executor = Arc::new(FakeExecutor::default());
         let faults = Faults::new();
+        let images = Arc::new(FakeImages {
+            docker: docker.clone(),
+            instance: instance.into(),
+            gates: gates.clone(),
+            untagged: Default::default(),
+        });
         let ops = Ops::new(
             config.clone(),
             store.clone(),
             github.clone(),
             executor.clone(),
+            images.clone(),
             clock.clone(),
             executor.process(),
         );
@@ -1250,6 +1372,7 @@ impl Harness {
             router: sandcastle_server::router(ops.clone(), BASE),
             ops,
             builder: Arc::new(FakeBuilder {
+                instance: instance.into(),
                 clock: clock.clone(),
                 gates: gates.clone(),
                 docker: docker.clone(),
@@ -1261,6 +1384,7 @@ impl Harness {
                 remote: Default::default(),
                 version: Mutex::new("fake-builder 1".into()),
                 finds: Default::default(),
+                ids: Default::default(),
             }),
             jobs: Arc::new(FakeJobs {
                 clock: clock.clone(),
@@ -1292,6 +1416,7 @@ impl Harness {
             }),
             targets,
             docker,
+            images,
             clock,
             store,
             gates,
@@ -1428,6 +1553,7 @@ impl Harness {
             self.store.clone(),
             self.github.clone(),
             self.executor.clone(),
+            self.images.clone(),
             self.clock.clone(),
             self.executor.process(),
         );

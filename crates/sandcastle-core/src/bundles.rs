@@ -127,12 +127,23 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<File>) -> anyhow::Result<()> {
 }
 
 /// Stores `bundle` under its digest, create-if-absent: an existing record
-/// of that digest is the same content. Returns the digest.
-pub fn store(store: &dyn Store, bundle: &Bundle) -> Result<String, StoreError> {
+/// of that digest is the same content. With `renew` an existing record is
+/// written again, so that a removal at the generation it read loses.
+/// Returns the digest.
+pub fn store(store: &dyn Store, bundle: &Bundle, renew: bool) -> Result<String, StoreError> {
     let digest = bundle.digest();
-    match store.put(&bundle_key(&digest), &bundle.serialized(), 0) {
-        Ok(_) | Err(StoreError::Conflict(_)) => Ok(digest),
-        Err(e) => Err(e),
+    let key = bundle_key(&digest);
+    loop {
+        let at = match store.get(&key)? {
+            Some(_) if !renew => return Ok(digest),
+            Some(record) => record.generation,
+            None => 0,
+        };
+        match store.put(&key, &bundle.serialized(), at) {
+            Ok(_) => return Ok(digest),
+            Err(StoreError::Conflict(_)) => continue,
+            Err(e) => return Err(e),
+        }
     }
 }
 

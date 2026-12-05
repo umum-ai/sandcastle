@@ -6,7 +6,9 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Versioned {
-    /// Starts at 1 and grows with each write.
+    /// Starts at 1 and grows with each write; a key deleted and written
+    /// again goes on from the generation it had, so a generation read before
+    /// the delete never matches again.
     pub generation: u64,
     pub value: Vec<u8>,
 }
@@ -20,46 +22,95 @@ pub enum StoreError {
     Io(String),
 }
 
+/// The keys every Store accepts: `/`-separated parts, each non-empty, not
+/// starting with `.`, of ASCII letters, digits, `-`, `_` and `.`.
+pub fn valid_key(key: &str) -> bool {
+    key.split('/').all(|part| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    })
+}
+
+/// The error of a key outside [`valid_key`].
+pub fn check_key(key: &str) -> Result<(), StoreError> {
+    if valid_key(key) {
+        Ok(())
+    } else {
+        Err(StoreError::Io(format!("invalid key {key:?}")))
+    }
+}
+
 pub trait Store: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError>;
     /// Writes `value` if the record's generation is `if_generation` (0: only
     /// if absent) and returns the new generation.
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError>;
+    /// Deletes the record if its generation is `if_generation`; a Conflict
+    /// when it is absent or at another generation.
+    fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError>;
     /// Every key that starts with `prefix`, sorted.
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError>;
 }
 
 /// The in-memory Store of the acceptance tests.
 #[derive(Default)]
-pub struct MemStore(Mutex<BTreeMap<String, Versioned>>);
+pub struct MemStore(Mutex<Records>);
+
+#[derive(Default)]
+struct Records {
+    live: BTreeMap<String, Versioned>,
+    /// The last generation of each deleted key.
+    gone: BTreeMap<String, u64>,
+}
 
 impl MemStore {
     /// Every key with its record, for tests to see what was written.
     pub fn dump(&self) -> BTreeMap<String, Versioned> {
-        self.0.lock().unwrap().clone()
+        self.0.lock().unwrap().live.clone()
     }
 }
 
 impl Store for MemStore {
     fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
-        Ok(self.0.lock().unwrap().get(key).cloned())
+        check_key(key)?;
+        Ok(self.0.lock().unwrap().live.get(key).cloned())
     }
 
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        check_key(key)?;
         let mut records = self.0.lock().unwrap();
-        let current = records.get(key).map_or(0, |r| r.generation);
+        let current = records.live.get(key).map_or(0, |r| r.generation);
         if current != if_generation {
             return Err(StoreError::Conflict(key.into()));
         }
-        let generation = current + 1;
+        let generation = current.max(records.gone.get(key).copied().unwrap_or(0)) + 1;
         let value = value.to_vec();
-        records.insert(key.into(), Versioned { generation, value });
+        records
+            .live
+            .insert(key.into(), Versioned { generation, value });
         Ok(generation)
+    }
+
+    fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        check_key(key)?;
+        let mut records = self.0.lock().unwrap();
+        match records.live.get(key) {
+            Some(r) if r.generation == if_generation => {
+                records.live.remove(key);
+                records.gone.insert(key.into(), if_generation);
+                Ok(())
+            }
+            _ => Err(StoreError::Conflict(key.into())),
+        }
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
         let records = self.0.lock().unwrap();
         Ok(records
+            .live
             .keys()
             .filter(|k| k.starts_with(prefix))
             .cloned()
@@ -101,6 +152,47 @@ pub fn contract(store: &dyn Store) {
         ["journal/a", "journal/ab", "other/b"]
     );
     assert!(store.list("none/").unwrap().is_empty());
+    // A delete is conditional on the generation, as a write is.
+    assert!(matches!(
+        store.delete("journal/a", 1),
+        Err(StoreError::Conflict(_))
+    ));
+    assert!(matches!(
+        store.delete("journal/none", 1),
+        Err(StoreError::Conflict(_))
+    ));
+    store.delete("journal/a", 2).unwrap();
+    assert_eq!(store.get("journal/a").unwrap(), None);
+    assert_eq!(store.list("journal/").unwrap(), ["journal/ab"]);
+    assert!(matches!(
+        store.delete("journal/a", 2),
+        Err(StoreError::Conflict(_))
+    ));
+    // Written again, the key goes on from its generation: a write or a
+    // delete at a generation read before the delete conflicts.
+    assert!(matches!(
+        store.put("journal/a", b"stale", 2),
+        Err(StoreError::Conflict(_))
+    ));
+    let again = store.put("journal/a", b"three", 0).unwrap();
+    assert!(again > 2, "{again}");
+    for stale in [1, 2] {
+        assert!(matches!(
+            store.put("journal/a", b"stale", stale),
+            Err(StoreError::Conflict(_))
+        ));
+        assert!(matches!(
+            store.delete("journal/a", stale),
+            Err(StoreError::Conflict(_))
+        ));
+    }
+    assert_eq!(store.get("journal/a").unwrap().unwrap().value, b"three");
+    // One rule for keys: what one Store refuses, every one does.
+    for bad in ["sweep/sha256:ab", "", "a//b", "a/.b", "../a", "a/b c"] {
+        assert!(store.get(bad).is_err(), "{bad:?}");
+        assert!(store.put(bad, b"", 0).is_err(), "{bad:?}");
+        assert!(store.delete(bad, 1).is_err(), "{bad:?}");
+    }
 }
 
 #[cfg(test)]

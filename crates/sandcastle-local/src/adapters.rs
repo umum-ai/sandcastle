@@ -1,5 +1,5 @@
-//! The local Executor, Builder, migration jobs, Prober, remnant check and
-//! state backend.
+//! The local Executor, Builder, migration jobs, Prober, remnant check, image
+//! store and state backend.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use sandcastle_core::{
     process::{Cmd, Launcher},
     providers::{
-        Attempt, BuildRequest, Builder, Executor, JobRun, Jobs, Logged, ProbeResponse, Prober,
-        Remnants, StateBackend, StateLock,
+        Attempt, BuildRequest, Builder, Executor, Image, Images, JobRun, Jobs, Logged,
+        ProbeResponse, Prober, Remnants, StateBackend, StateLock,
     },
 };
 
@@ -100,13 +100,6 @@ pub struct Buildx {
 }
 
 impl Buildx {
-    /// The attempt's tag. The fixed `-i` suffix keeps the component valid
-    /// when the instance ends in `-`, which Docker refuses at the end of a
-    /// path component.
-    pub fn tag(&self, attempt: &str) -> String {
-        format!("sandcastle/{}-i/build:{attempt}", self.instance)
-    }
-
     /// Where `buildx` writes the image ID (`--iidfile`): beside the context,
     /// in the run's own directory.
     pub fn iidfile(request: &BuildRequest) -> std::path::PathBuf {
@@ -199,6 +192,81 @@ impl Builder for Buildx {
             .await?
             .check("buildx version")?;
         Ok(out.stdout.trim().into())
+    }
+
+    /// The attempt's tag. The fixed `-i` suffix keeps the component valid
+    /// when the instance ends in `-`, which Docker refuses at the end of a
+    /// path component.
+    fn tag(&self, attempt: &str) -> String {
+        format!("sandcastle/{}-i/build:{attempt}", self.instance)
+    }
+}
+
+/// The images of the local Docker daemon labelled with the instance, which
+/// the sweeper untags: by tag, never by ID and never forced, so Docker
+/// deletes an image only with its last tag and while no container uses it.
+pub struct DockerImages {
+    pub launcher: Arc<dyn Launcher>,
+    pub binary: String,
+    pub instance: String,
+}
+
+impl DockerImages {
+    /// One line per tag (`<none>:<none>` for an image without one).
+    pub fn list_command(&self) -> Cmd {
+        Cmd::new(&self.binary).args([
+            "image".into(),
+            "ls".into(),
+            "--no-trunc".into(),
+            "--filter".into(),
+            format!("label=sandcastle-instance={}", self.instance),
+            "--format".into(),
+            "{{.ID}} {{.Repository}}:{{.Tag}}".into(),
+        ])
+    }
+
+    pub fn untag_command(&self, tag: &str) -> Cmd {
+        Cmd::new(&self.binary).args(["image", "rm", tag])
+    }
+}
+
+#[async_trait]
+impl Images for DockerImages {
+    async fn list(&self) -> anyhow::Result<Vec<Image>> {
+        let out = self
+            .launcher
+            .run(&self.list_command())
+            .await?
+            .check("docker image ls")?;
+        let mut images: Vec<Image> = Vec::new();
+        for line in out.stdout.lines() {
+            let Some((id, tag)) = line.trim().split_once(' ') else {
+                continue;
+            };
+            let i = match images.iter().position(|i| i.id == id) {
+                Some(i) => i,
+                None => {
+                    images.push(Image {
+                        id: id.into(),
+                        tags: Vec::new(),
+                    });
+                    images.len() - 1
+                }
+            };
+            if !tag.contains("<none>") {
+                images[i].tags.push(tag.into());
+            }
+        }
+        Ok(images)
+    }
+
+    async fn untag(&self, tag: &str) -> anyhow::Result<bool> {
+        let out = self.launcher.run(&self.untag_command(tag)).await?;
+        if !out.success() && out.stderr.contains("No such image") {
+            return Ok(false);
+        }
+        out.check("docker image rm")?;
+        Ok(true)
     }
 }
 
@@ -355,7 +423,7 @@ impl Prober for HttpProber {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
     use sandcastle_core::process::{Output, ToolFailed};
@@ -840,6 +908,156 @@ mod tests {
         };
         let e = buildx.find("ab12").await.unwrap_err();
         assert!(e.to_string().contains("docker image inspect failed"), "{e}");
+    }
+
+    /// A Docker daemon's image store, as documented: `image ls` lists one
+    /// line per tag of the images its label filter matches; `image rm <tag>`
+    /// removes that tag, the image with its last one, and refuses a tag in
+    /// `refused`; a missing tag is "No such image".
+    #[derive(Default)]
+    struct Daemon {
+        cmds: std::sync::Mutex<Vec<Cmd>>,
+        /// ID, instance label, tags.
+        images: std::sync::Mutex<Vec<(String, String, Vec<String>)>>,
+        refused: std::sync::Mutex<BTreeSet<String>>,
+    }
+
+    #[async_trait]
+    impl Launcher for Daemon {
+        async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
+            self.cmds.lock().unwrap().push(cmd.clone());
+            let args: Vec<_> = cmd.args.iter().map(String::as_str).collect();
+            let mut images = self.images.lock().unwrap();
+            let (code, stdout, stderr) = match args[..] {
+                [
+                    "image",
+                    "ls",
+                    "--no-trunc",
+                    "--filter",
+                    filter,
+                    "--format",
+                    "{{.ID}} {{.Repository}}:{{.Tag}}",
+                ] => {
+                    let mut out = String::new();
+                    for (id, instance, tags) in images.iter() {
+                        if filter != format!("label=sandcastle-instance={instance}") {
+                            continue;
+                        }
+                        for tag in tags {
+                            out.push_str(&format!("{id} {tag}\n"));
+                        }
+                        if tags.is_empty() {
+                            out.push_str(&format!("{id} <none>:<none>\n"));
+                        }
+                    }
+                    (0, out, String::new())
+                }
+                ["image", "rm", tag] => {
+                    assert!(!tag.starts_with("sha256:"), "removed by ID: {tag}");
+                    let found = images
+                        .iter()
+                        .position(|(_, _, tags)| tags.iter().any(|t| t == tag));
+                    match found {
+                        None => (
+                            1,
+                            String::new(),
+                            format!("Error response from daemon: No such image: {tag}\n"),
+                        ),
+                        Some(_) if self.refused.lock().unwrap().contains(tag) => (
+                            1,
+                            String::new(),
+                            format!(
+                                "Error response from daemon: conflict: unable to remove repository reference \"{tag}\" (must force)\n"
+                            ),
+                        ),
+                        Some(i) => {
+                            images[i].2.retain(|t| t != tag);
+                            if images[i].2.is_empty() {
+                                images.remove(i);
+                            }
+                            (0, format!("Untagged: {tag}\n"), String::new())
+                        }
+                    }
+                }
+                _ => panic!("not a documented use of the image store: {args:?}"),
+            };
+            Ok(Output {
+                code: Some(code),
+                stdout,
+                stderr,
+            })
+        }
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn the_image_store_lists_this_instances_images_and_untags_only_the_tags_asked() {
+        let issued = |a: &str| format!("sandcastle/epic-a-i/build:{a}");
+        let daemon = Arc::new(Daemon::default());
+        *daemon.images.lock().unwrap() = vec![
+            (
+                "sha256:aa".into(),
+                "epic-a".into(),
+                vec![issued("1"), issued("mine")],
+            ),
+            ("sha256:bb".into(), "epic-a".into(), vec![issued("2")]),
+            (
+                "sha256:cc".into(),
+                "epic-b".into(),
+                vec!["sandcastle/epic-b-i/build:3".into()],
+            ),
+            ("sha256:dd".into(), "epic-a".into(), vec![]),
+            ("sha256:ee".into(), "epic-a".into(), vec![issued("5")]),
+        ];
+        daemon.refused.lock().unwrap().insert(issued("2"));
+        let images = DockerImages {
+            launcher: daemon.clone(),
+            binary: "docker".into(),
+            instance: "epic-a".into(),
+        };
+        let listed = images.list().await.unwrap();
+        let ids: Vec<_> = listed.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["sha256:aa", "sha256:bb", "sha256:dd", "sha256:ee"]);
+        assert_eq!(listed[0].tags, [issued("1"), issued("mine")]);
+        assert!(listed[2].tags.is_empty());
+
+        // The issued tag goes, the hand tag in the same repository stays.
+        assert!(images.untag(&issued("1")).await.unwrap());
+        // A refusal is that image's error; the next untag goes on.
+        let e = images.untag(&issued("2")).await.unwrap_err();
+        assert!(e.to_string().contains("docker image rm failed"), "{e}");
+        assert!(images.untag(&issued("5")).await.unwrap());
+        // A tag already gone is no error.
+        assert!(!images.untag(&issued("5")).await.unwrap());
+
+        let listed = images.list().await.unwrap();
+        let left: Vec<_> = listed
+            .iter()
+            .map(|i| (i.id.as_str(), i.tags.clone()))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                ("sha256:aa", vec![issued("mine")]),
+                ("sha256:bb", vec![issued("2")]),
+                ("sha256:dd", vec![])
+            ]
+        );
+        let cmds = daemon.cmds.lock().unwrap();
+        let removals: Vec<_> = cmds.iter().filter(|c| c.args[1] == "rm").collect();
+        assert_eq!(removals.len(), 4);
+        for cmd in removals {
+            assert_eq!(cmd.program, PathBuf::from("docker"));
+            assert_eq!(
+                cmd.args.len(),
+                3,
+                "by one tag, never forced: {:?}",
+                cmd.args
+            );
+        }
+        assert_eq!(cmds[1].args, ["image", "rm", &issued("1")]);
     }
 
     #[test]

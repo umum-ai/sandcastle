@@ -38,7 +38,10 @@ pub struct Account(pub String);
 pub async fn reconcile(ops: &Ops) -> Vec<String> {
     let mut done = ops.reconcile("sandcastle reconcile").await;
     if done.is_empty() {
-        done.push("nothing to do: no receipt to settle, no staging to recover or expire".into());
+        done.push(
+            "nothing to do: no receipt to settle, no staging to recover or expire, nothing to sweep"
+                .into(),
+        );
     }
     done
 }

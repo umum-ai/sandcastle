@@ -15,3 +15,4 @@ pub mod providers;
 pub mod receipts;
 pub mod staging;
 pub mod store;
+pub mod sweep;

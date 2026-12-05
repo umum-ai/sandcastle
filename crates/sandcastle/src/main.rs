@@ -18,7 +18,9 @@ use sandcastle_core::{
 use sandcastle_github::HttpGitHub;
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
-    adapters::{Buildx, DockerJobs, DockerRemnants, HttpProber, LocalExecutor, LocalState},
+    adapters::{
+        Buildx, DockerImages, DockerJobs, DockerRemnants, HttpProber, LocalExecutor, LocalState,
+    },
     process::{SystemLauncher, identity},
     store::FsStore,
 };
@@ -45,7 +47,8 @@ enum Command {
     /// Run one reconciler pass against the instance config and exit: resume
     /// the commands received and not admitted, start an execution for every
     /// staging whose latest seq converges without a live one, queue the
-    /// expired ones' destroy. The executions it starts outlive it.
+    /// expired ones' destroy, sweep what has been unreferenced for more than
+    /// twice `limits.ttl`. The executions it starts outlive it.
     Reconcile {
         #[arg(long)]
         config: PathBuf,
@@ -112,11 +115,17 @@ impl Local {
             config,
             logs: self.data.join("logs"),
         };
+        let images = DockerImages {
+            launcher: self.launcher.clone(),
+            binary: "docker".into(),
+            instance: self.instance(),
+        };
         Ok(Ops::new(
             self.config,
             self.store,
             self.github,
             Arc::new(executor),
+            Arc::new(images),
             Arc::new(SystemClock),
             identity(std::process::id())?,
         ))
