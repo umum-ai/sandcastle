@@ -60,14 +60,21 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   instance, is a candidate. A removal first marks the record removing,
   conditional on the generation it checked references against, and then
   removes only what it saw: the issued tags (by tag, never by ID or with
-  force), the entries and the bundle at the generations it read. A hold
+  force), the entries and the bundle at the generations it read (every
+  Store deletes conditional on a generation, and a key's generations go on
+  past a delete, so a generation read before never matches again). A hold
   taken first makes the removal lose and the artifact stays; a path that
   meets a removing mark takes the artifact as absent and builds or writes it
-  anew, and what it made outlives that removal. An image that still carries
-  another tag stays and is no longer a candidate; one the tool refuses to
-  untag stays until a later pass. Overlapping passes remove each thing once.
+  anew (a hit writes nothing and claims its key over the entry), and the
+  hold of what it made ends the mark and outlives that removal. An image
+  that still carries another tag stays and is no longer a candidate; one the
+  tool refuses to untag stays marked, and a later pass takes the removal up.
+  Overlapping passes remove each thing once: each takes up a marked
+  removal, a delete another pass won is done, and a line comes only from
+  the delete that won.
   Each removal is one line, naming what and the last holder (staging and
-  seq): `sandcastle reconcile` prints it, `serve` logs it. Not swept: the
+  seq): `sandcastle reconcile` prints it (and counts it as something done),
+  `serve` logs it, and nothing else of its passes. Not swept: the
   build cache, containers (destroy removes them), images Sandcastle has no
   record of issuing (those of failed or abandoned builds), other instances'
   images, events and logs.
