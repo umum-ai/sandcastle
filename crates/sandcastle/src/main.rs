@@ -9,6 +9,7 @@ use clap::{Parser, Subcommand};
 use sandcastle_core::{
     clock::SystemClock,
     config::Config,
+    faults::Faults,
     ops::{Converge, Ops},
     process::Launcher,
     providers::GitHub,
@@ -17,8 +18,8 @@ use sandcastle_core::{
 use sandcastle_github::HttpGitHub;
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
-    adapters::{Buildx, DockerJobs, DockerRemnants, HttpProber, LocalExecutor},
-    process::SystemLauncher,
+    adapters::{Buildx, DockerJobs, DockerRemnants, HttpProber, LocalExecutor, LocalState},
+    process::{SystemLauncher, identity},
     store::FsStore,
 };
 
@@ -40,6 +41,14 @@ enum Command {
         config: PathBuf,
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
+    },
+    /// Run one reconciler pass against the instance config and exit: resume
+    /// the commands received and not admitted, start an execution for every
+    /// staging whose latest seq converges without a live one, queue the
+    /// expired ones' destroy. The executions it starts outlive it.
+    Reconcile {
+        #[arg(long)]
+        config: PathBuf,
     },
     /// Run one staging's execution: build, apply, migrate, probe (started by
     /// `serve`).
@@ -90,6 +99,24 @@ impl Local {
         })
     }
 
+    /// The Ops of `serve` and `sandcastle reconcile`: executions are this
+    /// binary's `converge` on the same config.
+    fn ops(self, config: PathBuf) -> anyhow::Result<Ops> {
+        let executor = LocalExecutor {
+            launcher: self.launcher.clone(),
+            exe: std::env::current_exe().context("the path of this binary")?,
+            config,
+            logs: self.data.join("logs"),
+        };
+        Ok(Ops::new(
+            self.config,
+            self.store,
+            self.github,
+            Arc::new(executor),
+            Arc::new(SystemClock),
+        ))
+    }
+
     fn instance(&self) -> String {
         self.config
             .cloud
@@ -108,20 +135,7 @@ async fn main() -> anyhow::Result<()> {
     let (router, listen): (MakeRouter, SocketAddr) = match Cli::parse().command {
         Command::Serve { config, listen } => {
             let config = std::path::absolute(&config)?;
-            let local = Local::load(&config)?;
-            let executor = LocalExecutor {
-                launcher: local.launcher.clone(),
-                exe: std::env::current_exe().context("the path of this binary")?,
-                config,
-                logs: local.data.join("logs"),
-            };
-            let ops = Arc::new(Ops::new(
-                local.config,
-                local.store,
-                local.github,
-                Arc::new(executor),
-                Arc::new(SystemClock),
-            ));
+            let ops = Arc::new(Local::load(&config)?.ops(config)?);
             tokio::spawn({
                 let ops = ops.clone();
                 async move { ops.background().await }
@@ -131,8 +145,21 @@ async fn main() -> anyhow::Result<()> {
                 listen,
             )
         }
+        Command::Reconcile { config } => {
+            let config = std::path::absolute(&config)?;
+            let ops = Local::load(&config)?.ops(config)?;
+            sandcastle_server::reconcile(&ops).await;
+            return Ok(());
+        }
         Command::Converge { config, name, seq } => {
+            let config = std::path::absolute(&config)?;
             let local = Local::load(&config)?;
+            let executor = LocalExecutor {
+                launcher: local.launcher.clone(),
+                exe: std::env::current_exe().context("the path of this binary")?,
+                config: config.clone(),
+                logs: local.data.join("logs"),
+            };
             let instance = local.instance();
             let iac = local
                 .config
@@ -164,6 +191,12 @@ async fn main() -> anyhow::Result<()> {
                 prober: Arc::new(HttpProber::new()?),
                 clock: Arc::new(SystemClock),
                 work: local.data.join("work"),
+                execution: identity(std::process::id())?,
+                executor: Arc::new(executor),
+                state: Arc::new(LocalState {
+                    state_dir: local.data.join("state"),
+                }),
+                faults: Faults::default(),
                 config: local.config,
                 store: local.store,
                 github: local.github,

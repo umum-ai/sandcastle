@@ -5,6 +5,7 @@
 pub mod clock;
 pub mod config;
 pub mod events;
+pub mod faults;
 pub mod logs;
 pub mod ops;
 pub mod process;

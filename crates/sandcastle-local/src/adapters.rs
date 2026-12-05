@@ -1,4 +1,5 @@
-//! The local Executor, Builder, migration jobs, Prober and remnant check.
+//! The local Executor, Builder, migration jobs, Prober, remnant check and
+//! state backend.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -7,10 +8,15 @@ use sandcastle_core::{
     process::{Cmd, Launcher},
     providers::{
         BuildRequest, Builder, Executor, JobRun, Jobs, Logged, ProbeResponse, Prober, Remnants,
+        StateBackend, StateLock,
     },
 };
 
-/// Starts `sandcastle converge` as a child process of `serve`.
+use crate::process;
+
+/// Starts `sandcastle converge` as a child process of `serve` (or of
+/// `sandcastle reconcile`), which it outlives; an execution's id is its
+/// process id with its start time ([`process::identity`]).
 pub struct LocalExecutor {
     pub launcher: Arc<dyn Launcher>,
     /// The running binary (`std::env::current_exe()`): stack-down finds
@@ -37,9 +43,15 @@ impl LocalExecutor {
 
 #[async_trait]
 impl Executor for LocalExecutor {
-    async fn start(&self, name: &str, seq: u64) -> anyhow::Result<()> {
+    async fn start(&self, name: &str, seq: u64) -> anyhow::Result<String> {
         let log = self.logs.join(format!("{name}-{seq}.log"));
-        self.launcher.spawn(&self.command(name, seq), &log).await
+        let pid = self.launcher.spawn(&self.command(name, seq), &log).await?;
+        // A child that died at once is still a zombie here: its stat is there.
+        process::identity(pid)
+    }
+
+    async fn alive(&self, id: &str) -> anyhow::Result<bool> {
+        process::alive(id)
     }
 }
 
@@ -151,7 +163,9 @@ impl Remnants for DockerRemnants {
 /// Runs a migration job: the container the stack created stopped under the
 /// job's name, carrying both labels of the staging, is started and awaited
 /// (`docker start --attach` exits with the container's status and prints
-/// what this run of it wrote).
+/// what this run of it wrote). A run a killed execution left running is
+/// stopped first (`docker stop` of a stopped container does nothing), so the
+/// job runs again to its end and this run's output is its own.
 pub struct DockerJobs {
     pub launcher: Arc<dyn Launcher>,
     pub binary: String,
@@ -169,6 +183,11 @@ impl DockerJobs {
 
     pub fn command(&self, job: &str) -> Cmd {
         Cmd::new(&self.binary).args(["start", "--attach", job])
+    }
+
+    /// Stops the job's container at once: a migration is replay-safe.
+    pub fn stop(&self, job: &str) -> Cmd {
+        Cmd::new(&self.binary).args(["stop", "--time", "0", job])
     }
 }
 
@@ -189,11 +208,43 @@ impl Jobs for DockerJobs {
                 self.instance
             );
         }
+        self.launcher
+            .run(&self.stop(job))
+            .await?
+            .check("docker stop")?;
         let out = self.launcher.run(&self.command(job)).await?;
         Ok(JobRun {
             code: out.code,
             output: out.combined(),
         })
+    }
+}
+
+/// The `local` tofu backend's state files, `<state_dir>/<name>.tfstate`. Its
+/// lock is an OS lock (`fcntl`) on the state file, which dies with the
+/// process that took it; the lock info file a killed `tofu` leaves behind is
+/// no obstacle to the next run. So no lock of a dead execution is ever
+/// reported; a lock a live process holds is, and is never released here.
+pub struct LocalState {
+    pub state_dir: PathBuf,
+}
+
+#[async_trait]
+impl StateBackend for LocalState {
+    async fn lock(&self, name: &str) -> anyhow::Result<Option<StateLock>> {
+        let file = self.state_dir.join(format!("{name}.tfstate"));
+        let Some(pid) = process::locker(&file)? else {
+            return Ok(None);
+        };
+        Ok(Some(StateLock {
+            id: file.display().to_string(),
+            generation: 0,
+            holder: format!("process {pid}"),
+        }))
+    }
+
+    async fn release(&self, _: &str, _: u64) -> anyhow::Result<bool> {
+        Ok(false)
     }
 }
 
@@ -231,7 +282,7 @@ mod tests {
         async fn run(&self, _: &Cmd) -> anyhow::Result<Output> {
             unreachable!()
         }
-        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<()> {
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<u32> {
             unreachable!()
         }
     }
@@ -249,7 +300,7 @@ mod tests {
                 stderr: String::new(),
             })
         }
-        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<()> {
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<u32> {
             unreachable!()
         }
     }
@@ -283,8 +334,12 @@ mod tests {
         );
     }
 
-    /// Answers `docker ps` with the job's container and `docker start` with
-    /// output on both streams and the exit code given; a build likewise.
+    /// Answers `docker ps` with the job's container, `docker stop` with its
+    /// name, and `docker start` with output on both streams and the exit
+    /// code given; a build likewise. A `docker start --attach` of a
+    /// container a `stop` has not ended since the last start attaches to
+    /// that run, as Docker does with a running container: its output is the
+    /// old run's, not a new one's.
     struct Scripted(std::sync::Mutex<Vec<Cmd>>, i32);
 
     #[async_trait]
@@ -299,13 +354,31 @@ mod tests {
                     stderr: String::new(),
                 });
             }
+            if cmd.args[0] == "stop" {
+                return Ok(Output {
+                    code: Some(0),
+                    stdout: format!("{}\n", cmd.args.last().unwrap()),
+                    stderr: String::new(),
+                });
+            }
+            let cmds = self.0.lock().unwrap();
+            let before = &cmds[..cmds.len() - 1];
+            let starts = before.iter().filter(|c| c.args[0] == "start").count();
+            let stops = before.iter().filter(|c| c.args[0] == "stop").count();
+            if cmd.args[0] == "start" && stops < starts {
+                return Ok(Output {
+                    code: Some(0),
+                    stdout: "attached to the old run\n".into(),
+                    stderr: String::new(),
+                });
+            }
             Ok(Output {
                 code: Some(self.1),
                 stdout: format!("EARLY-STDOUT\n{}", "step\n".repeat(50)),
                 stderr: "LATE-STDERR\n".into(),
             })
         }
-        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<()> {
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<u32> {
             unreachable!()
         }
     }
@@ -329,7 +402,7 @@ mod tests {
         assert_eq!(code, Some(0));
         assert!(output.starts_with("EARLY-STDOUT\n") && output.ends_with("step\nLATE-STDERR\n"));
         let cmds = launcher.0.lock().unwrap();
-        assert_eq!(cmds.len(), 2);
+        assert_eq!(cmds.len(), 3);
         assert_eq!(
             cmds[0].args,
             DockerRemnants {
@@ -340,8 +413,23 @@ mod tests {
             .command("demo")
             .args
         );
-        assert_eq!(cmds[1].program, PathBuf::from("docker"));
-        assert_eq!(cmds[1].args, ["start", "--attach", JOB]);
+        assert_eq!(cmds[1].args, ["stop", "--time", "0", JOB]);
+        assert_eq!(cmds[2].program, PathBuf::from("docker"));
+        assert_eq!(cmds[2].args, ["start", "--attach", JOB]);
+    }
+
+    #[tokio::test]
+    async fn a_job_a_killed_execution_left_running_is_stopped_and_run_again_to_its_end() {
+        let (launcher, jobs) = jobs(0);
+        // The killed execution's run: its container started, never awaited.
+        launcher.0.lock().unwrap().push(jobs.command(JOB));
+        let JobRun { code, output } = jobs.run("demo", JOB).await.unwrap();
+        assert_eq!(code, Some(0));
+        assert!(output.starts_with("EARLY-STDOUT\n"), "{output}");
+        let cmds = launcher.0.lock().unwrap();
+        let verbs: Vec<_> = cmds.iter().map(|c| c.args[0].as_str()).collect();
+        assert_eq!(verbs, ["start", "ps", "stop", "start"]);
+        assert_eq!(cmds[2].args, ["stop", "--time", "0", JOB]);
     }
 
     #[tokio::test]
@@ -365,6 +453,80 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("no container"), "{e}");
         assert_eq!(launcher.0.lock().unwrap().len(), 1);
+    }
+
+    /// Records whether each command ran to its end (`run`, under the
+    /// child-lifetime policy of [`crate::process::tool`]) or was spawned.
+    #[derive(Default)]
+    struct Ways(std::sync::Mutex<Vec<(&'static str, String)>>);
+
+    #[async_trait]
+    impl Launcher for Ways {
+        async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
+            let program = cmd.program.display().to_string();
+            self.0.lock().unwrap().push(("run", program));
+            let stdout = match cmd.args[0].as_str() {
+                "ps" => format!("{JOB}\n"),
+                _ => String::new(),
+            };
+            Ok(Output {
+                code: Some(0),
+                stdout,
+                stderr: String::new(),
+            })
+        }
+        async fn spawn(&self, cmd: &Cmd, _: &std::path::Path) -> anyhow::Result<u32> {
+            let program = cmd.program.display().to_string();
+            self.0.lock().unwrap().push(("spawn", program));
+            Ok(std::process::id())
+        }
+    }
+
+    #[tokio::test]
+    async fn buildx_and_docker_run_as_tools_that_die_with_the_execution_and_converge_outlives_serve()
+     {
+        let ways = Arc::new(Ways::default());
+        let buildx = Buildx {
+            launcher: ways.clone(),
+            binary: "buildx".into(),
+            instance: "epic-a".into(),
+        };
+        let request = BuildRequest {
+            name: "demo".into(),
+            seq: 1,
+            service: "hello".into(),
+            context: "/ctx".into(),
+            dockerfile: "Dockerfile".into(),
+            args: BTreeMap::new(),
+        };
+        buildx.build(&request).await.unwrap();
+        let jobs = DockerJobs {
+            launcher: ways.clone(),
+            binary: "docker".into(),
+            instance: "epic-a".into(),
+        };
+        jobs.run("demo", JOB).await.unwrap();
+        // `tofu` runs through the same `Launcher::run` (sandcastle-iac's tests).
+        let executor = LocalExecutor {
+            launcher: ways.clone(),
+            exe: "/state/epic-a/bin/sandcastle".into(),
+            config: "/state/epic-a/config.yaml".into(),
+            logs: "/state/epic-a/data/logs".into(),
+        };
+        let id = executor.start("demo", 1).await.unwrap();
+        assert!(executor.alive(&id).await.unwrap());
+        let ways = ways.0.lock().unwrap();
+        let ran: Vec<_> = ways.iter().map(|(w, p)| (*w, p.as_str())).collect();
+        assert_eq!(
+            ran,
+            [
+                ("run", "buildx"),
+                ("run", "docker"),
+                ("run", "docker"),
+                ("run", "docker"),
+                ("spawn", "/state/epic-a/bin/sandcastle"),
+            ]
+        );
     }
 
     #[tokio::test]

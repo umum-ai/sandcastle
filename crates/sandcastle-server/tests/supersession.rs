@@ -224,7 +224,7 @@ async fn a_command_admitted_while_the_first_launch_is_pending_reaches_ready() {
                 h.executor.starts(),
                 [("demo".into(), 1), ("demo".into(), 2)]
             );
-            assert!(h.converge().run("demo", 1).await.is_err());
+            assert!(h.converge_as("exec-1").run("demo", 1).await.is_err());
             2
         } else {
             assert_eq!(h.executor.starts(), [("demo".into(), 1)]);

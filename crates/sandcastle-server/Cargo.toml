@@ -16,6 +16,8 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+# The fault-injection points exist in the test builds only.
+sandcastle-core = { workspace = true, features = ["fault-injection"] }
 anyhow.workspace = true
 async-trait.workspace = true
 http-body-util.workspace = true

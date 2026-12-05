@@ -412,8 +412,21 @@ async fn a_command_whose_journal_write_landed_is_recognized_without_a_resolve() 
     );
     assert_eq!(h.get("demo").await.unwrap(), latest);
     assert_eq!(h.store.records(), records);
-    assert!(h.executor.starts().is_empty());
     let first = handle("demo", 1, "r-1");
     let retry = h.create_with("r-1", "demo", json!({"hello": "topic"}));
     replays(&h, retry, &first).await;
+    // seq 1 was never launched: the latest seq got exactly one first start
+    // (at its admission), and neither the retry nor the pass started another
+    assert_eq!(h.executor.starts(), [("demo".into(), 2)]);
+    let result = h.run("demo", 2).await;
+    assert_eq!((result.seq, result.status), (2, Status::Ready));
+    let logs = h.logs("demo", 2).await.unwrap();
+    let starts: Vec<_> = logs["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "execution_started")
+        .map(|e| e["start"].clone())
+        .collect();
+    assert_eq!(starts, [json!(1)]);
 }

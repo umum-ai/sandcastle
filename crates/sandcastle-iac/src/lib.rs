@@ -253,7 +253,7 @@ mod tests {
             })
         }
 
-        async fn spawn(&self, _: &Cmd, _: &Path) -> anyhow::Result<()> {
+        async fn spawn(&self, _: &Cmd, _: &Path) -> anyhow::Result<u32> {
             unreachable!("tofu runs to its end")
         }
     }

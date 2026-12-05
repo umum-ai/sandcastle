@@ -50,6 +50,24 @@ pub enum What {
     /// The seq was superseded by the newer seq `by` (latest wins): its run
     /// ends here, or never started.
     Superseded { by: u64 },
+    /// An execution was launched for this seq, or a live one moved on to it:
+    /// its start number among the seq's starts (the third that dies ends the
+    /// seq `failed`).
+    ExecutionStarted { start: u32 },
+    /// The recovery found the execution of start `start` dead while it held
+    /// the staging's lease; `holder` is its id, when it was known.
+    DeadHolder {
+        start: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        holder: Option<String>,
+    },
+    /// The state lock a dead execution of this staging held was released,
+    /// at the generation read.
+    LockReleased {
+        lock: String,
+        generation: u64,
+        holder: String,
+    },
     /// Step events were dropped here to keep the log within its bound.
     Truncated { dropped: u64 },
 }

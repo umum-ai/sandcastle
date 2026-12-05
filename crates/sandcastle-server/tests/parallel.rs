@@ -28,7 +28,7 @@ async fn two_stagings_converge_interleaved_and_both_reach_ready() {
     h.create("aa", json!({})).await.unwrap();
     h.create("bb", json!({"web": "feature"})).await.unwrap();
     let release = h.gates.hold("apply", "aa");
-    let converge = h.converge();
+    let converge = h.converge_as(&h.executor.last("aa"));
     let aa = converge.run("aa", 1);
     let bb = async {
         h.gates.entered.notified().await;

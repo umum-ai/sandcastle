@@ -10,20 +10,23 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     clock::Clock,
     config::Config,
     events::{self, Event, StagingLogs, What},
+    faults::{Faults, during, fault},
     logs,
     process::ToolFailed,
     providers::{
         ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Jobs, Probe, Prober,
-        Remnants, StackInputs, StackOutput,
+        Remnants, StackInputs, StackOutput, StateBackend,
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     staging::{
-        AppliedFrom, DestroyHandle, Handle, JOURNALS, Journal, Live, MAX_WAIT_SECONDS, Op, Pinned,
-        RESULT_VERSION, ResultBlock, StackPin, StagingError, Status, journal_key, rfc3339,
+        AppliedFrom, DestroyHandle, Handle, JOURNALS, Journal, Lease, Live, MAX_WAIT_SECONDS, Op,
+        Pinned, RESULT_VERSION, ResultBlock, StackPin, StagingError, Status, journal_key, rfc3339,
         valid_name,
     },
     store::{Store, StoreError},
@@ -34,6 +37,10 @@ pub const POLL: Duration = Duration::from_secs(1);
 
 /// The longest one probe attempt may take, on the injected clock.
 pub const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
+
+/// The starts one seq gets: when the last of them is dead, the seq ends
+/// `failed` (PRD §7.5, §10 "Repeated crashes").
+pub const MAX_STARTS: u32 = 3;
 
 /// An error the caller gets back as `<code>: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,75 +148,84 @@ fn millis(d: Duration) -> u64 {
 }
 
 /// The names that hold the slots of `limits.stagings`, each with the seq it
-/// took its slot for: every create of a new or destroyed name adds itself
-/// here with compare-and-swap before its journal is written, so two creates
-/// racing for the last slot meet on this one record. A name counts until its
-/// journal is destroyed at that seq or later: while its journal is absent or
-/// still destroyed at an earlier seq, its create is in flight.
+/// took its slot for and the receipt that took it: every create of a new or
+/// destroyed name adds itself here with compare-and-swap before its journal
+/// is written, so two creates racing for the last slot meet on this one
+/// record. A name counts until its journal is destroyed at that seq or
+/// later; while its journal is absent or still destroyed at an earlier seq,
+/// only as long as its receipt can be resumed (see [`Ops::held`]).
 const LIVE: &str = "live";
 
-/// Writes the journal of an admitted seq if the record is still at
-/// `generation`. When no execution runs it sets the mark for this seq in the
-/// same write: the caller then launches one; else the running execution
-/// converges it. `None` when another write came first.
-fn admit(
-    store: &dyn Store,
-    name: &str,
-    generation: u64,
-    journal: &mut Journal,
-) -> Result<Option<bool>, StoreError> {
-    let launch = journal.running.is_none();
-    if launch {
-        journal.running = Some(journal.result.seq);
-    }
-    Ok(put(store, name, journal, generation)?.then_some(launch))
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Slot {
+    seq: u64,
+    receipt: String,
+}
+
+/// The seq the journal records for receipt `id`, if it admitted one.
+fn admitted(journal: &Journal, id: &str) -> Option<u64> {
+    journal
+        .receipts
+        .iter()
+        .find(|(_, r)| *r == id)
+        .map(|(seq, _)| *seq)
+}
+
+/// Whether the execution `me` holds the staging's lease.
+fn holds(journal: &Journal, me: &str) -> bool {
+    journal.lease.as_ref().and_then(|l| l.holder.as_deref()) == Some(me)
 }
 
 /// How an attempt to end a seq went.
 enum Finish {
-    /// The seq ended; the mark is cleared.
+    /// The seq ended; the lease is released.
     Done(Journal),
-    /// A newer seq was admitted first: the record and its generation.
-    Newer(u64, Journal),
-    /// The execution `owner` no longer holds the mark: nothing was written.
+    /// A newer seq was admitted first: the record.
+    Newer(Journal),
+    /// The execution no longer holds the lease: nothing was written.
     Lost,
 }
 
-/// Ends `seq` with `outcome` and clears the mark in the same write, only
-/// while `seq` is the latest and the execution launched for `owner` holds
-/// the mark. Its events are the caller's to append.
+/// Ends `seq` with `outcome` and releases the lease in the same write, only
+/// while `seq` is the latest and the execution `me` holds the lease. Its
+/// events are the caller's to append.
 fn finish(
     store: &dyn Store,
     name: &str,
     seq: u64,
-    owner: u64,
+    me: &str,
     outcome: &Result<Status, StagingError>,
 ) -> Result<Finish, StoreError> {
     loop {
         let Some((generation, mut journal)) = read(store, name)? else {
             return Ok(Finish::Lost);
         };
-        if journal.running != Some(owner) {
+        if !holds(&journal, me) {
             return Ok(Finish::Lost);
         }
         if journal.result.seq != seq {
-            return Ok(Finish::Newer(generation, journal));
+            return Ok(Finish::Newer(journal));
         }
-        journal.running = None;
-        match outcome {
-            Ok(status) => {
-                journal.result.status = *status;
-                if *status == Status::Destroyed {
-                    journal.result.urls.clear();
-                }
-            }
-            Err(error) => {
-                journal.result.status = Status::Failed;
-                journal.result.error = Some(error.clone());
-            }
-        }
+        journal.lease = None;
+        end(&mut journal, outcome);
         if put(store, name, &journal, generation)? {
             return Ok(Finish::Done(journal));
+        }
+    }
+}
+
+/// Sets the terminal status of the record's seq.
+fn end(journal: &mut Journal, outcome: &Result<Status, StagingError>) {
+    match outcome {
+        Ok(status) => {
+            journal.result.status = *status;
+            if *status == Status::Destroyed {
+                journal.result.urls.clear();
+            }
+        }
+        Err(error) => {
+            journal.result.status = Status::Failed;
+            journal.result.error = Some(error.clone());
         }
     }
 }
@@ -308,6 +324,7 @@ pub struct Ops {
     pub github: Arc<dyn GitHub>,
     pub executor: Arc<dyn Executor>,
     pub clock: Arc<dyn Clock>,
+    pub faults: Faults,
     admitting: Admitting,
 }
 
@@ -325,8 +342,14 @@ impl Ops {
             github,
             executor,
             clock,
+            faults: Faults::default(),
             admitting: Admitting::default(),
         }
+    }
+
+    /// The same, stopping at the fault-injection points `faults` arms.
+    pub fn with_faults(self, faults: Faults) -> Self {
+        Self { faults, ..self }
     }
 
     /// Creates or updates the staging `name` (as `admit_up` does) under
@@ -418,10 +441,13 @@ impl Ops {
     /// The answer of receipt `id`, under its mark: the stored one, or the
     /// verdict reached now and stored before an execution starts. A receipt
     /// whose seq the journal names was admitted before its own update
-    /// landed: it is marked admitted at that seq without a resolve, and
-    /// nothing starts. Otherwise its command is admitted as the newest of
-    /// its name; a refusal is stored as `rejected`. An internal error stores
-    /// nothing: the receipt stays `received` for the next pass.
+    /// landed: it is marked admitted at that seq without a resolve.
+    /// Otherwise its command is admitted as the newest of its name; a
+    /// refusal is stored as `rejected`. An internal error stores nothing: the
+    /// receipt stays `received` for the next pass. When another process
+    /// (`sandcastle reconcile` beside `serve`) stored its answer first, that
+    /// answer stands. A staging left converging gets an execution if no live
+    /// one holds its lease.
     async fn settle(&self, id: &str, _mark: Mark<'_>) -> Result<Answer, OpError> {
         let store = &*self.store;
         let (generation, mut receipt) = receipts::read(store, id)?
@@ -436,22 +462,16 @@ impl Ops {
                 .map(|(seq, _)| seq),
             false => None,
         };
-        let (answer, launch) = match evidence {
-            Some(seq) => {
-                let status = Status::Converging;
-                (
-                    Answer::Handle {
-                        name: name.clone(),
-                        seq,
-                        status,
-                    },
-                    None,
-                )
-            }
+        let answer = match evidence {
+            Some(seq) => Answer::Handle {
+                name: name.clone(),
+                seq,
+                status: Status::Converging,
+            },
             None => match self.admit_command(id, &receipt.command).await {
                 Ok(admitted) => admitted,
                 Err(e) if e.code == "internal" => return Err(e),
-                Err(OpError { code, message }) => (Answer::Refusal { code, message }, None),
+                Err(OpError { code, message }) => Answer::Refusal { code, message },
             },
         };
         receipt.state = match answer {
@@ -459,31 +479,30 @@ impl Ops {
             Answer::Refusal { .. } => State::Rejected,
         };
         receipt.answer = Some(answer.clone());
-        if !receipts::put(store, id, &receipt, generation)? {
-            return Err(err(
-                "internal",
-                format!("receipt {id} changed while settled"),
-            ));
-        }
-        if let Some(seq) = launch {
-            self.launch(&name, seq).await?;
+        let answer = match receipts::put(store, id, &receipt, generation)? {
+            true => answer,
+            false => receipts::read(store, id)?
+                .and_then(|(_, r)| r.answer)
+                .ok_or_else(|| err("internal", format!("receipt {id} changed while settled")))?,
+        };
+        if let Answer::Handle {
+            status: Status::Converging,
+            ..
+        } = answer
+        {
+            self.ensure(&name).await?;
         }
         Ok(answer)
     }
 
-    /// Admits the command of receipt `id`: its answer and the seq to launch
-    /// an execution for, if none runs.
-    async fn admit_command(
-        &self,
-        id: &str,
-        command: &Command,
-    ) -> Result<(Answer, Option<u64>), OpError> {
+    /// Admits the command of receipt `id`: its answer.
+    async fn admit_command(&self, id: &str, command: &Command) -> Result<Answer, OpError> {
         let name = command.name.clone();
         match command.op {
             Op::Up => {
-                let (seq, launch) = self.admit_up(id, &name, &command.overrides).await?;
+                let seq = self.admit_up(id, &name, &command.overrides).await?;
                 let status = Status::Converging;
-                Ok((Answer::Handle { name, seq, status }, launch.then_some(seq)))
+                Ok(Answer::Handle { name, seq, status })
             }
             Op::Down => self.admit_down(id, &name),
         }
@@ -511,14 +530,14 @@ impl Ops {
     /// seq, admitted by receipt `id`: seq 1, the next seq of a destroyed one,
     /// or an update of a live one (latest wins), whose TTL starts again. A
     /// new or destroyed name takes a slot of `limits.stagings`. Returns the
-    /// seq and whether no execution runs, so the caller launches one. A
-    /// refusal writes nothing.
+    /// seq; a receipt the journal already names (admitted by another
+    /// process meanwhile) keeps its seq. A refusal writes nothing.
     async fn admit_up(
         &self,
         id: &str,
         name: &str,
         overrides: &BTreeMap<String, String>,
-    ) -> Result<(u64, bool), OpError> {
+    ) -> Result<u64, OpError> {
         if !valid_name(name) {
             return Err(err(
                 "invalid_name",
@@ -554,8 +573,11 @@ impl Ops {
 
         let created = self.clock.now();
         let expires = created + self.config.limits.ttl;
-        let (seq, launch) = loop {
+        let seq = loop {
             let prior = read(&*self.store, name)?;
+            if let Some(seq) = prior.as_ref().and_then(|(_, p)| admitted(p, id)) {
+                return Ok(seq);
+            }
             let generation = prior.as_ref().map_or(0, |(g, _)| *g);
             let mut journal = Journal {
                 result: ResultBlock {
@@ -575,7 +597,8 @@ impl Ops {
                 expires,
                 expired: false,
                 applied: Vec::new(),
-                running: None,
+                lease: None,
+                attempt: None,
                 superseded: BTreeSet::new(),
                 receipts: BTreeMap::new(),
             };
@@ -586,15 +609,19 @@ impl Ops {
                     journal.result.status = prior.result.status;
                     journal.result.urls = prior.result.urls;
                     journal.applied = prior.applied;
-                    journal.running = prior.running;
+                    journal.lease = prior.lease;
+                    journal.attempt = prior.attempt;
                     journal.superseded = prior.superseded;
                     journal.receipts = prior.receipts;
                 }
                 prior => {
                     let seq = prior.as_ref().map_or(0, |(_, p)| p.result.seq) + 1;
-                    self.reserve(name, seq)?;
+                    self.reserve(name, seq, id)?;
+                    fault!(self.faults, "after-reservation");
                     if let Some((_, prior)) = prior {
                         journal.result.seq = prior.result.seq;
+                        journal.lease = prior.lease;
+                        journal.attempt = prior.attempt;
                         journal.superseded = prior.superseded;
                         journal.receipts = prior.receipts;
                     }
@@ -604,8 +631,8 @@ impl Ops {
             journal.receipts.insert(journal.result.seq, id.into());
             let resolve = secs(created - started);
             journal.result.phases.insert("resolve".into(), resolve);
-            if let Some(launch) = admit(&*self.store, name, generation, &mut journal)? {
-                break (journal.result.seq, launch);
+            if put(&*self.store, name, &journal, generation)? {
+                break journal.result.seq;
             }
         };
         // The resolve came first: an execution may already have logged this
@@ -634,34 +661,57 @@ impl Ops {
                 },
             ],
         )?;
-        Ok((seq, launch))
+        Ok(seq)
     }
 
-    /// Takes a slot of `limits.stagings` for a new or destroyed name, or
-    /// refuses it while every slot is held by a live staging.
-    fn reserve(&self, name: &str, seq: u64) -> Result<(), OpError> {
+    /// The reservations of `limits.stagings` and the record's generation.
+    fn slots(&self) -> Result<(u64, BTreeMap<String, Slot>), OpError> {
+        Ok(match self.store.get(LIVE)? {
+            None => (0, BTreeMap::new()),
+            Some(r) => (
+                r.generation,
+                serde_json::from_slice(&r.value)
+                    .map_err(|e| err("internal", format!("{LIVE}: {e}")))?,
+            ),
+        })
+    }
+
+    /// Whether the reservation of `name` still holds its slot: while its
+    /// receipt can be resumed (an admission in flight, or one a crash left
+    /// `received`), and once admitted until its journal is destroyed at its
+    /// seq or later. The receipt is read first: an admission writes the
+    /// journal before it answers the receipt.
+    fn held(&self, name: &str, slot: &Slot) -> Result<bool, OpError> {
+        let resumable =
+            receipts::read(&*self.store, &slot.receipt)?.is_some_and(|(_, r)| r.answer.is_none());
+        Ok(resumable
+            || read(&*self.store, name)?.is_some_and(|(_, j)| {
+                j.result.seq >= slot.seq && j.result.status != Status::Destroyed
+            }))
+    }
+
+    /// Takes a slot of `limits.stagings` for a new or destroyed name by
+    /// receipt `id`, or refuses it while every slot is held. A reservation
+    /// its name already has (this receipt's, before a crash) is used, and
+    /// counts once.
+    fn reserve(&self, name: &str, seq: u64, id: &str) -> Result<(), OpError> {
         let limit = self.config.limits.stagings;
         loop {
-            let (generation, slots) = match self.store.get(LIVE)? {
-                None => (0, BTreeMap::new()),
-                Some(r) => (
-                    r.generation,
-                    serde_json::from_slice::<BTreeMap<String, u64>>(&r.value)
-                        .map_err(|e| err("internal", format!("{LIVE}: {e}")))?,
-                ),
-            };
+            let (generation, slots) = self.slots()?;
             // A stale request retrying never lowers a newer reservation of
             // its name: the slot stays held until the journal is destroyed
             // at the highest seq taken for it.
-            let seq = slots.get(name).map_or(seq, |&taken| taken.max(seq));
+            let mine = match slots.get(name) {
+                Some(taken) if taken.seq > seq => taken.clone(),
+                _ => Slot {
+                    seq,
+                    receipt: id.into(),
+                },
+            };
             let mut live = BTreeMap::new();
-            for (other, taken) in slots.into_iter().filter(|(n, _)| n != name) {
-                match read(&*self.store, &other)? {
-                    Some((_, j))
-                        if j.result.status == Status::Destroyed && j.result.seq >= taken => {}
-                    _ => {
-                        live.insert(other, taken);
-                    }
+            for (other, slot) in slots.into_iter().filter(|(n, _)| n != name) {
+                if self.held(&other, &slot)? {
+                    live.insert(other, slot);
                 }
             }
             if live.len() >= limit {
@@ -673,7 +723,7 @@ impl Ops {
                     ),
                 ));
             }
-            live.insert(name.to_owned(), seq);
+            live.insert(name.to_owned(), mine);
             let value = serde_json::to_vec(&live).expect("a map of names serializes");
             match self.store.put(LIVE, &value, generation) {
                 Ok(_) => return Ok(()),
@@ -683,80 +733,218 @@ impl Ops {
         }
     }
 
-    /// Launches the execution that holds the mark for `seq`; one start, no
-    /// retry. Its attempt is a `start` step in the events log only when it
-    /// fails: a started execution logs its own steps. A failed launch ends
-    /// its seq at `start` while that seq is the latest; when newer commands
-    /// came while it was pending, it hands the mark to the newest and
-    /// launches for it, so that none is left without an execution. A launch
-    /// whose mark was taken meanwhile changes nothing.
-    async fn launch(&self, name: &str, mut seq: u64) -> Result<(), OpError> {
-        let store = &*self.store;
+    /// Returns the reservations no admitted seq and no resumable receipt
+    /// holds, so that their capacity serves another name.
+    fn sweep(&self) -> Result<(), OpError> {
         loop {
-            let started = self.clock.now();
-            let Err(e) = self.executor.start(name, seq).await else {
-                return Ok(());
-            };
-            let ended = self.clock.now();
-            let step = || "start".to_owned();
-            events::append(
-                store,
-                name,
-                seq,
-                &[
-                    Event {
-                        at: rfc3339(started),
-                        what: What::Started {
-                            step: step(),
-                            job: None,
-                        },
-                    },
-                    Event {
-                        at: rfc3339(ended),
-                        what: What::Ended {
-                            step: step(),
-                            job: None,
-                            duration_ms: millis(ended - started),
-                            links: Vec::new(),
-                        },
-                    },
-                ],
-            )?;
-            let failed = Err(StagingError {
-                step: "start".into(),
-                message: format!("{e:#}"),
-                excerpt: String::new(),
-                links: Vec::new(),
-            });
-            let at = rfc3339(ended);
-            loop {
-                match finish(store, name, seq, seq, &failed)? {
-                    Finish::Lost => return Ok(()),
-                    Finish::Done(_) => {
-                        events::append(store, name, seq, &closing(&failed, &at))?;
-                        return Ok(());
-                    }
-                    Finish::Newer(generation, mut journal) => {
-                        let newest = journal.result.seq;
-                        journal.running = Some(newest);
-                        if put(store, name, &journal, generation)? {
-                            let events = closing(&failed, &at);
-                            events::append(store, name, seq, &events[..1])?;
-                            supersede(store, &*self.clock, name, seq, newest)?;
-                            seq = newest;
-                            break;
-                        }
-                    }
+            let (generation, slots) = self.slots()?;
+            let mut live = BTreeMap::new();
+            for (name, slot) in &slots {
+                if self.held(name, slot)? {
+                    live.insert(name.clone(), slot.clone());
                 }
             }
+            if live.len() == slots.len() {
+                return Ok(());
+            }
+            let value = serde_json::to_vec(&live).expect("a map of names serializes");
+            match self.store.put(LIVE, &value, generation) {
+                Ok(_) => return Ok(()),
+                Err(StoreError::Conflict(_)) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// Starts an execution of `name` when its latest seq converges and no
+    /// live execution holds its lease (PRD §7.4, §7.5): the admission's and
+    /// the reconciler's. The lease is claimed with the start's number before
+    /// the launch, so that launchers meeting on it launch one execution; the
+    /// launch then records the execution's id in it, unless the execution
+    /// took it first. A dead lease (its holder dead, or a claim no execution
+    /// took within `limits.expiry_interval`) is replaced by the next start of
+    /// the seq, the first when it counted an older seq; when the last start
+    /// of a seq is dead the seq ends `failed`. A lease left on a terminal
+    /// staging is cleared. A failed launch ends its seq at `start`; when
+    /// newer commands came meanwhile it hands over to the newest.
+    async fn ensure(&self, name: &str) -> Result<(), OpError> {
+        let store = &*self.store;
+        loop {
+            let Some((generation, mut journal)) = read(store, name)? else {
+                return Ok(());
+            };
+            let now = self.clock.now();
+            let seq = journal.result.seq;
+            let dead = match journal.lease.clone() {
+                None => None,
+                Some(lease) => {
+                    let alive =
+                        match &lease.holder {
+                            Some(id) => self.executor.alive(id).await.map_err(|e| {
+                                err("internal", format!("the liveness of {id}: {e:#}"))
+                            })?,
+                            None => now < lease.claimed + self.config.limits.expiry_interval,
+                        };
+                    if alive {
+                        return Ok(());
+                    }
+                    Some(lease)
+                }
+            };
+            if journal.result.status.is_terminal() {
+                if dead.is_none() {
+                    return Ok(());
+                }
+                journal.lease = None;
+                match put(store, name, &journal, generation)? {
+                    true => return Ok(()),
+                    false => continue,
+                }
+            }
+            let at = rfc3339(now);
+            let mut log = Vec::new();
+            if let Some(lease) = &dead {
+                let what = What::DeadHolder {
+                    start: lease.start,
+                    holder: lease.holder.clone(),
+                };
+                log.push(Event {
+                    at: at.clone(),
+                    what,
+                });
+            }
+            let start = match &dead {
+                Some(lease) if lease.seq == seq => lease.start + 1,
+                _ => 1,
+            };
+            if start > MAX_STARTS {
+                let failed = Err(StagingError {
+                    step: "start".into(),
+                    message: format!(
+                        "the execution of seq {seq} crashed again and again: starts 1 to {MAX_STARTS} all died before it ended; a new command (an update or a destroy) runs it again"
+                    ),
+                    excerpt: String::new(),
+                    links: Vec::new(),
+                });
+                journal.lease = None;
+                end(&mut journal, &failed);
+                if put(store, name, &journal, generation)? {
+                    log.extend(closing(&failed, &at));
+                    events::append(store, name, seq, &log)?;
+                    return Ok(());
+                }
+                continue;
+            }
+            let claim = Lease {
+                holder: None,
+                seq,
+                start,
+                claimed: now,
+            };
+            journal.lease = Some(claim.clone());
+            if !put(store, name, &journal, generation)? {
+                continue;
+            }
+            // A dead holder's own seq and those admitted after it end here.
+            if let Some(lease) = dead.as_ref().filter(|l| l.seq < seq) {
+                supersede(store, &*self.clock, name, lease.seq, seq)?;
+            }
+            log.push(Event {
+                at,
+                what: What::ExecutionStarted { start },
+            });
+            events::append(store, name, seq, &log)?;
+            match self.launch(name, &claim).await? {
+                true => return Ok(()),
+                false => continue,
+            }
+        }
+    }
+
+    /// Launches the execution of `claim` and records its id in the lease.
+    /// Its attempt is a `start` step in the events log only when it fails: a
+    /// started execution logs its own steps. A failed launch ends its seq at
+    /// `start` while that seq is the latest and returns `true`; with a newer
+    /// seq it releases the claim and returns `false`, for the caller to
+    /// launch for the newest. A claim replaced meanwhile changes nothing.
+    async fn launch(&self, name: &str, claim: &Lease) -> Result<bool, OpError> {
+        let store = &*self.store;
+        let seq = claim.seq;
+        let started = self.clock.now();
+        let e = match self.executor.start(name, seq).await {
+            Ok(id) => {
+                update(store, name, |j| {
+                    if let Some(lease) = j.lease.as_mut().filter(|l| *l == claim) {
+                        lease.holder = Some(id.clone());
+                    }
+                })?;
+                return Ok(true);
+            }
+            Err(e) => e,
+        };
+        let ended = self.clock.now();
+        let step = || "start".to_owned();
+        events::append(
+            store,
+            name,
+            seq,
+            &[
+                Event {
+                    at: rfc3339(started),
+                    what: What::Started {
+                        step: step(),
+                        job: None,
+                    },
+                },
+                Event {
+                    at: rfc3339(ended),
+                    what: What::Ended {
+                        step: step(),
+                        job: None,
+                        duration_ms: millis(ended - started),
+                        links: Vec::new(),
+                    },
+                },
+            ],
+        )?;
+        let failed = Err(StagingError {
+            step: "start".into(),
+            message: format!("{e:#}"),
+            excerpt: String::new(),
+            links: Vec::new(),
+        });
+        let at = rfc3339(ended);
+        loop {
+            let Some((generation, mut journal)) = read(store, name)? else {
+                return Ok(true);
+            };
+            if journal.lease.as_ref() != Some(claim) {
+                return Ok(true);
+            }
+            journal.lease = None;
+            let newest = journal.result.seq;
+            if newest == seq {
+                end(&mut journal, &failed);
+            }
+            if !put(store, name, &journal, generation)? {
+                continue;
+            }
+            let events = closing(&failed, &at);
+            if newest == seq {
+                events::append(store, name, seq, &events)?;
+                return Ok(true);
+            }
+            events::append(store, name, seq, &events[..1])?;
+            supersede(store, &*self.clock, name, seq, newest)?;
+            return Ok(false);
         }
     }
 
     /// Admits a `down` at the next seq of a live staging (latest wins: a
     /// converging seq is superseded by it), by receipt `id`; returns its
-    /// handle and the seq to launch an execution for when none runs. A
+    /// handle. A receipt the journal already names keeps its seq. A
     /// destroyed one is answered as it is: nothing is written.
-    fn admit_down(&self, id: &str, name: &str) -> Result<(Answer, Option<u64>), OpError> {
+    fn admit_down(&self, id: &str, name: &str) -> Result<Answer, OpError> {
         loop {
             let journal = valid_name(name).then(|| read(&*self.store, name));
             let Some((generation, mut journal)) = journal.transpose()?.flatten() else {
@@ -767,14 +955,19 @@ impl Ops {
                 seq: journal.result.seq,
                 status: journal.result.status,
             };
+            if let Some(seq) = admitted(&journal, id) {
+                let status = Status::Converging;
+                let name = name.into();
+                return Ok(Answer::Handle { name, seq, status });
+            }
             if journal.result.status == Status::Destroyed {
-                return Ok((handle(&journal), None));
+                return Ok(handle(&journal));
             }
             journal.next(Op::Down);
             let seq = journal.result.seq;
             journal.receipts.insert(seq, id.into());
-            if let Some(launch) = admit(&*self.store, name, generation, &mut journal)? {
-                return Ok((handle(&journal), launch.then_some(seq)));
+            if put(&*self.store, name, &journal, generation)? {
+                return Ok(handle(&journal));
             }
         }
     }
@@ -799,23 +992,42 @@ impl Ops {
         Ok(live)
     }
 
-    /// The background work `serve` runs (PRD §7.5): at its start, the
-    /// receipts left `received`; then every `limits.expiry_interval` on the
-    /// clock, those receipts again and one automatic `down` per create past
-    /// its `expires_at`.
+    /// The background work `serve` runs (PRD §7.5): a reconciler pass at
+    /// its start and then every `limits.expiry_interval` on the clock.
     pub async fn background(&self) {
+        loop {
+            self.reconcile().await;
+            self.clock.sleep(self.config.limits.expiry_interval).await;
+        }
+    }
+
+    /// One pass of the reconciler (PRD §7.5), `serve`'s and `sandcastle
+    /// reconcile`'s: the receipts left `received` are settled; every staging
+    /// whose latest seq converges without a live execution gets one (the
+    /// next start of that seq, or `failed` after the last), a lease left on
+    /// a terminal staging is cleared and the reservations nothing holds are
+    /// returned; one automatic `down` is queued per create past its
+    /// `expires_at`. A part that fails is reported and the pass goes on.
+    pub async fn reconcile(&self) {
         if let Err(e) = self.resume().await {
             eprintln!("receipts: {e}");
         }
-        loop {
-            self.clock.sleep(self.config.limits.expiry_interval).await;
-            if let Err(e) = self.resume().await {
-                eprintln!("receipts: {e}");
-            }
-            if let Err(e) = self.expire().await {
-                eprintln!("expiry check: {e}");
+        if let Err(e) = self.recover().await {
+            eprintln!("recovery: {e}");
+        }
+        if let Err(e) = self.expire().await {
+            eprintln!("expiry check: {e}");
+        }
+    }
+
+    async fn recover(&self) -> Result<(), OpError> {
+        for key in self.store.list(JOURNALS)? {
+            let name = &key[JOURNALS.len()..];
+            if let Err(e) = self.ensure(name).await {
+                eprintln!("{name}: {e}");
             }
         }
+        self.sweep()
     }
 
     async fn expire(&self) -> Result<(), OpError> {
@@ -835,11 +1047,8 @@ impl Ops {
             while journal.expired_at(now) {
                 journal.expired = true;
                 journal.next(Op::Down);
-                // A terminal staging has no execution: admission launches one.
-                if let Some(launch) = admit(&*self.store, &name, generation, &mut journal)? {
-                    if launch {
-                        self.launch(&name, journal.result.seq).await?;
-                    }
+                if put(&*self.store, &name, &journal, generation)? {
+                    self.ensure(&name).await?;
                     break;
                 }
                 let Some(again) = read(&*self.store, &name)? else {
@@ -998,6 +1207,12 @@ pub struct Converge {
     pub clock: Arc<dyn Clock>,
     /// Scratch space for the fetched sources: `<work>/<name>/<seq>/`.
     pub work: PathBuf,
+    /// This execution's id, as the Executor that launched it returned it.
+    pub execution: String,
+    /// Tells whether another execution lives.
+    pub executor: Arc<dyn Executor>,
+    pub state: Arc<dyn StateBackend>,
+    pub faults: Faults,
 }
 
 /// Why a run of a seq stopped before its end.
@@ -1005,7 +1220,7 @@ enum Stop {
     Failed(StagingError),
     /// A newer seq was admitted: the record read between steps.
     Newer(Box<Journal>),
-    /// The execution no longer holds the staging's mark.
+    /// The execution no longer holds the staging's lease.
     Lost,
     Store(StoreError),
 }
@@ -1017,32 +1232,50 @@ impl From<StagingError> for Stop {
 }
 
 impl Converge {
-    /// The execution launched for `launched`: while it holds the staging's
-    /// mark it converges the latest seq. Between steps it reads the journal
-    /// again (a step in flight is never interrupted); on a newer seq it ends
-    /// the older one as superseded and converges the newest from the top.
-    /// The terminal status is written only while its seq is the latest, in
-    /// the write that clears the mark.
+    /// The execution launched for `launched`: it takes the staging's lease
+    /// (again without a write when it holds it already; it exits without
+    /// work when another execution holds it) and converges the latest seq.
+    /// Between steps it reads the journal again (a step in flight is never
+    /// interrupted); on a newer seq it ends the older one as superseded,
+    /// counts itself the first start of the newer one and converges it from
+    /// the top. The terminal status is written only while its seq is the
+    /// latest, in the write that releases the lease.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
-        let Some((_, mut journal)) = read(&*self.store, name)? else {
-            anyhow::bail!("no staging {name}");
+        let store = &*self.store;
+        let me = self.execution.as_str();
+        let mut journal = loop {
+            let Some((generation, mut journal)) = read(store, name)? else {
+                anyhow::bail!("no staging {name}");
+            };
+            let Some(lease) = journal.lease.as_mut() else {
+                anyhow::bail!("staging {name}: no execution of seq {launched} was launched");
+            };
+            match &lease.holder {
+                Some(holder) if holder == me => break journal,
+                Some(holder) => {
+                    anyhow::bail!("staging {name}: the execution {holder} holds the lease")
+                }
+                None => {
+                    lease.holder = Some(me.into());
+                    if put(store, name, &journal, generation)? {
+                        break journal;
+                    }
+                }
+            }
         };
-        if journal.running != Some(launched) {
-            anyhow::bail!(
-                "staging {name}: no execution of seq {launched} runs (the mark is {:?})",
-                journal.running
-            );
-        }
-        let lost = || anyhow::anyhow!("staging {name}: another execution holds the mark");
+        fault!(self.faults, "after-lease");
+        let lost = || anyhow::anyhow!("staging {name}: another execution holds the lease");
         // The first seq whose log this execution has yet to end.
-        let mut from = launched;
+        let mut from = journal.lease.as_ref().map_or(launched, |l| l.seq);
         loop {
             let seq = journal.result.seq;
-            supersede(&*self.store, &*self.clock, name, from, seq)?;
+            supersede(store, &*self.clock, name, from, seq)?;
             from = seq;
+            if !self.enter(name, seq)? {
+                return Err(lost());
+            }
             let run = Run {
                 c: self,
-                launched,
                 work: self.work.join(name).join(seq.to_string()),
                 journal,
                 links: Mutex::default(),
@@ -1065,21 +1298,48 @@ impl Converge {
                 Err(Stop::Lost) => return Err(lost()),
                 Err(Stop::Store(e)) => return Err(e.into()),
             };
+            fault!(self.faults, "before-terminal-write");
             let at = rfc3339(self.clock.now());
-            match finish(&*self.store, name, seq, launched, &outcome)? {
+            match finish(store, name, seq, me, &outcome)? {
                 Finish::Done(journal) => {
-                    events::append(&*self.store, name, seq, &closing(&outcome, &at))?;
+                    events::append(store, name, seq, &closing(&outcome, &at))?;
                     return Ok(journal.result);
                 }
-                Finish::Newer(_, newer) => {
+                Finish::Newer(newer) => {
                     // A failure stays in the log before the supersession.
                     let events = closing(&outcome, &at);
                     if outcome.is_err() {
-                        events::append(&*self.store, name, seq, &events[..1])?;
+                        events::append(store, name, seq, &events[..1])?;
                     }
                     journal = newer;
                 }
                 Finish::Lost => return Err(lost()),
+            }
+        }
+    }
+
+    /// Counts this execution, which holds the lease, as the first start of
+    /// `seq` when it moves on to it: a seq's starts begin with the execution
+    /// that first converges it. `false` when it holds the lease no more.
+    fn enter(&self, name: &str, seq: u64) -> Result<bool, StoreError> {
+        let store = &*self.store;
+        loop {
+            let Some((generation, mut journal)) = read(store, name)? else {
+                return Ok(false);
+            };
+            if !holds(&journal, &self.execution) {
+                return Ok(false);
+            }
+            let lease = journal.lease.as_mut().expect("held");
+            if lease.seq == seq {
+                return Ok(true);
+            }
+            (lease.seq, lease.start) = (seq, 1);
+            if put(store, name, &journal, generation)? {
+                let at = rfc3339(self.clock.now());
+                let what = What::ExecutionStarted { start: 1 };
+                events::append(store, name, seq, &[Event { at, what }])?;
+                return Ok(true);
             }
         }
     }
@@ -1088,8 +1348,6 @@ impl Converge {
 /// One run of a seq: the journal it started from and what its steps share.
 struct Run<'a> {
     c: &'a Converge,
-    /// The seq the execution was launched for: its mark.
-    launched: u64,
     journal: Journal,
     work: PathBuf,
     /// The links of the current step's tool runs.
@@ -1107,11 +1365,11 @@ impl Run<'_> {
         self.journal.result.seq
     }
 
-    /// Reads the journal between steps: a newer seq, or a mark that is no
+    /// Reads the journal between steps: a newer seq, or a lease that is no
     /// longer this execution's, stops the run.
     fn check(&self) -> Result<(), Stop> {
         match read(&*self.c.store, self.name()).map_err(Stop::Store)? {
-            Some((_, j)) if j.running != Some(self.launched) => Err(Stop::Lost),
+            Some((_, j)) if !holds(&j, &self.c.execution) => Err(Stop::Lost),
             Some((_, j)) if j.result.seq != self.seq() => Err(Stop::Newer(Box::new(j))),
             Some(_) => Ok(()),
             None => Err(Stop::Lost),
@@ -1236,8 +1494,9 @@ impl Run<'_> {
             self.step("migrate", Some(job), self.migrate(job)).await?;
             self.check()?;
         }
-        self.step("probe", None, self.probe_all(&output.probes))
-            .await?;
+        let probes = self.probe_all(&output.probes);
+        let probes = during!(self.c.faults, "mid-probe", probes);
+        self.step("probe", None, probes).await?;
         Ok(())
     }
 
@@ -1269,7 +1528,8 @@ impl Run<'_> {
                 dockerfile: service.build.dockerfile.clone(),
                 args: BTreeMap::new(),
             };
-            let built = self.c.builder.build(&request).await?;
+            let built = during!(self.c.faults, "mid-build", self.c.builder.build(&request));
+            let built = built.await?;
             self.keep(&built.output)?;
             images.insert(svc.clone(), built.value);
         }
@@ -1304,17 +1564,22 @@ impl Run<'_> {
             inputs: request.inputs.clone(),
             env: request.env.clone(),
         };
+        self.unlock().await?;
         // Recorded before the apply runs, so that a partly applied staging
         // can be destroyed; whatever seq is the latest by then, since it is
         // what the staging has deployed. The earlier bundles stay until this
         // apply succeeds: if it fails before it touches the state, they still
-        // own it.
+        // own it. The attempt names this execution until it ends.
+        let me = &self.c.execution;
         update(&*self.c.store, self.name(), |j| {
             if j.applied.last() != Some(&applied) {
                 j.applied.push(applied.clone());
             }
+            j.attempt = Some(me.clone());
         })?;
-        let ran = self.c.iac.apply(&request).await?;
+        let ran = during!(self.c.faults, "mid-apply", self.c.iac.apply(&request)).await;
+        update(&*self.c.store, self.name(), |j| j.attempt = None)?;
+        let ran = ran?;
         self.keep(&ran.output)?;
         let output = ran.value;
         let seq = self.seq();
@@ -1327,8 +1592,45 @@ impl Run<'_> {
         Ok(output)
     }
 
+    /// A lock left on the staging's state (PRD §10 "…during apply"): the
+    /// lock of the dead execution whose apply attempt the journal still
+    /// records is released at the generation read, and the apply runs
+    /// again. Any other lock stays, and fails the apply naming it.
+    async fn unlock(&self) -> anyhow::Result<()> {
+        let (state, name) = (&self.c.state, self.name());
+        let Some(lock) = state.lock(name).await? else {
+            return Ok(());
+        };
+        let attempt = read(&*self.c.store, name)?.and_then(|(_, j)| j.attempt);
+        let dead = match attempt {
+            Some(a) if a == lock.holder && a != self.c.execution => {
+                !self.c.executor.alive(&a).await?
+            }
+            _ => false,
+        };
+        if dead && state.release(name, lock.generation).await? {
+            self.event(What::LockReleased {
+                lock: lock.id,
+                generation: lock.generation,
+                holder: lock.holder,
+            })?;
+            return Ok(());
+        }
+        anyhow::bail!(
+            "the IaC state of {name} is locked by {} (lock {}, generation {}); only the lock of a dead execution of this staging is released, at the generation read",
+            lock.holder,
+            lock.id,
+            lock.generation
+        )
+    }
+
     async fn migrate(&self, job: &str) -> anyhow::Result<()> {
-        let run = self.c.jobs.run(self.name(), job).await?;
+        let run = during!(
+            self.c.faults,
+            "mid-migration",
+            self.c.jobs.run(self.name(), job)
+        );
+        let run = run.await?;
         let link = self.keep(&run.output)?;
         let message = match run.code {
             Some(0) => return Ok(()),

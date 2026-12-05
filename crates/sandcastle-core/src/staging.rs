@@ -129,10 +129,14 @@ pub struct Journal {
     /// empty (an update whose new stack fails `init` touched nothing), never
     /// from the current branches.
     pub applied: Vec<AppliedFrom>,
-    /// The mark of the staging's one execution: the seq it was launched
-    /// for. Admission sets it (only when it is empty) in the write of a new
-    /// seq; the execution clears it in the write of the terminal status.
-    pub running: Option<u64>,
+    /// The lease of the staging's one execution (PRD §7.2): claimed when an
+    /// execution is launched, taken by it, released in the write of the
+    /// terminal status.
+    pub lease: Option<Lease>,
+    /// The execution whose apply attempt runs: set with the pending bundle
+    /// before the apply, cleared when it ends. A dead one's attempt left
+    /// here owns the state lock it left.
+    pub attempt: Option<String>,
     /// The seqs admitted while they were still converging: each was
     /// superseded by the seq after it and never ends otherwise.
     pub superseded: BTreeSet<u64>,
@@ -140,6 +144,21 @@ pub struct Journal {
     /// `down` has none): the evidence that a receipt was admitted when its
     /// own update never landed.
     pub receipts: BTreeMap<u64, String>,
+}
+
+/// Who holds a staging's lease, and which start of which seq it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lease {
+    /// The execution's id (the `Executor`'s); `None` while the launch that
+    /// claimed the lease is in flight and the execution has not taken it.
+    pub holder: Option<String>,
+    /// The seq whose starts it counts.
+    pub seq: u64,
+    /// Its number among the starts of `seq`, from 1.
+    pub start: u32,
+    /// When the launch claimed it, since the epoch: a claim no execution
+    /// took within `limits.expiry_interval` is dead.
+    pub claimed: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -27,10 +27,37 @@ pub trait GitHub: Send + Sync {
     async fn fetch(&self, repo: &str, sha: &str, dest: &std::path::Path) -> Result<()>;
 }
 
-/// Starts one `converge` execution; returns once it is launched.
+/// Starts `converge` executions and tells whether one still lives.
 #[async_trait]
 pub trait Executor: Send + Sync {
-    async fn start(&self, name: &str, seq: u64) -> Result<()>;
+    /// Launches one execution of `name` for `seq`; returns its id once it is
+    /// launched. An id names that execution alone: never a later one that
+    /// reuses its resources (a process id, say).
+    async fn start(&self, name: &str, seq: u64) -> Result<String>;
+    /// Whether the execution `id` still lives, also one an earlier `serve`
+    /// launched; an execution that ended or was killed does not.
+    async fn alive(&self, id: &str) -> Result<bool>;
+}
+
+/// The lock on a staging's IaC state, as its backend records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateLock {
+    pub id: String,
+    /// Grows with each write of the lock: a release names the one it read.
+    pub generation: u64,
+    /// The execution that holds it, as the adapter tells it from the lock's
+    /// record (only an execution's identity writes a staging's state).
+    pub holder: String,
+}
+
+/// The backend of the staging states (PRD §8 `StateBackend`).
+#[async_trait]
+pub trait StateBackend: Send + Sync {
+    /// The lock held on the state of `name`, if one is.
+    async fn lock(&self, name: &str) -> Result<Option<StateLock>>;
+    /// Releases the lock of `name` only while it is still at `generation`;
+    /// `false` when it changed or is gone.
+    async fn release(&self, name: &str, generation: u64) -> Result<bool>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

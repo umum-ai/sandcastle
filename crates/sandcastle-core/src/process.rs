@@ -77,8 +77,11 @@ pub struct ToolFailed {
 
 #[async_trait]
 pub trait Launcher: Send + Sync {
-    /// Runs the command to its end and captures its output.
+    /// Runs the command to its end and captures its output. The tool dies
+    /// with the process that runs it (as on a lost node), also when that one
+    /// is killed.
     async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output>;
-    /// Starts the command in the background, its output appended to `log`.
-    async fn spawn(&self, cmd: &Cmd, log: &std::path::Path) -> anyhow::Result<()>;
+    /// Starts the command in the background, its output appended to `log`;
+    /// returns its process id. It outlives the process that started it.
+    async fn spawn(&self, cmd: &Cmd, log: &std::path::Path) -> anyhow::Result<u32>;
 }

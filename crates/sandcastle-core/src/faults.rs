@@ -1,0 +1,97 @@
+//! The fault-injection points (PRD §13): named boundaries where a test stops
+//! an execution or an admission, as a crash would, and starts the next one
+//! itself. They exist only with the `fault-injection` feature, which only the
+//! tests enable: without it [`Faults`] is empty and the `fault!` and `during!`
+//! macros expand to nothing at all.
+//!
+//! Points: `after-reservation` (admission: the slot reserved, the journal not
+//! written), `after-lease`, `mid-build`, `mid-apply` (the lock held, the
+//! pending bundle written, the attempt running), `mid-migration`,
+//! `mid-probe` and `before-terminal-write`. A `mid-` point stops the run once
+//! its tool has started and waits (its first poll is pending).
+
+/// Stops at the point if a test armed it: the code after it never runs.
+macro_rules! fault {
+    ($faults:expr, $point:literal) => {
+        #[cfg(feature = "fault-injection")]
+        $faults.at($point).await;
+    };
+}
+
+/// The future, stopped mid-way at the point if a test armed it.
+macro_rules! during {
+    ($faults:expr, $point:literal, $run:expr) => {{
+        #[cfg(feature = "fault-injection")]
+        let run = $faults.during($point, $run);
+        #[cfg(not(feature = "fault-injection"))]
+        let run = $run;
+        run
+    }};
+}
+
+pub(crate) use {during, fault};
+
+/// The armed points; empty without the feature.
+#[derive(Clone, Default)]
+pub struct Faults(#[cfg(feature = "fault-injection")] std::sync::Arc<Points>);
+
+#[cfg(feature = "fault-injection")]
+pub use armed::Points;
+
+#[cfg(feature = "fault-injection")]
+mod armed {
+    use std::{
+        collections::BTreeMap,
+        future::{Future, poll_fn},
+        pin::pin,
+        sync::Mutex,
+        task::Poll,
+    };
+
+    use tokio::sync::oneshot;
+
+    use super::Faults;
+
+    #[derive(Default)]
+    pub struct Points(Mutex<BTreeMap<String, oneshot::Sender<()>>>);
+
+    impl Faults {
+        /// Points none is armed at yet, for a test to arm.
+        pub fn new() -> Self {
+            Self(Default::default())
+        }
+
+        /// Arms `point` once: the next run that reaches it stops there for
+        /// good, and the receiver is told.
+        pub fn arm(&self, point: &str) -> oneshot::Receiver<()> {
+            let (reached, wait) = oneshot::channel();
+            self.0.0.lock().unwrap().insert(point.into(), reached);
+            wait
+        }
+
+        fn take(&self, point: &str) -> Option<oneshot::Sender<()>> {
+            self.0.0.lock().unwrap().remove(point)
+        }
+
+        pub async fn at(&self, point: &str) {
+            if let Some(reached) = self.take(point) {
+                let _ = reached.send(());
+                std::future::pending::<()>().await;
+            }
+        }
+
+        /// Runs `run`; armed, it stops after the first poll that leaves the
+        /// run pending (its tool started and waiting).
+        pub async fn during<F: Future>(&self, point: &str, run: F) -> F::Output {
+            let mut run = pin!(run);
+            if self.0.0.lock().unwrap().contains_key(point) {
+                let first = poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+                if let Poll::Ready(value) = first {
+                    return value;
+                }
+                self.at(point).await;
+            }
+            run.await
+        }
+    }
+}

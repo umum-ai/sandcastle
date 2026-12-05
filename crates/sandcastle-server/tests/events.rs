@@ -8,7 +8,8 @@ use common::{HELLO_PROBE, Harness, block};
 use sandcastle_core::staging::Status;
 use serde_json::{Value, json};
 
-/// Each event as `<event> <step>` (`failed <step>`, `finished <status>`).
+/// Each event as `<event> <step>` (`failed <step>`, `finished <status>`,
+/// `execution_started <start>`).
 fn steps(logs: &Value) -> Vec<String> {
     logs["events"]
         .as_array()
@@ -16,8 +17,14 @@ fn steps(logs: &Value) -> Vec<String> {
         .iter()
         .map(|e| {
             let what = e["event"].as_str().unwrap();
-            let of = e["step"].as_str().or(e["status"].as_str()).unwrap_or("");
-            format!("{what} {of}").trim_end().to_owned()
+            let of = e["step"]
+                .as_str()
+                .or(e["status"].as_str())
+                .map(str::to_owned);
+            let of = of.or(e["start"].as_u64().map(|n| n.to_string()));
+            format!("{what} {}", of.unwrap_or_default())
+                .trim_end()
+                .to_owned()
         })
         .collect()
 }
@@ -36,11 +43,16 @@ fn durations(logs: &Value) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// The steps' events, the launch of start 1 after the resolve (admission's)
+/// or first.
 fn up(steps: &[&str]) -> Vec<String> {
-    steps
+    let mut events: Vec<String> = steps
         .iter()
         .flat_map(|s| [format!("started {s}"), format!("ended {s}")])
-        .collect()
+        .collect();
+    let launch = usize::from(steps.first() == Some(&"resolve")) * 2;
+    events.insert(launch, "execution_started 1".into());
+    events
 }
 
 #[tokio::test]
@@ -57,7 +69,7 @@ async fn create_records_the_resolve_step_and_the_run_continues_the_same_log() {
     h.run("demo", 1).await;
     let logs = h.logs("demo", 1).await.unwrap();
     assert_eq!(
-        logs["events"].as_array().unwrap()[..2],
+        logs["events"].as_array().unwrap()[..3],
         admitted["events"].as_array().unwrap()[..]
     );
     let mut expected = up(&["resolve", "build", "apply", "migrate", "probe"]);
@@ -94,14 +106,14 @@ async fn a_failed_run_logs_its_failure_with_excerpt_and_links() {
     let mut expected = up(&["resolve", "build", "apply"]);
     expected.extend(["failed apply".into(), "finished failed".into()]);
     assert_eq!(steps(&logs), expected);
-    let failed = &logs["events"][6];
+    let failed = &logs["events"][7];
     let result = block(h.get("demo").await.unwrap());
     let error = result.error.unwrap();
     assert_eq!(failed["message"], error.message);
     assert_eq!(failed["excerpt"], error.excerpt);
     assert_eq!(failed["links"], json!(error.links));
     // the failing run's link is on the step's end too
-    assert_eq!(logs["events"][5]["links"], json!(error.links));
+    assert_eq!(logs["events"][6]["links"], json!(error.links));
 }
 
 #[tokio::test]
@@ -113,8 +125,8 @@ async fn a_seq_whose_execution_fails_to_start_logs_that_failure() {
     let mut expected = up(&["resolve", "start"]);
     expected.extend(["failed start".into(), "finished failed".into()]);
     assert_eq!(steps(&logs), expected);
-    assert!(logs["events"][3]["duration_ms"].is_u64(), "{logs}");
-    assert_eq!(logs["events"][4]["message"], "no such file: sandcastle");
+    assert!(logs["events"][4]["duration_ms"].is_u64(), "{logs}");
+    assert_eq!(logs["events"][5]["message"], "no such file: sandcastle");
 }
 
 #[tokio::test]
@@ -153,7 +165,7 @@ async fn a_destroy_run_is_read_after_the_destroy_and_the_up_seq_stays() {
     let mut expected = up(&["destroy"]);
     expected.push("finished destroyed".into());
     assert_eq!(steps(&logs), expected);
-    assert_eq!(logs["events"][1]["links"].as_array().unwrap().len(), 1);
+    assert_eq!(logs["events"][2]["links"].as_array().unwrap().len(), 1);
     let first = h.logs("demo", 1).await.unwrap();
     assert_eq!(steps(&first).last().unwrap(), "finished ready");
 }

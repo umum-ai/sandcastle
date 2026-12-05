@@ -291,7 +291,7 @@ async fn a_destroy_that_leaves_remnants_links_its_output_and_a_failing_one_that_
     assert!(output.contains("docker_container.hello: Destruction complete"));
     // the step links that same record, once
     let logs = h.logs("demo", 2).await.unwrap();
-    let ended = &logs["events"][1];
+    let ended = &logs["events"][2];
     assert_eq!(ended["links"], json!(error.links));
 
     h.docker.remove("stray-sidecar");
@@ -301,7 +301,7 @@ async fn a_destroy_that_leaves_remnants_links_its_output_and_a_failing_one_that_
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
     // the failed destroy's output is still linked from its step
     let logs = h.logs("again", 2).await.unwrap();
-    let ended = &logs["events"][1];
+    let ended = &logs["events"][2];
     assert_eq!(
         (&ended["event"], &ended["step"]),
         (&json!("ended"), &json!("destroy"))
@@ -328,7 +328,7 @@ async fn a_destroy_whose_check_errors_still_links_the_destroy_output() {
             .contains("Cannot connect to the Docker daemon")
     );
     let logs = h.logs("demo", 2).await.unwrap();
-    let ended = &logs["events"][1];
+    let ended = &logs["events"][2];
     assert_eq!(ended["step"], "destroy");
     let mut outputs = Vec::new();
     for link in ended["links"].as_array().unwrap() {

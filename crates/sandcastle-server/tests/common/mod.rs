@@ -1,13 +1,14 @@
 //! The acceptance harness: the real MCP handler and core on an in-memory
-//! Store, a clock the test moves, and recording doubles for GitHub, the
-//! Executor, the Builder, the IaC runner, the migration jobs, the remnant
-//! check and the probes' targets. The IaC runner, the jobs, the remnant check
+//! Store, a clock the test moves, the fault-injection points, and recording
+//! doubles for GitHub, the Executor (with liveness), the Builder, the IaC
+//! runner with its state backend, the migration jobs, the remnant check and
+//! the probes' targets. The IaC runner, the jobs, the remnant check
 //! and the targets share a Docker daemon double, which two harnesses (two instances) may share too. Each
 //! double does what its real counterpart is documented to do, and nothing more.
 #![allow(dead_code)] // each test file uses part of it
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -19,11 +20,12 @@ use http_body_util::BodyExt;
 use sandcastle_core::{
     clock::{Clock, ManualClock},
     config::Config,
+    faults::Faults,
     ops::{Converge, Ops},
     process::ToolFailed,
     providers::{
         ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, JobRun, Jobs, Logged,
-        Probe, ProbeResponse, Prober, Remnants, StackOutput,
+        Probe, ProbeResponse, Prober, Remnants, StackOutput, StateBackend, StateLock,
     },
     staging::{ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
@@ -146,11 +148,16 @@ impl GitHub for FakeGitHub {
 /// it succeed, `Err` makes it fail with that message.
 pub type Hold = ((String, u64), oneshot::Receiver<Result<(), String>>);
 
-/// Records each start. A start can be held: the start of `hold`'s name and
-/// seq signals `held` and returns only once the test sends on its channel.
+/// Records each start and gives it the id `exec-<n>`; an execution lives
+/// from its launch until the test ends or kills it (the harness ends it when
+/// its run returns). A start can be held: the start of `hold`'s name and seq
+/// is launched, signals `held` and returns only once the test sends on its
+/// channel (an `Err` kills it and fails the start).
 #[derive(Default)]
 pub struct FakeExecutor {
     pub starts: Mutex<Vec<(String, u64)>>,
+    pub ids: Mutex<Vec<String>>,
+    pub alive: Mutex<BTreeSet<String>>,
     pub fail: Mutex<Option<String>>,
     pub hold: Mutex<Option<Hold>>,
     pub held: Notify,
@@ -159,6 +166,23 @@ pub struct FakeExecutor {
 impl FakeExecutor {
     pub fn starts(&self) -> Vec<(String, u64)> {
         self.starts.lock().unwrap().clone()
+    }
+
+    /// The id of the latest start of `name`.
+    pub fn last(&self, name: &str) -> String {
+        let starts = self.starts.lock().unwrap();
+        let i = starts.iter().rposition(|(n, _)| n == name);
+        let i = i.unwrap_or_else(|| panic!("no execution of {name} was started"));
+        self.ids.lock().unwrap()[i].clone()
+    }
+
+    /// The execution ends or is killed: it lives no more.
+    pub fn kill(&self, id: &str) {
+        self.alive.lock().unwrap().remove(id);
+    }
+
+    pub fn lives(&self, id: &str) -> bool {
+        self.alive.lock().unwrap().contains(id)
     }
 
     /// Holds the next start of `name` at `seq`; sending on the returned
@@ -172,10 +196,17 @@ impl FakeExecutor {
 
 #[async_trait]
 impl Executor for FakeExecutor {
-    async fn start(&self, name: &str, seq: u64) -> anyhow::Result<()> {
+    async fn start(&self, name: &str, seq: u64) -> anyhow::Result<String> {
         if let Some(message) = self.fail.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
+        let id = {
+            let mut ids = self.ids.lock().unwrap();
+            let id = format!("exec-{}", ids.len() + 1);
+            ids.push(id);
+            ids.last().unwrap().clone()
+        };
+        self.alive.lock().unwrap().insert(id.clone());
         self.starts.lock().unwrap().push((name.into(), seq));
         let held = {
             let mut hold = self.hold.lock().unwrap();
@@ -190,10 +221,15 @@ impl Executor for FakeExecutor {
         if let Some(wait) = held {
             self.held.notify_one();
             if let Ok(Err(message)) = wait.await {
+                self.kill(&id);
                 anyhow::bail!(message);
             }
         }
-        Ok(())
+        Ok(id)
+    }
+
+    async fn alive(&self, id: &str) -> anyhow::Result<bool> {
+        Ok(self.lives(id))
     }
 }
 
@@ -325,6 +361,8 @@ impl Builder for FakeBuilder {
             request: request.clone(),
             commit: commit.clone(),
         });
+        // The build runs: an execution killed now is killed mid-build.
+        tokio::task::yield_now().await;
         self.clock.advance(Duration::from_secs(5));
         if let Some(output) = self.fail.lock().unwrap().clone() {
             return Err(ToolFailed {
@@ -465,6 +503,16 @@ pub struct Applied {
 /// provider cannot be installed; with `invalid` they fail so only for the
 /// module of that stack SHA, as `tofu init` does on a configuration it
 /// cannot parse.
+///
+/// The state backend: an apply or a destroy takes the state's lock as the
+/// execution that runs it (the holder) and releases it when it ends, also
+/// when it fails; a run that finds the lock held fails without touching
+/// anything, as tofu's "Error acquiring the state lock". A run killed
+/// mid-way leaves the lock held. Each write of a lock takes the next
+/// generation; with `relock` the next release finds the lock taken again at
+/// a newer generation (by its holder) and releases nothing. A container
+/// that runs under a service's name but is not in the state fails the apply
+/// with the Docker provider's name conflict, after the services before it.
 pub struct FakeIac {
     clock: Arc<ManualClock>,
     gates: Arc<Gates>,
@@ -479,6 +527,9 @@ pub struct FakeIac {
     pub invalid: Mutex<Option<String>>,
     /// The migration jobs, by resource name; the demo stack has one.
     pub jobs: Mutex<Vec<String>>,
+    pub locks: Mutex<BTreeMap<String, StateLock>>,
+    generations: Mutex<u64>,
+    pub relock: Mutex<bool>,
 }
 
 fn tool_failed(message: &str, output: String) -> anyhow::Error {
@@ -530,15 +581,55 @@ impl FakeIac {
             module: std::fs::read_to_string(request.dir.join("main.tf"))?,
         })
     }
-}
 
-#[async_trait]
-impl IacRunner for FakeIac {
-    async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
+    /// Writes the lock of `name` for `holder` at the next generation.
+    pub fn take(&self, name: &str, holder: &str) -> StateLock {
+        let mut generations = self.generations.lock().unwrap();
+        *generations += 1;
+        let lock = StateLock {
+            id: format!("lock-{generations}"),
+            generation: *generations,
+            holder: holder.into(),
+        };
+        self.locks.lock().unwrap().insert(name.into(), lock.clone());
+        lock
+    }
+
+    fn acquire(&self, name: &str, holder: &str) -> anyhow::Result<()> {
+        if let Some(lock) = self.locks.lock().unwrap().get(name) {
+            return Err(tool_failed(
+                "tofu apply failed",
+                format!(
+                    "Error: Error acquiring the state lock\n\nLock Info:\n  ID:        {}\n  Who:       {}\n",
+                    lock.id, lock.holder
+                ),
+            ));
+        }
+        self.take(name, holder);
+        Ok(())
+    }
+
+    fn unlock(&self, name: &str) {
+        self.locks.lock().unwrap().remove(name);
+    }
+
+    /// The apply, run by the execution `holder`.
+    async fn apply_as(
+        &self,
+        holder: &str,
+        request: &ApplyRequest,
+    ) -> anyhow::Result<Logged<StackOutput>> {
         self.gates.pass("apply", &request.inputs.name).await;
         let saw = Self::saw(request)?;
         self.applies.lock().unwrap().push(saw.clone());
         self.init(&saw)?;
+        self.acquire(&request.inputs.name, holder)?;
+        let applied = self.locked_apply(request).await;
+        self.unlock(&request.inputs.name);
+        applied
+    }
+
+    async fn locked_apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
         self.clock.advance(Duration::from_secs(7));
         let inputs = &request.inputs;
         let instance = &request.env["TF_VAR_instance"];
@@ -553,6 +644,14 @@ impl IacRunner for FakeIac {
             self.write_state(&inputs.name, state)
         };
         for (svc, sha) in &inputs.refs {
+            let container = Self::container(request, svc);
+            let address = format!("docker_container.{svc}");
+            if !state.contains(&address) && self.docker.has(&container, &inputs.name, instance) {
+                log.push_str(&format!(
+                    "Error: Unable to create container: Error response from daemon: Conflict. The container name \"/{container}\" is already in use\n"
+                ));
+                return Err(tool_failed("tofu apply failed", log));
+            }
             let url = self.docker.run(
                 &Self::container(request, svc),
                 &inputs.name,
@@ -560,7 +659,9 @@ impl IacRunner for FakeIac {
                 svc,
                 sha,
             );
-            add(&mut state, format!("docker_container.{svc}"))?;
+            add(&mut state, address)?;
+            // The apply runs on: an execution killed now is killed mid-apply.
+            tokio::task::yield_now().await;
             if let Some(message) = self.fail.lock().unwrap().clone() {
                 log.push_str(&format!("{message}\n"));
                 return Err(tool_failed("tofu apply failed", log));
@@ -586,11 +687,19 @@ impl IacRunner for FakeIac {
         })
     }
 
-    async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
+    /// The destroy, run by the execution `holder`.
+    async fn destroy_as(&self, holder: &str, request: &ApplyRequest) -> anyhow::Result<String> {
         self.gates.pass("destroy", &request.inputs.name).await;
         let saw = Self::saw(request)?;
         self.destroys.lock().unwrap().push(saw.clone());
         self.init(&saw)?;
+        self.acquire(&request.inputs.name, holder)?;
+        let destroyed = self.locked_destroy(request).await;
+        self.unlock(&request.inputs.name);
+        destroyed
+    }
+
+    async fn locked_destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
         let mut log = String::new();
         for address in self.state(&request.inputs.name).await? {
             if let Some(svc) = address.strip_prefix("docker_container.") {
@@ -606,6 +715,63 @@ impl IacRunner for FakeIac {
         }
         log.push_str("Destroy complete!\n");
         Ok(log)
+    }
+}
+
+#[async_trait]
+impl StateBackend for FakeIac {
+    async fn lock(&self, name: &str) -> anyhow::Result<Option<StateLock>> {
+        Ok(self.locks.lock().unwrap().get(name).cloned())
+    }
+
+    async fn release(&self, name: &str, generation: u64) -> anyhow::Result<bool> {
+        if std::mem::take(&mut *self.relock.lock().unwrap()) {
+            let holder = self.locks.lock().unwrap()[name].holder.clone();
+            self.take(name, &holder);
+        }
+        let mut locks = self.locks.lock().unwrap();
+        if locks.get(name).is_none_or(|l| l.generation != generation) {
+            return Ok(false);
+        }
+        locks.remove(name);
+        Ok(true)
+    }
+}
+
+/// The IaC runner as one execution runs it: its runs hold the state's lock
+/// as that execution.
+pub struct IacAs {
+    pub iac: Arc<FakeIac>,
+    pub holder: String,
+}
+
+#[async_trait]
+impl IacRunner for IacAs {
+    async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
+        self.iac.apply_as(&self.holder, request).await
+    }
+
+    async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
+        self.iac.destroy_as(&self.holder, request).await
+    }
+
+    async fn state(&self, name: &str) -> anyhow::Result<Vec<String>> {
+        self.iac.state(name).await
+    }
+
+    async fn remove_state(&self, name: &str) -> anyhow::Result<()> {
+        self.iac.remove_state(name).await
+    }
+}
+
+#[async_trait]
+impl IacRunner for FakeIac {
+    async fn apply(&self, _: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
+        unreachable!("an execution runs the IaC as itself: IacAs")
+    }
+
+    async fn destroy(&self, _: &ApplyRequest) -> anyhow::Result<String> {
+        unreachable!("an execution runs the IaC as itself: IacAs")
     }
 
     async fn state(&self, name: &str) -> anyhow::Result<Vec<String>> {
@@ -659,6 +825,8 @@ impl Jobs for FakeJobs {
         );
         let probes = self.targets.calls.lock().unwrap().len();
         self.runs.lock().unwrap().push((job.into(), probes));
+        // The job runs: an execution killed now is killed mid-migration.
+        tokio::task::yield_now().await;
         self.clock.advance(Duration::from_secs(2));
         let (code, output) = self
             .outputs
@@ -750,6 +918,7 @@ pub struct Harness {
     pub docker: Arc<FakeDocker>,
     pub targets: Arc<FakeTargets>,
     pub config: Arc<Config>,
+    pub faults: Faults,
     pub ops: Arc<Ops>,
     pub router: Router,
     /// The data directory: `work/` and `state/`.
@@ -790,13 +959,15 @@ impl Harness {
         let config = Arc::new(config);
         let store = Arc::new(GatedStore::default());
         let executor = Arc::new(FakeExecutor::default());
-        let ops = Arc::new(Ops::new(
+        let faults = Faults::new();
+        let ops = Ops::new(
             config.clone(),
             store.clone(),
             github.clone(),
             executor.clone(),
             clock.clone(),
-        ));
+        );
+        let ops = Arc::new(ops.with_faults(faults.clone()));
         let data = tempfile::tempdir().unwrap();
         let targets = Arc::new(FakeTargets {
             clock: clock.clone(),
@@ -839,6 +1010,9 @@ impl Harness {
                 init: Default::default(),
                 invalid: Default::default(),
                 jobs: Mutex::new(vec!["hello_migrate".into()]),
+                locks: Default::default(),
+                generations: Default::default(),
+                relock: Default::default(),
             }),
             targets,
             docker,
@@ -848,6 +1022,7 @@ impl Harness {
             github,
             executor,
             config,
+            faults,
             data,
         }
     }
@@ -856,15 +1031,18 @@ impl Harness {
         self.data.path().join("work")
     }
 
-    /// The execution the Executor double was asked to start, run in the
-    /// test's process.
-    pub fn converge(&self) -> Converge {
+    /// The execution `id` the Executor double started, run in the test's
+    /// process.
+    pub fn converge_as(&self, id: &str) -> Converge {
         Converge {
             config: self.config.clone(),
             store: self.store.clone(),
             github: self.github.clone(),
             builder: self.builder.clone(),
-            iac: self.iac.clone(),
+            iac: Arc::new(IacAs {
+                iac: self.iac.clone(),
+                holder: id.into(),
+            }),
             jobs: self.jobs.clone(),
             remnants: Arc::new(FakeRemnants {
                 docker: self.docker.clone(),
@@ -873,11 +1051,42 @@ impl Harness {
             prober: self.targets.clone(),
             clock: self.clock.clone(),
             work: self.work(),
+            execution: id.into(),
+            executor: self.executor.clone(),
+            state: self.iac.clone(),
+            faults: self.faults.clone(),
         }
     }
 
+    /// The execution of the latest start, whatever its staging.
+    pub fn converge(&self) -> Converge {
+        let ids = self.executor.ids.lock().unwrap();
+        self.converge_as(ids.last().expect("no execution was started"))
+    }
+
+    /// Runs the execution of the latest start of `name` to its end; then its
+    /// process is gone.
     pub async fn run(&self, name: &str, seq: u64) -> ResultBlock {
-        self.converge().run(name, seq).await.unwrap()
+        let id = self.executor.last(name);
+        let result = self.converge_as(&id).run(name, seq).await;
+        self.executor.kill(&id);
+        result.unwrap()
+    }
+
+    /// Runs the execution of the latest start of `name` until it reaches the
+    /// fault-injection `point`, and kills it there, as SIGKILL would. Returns
+    /// its id.
+    pub async fn crash_at(&self, point: &str, name: &str, seq: u64) -> String {
+        let id = self.executor.last(name);
+        let reached = self.faults.arm(point);
+        let converge = self.converge_as(&id);
+        tokio::select! {
+            biased;
+            _ = reached => {}
+            r = converge.run(name, seq) => panic!("{name} ran to its end before {point}: {r:?}"),
+        }
+        self.executor.kill(&id);
+        id
     }
 
     /// Starts the background work `serve` runs (the receipts pass at its
@@ -891,14 +1100,21 @@ impl Harness {
     /// harness's Ops and router are replaced; the old ones live on only where
     /// a test kept them.
     pub fn restart(&mut self) {
-        self.ops = Arc::new(Ops::new(
+        self.ops = Arc::new(self.new_ops());
+        self.router = sandcastle_server::router(self.ops.clone(), BASE);
+    }
+
+    /// Another `serve` (or `sandcastle reconcile`) on the same Store, GitHub,
+    /// Executor and clock, with the same fault-injection points.
+    pub fn new_ops(&self) -> Ops {
+        let ops = Ops::new(
             self.config.clone(),
             self.store.clone(),
             self.github.clone(),
             self.executor.clone(),
             self.clock.clone(),
-        ));
-        self.router = sandcastle_server::router(self.ops.clone(), BASE);
+        );
+        ops.with_faults(self.faults.clone())
     }
 
     /// With the background work sleeping: one interval passes, and the tick

@@ -31,6 +31,12 @@ pub use mcp::{
 #[derive(Debug, Clone)]
 pub struct Account(pub String);
 
+/// `sandcastle reconcile`: one reconciler pass, in the caller's process and
+/// on its Ops, then return. What it starts outlives it.
+pub async fn reconcile(ops: &Ops) {
+    ops.reconcile().await;
+}
+
 /// The axum router of `serve`; `base` is the URL it is reached at (no
 /// trailing `/`), which prefixes the links it answers.
 pub fn router(ops: Arc<Ops>, base: &str) -> Router {
