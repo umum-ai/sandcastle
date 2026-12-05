@@ -300,11 +300,44 @@ async fn the_demo_client_gets_a_code_with_its_state_and_the_code_an_access_token
 }
 
 #[tokio::test]
+async fn under_a_path_prefix_the_consent_form_posts_to_the_advertised_endpoint() {
+    let h = Harness::new();
+    let prefixed = h.router_with(
+        &CONFIG.replace(
+            "http://sandcastle.test:8080/",
+            "https://example.com/sandcastle",
+        ),
+        KEY,
+    );
+    let request = Request::get("/.well-known/oauth-authorization-server")
+        .body(Body::empty())
+        .unwrap();
+    let server: Value = serde_json::from_str(&send(prefixed.clone(), request).await.1).unwrap();
+    let endpoint = server["authorization_endpoint"].as_str().unwrap();
+    assert_eq!(endpoint, "https://example.com/sandcastle/authorize");
+    let page = Browser::new(&prefixed)
+        .get(&authorize(CLIENT, REDIRECT, &[], &[]))
+        .await;
+    assert_eq!(page.status, 200, "{page:?}");
+    assert!(
+        page.body
+            .contains(&format!("<form method=\"post\" action=\"{endpoint}\">")),
+        "{}",
+        page.body
+    );
+}
+
+#[tokio::test]
 async fn a_request_with_a_resource_and_a_scope_goes_through_as_well() {
     let h = Harness::new();
     let mut b = Browser::new(&h.router);
     let resource = format!("{BASE}/mcp");
-    let extra = [("resource", resource.as_str()), ("scope", "mcp openid")];
+    // RFC 8707 allows several resource indicators; all are ignored
+    let extra = [
+        ("resource", resource.as_str()),
+        ("resource", "https://elsewhere.test/api"),
+        ("scope", "mcp openid"),
+    ];
     let page = b.get(&authorize(CLIENT, REDIRECT, &extra, &[])).await;
     assert_eq!(page.status, 200, "{page:?}");
     let github = b.decide(&page, "approve").await.location.unwrap();
@@ -315,7 +348,11 @@ async fn a_request_with_a_resource_and_a_scope_goes_through_as_well() {
     let (status, body) = redeem(
         &h.router,
         &params["code"],
-        &[("resource", &resource), ("scope", "mcp")],
+        &[
+            ("resource", &resource),
+            ("resource", "https://elsewhere.test/api"),
+            ("scope", "mcp"),
+        ],
     )
     .await;
     assert_eq!(status, 200, "{body}");
@@ -592,6 +629,20 @@ async fn a_code_is_refused_with_invalid_grant_for_a_wrong_verifier_client_redire
         (400, Some("invalid_grant")),
         "{body}"
     );
+    // a code's 5 minutes start at its issue, not before GitHub answered
+    let mut b = Browser::new(&h.router);
+    let github = to_github(&mut b).await;
+    let back = h.github.approve(&github, "demo-agent");
+    let release = h.gates.hold("exchange_code", "");
+    let (answer, ()) = tokio::join!(b.get(&back), async {
+        h.gates.entered.notified().await;
+        h.advance(60);
+        release.send(()).unwrap();
+    });
+    let code = answer.at_client()["code"].clone();
+    h.advance(299);
+    let (status, body) = redeem(&h.router, &code, &[]).await;
+    assert_eq!(status, 200, "{body}");
     // a malformed request is invalid_request
     let code = fresh_code(&h).await;
     for missing in ["code", "client_id", "redirect_uri", "code_verifier"] {

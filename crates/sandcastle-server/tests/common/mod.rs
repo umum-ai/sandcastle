@@ -356,7 +356,8 @@ impl GitHub for FakeGitHub {
 
     /// Redeems a code once, as GitHub's `login/oauth/access_token` does: its
     /// `redirect_uri` and verifier must match; a refusal (GitHub's 200 with
-    /// an `error`) is an error naming GitHub's error code alone.
+    /// an `error`) is an error naming GitHub's error code alone. It can be
+    /// held by `gates` (step `exchange_code`), as an answer not yet sent.
     async fn exchange_code(
         &self,
         code: &str,
@@ -364,6 +365,7 @@ impl GitHub for FakeGitHub {
         redirect_uri: &str,
     ) -> anyhow::Result<String> {
         *self.calls.lock().unwrap() += 1;
+        self.gates.pass("exchange_code", "").await;
         if let Some(message) = self.down.lock().unwrap().clone() {
             anyhow::bail!(message);
         }

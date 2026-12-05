@@ -153,9 +153,16 @@ pub async fn token(
     let Ok(Form(fields)) = form else {
         return bad("the request is not a form (application/x-www-form-urlencoded)");
     };
+    // RFC 8707 lets a client send several `resource`s; the code grant ignores them.
+    let code_grant = fields
+        .iter()
+        .any(|(n, v)| n == "grant_type" && v == AUTHORIZATION_CODE);
     // RFC 6749 §3.2: a parameter sent twice is an invalid request, never last-wins.
     let mut form = HashMap::new();
     for (name, value) in fields {
+        if code_grant && name == "resource" {
+            continue;
+        }
         if form.insert(name, value).is_some() {
             return bad("a parameter is repeated");
         }

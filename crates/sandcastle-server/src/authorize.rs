@@ -243,8 +243,15 @@ pub async fn authorize(
     let Ok(Query(fields)) = query else {
         return error_page("the request's parameters cannot be read");
     };
-    let params = Params::new(fields);
-    // `scope` and `resource` are ignored: a token's audience is always this instance.
+    // `scope` and `resource` are ignored: a token's audience is always this
+    // instance. RFC 8707 lets a client send several `resource`s, so they go
+    // before the check for repeated parameters.
+    let params = Params::new(
+        fields
+            .into_iter()
+            .filter(|(n, _)| n != "resource")
+            .collect(),
+    );
     let Some(client) = params.once("client_id").and_then(|id| auth.client(id)) else {
         return error_page("the client is not known to this Sandcastle");
     };
@@ -315,11 +322,13 @@ pub async fn authorize(
     let body = format!(
         "<p>The application <strong>{name}</strong> ({id_text}) asks for a Sandcastle access token for your GitHub account.</p>\
          <p>If you approve, GitHub tells Sandcastle who you are, and you are sent back to <strong>{host}</strong> with a code for that token.</p>\
-         <form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"id\" value=\"{id}\">\
+         <form method=\"post\" action=\"{action}\"><input type=\"hidden\" name=\"id\" value=\"{id}\">\
          <button name=\"decision\" value=\"approve\">Approve</button> <button name=\"decision\" value=\"decline\">Decline</button></form>",
         name = escape(&client.name),
         id_text = escape(&client.id),
         host = escape(&host),
+        // the advertised endpoint, so an instance under a path prefix gets the decision
+        action = escape(&format!("{}/authorize", auth.url())),
     );
     let mut response = page(StatusCode::OK, "Authorize an application", &body);
     let secure = if auth.url().starts_with("https://") {
@@ -472,6 +481,8 @@ pub async fn callback(
         );
     }
     let code = pkce::random();
+    // The code's five minutes start now, not before GitHub answered.
+    let now = auth.now();
     {
         let mut flow = auth.flow();
         flow.prune(now);
