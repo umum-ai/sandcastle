@@ -184,7 +184,7 @@ mod tests {
         let What::Truncated { dropped } = log.events[1].what else {
             panic!("{:?}", log.events[1]);
         };
-        let kept = log.events.len() - 2;
+        let kept = log.events.len() - 1; // all but the mark
         assert_eq!(dropped as usize + kept, 102);
         assert_eq!(log.events[log.events.len() - 2..], end);
         // the steps kept are the latest

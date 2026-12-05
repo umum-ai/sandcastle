@@ -52,7 +52,8 @@ pub fn bound(text: &str, limit: usize) -> String {
     )
 }
 
-/// The end of a tool's output: its last 40 lines, at most their last 4 KiB.
+/// The end of a tool's output: its last 40 lines, at most their last 4 KiB,
+/// without leading blank lines.
 pub fn excerpt(output: &str) -> String {
     let output = output.trim_end();
     let start = output
@@ -60,7 +61,7 @@ pub fn excerpt(output: &str) -> String {
         .nth(EXCERPT_LINES - 1)
         .map_or(0, |(i, _)| i + 1);
     let start = start.max(output.ceil_char_boundary(output.len().saturating_sub(EXCERPT_BYTES)));
-    output[start..].to_owned()
+    output[start..].trim_start_matches('\n').to_owned()
 }
 
 /// A probe's excerpt: `head` (the URL and what the attempt got) whole, then
@@ -93,7 +94,7 @@ mod tests {
         assert_eq!(cut, "aaaa\n[… 8 bytes cut here …]\nzzzz");
         // never inside a character
         let cut = bound("ééééé", 4);
-        assert!(cut.starts_with("éé\n") && cut.ends_with("\né"), "{cut}");
+        assert_eq!(cut, "é\n[… 6 bytes cut here …]\né");
     }
 
     #[test]
@@ -106,6 +107,9 @@ mod tests {
         let e = excerpt(&long);
         assert_eq!(e.len(), EXCERPT_BYTES);
         assert!(e.ends_with("x\nend"));
+        // no blank line leads it
+        let e = excerpt(&format!("a\n{}\n\nlast", "b\n".repeat(38)));
+        assert!(e.starts_with("b\n"), "{e}");
     }
 
     #[test]
