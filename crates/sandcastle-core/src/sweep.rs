@@ -168,6 +168,12 @@ pub struct Deleting {
     /// land, so no delete finishes the removal until one interval past it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unanswered: Option<Duration>,
+    /// Made for a claim's attempt ([`Sweeper::hand_over`]): its manifest
+    /// may be gone, removed and named by a record since. The registry is
+    /// asked first, by whichever pass removes it (also after a failed ask):
+    /// absent, the record goes without a line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
 }
 
 /// What a removal saw before its mark, which every pass that resumes it
@@ -754,10 +760,12 @@ impl Sweeper<'_> {
                         (_, None) => format!("{claim})"),
                         // named only when this pass untagged it: an image
                         // record that issued it may have removed it first
-                        (Output::Image, Some(tag)) if self.images.untag(&tag).await? => {
+                        // the claim owns the tag: the pass that wins the
+                        // delete names it, whichever untagged it
+                        (Output::Image, Some(tag)) => {
+                            self.images.untag(&tag).await?;
                             format!("{claim}; untagged {tag})")
                         }
-                        (Output::Image, Some(_)) => format!("{claim})"),
                         (Output::Assets, Some(digest)) => {
                             self.hand_over(of, &digest, done).await?;
                             format!("{claim})")
@@ -776,9 +784,10 @@ impl Sweeper<'_> {
     /// The manifest `digest` a claim's attempt pushed is removed through its
     /// asset record, the one removal of a digest, so that passes that
     /// overlap name it once: a record already there removes it; else one is
-    /// made *deleting* by this pass, and the manifest is deleted through it
-    /// ([`Sweeper::asset`]), or, already gone (a record removed it since the
-    /// claim found it, and named it), the record goes without a line.
+    /// made *deleting* by this pass, unchecked, and the manifest is deleted
+    /// through it ([`Sweeper::asset`]), or, already gone (a record removed it
+    /// since the claim found it, and named it), the record goes without a
+    /// line.
     async fn hand_over(
         &self,
         of: &Of<'_>,
@@ -794,23 +803,23 @@ impl Sweeper<'_> {
                 by: self.me.into(),
                 at: self.clock.now(),
                 unanswered: None,
+                unchecked: true,
             }),
             ..Record::default()
         };
-        let Some(generation) = put_at(self.store, &key, &record, 0)? else {
-            return Ok(());
-        };
-        let there = answered(self.clock, self.registry.contains(of.inc, digest)).await;
-        if !there.ok_or_else(no_answer)?? {
-            delete(self.store, &key, generation)?;
+        if put_at(self.store, &key, &record, 0)?.is_none() {
             return Ok(());
         }
         self.asset(&key, of, None, &mut None, done).await
     }
 
-    /// What the claimed attempt `attempt` made: an image's tag, an asset
-    /// bundle's digest (pushed tagged with the attempt), `Some(None)` when
-    /// nothing; `None` while it still runs.
+    /// What the claimed attempt `attempt` made and the claim removes: an
+    /// image's tag, unless an image record issued it (that record removes
+    /// and names it) or it is gone (a record removed it); an asset bundle's
+    /// digest (pushed tagged with the attempt); `Some(None)` when nothing;
+    /// `None` while it still runs. Decided once, as the claim is rewritten,
+    /// so that each tag has one owner: no record gains a tag once its
+    /// incarnation is destroyed, and a record goes only after its untag.
     async fn made(
         &self,
         inc: &str,
@@ -820,7 +829,15 @@ impl Sweeper<'_> {
         Ok(Some(match output {
             Output::Image => match self.builder.find(attempt).await? {
                 Attempt::Running => return Ok(None),
-                Attempt::Finished { .. } => Some(self.builder.tag(attempt)),
+                Attempt::Finished { .. } => {
+                    let tag = self.builder.tag(attempt);
+                    let issued = self.issued(inc, &tag)?;
+                    let there = || async {
+                        let images = self.images.list().await?;
+                        anyhow::Ok(images.iter().any(|i| i.tags.contains(&tag)))
+                    };
+                    (!issued && there().await?).then_some(tag)
+                }
                 Attempt::Absent => None,
             },
             Output::Assets => {
@@ -828,6 +845,16 @@ impl Sweeper<'_> {
                 found.ok_or_else(no_answer)??
             }
         }))
+    }
+
+    /// Whether an image record of `inc` names `tag` as issued.
+    fn issued(&self, inc: &str, tag: &str) -> Result<bool, StoreError> {
+        for key in self.store.list(&records(inc, "images"))? {
+            if read(self.store, &key)?.is_some_and(|(_, r)| r.tags.contains(tag)) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// An asset due is removed in this order, each step resumable by a later
@@ -880,6 +907,7 @@ impl Sweeper<'_> {
                 by: self.me.into(),
                 at: self.clock.now(),
                 unanswered: None,
+                unchecked: false,
             };
             match record.deleting.clone() {
                 // A hold landed since the mark: the removal loses.
@@ -894,6 +922,19 @@ impl Sweeper<'_> {
                     if put(store, key, &record, generation)? {
                         fault!(self.faults, "sweep-after-deleting");
                     }
+                }
+                // A claim's: settled before anything is deleted.
+                Some(d) if d.by == self.me && d.unchecked => {
+                    let there = answered(self.clock, self.registry.contains(inc, &digest)).await;
+                    if !there.ok_or_else(no_answer)?? {
+                        delete(store, key, generation)?;
+                        return Ok(());
+                    }
+                    record.deleting = Some(Deleting {
+                        unchecked: false,
+                        ..d
+                    });
+                    put(store, key, &record, generation)?;
                 }
                 Some(d) if d.by == self.me => {
                     // Each request is timed from its dispatch: a takeover
@@ -947,7 +988,10 @@ impl Sweeper<'_> {
                     if !due || !matches!(self.executor.alive(&d.by).await, Ok(false)) {
                         return Ok(());
                     }
-                    record.deleting = Some(me());
+                    record.deleting = Some(Deleting {
+                        unchecked: d.unchecked,
+                        ..me()
+                    });
                     put(store, key, &record, generation)?;
                 }
             }

@@ -12,7 +12,7 @@ mod common;
 use std::{collections::BTreeSet, sync::Arc};
 
 use common::{
-    Call, FakeDocker, Harness, INTERVAL, PushError, REGISTRY, TTL, assets_config, block,
+    Call, FakeDocker, Harness, INTERVAL, PushError, REGISTRY, TTL, Trap, assets_config, block,
     empty_config, sha,
 };
 use sandcastle_core::{
@@ -655,6 +655,80 @@ async fn overlapping_passes_name_once_a_manifest_a_claim_pushed_again_over_a_bui
     let mut lines = removed(&a.await.unwrap());
     lines.extend(b);
     assert!(!h.registry.holds("aa-1", &digest));
+    for blob in &blobs {
+        assert!(!h.registry.has_blob("aa-1", blob), "{blob}");
+    }
+    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
+    named_once(&lines, &digest, &attempt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_passes_name_once_an_unindexed_images_tag_untagged_by_the_pass_that_lost() {
+    let h = Harness::new();
+    // the first build's output never lands: its image is tagged, unindexed
+    drop(
+        h.store
+            .hold(|k, v| k.starts_with("logs/aa/1/") && v.starts_with(b"#1 building")),
+    );
+    h.create("aa", json!({})).await.unwrap();
+    assert_eq!(h.run("aa", 1).await.status, Status::Failed);
+    let (key, attempt) = claim(&h, "aa-1");
+    let tag = format!("sandcastle/test-i/build:{attempt}");
+    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
+    // A untags and pauses at its delete of the claim; B finds the tag gone
+    // and wins the delete; A, let go, loses it
+    let release = h.store.hold_delete(move |k| k == key);
+    let (_, a) = spawn_pass(&h);
+    h.store.entered.notified().await;
+    assert!(!tags(&h).contains(&tag));
+    let b = removed(&sandcastle_server::reconcile(&h.new_ops()).await);
+    release.send(()).unwrap();
+    let mut lines = removed(&a.await.unwrap());
+    lines.extend(b);
+    assert!(tags(&h).is_empty(), "{:?}", tags(&h));
+    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
+    let named: Vec<_> = lines.iter().filter(|l| l.contains(&tag)).collect();
+    assert_eq!(named.len(), 1, "{lines:#?}");
+    assert!(named[0].ends_with(&tail("aa", 1)), "{lines:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_claims_manifest_removed_meanwhile_is_named_once_also_after_a_failed_presence_check() {
+    let h = harness();
+    let first = h.ready("aa", json!({})).await;
+    let digest = first.builds["site"].digest.clone();
+    let blobs = h.registry.blobs_of("aa-1", &digest);
+    // a file the stage does not copy: a new key, the same contents
+    let mut tree = h.github.tree(&sha("site-main"));
+    tree.insert("README.md".into(), ("not copied\n".into(), false));
+    h.github
+        .set_commit("demo/site", "extra", &sha("site-extra"), tree);
+    let handle = h.create("aa", json!({"site": "extra"})).await.unwrap();
+    h.crash_at("mid-push", "aa", handle["seq"].as_u64().unwrap())
+        .await;
+    let (_, attempt) = claim(&h, "aa-1");
+    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
+    // A, the record's remover, pauses at its registry delete; B pauses at
+    // its handoff of the claim's manifest; A finishes; B's ask of the
+    // registry fails; B's next pass settles it
+    let release_a = h.registry.pause(Call::Delete);
+    let (_, a) = spawn_pass(&h);
+    h.registry.trapped.notified().await;
+    let record = sweep::asset_key("aa-1", &digest);
+    let release_b = h.store.hold(move |k, _| k == record);
+    let ops = Arc::new(h.new_ops());
+    let b = tokio::spawn({
+        let ops = ops.clone();
+        async move { sandcastle_server::reconcile(&ops).await }
+    });
+    h.store.entered.notified().await;
+    release_a.send(()).unwrap();
+    let mut lines = removed(&a.await.unwrap());
+    assert!(!h.registry.holds("aa-1", &digest));
+    h.registry.trap(Call::Contains, Trap::Fail);
+    release_b.send(()).unwrap();
+    lines.extend(removed(&b.await.unwrap()));
+    lines.extend(removed(&sandcastle_server::reconcile(&ops).await));
     for blob in &blobs {
         assert!(!h.registry.has_blob("aa-1", blob), "{blob}");
     }
