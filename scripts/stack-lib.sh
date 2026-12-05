@@ -47,7 +47,8 @@ check_limits() {
 # YAML double-quoted scalar, so a path keeps any character.
 q() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; printf '"%s"' "${s//$'\t'/\\t}"; }
 
-# The config.yaml of this instance (stdout): the two-service demo project
+# The config.yaml of this instance (stdout): the demo project (hello and web
+# images, the site's asset bundle, templated with the staging's name)
 # served by the fake GitHub, keyed by EPIC_ID, with the limits above and the
 # address of the stand's registry (registry_up).
 stack_config() { # token github-url publish-host registry
@@ -60,12 +61,13 @@ iac: {binary: tofu, version: 1.13.11}
 allow: [demo-agent]
 tokens: {demo-agent: $(q "$1")}
 github: {url: $(q "$2")}
-repos: [demo/infra, demo/hello, demo/web]
+repos: [demo/infra, demo/hello, demo/web, demo/site]
 env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$3")}
 stack: {repo: demo/infra, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
   web: {repo: demo/web, build: {dockerfile: Dockerfile}}
+  site: {repo: demo/site, build: {dockerfile: Dockerfile, target: assets, output: assets, args: {STAGING: "{name}"}}}
 limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $STAGINGS}
 YAML
 }

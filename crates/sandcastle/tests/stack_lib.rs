@@ -109,11 +109,22 @@ fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
 }
 
 #[test]
-fn the_config_holds_the_two_services_and_the_limits() {
+fn the_config_holds_the_three_services_and_the_limits() {
     use std::time::Duration;
     let c = config(&[]);
-    assert_eq!(c.services.keys().collect::<Vec<_>>(), ["hello", "web"]);
-    assert_eq!(c.repos, ["demo/infra", "demo/hello", "demo/web"]);
+    assert_eq!(
+        c.services.keys().collect::<Vec<_>>(),
+        ["hello", "site", "web"]
+    );
+    assert_eq!(
+        c.repos,
+        ["demo/infra", "demo/hello", "demo/web", "demo/site"]
+    );
+    // the site is an asset bundle of its `assets` stage, keyed per staging
+    let site = &c.services["site"].build;
+    assert_eq!(site.output, sandcastle_core::config::Output::Assets);
+    assert_eq!(site.target.as_deref(), Some("assets"));
+    assert_eq!(site.args_for("demo-1")["STAGING"], "demo-1");
     let local = c.cloud.local.unwrap();
     assert_eq!(local.instance, "epic-a");
     assert_eq!(local.registry.as_deref(), Some("reg:5000"));

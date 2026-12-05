@@ -383,6 +383,13 @@ mod tests {
         web.sort();
         web.dedup();
         assert_eq!(web.len(), 3, "{web:?}");
+        let mut site = Vec::new();
+        for branch in ["main", "second", "broken-build"] {
+            site.push(sha(&format!("/repos/demo/site/branches/{branch}")).await);
+        }
+        site.sort();
+        site.dedup();
+        assert_eq!(site.len(), 3, "{site:?}");
 
         assert_eq!(
             get("/repos/demo/hello/commits/nope").await.0,
