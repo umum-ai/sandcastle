@@ -20,10 +20,21 @@
 #   SANDCASTLE_REGISTRY (host:port of the stand's OCI registry, plain HTTP,
 #   no authentication; config.yaml's cloud.local.registry),
 #   SANDCASTLE_REGISTRY_CONTAINER (its container: `docker stop` it to make the
-#   registry fail; `docker start` or stack-up starts it again on its address),
+#   registry fail; stack-up starts it again on its address, holding the
+#   registry gate <container>-gate, and leaves it to a reclamation of the
+#   registry's stored bytes that holds the gate, which starts it itself),
 #   SANDCASTLE_REGISTRY_GET (the path of a script, run as copied with the full
 #   reference an event names, <registry>/<repository>@sha256:<digest>: prints
-#   the artifact's manifest and succeeds when the registry has it)
+#   the artifact's manifest and succeeds when the registry has it),
+#   SANDCASTLE_REGISTRY_BLOB (the path of a script, run as copied with a blob
+#   or manifest digest, sha256:<hex>: reads the registry's volume read-only
+#   and prints `<digest> stored <bytes>` and succeeds when its storage holds
+#   that digest's data, else `<digest> not stored` and exits 1)
+# The byte count of the registry's blob data (all repositories' blobs and
+# manifests, stored once each), read from its volume:
+#   "$SANDCASTLE_DATA_DIR/bin/tools" docker run --rm \
+#     --volumes-from "$SANDCASTLE_REGISTRY_CONTAINER:ro" --entrypoint du \
+#     registry:3.0.0 -sb /var/lib/registry/docker/registry/v2/blobs
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs (not the
 # registry's: that is where its loopback-published port answers here);
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
@@ -34,7 +45,9 @@
 # restarts of serve and of the registry's container. serve's log
 # (logs/serve.log under SANDCASTLE_DATA_DIR) is appended to, never overwritten.
 # Running it again for a live instance prints the same values (starting the
-# registry's container again when it was stopped); when only its
+# registry's container again when it was stopped and no reclamation holds
+# the registry gate; while one does, it returns without failing and leaves
+# the registry to it); when only its
 # serve died, it starts serve again on the same address with the same config,
 # token and tool environment (the saved bin/run's), keeping the data, the fake
 # GitHub and the running executions; when only the fake GitHub is gone (as
@@ -56,10 +69,18 @@ if [[ -f "$STACK_DIR/stack.env" ]]; then
   deadline=$((SECONDS + 10))
   plan="$(stand_plan)"
   if [[ "$plan" != rebuild ]]; then
-    registry_up "${SANDCASTLE_REGISTRY##*:}" >/dev/null || fail "the registry of $EPIC_ID did not start"
+    gated=0
+    registry_up "${SANDCASTLE_REGISTRY##*:}" >/dev/null || {
+      (($? == 3)) || fail "the registry of $EPIC_ID did not start"
+      gated=1 # a reclamation holds the registry and starts it itself
+    }
     [[ "$plan" == print ]] || restore
     deadline=$((SECONDS + 60))
-    until http_ok "$SANDCASTLE_REGISTRY" "" get /v2/; do
+    until ((gated)) || http_ok "$SANDCASTLE_REGISTRY" "" get /v2/; do
+      if registry_gate_held; then
+        echo "stack-up: a reclamation holds the registry of $EPIC_ID; it starts it again itself" >&2
+        break
+      fi
       ((SECONDS < deadline)) || fail "the registry $SANDCASTLE_REGISTRY did not answer in 60s"
       pause
     done

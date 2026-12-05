@@ -56,7 +56,7 @@ stack_config() { # token github-url publish-host registry
 version: 1
 cloud:
   adapter: local
-  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$4")}
+  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$4"), registry_container: $(q "$REGISTRY_NAME")}
 iac: {binary: tofu, version: 1.13.11}
 allow: [demo-agent]
 tokens: {demo-agent: $(q "$1")}
@@ -154,7 +154,8 @@ tool_env() {
 # - github-stop, github-start: stop the fake GitHub, and start it again on the
 #   address stack.env records, serving the same demo/repos (so the same refs
 #   at the same SHAs); serve, data/ and the running stagings stay;
-# - registry-get: registry_get of its one argument against the stand's registry.
+# - registry-get: registry_get of its one argument against the stand's registry;
+# - registry-blob: registry_blob of its one argument (a digest).
 # Each is printed as a path that needs no quoting, so that it also runs as
 # `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
 # directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
@@ -174,12 +175,12 @@ stack_scripts() {
   printf '#!/usr/bin/env bash\nexec env %s "$@"\n' "$(tool_env)" >"$STACK_DIR/bin/tools"
   printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
     >"$STACK_DIR/reconcile"
-  for action in github-stop github-start registry-get; do
+  for action in github-stop github-start registry-get registry-blob; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
   done
-  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get}
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -191,7 +192,7 @@ stack_scripts() {
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
-STAND_SCRIPTS="reconcile github-stop github-start registry-get"
+STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob"
 
 # The values stack-up prints once the instance is ready (stdout, one
 # shell-quoted KEY=value per line, `eval`-able): the values in effect, and the
@@ -212,7 +213,8 @@ stack_env() { # serve-port github-url token registry
     SANDCASTLE_GITHUB_START "$(script_path github-start)" \
     SANDCASTLE_REGISTRY "$4" \
     SANDCASTLE_REGISTRY_CONTAINER "$REGISTRY_NAME" \
-    SANDCASTLE_REGISTRY_GET "$(script_path registry-get)"
+    SANDCASTLE_REGISTRY_GET "$(script_path registry-get)" \
+    SANDCASTLE_REGISTRY_BLOB "$(script_path registry-blob)"
 }
 # HTTP over bash's /dev/tcp: no client to install, and the token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,
@@ -271,17 +273,74 @@ registry_run() { # host-port, empty: one the daemon picks
 }
 registry_port() { stand_docker port "$REGISTRY_NAME" 5000/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p' | head -n 1; }
 
+# The instance's registry gate (cloud.local.registry_container's doc in
+# sandcastle-core's config.rs): a created, never started container whose
+# name makes taking it atomic. A reclamation holds it (kind `reclaim`) from
+# before it stops the registry until the registry answers again; stack-up
+# holds it (kind `stack-up`) while it decides to start a stopped registry and
+# starts it, so a start never overlaps a collection. The holder is named as
+# the local Executor names a process, <pid>@<start in clock ticks>, so a
+# gate a killed stack-up left is seen dead and removed by its id.
+REGISTRY_GATE="$REGISTRY_NAME-gate"
+# The identity of process <pid> (pid@start ticks, from /proc), or nothing
+# when it is gone or a zombie.
+proc_identity() { # pid
+  local s
+  s="$(cat "/proc/$1/stat" 2>/dev/null)" || return 0
+  s="${s##*) }"
+  set -- "$1" $s
+  [[ "$2" == [ZXx] ]] || echo "$1@${21}"
+}
+# Takes the gate for this stack-up and prints its id. Returns 3 while another
+# live holder (a reclamation, alive or not, or a live stack-up) holds it, 1
+# when docker fails.
+registry_gate_take() {
+  local id kind holder _
+  for _ in 1 2 3; do
+    id="$(stand_docker create --name "$REGISTRY_GATE" --label "$INSTANCE_LABEL" \
+      --label sandcastle-gate=stack-up --label "sandcastle-gate-holder=$(proc_identity $$)" \
+      "$REGISTRY_IMAGE" 2>/dev/null)" && echo "$id" && return 0
+    read -r id kind holder < <(stand_docker inspect -f \
+      '{{.Id}} {{index .Config.Labels "sandcastle-gate"}} {{index .Config.Labels "sandcastle-gate-holder"}}' \
+      "$REGISTRY_GATE" 2>/dev/null) || continue # gone meanwhile, or docker fails
+    if [[ "$kind" == stack-up && "$(proc_identity "${holder%@*}")" != "$holder" ]]; then
+      stand_docker rm "$id" >/dev/null 2>&1 || true # a killed stack-up's: by id, never a newer one
+      continue
+    fi
+    echo "stack-up: the registry gate $REGISTRY_GATE is held (${kind:-?} ${holder:-?}); the registry is left to its holder" >&2
+    return 3
+  done
+  return 1
+}
+# Holds the gate while a reclamation (or another stack-up) holds it: then
+# the registry is not ours to start, nor to wait for.
+registry_gate_held() { stand_docker inspect "$REGISTRY_GATE" >/dev/null 2>&1; }
+
 # Runs the stand's registry, on <port> when given, and prints its port: a
 # stopped one is started again (on the port it was created with), a missing
-# one created anew on the same volume. A fresh one gets a port the daemon
-# picks, then is created again bound to it, so that a `docker start` after a
-# `docker stop` keeps the address config.yaml holds. Fails, creating
-# nothing more, at the first docker command that fails (it runs in a command
-# substitution, where errexit does not hold).
+# one created anew on the same volume, each decided and done while holding
+# the registry gate; one that runs is left as it is. A fresh one gets a port
+# the daemon picks, then is created again bound to it, so that a `docker
+# start` after a `docker stop` keeps the address config.yaml holds. Returns
+# 3, printing nothing and starting nothing, while another holds the gate (a
+# reclamation starts the registry itself). Fails, creating nothing more, at
+# the first docker command that fails (it runs in a command substitution,
+# where errexit does not hold).
+registry_state() { stand_docker inspect -f '{{.State.Running}}' "$REGISTRY_NAME" 2>/dev/null || true; }
 registry_up() { # [port]
-  local port="${1:-}" state
-  state="$(stand_docker inspect -f '{{.State.Running}}' "$REGISTRY_NAME" 2>/dev/null)" || state=""
-  case "$state" in
+  local port="${1:-}" gate rc=0
+  if [[ "$(registry_state)" != true ]]; then
+    gate="$(registry_gate_take)" || return
+    registry_start "$port" || rc=1
+    stand_docker rm "$gate" >/dev/null 2>&1 || rc=1
+    ((rc == 0)) || return 1
+  fi
+  port="$(registry_port)" && [[ -n "$port" ]] || return 1
+  echo "$port"
+}
+registry_start() { # [port]; with the gate held
+  local port="${1:-}"
+  case "$(registry_state)" in
     true) ;;
     false) stand_docker start "$REGISTRY_NAME" >/dev/null || return 1 ;;
     *)
@@ -294,8 +353,6 @@ registry_up() { # [port]
       fi
       ;;
   esac
-  port="$(registry_port)" && [[ -n "$port" ]] || return 1
-  echo "$port"
 }
 
 # The registry's address, host:port, on a host where its loopback-published
@@ -339,6 +396,29 @@ registry_get() { # reference
     echo "registry-get: ${code:-no answer} from $SANDCASTLE_REGISTRY for $ref" >&2
     return 1
   }
+}
+
+# Tells whether the registry's storage holds the data of the blob <digest>,
+# reading its volume read-only (a container of the registry's image with the
+# registry container's volumes, removed after), not over HTTP, so it answers
+# while the registry is stopped too: prints `<digest> stored <bytes>` and
+# succeeds, or prints `<digest> not stored` and returns 1; 2 for a malformed
+# digest, 3 when the volume could not be read.
+REGISTRY_BLOBS=/var/lib/registry/docker/registry/v2/blobs
+registry_blob() { # digest
+  if (($# != 1)) || [[ ! "$1" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "registry-blob: give one digest, sha256:<64 hex>" >&2
+    return 2
+  fi
+  local hex="${1#sha256:}" out
+  out="$(stand_docker run --rm --label "$INSTANCE_LABEL" --volumes-from "$REGISTRY_NAME:ro" \
+    --entrypoint sh "$REGISTRY_IMAGE" -c 'if [ -f "$1" ]; then stat -c %s "$1"; else echo none; fi' \
+    sh "$REGISTRY_BLOBS/sha256/${hex:0:2}/$hex/data")" || out=""
+  case "$out" in
+    none) echo "$1 not stored" && return 1 ;;
+    [0-9]*) echo "$1 stored $out" ;;
+    *) echo "registry-blob: the volume of $REGISTRY_NAME could not be read" >&2 && return 3 ;;
+  esac
 }
 
 

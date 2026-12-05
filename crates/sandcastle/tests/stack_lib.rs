@@ -128,6 +128,10 @@ fn the_config_holds_the_three_services_and_the_limits() {
     let local = c.cloud.local.unwrap();
     assert_eq!(local.instance, "epic-a");
     assert_eq!(local.registry.as_deref(), Some("reg:5000"));
+    assert_eq!(
+        local.registry_container.as_deref(),
+        Some("sandcastle-registry-epic-a")
+    );
     assert_eq!(c.limits.ttl, Duration::from_secs(72 * 3600));
     assert_eq!(c.limits.expiry_interval, Duration::from_secs(300));
     assert_eq!(c.limits.stagings, 6);
@@ -209,6 +213,12 @@ fn stack_up_prints_the_limits_in_effect() {
     ] {
         assert!(defaults.lines().any(|l| l == line), "{line} in {defaults}");
     }
+    assert!(
+        defaults
+            .lines()
+            .any(|l| l.starts_with("SANDCASTLE_REGISTRY_BLOB=") && l.ends_with("/registry-blob")),
+        "{defaults}"
+    );
     let set = printed("SANDCASTLE_STAGINGS=4");
     assert!(set.lines().any(|l| l == "SANDCASTLE_STAGINGS=4"), "{set}");
 }
@@ -820,7 +830,7 @@ fn registry_up_uses_the_saved_docker_and_stops_at_its_first_failure() {
         &saved,
         r#"echo "$*" >>"$DOCKER_LOG"
 [[ "$*" != "$FAIL"* ]] || exit 1
-case "$1" in inspect) exit 1 ;; port) echo 127.0.0.1:5555 ;; esac"#,
+case "$1" in inspect) exit 1 ;; create) echo gate-id ;; port) echo 127.0.0.1:5555 ;; esac"#,
     );
     fake(&caller, r#"echo "caller $*" >>"$DOCKER_LOG"; exit 1"#);
     let (code, _, err) = s.lib(&format!(
@@ -849,20 +859,197 @@ case "$1" in inspect) exit 1 ;; port) echo 127.0.0.1:5555 ;; esac"#,
         calls,
         [
             "inspect -f",
+            // decided again and started under the registry gate, released after
+            "create --name",
+            "inspect -f",
             "volume create",
             "run -d",
             "port sandcastle-registry-t",
             "rm -f",
             "run -d",
+            "rm gate-id",
             "port sandcastle-registry-t"
         ]
     );
     let (code, _, calls) = up("volume create");
     assert_ne!(code, 0);
-    assert_eq!(calls, ["inspect -f", "volume create"]);
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            "create --name",
+            "inspect -f",
+            "volume create",
+            "rm gate-id"
+        ]
+    );
     let (code, _, calls) = up("run");
     assert_ne!(code, 0);
-    assert_eq!(calls, ["inspect -f", "volume create", "run -d"]);
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            "create --name",
+            "inspect -f",
+            "volume create",
+            "run -d",
+            "rm gate-id"
+        ]
+    );
+}
+
+/// The registry gate: a stopped registry is started only by the holder of
+/// `<container>-gate`. While a reclamation holds it (dead or alive: its taker
+/// starts the registry), or a live stack-up, registry_up returns 3 and
+/// starts nothing; a gate a dead stack-up left is removed by its id and taken.
+/// A running registry is left as it is, without the gate.
+#[test]
+fn registry_up_starts_a_stopped_registry_only_holding_the_gate() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let bin = s.state.path().join("fake");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("docker"),
+        r#"#!/usr/bin/env bash
+echo "$*" >>"$DOCKER_LOG"
+case "$1 $3" in
+  "inspect {{.State.Running}}") echo "$RUNNING" ;;
+  "inspect {{.Id}}"*) [[ -z "$GATE" ]] || echo "$GATE" ;;
+  "inspect "*) [[ -n "$GATE" ]] ;;
+  "create "*) [[ -z "$GATE" ]] && echo mine ;;
+  "rm "*) echo "$2" ;;
+  "port "*) echo 127.0.0.1:5555 ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = s.state.path().join("docker.log");
+    let up = |running: &str, gate: &str| {
+        let _ = std::fs::remove_file(&log);
+        let (code, out, _) = s.lib(&format!(
+            // the fake docker; a removed gate is gone for the next create
+            r#"export PATH={}:"$PATH" DOCKER_LOG={} RUNNING={running} GATE={gate:?}
+stand_docker() {{ if [[ "$1" == rm && "$2" == old-id ]]; then GATE=""; fi; GATE="$GATE" docker "$@"; }}
+registry_up"#,
+            bin.display(),
+            log.display()
+        ));
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        let calls: Vec<String> = calls
+            .lines()
+            .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        (code, out, calls)
+    };
+    // running: no gate taken, nothing started
+    let (code, out, calls) = up("true", "");
+    assert_eq!((code, out.as_str()), (0, "5555"));
+    assert_eq!(calls, ["inspect -f", "port sandcastle-registry-t"]);
+    // stopped by hand, no gate: started under the gate
+    let (code, _, calls) = up("false", "");
+    assert_eq!(code, 0);
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            "create --name",
+            "inspect -f",
+            "start sandcastle-registry-t",
+            "rm mine",
+            "port sandcastle-registry-t"
+        ]
+    );
+    // a reclamation holds it, even one whose holder is dead
+    for holder in ["1@1", "999999999@1"] {
+        let (code, out, calls) = up("false", &format!("rec-id reclaim {holder}"));
+        assert_eq!((code, out.as_str()), (3, ""));
+        assert_eq!(calls, ["inspect -f", "create --name", "inspect -f"]);
+    }
+    // a live stack-up holds it: here this test's process
+    let (code, me, _) = s.lib("proc_identity $PPID");
+    assert_eq!(code, 0);
+    assert!(me.starts_with(&format!("{}@", std::process::id())), "{me}");
+    let (code, _, calls) = up("false", &format!("live-id stack-up {me}"));
+    assert_eq!(code, 3);
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.starts_with("rm") || c.starts_with("start"))
+    );
+    // a killed stack-up's gate is removed by its id, then taken
+    let (code, _, calls) = up("false", "old-id stack-up 999999999@1");
+    assert_eq!(code, 0);
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            "create --name",
+            "inspect -f",
+            "rm old-id",
+            "create --name",
+            "inspect -f",
+            "start sandcastle-registry-t",
+            "rm mine",
+            "port sandcastle-registry-t"
+        ]
+    );
+}
+
+/// The printed registry-blob reads the registry's volume through the saved
+/// docker, read-only: stored with its bytes (0), not stored (1), a
+/// malformed digest (2), an unreadable volume (3).
+#[test]
+fn the_printed_registry_blob_tells_whether_the_storage_holds_a_digest() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let bin = s.state.path().join("fake");
+    std::fs::create_dir_all(&bin).unwrap();
+    // a volume holding the blob ab… of 42 bytes
+    std::fs::write(
+        bin.join("docker"),
+        r#"#!/usr/bin/env bash
+echo "$*" >>"$DOCKER_LOG"
+[[ -z "$BROKEN" ]] || exit 1
+[[ "${@: -1}" == */sha256/ab/ab*/data ]] && echo 42 || echo none
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = s.state.path().join("docker.log");
+    let (code, _, err) = s.lib(&format!(
+        r#"export PATH={}:"$PATH"; stack_scripts"#,
+        bin.display()
+    ));
+    assert_eq!(code, 0, "{err}");
+    let blob = |arg: &str, broken: &str| {
+        let out = Command::new(s.dir().join("registry-blob"))
+            .arg(arg)
+            .env("DOCKER_LOG", &log)
+            .env("BROKEN", broken)
+            .output()
+            .unwrap();
+        (
+            out.status.code().unwrap(),
+            String::from_utf8(out.stdout).unwrap(),
+        )
+    };
+    let (ab, cd) = (
+        format!("sha256:ab{}", "0".repeat(62)),
+        format!("sha256:cd{}", "0".repeat(62)),
+    );
+    assert_eq!(blob(&ab, ""), (0, format!("{ab} stored 42\n")));
+    assert_eq!(blob(&cd, ""), (1, format!("{cd} not stored\n")));
+    assert_eq!(blob("sha256:zz", "").0, 2);
+    assert_eq!(blob(&ab, "1").0, 3);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.lines().all(|l| l.starts_with(
+            "run --rm --label sandcastle-instance=t --volumes-from sandcastle-registry-t:ro "
+        )),
+        "{calls}"
+    );
 }
 
 /// stack-down removes the instance's labelled containers and volumes (the

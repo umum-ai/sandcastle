@@ -104,6 +104,28 @@ pub struct LocalCloud {
     /// pushed to and pulled from it. `stack-up` starts one per `EPIC_ID`.
     #[serde(default)]
     pub registry: Option<String>,
+    /// The registry's container (`stack-up` names it
+    /// `sandcastle-registry-<instance>`), which a reclamation of the
+    /// registry's stored bytes stops and starts again. Beside it, by name:
+    /// - `<registry_container>-gate`, the instance's registry gate: a
+    ///   created, never started container, labelled
+    ///   `sandcastle-instance=<instance>`, `sandcastle-gate=<kind>` (`reclaim`
+    ///   for a reclamation, `stack-up` for the stand's script) and
+    ///   `sandcastle-gate-holder=<pid>@<start>` (the holder's process, as
+    ///   the local `Executor` names one). It is taken by `docker create
+    ///   --name` (atomic: a second create fails) and released by `docker rm`
+    ///   of the id the create gave. A reclamation holds it from before it
+    ///   stops the registry until the registry answers again; `stack-up`
+    ///   holds it while it decides to start a stopped registry and starts
+    ///   it, and leaves the registry alone while another holds it. A
+    ///   `stack-up` gate whose holder is dead may be removed by its id by
+    ///   anyone; a `reclaim` gate only by the taker of its reclamation.
+    /// - `<registry_container>-collector`, the collector, labelled
+    ///   `sandcastle-instance=<instance>`.
+    ///
+    /// `stack-down` removes all three with the instance's labelled objects.
+    #[serde(default)]
+    pub registry_container: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
