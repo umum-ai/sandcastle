@@ -3,7 +3,7 @@
 //! the acceptance tests give each a double.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -139,16 +139,12 @@ pub trait Builder: Send + Sync {
 pub trait Registry: Send + Sync {
     /// Pushes the files under `dir` as one artifact tagged `tag` (the
     /// attempt that built it) into the repository of `inc`; returns its
-    /// digest, `sha256:<hex>`. Before its first upload it gives `blobs` the
-    /// digest of every blob it will upload, and uploads nothing when that
-    /// fails. A failure names the digest and the registry.
-    async fn push(
-        &self,
-        inc: &str,
-        dir: &Path,
-        tag: &str,
-        blobs: &(dyn for<'b> Fn(&'b [String]) -> Result<()> + Send + Sync),
-    ) -> Result<String>;
+    /// digest, `sha256:<hex>`. Before its first upload it gives `record` the
+    /// digest of every blob it will upload and, apart, that of the manifest
+    /// it will put, and uploads nothing when that fails. A failure names the
+    /// digest and the registry.
+    async fn push(&self, inc: &str, dir: &Path, tag: &str, record: &Recorder<'_>)
+    -> Result<String>;
     /// The digest of the artifact tagged `tag` in the repository of `inc`;
     /// `None` when none is.
     async fn find(&self, inc: &str, tag: &str) -> Result<Option<String>>;
@@ -172,6 +168,40 @@ pub trait Registry: Send + Sync {
     async fn contains(&self, inc: &str, digest: &str) -> Result<bool>;
     /// The artifact's full reference, `<registry>/<repository>@<digest>`.
     fn reference(&self, inc: &str, digest: &str) -> String;
+    /// Which of `digests` (blobs or manifests, `sha256:<hex>`) are
+    /// *eligible*: their data is stored and no repository links them (no
+    /// `link` file names them in any repository's `_layers` or
+    /// `_manifests`), each with the bytes of its data; told without
+    /// interrupting the registry. A digest whose links could not be read is
+    /// unresolved, never eligible nor linked. On Artifact Registry deleting
+    /// a version frees its bytes: nothing is ever eligible there.
+    async fn eligible(&self, digests: &[String]) -> Result<Scan>;
+    /// Frees the stored data of those of `digests` still eligible, checked
+    /// again where no write can land meanwhile (on the local adapter: the
+    /// registry stopped, the instance's registry gate held, then started and
+    /// answering again before it returns), and reports what it freed. It
+    /// deletes no manifest, tag or link, and frees nothing a link names.
+    /// Called again after a failure or by a taker, it finishes what an
+    /// earlier call left (a collector still running ends first). On
+    /// Artifact Registry it frees nothing.
+    async fn free(&self, digests: &[String]) -> Result<Scan>;
+}
+
+/// What a push gives before its first upload: the blob digests it will
+/// upload, and the digest of the manifest it will put.
+pub type Recorder<'a> = dyn for<'b> Fn(&'b [String], &'b str) -> Result<()> + Send + Sync + 'a;
+
+/// What the registry's storage holds of some digests, as
+/// [`Registry::eligible`] or [`Registry::free`] tells it. A digest in none
+/// of the three has no data stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scan {
+    /// No repository links it: its bytes, stored (eligible) or freed.
+    pub unlinked: BTreeMap<String, u64>,
+    /// A repository links it: its data stays.
+    pub linked: BTreeSet<String>,
+    /// Its links could not be read, with why: it is neither.
+    pub unresolved: BTreeMap<String, String>,
 }
 
 /// An image of this instance, as the image store lists it.

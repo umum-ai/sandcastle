@@ -36,10 +36,10 @@ pub struct Account(pub String);
 /// prints: one per thing it did, or one saying there was nothing to do.
 /// What it starts outlives it.
 pub async fn reconcile(ops: &Ops) -> Vec<String> {
-    let mut done = ops.reconcile("sandcastle reconcile").await;
-    if done.is_empty() {
+    let (mut done, said) = ops.reconcile("sandcastle reconcile").await;
+    if done.is_empty() && said == 0 {
         done.push(
-            "nothing to do: no receipt to settle, no staging to recover or expire, nothing to sweep"
+            "nothing to do: no receipt to settle, no staging to recover or expire, nothing to sweep or reclaim"
                 .into(),
         );
     }

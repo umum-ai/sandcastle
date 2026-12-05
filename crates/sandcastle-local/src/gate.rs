@@ -10,9 +10,19 @@
 use std::sync::Arc;
 
 use anyhow::Context;
-use sandcastle_core::process::{Cmd, Launcher};
+use sandcastle_core::{
+    process::{Cmd, Launcher},
+    providers::Scan,
+};
 
 use crate::process::alive;
+
+/// The collector's script, passed as an argument to `sh -c` in a container
+/// of the registry's own image (no file is mounted).
+pub const COLLECTOR: &str = include_str!("collector.sh");
+
+/// The registry's storage in its container (registry:3.0.0's default root).
+pub const STORAGE: &str = "/var/lib/registry/docker/registry/v2";
 
 pub struct RegistryGate {
     pub launcher: Arc<dyn Launcher>,
@@ -20,6 +30,8 @@ pub struct RegistryGate {
     pub instance: String,
     /// `cloud.local.registry_container`.
     pub container: String,
+    /// Paces and bounds the probe of the registry once started.
+    pub clock: Arc<dyn sandcastle_core::clock::Clock>,
 }
 
 /// What [`RegistryGate::take`] found.
@@ -126,10 +138,98 @@ impl RegistryGate {
     /// a taker); one already gone counts as released.
     pub async fn release(&self, id: &str) -> anyhow::Result<()> {
         let out = self.launcher.run(&self.docker(["rm", "-v", id])).await?;
-        if out.success() || out.stderr.contains("No such container") {
+        if out.success() || gone(&out.stderr) {
             return Ok(());
         }
         out.check("docker rm (the registry gate)").map(drop)
+    }
+
+    fn label(&self) -> String {
+        format!("sandcastle-instance={}", self.instance)
+    }
+
+    /// The collector's script on the registry's storage in `mode` (`check`
+    /// or `delete`) for `digests`: a container of the registry container's
+    /// image with its volumes (read-only to check), its entrypoint `sh`.
+    fn collector_run(&self, image: &str, mode: &str, digests: &[String]) -> Cmd {
+        let mut args = vec!["run".to_owned()];
+        if mode == "check" {
+            args.extend(["--rm".into(), "--volumes-from".into()]);
+            args.push(format!("{}:ro", self.container));
+        } else {
+            args.extend(["--name".into(), self.collector(), "--volumes-from".into()]);
+            args.push(self.container.clone());
+        }
+        args.extend(["--label".into(), self.label()]);
+        args.extend([
+            "--entrypoint".into(),
+            "sh".into(),
+            image.into(),
+            "-c".into(),
+        ]);
+        args.extend([
+            COLLECTOR.into(),
+            "collector".into(),
+            STORAGE.into(),
+            mode.into(),
+        ]);
+        args.extend(digests.iter().cloned());
+        self.docker(args)
+    }
+
+    /// Which of `digests` are eligible, read while the registry runs, by
+    /// the collector's script in its mode that deletes nothing.
+    pub async fn check(&self, digests: &[String]) -> anyhow::Result<Scan> {
+        let image = self.image().await?;
+        let run = self.collector_run(&image, "check", digests);
+        let out = self
+            .launcher
+            .run(&run)
+            .await?
+            .check("the collector's check")?;
+        scan(&out.stdout)
+    }
+
+    /// Runs the collector's deletion of `digests`, the registry stopped and
+    /// the gate held; a collector an earlier run left is waited for and
+    /// removed first, never stopped.
+    pub async fn collect(&self, digests: &[String]) -> anyhow::Result<Scan> {
+        let image = self.image().await?;
+        self.wait_collector().await?;
+        let run = self.collector_run(&image, "delete", digests);
+        let out = self.launcher.run(&run).await?.check("the collector")?;
+        let scan = scan(&out.stdout)?;
+        self.wait_collector().await?;
+        Ok(scan)
+    }
+
+    /// Waits until no collector runs (`docker wait` returns when it ends),
+    /// then removes the ended one.
+    pub async fn wait_collector(&self) -> anyhow::Result<()> {
+        let collector = self.collector();
+        let out = self
+            .launcher
+            .run(&self.docker(["wait", &collector]))
+            .await?;
+        if !out.success() && !gone(&out.stderr) {
+            out.check("docker wait (the collector)")?;
+        }
+        let out = self
+            .launcher
+            .run(&self.docker(["rm", "-v", &collector]))
+            .await?;
+        if out.success() || gone(&out.stderr) {
+            return Ok(());
+        }
+        out.check("docker rm (the collector)").map(drop)
+    }
+
+    /// `docker stop` or `docker start` of the registry container.
+    pub async fn registry(&self, verb: &str) -> anyhow::Result<()> {
+        let cmd = self.docker([verb, &self.container]);
+        let out = self.launcher.run(&cmd).await?;
+        out.check(&format!("docker {verb} (the registry)"))
+            .map(drop)
     }
 
     /// Whether a collector runs: a taker waits for it to end before going on.
@@ -145,9 +245,7 @@ impl RegistryGate {
                 self.collector(),
             ]))
             .await?;
-        if !out.success()
-            && (out.stderr.contains("No such object") || out.stderr.contains("No such container"))
-        {
+        if !out.success() && gone(&out.stderr) {
             return Ok(false);
         }
         let out = out.check("docker inspect (the collector)")?;
@@ -157,6 +255,37 @@ impl RegistryGate {
             other => anyhow::bail!("docker inspect (the collector) answered {other:?}"),
         }
     }
+}
+
+/// Docker's answer that the object does not exist.
+fn gone(stderr: &str) -> bool {
+    stderr.contains("No such object") || stderr.contains("No such container")
+}
+
+/// The collector's lines, one per digest.
+pub fn scan(out: &str) -> anyhow::Result<Scan> {
+    let mut scan = Scan::default();
+    for line in out.lines() {
+        let mut f = line.splitn(3, ' ');
+        let (what, digest, rest) = (f.next(), f.next(), f.next());
+        let digest = digest.with_context(|| format!("the collector printed {line:?}"))?;
+        match (what, rest) {
+            (Some("unlinked"), Some(bytes)) => {
+                let bytes = bytes.trim().parse().context("the collector's byte count")?;
+                scan.unlinked.insert(digest.into(), bytes);
+            }
+            (Some("linked"), None) => {
+                scan.linked.insert(digest.into());
+            }
+            (Some("absent"), None) => {}
+            (Some("unresolved"), why) => {
+                scan.unresolved
+                    .insert(digest.into(), why.unwrap_or_default().into());
+            }
+            _ => anyhow::bail!("the collector printed {line:?}"),
+        }
+    }
+    Ok(scan)
 }
 
 #[cfg(test)]
@@ -202,6 +331,7 @@ mod tests {
             binary: "docker".into(),
             instance: "epic-a".into(),
             container: "sandcastle-registry-epic-a".into(),
+            clock: Arc::new(sandcastle_core::clock::SystemClock),
         };
         (script, gate)
     }

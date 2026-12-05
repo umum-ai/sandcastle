@@ -154,6 +154,7 @@ impl Local {
                 binary: "docker".into(),
                 instance: self.instance(),
                 container,
+                clock: Arc::new(SystemClock),
             });
         registry
     }
@@ -195,6 +196,8 @@ async fn main() -> anyhow::Result<()> {
         Command::Reconcile { config } => {
             let config = std::path::absolute(&config)?;
             let ops = Local::load(&config)?.ops(config)?;
+            // A reclamation's lines are printed as they happen.
+            let ops = ops.saying(Arc::new(|line| println!("{line}")));
             for line in sandcastle_server::reconcile(&ops).await {
                 println!("{line}");
             }

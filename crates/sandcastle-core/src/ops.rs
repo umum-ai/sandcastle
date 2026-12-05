@@ -26,6 +26,7 @@ use crate::{
         Probe, Prober, Registry, Remnants, StackInputs, StackOutput, StateBackend,
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
+    reclaim,
     staging::{
         BuildRef, DestroyHandle, Handle, ImageBuild, JOURNALS, Journal, Lease, Live,
         MAX_WAIT_SECONDS, Op, Pending, Pinned, RESULT_VERSION, ResultBlock, StackPin, StagingError,
@@ -397,9 +398,15 @@ pub struct Ops {
     /// This process's id, by which the `Executor` tells whether it lives: the
     /// admitter of the receipts and the launcher of the leases it writes.
     pub me: String,
+    /// Where a reclamation's lines go as their events happen: `serve`'s log
+    /// (stderr, the default), `sandcastle reconcile`'s output.
+    pub say: Say,
     admitting: Admitting,
     launching: Launching,
 }
+
+/// A writer of lines, called as each event happens.
+pub type Say = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl Ops {
     #[allow(clippy::too_many_arguments)] // one per provider, as `Converge`'s fields
@@ -425,6 +432,7 @@ impl Ops {
             clock,
             faults: Faults::default(),
             me,
+            say: Arc::new(|line| eprintln!("{line}")),
             admitting: Admitting::default(),
             launching: Launching::default(),
         }
@@ -441,6 +449,11 @@ impl Ops {
     /// The same, stopping at the fault-injection points `faults` arms.
     pub fn with_faults(self, faults: Faults) -> Self {
         Self { faults, ..self }
+    }
+
+    /// The same, a reclamation's lines written by `say`.
+    pub fn saying(self, say: Say) -> Self {
+        Self { say, ..self }
     }
 
     /// Creates or updates the staging `name` (as `admit_up` does) under
@@ -1259,14 +1272,19 @@ impl Ops {
     /// reconcile`) as their launcher; it returns one line per thing it did,
     /// none when it found nothing to do. Each part adds its lines to the
     /// pass's as it acts, so that an error later in the pass loses none.
-    pub async fn reconcile(&self, by: &str) -> Vec<String> {
-        let (mut done, swept) = self.pass(by).await;
+    ///
+    /// Then the registry's stored bytes owed by removed incarnations are
+    /// reclaimed ([`reclaim`]); those lines are written by [`Ops::say`] as
+    /// their events happen, and only counted here: the second value.
+    pub async fn reconcile(&self, by: &str) -> (Vec<String>, usize) {
+        let (mut done, swept, said) = self.pass(by).await;
         done.extend(swept);
-        done
+        (done, said)
     }
 
-    /// A pass: the lines of its first parts, and the sweep's.
-    async fn pass(&self, by: &str) -> (Vec<String>, Vec<String>) {
+    /// A pass: the lines of its first parts, the sweep's, and the number of
+    /// lines its reclamation wrote.
+    async fn pass(&self, by: &str) -> (Vec<String>, Vec<String>, usize) {
         let mut done = Vec::new();
         if let Err(e) = self.resume(by, &mut done).await {
             eprintln!("receipts: {e}");
@@ -1295,7 +1313,22 @@ impl Ops {
         if let Err(e) = sweep::sweep(&sweeper, &mut swept).await {
             eprintln!("sweep: {e}");
         }
-        (done, swept)
+        let said = std::sync::atomic::AtomicUsize::new(0);
+        let say = |line: &str| {
+            said.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            (self.say)(line);
+        };
+        let reclaimer = reclaim::Reclaimer {
+            store: &*self.store,
+            registry: &*self.registry,
+            executor: &*self.executor,
+            me: &self.me,
+            say: &say,
+        };
+        if let Err(e) = reclaimer.pass().await {
+            say(&format!("reclamation of the registry's stored bytes: {e}"));
+        }
+        (done, swept, said.into_inner())
     }
 
     async fn recover(&self, by: &str, done: &mut Vec<String>) -> Result<(), OpError> {
@@ -1684,6 +1717,15 @@ impl Run<'_> {
         self.journal.incarnation()
     }
 
+    /// Every registry call of the run goes through it: none while a
+    /// reclamation holds the registry.
+    fn guard(&self) -> reclaim::Guard<'_> {
+        reclaim::Guard {
+            store: &*self.c.store,
+            clock: &*self.c.clock,
+        }
+    }
+
     /// Reads the journal between steps: a newer seq, or a lease that is no
     /// longer this execution's, stops the run.
     fn check(&self) -> Result<(), Stop> {
@@ -2069,7 +2111,7 @@ impl Run<'_> {
     async fn find(&self, output: Output, attempt: &str) -> anyhow::Result<Attempt> {
         match output {
             Output::Image => self.c.builder.find(attempt).await,
-            Output::Assets => Ok(match self.c.registry.find(&self.inc(), attempt).await? {
+            Output::Assets => Ok(match self.find_tag(attempt).await? {
                 Some(digest) => Attempt::Finished {
                     digest,
                     output: None,
@@ -2077,6 +2119,12 @@ impl Run<'_> {
                 None => Attempt::Absent,
             }),
         }
+    }
+
+    /// The asset artifact tagged `attempt` in the incarnation's repository.
+    async fn find_tag(&self, attempt: &str) -> anyhow::Result<Option<String>> {
+        let (registry, inc) = (&self.c.registry, self.inc());
+        self.guard().call(|| registry.find(&inc, attempt)).await
     }
 
     /// Submits the claimed attempt `request.attempt` (an asset bundle: and
@@ -2146,15 +2194,16 @@ impl Run<'_> {
     /// incarnation's blob record: the digest.
     async fn push(&self, svc: &str, dir: &Path, attempt: &str) -> Result<String, Made> {
         let (c, inc) = (self.c, self.inc());
-        let blobs = |digests: &[String]| {
-            sweep::add_blobs(&*c.store, &inc, digests).map_err(anyhow::Error::from)
+        let record = |digests: &[String], manifest: &str| {
+            sweep::add_blobs(&*c.store, &inc, digests, manifest).map_err(anyhow::Error::from)
         };
-        let push = c.registry.push(&inc, dir, attempt, &blobs);
+        let guard = self.guard();
+        let push = guard.call(|| c.registry.push(&inc, dir, attempt, &record));
         let digest = match during!(c.faults, "mid-push", push).await {
             Ok(digest) => digest,
             Err(e) => {
                 let e = e.context(format!("pushing the asset bundle of {svc}"));
-                match c.registry.find(&inc, attempt).await {
+                match self.find_tag(attempt).await {
                     Ok(Some(digest)) => digest,
                     Ok(None) => return Err(Made::Failed(e)),
                     Err(_) => return Err(Made::Unknown(e)),
@@ -2201,14 +2250,19 @@ impl Run<'_> {
                 Held::Deleting => c.clock.sleep(POLL).await,
             }
         }
-        let check = sweep::answered(&*c.clock, c.registry.contains(&inc, digest)).await;
-        check.unwrap_or_else(|| {
-            anyhow::bail!(
-                "checking {}: the registry gave no answer within {}s",
-                c.registry.reference(&inc, digest),
-                sweep::REGISTRY_ANSWER.as_secs()
-            )
-        })
+        // The deadline is each dispatch's: a wait for a reclamation counts
+        // in none.
+        let check = || async {
+            let check = sweep::answered(&*c.clock, c.registry.contains(&inc, digest)).await;
+            check.unwrap_or_else(|| {
+                anyhow::bail!(
+                    "checking {}: the registry gave no answer within {}s",
+                    c.registry.reference(&inc, digest),
+                    sweep::REGISTRY_ANSWER.as_secs()
+                )
+            })
+        };
+        self.guard().call(check).await
     }
 
     /// Writes the hit of `key` over the claim at `generation`, once this
@@ -2297,14 +2351,17 @@ impl Run<'_> {
         let mut inputs = bundle.inputs.clone();
         for (svc, asset) in &mut inputs.assets {
             let dest = self.work.join("assets").join(svc);
-            if dest.exists() {
-                std::fs::remove_dir_all(&dest)?;
-            }
-            std::fs::create_dir_all(&dest)?;
             let (registry, inc) = (&self.c.registry, self.inc());
             let reference = registry.reference(&inc, asset);
-            registry
-                .pull(&inc, asset, &dest)
+            let pull = || async {
+                if dest.exists() {
+                    std::fs::remove_dir_all(&dest)?;
+                }
+                std::fs::create_dir_all(&dest)?;
+                registry.pull(&inc, asset, &dest).await
+            };
+            self.guard()
+                .call(pull)
                 .await
                 .map_err(|e| e.context(format!("pulling the asset bundle of {svc}")))?;
             self.event(What::AssetPulled {

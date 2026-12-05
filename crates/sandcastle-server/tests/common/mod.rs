@@ -25,8 +25,8 @@ use sandcastle_core::{
     process::ToolFailed,
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, Image, Images,
-        JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Registry, Remnants, StackOutput,
-        StateBackend, StateLock,
+        JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Recorder, Registry, Remnants, Scan,
+        StackOutput, StateBackend, StateLock,
     },
     staging::{ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
@@ -778,6 +778,20 @@ pub fn files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
 /// delayed on the clock or paused, as a request sent and not yet answered (a
 /// delete lands when it is answered, also once its sender is gone), or
 /// failed.
+///
+/// Its storage keeps each digest's data (blob or manifest, with its bytes)
+/// apart from the links: an upload or a manifest put stores the data, a
+/// delete only unlinks, and only [`Registry::free`] deletes data. A digest is
+/// linked while any repository (an incarnation's, or a foreign one a test
+/// adds) links it as a blob or a manifest. `free` runs the local adapter's
+/// collection as the docker double sees it ([`FakeRegistry::docker`]): the
+/// gate taken (or an earlier run's kept, once its collector ended), the
+/// registry stopped (every call fails as with `down`), a collector that
+/// outlives its caller (pausable, [`FakeRegistry::pause_collector`]) checks
+/// again and deletes the data still unlinked, the registry started and
+/// probed, the gate released. Its points: `reclaim-after-stop`,
+/// `reclaim-after-collect` (the last deletion done, nothing reported) and
+/// `reclaim-before-start`.
 pub struct FakeRegistry {
     pub instance: String,
     pub clock: Arc<ManualClock>,
@@ -796,6 +810,27 @@ pub struct FakeRegistry {
     pub trap: Mutex<Option<(Call, Trap)>>,
     /// Signalled when a delayed or paused call starts waiting.
     pub trapped: Arc<Notify>,
+    /// The data the storage holds, by digest: its bytes.
+    pub stored: Arc<Mutex<BTreeMap<String, u64>>>,
+    /// Stopped by a collection: every call fails as with `down`.
+    pub stopped: Mutex<bool>,
+    /// What the docker double saw of collections, in order: `gate`, `gate
+    /// kept`, `stop`, `collector <digests>`, `start`, `probe`, `released`.
+    pub docker: Mutex<Vec<String>>,
+    /// The kind of the instance's registry gate, while one exists.
+    pub gate: Mutex<Option<String>>,
+    /// Whether a collector runs.
+    pub collecting: Arc<Mutex<bool>>,
+    /// The next collector waits for this before it reads anything.
+    pub collector_pause: Mutex<Option<oneshot::Receiver<()>>>,
+    /// Signalled when a paused collector starts waiting.
+    pub collector_paused: Arc<Notify>,
+    /// Digests whose links cannot be read, with why; `fail_scan` fails
+    /// every scan, `fail_free` the next collection (before anything stops).
+    pub unreadable: Mutex<BTreeMap<String, String>>,
+    pub fail_scan: Mutex<bool>,
+    pub fail_free: Mutex<bool>,
+    pub faults: Mutex<Faults>,
 }
 
 /// A trapped call's wait for its answer, if it is trapped.
@@ -862,7 +897,133 @@ impl FakeRegistry {
             log: Default::default(),
             trap: Default::default(),
             trapped: Default::default(),
+            stored: Default::default(),
+            stopped: Default::default(),
+            docker: Default::default(),
+            gate: Default::default(),
+            collecting: Default::default(),
+            collector_pause: Default::default(),
+            collector_paused: Default::default(),
+            unreadable: Default::default(),
+            fail_scan: Default::default(),
+            fail_free: Default::default(),
+            faults: Default::default(),
         }
+    }
+
+    /// Pauses the next collector before it reads anything: sending on the
+    /// returned channel (or dropping it) lets it go on.
+    pub fn pause_collector(&self) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        *self.collector_pause.lock().unwrap() = Some(wait);
+        release
+    }
+
+    /// Whether the storage holds the data of `digest`.
+    pub fn stores(&self, digest: &str) -> bool {
+        self.stored.lock().unwrap().contains_key(digest)
+    }
+
+    /// The bytes of the data of `digest`, as stored.
+    pub fn size(&self, digest: &str) -> u64 {
+        self.stored.lock().unwrap()[digest]
+    }
+
+    /// Links `digests` as blobs in the repository `inc` (a foreign one, say),
+    /// their data stored.
+    pub fn link(&self, inc: &str, digests: &[String]) {
+        let mut stored = self.stored.lock().unwrap();
+        for d in digests {
+            stored.entry(d.clone()).or_insert(1);
+        }
+        self.change(inc, |r| r.blobs.extend(digests.iter().cloned()));
+    }
+
+    /// Copies the artifact `digest` of `from` into the repository `to`, as
+    /// by hand: its manifest and both blobs linked there too.
+    pub fn copy(&self, from: &str, digest: &str, to: &str) {
+        let blobs = self.blobs_of(from, digest);
+        self.change(to, |r| {
+            r.blobs.extend(blobs.iter().cloned());
+            r.manifests.insert(digest.into(), blobs);
+        });
+    }
+
+    /// The docker double's record of collections.
+    pub fn docker(&self) -> Vec<String> {
+        self.docker.lock().unwrap().clone()
+    }
+
+    fn saw(&self, what: impl Into<String>) {
+        self.docker.lock().unwrap().push(what.into());
+    }
+
+    /// What the storage holds of `digests`, every link of every repository
+    /// read.
+    fn scan(
+        repos: &BTreeMap<String, Repo>,
+        stored: &BTreeMap<String, u64>,
+        digests: &[String],
+    ) -> Scan {
+        let mut scan = Scan::default();
+        for d in digests {
+            let linked = repos
+                .values()
+                .any(|r| r.blobs.contains(d) || r.manifests.contains_key(d));
+            if linked {
+                scan.linked.insert(d.clone());
+            } else if let Some(bytes) = stored.get(d) {
+                scan.unlinked.insert(d.clone(), *bytes);
+            }
+        }
+        scan
+    }
+
+    fn unresolved(&self, scan: &mut Scan) -> anyhow::Result<()> {
+        if *self.fail_scan.lock().unwrap() {
+            anyhow::bail!("the collector's check: find: permission denied");
+        }
+        for (d, why) in self.unreadable.lock().unwrap().iter() {
+            if scan.unlinked.remove(d).is_some() | scan.linked.remove(d) {
+                scan.unresolved.insert(d.clone(), why.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// The collector: waits while paused, then checks again and deletes the
+    /// data of what is still unlinked. It outlives its caller.
+    fn collector(&self, digests: &[String]) -> tokio::task::JoinHandle<Scan> {
+        let pause = self.collector_pause.lock().unwrap().take();
+        let (paused, collecting) = (self.collector_paused.clone(), self.collecting.clone());
+        let (repos, stored) = (self.repos.clone(), self.stored.clone());
+        let unreadable = self.unreadable.lock().unwrap().clone();
+        let digests = digests.to_vec();
+        *collecting.lock().unwrap() = true;
+        tokio::spawn(async move {
+            if let Some(pause) = pause {
+                paused.notify_one();
+                let _ = pause.await;
+            }
+            let repos = repos.lock().unwrap().clone();
+            let mut stored = stored.lock().unwrap();
+            let mut scan = Self::scan(&repos, &stored, &digests);
+            for d in unreadable.keys() {
+                if scan.unlinked.remove(d).is_some() | scan.linked.remove(d) {
+                    scan.unresolved.insert(d.clone(), "unreadable".into());
+                }
+            }
+            for d in scan.unlinked.keys() {
+                stored.remove(d);
+            }
+            *collecting.lock().unwrap() = false;
+            scan
+        })
+    }
+
+    fn store_data(&self, digest: &str, bytes: usize) {
+        let mut stored = self.stored.lock().unwrap();
+        stored.insert(digest.into(), bytes as u64);
     }
 
     /// Traps the next `call`.
@@ -943,7 +1104,7 @@ impl FakeRegistry {
     }
 
     fn refused(&self, what: String) -> anyhow::Result<()> {
-        if *self.down.lock().unwrap() {
+        if *self.down.lock().unwrap() || *self.stopped.lock().unwrap() {
             anyhow::bail!(
                 "{what} the registry {REGISTRY}: error sending request: Connection refused (os error 111)"
             );
@@ -1007,18 +1168,16 @@ impl Registry for FakeRegistry {
         inc: &str,
         dir: &Path,
         tag: &str,
-        blobs: &(dyn for<'b> Fn(&'b [String]) -> anyhow::Result<()> + Send + Sync),
+        record: &Recorder<'_>,
     ) -> anyhow::Result<String> {
         let files = files(dir)?;
-        let layer = format!(
-            "sha256:{}",
-            hex(&sha2::Sha256::digest(serde_json::to_vec(&files)?))
-        );
+        let layer_bytes = serde_json::to_vec(&files)?;
+        let layer = format!("sha256:{}", hex(&sha2::Sha256::digest(&layer_bytes)));
         let config = empty_config();
         let manifest = format!("{layer} {config}");
-        let digest = format!("sha256:{}", hex(&sha2::Sha256::digest(manifest)));
+        let digest = format!("sha256:{}", hex(&sha2::Sha256::digest(&manifest)));
         let at = format!("pushing {} (tag {tag}) to", self.reference(inc, &digest));
-        blobs(&[layer.clone(), config.clone()])?;
+        record(&[layer.clone(), config.clone()], &digest)?;
         self.refused(at.clone())?;
         let error = *self.push_error.lock().unwrap();
         let failed = |why: &str| Err(anyhow::anyhow!("{at} the registry {REGISTRY}: {why}"));
@@ -1030,10 +1189,13 @@ impl Registry for FakeRegistry {
             contents.insert(layer.clone(), files);
             contents.insert(config.clone(), Files::new());
         }
+        self.store_data(&layer, layer_bytes.len());
+        self.store_data(&config, 2);
         self.change(inc, |r| r.blobs.extend([layer.clone(), config.clone()]));
         if let Some(PushError::Interrupted) = error {
             return failed("connection reset by peer");
         }
+        self.store_data(&digest, manifest.len());
         self.change(inc, |r| {
             r.manifests.insert(digest.clone(), [layer, config]);
             r.tags.insert(tag.into(), digest.clone());
@@ -1118,6 +1280,48 @@ impl Registry for FakeRegistry {
 
     fn reference(&self, inc: &str, digest: &str) -> String {
         format!("{REGISTRY}/{}@{digest}", self.repository(inc))
+    }
+
+    async fn eligible(&self, digests: &[String]) -> anyhow::Result<Scan> {
+        let mut scan = {
+            let (repos, stored) = (self.repos.lock().unwrap(), self.stored.lock().unwrap());
+            Self::scan(&repos, &stored, digests)
+        };
+        self.unresolved(&mut scan)?;
+        Ok(scan)
+    }
+
+    async fn free(&self, digests: &[String]) -> anyhow::Result<Scan> {
+        let faults = self.faults.lock().unwrap().clone();
+        let kept = self.gate.lock().unwrap().clone();
+        match kept.as_deref() {
+            None => {
+                *self.gate.lock().unwrap() = Some("reclaim".into());
+                self.saw("gate");
+            }
+            Some("reclaim") => self.saw("gate kept"),
+            Some(other) => anyhow::bail!("the registry gate is held by {other}"),
+        }
+        if std::mem::take(&mut *self.fail_free.lock().unwrap()) {
+            anyhow::bail!("docker stop (the registry): Cannot connect to the Docker daemon");
+        }
+        *self.stopped.lock().unwrap() = true;
+        self.saw("stop");
+        faults.at("reclaim-after-stop").await;
+        // A collector an earlier run left ends first.
+        while *self.collecting.lock().unwrap() {
+            self.clock.sleep(Duration::from_secs(1)).await;
+        }
+        self.saw(format!("collector {}", digests.join(" ")));
+        let scan = self.collector(digests).await?;
+        faults.at("reclaim-after-collect").await;
+        faults.at("reclaim-before-start").await;
+        *self.stopped.lock().unwrap() = false;
+        self.saw("start");
+        self.saw("probe");
+        *self.gate.lock().unwrap() = None;
+        self.saw("released");
+        Ok(scan)
     }
 }
 
@@ -1830,10 +2034,18 @@ pub struct Harness {
     /// [`Harness::reconfigure`]s them.
     pub converge_config: Mutex<Arc<Config>>,
     pub faults: Faults,
+    /// Every line a reclamation wrote, as it wrote it, of every Ops here.
+    pub said: Arc<Mutex<Vec<String>>>,
     pub ops: Arc<Ops>,
     pub router: Router,
     /// The data directory: `work/` and `state/`.
     pub data: tempfile::TempDir,
+}
+
+/// A writer of lines into `said`.
+pub fn saying(said: &Arc<Mutex<Vec<String>>>) -> sandcastle_core::ops::Say {
+    let said = said.clone();
+    Arc::new(move |line| said.lock().unwrap().push(line.to_owned()))
 }
 
 impl Harness {
@@ -1886,6 +2098,8 @@ impl Harness {
             untagged: Default::default(),
         });
         let registry = Arc::new(FakeRegistry::new(instance, clock.clone()));
+        *registry.faults.lock().unwrap() = faults.clone();
+        let said = Arc::new(Mutex::new(Vec::new()));
         let data = tempfile::tempdir().unwrap();
         let builder = Arc::new(FakeBuilder {
             instance: instance.into(),
@@ -1913,7 +2127,7 @@ impl Harness {
             clock.clone(),
             executor.process(),
         );
-        let ops = Arc::new(ops.with_faults(faults.clone()));
+        let ops = Arc::new(ops.with_faults(faults.clone()).saying(saying(&said)));
         let targets = Arc::new(FakeTargets {
             clock: clock.clone(),
             docker: docker.clone(),
@@ -1967,6 +2181,7 @@ impl Harness {
             converge_config: Mutex::new(config.clone()),
             config,
             faults,
+            said,
             data,
         }
     }
@@ -2103,6 +2318,12 @@ impl Harness {
             self.executor.process(),
         );
         ops.with_faults(self.faults.clone())
+            .saying(saying(&self.said))
+    }
+
+    /// The lines reclamations wrote so far.
+    pub fn said(&self) -> Vec<String> {
+        self.said.lock().unwrap().clone()
     }
 
     /// With the background work sleeping: one interval passes, and the tick

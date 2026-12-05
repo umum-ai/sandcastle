@@ -30,7 +30,9 @@
 //!
 //! `sweep/<inc>/blobs` records every blob digest a push of the incarnation
 //! was about to upload ([`add_blobs`]), kept until the incarnation is
-//! removed: then each is deleted from its repository, the record last.
+//! removed: then each is deleted from its repository, every digest of it
+//! (blobs and manifests) is owed to the reclamation of the stored bytes,
+//! and the record goes last.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -46,6 +48,7 @@ use crate::{
     config::Output,
     faults::{Faults, fault},
     providers::{Attempt, Builder, Executor, Images, Registry},
+    reclaim,
     staging::{BuildRef, JOURNALS, Journal, Status},
     store::{Store, StoreError},
 };
@@ -101,10 +104,15 @@ pub fn blobs_key(inc: &str) -> String {
 }
 
 /// The blobs a push of the incarnation was about to upload, every one since
-/// its create: what its removal deletes from its repository.
+/// its create: what its removal deletes from its repository; and, apart,
+/// the manifests those pushes were about to put (a manifest swept while the
+/// incarnation lived included). Before the record goes, all of them are
+/// owed to the reclamation of the registry's stored bytes ([`reclaim`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blobs {
     pub digests: BTreeSet<String>,
+    #[serde(default)]
+    pub manifests: BTreeSet<String>,
 }
 
 pub fn read_blobs(store: &dyn Store, inc: &str) -> Result<Option<(u64, Blobs)>, StoreError> {
@@ -117,14 +125,21 @@ pub fn read_blobs(store: &dyn Store, inc: &str) -> Result<Option<(u64, Blobs)>, 
     Ok(Some((record.generation, blobs)))
 }
 
-/// Adds `digests` to the blob record of `inc`, before a push uploads them.
-pub fn add_blobs(store: &dyn Store, inc: &str, digests: &[String]) -> Result<(), StoreError> {
+/// Adds `digests` and the `manifest` to the blob record of `inc`, before a
+/// push uploads them.
+pub fn add_blobs(
+    store: &dyn Store,
+    inc: &str,
+    digests: &[String],
+    manifest: &str,
+) -> Result<(), StoreError> {
     loop {
         let (generation, mut blobs) = read_blobs(store, inc)?.unwrap_or_default();
-        if digests.iter().all(|d| blobs.digests.contains(d)) {
+        if digests.iter().all(|d| blobs.digests.contains(d)) && blobs.manifests.contains(manifest) {
             return Ok(());
         }
         blobs.digests.extend(digests.iter().cloned());
+        blobs.manifests.insert(manifest.to_owned());
         let value = serde_json::to_vec(&blobs).expect("a blob record serializes");
         match store.put(&blobs_key(inc), &value, generation) {
             Ok(_) => return Ok(()),
@@ -707,6 +722,8 @@ impl Sweeper<'_> {
             }
             fault!(self.faults, "remove-after-blob");
         }
+        let owed = blobs.digests.iter().chain(&blobs.manifests);
+        reclaim::owe(store, inc, owed.cloned().collect())?;
         if delete(store, &blobs_key(inc), generation)? {
             for digest in &blobs.digests {
                 let reference = self.registry.reference(inc, digest);

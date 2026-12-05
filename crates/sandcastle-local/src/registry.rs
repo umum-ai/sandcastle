@@ -18,8 +18,10 @@ use oci_client::{
     manifest::{IMAGE_LAYER_GZIP_MEDIA_TYPE, OCI_IMAGE_MEDIA_TYPE, OciImageManifest},
     secrets::RegistryAuth,
 };
-use sandcastle_core::providers::Registry;
+use sandcastle_core::providers::{Recorder, Registry, Scan};
 use sha2::{Digest, Sha256};
+
+use crate::gate::Gate;
 
 /// The `artifactType` of an asset bundle's manifest.
 pub const ARTIFACT_TYPE: &str = "application/vnd.sandcastle.assets.v1";
@@ -181,7 +183,7 @@ impl Registry for OciRegistry {
         inc: &str,
         dir: &Path,
         tag: &str,
-        blobs: &(dyn for<'b> Fn(&'b [String]) -> anyhow::Result<()> + Send + Sync),
+        record: &Recorder<'_>,
     ) -> anyhow::Result<String> {
         let layer = ImageLayer::new(pack(dir)?, IMAGE_LAYER_GZIP_MEDIA_TYPE.into(), None);
         let config = Config::new(b"{}".to_vec(), EMPTY_CONFIG.into(), None);
@@ -191,7 +193,7 @@ impl Registry for OciRegistry {
         let bytes = serde_json::to_vec(&manifest)?;
         let digest = sha256(&bytes);
         let (layer_digest, config_digest) = (&manifest.layers[0].digest, &manifest.config.digest);
-        blobs(&[layer_digest.clone(), config_digest.clone()])?;
+        record(&[layer_digest.clone(), config_digest.clone()], &digest)?;
         let pushed = async {
             let reference = self.at(inc, tag, false).await?;
             let client = &self.client;
@@ -286,5 +288,70 @@ impl Registry for OciRegistry {
     fn reference(&self, inc: &str, digest: &str) -> String {
         let address = self.address.as_deref().unwrap_or("(no registry)");
         format!("{address}/{}@{digest}", self.repository(inc))
+    }
+
+    /// The collector's check on the registry's volume, the registry running;
+    /// with no gate configured nothing is eligible.
+    async fn eligible(&self, digests: &[String]) -> anyhow::Result<Scan> {
+        match &self.gate {
+            Some(gate) => gate.check(digests).await,
+            None => Ok(Scan::default()),
+        }
+    }
+
+    /// The gate taken (or, an earlier run's, kept), the registry stopped,
+    /// the collector run (after any earlier one ended), the registry started
+    /// and answering, the gate released. `registry garbage-collect` is never
+    /// used: it collects registry-wide.
+    async fn free(&self, digests: &[String]) -> anyhow::Result<Scan> {
+        let Some(gate) = &self.gate else {
+            return Ok(Scan::default());
+        };
+        let me = crate::process::identity(std::process::id())?;
+        let id = match gate.take(&me).await? {
+            Gate::Taken(id) => id,
+            // Left by this hold's earlier run: only its taker meets it.
+            Gate::Held { id, kind, .. } if kind == "reclaim" => id,
+            Gate::Held { kind, holder, .. } => anyhow::bail!(
+                "the registry gate {} is held by {kind} {holder}",
+                gate.gate()
+            ),
+        };
+        gate.registry("stop").await?;
+        let scan = gate.collect(digests).await?;
+        gate.registry("start").await?;
+        self.probe(&*gate.clock).await?;
+        gate.release(&id).await?;
+        Ok(scan)
+    }
+}
+
+/// How long a started registry may take to answer, on the clock.
+const STARTED: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl OciRegistry {
+    /// Waits until the registry answers `/v2/` (an answer of the API, 200
+    /// or 401), asking every second on `clock`, at most [`STARTED`].
+    async fn probe(&self, clock: &dyn sandcastle_core::clock::Clock) -> anyhow::Result<()> {
+        let second = std::time::Duration::from_secs(1);
+        let address = self.address()?;
+        let url = format!("http://{address}/v2/");
+        let deadline = clock.now() + STARTED;
+        loop {
+            let status = tokio::select! {
+                answer = self.http.get(&url).send() => answer.ok().map(|a| a.status()),
+                () = clock.sleep(second) => None,
+            };
+            if status.is_some_and(|s| s.is_success() || s == reqwest::StatusCode::UNAUTHORIZED) {
+                return Ok(());
+            }
+            if clock.now() >= deadline {
+                anyhow::bail!(
+                    "the registry {address} did not answer within {}s of its start",
+                    STARTED.as_secs()
+                );
+            }
+            clock.sleep(second).await;
+        }
     }
 }

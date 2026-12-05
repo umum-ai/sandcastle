@@ -846,7 +846,7 @@ async fn only_recorded_digests_in_the_instance_repository_are_deleted() {
     let push = async |inc: &str, page: &str, tag: &str| {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("index.html"), page).unwrap();
-        let blobs = |_: &[String]| Ok(());
+        let blobs = |_: &[String], _: &str| Ok(());
         h.registry.push(inc, dir.path(), tag, &blobs).await.unwrap()
     };
     let elsewhere = push("elsewhere", "by hand\n", "by-hand").await;

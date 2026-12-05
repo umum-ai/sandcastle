@@ -286,7 +286,7 @@ const REPO: &str = "sandcastle/epic-a-i/demo-1";
 const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
 const OTHER_ATTEMPT: &str = "fedcba9876543210fedcba9876543210";
 
-fn no_record(_: &[String]) -> anyhow::Result<()> {
+fn no_record(_: &[String], _: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
@@ -299,7 +299,7 @@ async fn push(
     tag: &str,
     blobs: &Mutex<BTreeSet<String>>,
 ) -> String {
-    let record = |digests: &[String]| {
+    let record = |digests: &[String], _: &str| {
         blobs.lock().unwrap().extend(digests.iter().cloned());
         anyhow::Ok(())
     };
@@ -517,13 +517,15 @@ async fn every_call_goes_to_the_repository_of_its_incarnation() {
 }
 
 #[tokio::test]
-async fn the_blobs_callback_gets_the_layer_and_config_digests_before_the_first_upload() {
+async fn the_record_gets_the_layer_and_config_and_apart_the_manifest_before_the_first_upload() {
     let (address, double) = registry().await;
     let registry = OciRegistry::new(Some(address), "epic-a");
     let seen = Mutex::new(Vec::new());
-    let record = |digests: &[String]| {
+    let record = |digests: &[String], manifest: &str| {
         let requests = double.lock().unwrap().requests.len();
-        seen.lock().unwrap().push((digests.to_vec(), requests));
+        seen.lock()
+            .unwrap()
+            .push((digests.to_vec(), manifest.to_owned(), requests));
         anyhow::Ok(())
     };
     let digest = registry
@@ -539,14 +541,17 @@ async fn the_blobs_callback_gets_the_layer_and_config_digests_before_the_first_u
     let config = manifest["config"]["digest"].as_str().unwrap().to_owned();
     assert_eq!(config, sha256(b"{}"));
     // once, with exactly these two, and before any request
-    assert_eq!(seen.into_inner().unwrap(), [(vec![layer, config], 0)]);
+    assert_eq!(
+        seen.into_inner().unwrap(),
+        [(vec![layer, config], digest, 0)]
+    );
 }
 
 #[tokio::test]
 async fn a_blobs_callback_error_fails_the_push_with_no_request_at_all() {
     let (address, double) = registry().await;
     let registry = OciRegistry::new(Some(address), "epic-a");
-    let refuse = |_: &[String]| anyhow::bail!("the blob record could not be written");
+    let refuse = |_: &[String], _: &str| anyhow::bail!("the blob record could not be written");
     let e = registry
         .push(INC, assets().path(), ATTEMPT, &refuse)
         .await

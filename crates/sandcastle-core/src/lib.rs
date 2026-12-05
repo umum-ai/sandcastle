@@ -13,6 +13,7 @@ pub mod ops;
 pub mod process;
 pub mod providers;
 pub mod receipts;
+pub mod reclaim;
 pub mod staging;
 pub mod store;
 pub mod sweep;
