@@ -864,7 +864,7 @@ impl Ops {
     /// without a holder is in flight while its launcher lives; once that
     /// one is dead, an execution found by its key is recorded while it
     /// lives and replaced as a dead holder once dead (its start logged
-    /// then, as no one did), and with none the start was never launched and
+    /// then, if no one did), and with none the start was never launched and
     /// is claimed again. A dead holder is
     /// replaced by the next start of the seq, the first when it counted an
     /// older seq; when the last start of a seq is dead the seq ends
@@ -887,8 +887,7 @@ impl Ops {
                         journal.lease.as_mut().expect("read").holder = Some(id);
                         if put(store, name, &journal, generation)? {
                             let at = rfc3339(self.clock.now());
-                            let what = What::ExecutionStarted { start: lease.start };
-                            events::append(store, name, lease.seq, &[Event { at, what }])?;
+                            events::started(store, name, lease.seq, lease.start, &at)?;
                             return Ok(());
                         }
                         continue;
@@ -909,16 +908,12 @@ impl Ops {
             }
             let at = rfc3339(self.clock.now());
             let mut log = Vec::new();
-            // A launch its dead launcher never recorded, dead too, found by
-            // its key: its start was logged by no one.
+            // A dead execution's start, which whoever recorded it may have
+            // died before logging.
             let unlogged = ended
                 .as_ref()
-                .filter(|(lease, dead)| lease.holder.is_none() && dead.is_some())
-                .map(|(lease, _)| {
-                    let what = What::ExecutionStarted { start: lease.start };
-                    let at = at.clone();
-                    (lease.seq, Event { at, what })
-                });
+                .filter(|(_, dead)| dead.is_some())
+                .map(|(lease, _)| (lease.seq, lease.start));
             let start = match &ended {
                 Some((lease, dead)) => {
                     if let Some(holder) = dead {
@@ -950,8 +945,8 @@ impl Ops {
                 journal.lease = None;
                 end(&mut journal, &failed);
                 if put(store, name, &journal, generation)? {
-                    if let Some((seq, event)) = unlogged {
-                        events::append(store, name, seq, &[event])?;
+                    if let Some((seq, start)) = unlogged {
+                        events::started(store, name, seq, start, &at)?;
                     }
                     log.extend(closing(&failed, &at));
                     events::append(store, name, seq, &log)?;
@@ -971,8 +966,8 @@ impl Ops {
             if !put(store, name, &journal, generation)? {
                 continue;
             }
-            if let Some((seq, event)) = unlogged {
-                events::append(store, name, seq, &[event])?;
+            if let Some((seq, start)) = unlogged {
+                events::started(store, name, seq, start, &at)?;
             }
             // An ended lease's own seq and those admitted after it end here.
             if let Some((lease, _)) = ended.as_ref().filter(|(l, _)| l.seq < seq) {
@@ -1017,9 +1012,9 @@ impl Ops {
         })
     }
 
-    /// Launches the execution of `claim`, records its id in the lease and
-    /// logs its start, unless the execution took the lease first (it logs
-    /// its start then). Its attempt is a `start` step in the events log only
+    /// Launches the execution of `claim`, records its id in the lease (unless
+    /// the execution took the lease first) and logs its start, unless one
+    /// logged it already ([`events::started`]). Its attempt is a `start` step in the events log only
     /// when it fails: a started execution logs its own steps. A failed
     /// launch ends its seq at `start` while that seq is the latest and
     /// returns `true`; with a newer seq it releases the claim and returns
@@ -1033,20 +1028,19 @@ impl Ops {
         let e = match self.executor.start(name, seq, &claim.key).await {
             Ok(id) => {
                 fault!(self.faults, "after-launch");
-                let mut recorded = false;
+                let mut held = false;
                 update(store, name, |j| {
-                    recorded = false;
-                    if let Some(lease) = j.lease.as_mut().filter(|l| l.key == claim.key)
-                        && lease.holder.is_none()
-                    {
-                        lease.holder = Some(id.clone());
-                        recorded = true;
+                    held = false;
+                    if let Some(lease) = j.lease.as_mut().filter(|l| l.key == claim.key) {
+                        lease.holder.get_or_insert_with(|| id.clone());
+                        held = true;
                     }
                 })?;
-                if recorded {
+                // Also when the execution recorded itself first: it may have
+                // died before logging its start.
+                if held {
                     let at = rfc3339(self.clock.now());
-                    let what = What::ExecutionStarted { start: claim.start };
-                    events::append(store, name, seq, &[Event { at, what }])?;
+                    events::started(store, name, seq, claim.start, &at)?;
                 }
                 return Ok(true);
             }
@@ -1409,8 +1403,9 @@ impl Converge {
     /// The execution launched for `launched`: it takes the staging's lease
     /// (again without a write when it holds it already; it exits without
     /// work when another execution holds it) and converges the latest seq.
-    /// Whoever writes the execution into the lease first, it or its
-    /// launcher, logs its start, once.
+    /// It and its launcher both log its start, once ([`events::started`]):
+    /// a dead execution's start is logged by the pass that finds it at the
+    /// latest.
     /// Between steps it reads the journal again (a step in flight is never
     /// interrupted); on a newer seq it ends the older one as superseded,
     /// counts itself the first start of the newer one and converges it from
@@ -1426,22 +1421,22 @@ impl Converge {
             let Some(lease) = journal.lease.as_mut() else {
                 anyhow::bail!("staging {name}: no execution of seq {launched} was launched");
             };
+            let (seq, start) = (lease.seq, lease.start);
             match &lease.holder {
-                Some(holder) if holder == me => break journal,
+                Some(holder) if holder == me => {}
                 Some(holder) => {
                     anyhow::bail!("staging {name}: the execution {holder} holds the lease")
                 }
                 None => {
                     lease.holder = Some(me.into());
-                    let (seq, start) = (lease.seq, lease.start);
-                    if put(store, name, &journal, generation)? {
-                        let at = rfc3339(self.clock.now());
-                        let what = What::ExecutionStarted { start };
-                        events::append(store, name, seq, &[Event { at, what }])?;
-                        break journal;
+                    if !put(store, name, &journal, generation)? {
+                        continue;
                     }
                 }
             }
+            // Its launcher recorded it and may have died before logging it.
+            events::started(store, name, seq, start, &rfc3339(self.clock.now()))?;
+            break journal;
         };
         fault!(self.faults, "after-lease");
         let lost = || anyhow::anyhow!("staging {name}: another execution holds the lease");
@@ -1516,9 +1511,7 @@ impl Converge {
             }
             (lease.seq, lease.start) = (seq, 1);
             if put(store, name, &journal, generation)? {
-                let at = rfc3339(self.clock.now());
-                let what = What::ExecutionStarted { start: 1 };
-                events::append(store, name, seq, &[Event { at, what }])?;
+                events::started(store, name, seq, 1, &rfc3339(self.clock.now()))?;
                 return Ok(true);
             }
         }

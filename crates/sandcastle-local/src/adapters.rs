@@ -59,7 +59,11 @@ impl Executor for LocalExecutor {
         let id = process::identity(pid)?;
         let launches = self.logs.join("launches");
         std::fs::create_dir_all(&launches)?;
-        std::fs::write(launches.join(key), &id)?;
+        // Published whole by a rename: a launcher killed mid-write leaves
+        // only the `.tmp`, never a record without its id.
+        let tmp = launches.join(format!("{key}.tmp"));
+        std::fs::write(&tmp, &id)?;
+        std::fs::rename(&tmp, launches.join(key))?;
         Ok(id)
     }
 
@@ -72,7 +76,9 @@ impl Executor for LocalExecutor {
         // its execution dead too before anyone recorded it, leaves no trace:
         // that start is not counted. A double fault in a window of a write.
         match std::fs::read_to_string(self.logs.join("launches").join(key)) {
-            Ok(id) => Ok(Some(id)),
+            // A record that holds no execution id is none.
+            Ok(id) if process::alive(&id).is_ok() => Ok(Some(id)),
+            Ok(_) => process::launched(key),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => process::launched(key),
             Err(e) => Err(e.into()),
         }
@@ -544,6 +550,13 @@ mod tests {
         let found = executor.launched("demo.1.1.k").await.unwrap();
         assert_eq!(found.as_ref(), Some(&id));
         assert_eq!(executor.launched("demo.1.1.other").await.unwrap(), None);
+        // a publication cut short leaves its `.tmp` (or, written in place, an
+        // empty record): no malformed id, the launch is not found
+        let launches = logs.path().join("launches");
+        std::fs::write(launches.join("demo.1.2.k.tmp"), "").unwrap();
+        assert_eq!(executor.launched("demo.1.2.k").await.unwrap(), None);
+        std::fs::write(launches.join("demo.1.2.k"), "").unwrap();
+        assert_eq!(executor.launched("demo.1.2.k").await.unwrap(), None);
         let ways = ways.0.lock().unwrap();
         let ran: Vec<_> = ways.iter().map(|(w, p)| (*w, p.as_str())).collect();
         assert_eq!(

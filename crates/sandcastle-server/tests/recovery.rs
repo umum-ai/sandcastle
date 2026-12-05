@@ -491,6 +491,41 @@ async fn an_unrecorded_launch_dead_before_the_lease_is_counted_and_replaced_by_s
     assert_eq!(h.run("demo", 1).await.status, Status::Ready);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_whose_execution_recorded_itself_and_died_before_logging_it_is_logged_once() {
+    let h = Harness::new();
+    // the launch is in flight when the execution takes the lease
+    let launched = h.executor.hold("demo", 1);
+    let create = tokio::spawn(call(
+        h.router.clone(),
+        "create_staging",
+        json!({"name": "demo"}),
+    ));
+    h.executor.held.notified().await;
+    // the execution records itself and dies at the write of its start
+    let discard = h.store.hold(|key, value| {
+        key == "events/demo/1" && String::from_utf8_lossy(value).contains("execution_started")
+    });
+    let converge = h.converge_as("exec-1");
+    let run = tokio::spawn(async move { converge.run("demo", 1).await });
+    h.store.entered.notified().await;
+    drop(discard);
+    assert!(run.await.unwrap().is_err());
+    h.executor.kill("exec-1");
+    assert_eq!(journal(&h, "demo")["lease"]["holder"], "exec-1");
+    launched.send(Ok(())).unwrap();
+    create.await.unwrap().unwrap();
+    // its launcher logged it
+    assert_eq!(recovery(&h, "demo", 1).await, ["start 1"]);
+    pass(&h).await;
+    assert_eq!(starts(&h), 2);
+    assert_eq!(
+        recovery(&h, "demo", 1).await,
+        ["start 1", "dead 1 \"exec-1\"", "start 2"]
+    );
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+}
+
 #[tokio::test]
 async fn a_lease_left_on_a_terminal_staging_is_cleared() {
     let h = Harness::new();

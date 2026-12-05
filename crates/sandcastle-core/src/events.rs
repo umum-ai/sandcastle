@@ -140,6 +140,30 @@ pub fn append(store: &dyn Store, name: &str, seq: u64, events: &[Event]) -> Resu
     write(store, name, seq, |log| log.extend_from_slice(events))
 }
 
+/// Logs the start number `start` of an execution of a seq unless its log
+/// has it already: each one that learns of the start (its launcher, the
+/// execution taking the lease, a pass finding it) logs it, so a writer that
+/// died before its write leaves it to the next, and it is logged once.
+pub fn started(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    start: u32,
+    at: &str,
+) -> Result<(), StoreError> {
+    let what = What::ExecutionStarted { start };
+    let logged = |log: &[Event]| log.iter().any(|e| e.what == what);
+    if read(store, name, seq)?.is_some_and(|log| logged(&log.events)) {
+        return Ok(());
+    }
+    write(store, name, seq, |log| {
+        if !logged(log) {
+            let (at, what) = (at.to_owned(), what.clone());
+            log.push(Event { at, what });
+        }
+    })
+}
+
 /// Puts `events` at the start of the log of a seq: what happened before
 /// anything else of the seq, written after others may have logged.
 pub fn prepend(
