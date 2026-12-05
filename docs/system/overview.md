@@ -50,28 +50,38 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   bundle written or found already stored) first takes a hold on the
   artifact's sweep record in the Store, naming its staging and seq (and, after
   a build, the tag it issued), and only then writes the journal; a hold counts
-  until its staging is destroyed. A destroyed staging references nothing; a
+  until its staging is destroyed (the journal keeps the seq of its last
+  destroy through the creates after it, so a recreated name does not revive
+  older holds). A destroyed staging references nothing; a
   failed one that is not destroyed still does (its TTL destroys it). The
   sweep record is per image ID and per bundle digest (keys encoded to what
   every Store accepts) and keeps the holds, the last holder and the time the
   artifact was first seen unreferenced, so a restart of `serve` keeps it and
   `serve` and `sandcastle reconcile` agree on it; a hold clears that time.
-  Only an image whose record names tags Sandcastle issued, labelled with this
-  instance, is a candidate. A removal first marks the record removing,
-  conditional on the generation it checked references against, and then
-  removes only what it saw: the issued tags (by tag, never by ID or with
-  force), the entries and the bundle at the generations it read (every
+  Only an image labelled with this instance that carries tags its record
+  names as issued is a candidate, and only those tags are removed. A removal
+  first marks the record removing, conditional on the generation it checked
+  references against; the mark records what it saw (those tags, the entries
+  and the bundle at the generations it read), and it and every pass that
+  takes it up remove only that: the tags by tag (never by ID or with force),
+  each only while docker shows it on that ID and the mark still lists it,
+  and the keys at the recorded generations (every
   Store deletes conditional on a generation, and a key's generations go on
   past a delete, so a generation read before never matches again). A hold
-  taken first makes the removal lose and the artifact stays; a path that
-  meets a removing mark takes the artifact as absent and builds or writes it
-  anew (a hit writes nothing and claims its key over the entry), and the
-  hold of what it made ends the mark and outlives that removal. An image
-  that still carries another tag stays and is no longer a candidate; one the
-  tool refuses to untag stays marked, and a later pass takes the removal up.
-  Overlapping passes remove each thing once: each takes up a marked
-  removal, a delete another pass won is done, and a line comes only from
-  the delete that won.
+  taken first makes the removal lose and the artifact stays. A reuse is
+  bound to the entry or bundle at the generation it read: with no record
+  left, or with that very generation in a mark, it takes the artifact as
+  absent and builds or writes it anew (a hit writes nothing and claims its
+  key over the entry, so the removal's delete loses). What is made anew is
+  held as made: its tag is taken off the mark's, its writes get generations
+  the mark does not name, so it outlives that removal; the removal then
+  ends by dropping the mark and keeping the record with the new holds,
+  instead of deleting it. An image that still carries another tag stays and
+  is no longer a candidate; one the tool refuses to untag stays marked, and
+  a later pass takes the removal up. Overlapping passes remove each thing
+  once: each takes up a marked removal, a delete another pass won is done,
+  and a line comes only from the delete that won (the image's line from the
+  pass that ended the mark).
   Each removal is one line, naming what and the last holder (staging and
   seq): `sandcastle reconcile` prints it (and counts it as something done),
   `serve` logs it, and nothing else of its passes. Not swept: the
