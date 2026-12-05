@@ -2,7 +2,7 @@
 //! (PRD §7.3) of one staging, in the part this milestone needs.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -36,8 +36,8 @@ pub const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
 /// An error the caller gets back as `<code>: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError {
-    /// `invalid_name`, `already_exists`, `unknown_service`, `unresolved_ref`,
-    /// `not_found`, `busy`, `invalid_timeout`, `github` or `internal`.
+    /// `invalid_name`, `unknown_service`, `unresolved_ref`, `staging_limit`,
+    /// `not_found`, `superseded`, `invalid_timeout`, `github` or `internal`.
     pub code: &'static str,
     pub message: String,
 }
@@ -106,13 +106,17 @@ fn put(
 }
 
 impl Journal {
-    /// Turns the record into the `down` of the next seq.
-    fn down(&mut self) {
+    /// Turns the record into the next seq with `op`; a seq still converging
+    /// is superseded by it.
+    fn next(&mut self, op: Op) {
+        if self.result.status == Status::Converging {
+            self.superseded.insert(self.result.seq);
+        }
         self.result.seq += 1;
         self.result.status = Status::Converging;
         self.result.error = None;
         self.result.phases.clear();
-        self.op = Op::Down;
+        self.op = op;
     }
 
     /// Past its `expires_at`, terminal, not destroyed, and its create has not
@@ -133,6 +137,117 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// The names that hold the slots of `limits.stagings`: every create of a new
+/// or destroyed name adds itself here with compare-and-swap before its
+/// journal is written, so two creates racing for the last slot meet on this
+/// one record. A name counts while its journal is absent (a create in
+/// flight) or not destroyed.
+const LIVE: &str = "live";
+
+/// Writes the journal of an admitted seq if the record is still at
+/// `generation`. When no execution runs it sets the mark for this seq in the
+/// same write: the caller then launches one; else the running execution
+/// converges it. `None` when another write came first.
+fn admit(
+    store: &dyn Store,
+    name: &str,
+    generation: u64,
+    journal: &mut Journal,
+) -> Result<Option<bool>, StoreError> {
+    let launch = journal.running.is_none();
+    if launch {
+        journal.running = Some(journal.result.seq);
+    }
+    Ok(put(store, name, journal, generation)?.then_some(launch))
+}
+
+/// How an attempt to end a seq went.
+enum Finish {
+    /// The seq ended; the mark is cleared.
+    Done(Journal),
+    /// A newer seq was admitted first: the record and its generation.
+    Newer(u64, Journal),
+    /// The execution `owner` no longer holds the mark: nothing was written.
+    Lost,
+}
+
+/// Ends `seq` with `outcome` and clears the mark in the same write, only
+/// while `seq` is the latest and the execution launched for `owner` holds
+/// the mark. Its events are the caller's to append.
+fn finish(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    owner: u64,
+    outcome: &Result<Status, StagingError>,
+) -> Result<Finish, StoreError> {
+    loop {
+        let Some((generation, mut journal)) = read(store, name)? else {
+            return Ok(Finish::Lost);
+        };
+        if journal.running != Some(owner) {
+            return Ok(Finish::Lost);
+        }
+        if journal.result.seq != seq {
+            return Ok(Finish::Newer(generation, journal));
+        }
+        journal.running = None;
+        match outcome {
+            Ok(status) => {
+                journal.result.status = *status;
+                if *status == Status::Destroyed {
+                    journal.result.urls.clear();
+                }
+            }
+            Err(error) => {
+                journal.result.status = Status::Failed;
+                journal.result.error = Some(error.clone());
+            }
+        }
+        if put(store, name, &journal, generation)? {
+            return Ok(Finish::Done(journal));
+        }
+    }
+}
+
+/// The events that end a seq: its failure, if any, and its terminal status.
+fn closing(outcome: &Result<Status, StagingError>, at: &str) -> Vec<Event> {
+    let mut events = Vec::new();
+    let status = match outcome {
+        Ok(status) => *status,
+        Err(error) => {
+            events.push(Event {
+                at: at.into(),
+                what: What::Failed(error.clone()),
+            });
+            Status::Failed
+        }
+    };
+    events.push(Event {
+        at: at.into(),
+        what: What::Finished { status },
+    });
+    events
+}
+
+/// Ends the log of each seq from `from` up to, not including, `to` with its
+/// supersession by the seq after it.
+fn supersede(
+    store: &dyn Store,
+    clock: &dyn Clock,
+    name: &str,
+    from: u64,
+    to: u64,
+) -> Result<(), StoreError> {
+    let at = rfc3339(clock.now());
+    for seq in from..to {
+        let what = What::Superseded { by: seq + 1 };
+        let at = at.clone();
+        events::append(store, name, seq, &[Event { at, what }])?;
+    }
+    Ok(())
+}
+
 /// What `serve` does: admit commands and read the records.
 pub struct Ops {
     pub config: Arc<Config>,
@@ -143,9 +258,11 @@ pub struct Ops {
 }
 
 impl Ops {
-    /// Resolves every ref to a SHA once, records the staging (seq 1, or the
-    /// next seq of a destroyed one) and starts its one execution. A refusal
-    /// writes nothing and starts nothing.
+    /// Resolves every ref to a SHA once and records the staging at its next
+    /// seq: seq 1, the next seq of a destroyed one, or an update of a live
+    /// one (latest wins), whose TTL starts again. A new or destroyed name
+    /// takes a slot of `limits.stagings`. When no execution runs it starts
+    /// one. A refusal writes nothing and starts nothing.
     pub async fn create(
         &self,
         name: &str,
@@ -166,13 +283,6 @@ impl Ops {
                 format!("no service {svc} in the config"),
             ));
         }
-        let exists = || err("already_exists", format!("staging {name} exists"));
-        let (generation, seq) = match read(&*self.store, name)? {
-            None => (0, 1),
-            Some((g, j)) if j.result.status == Status::Destroyed => (g, j.result.seq + 1),
-            Some(_) => return Err(exists()),
-        };
-
         let started = self.clock.now();
         let mut composition = BTreeMap::new();
         for (svc, service) in &self.config.services {
@@ -193,27 +303,54 @@ impl Ops {
 
         let created = self.clock.now();
         let expires = created + self.config.limits.ttl;
-        let journal = Journal {
-            result: ResultBlock {
-                version: RESULT_VERSION.into(),
-                name: name.into(),
-                seq,
-                status: Status::Converging,
-                composition,
-                urls: BTreeMap::new(),
-                phases: BTreeMap::from([("resolve".into(), secs(created - started))]),
-                error: None,
-                expires_at: rfc3339(expires),
-            },
-            op: Op::Up,
-            stack,
-            expires,
-            expired: false,
-            applied: None,
+        let (seq, launch) = loop {
+            let prior = read(&*self.store, name)?;
+            let generation = prior.as_ref().map_or(0, |(g, _)| *g);
+            let mut journal = Journal {
+                result: ResultBlock {
+                    version: RESULT_VERSION.into(),
+                    name: name.into(),
+                    seq: 0,
+                    status: Status::Destroyed,
+                    composition: composition.clone(),
+                    urls: BTreeMap::new(),
+                    phases: BTreeMap::new(),
+                    error: None,
+                    expires_at: rfc3339(expires),
+                },
+                op: Op::Up,
+                stack: stack.clone(),
+                expires,
+                expired: false,
+                applied: None,
+                running: None,
+                superseded: BTreeSet::new(),
+            };
+            match prior {
+                Some((_, prior)) if prior.result.status != Status::Destroyed => {
+                    // An update: what is deployed stays until this seq replaces it.
+                    journal.result.seq = prior.result.seq;
+                    journal.result.status = prior.result.status;
+                    journal.result.urls = prior.result.urls;
+                    journal.applied = prior.applied;
+                    journal.running = prior.running;
+                    journal.superseded = prior.superseded;
+                }
+                prior => {
+                    self.reserve(name)?;
+                    if let Some((_, prior)) = prior {
+                        journal.result.seq = prior.result.seq;
+                        journal.superseded = prior.superseded;
+                    }
+                }
+            }
+            journal.next(Op::Up);
+            let resolve = secs(created - started);
+            journal.result.phases.insert("resolve".into(), resolve);
+            if let Some(launch) = admit(&*self.store, name, generation, &mut journal)? {
+                break (journal.result.seq, launch);
+            }
         };
-        if !put(&*self.store, name, &journal, generation)? {
-            return Err(exists());
-        }
         let step = || "resolve".to_owned();
         events::append(
             &*self.store,
@@ -238,23 +375,74 @@ impl Ops {
                 },
             ],
         )?;
-        self.start(name, seq).await?;
+        if launch {
+            self.launch(name, seq).await?;
+        }
         Ok(Handle {
             name: name.into(),
             seq,
         })
     }
 
-    /// One start, no retry: a launch that fails ends the seq at `start`.
-    /// Its attempt is a `start` step in the events log only when it fails:
-    /// a started execution logs its own steps.
-    async fn start(&self, name: &str, seq: u64) -> Result<(), OpError> {
-        let started = self.clock.now();
-        if let Err(e) = self.executor.start(name, seq).await {
+    /// Takes a slot of `limits.stagings` for a new or destroyed name, or
+    /// refuses it while every slot is held by a live staging.
+    fn reserve(&self, name: &str) -> Result<(), OpError> {
+        let limit = self.config.limits.stagings;
+        loop {
+            let (generation, names) = match self.store.get(LIVE)? {
+                None => (0, BTreeSet::new()),
+                Some(r) => (
+                    r.generation,
+                    serde_json::from_slice::<BTreeSet<String>>(&r.value)
+                        .map_err(|e| err("internal", format!("{LIVE}: {e}")))?,
+                ),
+            };
+            let mut live = BTreeSet::new();
+            for other in names.into_iter().filter(|n| n != name) {
+                match read(&*self.store, &other)? {
+                    Some((_, j)) if j.result.status == Status::Destroyed => {}
+                    _ => {
+                        live.insert(other);
+                    }
+                }
+            }
+            if live.len() >= limit {
+                return Err(err(
+                    "staging_limit",
+                    format!(
+                        "{} stagings are live, the staging limit (limits.stagings) is {limit}: destroy one, or update a live one",
+                        live.len()
+                    ),
+                ));
+            }
+            live.insert(name.to_owned());
+            let value = serde_json::to_vec(&live).expect("a set of names serializes");
+            match self.store.put(LIVE, &value, generation) {
+                Ok(_) => return Ok(()),
+                Err(StoreError::Conflict(_)) => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// Launches the execution that holds the mark for `seq`; one start, no
+    /// retry. Its attempt is a `start` step in the events log only when it
+    /// fails: a started execution logs its own steps. A failed launch ends
+    /// its seq at `start` while that seq is the latest; when newer commands
+    /// came while it was pending, it hands the mark to the newest and
+    /// launches for it, so that none is left without an execution. A launch
+    /// whose mark was taken meanwhile changes nothing.
+    async fn launch(&self, name: &str, mut seq: u64) -> Result<(), OpError> {
+        let store = &*self.store;
+        loop {
+            let started = self.clock.now();
+            let Err(e) = self.executor.start(name, seq).await else {
+                return Ok(());
+            };
             let ended = self.clock.now();
             let step = || "start".to_owned();
             events::append(
-                &*self.store,
+                store,
                 name,
                 seq,
                 &[
@@ -276,20 +464,40 @@ impl Ops {
                     },
                 ],
             )?;
-            let error = StagingError {
+            let failed = Err(StagingError {
                 step: "start".into(),
                 message: format!("{e:#}"),
                 excerpt: String::new(),
                 links: Vec::new(),
-            };
-            fail(&*self.store, &*self.clock, name, seq, error)?;
+            });
+            let at = rfc3339(ended);
+            loop {
+                match finish(store, name, seq, seq, &failed)? {
+                    Finish::Lost => return Ok(()),
+                    Finish::Done(_) => {
+                        events::append(store, name, seq, &closing(&failed, &at))?;
+                        return Ok(());
+                    }
+                    Finish::Newer(generation, mut journal) => {
+                        let newest = journal.result.seq;
+                        journal.running = Some(newest);
+                        if put(store, name, &journal, generation)? {
+                            let events = closing(&failed, &at);
+                            events::append(store, name, seq, &events[..1])?;
+                            supersede(store, &*self.clock, name, seq, newest)?;
+                            seq = newest;
+                            break;
+                        }
+                    }
+                }
+            }
         }
-        Ok(())
     }
 
-    /// Admits a `down` at the next seq of a ready or failed staging and starts
-    /// its execution. A converging staging is refused (`busy`) and a destroyed
-    /// one answered as it is; neither writes nor starts anything.
+    /// Admits a `down` at the next seq of a live staging (latest wins: a
+    /// converging seq is superseded by it) and starts an execution when none
+    /// runs. A destroyed one is answered as it is: nothing is written or
+    /// started.
     pub async fn destroy(&self, name: &str) -> Result<DestroyHandle, OpError> {
         loop {
             let Some((generation, mut journal)) = read(&*self.store, name)? else {
@@ -300,22 +508,14 @@ impl Ops {
                 seq: journal.result.seq,
                 status: journal.result.status,
             };
-            match journal.result.status {
-                Status::Converging => {
-                    return Err(err(
-                        "busy",
-                        format!(
-                            "staging {name} seq {} is converging; destroy it once it is ready or failed",
-                            journal.result.seq
-                        ),
-                    ));
-                }
-                Status::Destroyed => return Ok(handle(&journal)),
-                Status::Ready | Status::Failed => {}
+            if journal.result.status == Status::Destroyed {
+                return Ok(handle(&journal));
             }
-            journal.down();
-            if put(&*self.store, name, &journal, generation)? {
-                self.start(name, journal.result.seq).await?;
+            journal.next(Op::Down);
+            if let Some(launch) = admit(&*self.store, name, generation, &mut journal)? {
+                if launch {
+                    self.launch(name, journal.result.seq).await?;
+                }
                 return Ok(handle(&journal));
             }
         }
@@ -368,9 +568,12 @@ impl Ops {
             // the record is read and judged again, never destroyed by name.
             while journal.expired_at(now) {
                 journal.expired = true;
-                journal.down();
-                if put(&*self.store, &name, &journal, generation)? {
-                    self.start(&name, journal.result.seq).await?;
+                journal.next(Op::Down);
+                // A terminal staging has no execution: admission launches one.
+                if let Some(launch) = admit(&*self.store, &name, generation, &mut journal)? {
+                    if launch {
+                        self.launch(&name, journal.result.seq).await?;
+                    }
                     break;
                 }
                 let Some(again) = read(&*self.store, &name)? else {
@@ -438,7 +641,8 @@ impl Ops {
     }
 
     /// The result block once the seq is terminal, or the current one when
-    /// `timeout_seconds` pass on the clock.
+    /// `timeout_seconds` pass on the clock. A seq superseded by a newer one
+    /// is answered at once (`superseded`), naming the seq after it.
     pub async fn wait(
         &self,
         name: &str,
@@ -453,11 +657,30 @@ impl Ops {
         }
         let deadline = self.clock.now() + Duration::from_secs(timeout_seconds);
         loop {
-            let result = self
-                .get(name)
-                .ok()
-                .filter(|result| result.seq == seq)
-                .ok_or_else(|| err("not_found", format!("no staging {name} with seq {seq}")))?;
+            let journal = read(&*self.store, name)?;
+            let Some((_, journal)) = journal.filter(|(_, j)| (1..=j.result.seq).contains(&seq))
+            else {
+                return Err(err(
+                    "not_found",
+                    format!("no staging {name} with seq {seq}"),
+                ));
+            };
+            if journal.superseded.contains(&seq) {
+                return Err(err(
+                    "superseded",
+                    format!("staging {name} seq {seq} was superseded by seq {}", seq + 1),
+                ));
+            }
+            let result = journal.result;
+            if result.seq != seq {
+                return Err(err(
+                    "not_found",
+                    format!(
+                        "staging {name} seq {seq} ended before seq {}; get_staging_logs shows how",
+                        result.seq
+                    ),
+                ));
+            }
             let now = self.clock.now();
             if result.status.is_terminal() || now >= deadline {
                 return Ok(result);
@@ -465,39 +688,6 @@ impl Ops {
             self.clock.sleep(POLL.min(deadline - now)).await;
         }
     }
-}
-
-/// Ends a seq as failed: the failure and the end of the run in its events
-/// log, then the journal.
-fn fail(
-    store: &dyn Store,
-    clock: &dyn Clock,
-    name: &str,
-    seq: u64,
-    error: StagingError,
-) -> Result<Journal, StoreError> {
-    let at = rfc3339(clock.now());
-    events::append(
-        store,
-        name,
-        seq,
-        &[
-            Event {
-                at: at.clone(),
-                what: What::Failed(error.clone()),
-            },
-            Event {
-                at,
-                what: What::Finished {
-                    status: Status::Failed,
-                },
-            },
-        ],
-    )?;
-    update(store, name, |journal| {
-        journal.result.status = Status::Failed;
-        journal.result.error = Some(error.clone());
-    })
 }
 
 /// A probe that did not hold by its deadline: its excerpt and every attempt.
@@ -535,51 +725,96 @@ pub struct Converge {
     pub work: PathBuf,
 }
 
+/// Why a run of a seq stopped before its end.
+enum Stop {
+    Failed(StagingError),
+    /// A newer seq was admitted: the record read between steps.
+    Newer(Box<Journal>),
+    /// The execution no longer holds the staging's mark.
+    Lost,
+    Store(StoreError),
+}
+
+impl From<StagingError> for Stop {
+    fn from(e: StagingError) -> Self {
+        Stop::Failed(e)
+    }
+}
+
 impl Converge {
-    pub async fn run(&self, name: &str, seq: u64) -> anyhow::Result<ResultBlock> {
-        let Some((_, journal)) = read(&*self.store, name)? else {
+    /// The execution launched for `launched`: while it holds the staging's
+    /// mark it converges the latest seq. Between steps it reads the journal
+    /// again (a step in flight is never interrupted); on a newer seq it ends
+    /// the older one as superseded and converges the newest from the top.
+    /// The terminal status is written only while its seq is the latest, in
+    /// the write that clears the mark.
+    pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
+        let Some((_, mut journal)) = read(&*self.store, name)? else {
             anyhow::bail!("no staging {name}");
         };
-        if journal.result.seq != seq || journal.result.status.is_terminal() {
+        if journal.running != Some(launched) {
             anyhow::bail!(
-                "staging {name} seq {seq} is not converging (seq {}, {:?})",
-                journal.result.seq,
-                journal.result.status
+                "staging {name}: no execution of seq {launched} runs (the mark is {:?})",
+                journal.running
             );
         }
-        let run = Run {
-            c: self,
-            work: self.work.join(name).join(seq.to_string()),
-            journal,
-            links: Mutex::default(),
-            firsts: Mutex::default(),
-        };
-        let outcome = match run.journal.op {
-            Op::Up => run.up().await.map(|()| Status::Ready),
-            Op::Down => run
-                .step("destroy", None, run.destroy())
-                .await
-                .map(|()| Status::Destroyed),
-        };
-        let journal = match outcome {
-            Ok(status) => {
-                run.event(What::Finished { status })?;
-                update(&*self.store, name, |j| {
-                    j.result.status = status;
-                    if status == Status::Destroyed {
-                        j.result.urls.clear();
+        let lost = || anyhow::anyhow!("staging {name}: another execution holds the mark");
+        // The first seq whose log this execution has yet to end.
+        let mut from = launched;
+        loop {
+            let seq = journal.result.seq;
+            supersede(&*self.store, &*self.clock, name, from, seq)?;
+            from = seq;
+            let run = Run {
+                c: self,
+                launched,
+                work: self.work.join(name).join(seq.to_string()),
+                journal,
+                links: Mutex::default(),
+                firsts: Mutex::default(),
+            };
+            let outcome = match run.journal.op {
+                Op::Up => run.up().await.map(|()| Status::Ready),
+                Op::Down => match run.step("destroy", None, run.destroy()).await {
+                    Ok(()) => Ok(Status::Destroyed),
+                    Err(e) => Err(Stop::Failed(e)),
+                },
+            };
+            let outcome = match outcome {
+                Ok(status) => Ok(status),
+                Err(Stop::Failed(error)) => Err(error),
+                Err(Stop::Newer(newer)) => {
+                    journal = *newer;
+                    continue;
+                }
+                Err(Stop::Lost) => return Err(lost()),
+                Err(Stop::Store(e)) => return Err(e.into()),
+            };
+            let at = rfc3339(self.clock.now());
+            match finish(&*self.store, name, seq, launched, &outcome)? {
+                Finish::Done(journal) => {
+                    events::append(&*self.store, name, seq, &closing(&outcome, &at))?;
+                    return Ok(journal.result);
+                }
+                Finish::Newer(_, newer) => {
+                    // A failure stays in the log before the supersession.
+                    let events = closing(&outcome, &at);
+                    if outcome.is_err() {
+                        events::append(&*self.store, name, seq, &events[..1])?;
                     }
-                })?
+                    journal = newer;
+                }
+                Finish::Lost => return Err(lost()),
             }
-            Err(error) => fail(&*self.store, &*self.clock, name, seq, error)?,
-        };
-        Ok(journal.result)
+        }
     }
 }
 
 /// One run of a seq: the journal it started from and what its steps share.
 struct Run<'a> {
     c: &'a Converge,
+    /// The seq the execution was launched for: its mark.
+    launched: u64,
     journal: Journal,
     work: PathBuf,
     /// The links of the current step's tool runs.
@@ -591,6 +826,32 @@ struct Run<'a> {
 impl Run<'_> {
     fn name(&self) -> &str {
         &self.journal.result.name
+    }
+
+    fn seq(&self) -> u64 {
+        self.journal.result.seq
+    }
+
+    /// Reads the journal between steps: a newer seq, or a mark that is no
+    /// longer this execution's, stops the run.
+    fn check(&self) -> Result<(), Stop> {
+        match read(&*self.c.store, self.name()).map_err(Stop::Store)? {
+            Some((_, j)) if j.running != Some(self.launched) => Err(Stop::Lost),
+            Some((_, j)) if j.result.seq != self.seq() => Err(Stop::Newer(Box::new(j))),
+            Some(_) => Ok(()),
+            None => Err(Stop::Lost),
+        }
+    }
+
+    /// Changes the journal only while this run's seq is the latest.
+    fn record(&self, change: impl Fn(&mut Journal)) -> Result<(), StoreError> {
+        let seq = self.seq();
+        update(&*self.c.store, self.name(), |j| {
+            if j.result.seq == seq {
+                change(j);
+            }
+        })
+        .map(drop)
     }
 
     fn event(&self, what: What) -> Result<(), StoreError> {
@@ -672,17 +933,18 @@ impl Run<'_> {
         let now = self.c.clock.now();
         let outcome = outcome.map_err(|e| self.failure(step, &e));
         let links = std::mem::take(&mut *self.links.lock().unwrap());
-        let recorded = update(&*self.c.store, self.name(), |j| {
-            j.result.phases.insert(step.into(), secs(now - first));
-        })
-        .and_then(|_| {
-            self.event(What::Ended {
-                step: step.into(),
-                job,
-                duration_ms: millis(now - started),
-                links,
+        let recorded = self
+            .record(|j| {
+                j.result.phases.insert(step.into(), secs(now - first));
             })
-        });
+            .and_then(|_| {
+                self.event(What::Ended {
+                    step: step.into(),
+                    job,
+                    duration_ms: millis(now - started),
+                    links,
+                })
+            });
         match (outcome, recorded) {
             (Err(failure), _) => Err(failure),
             (Ok(_), Err(e)) => Err(self.failure(step, &e.into())),
@@ -690,14 +952,18 @@ impl Run<'_> {
         }
     }
 
-    async fn up(&self) -> Result<(), StagingError> {
+    async fn up(&self) -> Result<(), Stop> {
         let images = self.step("build", None, self.build()).await?;
+        self.check()?;
         let output = self.step("apply", None, self.apply(images)).await?;
+        self.check()?;
         for job in &output.migrate {
             self.step("migrate", Some(job), self.migrate(job)).await?;
+            self.check()?;
         }
         self.step("probe", None, self.probe_all(&output.probes))
-            .await
+            .await?;
+        Ok(())
     }
 
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
@@ -764,16 +1030,15 @@ impl Run<'_> {
             env: request.env.clone(),
         };
         // Recorded before the apply runs, so that a partly applied staging
-        // can be destroyed.
+        // can be destroyed; whatever seq is the latest by then, since it is
+        // what the staging has deployed.
         update(&*self.c.store, self.name(), |j| {
             j.applied = Some(applied.clone());
         })?;
         let applied = self.c.iac.apply(&request).await?;
         self.keep(&applied.output)?;
         let output = applied.value;
-        update(&*self.c.store, self.name(), |j| {
-            j.result.urls = output.urls.clone();
-        })?;
+        self.record(|j| j.result.urls = output.urls.clone())?;
         Ok(output)
     }
 

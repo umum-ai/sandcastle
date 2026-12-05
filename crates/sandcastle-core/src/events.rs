@@ -47,6 +47,9 @@ pub enum What {
     Failed(StagingError),
     /// The run ended with its terminal status.
     Finished { status: Status },
+    /// The seq was superseded by the newer seq `by` (latest wins): its run
+    /// ends here, or never started.
+    Superseded { by: u64 },
     /// Step events were dropped here to keep the log within its bound.
     Truncated { dropped: u64 },
 }

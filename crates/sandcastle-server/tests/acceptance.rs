@@ -391,7 +391,6 @@ async fn a_refused_create_writes_nothing_and_starts_nothing() {
     for (name, overrides, code) in [
         ("Bad_Name", json!({}), "invalid_name"),
         ("x", json!({}), "invalid_name"),
-        ("taken", json!({}), "already_exists"),
         ("other", json!({"nope": "main"}), "unknown_service"),
         (
             "other",

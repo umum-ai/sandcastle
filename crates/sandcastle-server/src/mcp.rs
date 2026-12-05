@@ -1,8 +1,8 @@
 //! The MCP tools. Errors a caller can fix come back as a tool result with
 //! `isError: true` and the text `<code>: <message>`. Links to full outputs
 //! are recorded as paths and answered under the server's base URL. Codes: `invalid_name`,
-//! `already_exists`, `unknown_service`, `unresolved_ref`, `not_found`, `busy`,
-//! `invalid_timeout`, `github`, `internal`.
+//! `unknown_service`, `unresolved_ref`, `staging_limit`, `not_found`,
+//! `superseded`, `invalid_timeout`, `github`, `internal`.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -98,7 +98,7 @@ impl Tools {
 #[tool_router(server_handler)]
 impl Tools {
     #[tool(
-        description = "Create a staging from the default branch of every service, or from the refs given in overrides. Returns its handle (name, seq)."
+        description = "Create a staging from the default branch of every service, or from the refs given in overrides. Returns its handle (name, seq). On a name that exists and is not destroyed it is an update, also while it converges: the refs are resolved again, the staging moves to the next seq, its TTL starts again, and the latest command wins (a converging older seq ends superseded after its current step). A new or destroyed name is refused with staging_limit while limits.stagings stagings are live (not destroyed; failed counts)."
     )]
     async fn create_staging(
         &self,
@@ -112,7 +112,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Destroy a ready or failed staging: returns its handle with the next seq (status converging); wait_staging on that seq ends at destroyed or failed. A converging staging is refused with busy; a destroyed one is answered with its current seq and status destroyed, and nothing starts."
+        description = "Destroy a staging: returns its handle with the next seq (status converging); wait_staging on that seq ends at destroyed or failed. A converging staging is destroyed too: its seq ends superseded after its current step, and everything it deployed is destroyed. A destroyed one is answered with its current seq and status destroyed, and nothing starts."
     )]
     async fn destroy_staging(
         &self,
@@ -135,7 +135,7 @@ impl Tools {
             .map_err(|e| e.to_string())
     }
 
-    #[tool(description = "The result block of the staging's latest seq.")]
+    #[tool(description = "The result block of the staging's latest seq, by name.")]
     async fn get_staging(
         &self,
         Parameters(GetStaging { name }): Parameters<GetStaging>,
@@ -147,7 +147,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The events log of one run of a staging (the seq of a create or a destroy): each step's start and end with its duration and links to its tools' full output, the failure with its excerpt and links, and the end of the run. A run still converging shows the steps so far."
+        description = "The events log of one run of a staging, for any seq from 1 to the latest (the seq of a create or a destroy): each step's start and end with its duration and links to its tools' full output, the failure with its excerpt and links, and the end of the run, or its supersession naming the newer seq. A run still converging shows the steps so far."
     )]
     async fn get_staging_logs(
         &self,
@@ -165,7 +165,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Wait until the staging's seq is terminal (ready, failed or destroyed) and return its result block; at the timeout, return the current one."
+        description = "Wait until the staging's seq is terminal (ready, failed or destroyed) and return its result block; at the timeout, return the current one. A seq superseded by a newer command is answered at once with the error superseded, naming the seq that superseded it."
     )]
     async fn wait_staging(
         &self,

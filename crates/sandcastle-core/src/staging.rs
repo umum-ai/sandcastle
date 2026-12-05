@@ -1,7 +1,7 @@
 //! What the surfaces return for a staging: the handle and the result block
 //! (PRD §6.6, `sandcastle-result/v1`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -94,8 +94,9 @@ impl Status {
 }
 
 /// The record of one staging in the Store, `journal/<name>` (PRD §7.2, the
-/// part this milestone needs): what is shown, the command of the current seq,
-/// the stack it is applied from, and its expiry.
+/// part this milestone needs): what is shown, the command of the current
+/// (latest admitted) seq, the stack it is applied from, its expiry, the
+/// execution that runs and the seqs that were superseded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
     pub result: ResultBlock,
@@ -112,6 +113,13 @@ pub struct Journal {
     /// What the stack was last applied from, recorded before the apply runs:
     /// a destroy runs from it, never from the current branches.
     pub applied: Option<AppliedFrom>,
+    /// The mark of the staging's one execution: the seq it was launched
+    /// for. Admission sets it (only when it is empty) in the write of a new
+    /// seq; the execution clears it in the write of the terminal status.
+    pub running: Option<u64>,
+    /// The seqs admitted while they were still converging: each was
+    /// superseded by the seq after it and never ends otherwise.
+    pub superseded: BTreeSet<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -26,7 +26,7 @@ use sandcastle_core::{
         Probe, ProbeResponse, Prober, Remnants, StackOutput,
     },
     staging::{ResultBlock, Status},
-    store::MemStore,
+    store::{MemStore, Store, StoreError, Versioned},
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, oneshot};
@@ -37,8 +37,8 @@ pub const TOKEN: &str = "good-token";
 /// The URL the router is told it is reached at; links start with it.
 pub const BASE: &str = "http://sandcastle.test:8080";
 
-/// The config of instance `{instance}`: two services, a TTL of 2m and an
-/// expiry check every 30s.
+/// The config of instance `{instance}`: two services, a TTL of 2m, an
+/// expiry check every 30s and a limit of 3 live stagings, as on the stand.
 pub const CONFIG: &str = r#"
 version: 1
 cloud: {adapter: local, local: {instance: {instance}, data: /nonexistent}}
@@ -50,7 +50,7 @@ stack: {repo: demo/infra, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
   web: {repo: demo/web, build: {dockerfile: Dockerfile}}
-limits: {ttl: 2m, expiry_interval: 30s}
+limits: {ttl: 2m, expiry_interval: 30s, stagings: 3}
 "#;
 
 pub const TTL: u64 = 120;
@@ -125,8 +125,9 @@ impl GitHub for FakeGitHub {
     }
 }
 
-/// A start to hold (name, seq) and the channel that releases it.
-pub type Hold = ((String, u64), oneshot::Receiver<()>);
+/// A start to hold (name, seq) and the channel that releases it: `Ok` lets
+/// it succeed, `Err` makes it fail with that message.
+pub type Hold = ((String, u64), oneshot::Receiver<Result<(), String>>);
 
 /// Records each start. A start can be held: the start of `hold`'s name and
 /// seq signals `held` and returns only once the test sends on its channel.
@@ -145,7 +146,7 @@ impl FakeExecutor {
 
     /// Holds the next start of `name` at `seq`; sending on the returned
     /// channel lets it return.
-    pub fn hold(&self, name: &str, seq: u64) -> oneshot::Sender<()> {
+    pub fn hold(&self, name: &str, seq: u64) -> oneshot::Sender<Result<(), String>> {
         let (release, wait) = oneshot::channel();
         *self.hold.lock().unwrap() = Some(((name.into(), seq), wait));
         release
@@ -171,9 +172,98 @@ impl Executor for FakeExecutor {
         };
         if let Some(wait) = held {
             self.held.notify_one();
-            let _ = wait.await;
+            if let Ok(Err(message)) = wait.await {
+                anyhow::bail!(message);
+            }
         }
         Ok(())
+    }
+}
+
+/// Holds a tool run of a step in flight: `build`, `apply`, `migrate` or `destroy` of a
+/// staging, held at its start until the test releases it, as a long run of
+/// the real tool would be.
+#[derive(Default)]
+pub struct Gates {
+    holds: Mutex<BTreeMap<(String, String), oneshot::Receiver<()>>>,
+    /// Signalled each time a held run starts waiting.
+    pub entered: Notify,
+}
+
+impl Gates {
+    /// Holds the next run of `step` for `name`; sending on the returned
+    /// channel lets it go on.
+    pub fn hold(&self, step: &str, name: &str) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        let key = (step.to_owned(), name.to_owned());
+        self.holds.lock().unwrap().insert(key, wait);
+        release
+    }
+
+    async fn pass(&self, step: &str, name: &str) {
+        let key = (step.to_owned(), name.to_owned());
+        let held = self.holds.lock().unwrap().remove(&key);
+        if let Some(wait) = held {
+            self.entered.notify_one();
+            let _ = wait.await;
+        }
+    }
+}
+
+/// The in-memory Store with one gate: a put that matches the gate's
+/// predicate signals `entered` and blocks its thread (as a slow write
+/// would) until the test releases it, then writes as asked. Tests that use
+/// it run on a multi-thread runtime.
+#[derive(Default)]
+pub struct GatedStore {
+    inner: MemStore,
+    gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+    pub entered: Notify,
+}
+
+type PutFilter = Box<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
+
+impl GatedStore {
+    pub fn dump(&self) -> BTreeMap<String, Versioned> {
+        self.inner.dump()
+    }
+
+    /// Holds the next put for which `when(key, value)` holds.
+    pub fn hold(
+        &self,
+        when: impl Fn(&str, &[u8]) -> bool + Send + Sync + 'static,
+    ) -> std::sync::mpsc::Sender<()> {
+        let (release, wait) = std::sync::mpsc::channel();
+        *self.gate.lock().unwrap() = Some((Box::new(when), wait));
+        release
+    }
+}
+
+impl Store for GatedStore {
+    fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
+        self.inner.get(key)
+    }
+
+    fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        let held = {
+            let mut gate = self.gate.lock().unwrap();
+            match gate.take() {
+                Some((when, wait)) if when(key, value) => Some(wait),
+                other => {
+                    *gate = other;
+                    None
+                }
+            }
+        };
+        if let Some(wait) = held {
+            self.entered.notify_one();
+            let _ = wait.recv();
+        }
+        self.inner.put(key, value, if_generation)
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.list(prefix)
     }
 }
 
@@ -189,6 +279,7 @@ pub struct Built {
 /// nothing.
 pub struct FakeBuilder {
     clock: Arc<ManualClock>,
+    gates: Arc<Gates>,
     pub builds: Mutex<Vec<Built>>,
     pub fail: Mutex<Option<String>>,
     pub launch: Mutex<Option<String>>,
@@ -200,6 +291,7 @@ impl Builder for FakeBuilder {
         if let Some(message) = self.launch.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
+        self.gates.pass("build", &request.name).await;
         let commit = std::fs::read_to_string(request.context.join("COMMIT"))?;
         self.builds.lock().unwrap().push(Built {
             request: request.clone(),
@@ -345,6 +437,7 @@ pub struct Applied {
 /// provider cannot be installed.
 pub struct FakeIac {
     clock: Arc<ManualClock>,
+    gates: Arc<Gates>,
     docker: Arc<FakeDocker>,
     pub state_dir: PathBuf,
     pub applies: Mutex<Vec<Applied>>,
@@ -402,6 +495,7 @@ impl FakeIac {
 #[async_trait]
 impl IacRunner for FakeIac {
     async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
+        self.gates.pass("apply", &request.inputs.name).await;
         self.applies.lock().unwrap().push(Self::saw(request)?);
         self.init()?;
         self.clock.advance(Duration::from_secs(7));
@@ -452,6 +546,7 @@ impl IacRunner for FakeIac {
     }
 
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
+        self.gates.pass("destroy", &request.inputs.name).await;
         self.destroys.lock().unwrap().push(Self::saw(request)?);
         self.init()?;
         let mut log = String::new();
@@ -493,6 +588,7 @@ impl IacRunner for FakeIac {
 /// takes 2s on the clock and records how many probe requests came before it.
 pub struct FakeJobs {
     clock: Arc<ManualClock>,
+    gates: Arc<Gates>,
     docker: Arc<FakeDocker>,
     targets: Arc<FakeTargets>,
     instance: String,
@@ -514,6 +610,7 @@ impl FakeJobs {
 #[async_trait]
 impl Jobs for FakeJobs {
     async fn run(&self, name: &str, job: &str) -> anyhow::Result<JobRun> {
+        self.gates.pass("migrate", name).await;
         anyhow::ensure!(
             self.docker.has(job, name, &self.instance),
             "migration job {job}: no container of that name labelled sandcastle={name}"
@@ -601,7 +698,8 @@ pub const WEB_URL: &str = "http://localhost:49154";
 pub struct Harness {
     pub instance: String,
     pub clock: Arc<ManualClock>,
-    pub store: Arc<MemStore>,
+    pub store: Arc<GatedStore>,
+    pub gates: Arc<Gates>,
     pub github: Arc<FakeGitHub>,
     pub executor: Arc<FakeExecutor>,
     pub builder: Arc<FakeBuilder>,
@@ -644,7 +742,8 @@ impl Harness {
         }
         let config = Config::from_yaml(&CONFIG.replace("{instance}", instance)).unwrap();
         let config = Arc::new(config);
-        let store = Arc::new(MemStore::default());
+        let store = Arc::new(GatedStore::default());
+        let gates = Arc::new(Gates::default());
         let executor = Arc::new(FakeExecutor::default());
         let ops = Arc::new(Ops {
             config: config.clone(),
@@ -668,12 +767,14 @@ impl Harness {
             ops,
             builder: Arc::new(FakeBuilder {
                 clock: clock.clone(),
+                gates: gates.clone(),
                 builds: Default::default(),
                 fail: Default::default(),
                 launch: Default::default(),
             }),
             jobs: Arc::new(FakeJobs {
                 clock: clock.clone(),
+                gates: gates.clone(),
                 docker: docker.clone(),
                 targets: targets.clone(),
                 instance: instance.into(),
@@ -682,6 +783,7 @@ impl Harness {
             }),
             iac: Arc::new(FakeIac {
                 clock: clock.clone(),
+                gates: gates.clone(),
                 docker: docker.clone(),
                 state_dir: data.path().join("state"),
                 applies: Default::default(),
@@ -696,6 +798,7 @@ impl Harness {
             docker,
             clock,
             store,
+            gates,
             github,
             executor,
             config,
@@ -763,24 +866,12 @@ impl Harness {
     }
 
     pub async fn send(&self, request: Request<Body>) -> (u16, String) {
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let status = response.status().as_u16();
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        (status, String::from_utf8(body.to_vec()).unwrap())
+        send(self.router.clone(), request).await
     }
 
     /// A tool call over MCP: `Ok(structured result)` or `Err(error text)`.
     pub async fn call(&self, tool: &str, arguments: Value) -> Result<Value, String> {
-        let params = json!({"name": tool, "arguments": arguments});
-        let (status, body) = self.send(mcp(Some(TOKEN), "tools/call", params)).await;
-        assert_eq!(status, 200, "{body}");
-        let result = &rpc_result(&body)["result"];
-        let text = result["content"][0]["text"].as_str().unwrap_or_default();
-        if result["isError"] == true {
-            Err(text.to_owned())
-        } else {
-            Ok(result["structuredContent"].clone())
-        }
+        call(self.router.clone(), tool, arguments).await
     }
 
     pub async fn create(&self, name: &str, overrides: Value) -> Result<Value, String> {
@@ -850,6 +941,28 @@ impl Harness {
     }
 }
 
+pub async fn send(router: Router, request: Request<Body>) -> (u16, String) {
+    let response = router.oneshot(request).await.unwrap();
+    let status = response.status().as_u16();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(body.to_vec()).unwrap())
+}
+
+/// A tool call over MCP on `router`, for a task of its own: `Ok(structured
+/// result)` or `Err(error text)`.
+pub async fn call(router: Router, tool: &str, arguments: Value) -> Result<Value, String> {
+    let params = json!({"name": tool, "arguments": arguments});
+    let (status, body) = send(router, mcp(Some(TOKEN), "tools/call", params)).await;
+    assert_eq!(status, 200, "{body}");
+    let result = &rpc_result(&body)["result"];
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    if result["isError"] == true {
+        Err(text.to_owned())
+    } else {
+        Ok(result["structuredContent"].clone())
+    }
+}
+
 /// The JSON-RPC message of an MCP answer, sent as JSON or as one SSE event.
 pub fn rpc_result(body: &str) -> Value {
     let json = body
@@ -888,4 +1001,21 @@ pub fn mcp(token: Option<&str>, method: &str, params: Value) -> Request<Body> {
 
 pub fn block(value: Value) -> ResultBlock {
     serde_json::from_value(value).unwrap()
+}
+
+/// Ticks the expiry check until the clock reaches `at`, asserting before each
+/// tick that `name` is still at `seq` and nothing else started.
+pub async fn ticks_until(h: &Harness, at: u64, name: &str, seq: u64) {
+    let starts = h.executor.starts().len();
+    while h.now().as_secs() < at {
+        assert_eq!(h.seq(name).await, seq);
+        assert_eq!(h.executor.starts().len(), starts);
+        h.tick().await;
+    }
+}
+
+/// The last event of a seq's events log.
+pub async fn last_event(h: &Harness, name: &str, seq: u64) -> Value {
+    let logs = h.logs(name, seq).await.unwrap();
+    logs["events"].as_array().unwrap().last().unwrap().clone()
 }

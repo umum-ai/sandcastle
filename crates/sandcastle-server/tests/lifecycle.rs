@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{FakeDocker, Harness, INTERVAL, TTL, block, sha};
+use common::{FakeDocker, Harness, INTERVAL, TTL, block, sha, ticks_until};
 use sandcastle_core::{
     providers::Prober,
     staging::{ResultBlock, Status},
@@ -83,7 +83,8 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_hist
     let (history, rest): (Vec<&String>, Vec<&String>) = keys
         .iter()
         .partition(|k| k.starts_with("events/") || k.starts_with("logs/"));
-    assert_eq!(rest, ["journal/demo"]);
+    // the journal and the record of the names holding the staging limit's slots
+    assert_eq!(rest, ["journal/demo", "live"]);
     assert!(history.contains(&&"events/demo/1".to_owned()));
     assert!(history.contains(&&"events/demo/2".to_owned()));
     // builds, apply, migration, probes and destroy each kept their output
@@ -202,17 +203,12 @@ async fn a_failed_iac_destroy_names_what_remains_and_keeps_the_files() {
 }
 
 #[tokio::test]
-async fn an_unknown_or_converging_staging_is_refused_and_nothing_is_written_or_started() {
+async fn an_unknown_staging_is_refused_and_nothing_is_written_or_started() {
     let h = Harness::new();
-    refused(h.destroy("nope").await, "not_found");
-    h.create("demo", json!({})).await.unwrap();
     let before = h.store.dump();
-    refused(h.destroy("demo").await, "busy");
+    refused(h.destroy("nope").await, "not_found");
     assert_eq!(h.store.dump(), before);
-    assert_eq!(h.executor.starts(), [("demo".into(), 1)]);
-    // The refused destroy did not touch it: it goes on to ready.
-    let result = h.run("demo", 1).await;
-    assert_eq!((result.seq, result.status), (1, Status::Ready));
+    assert!(h.executor.starts().is_empty());
 }
 
 #[tokio::test]
@@ -239,7 +235,6 @@ async fn a_destroyed_name_is_created_again_at_the_next_seq() {
     let created = h.now().as_secs();
     let handle = h.create("demo", json!({"web": "feature"})).await.unwrap();
     assert_eq!(handle, json!({"name": "demo", "seq": 3}));
-    refused(h.create("demo", json!({})).await, "already_exists");
     let result = h.run("demo", 3).await;
     assert_eq!((result.seq, result.status), (3, Status::Ready));
     assert_eq!(result.composition["web"].requested, "feature");
@@ -273,17 +268,6 @@ async fn list_answers_the_live_stagings_only() {
         }));
     }
     assert_eq!(h.list().await.unwrap(), json!({"stagings": expected}));
-}
-
-/// Ticks the expiry check until the clock reaches `at`, asserting before each
-/// tick that `name` is still at `seq` and nothing else started.
-async fn ticks_until(h: &Harness, at: u64, name: &str, seq: u64) {
-    let starts = h.executor.starts().len();
-    while h.now().as_secs() < at {
-        assert_eq!(h.seq(name).await, seq);
-        assert_eq!(h.executor.starts().len(), starts);
-        h.tick().await;
-    }
 }
 
 #[tokio::test]
@@ -421,7 +405,7 @@ async fn a_tick_that_loses_the_generation_to_a_destroy_and_re_create_admits_noth
     assert_eq!((destroyed.seq, destroyed.status), (2, Status::Destroyed));
     let recreated = h.now().as_secs();
     h.ready("bb", json!({})).await;
-    release.send(()).unwrap();
+    release.send(Ok(())).unwrap();
     h.clock.until_sleeping(1).await;
 
     assert_eq!(h.seq("aa").await, 2);

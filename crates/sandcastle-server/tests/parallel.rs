@@ -1,0 +1,128 @@
+//! Parallel stagings and the staging limit over MCP (PRD §6.1, §7.4):
+//! different stagings converge at the same time, independently; a create of
+//! a new or destroyed name is refused while `limits.stagings` (3 in the
+//! harness, as on the stand) are live, with nothing written.
+
+mod common;
+
+use common::{Harness, block, call, last_event};
+use sandcastle_core::{providers::Prober, staging::Status};
+use serde_json::{Value, json};
+
+/// The `at` of the first event of `step` with `kind` in a seq's log.
+async fn at(h: &Harness, name: &str, kind: &str, step: &str) -> String {
+    let logs = h.logs(name, 1).await.unwrap();
+    let event = logs["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["event"] == kind && e["step"] == step)
+        .cloned()
+        .unwrap_or_else(|| panic!("no {kind} {step} in {logs}"));
+    event["at"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn two_stagings_converge_interleaved_and_both_reach_ready() {
+    let h = Harness::new();
+    h.create("aa", json!({})).await.unwrap();
+    h.create("bb", json!({"web": "feature"})).await.unwrap();
+    let release = h.gates.hold("apply", "aa");
+    let converge = h.converge();
+    let aa = converge.run("aa", 1);
+    let bb = async {
+        h.gates.entered.notified().await;
+        // aa is held in its apply while bb runs every step of its own
+        let bb = h.run("bb", 1).await;
+        release.send(()).unwrap();
+        bb
+    };
+    let (aa, bb) = tokio::join!(aa, bb);
+    let aa = aa.unwrap();
+    assert_eq!((aa.status, bb.status), (Status::Ready, Status::Ready));
+    assert_eq!(h.executor.starts(), [("aa".into(), 1), ("bb".into(), 1)]);
+    // aa's apply spans bb's build
+    let (aa_from, aa_to) = (
+        at(&h, "aa", "started", "apply").await,
+        at(&h, "aa", "ended", "apply").await,
+    );
+    let bb_build = at(&h, "bb", "started", "build").await;
+    assert!(
+        aa_from <= bb_build && bb_build < aa_to,
+        "{aa_from} {bb_build} {aa_to}"
+    );
+    for staging in [&aa, &bb] {
+        for (svc, url) in &staging.urls {
+            let page = h.targets.get(url).await.unwrap().body;
+            assert!(page.contains(&staging.composition[svc].sha), "{page}");
+        }
+    }
+}
+
+fn limit_refusal(error: &str) {
+    assert!(error.starts_with("staging_limit: "), "{error}");
+    assert!(error.contains("limits.stagings) is 3"), "{error}");
+}
+
+#[tokio::test]
+async fn the_limit_refuses_a_new_or_destroyed_name_writing_nothing_and_admits_an_update() {
+    let h = Harness::new();
+    h.ready("old", json!({})).await;
+    h.destroyed("old").await;
+    h.ready("aa", json!({})).await;
+    *h.builder.fail.lock().unwrap() = Some("no".into());
+    h.create("bb", json!({})).await.unwrap();
+    h.run("bb", 1).await;
+    *h.builder.fail.lock().unwrap() = None;
+    // converging, failed and ready all count
+    h.create("cc", json!({})).await.unwrap();
+
+    let before = h.store.dump();
+    for name in ["dd", "old"] {
+        limit_refusal(&h.create(name, json!({})).await.unwrap_err());
+        assert_eq!(h.store.dump(), before, "{name}");
+    }
+    let old = block(h.get("old").await.unwrap());
+    assert_eq!((old.seq, old.status), (2, Status::Destroyed));
+    assert_eq!(last_event(&h, "old", 2).await["status"], "destroyed");
+    let error = h.get("dd").await.unwrap_err();
+    assert!(error.starts_with("not_found: "), "{error}");
+    let listed = h.list().await.unwrap();
+    let names: Vec<&str> = listed["stagings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["aa", "bb", "cc"]);
+
+    // an update of a live name takes no slot
+    let handle = h.create("aa", json!({"web": "feature"})).await.unwrap();
+    assert_eq!(handle, json!({"name": "aa", "seq": 2}));
+    // once one is destroyed, its slot is free again
+    h.run("aa", 2).await;
+    h.destroyed("aa").await;
+    assert_eq!(h.create("dd", json!({})).await.unwrap()["seq"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_creates_racing_for_the_last_slot_admit_exactly_one() {
+    let h = Harness::new();
+    h.create("aa", json!({})).await.unwrap();
+    h.create("bb", json!({})).await.unwrap();
+    // cc has read the slots and is held at its write of them
+    let release = h.store.hold(|key, _| key == "live");
+    let router = h.router.clone();
+    let cc =
+        tokio::spawn(async move { call(router, "create_staging", json!({"name": "cc"})).await });
+    h.store.entered.notified().await;
+    let dd = h.create("dd", json!({})).await;
+    release.send(()).unwrap();
+    let cc = cc.await.unwrap();
+
+    assert_eq!(dd.unwrap()["seq"], 1);
+    limit_refusal(&cc.unwrap_err());
+    assert!(!h.store.dump().contains_key("journal/cc"));
+    let listed: Value = h.list().await.unwrap();
+    assert_eq!(listed["stagings"].as_array().unwrap().len(), 3);
+}

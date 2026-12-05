@@ -23,7 +23,12 @@ pub struct Tofu {
     pub binary: String,
     /// Holds `<name>.tfstate` of each staging.
     pub state_dir: PathBuf,
-    /// Providers are downloaded once per instance.
+    /// Providers are downloaded once per instance. Parallel executions share
+    /// it: OpenTofu (1.10 and later; 1.13 is pinned) locks the plugin cache
+    /// directory with `flock` around `tofu init`, which its CLI configuration
+    /// documents as concurrency safe on a local filesystem. Everything else a
+    /// run writes is the staging's own: its state file and its module
+    /// directory under `work/<name>/<seq>`.
     pub plugin_cache: PathBuf,
 }
 

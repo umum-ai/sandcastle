@@ -44,7 +44,9 @@ impl Executor for LocalExecutor {
 }
 
 /// Builds with standalone `buildx` against the local Docker daemon and loads
-/// the image there.
+/// the image there. Parallel executions build on the same (default) builder
+/// at once: BuildKit runs concurrent builds and shares its cache between
+/// them, and each build loads its own tag (see [`Buildx::tag`]).
 pub struct Buildx {
     pub launcher: Arc<dyn Launcher>,
     pub binary: String,
