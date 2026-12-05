@@ -51,12 +51,10 @@ impl LocalExecutor {
 impl Executor for LocalExecutor {
     async fn start(&self, name: &str, seq: u64, key: &str) -> anyhow::Result<String> {
         let log = self.logs.join(format!("{name}-{seq}.log"));
-        let pid = self
+        let id = self
             .launcher
             .spawn(&self.command(name, seq, key), &log)
             .await?;
-        // A child that died at once is still a zombie here: its stat is there.
-        let id = process::identity(pid)?;
         let launches = self.logs.join("launches");
         std::fs::create_dir_all(&launches)?;
         // Published whole by a rename: a launcher killed mid-write leaves
@@ -312,7 +310,7 @@ mod tests {
         async fn run(&self, _: &Cmd) -> anyhow::Result<Output> {
             unreachable!()
         }
-        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<u32> {
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
             unreachable!()
         }
     }
@@ -330,7 +328,7 @@ mod tests {
                 stderr: String::new(),
             })
         }
-        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<u32> {
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
             unreachable!()
         }
     }
@@ -408,7 +406,7 @@ mod tests {
                 stderr: "LATE-STDERR\n".into(),
             })
         }
-        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<u32> {
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
             unreachable!()
         }
     }
@@ -505,10 +503,10 @@ mod tests {
                 stderr: String::new(),
             })
         }
-        async fn spawn(&self, cmd: &Cmd, _: &std::path::Path) -> anyhow::Result<u32> {
+        async fn spawn(&self, cmd: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
             let program = cmd.program.display().to_string();
             self.0.lock().unwrap().push(("spawn", program));
-            Ok(std::process::id())
+            process::identity(std::process::id())
         }
     }
 

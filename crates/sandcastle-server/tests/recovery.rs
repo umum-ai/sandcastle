@@ -492,6 +492,36 @@ async fn an_unrecorded_launch_dead_before_the_lease_is_counted_and_replaced_by_s
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_that_dies_logging_a_dead_start_leaves_its_lease_to_the_next_pass() {
+    let mut h = Harness::new();
+    // nobody logged start 1: its launcher died before, its execution too
+    launched_unrecorded(&mut h, "demo").await;
+    h.executor.kill("exec-1");
+    assert_eq!(recovery(&h, "demo", 1).await, Vec::<String>::new());
+    let discard = h.store.hold(|key, value| {
+        key == "events/demo/1" && String::from_utf8_lossy(value).contains("execution_started")
+    });
+    let first = {
+        let ops = h.ops.clone();
+        tokio::spawn(async move { sandcastle_server::reconcile(&ops).await })
+    };
+    h.store.entered.notified().await;
+    drop(discard);
+    first.await.unwrap();
+    // the pass died before replacing the lease: the evidence stays
+    assert_eq!(starts(&h), 1);
+    assert_eq!(journal(&h, "demo")["lease"]["start"], 1);
+    h.restart();
+    pass(&h).await;
+    assert_eq!(starts(&h), 2);
+    assert_eq!(
+        recovery(&h, "demo", 1).await,
+        ["start 1", "dead 1 \"exec-1\"", "start 2"]
+    );
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_start_whose_execution_recorded_itself_and_died_before_logging_it_is_logged_once() {
     let h = Harness::new();
     // the launch is in flight when the execution takes the lease
@@ -699,9 +729,10 @@ async fn a_command_on_a_staging_whose_holder_is_dead_starts_an_execution_at_once
     assert_eq!(handle["seq"], 2);
     assert_eq!(starts(&h), 2);
     assert_eq!(
-        recovery(&h, "demo", 2).await,
-        [format!("dead 1 \"{dead}\""), "start 1".into()]
+        recovery(&h, "demo", 1).await,
+        ["start 1".into(), format!("dead 1 \"{dead}\"")]
     );
+    assert_eq!(recovery(&h, "demo", 2).await, ["start 1"]);
     assert_eq!(
         block(h.wait("demo", 1, 0).await.unwrap()).status,
         Status::Superseded

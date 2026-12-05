@@ -151,7 +151,18 @@ pub fn started(
     start: u32,
     at: &str,
 ) -> Result<(), StoreError> {
-    let what = What::ExecutionStarted { start };
+    once(store, name, seq, What::ExecutionStarted { start }, at)
+}
+
+/// Logs `what` in the log of a seq unless the log has it already: a writer
+/// that may die before its write and be retried logs it once.
+pub fn once(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    what: What,
+    at: &str,
+) -> Result<(), StoreError> {
     let logged = |log: &[Event]| log.iter().any(|e| e.what == what);
     if read(store, name, seq)?.is_some_and(|log| logged(&log.events)) {
         return Ok(());

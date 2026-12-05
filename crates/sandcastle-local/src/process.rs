@@ -62,21 +62,30 @@ impl Launcher for SystemLauncher {
         })
     }
 
-    async fn spawn(&self, cmd: &Cmd, log: &Path) -> anyhow::Result<u32> {
+    async fn spawn(&self, cmd: &Cmd, log: &Path) -> anyhow::Result<String> {
         if let Some(dir) = log.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let log = OpenOptions::new().create(true).append(true).open(log)?;
-        // Dropping the handle leaves the child running; tokio reaps it.
         let child = command(cmd)
             .stdout(log.try_clone()?)
             .stderr(log)
             .spawn()
             .map_err(|e| anyhow::anyhow!("starting {}: {e}", cmd.program.display()))?;
+        // Dropping the handle leaves the child running; tokio reaps it, at
+        // once if it ended already: its id is taken before.
+        spawned(&child)
+    }
+}
+
+/// The id ([`identity`]) of a child this process still holds the handle of:
+/// unreaped, it is there also when it ended already (a zombie).
+fn spawned(child: &tokio::process::Child) -> anyhow::Result<String> {
+    identity(
         child
             .id()
-            .ok_or_else(|| anyhow::anyhow!("{} ended at once", cmd.program.display()))
-    }
+            .ok_or_else(|| anyhow::anyhow!("the child was reaped"))?,
+    )
 }
 
 /// The state and start time (in clock ticks since boot) of process `pid`,
@@ -201,6 +210,24 @@ mod tests {
         drop(child.stdin.take());
         child.wait().unwrap();
         assert_eq!(launched(&key).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_child_that_ended_at_once_has_an_id_and_is_dead() {
+        let child = tokio::process::Command::new("true").spawn().unwrap();
+        let pid = child.id().unwrap();
+        // Wait for its exit without reaping it, as tokio would on a drop.
+        // SAFETY: waitid(2) on our own child, with a zeroed siginfo to fill.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        assert_eq!(waited, 0);
+        let id = spawned(&child).unwrap();
+        assert!(id.starts_with(&format!("{pid}@")));
+        assert!(!alive(&id).unwrap());
+        drop(child);
+        assert!(!alive(&id).unwrap());
     }
 
     #[test]

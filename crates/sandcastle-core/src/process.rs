@@ -82,6 +82,8 @@ pub trait Launcher: Send + Sync {
     /// is killed.
     async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output>;
     /// Starts the command in the background, its output appended to `log`;
-    /// returns its process id. It outlives the process that started it.
-    async fn spawn(&self, cmd: &Cmd, log: &std::path::Path) -> anyhow::Result<u32>;
+    /// returns its id, taken while the launcher still owns the child, so a
+    /// child that ended at once has one too. It outlives the process that
+    /// started it.
+    async fn spawn(&self, cmd: &Cmd, log: &std::path::Path) -> anyhow::Result<String>;
 }

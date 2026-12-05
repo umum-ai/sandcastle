@@ -907,31 +907,21 @@ impl Ops {
                 }
             }
             let at = rfc3339(self.clock.now());
-            let mut log = Vec::new();
-            // A dead execution's start, which whoever recorded it may have
-            // died before logging.
-            let unlogged = ended
-                .as_ref()
-                .filter(|(_, dead)| dead.is_some())
-                .map(|(lease, _)| (lease.seq, lease.start));
+            // A dead execution's start (whoever recorded it may have died
+            // before logging it) and its death are logged in its seq before
+            // its lease is replaced: a pass that dies here leaves the lease,
+            // the evidence, to the next one, which logs what is missing.
+            if let Some((lease, Some(holder))) = &ended {
+                events::started(store, name, lease.seq, lease.start, &at)?;
+                let what = What::DeadHolder {
+                    start: lease.start,
+                    holder: holder.clone(),
+                };
+                events::once(store, name, lease.seq, what, &at)?;
+            }
             let start = match &ended {
-                Some((lease, dead)) => {
-                    if let Some(holder) = dead {
-                        let what = What::DeadHolder {
-                            start: lease.start,
-                            holder: holder.clone(),
-                        };
-                        log.push(Event {
-                            at: at.clone(),
-                            what,
-                        });
-                    }
-                    match lease.seq == seq {
-                        true => lease.start + u32::from(dead.is_some()),
-                        false => 1,
-                    }
-                }
-                None => 1,
+                Some((lease, dead)) if lease.seq == seq => lease.start + u32::from(dead.is_some()),
+                _ => 1,
             };
             if start > MAX_STARTS {
                 let failed = Err(StagingError {
@@ -945,11 +935,7 @@ impl Ops {
                 journal.lease = None;
                 end(&mut journal, &failed);
                 if put(store, name, &journal, generation)? {
-                    if let Some((seq, start)) = unlogged {
-                        events::started(store, name, seq, start, &at)?;
-                    }
-                    log.extend(closing(&failed, &at));
-                    events::append(store, name, seq, &log)?;
+                    events::append(store, name, seq, &closing(&failed, &at))?;
                     return Ok(());
                 }
                 continue;
@@ -966,15 +952,9 @@ impl Ops {
             if !put(store, name, &journal, generation)? {
                 continue;
             }
-            if let Some((seq, start)) = unlogged {
-                events::started(store, name, seq, start, &at)?;
-            }
             // An ended lease's own seq and those admitted after it end here.
             if let Some((lease, _)) = ended.as_ref().filter(|(l, _)| l.seq < seq) {
                 supersede(store, &*self.clock, name, lease.seq, seq)?;
-            }
-            if !log.is_empty() {
-                events::append(store, name, seq, &log)?;
             }
             fault!(self.faults, "after-claim");
             match self.launch(name, &claim).await? {
