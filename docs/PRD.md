@@ -193,10 +193,11 @@ composition:
 digest: 95700604398d
 urls: {web: https://…, api: https://…}
 phases: {resolve: 2, build: 140, apply: 95, migrate: 12, probe: 20}
-builds:                  # per service: the image run (or asset bundle) and where it came from
+builds:                  # per service: the image run (or asset bundle) and the seq of this staging that built it
   api: {digest: sha256:…, built: true, from: {name: api-76, seq: 3}, link: https://…}
-  web: {digest: sha256:…, built: false, from: {name: api-70, seq: 1}, link: https://…,
+  web: {digest: sha256:…, built: false, from: {name: api-76, seq: 1}, link: https://…,
         reference: registry…/assets@sha256:…}   # an asset bundle: its full reference
+                         # from never names another staging (nothing is shared between stagings)
 error: null              # {step, message, excerpt, links} when failed
 approval: null           # {id, components: [{repo, path, diff_url}]} when awaiting_approval
 expires_at: 2026-12-07T10:00:00Z
@@ -303,7 +304,8 @@ Redeliver failed GitHub webhook deliveries from the App's delivery log; resume
 receipts stuck in `received`; start an execution for every journal with
 `desired.seq ≠ observed.seq` and no live lease holder (three starts per seq,
 then `failed`); queue `down` for expired TTLs and closed bases (once); publish
-unpublished replies; sweep unreferenced artifacts older than twice the TTL.
+unpublished replies; remove everything a destroyed staging built (at once);
+sweep a live staging's unreferenced artifacts older than twice the TTL.
 
 ## 8. Cloud adapter
 
@@ -314,7 +316,7 @@ The core depends only on these traits; an adapter implements all of them.
 | `Store` | get / put-if-generation / create-if-absent / list / delete | Cloud Storage (generation preconditions) | filesystem with atomic rename + lock file |
 | `Executor` | start a converge execution with args; liveness; terminal state | Cloud Run job executions | child processes |
 | `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit, registry cache) | standalone `buildx` against the local Docker daemon |
-| `Registry` | push an artifact tagged with its attempt; find an attempt's digest by its tag; pull by digest into a directory; artifact exists by digest and delete (with their sweeping, roadmap 10b) | Artifact Registry | the stand's OCI registry container (`registry:3.0.0`), plain HTTP without authentication, through `oci-client` |
+| `Registry` | in a repository per staging incarnation: push an artifact tagged with its attempt; find an attempt's digest by its tag; pull by digest into a directory; artifact exists by digest; delete an artifact with its tags and blobs, the stored bytes no other artifact uses included | Artifact Registry | the stand's OCI registry container (`registry:3.0.0`), plain HTTP without authentication, through `oci-client` |
 | `Secrets` | read a named secret | Secret Manager | env file |
 | `StateBackend` | backend config for a state prefix; read lock (id, generation); release lock by generation | `gcs` backend | `local` backend |
 | `Identity` | short-lived credentials for the IaC run and the builder | metadata server / ADC | none |
@@ -361,18 +363,20 @@ works through the same runner; it is supported, not maintained.
 - Key = hash of the build context's tree (its git tree, or the fetched files:
   paths, contents, exec bit), the Dockerfile, the target, the
   build arguments (after `{name}` templating), the output kind and the builder
-  version. Floating base-image tags are accepted drift.
+  version, within the staging's incarnation (its name from a create to its
+  destroy): nothing is reused across stagings or by a name created again.
+  Floating base-image tags are accepted drift.
 - A hit is only a `builds/<key>` entry written by the executor; registry tags are
-  never trusted.
+  never trusted. An update reuses what earlier seqs of its incarnation built.
 - A miss is claimed with create-if-absent on `builds/<key>`; the claimant submits
   one build tagged with its attempt id; others needing the key wait for it. A
   lost submit response is recovered by the tag.
 - The commit SHA reaches services at runtime (module input `refs`), never as a
-  build argument, so identical contents build once.
+  build argument, so identical contents build once per staging.
 - Asset bundles: a Dockerfile stage exported with `--output type=local` and pushed
   as an OCI artifact (an empty config, one gzipped tar of the files, artifact
   type `application/vnd.sandcastle.assets.v1`) to the instance's repository,
-  tagged with its attempt id; the index entry holds its digest, and a lost
+  in the staging incarnation's repository, tagged with its attempt id; the index entry holds its digest, and a lost
   submit is recovered by the tag in the registry. A push that fails is asked
   of the registry by that tag at once (a registry commits the manifest and
   its tag before it answers): found, the push counts as done; absent, the key
@@ -381,8 +385,11 @@ works through the same runner; it is supported, not maintained.
   a local directory before every apply, destroy and replay; a failed push or
   pull fails its step naming the digest and the registry. The events name the
   push and the pull by full reference (`<registry>/<repository>@<digest>`).
-- One shared build cache for all stagings: one trust domain, accepted; staging
-  artifacts are never promoted.
+- Stagings are isolated: each builds its own images and asset bundles, and a
+  destroyed staging takes them with it (images, asset artifacts with the
+  registry's stored bytes, build index entries, bundles; its events and logs
+  stay). Only the builder's layer cache is shared: one trust domain,
+  accepted. Staging artifacts are never promoted.
 
 ### 9.4 Bundles
 
@@ -390,7 +397,8 @@ A bundle is exactly the files of the approved components, the tfvars (image and
 asset digests), and the IaC binary and version. Assets are referenced by digest
 and pulled again when needed. A bundle never depends on a branch still existing;
 destroy runs with the binary version the staging was created with. Retained
-bundles and live journals pin their artifacts against the sweeper.
+bundles and live journals pin their artifacts against the sweeper; a
+destroyed staging's bundles go with it.
 
 ## 10. Failure and restart behaviour
 

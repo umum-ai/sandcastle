@@ -20,11 +20,24 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   the execution and released in its terminal write), which reads the journal
   between steps and converges the newest seq; older ones end superseded.
   Different stagings converge in parallel, at most `limits.stagings` live.
+- Nothing is shared between stagings. A staging's incarnation is its name from
+  a create to the destroy that ends it, named by the name and the seq of that
+  create (the journal keeps seqs through a destroy, so a name created again is
+  a new incarnation). Everything a build makes or the staging applies belongs
+  to one incarnation and is reused only by it: its `builds/` entries, the
+  image tags issued for its builds, its asset artifacts (in a registry
+  repository of its own) and its `bundles/`. Another staging, or the same
+  name created again, never hits them, even with identical inputs, and its
+  removal never reaches what another incarnation made: an image ID two
+  incarnations built alike goes only with its last tag, and stored bytes two
+  artifacts share go only with the last artifact that uses them.
 - Builds are keyed (PRD §9.3): an image's key hashes its build inputs (the
   context's contents, Dockerfile, target, templated args, output kind, builder
-  version), never the commit SHA. Only a `builds/<key>` entry an execution
-  wrote after a successful build is a hit; a miss is claimed create-if-absent
-  and built once, others needing the key wait for it; a failed or abandoned
+  version), never the commit SHA, within its incarnation. Only a `builds/`
+  entry of the same incarnation that an execution wrote after a successful
+  build is a hit (an update reuses what an earlier seq of it built: `from`
+  names that seq); a miss is claimed create-if-absent and built once, others
+  of the incarnation needing the key wait for it; a failed or abandoned
   claim does not block the key, a live one is never taken over. The stack
   runs each image by its digest, never by a reusable tag.
 - A service whose build has `output: assets` (and a `target`) is built into an
@@ -32,8 +45,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   type=local` and pushed as an OCI artifact to the instance's `Registry`
   (PRD §8; on the local adapter a registry container of the stand, spoken to
   with `oci-client` over plain HTTP at `cloud.local.registry`, by every
-  execution whoever launched it), in the instance's repository
-  (`sandcastle/<instance>-i/assets`), addressed by its digest. It goes
+  execution whoever launched it), in a repository of its incarnation
+  under the instance's (`sandcastle/<instance>-i/…`), addressed by its digest. It goes
   through the same index, claims, waiters, attempt tag and recovery as an
   image (the push is tagged with the attempt, and a claim taken from a dead
   execution finds its artifact by that tag in the registry, as a failed push
@@ -53,7 +66,7 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   (PRD §9.4): the stack's files exactly as applied, the inputs (name, refs,
   images by digest or ID, assets), the IaC environment of the apply and the
   IaC binary's name and version;
-  identical content is one digest, stored once. The journal references its
+  identical content is one digest, stored once per incarnation. The journal references its
   bundles by digest (the pending one, the last good one, earlier ones whose
   state still holds resources). Destroy, expiry and the replay of a dead
   apply run from the stored bundle with the IaC binary and version it names
@@ -61,11 +74,15 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   that seq's pending bundle without building again); a binary or version not
   available locally fails, naming the version.
 - The sweeper is the last part of every reconciler pass (`serve`'s loop and
-  `sandcastle reconcile` alike). It removes an artifact once it has been
-  unreferenced for more than twice `limits.ttl`: an image (by ID) with the
+  `sandcastle reconcile` alike). It removes what a live incarnation made and
+  no longer references (an update moved past it) once it has been
+  unreferenced for more than twice `limits.ttl`; a destroyed incarnation's
+  artifacts it removes at once (below, removal with the staging). Every
+  sweep record, hold, mark and removal is of one incarnation; only a holder
+  of that incarnation meets it. It removes: an image (by ID) with the
   tags Sandcastle issued for it, the `builds/<key>` entries naming that ID,
-  a `bundles/<digest>`, an asset artifact (by digest, deleted from this
-  instance's registry repository) with the `builds/<key>` entries naming
+  a `bundles/` entry, an asset artifact (by digest, deleted from its
+  incarnation's registry repository with its blobs) with the `builds/<key>` entries naming
   that digest. Only a staging that is not
   destroyed references anything: the bundles its journal lists (pending, last good, earlier ones
   whose state still holds resources), the images and assets those bundles
@@ -78,7 +95,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   destroy through the creates after it, so a recreated name does not revive
   older holds). A destroyed staging references nothing; a
   failed one that is not destroyed still does (its TTL destroys it). The
-  sweep record is per image ID, per bundle digest and per asset digest (keys encoded to what
+  sweep record is per incarnation and, in it, per image ID, per bundle
+  digest and per asset digest (keys encoded to what
   every Store accepts) and keeps the holds, the last holder and the time the
   artifact was first seen unreferenced, so a restart of `serve` keeps it and
   `serve` and `sandcastle reconcile` agree on it; a hold clears that time.
@@ -110,7 +128,7 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   An asset is removed differently, because a registry deletes a manifest by
   digest, unconditionally and with all its tags, and a rebuild of the same
   contents pushes the same digest. Only a digest with an asset sweep record
-  is a candidate, and only in this instance's repository; nothing in the
+  is a candidate, and only in its incarnation's repository; nothing in the
   registry is listed or deleted otherwise. Assets are swept after bundles
   in a pass, and an asset that a `bundles/<digest>` still in the Store
   names is not marked (a pass that cannot read every stored bundle marks no
@@ -148,7 +166,7 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   record is gone. A build pushes before it takes its hold, so a build that
   waited out a removal holds a record made anew. Every hold of an asset is
   followed by a check that the digest is in the registry (the `Registry`'s
-  presence check by digest, in this instance's repository), before the
+  presence check by digest, in its incarnation's repository), before the
   holder writes its `builds/<key>` entry or its journal: a build that finds
   it absent pushes its export again (and checks again), a hit, a waiter or a recovered attempt (none has an export) takes
   it as a miss and builds, and a replay (which holds the record its pending
@@ -168,9 +186,37 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   seq): `sandcastle reconcile` prints it (and counts it as something done),
   `serve` logs it, and nothing else of its passes. Not swept: the
   build cache, containers (destroy removes them), images Sandcastle has no
-  record of issuing (those of failed or abandoned builds), other instances'
-  images, registry content Sandcastle has no asset record of, the
-  registry's blob storage (its own garbage collection), events and logs.
+  record of issuing, other instances' images, registry content Sandcastle
+  did not push (including blobs no artifact of it uses), events and logs.
+- Removal with the staging: when a seq ends `destroyed` (a destroy command
+  or TTL expiry), everything of that incarnation's build is removed: the
+  image tags issued for its builds (indexed or not: a claim's attempt tag
+  too), its asset artifacts (manifest, tags and blobs in its repository,
+  and the registry's stored bytes no other artifact uses), its `builds/`
+  entries in every state, its sweep records and its `bundles/`, without the
+  sweeper's wait. It runs in the reconciler passes (the first one after the
+  destroy at the latest), with the same marks, conditional deletes and
+  take-over of a dead remover as the sweeper, so a crash at any point is
+  finished by a later pass and overlapping passes remove each thing once.
+  What remains to remove is found in the Store by the incarnation, never in
+  its journal (a destroy clears the journal's bundles): a record is deleted
+  only after what it names is gone. A seq that does not end `destroyed` (a
+  destroy that names remnants, a failed staging) removes nothing; its
+  bundles are needed again. Events and logs stay. Each removal is one line
+  naming what was removed and the incarnation (name and seq), on the same
+  channel as the sweeper's.
+- The registry's stored bytes: a manifest delete leaves its blobs, so a
+  removal also deletes the artifact's blobs by digest in its repository
+  (where another incarnation's artifact has the same blob, its own
+  repository keeps it) and then has the bytes nothing uses any more
+  reclaimed: by the registry itself where it does that (Artifact Registry),
+  on the local adapter by the registry's garbage collection run in the
+  stand's registry container (`cloud.local`), which is not safe during a
+  push. Every asset push of the instance on that host holds a shared lock
+  from its first upload to its manifest, and a collection holds it
+  exclusive; the operating system releases the lock of a process that dies,
+  so no crash leaves it held. A removal's step of collection is resumable
+  like its others and may run more than once.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new
