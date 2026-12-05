@@ -13,7 +13,16 @@ infrastructure roots.
 
 ## Owner's decisions
 
-None yet.
+- 2026-12-04: the agent choices reported with milestones 2 and 3 stand.
+- 2026-12-04: masking secrets in logs and tool output is a nice-to-have, not
+  required; plan it when it is cheap, not before the features of the goal.
+- 2026-12-04: once a staging is destroyed, its logs and run history may be
+  wiped. Keeping them (as now) is allowed too; nothing has to change for it.
+- 2026-12-04: authentication of the links to full output is a matter of the
+  deployed instance, not a mandatory function: if easy, an optional simple
+  password check, disabled by default. Until then links stay capability URLs.
+- 2026-12-04: the Google Cloud project `fixmate-r0` may be used for
+  experiments and the paid contract tests through `gcloud`.
 
 ## Done
 
@@ -51,26 +60,46 @@ None yet.
    - the reviewers' note that the GitHub workflow bypasses `scripts/ci.sh` is
      stale: the workflow has run `./scripts/ci.sh` since `86467da`.
 
+3. **Failures over MCP** (QA 16 of 17: did not pass; merged). Migration jobs
+   the stack declares, run in order after the apply; the events log
+   `events/<name>/<seq>` and MCP `get_staging_logs`; full output of every tool
+   run kept and served read-only at `/logs/<name>/<seq>/<id>` as capability
+   URLs; a failing build, apply, migration and probe (and a failed executor
+   launch) each come back with step, message, an excerpt within 40 lines and
+   4 KiB, and links; a failed staging keeps the URLs its apply gave. Left
+   open: criterion 17, a staging expiring on its own on the stand, was never
+   observed — the stand ran with the default 72 h TTL and 5 min interval; the
+   acceptance tests of expiry pass. Learned:
+   - a check that waits on a TTL needs the stand started with a short one
+     (`SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s` for `stack-up`, which
+     prints the values in effect; a running stand keeps its values): the
+     task says so whenever QA must see expiry;
+   - output links are `/logs/<name>/<seq>/<id>`, each migration job is its own
+     timed step, a failed launch is a timed `start` step, a shortened probe
+     excerpt keeps the start of the body.
+
 ## Ahead
 
-3. Failures over MCP: migrations, the events log and `get_staging_logs`; a failing
-   build, apply, migration and probe come back with step, excerpt and links.
-4. Admission and concurrency: receipts, idempotency keys, seq and watermark,
-   supersession, parallel stagings and limits.
-5. Crash recovery: leases, the reconciler, three starts per seq, fault-injection
-   points, automatic release of a dead execution's state lock.
+4. Admission and concurrency, and live expiry on the stand (closes 3):
+   receipts and request ids, update of a live staging with supersession
+   (latest wins), parallel stagings and the staging limit.
+5. Crash recovery: leases with dead holders, the reconciler, three starts per
+   seq, fault-injection points, automatic release of a dead execution's state
+   lock.
 6. Builds: build keys and index, claims, build only what changed, asset bundles
    through the local OCI registry.
 7. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
-   protected resource metadata, re-check against `allow`.
+   protected resource metadata, re-check against `allow`; the optional
+   password on output links. Open: does the owner's "auth is optional" reach
+   past the output links to the MCP/REST authentication of §11.2?
 8. REST and the CLI (`login` included) over the same core operations.
 9. Trust and approvals: component digests, `awaiting_approval`, `approve`,
    config from the control repository with `approve-config`, `validate`.
 10. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
-    fork), webhook redelivery.
+    fork), the watermark against redelivered old commands, webhook redelivery.
 11. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
-12. Google Cloud adapter, `bootstrap/gcp` and the example stack. Open: a GCP
-    project for the paid contract tests (`SANDCASTLE_GCP_TEST_PROJECT`).
+12. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
+    against the project `fixmate-r0`.
 13. Long-lived infrastructure roots (§14).
 14. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
