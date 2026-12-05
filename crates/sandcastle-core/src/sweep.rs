@@ -676,7 +676,7 @@ impl Sweeper<'_> {
         }
         let mut manifests = false;
         for key in store.list(&format!("{}{inc}/", builds::BUILDS))? {
-            if let Err(e) = self.remove_entry(inc, &key, &whose, done).await {
+            if let Err(e) = self.remove_entry(of, &key, &whose, done).await {
                 // an asset claim's manifest may be left: its blobs wait
                 manifests = true;
                 eprintln!("removing {key}: {e:#}; a later pass tries again");
@@ -714,10 +714,11 @@ impl Sweeper<'_> {
     /// pass wins its delete. A claim is first rewritten `Removing`, naming
     /// what its attempt made (nothing while the attempt still runs: it
     /// stays), so that the pass that wins the delete names it; then that
-    /// goes (an image's tag, an asset's manifest), then the entry.
+    /// goes (an image's tag; an asset's manifest, through its record), then
+    /// the entry.
     async fn remove_entry(
         &self,
-        inc: &str,
+        of: &Of<'_>,
         key: &str,
         whose: &str,
         done: &mut Vec<String>,
@@ -732,7 +733,7 @@ impl Sweeper<'_> {
                 Entry::Claimed {
                     attempt, output, ..
                 } => {
-                    let Some(gone) = self.made(inc, &attempt, output).await? else {
+                    let Some(gone) = self.made(of.inc, &attempt, output).await? else {
                         return Ok(());
                     };
                     let removing = Entry::Removing {
@@ -751,16 +752,15 @@ impl Sweeper<'_> {
                     let claim = format!("{key} (claim of attempt {attempt}");
                     match (output, gone) {
                         (_, None) => format!("{claim})"),
-                        (Output::Image, Some(tag)) => {
-                            self.images.untag(&tag).await?;
+                        // named only when this pass untagged it: an image
+                        // record that issued it may have removed it first
+                        (Output::Image, Some(tag)) if self.images.untag(&tag).await? => {
                             format!("{claim}; untagged {tag})")
                         }
+                        (Output::Image, Some(_)) => format!("{claim})"),
                         (Output::Assets, Some(digest)) => {
-                            let deleted =
-                                answered(self.clock, self.registry.delete(inc, &digest)).await;
-                            deleted.ok_or_else(no_answer)??;
-                            let reference = self.registry.reference(inc, &digest);
-                            format!("{claim}; deleted {reference})")
+                            self.hand_over(of, &digest, done).await?;
+                            format!("{claim})")
                         }
                     }
                 }
@@ -771,6 +771,41 @@ impl Sweeper<'_> {
             }
             return Ok(());
         }
+    }
+
+    /// The manifest `digest` a claim's attempt pushed is removed through its
+    /// asset record, the one removal of a digest, so that passes that
+    /// overlap name it once: a record already there removes it; else one is
+    /// made *deleting* by this pass, and the manifest is deleted through it
+    /// ([`Sweeper::asset`]), or, already gone (a record removed it since the
+    /// claim found it, and named it), the record goes without a line.
+    async fn hand_over(
+        &self,
+        of: &Of<'_>,
+        digest: &str,
+        done: &mut Vec<String>,
+    ) -> anyhow::Result<()> {
+        let key = asset_key(of.inc, digest);
+        let record = Record {
+            artifact: digest.into(),
+            // at 0: no mark is written at generation 0, so it names this one
+            removing: Some(Removal::default()),
+            deleting: Some(Deleting {
+                by: self.me.into(),
+                at: self.clock.now(),
+                unanswered: None,
+            }),
+            ..Record::default()
+        };
+        let Some(generation) = put_at(self.store, &key, &record, 0)? else {
+            return Ok(());
+        };
+        let there = answered(self.clock, self.registry.contains(of.inc, digest)).await;
+        if !there.ok_or_else(no_answer)?? {
+            delete(self.store, &key, generation)?;
+            return Ok(());
+        }
+        self.asset(&key, of, None, &mut None, done).await
     }
 
     /// What the claimed attempt `attempt` made: an image's tag, an asset

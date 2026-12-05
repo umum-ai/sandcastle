@@ -12,8 +12,8 @@ mod common;
 use std::{collections::BTreeSet, sync::Arc};
 
 use common::{
-    FakeDocker, Harness, INTERVAL, PushError, REGISTRY, TTL, assets_config, block, empty_config,
-    sha,
+    Call, FakeDocker, Harness, INTERVAL, PushError, REGISTRY, TTL, assets_config, block,
+    empty_config, sha,
 };
 use sandcastle_core::{
     builds::{self, Entry},
@@ -421,12 +421,21 @@ async fn an_asset_pushed_before_its_hold_by_a_dead_execution_goes_with_its_destr
         assert!(!h.registry.has_blob("aa-1", blob));
     }
     assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
-    let deleted = format!(
-        "(claim of attempt {attempt}; deleted {})",
-        reference("aa-1", &digest)
-    );
-    let claim = lines.iter().filter(|l| l.contains(&deleted));
-    assert_eq!(claim.count(), 1, "{lines:#?}");
+    named_once(&lines, &digest, &attempt);
+}
+
+/// Of `lines`, one names the manifest `digest` of `aa-1` (its record's
+/// removal) and one the claim of `attempt` that pushed it; no line twice.
+fn named_once(lines: &[String], digest: &str, attempt: &str) {
+    let reference = reference("aa-1", digest);
+    let named: Vec<_> = lines.iter().filter(|l| l.contains(&reference)).collect();
+    let asset = format!("removed asset {reference}{}", tail("aa", 1));
+    assert_eq!(named, [&asset], "{lines:#?}");
+    let claim = format!(" (claim of attempt {attempt}){}", tail("aa", 1));
+    let claims = lines.iter().filter(|l| l.ends_with(&claim));
+    assert_eq!(claims.count(), 1, "{lines:#?}");
+    let once: BTreeSet<_> = lines.iter().collect();
+    assert_eq!(once.len(), lines.len(), "{lines:#?}");
 }
 
 #[tokio::test]
@@ -616,13 +625,39 @@ async fn overlapping_passes_name_an_unheld_assets_manifest_once() {
     let mut lines = removed(&a.await.unwrap());
     lines.extend(b);
     assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
-    let deleted = format!(
-        "(claim of attempt {attempt}; deleted {}){}",
-        reference("aa-1", &digest),
-        tail("aa", 1)
-    );
-    let named = lines.iter().filter(|l| l.ends_with(&deleted));
-    assert_eq!(named.count(), 1, "{lines:#?}");
-    let once: BTreeSet<_> = lines.iter().collect();
-    assert_eq!(once.len(), lines.len(), "{lines:#?}");
+    named_once(&lines, &digest, &attempt);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_passes_name_once_a_manifest_a_claim_pushed_again_over_a_built_asset() {
+    let h = harness();
+    let first = h.ready("aa", json!({})).await;
+    let digest = first.builds["site"].digest.clone();
+    let blobs = h.registry.blobs_of("aa-1", &digest);
+    // a file the stage does not copy: a new key, the same contents
+    let mut tree = h.github.tree(&sha("site-main"));
+    tree.insert("README.md".into(), ("not copied\n".into(), false));
+    h.github
+        .set_commit("demo/site", "extra", &sha("site-extra"), tree);
+    let handle = h.create("aa", json!({"site": "extra"})).await.unwrap();
+    h.crash_at("mid-push", "aa", handle["seq"].as_u64().unwrap())
+        .await;
+    let (_, attempt) = claim(&h, "aa-1");
+    assert_eq!(h.registry.tagged("aa-1", &attempt).as_ref(), Some(&digest));
+    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
+    // A, the record's remover, pauses at its registry delete; B takes up
+    // the claim of the same manifest; A, let go, finishes it
+    let release = h.registry.pause(Call::Delete);
+    let (_, a) = spawn_pass(&h);
+    h.registry.trapped.notified().await;
+    let b = removed(&sandcastle_server::reconcile(&h.new_ops()).await);
+    release.send(()).unwrap();
+    let mut lines = removed(&a.await.unwrap());
+    lines.extend(b);
+    assert!(!h.registry.holds("aa-1", &digest));
+    for blob in &blobs {
+        assert!(!h.registry.has_blob("aa-1", blob), "{blob}");
+    }
+    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
+    named_once(&lines, &digest, &attempt);
 }

@@ -212,8 +212,13 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   only after what it names is gone. A pass lists the incarnations in the
   Store before it reads the journals, so one created meanwhile is never
   taken for destroyed. A claim's entry is first rewritten to name what its
-  attempt made (its tag, or its asset's digest), so the pass that wins the
-  entry's delete names it in its line. A build whose output cannot be
+  attempt made (its tag, or its asset's digest), so every pass that takes
+  it up removes the same thing; the pass that untags the tag names it in
+  the claim's line. An asset's digest goes to its sweep record, the one
+  removal of a manifest: a record already there removes it, else one is
+  made *deleting* by the pass (dropped without a line when the manifest is
+  already gone), so the asset is named once even when a claim pushed the
+  same digest an indexed build did. A build whose output cannot be
   recorded keeps its claim, so its tag is settled by a takeover or by the
   removal. A seq that does not end `destroyed` (a
   destroy that names remnants, a failed staging) removes nothing; its
