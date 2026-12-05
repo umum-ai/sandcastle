@@ -27,6 +27,17 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   and built once, others needing the key wait for it; a failed or abandoned
   claim does not block the key, a live one is never taken over. The stack
   runs each image by its digest, never by a reusable tag.
+- A service whose build has `output: assets` (and a `target`) is built into an
+  asset bundle (PRD §9.3): the stage's files exported with `--output
+  type=local` and pushed as an OCI artifact to the instance's `Registry`
+  (PRD §8; on the local adapter a registry container of the stand), addressed
+  by its digest. It goes through the same index, claims, waiters, attempt tag
+  and recovery as an image; the output kind is part of the key. Before an
+  apply, a destroy or the replay of a dead apply, each asset is pulled by
+  digest into a local directory, which the stack gets as `assets{svc}`; the
+  bundle records the digest, never the path, so destroy and replay pull again
+  and fetch nothing from GitHub. A failed push or pull fails its step naming
+  the digest and the registry.
 - Every apply first writes its bundle to the Store as `bundles/<digest>`
   (PRD §9.4): the stack's files exactly as applied, the inputs (name, refs,
   images by digest or ID, assets), the IaC environment of the apply and the
@@ -42,7 +53,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   `sandcastle reconcile` alike). It removes an artifact once it has been
   unreferenced for more than twice `limits.ttl`: an image (by ID) with the
   tags Sandcastle issued for it, the `builds/<key>` entries naming that ID,
-  a `bundles/<digest>`. Only a staging that is not destroyed references
+  a `bundles/<digest>`, an asset artifact (by digest, deleted from the
+  `Registry`) with the `builds/<key>` entries naming it. An asset is pinned by
+  the bundles that name it and held like an image, by the same records, holds,
+  marks and generations. Only a staging that is not destroyed references
   anything: the bundles its journal lists (pending, last good, earlier ones
   whose state still holds resources), the images those bundles name, and
   every artifact it holds. Every path that gives an artifact to a journal (a
@@ -110,8 +124,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   `limits.ttl` 2m, `limits.expiry_interval` 30s and `limits.stagings` 3
   (`SANDCASTLE_TTL`, `SANDCASTLE_EXPIRY_INTERVAL`, `SANDCASTLE_STAGINGS`); the
   script's own defaults are 72h, 5m and 6.
-  When the stand exists and only `serve` died, `stack-up` starts `serve`
-  again on the same address with the same config and token, keeping the data
-  and the running stagings.
+  `stack-up` also starts the stand's registry container for its `EPIC_ID`
+  and prints its address; `stack-down` removes it. When the stand exists and
+  only `serve` died, `stack-up` starts `serve` again on the same address with
+  the same config and token, keeping the data, the registry's content, the
+  running stagings and the earlier lines of `serve`'s log.
 - The `ci` script of `t3.json` runs fmt, clippy with warnings denied and the
   tests, within the budget of time; the GitHub workflow runs the same.
