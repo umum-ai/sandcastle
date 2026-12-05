@@ -602,8 +602,7 @@ impl Ops {
 
     /// Settles every receipt still `received` that no admitter holds: the
     /// pass at the start of `serve` and on each tick.
-    async fn resume(&self, by: &str) -> Result<Vec<String>, OpError> {
-        let mut done = Vec::new();
+    async fn resume(&self, by: &str, done: &mut Vec<String>) -> Result<(), OpError> {
         // shortcut: reads every receipt on each pass; index the received
         // ones once an instance keeps many thousands of receipts.
         for key in self.store.list(RECEIPTS)? {
@@ -627,7 +626,7 @@ impl Ops {
                 Err(e) => eprintln!("receipt {id}: {e}"),
             }
         }
-        Ok(done)
+        Ok(())
     }
 
     /// Resolves every ref to a SHA once and records the staging at its next
@@ -1221,26 +1220,23 @@ impl Ops {
     /// `expires_at`. A part that fails is reported on stderr and the pass
     /// goes on. The starts it launches name `by` (`serve`, `sandcastle
     /// reconcile`) as their launcher; it returns one line per thing it did,
-    /// none when it found nothing to do.
+    /// none when it found nothing to do. Each part adds its lines to the
+    /// pass's as it acts, so that an error later in the pass loses none.
     pub async fn reconcile(&self, by: &str) -> Vec<String> {
         let mut done = Vec::new();
-        match self.resume(by).await {
-            Ok(lines) => done.extend(lines),
-            Err(e) => eprintln!("receipts: {e}"),
+        if let Err(e) = self.resume(by, &mut done).await {
+            eprintln!("receipts: {e}");
         }
-        match self.recover(by).await {
-            Ok(lines) => done.extend(lines),
-            Err(e) => eprintln!("recovery: {e}"),
+        if let Err(e) = self.recover(by, &mut done).await {
+            eprintln!("recovery: {e}");
         }
-        match self.expire(by).await {
-            Ok(lines) => done.extend(lines),
-            Err(e) => eprintln!("expiry check: {e}"),
+        if let Err(e) = self.expire(by, &mut done).await {
+            eprintln!("expiry check: {e}");
         }
         done
     }
 
-    async fn recover(&self, by: &str) -> Result<Vec<String>, OpError> {
-        let mut done = Vec::new();
+    async fn recover(&self, by: &str, done: &mut Vec<String>) -> Result<(), OpError> {
         for key in self.store.list(JOURNALS)? {
             let name = &key[JOURNALS.len()..];
             match self.ensure(name, by).await {
@@ -1252,11 +1248,10 @@ impl Ops {
         if !freed.is_empty() {
             done.push(format!("returned the reservations of {}", freed.join(", ")));
         }
-        Ok(done)
+        Ok(())
     }
 
-    async fn expire(&self, by: &str) -> Result<Vec<String>, OpError> {
-        let mut done = Vec::new();
+    async fn expire(&self, by: &str, done: &mut Vec<String>) -> Result<(), OpError> {
         let now = self.clock.now();
         let mut due = Vec::new();
         for key in self.store.list(JOURNALS)? {
@@ -1286,7 +1281,7 @@ impl Ops {
                 (generation, journal) = again;
             }
         }
-        Ok(done)
+        Ok(())
     }
 
     async fn default_branch(&self, repo: &str) -> Result<String, OpError> {

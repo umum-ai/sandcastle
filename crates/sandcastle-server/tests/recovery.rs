@@ -824,6 +824,32 @@ async fn the_reconcile_command_reports_its_launch_when_logging_the_start_fails()
     assert_eq!(launchers(&h, "demo", 1).await[1], "sandcastle reconcile");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_reconcile_command_reports_its_launch_when_a_later_part_of_its_pass_fails() {
+    let h = Harness::new();
+    h.ready("aa", json!({})).await;
+    h.create("demo", json!({})).await.unwrap();
+    let dead = h.crash_at("after-lease", "demo", 1).await;
+    // aa's reservation is left for the pass's sweep to return
+    h.destroyed("aa").await;
+    assert_eq!(slots(&h), ["aa", "demo"]);
+    // the sweep's write, after the launch of demo's start 2, fails
+    let discard = h.store.hold(|key, _| key == "live");
+    let ops = h.new_ops();
+    let pass = tokio::spawn(async move { sandcastle_server::reconcile(&ops).await });
+    h.store.entered.notified().await;
+    drop(discard);
+    assert_eq!(
+        pass.await.unwrap(),
+        [format!(
+            "demo seq 1: holder {dead} of start 1 is dead; launched start 2"
+        )]
+    );
+    let demo = h.executor.starts().into_iter().filter(|(n, _)| n == "demo");
+    assert_eq!(demo.count(), 2);
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+}
+
 #[tokio::test]
 async fn a_start_launched_by_serve_s_pass_names_serve() {
     let h = Harness::new();
