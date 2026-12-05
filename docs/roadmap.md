@@ -72,12 +72,14 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
     upstream through the fake, single-use PKCE codes, the stand's demo flow
     — passed QA (25/25). Client ID Metadata Documents and refresh tokens
     left out: milestone 16.
+16. The browser flow part 2: Client ID Metadata Document clients, rotating
+    refresh tokens in the Store — passed QA (22/22), issue #60.
 
 ## What still holds
 
-- Only `root`: one repository. The loop tends to run raw Cargo, not
-  `./scripts/ci.sh`; the architect runs it at merge (at `d0c4800`: 402 tests in
-  85 s with the build after the merge, budget 300 s).
+- Only `root`: one repository. The loop and its reviews tend to run raw
+  Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
+  the architect runs it at merge (at `57ac457`: 427 tests in 42 s with a warm build, budget 300 s).
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`, but no
@@ -90,8 +92,9 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   keeps its values. A task that needs QA to see expiry says so.
 - Published ports are reached as `host.docker.internal`
   (`SANDCASTLE_PUBLISH_HOST` overrides).
-- Errors over MCP are a code prefixed to the message text; structured codes
-  come with REST (17). A refusal carries no request id.
+- Errors over MCP are a code prefixed to the message text (`OpError` codes of
+  `sandcastle-core::ops`); structured codes come with REST (17). A refusal
+  carries no request id. No surface takes a basis yet (21).
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
 - A double crash (launcher and child before either records the child) can
@@ -113,17 +116,16 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   ones never presented stay in the Store. Pending authorizations and codes
   live in `serve`'s memory: a restart loses them. A client's metadata
   document is fetched at every `/authorize`, uncached, from any address its
-  URL resolves to (no filtering of private addresses). A repeated
+  URL resolves to (no filtering of private addresses). The consent page
+  shows a document's host without its port. A repeated
   `stack-up` prints its saved token, which may have expired.
 - The demo templates `{name}` into the asset's build argument: reuse shows
   on an update or a same-name recreation only.
 
 ## Ahead
 
-Forecast on 2026-12-06: about ten milestones (16 to 25), more if some split.
+Forecast on 2026-12-06: about nine milestones (17 to 25), more if some split.
 
-16. The browser flow part 2: clients by Client ID Metadata Document and
-    rotating refresh tokens.
 17. REST over the core operations with structured error codes and
     `Idempotency-Key`; the optional password on output links.
 18. The CLI over REST: the commands of §6.4 built so far, `login` (browser
