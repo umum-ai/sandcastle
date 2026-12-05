@@ -24,12 +24,13 @@ set -euo pipefail
 umask 077 # the token is in config.yaml and stack.env
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 check_limits
+anchor_tools # the caller's relative paths, before the cd
 cd "$ROOT"
 # Children (converge, tofu, buildx) run outside the repository, where mise's
-# shims find no version: hand them the real tool paths, each absolute, so that
+# shims find no version: hand them the real tool paths and tool settings, each absolute, so that
 # serve finds them as the printed reconcile command does (stack_env).
 if command -v mise >/dev/null; then eval "$(mise env -s bash)"; fi
-PATH="$(absolute_path "$PATH")"
+anchor_tools
 
 if [[ -f "$STACK_DIR/stack.env" ]]; then
   source "$STACK_DIR/stack.env"

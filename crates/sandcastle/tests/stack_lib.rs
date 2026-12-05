@@ -199,9 +199,12 @@ fn stack_up_prints_the_limits_in_effect() {
 /// SANDCASTLE_RECONCILE, evaluated, runs the stand's own binary with its
 /// config.yaml and serve's tool environment: the PATH stack-up had (where
 /// serve's executions find buildx, tofu and docker) with its relative
-/// entries made absolute, and the variable that chooses Docker's daemon. It
-/// does so also when the state directory has a space in it, and the same
-/// from another directory in a shell whose environment has none of those.
+/// entries made absolute, and the variables that choose Docker's daemon and
+/// configuration: a relative config directory made absolute, the named
+/// context kept, and the endpoint serve had unset left unset. It does so also
+/// when the state directory has a space in it, and the same from another
+/// directory in a shell whose environment has none of those, or another
+/// Docker endpoint.
 #[test]
 fn stack_env_prints_the_reconcile_command_of_the_stand() {
     use std::os::unix::fs::PermissionsExt;
@@ -220,7 +223,12 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
         "#!/bin/sh\necho buildx found\n",
     );
     let tools = "/opt/mise/installs/opentofu/bin:/usr/bin:/bin";
-    let docker_host = "unix:///run/user/1000/docker.sock";
+    std::fs::create_dir_all(launch.join("docker-conf")).unwrap();
+    std::fs::write(
+        launch.join("docker-conf/config.json"),
+        "{\"currentContext\":\"x\"}",
+    )
+    .unwrap();
     let script = format!("source {ROOT}/scripts/stack-lib.sh\nstack_env 1 gh tok");
     let out = Command::new("bash")
         .args(["-c", &script])
@@ -229,7 +237,8 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
         .env("XDG_STATE_HOME", &state)
         .env("EPIC_ID", "t")
         .env("PATH", format!("tools:{tools}"))
-        .env("DOCKER_HOST", docker_host)
+        .env("DOCKER_CONFIG", "docker-conf")
+        .env("DOCKER_CONTEXT", "rootless")
         .output()
         .unwrap();
     assert!(
@@ -239,20 +248,25 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
     );
     let printed = String::from_utf8(out.stdout).unwrap();
     // The stand's binary, here one that prints its PATH, Docker endpoint,
-    // directory, what buildx answers and its argv.
+    // context and config, directory, what buildx answers and its argv.
     let stand = state.join("sandcastle/stacks/t");
     executable(
         &stand.join("bin/sandcastle"),
-        "#!/bin/sh\necho \"$PATH\"; echo \"$DOCKER_HOST\"; pwd; buildx; printf '%s\\n' \"$@\"\n",
+        concat!(
+            "#!/bin/sh\necho \"$PATH\"; echo \"${DOCKER_HOST-unset}\"; echo \"$DOCKER_CONTEXT\"\n",
+            "cat \"$DOCKER_CONFIG/config.json\"; echo; pwd; buildx; printf '%s\\n' \"$@\"\n",
+        ),
     );
     let elsewhere = tempfile::tempdir().unwrap();
     for shell in ["bash", "sh"] {
-        // another directory, an environment with only a bare PATH
+        // another directory, an environment with only a bare PATH and a
+        // Docker endpoint of the caller's
         let out = Command::new(shell)
             .args(["-c", r#"eval "$printed"; eval "$SANDCASTLE_RECONCILE""#])
             .current_dir(elsewhere.path())
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
+            .env("DOCKER_HOST", "tcp://elsewhere:2375")
             .env("printed", &printed)
             .output()
             .unwrap();
@@ -272,7 +286,9 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
             lines,
             [
                 path.as_str(),
-                docker_host,
+                "unset",
+                "rootless",
+                r#"{"currentContext":"x"}"#,
                 dir.to_str().unwrap(),
                 "buildx found",
                 "reconcile",

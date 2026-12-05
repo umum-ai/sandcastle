@@ -85,14 +85,31 @@ absolute_path() { # path
 
 # The variables by which docker, buildx and tofu choose their daemon, builder
 # and configuration: serve's executions read them from serve's environment.
+# Those of TOOL_PATHS name a file or directory.
 TOOL_VARS=(DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_CERT_PATH DOCKER_TLS_VERIFY
   DOCKER_API_VERSION BUILDX_BUILDER BUILDX_CONFIG TF_CLI_CONFIG_FILE TF_PLUGIN_CACHE_DIR)
+TOOL_PATHS=(DOCKER_CONFIG DOCKER_CERT_PATH BUILDX_CONFIG TF_CLI_CONFIG_FILE TF_PLUGIN_CACHE_DIR)
 
-# serve's tool environment as `env` arguments (shell-quoted): its PATH, made
-# absolute, and those of TOOL_VARS that are set.
+# Makes PATH and the set, nonempty TOOL_PATHS absolute against the current
+# directory, so that the tools find the same files from any other.
+anchor_tools() {
+  local v
+  PATH="$(absolute_path "$PATH")"
+  for v in "${TOOL_PATHS[@]}"; do
+    [[ -z "${!v:-}" || "${!v}" == /* ]] || export "$v=$PWD/${!v}"
+  done
+}
+
+# serve's tool environment as `env` arguments (shell-quoted): `-u` for each of
+# TOOL_VARS that is unset (a caller's DOCKER_HOST would outrank serve's
+# DOCKER_CONTEXT), then its PATH and the set ones, anchored (anchor_tools).
 tool_env() {
   local v
-  printf 'PATH=%q' "$(absolute_path "$PATH")"
+  anchor_tools
+  for v in "${TOOL_VARS[@]}"; do
+    [[ -n "${!v+set}" ]] || printf -- '-u %s ' "$v"
+  done
+  printf 'PATH=%q' "$PATH"
   for v in "${TOOL_VARS[@]}"; do
     [[ -z "${!v+set}" ]] || printf ' %s=%q' "$v" "${!v}"
   done
