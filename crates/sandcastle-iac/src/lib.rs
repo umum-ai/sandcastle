@@ -5,7 +5,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 pub use sandcastle_core::config::parse_duration;
 use sandcastle_core::{
@@ -156,33 +156,41 @@ impl IacRunner for Tofu {
 
 /// Reads the `sandcastle` output (PRD §9.1) from `tofu output -json`, which
 /// prints every root output as `{"<name>": {"sensitive", "type", "value"}}`.
+/// An error names the field and the type it expects, never the value read:
+/// an output may be sensitive, and the error is kept in the history.
 pub fn parse_output(text: &str) -> anyhow::Result<StackOutput> {
-    let outputs: Value = serde_json::from_str(text).context("tofu output -json")?;
+    let outputs: Value =
+        serde_json::from_str(text).map_err(|_| anyhow!("tofu output -json printed no JSON"))?;
     let value = &outputs["sandcastle"]["value"];
     if !value.is_object() {
         bail!("the stack has no `sandcastle` output");
     }
     let urls = match &value["urls"] {
         Value::Null => BTreeMap::new(),
-        urls => serde_json::from_value(urls.clone()).context("sandcastle.urls")?,
+        urls => serde_json::from_value(urls.clone())
+            .map_err(|_| anyhow!("sandcastle.urls: expected an object of strings"))?,
     };
     let migrate = match &value["migrate"] {
         Value::Null => Vec::new(),
-        jobs => serde_json::from_value(jobs.clone()).context("sandcastle.migrate")?,
+        jobs => serde_json::from_value(jobs.clone())
+            .map_err(|_| anyhow!("sandcastle.migrate: expected a list of strings"))?,
     };
     let mut probes = Vec::new();
     for probe in value["probes"].as_array().into_iter().flatten() {
-        let url = probe["url"].as_str().context("a probe without url")?;
+        let url = probe["url"]
+            .as_str()
+            .context("sandcastle.probes: expected a string url")?;
         let status = match probe["status"].as_array() {
             Some(codes) => codes
                 .iter()
                 .map(|c| c.as_u64().and_then(|c| u16::try_from(c).ok()))
                 .collect::<Option<_>>()
-                .context("probe status")?,
+                .context("sandcastle.probes: expected a status list of HTTP codes")?,
             None => vec![200],
         };
         let timeout = match probe["timeout"].as_str() {
-            Some(t) => parse_duration(t).with_context(|| format!("probe timeout {t:?}"))?,
+            Some(t) => parse_duration(t)
+                .map_err(|_| anyhow!("sandcastle.probes: expected a timeout such as 30s"))?,
             None => DEFAULT_PROBE_TIMEOUT,
         };
         probes.push(Probe {
@@ -209,9 +217,10 @@ mod tests {
 
     /// Records each command and answers `output -json` with the fixture;
     /// `init` and the verb print a line each, and the verb in `fail` fails
-    /// with a long output on both streams.
+    /// with a long output on both streams; the third field replaces the
+    /// fixture.
     #[derive(Default)]
-    struct Recorder(Mutex<Vec<Cmd>>, Option<&'static str>);
+    struct Recorder(Mutex<Vec<Cmd>>, Option<&'static str>, Option<&'static str>);
 
     #[async_trait]
     impl Launcher for Recorder {
@@ -226,7 +235,7 @@ mod tests {
                 });
             }
             let stdout = if cmd.args.iter().any(|a| a == "output") {
-                FIXTURE.into()
+                self.2.unwrap_or(FIXTURE).into()
             } else if cmd.args.first().is_some_and(|a| a == "state") {
                 "docker_container.hello\ndocker_container.web\n".into()
             } else {
@@ -388,7 +397,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_run_returns_its_whole_output_stdout_then_stderr() {
         for verb in ["apply", "destroy"] {
-            let launcher = Arc::new(Recorder(Mutex::default(), Some(verb)));
+            let launcher = Arc::new(Recorder(Mutex::default(), Some(verb), None));
             let data = tempfile::tempdir().unwrap();
             let tofu = tofu(launcher.clone(), data.path());
             let e = if verb == "apply" {
@@ -407,7 +416,7 @@ mod tests {
             assert_eq!(failed.output.matches("progress").count(), 100);
         }
         // a failing `output -json` keeps none of its output, only the runs'
-        let launcher = Arc::new(Recorder(Mutex::default(), Some("output")));
+        let launcher = Arc::new(Recorder(Mutex::default(), Some("output"), None));
         let data = tempfile::tempdir().unwrap();
         let e = tofu(launcher.clone(), data.path())
             .apply(&request())
@@ -417,7 +426,7 @@ mod tests {
         assert_eq!(failed.message, "tofu output -json failed");
         assert_eq!(failed.output, "tofu init ran\ntofu apply ran\n");
         // a failing init stops the run with init's output
-        let launcher = Arc::new(Recorder(Mutex::default(), Some("init")));
+        let launcher = Arc::new(Recorder(Mutex::default(), Some("init"), None));
         let data = tempfile::tempdir().unwrap();
         let e = tofu(launcher.clone(), data.path())
             .apply(&request())
@@ -427,5 +436,33 @@ mod tests {
         assert_eq!(failed.message, "tofu init failed");
         assert!(failed.output.starts_with("EARLY-STDOUT\n"));
         assert_eq!(launcher.0.lock().unwrap().len(), 1);
+    }
+
+    /// A malformed field of a sensitive output: the error names the field
+    /// and the type it expects, and neither it nor the output holds the value.
+    #[tokio::test]
+    async fn a_malformed_sensitive_output_is_named_without_its_value() {
+        let cases = [
+            (r#"{"migrate": "SECRET-1"}"#, "sandcastle.migrate"),
+            (r#"{"urls": {"hello": ["SECRET-1"]}}"#, "sandcastle.urls"),
+            (r#"{"probes": [{"url": "SECRET-1", "timeout": "SECRET-1"}]}"#, "timeout"),
+            (r#"{"probes": [{"url": "u", "status": ["SECRET-1"]}]}"#, "status"),
+        ];
+        for (value, field) in cases {
+            let fixture = format!(
+                r#"{{"sandcastle": {{"sensitive": true, "type": "dynamic", "value": {value}}}}}"#
+            );
+            let launcher = Arc::new(Recorder(Mutex::default(), None, Some(fixture.leak())));
+            let data = tempfile::tempdir().unwrap();
+            let e = tofu(launcher, data.path())
+                .apply(&request())
+                .await
+                .unwrap_err();
+            let failed = e.downcast_ref::<ToolFailed>().unwrap();
+            assert!(failed.message.contains(field), "{}", failed.message);
+            assert!(failed.message.contains("expected"), "{}", failed.message);
+            assert!(!format!("{e:#}{e:?}").contains("SECRET"), "{e:#}");
+            assert_eq!(failed.output, "tofu init ran\ntofu apply ran\n");
+        }
     }
 }
