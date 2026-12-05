@@ -16,17 +16,26 @@ use sandcastle_core::{
 };
 use serde_json::{Value, json};
 
-/// Asserts that `wait_staging` answers the superseded seq at once, naming
-/// the seq after it, and that its events log ends with its supersession.
+/// Asserts that `wait_staging` answers the superseded seq at once as a
+/// result, not an error, naming the seq after it and nothing of a later
+/// seq, and that its events log ends with its supersession.
 async fn superseded(h: &Harness, name: &str, seq: u64) {
     let start = h.now();
-    let error = h.wait(name, seq, 900).await.unwrap_err();
+    let result = h.wait(name, seq, 900).await.unwrap();
     assert_eq!(
-        error,
-        format!(
-            "superseded: staging {name} seq {seq} was superseded by seq {}",
-            seq + 1
-        )
+        result,
+        json!({
+            "version": "sandcastle-result/v1",
+            "name": name,
+            "seq": seq,
+            "status": "superseded",
+            "superseded_by": seq + 1,
+            "composition": {},
+            "urls": {},
+            "phases": {},
+            "error": null,
+            "expires_at": "",
+        })
     );
     assert_eq!(h.now(), start);
     let last = last_event(h, name, seq).await;
@@ -56,7 +65,10 @@ async fn create_on_a_live_name_updates_it_at_the_next_seq_resolved_again_with_a_
     let created = h.now().as_secs();
 
     let handle = h.create("demo", json!({"hello": "feature"})).await.unwrap();
-    assert_eq!(handle, json!({"name": "demo", "seq": 2}));
+    assert_eq!(
+        (&handle["name"], &handle["seq"]),
+        (&json!("demo"), &json!(2))
+    );
     assert_eq!(
         h.executor.starts(),
         [("demo".into(), 1), ("demo".into(), 2)]
@@ -265,7 +277,7 @@ async fn a_destroy_during_an_update_destroys_the_first_deployment_and_the_update
             h.gates.entered.notified().await;
             let handle = h.destroy("demo").await.unwrap();
             assert_eq!(
-                handle,
+                common::without_id(handle),
                 json!({"name": "demo", "seq": 3, "status": "converging"})
             );
             release.send(()).unwrap();
@@ -299,7 +311,7 @@ async fn a_destroy_during_an_update_destroys_the_first_deployment_and_the_update
 async fn a_create_during_a_down_ends_ready_with_a_fresh_expiry_and_expires_once_again() {
     for from_expiry in [false, true] {
         let h = Harness::new();
-        let _expiry = h.serve_expiry();
+        let _expiry = h.serve_background();
         let expires = h.now().as_secs() + TTL;
         h.ready("demo", json!({})).await;
         if from_expiry {
@@ -353,7 +365,7 @@ async fn a_create_during_a_down_ends_ready_with_a_fresh_expiry_and_expires_once_
 #[tokio::test]
 async fn expiry_of_an_updated_staging_counts_from_its_latest_create() {
     let h = Harness::new();
-    let _expiry = h.serve_expiry();
+    let _expiry = h.serve_background();
     h.ready("demo", json!({})).await;
     h.clock.until_sleeping(1).await;
     h.advance(INTERVAL);

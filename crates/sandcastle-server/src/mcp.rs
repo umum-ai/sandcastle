@@ -2,20 +2,27 @@
 //! `isError: true` and the text `<code>: <message>`. Links to full outputs
 //! are recorded as paths and answered under the server's base URL. Codes: `invalid_name`,
 //! `unknown_service`, `unresolved_ref`, `staging_limit`, `not_found`,
-//! `superseded`, `invalid_timeout`, `github`, `internal`.
+//! `invalid_request_id`, `request_id_reused`, `invalid_timeout`, `github`,
+//! `internal`.
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use axum::http::request::Parts;
 use rmcp::{
-    handler::server::wrapper::{Json, Parameters},
+    handler::server::{
+        tool::Extension,
+        wrapper::{Json, Parameters},
+    },
     schemars, tool, tool_router,
 };
 use sandcastle_core::{
     events::{StagingLogs, What},
-    ops::Ops,
+    ops::{Ops, Sender},
     staging::{DestroyHandle, Handle, Live, MAX_WAIT_SECONDS, ResultBlock, StagingError},
 };
 use serde::{Deserialize, Serialize};
+
+use crate::Account;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateStaging {
@@ -25,6 +32,10 @@ pub struct CreateStaging {
     /// takes its repository's default branch.
     #[serde(default)]
     pub overrides: BTreeMap<String, String>,
+    /// Optional, `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Sent again with the
+    /// same command, it answers the first answer; without it the server
+    /// makes one.
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -35,6 +46,10 @@ pub struct GetStaging {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct DestroyStaging {
     pub name: String,
+    /// Optional, `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Sent again with the
+    /// same command, it answers the first answer; without it the server
+    /// makes one.
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -89,6 +104,20 @@ impl Tools {
         }
     }
 
+    /// The sender of a command over MCP: the account the bearer check put
+    /// on the request.
+    fn sender<'a>(parts: &'a Parts, request_id: Option<&'a str>) -> Result<Sender<'a>, String> {
+        let Account(actor) = parts
+            .extensions
+            .get::<Account>()
+            .ok_or("internal: the request has no account")?;
+        Ok(Sender {
+            actor,
+            surface: "mcp",
+            request_id,
+        })
+    }
+
     fn result(&self, mut result: ResultBlock) -> Json<ResultBlock> {
         self.error(&mut result.error);
         Json(result)
@@ -98,28 +127,36 @@ impl Tools {
 #[tool_router(server_handler)]
 impl Tools {
     #[tool(
-        description = "Create a staging from the default branch of every service, or from the refs given in overrides. Returns its handle (name, seq). On a name that exists and is not destroyed it is an update, also while it converges: the refs are resolved again, the staging moves to the next seq, its TTL starts again, and the latest command wins (a converging older seq ends superseded after its current step). A new or destroyed name is refused with staging_limit while limits.stagings stagings are live (not destroyed; failed counts)."
+        description = "Create a staging from the default branch of every service, or from the refs given in overrides. Returns its handle (name, seq). On a name that exists and is not destroyed it is an update, also while it converges: the refs are resolved again, the staging moves to the next seq, its TTL starts again, and the latest command wins (a converging older seq ends superseded after its current step). A new or destroyed name is refused with staging_limit while limits.stagings stagings are live (not destroyed; failed counts). Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same command (name, overrides) answers the first answer again, the handle or the refusal, whatever happened to the staging since: nothing new is admitted, no new seq, the TTL does not restart. The same request id with another command (another name, overrides, or a destroy) is refused with request_id_reused and changes nothing."
     )]
     async fn create_staging(
         &self,
-        Parameters(CreateStaging { name, overrides }): Parameters<CreateStaging>,
+        Extension(parts): Extension<Parts>,
+        Parameters(CreateStaging {
+            name,
+            overrides,
+            request_id,
+        }): Parameters<CreateStaging>,
     ) -> Result<Json<Handle>, String> {
+        let sender = Self::sender(&parts, request_id.as_deref())?;
         self.ops
-            .create(&name, &overrides)
+            .create(&sender, &name, &overrides)
             .await
             .map(Json)
             .map_err(|e| e.to_string())
     }
 
     #[tool(
-        description = "Destroy a staging: returns its handle with the next seq (status converging); wait_staging on that seq ends at destroyed or failed. A converging staging is destroyed too: its seq ends superseded after its current step, and everything it deployed is destroyed. A destroyed one is answered with its current seq and status destroyed, and nothing starts."
+        description = "Destroy a staging: returns its handle with the next seq (status converging); wait_staging on that seq ends at destroyed or failed. A converging staging is destroyed too: its seq ends superseded after its current step, and everything it deployed is destroyed. A destroyed one is answered with its current seq and status destroyed, and nothing starts. An unknown name is refused with not_found. Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same name answers the first answer again, the handle or the refusal, whatever happened since (also after the name was created again): nothing new is admitted. The same request id with another command (another name, or a create) is refused with request_id_reused and changes nothing."
     )]
     async fn destroy_staging(
         &self,
-        Parameters(DestroyStaging { name }): Parameters<DestroyStaging>,
+        Extension(parts): Extension<Parts>,
+        Parameters(DestroyStaging { name, request_id }): Parameters<DestroyStaging>,
     ) -> Result<Json<DestroyHandle>, String> {
+        let sender = Self::sender(&parts, request_id.as_deref())?;
         self.ops
-            .destroy(&name)
+            .destroy(&sender, &name)
             .await
             .map(Json)
             .map_err(|e| e.to_string())
@@ -165,7 +202,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Wait until the staging's seq is terminal (ready, failed or destroyed) and return its result block; at the timeout, return the current one. A seq superseded by a newer command is answered at once with the error superseded, naming the seq that superseded it."
+        description = "Wait until the staging's seq is terminal (ready, failed or destroyed) and return its result block; at the timeout, return the current one. A seq superseded by a newer command is answered at once as a normal result, not an error: a result block with that seq, status superseded and superseded_by, the seq that superseded it (the next admitted seq); its other fields are empty. get_staging and list_stagings never answer superseded."
     )]
     async fn wait_staging(
         &self,

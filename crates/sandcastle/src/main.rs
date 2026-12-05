@@ -31,7 +31,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve `/v1/health` and the MCP server at `/mcp`, and run the expiry
+    /// Serve `/v1/health` and the MCP server at `/mcp`; resume the commands
+    /// received and not admitted at its start, and again with the expiry
     /// check every `limits.expiry_interval`.
     Serve {
         /// The instance config file (PRD §12).
@@ -114,16 +115,16 @@ async fn main() -> anyhow::Result<()> {
                 config,
                 logs: local.data.join("logs"),
             };
-            let ops = Arc::new(Ops {
-                config: local.config,
-                store: local.store,
-                github: local.github,
-                executor: Arc::new(executor),
-                clock: Arc::new(SystemClock),
-            });
+            let ops = Arc::new(Ops::new(
+                local.config,
+                local.store,
+                local.github,
+                Arc::new(executor),
+                Arc::new(SystemClock),
+            ));
             tokio::spawn({
                 let ops = ops.clone();
-                async move { ops.expire_periodically().await }
+                async move { ops.background().await }
             });
             (
                 Box::new(move |base| sandcastle_server::router(ops, base)),

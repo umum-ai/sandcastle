@@ -16,7 +16,10 @@ const HELLO: &str = "demo/hello";
 async fn a_plain_create_pins_main_and_starts_one_execution() {
     let h = Harness::new();
     let handle = h.create("demo", json!({})).await.unwrap();
-    assert_eq!(handle, json!({"name": "demo", "seq": 1}));
+    assert_eq!(
+        (&handle["name"], &handle["seq"]),
+        (&json!("demo"), &json!(1))
+    );
 
     let result = block(h.get("demo").await.unwrap());
     assert_eq!(result.status, Status::Converging);
@@ -35,7 +38,10 @@ async fn two_services_with_one_override_reach_ready_with_distinct_shas_and_an_ex
     let h = Harness::new();
     let created = h.now().as_secs();
     let handle = h.create("demo", json!({"web": "feature"})).await.unwrap();
-    assert_eq!(handle, json!({"name": "demo", "seq": 1}));
+    assert_eq!(
+        (&handle["name"], &handle["seq"]),
+        (&json!("demo"), &json!(1))
+    );
     assert_eq!(created, 1_800_000_000); // 2027-01-15T08:00:00Z
     let converging = block(h.get("demo").await.unwrap());
     assert_eq!(converging.expires_at, "2027-01-15T08:02:00Z"); // + the TTL of 2m
@@ -387,7 +393,7 @@ async fn wait_returns_the_current_state_at_its_timeout() {
 async fn a_refused_create_writes_nothing_and_starts_nothing() {
     let h = Harness::new();
     h.create("taken", json!({})).await.unwrap();
-    let before = h.store.dump();
+    let before = h.store.records();
     for (name, overrides, code) in [
         ("Bad_Name", json!({}), "invalid_name"),
         ("x", json!({}), "invalid_name"),
@@ -405,7 +411,7 @@ async fn a_refused_create_writes_nothing_and_starts_nothing() {
     ] {
         let error = h.create(name, overrides).await.unwrap_err();
         assert!(error.starts_with(&format!("{code}: ")), "{name}: {error}");
-        assert_eq!(h.store.dump(), before, "{name}");
+        assert_eq!(h.store.records(), before, "{name}");
     }
     assert_eq!(h.executor.starts.lock().unwrap().len(), 1);
     assert!(h.github.fetches.lock().unwrap().is_empty());

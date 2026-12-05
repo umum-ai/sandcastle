@@ -77,10 +77,10 @@ async fn the_limit_refuses_a_new_or_destroyed_name_writing_nothing_and_admits_an
     // converging, failed and ready all count
     h.create("cc", json!({})).await.unwrap();
 
-    let before = h.store.dump();
+    let before = h.store.records();
     for name in ["dd", "old"] {
         limit_refusal(&h.create(name, json!({})).await.unwrap_err());
-        assert_eq!(h.store.dump(), before, "{name}");
+        assert_eq!(h.store.records(), before, "{name}");
     }
     let old = block(h.get("old").await.unwrap());
     assert_eq!((old.seq, old.status), (2, Status::Destroyed));
@@ -98,7 +98,7 @@ async fn the_limit_refuses_a_new_or_destroyed_name_writing_nothing_and_admits_an
 
     // an update of a live name takes no slot
     let handle = h.create("aa", json!({"web": "feature"})).await.unwrap();
-    assert_eq!(handle, json!({"name": "aa", "seq": 2}));
+    assert_eq!((&handle["name"], &handle["seq"]), (&json!("aa"), &json!(2)));
     // once one is destroyed, its slot is free again
     h.run("aa", 2).await;
     h.destroyed("aa").await;
@@ -122,7 +122,7 @@ async fn two_creates_racing_for_the_last_slot_admit_exactly_one() {
 
     assert_eq!(dd.unwrap()["seq"], 1);
     limit_refusal(&cc.unwrap_err());
-    assert!(!h.store.dump().contains_key("journal/cc"));
+    assert!(!h.store.records().contains_key("journal/cc"));
     let listed: Value = h.list().await.unwrap();
     assert_eq!(listed["stagings"].as_array().unwrap().len(), 3);
 }
@@ -138,7 +138,7 @@ async fn a_recreate_and_a_new_name_racing_for_the_last_slot_admit_exactly_one() 
         h.create("bb", json!({})).await.unwrap();
         let of = |name: &str| {
             let prefixes = [format!("journal/{name}"), format!("events/{name}/")];
-            let dump = h.store.dump();
+            let dump = h.store.records();
             dump.into_iter()
                 .filter(|(k, _)| prefixes.iter().any(|p| k.starts_with(p.as_str())))
                 .collect::<Vec<_>>()
@@ -195,11 +195,17 @@ async fn a_stale_recreate_retrying_keeps_the_newer_reservation_of_its_name() {
     release_stale.send(()).unwrap();
     h.store.entered.notified().await;
 
-    let before = h.store.dump();
+    let before = h.store.records();
     let refused = h.create("dd", json!({})).await;
     limit_refusal(&refused.unwrap_err());
-    let after = h.store.dump();
-    assert!(after.keys().all(|k| !k.contains("/dd")), "{after:?}");
+    let after = h.store.records();
+    // a log id is random hex and may start with "dd": match the name only
+    let of_dd = |k: &String| k.split('/').nth(1) == Some("dd");
+    assert!(
+        !after.keys().any(of_dd),
+        "{:?}",
+        after.keys().collect::<Vec<_>>()
+    );
     assert_eq!(after, before);
 
     release_fresh.send(()).unwrap();

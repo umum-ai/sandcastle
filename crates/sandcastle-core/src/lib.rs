@@ -9,5 +9,6 @@ pub mod logs;
 pub mod ops;
 pub mod process;
 pub mod providers;
+pub mod receipts;
 pub mod staging;
 pub mod store;

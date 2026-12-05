@@ -50,3 +50,47 @@ async fn mcp_lists_the_six_tools() {
         ]
     );
 }
+
+#[tokio::test]
+async fn the_tool_descriptions_say_how_request_ids_and_superseded_seqs_behave() {
+    let harness = Harness::new();
+    let (_, body) = harness
+        .send(mcp(Some(TOKEN), "tools/list", json!({})))
+        .await;
+    let listed = common::rpc_result(&body);
+    let tool = |name: &str| {
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        tools.iter().find(|t| t["name"] == name).unwrap().clone()
+    };
+    for name in ["create_staging", "destroy_staging"] {
+        let tool = tool(name);
+        let description = tool["description"].as_str().unwrap();
+        for said in [
+            "request_id is optional",
+            "[A-Za-z0-9][A-Za-z0-9._-]{0,127}",
+            "invalid_request_id",
+            "without one the server makes one",
+            "answers the first answer again",
+            "request_id_reused",
+        ] {
+            assert!(description.contains(said), "{name}: {said}");
+        }
+        assert_eq!(
+            tool["inputSchema"]["properties"]["request_id"]["type"][0],
+            "string"
+        );
+        let output = &tool["outputSchema"]["properties"];
+        assert!(output.get("request_id").is_some(), "{name}: {output}");
+    }
+    let wait = tool("wait_staging");
+    let description = wait["description"].as_str().unwrap();
+    for said in ["superseded", "superseded_by", "not an error"] {
+        assert!(description.contains(said), "{said}");
+    }
+    let output = &wait["outputSchema"];
+    assert!(
+        output["properties"].get("superseded_by").is_some(),
+        "{output}"
+    );
+    assert!(output.to_string().contains("\"superseded\""), "{output}");
+}

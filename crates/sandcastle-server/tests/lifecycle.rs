@@ -39,7 +39,7 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_hist
 
     let handle = h.destroy("demo").await.unwrap();
     assert_eq!(
-        handle,
+        common::without_id(handle),
         json!({"name": "demo", "seq": 2, "status": "converging"})
     );
     assert_eq!(
@@ -79,7 +79,7 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_hist
     assert!(h.docker.all().is_empty());
     assert!(!state.exists());
     assert!(!h.work().join("demo").exists());
-    let keys: Vec<String> = h.store.dump().into_keys().collect();
+    let keys: Vec<String> = h.store.records().into_keys().collect();
     let (history, rest): (Vec<&String>, Vec<&String>) = keys
         .iter()
         .partition(|k| k.starts_with("events/") || k.starts_with("logs/"));
@@ -205,9 +205,9 @@ async fn a_failed_iac_destroy_names_what_remains_and_keeps_the_files() {
 #[tokio::test]
 async fn an_unknown_staging_is_refused_and_nothing_is_written_or_started() {
     let h = Harness::new();
-    let before = h.store.dump();
+    let before = h.store.records();
     refused(h.destroy("nope").await, "not_found");
-    assert_eq!(h.store.dump(), before);
+    assert_eq!(h.store.records(), before);
     assert!(h.executor.starts().is_empty());
 }
 
@@ -216,13 +216,13 @@ async fn a_destroyed_name_answers_destroyed_and_changes_nothing() {
     let h = Harness::new();
     h.ready("demo", json!({})).await;
     h.destroyed("demo").await;
-    let before = h.store.dump();
+    let before = h.store.records();
     let answer = h.destroy("demo").await.unwrap();
     assert_eq!(
-        answer,
+        common::without_id(answer),
         json!({"name": "demo", "seq": 2, "status": "destroyed"})
     );
-    assert_eq!(h.store.dump(), before);
+    assert_eq!(h.store.records(), before);
     assert_eq!(h.executor.starts().len(), 2);
 }
 
@@ -234,7 +234,10 @@ async fn a_destroyed_name_is_created_again_at_the_next_seq() {
     h.advance(600);
     let created = h.now().as_secs();
     let handle = h.create("demo", json!({"web": "feature"})).await.unwrap();
-    assert_eq!(handle, json!({"name": "demo", "seq": 3}));
+    assert_eq!(
+        (&handle["name"], &handle["seq"]),
+        (&json!("demo"), &json!(3))
+    );
     let result = h.run("demo", 3).await;
     assert_eq!((result.seq, result.status), (3, Status::Ready));
     assert_eq!(result.composition["web"].requested, "feature");
@@ -273,7 +276,7 @@ async fn list_answers_the_live_stagings_only() {
 #[tokio::test]
 async fn expiry_destroys_a_staging_once_at_the_first_tick_past_expires_at() {
     let h = Harness::new();
-    let _expiry = h.serve_expiry();
+    let _expiry = h.serve_background();
     h.advance(5);
     let expires = h.now().as_secs() + TTL;
     h.ready("demo", json!({})).await;
@@ -303,7 +306,7 @@ async fn expiry_destroys_a_staging_once_at_the_first_tick_past_expires_at() {
 #[tokio::test]
 async fn expiry_waits_for_the_whole_ttl_of_a_create_off_the_second() {
     let h = Harness::new();
-    let _expiry = h.serve_expiry();
+    let _expiry = h.serve_background();
     h.clock.until_sleeping(1).await;
     // The check sleeps from 08:00:00; the create is at 08:00:00.5.
     h.clock.advance(Duration::from_millis(500));
@@ -332,7 +335,7 @@ async fn expiry_waits_for_the_whole_ttl_of_a_create_off_the_second() {
 #[tokio::test]
 async fn a_converging_staging_expires_only_once_terminal() {
     let h = Harness::new();
-    let _expiry = h.serve_expiry();
+    let _expiry = h.serve_background();
     let expires = h.now().as_secs() + TTL;
     h.create("demo", json!({})).await.unwrap();
     ticks_until(&h, expires + 2 * INTERVAL, "demo", 1).await;
@@ -348,7 +351,7 @@ async fn a_converging_staging_expires_only_once_terminal() {
 #[tokio::test]
 async fn an_automatic_destroy_that_fails_is_not_tried_again() {
     let h = Harness::new();
-    let _expiry = h.serve_expiry();
+    let _expiry = h.serve_background();
     let expires = h.now().as_secs() + TTL;
     h.ready("demo", json!({})).await;
     h.docker
@@ -366,7 +369,7 @@ async fn an_automatic_destroy_that_fails_is_not_tried_again() {
 #[tokio::test]
 async fn an_explicit_destroy_that_failed_before_expiry_is_followed_by_one_automatic_down() {
     let h = Harness::new();
-    let _expiry = h.serve_expiry();
+    let _expiry = h.serve_background();
     let expires = h.now().as_secs() + TTL;
     h.ready("demo", json!({})).await;
     h.docker
@@ -385,7 +388,7 @@ async fn an_explicit_destroy_that_failed_before_expiry_is_followed_by_one_automa
 #[tokio::test]
 async fn a_tick_that_loses_the_generation_to_a_destroy_and_re_create_admits_nothing() {
     let h = Harness::new();
-    let _expiry = h.serve_expiry();
+    let _expiry = h.serve_background();
     let expires = h.now().as_secs() + TTL;
     // Both expire together, so one tick reads both journals; it admits aa's
     // down first and is held in the start of aa's execution.
@@ -433,7 +436,7 @@ async fn destroy_and_expiry_on_one_instance_leave_the_other_alone() {
     let b_ready = b.ready("demo", json!({})).await;
     let b_containers = docker.labelled("demo", "epic-b");
     assert_eq!(b_containers.len(), 3);
-    let b_store = b.store.dump();
+    let b_store = b.store.records();
 
     // An explicit destroy on a sees only a's containers.
     let result = a.destroyed("demo").await;
@@ -442,7 +445,7 @@ async fn destroy_and_expiry_on_one_instance_leave_the_other_alone() {
     assert_eq!(docker.labelled("demo", "epic-b"), b_containers);
 
     // So does a's expiry.
-    let _expiry = a.serve_expiry();
+    let _expiry = a.serve_background();
     let expires = a.now().as_secs() + TTL;
     a.ready("demo", json!({})).await;
     ticks_until(&a, expires, "demo", 3).await;
@@ -451,7 +454,7 @@ async fn destroy_and_expiry_on_one_instance_leave_the_other_alone() {
     assert!(docker.labelled("demo", "epic-a").is_empty());
 
     assert_eq!(docker.labelled("demo", "epic-b"), b_containers);
-    assert_eq!(b.store.dump(), b_store);
+    assert_eq!(b.store.records(), b_store);
     assert_eq!(block(b.get("demo").await.unwrap()).status, Status::Ready);
     let listed = b.list().await.unwrap();
     assert_eq!(listed["stagings"][0]["name"], "demo");

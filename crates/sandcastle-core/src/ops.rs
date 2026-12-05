@@ -5,6 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     path::{Path, PathBuf},
+    pin::pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -19,6 +20,7 @@ use crate::{
         ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Jobs, Probe, Prober,
         Remnants, StackInputs, StackOutput,
     },
+    receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     staging::{
         AppliedFrom, DestroyHandle, Handle, JOURNALS, Journal, Live, MAX_WAIT_SECONDS, Op, Pinned,
         RESULT_VERSION, ResultBlock, StackPin, StagingError, Status, journal_key, rfc3339,
@@ -37,8 +39,9 @@ pub const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError {
     /// `invalid_name`, `unknown_service`, `unresolved_ref`, `staging_limit`,
-    /// `not_found`, `superseded`, `invalid_timeout`, `github` or `internal`.
-    pub code: &'static str,
+    /// `not_found`, `invalid_request_id`, `request_id_reused`,
+    /// `invalid_timeout`, `github` or `internal`.
+    pub code: String,
     pub message: String,
 }
 
@@ -48,9 +51,9 @@ impl fmt::Display for OpError {
     }
 }
 
-fn err(code: &'static str, message: impl Into<String>) -> OpError {
+fn err(code: &str, message: impl Into<String>) -> OpError {
     OpError {
-        code,
+        code: code.into(),
         message: message.into(),
     }
 }
@@ -249,6 +252,55 @@ fn supersede(
     Ok(())
 }
 
+/// The request ids being admitted now in this `serve`, so that each receipt
+/// has one admitter at a time (the request, a retry of its id, the pass at
+/// start, the tick) and one verdict. A mark lives as long as its admitter's
+/// future, also one dropped mid-way (the client gone): the tick then admits
+/// the receipt.
+#[derive(Default)]
+struct Admitting {
+    ids: Mutex<BTreeSet<String>>,
+    released: tokio::sync::Notify,
+}
+
+struct Mark<'a>(&'a Admitting, String);
+
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        self.0.ids.lock().unwrap().remove(&self.1);
+        self.0.released.notify_waiters();
+    }
+}
+
+impl Admitting {
+    fn try_mark(&self, id: &str) -> Option<Mark<'_>> {
+        let mut ids = self.ids.lock().unwrap();
+        ids.insert(id.to_owned()).then(|| Mark(self, id.to_owned()))
+    }
+
+    /// Waits while another admitter holds the mark of `id`.
+    async fn mark(&self, id: &str) -> Mark<'_> {
+        loop {
+            let mut released = pin!(self.released.notified());
+            released.as_mut().enable();
+            if let Some(mark) = self.try_mark(id) {
+                return mark;
+            }
+            released.await;
+        }
+    }
+}
+
+/// Who sent a command, and how.
+pub struct Sender<'a> {
+    /// The account it was authenticated as.
+    pub actor: &'a str,
+    /// `mcp` (later `api`, `cli`, `comment`).
+    pub surface: &'a str,
+    /// The client's request id; without one the server makes one.
+    pub request_id: Option<&'a str>,
+}
+
 /// What `serve` does: admit commands and read the records.
 pub struct Ops {
     pub config: Arc<Config>,
@@ -256,19 +308,217 @@ pub struct Ops {
     pub github: Arc<dyn GitHub>,
     pub executor: Arc<dyn Executor>,
     pub clock: Arc<dyn Clock>,
+    admitting: Admitting,
 }
 
 impl Ops {
-    /// Resolves every ref to a SHA once and records the staging at its next
-    /// seq: seq 1, the next seq of a destroyed one, or an update of a live
-    /// one (latest wins), whose TTL starts again. A new or destroyed name
-    /// takes a slot of `limits.stagings`. When no execution runs it starts
-    /// one. A refusal writes nothing and starts nothing.
+    pub fn new(
+        config: Arc<Config>,
+        store: Arc<dyn Store>,
+        github: Arc<dyn GitHub>,
+        executor: Arc<dyn Executor>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self {
+            config,
+            store,
+            github,
+            executor,
+            clock,
+            admitting: Admitting::default(),
+        }
+    }
+
+    /// Creates or updates the staging `name` (see [`Ops::admit_up`]) under
+    /// a receipt: the same request id with the same command answers the
+    /// first answer again, whatever happened since.
     pub async fn create(
         &self,
+        sender: &Sender<'_>,
         name: &str,
         overrides: &BTreeMap<String, String>,
     ) -> Result<Handle, OpError> {
+        let command = Command {
+            op: Op::Up,
+            name: name.into(),
+            overrides: overrides.clone(),
+        };
+        match self.command(sender, command).await? {
+            (request_id, Answer::Handle { name, seq, .. }) => Ok(Handle {
+                name,
+                seq,
+                request_id,
+            }),
+            (_, Answer::Refusal { code, message }) => Err(OpError { code, message }),
+        }
+    }
+
+    /// Destroys the staging `name` (see [`Ops::admit_down`]) under a
+    /// receipt, as [`Ops::create`] does.
+    pub async fn destroy(&self, sender: &Sender<'_>, name: &str) -> Result<DestroyHandle, OpError> {
+        let command = Command {
+            op: Op::Down,
+            name: name.into(),
+            overrides: BTreeMap::new(),
+        };
+        match self.command(sender, command).await? {
+            (request_id, Answer::Handle { name, seq, status }) => Ok(DestroyHandle {
+                name,
+                seq,
+                status,
+                request_id,
+            }),
+            (_, Answer::Refusal { code, message }) => Err(OpError { code, message }),
+        }
+    }
+
+    /// Records the command's receipt before anything else, then settles it;
+    /// a retry of its request id waits for an admission in progress. Returns
+    /// the request id and the receipt's answer. A malformed request id or one
+    /// used for another command is refused, and nothing is written.
+    async fn command(
+        &self,
+        sender: &Sender<'_>,
+        command: Command,
+    ) -> Result<(String, Answer), OpError> {
+        let id = match sender.request_id {
+            Some(id) if !valid_request_id(id) => {
+                return Err(err(
+                    "invalid_request_id",
+                    format!("{id:?} is not [A-Za-z0-9][A-Za-z0-9._-]{{0,127}}"),
+                ));
+            }
+            Some(id) => id.to_owned(),
+            None => new_request_id()?,
+        };
+        let receipt = Receipt {
+            actor: sender.actor.into(),
+            surface: sender.surface.into(),
+            command,
+            issued_at: rfc3339(self.clock.now()),
+            state: State::Received,
+            answer: None,
+        };
+        let store = &*self.store;
+        if !receipts::put(store, &id, &receipt, 0)? {
+            // shortcut: another actor's retry with the same command gets the
+            // answer too (PRD §6.1 leaves it open); refuse it once it is settled.
+            let first = receipts::read(store, &id)?.map(|(_, r)| r.command);
+            if first.as_ref() != Some(&receipt.command) {
+                return Err(err(
+                    "request_id_reused",
+                    format!("request id {id} was used for another command"),
+                ));
+            }
+        }
+        let mark = self.admitting.mark(&id).await;
+        Ok((id.clone(), self.settle(&id, mark).await?))
+    }
+
+    /// The answer of receipt `id`, under its mark: the stored one, or the
+    /// verdict reached now and stored before an execution starts. A receipt
+    /// whose seq the journal names was admitted before its own update
+    /// landed: it is marked admitted at that seq without a resolve, and
+    /// nothing starts. Otherwise its command is admitted as the newest of
+    /// its name; a refusal is stored as `rejected`. An internal error stores
+    /// nothing: the receipt stays `received` for the next pass.
+    async fn settle(&self, id: &str, _mark: Mark<'_>) -> Result<Answer, OpError> {
+        let store = &*self.store;
+        let (generation, mut receipt) = receipts::read(store, id)?
+            .ok_or_else(|| err("internal", format!("no receipt {id}")))?;
+        if let Some(answer) = receipt.answer {
+            return Ok(answer);
+        }
+        let name = receipt.command.name.clone();
+        let evidence = match valid_name(&name) {
+            true => read(store, &name)?
+                .and_then(|(_, j)| j.receipts.into_iter().find(|(_, r)| r == id))
+                .map(|(seq, _)| seq),
+            false => None,
+        };
+        let (answer, launch) = match evidence {
+            Some(seq) => {
+                let status = Status::Converging;
+                (
+                    Answer::Handle {
+                        name: name.clone(),
+                        seq,
+                        status,
+                    },
+                    None,
+                )
+            }
+            None => match self.admit_command(id, &receipt.command).await {
+                Ok(admitted) => admitted,
+                Err(e) if e.code == "internal" => return Err(e),
+                Err(OpError { code, message }) => (Answer::Refusal { code, message }, None),
+            },
+        };
+        receipt.state = match answer {
+            Answer::Handle { .. } => State::Admitted,
+            Answer::Refusal { .. } => State::Rejected,
+        };
+        receipt.answer = Some(answer.clone());
+        if !receipts::put(store, id, &receipt, generation)? {
+            return Err(err(
+                "internal",
+                format!("receipt {id} changed while settled"),
+            ));
+        }
+        if let Some(seq) = launch {
+            self.launch(&name, seq).await?;
+        }
+        Ok(answer)
+    }
+
+    /// Admits the command of receipt `id`: its answer and the seq to launch
+    /// an execution for, if none runs.
+    async fn admit_command(
+        &self,
+        id: &str,
+        command: &Command,
+    ) -> Result<(Answer, Option<u64>), OpError> {
+        let name = command.name.clone();
+        match command.op {
+            Op::Up => {
+                let (seq, launch) = self.admit_up(id, &name, &command.overrides).await?;
+                let status = Status::Converging;
+                Ok((Answer::Handle { name, seq, status }, launch.then_some(seq)))
+            }
+            Op::Down => self.admit_down(id, &name),
+        }
+    }
+
+    /// Settles every receipt still `received` that no admitter holds: the
+    /// pass at the start of `serve` and on each tick.
+    async fn resume(&self) -> Result<(), OpError> {
+        // shortcut: reads every receipt on each pass; index the received
+        // ones once an instance keeps many thousands of receipts.
+        for key in self.store.list(RECEIPTS)? {
+            let id = &key[RECEIPTS.len()..];
+            let pending =
+                receipts::read(&*self.store, id)?.is_some_and(|(_, r)| r.answer.is_none());
+            if let Some(mark) = pending.then(|| self.admitting.try_mark(id)).flatten()
+                && let Err(e) = self.settle(id, mark).await
+            {
+                eprintln!("receipt {id}: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves every ref to a SHA once and records the staging at its next
+    /// seq, admitted by receipt `id`: seq 1, the next seq of a destroyed one,
+    /// or an update of a live one (latest wins), whose TTL starts again. A
+    /// new or destroyed name takes a slot of `limits.stagings`. Returns the
+    /// seq and whether no execution runs, so the caller launches one. A
+    /// refusal writes nothing.
+    async fn admit_up(
+        &self,
+        id: &str,
+        name: &str,
+        overrides: &BTreeMap<String, String>,
+    ) -> Result<(u64, bool), OpError> {
         if !valid_name(name) {
             return Err(err(
                 "invalid_name",
@@ -313,6 +563,7 @@ impl Ops {
                     name: name.into(),
                     seq: 0,
                     status: Status::Destroyed,
+                    superseded_by: None,
                     composition: composition.clone(),
                     urls: BTreeMap::new(),
                     phases: BTreeMap::new(),
@@ -326,6 +577,7 @@ impl Ops {
                 applied: Vec::new(),
                 running: None,
                 superseded: BTreeSet::new(),
+                receipts: BTreeMap::new(),
             };
             match prior {
                 Some((_, prior)) if prior.result.status != Status::Destroyed => {
@@ -336,6 +588,7 @@ impl Ops {
                     journal.applied = prior.applied;
                     journal.running = prior.running;
                     journal.superseded = prior.superseded;
+                    journal.receipts = prior.receipts;
                 }
                 prior => {
                     let seq = prior.as_ref().map_or(0, |(_, p)| p.result.seq) + 1;
@@ -343,10 +596,12 @@ impl Ops {
                     if let Some((_, prior)) = prior {
                         journal.result.seq = prior.result.seq;
                         journal.superseded = prior.superseded;
+                        journal.receipts = prior.receipts;
                     }
                 }
             }
             journal.next(Op::Up);
+            journal.receipts.insert(journal.result.seq, id.into());
             let resolve = secs(created - started);
             journal.result.phases.insert("resolve".into(), resolve);
             if let Some(launch) = admit(&*self.store, name, generation, &mut journal)? {
@@ -379,13 +634,7 @@ impl Ops {
                 },
             ],
         )?;
-        if launch {
-            self.launch(name, seq).await?;
-        }
-        Ok(Handle {
-            name: name.into(),
-            seq,
-        })
+        Ok((seq, launch))
     }
 
     /// Takes a slot of `limits.stagings` for a new or destroyed name, or
@@ -504,28 +753,28 @@ impl Ops {
     }
 
     /// Admits a `down` at the next seq of a live staging (latest wins: a
-    /// converging seq is superseded by it) and starts an execution when none
-    /// runs. A destroyed one is answered as it is: nothing is written or
-    /// started.
-    pub async fn destroy(&self, name: &str) -> Result<DestroyHandle, OpError> {
+    /// converging seq is superseded by it), by receipt `id`; returns its
+    /// handle and the seq to launch an execution for when none runs. A
+    /// destroyed one is answered as it is: nothing is written.
+    fn admit_down(&self, id: &str, name: &str) -> Result<(Answer, Option<u64>), OpError> {
         loop {
-            let Some((generation, mut journal)) = read(&*self.store, name)? else {
+            let journal = valid_name(name).then(|| read(&*self.store, name));
+            let Some((generation, mut journal)) = journal.transpose()?.flatten() else {
                 return Err(err("not_found", format!("no staging {name}")));
             };
-            let handle = |journal: &Journal| DestroyHandle {
+            let handle = |journal: &Journal| Answer::Handle {
                 name: name.into(),
                 seq: journal.result.seq,
                 status: journal.result.status,
             };
             if journal.result.status == Status::Destroyed {
-                return Ok(handle(&journal));
+                return Ok((handle(&journal), None));
             }
             journal.next(Op::Down);
+            let seq = journal.result.seq;
+            journal.receipts.insert(seq, id.into());
             if let Some(launch) = admit(&*self.store, name, generation, &mut journal)? {
-                if launch {
-                    self.launch(name, journal.result.seq).await?;
-                }
-                return Ok(handle(&journal));
+                return Ok((handle(&journal), launch.then_some(seq)));
             }
         }
     }
@@ -550,11 +799,19 @@ impl Ops {
         Ok(live)
     }
 
-    /// The expiry check `serve` runs (PRD §7.5): every `limits.expiry_interval`
-    /// on the clock, one automatic `down` per create past its `expires_at`.
-    pub async fn expire_periodically(&self) {
+    /// The background work `serve` runs (PRD §7.5): at its start, the
+    /// receipts left `received`; then every `limits.expiry_interval` on the
+    /// clock, those receipts again and one automatic `down` per create past
+    /// its `expires_at`.
+    pub async fn background(&self) {
+        if let Err(e) = self.resume().await {
+            eprintln!("receipts: {e}");
+        }
         loop {
             self.clock.sleep(self.config.limits.expiry_interval).await;
+            if let Err(e) = self.resume().await {
+                eprintln!("receipts: {e}");
+            }
             if let Err(e) = self.expire().await {
                 eprintln!("expiry check: {e}");
             }
@@ -651,7 +908,8 @@ impl Ops {
 
     /// The result block once the seq is terminal, or the current one when
     /// `timeout_seconds` pass on the clock. A seq superseded by a newer one
-    /// is answered at once (`superseded`), naming the seq after it.
+    /// is answered at once with status `superseded`, naming the seq after
+    /// it, and nothing else.
     pub async fn wait(
         &self,
         name: &str,
@@ -675,10 +933,18 @@ impl Ops {
                 ));
             };
             if journal.superseded.contains(&seq) {
-                return Err(err(
-                    "superseded",
-                    format!("staging {name} seq {seq} was superseded by seq {}", seq + 1),
-                ));
+                return Ok(ResultBlock {
+                    version: RESULT_VERSION.into(),
+                    name: name.into(),
+                    seq,
+                    status: Status::Superseded,
+                    superseded_by: Some(seq + 1),
+                    composition: BTreeMap::new(),
+                    urls: BTreeMap::new(),
+                    phases: BTreeMap::new(),
+                    error: None,
+                    expires_at: String::new(),
+                });
             }
             let result = journal.result;
             if result.seq != seq {

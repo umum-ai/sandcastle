@@ -62,9 +62,13 @@ pub fn sha(seed: &str) -> String {
 }
 
 /// GitHub: repositories with branches (default `main`) pointing at commits;
-/// a ref is a branch or a full SHA of a commit that exists.
+/// a ref is a branch or a full SHA of a commit that exists. A resolve can be
+/// held by `gates` (step `resolve`, the repository); with `down` every call
+/// fails, as when GitHub does not answer.
 #[derive(Default)]
 pub struct FakeGitHub {
+    pub gates: Arc<Gates>,
+    pub down: Mutex<Option<String>>,
     branches: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     commits: Mutex<Vec<String>>,
     pub fetches: Mutex<Vec<(String, String)>>,
@@ -80,6 +84,12 @@ impl FakeGitHub {
         self.commits.lock().unwrap().push(sha.into());
     }
 
+    /// Deletes a branch; its commits stay.
+    pub fn remove_branch(&self, repo: &str, branch: &str) {
+        let mut branches = self.branches.lock().unwrap();
+        branches.get_mut(repo).unwrap().remove(branch);
+    }
+
     pub fn branch(&self, repo: &str, branch: &str) -> String {
         self.branches.lock().unwrap()[repo][branch].clone()
     }
@@ -88,6 +98,9 @@ impl FakeGitHub {
 #[async_trait]
 impl GitHub for FakeGitHub {
     async fn default_branch(&self, repo: &str) -> anyhow::Result<String> {
+        if let Some(message) = self.down.lock().unwrap().clone() {
+            anyhow::bail!(message);
+        }
         anyhow::ensure!(
             self.branches.lock().unwrap().contains_key(repo),
             "404 {repo}"
@@ -96,6 +109,10 @@ impl GitHub for FakeGitHub {
     }
 
     async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {
+        self.gates.pass("resolve", repo).await;
+        if let Some(message) = self.down.lock().unwrap().clone() {
+            anyhow::bail!(message);
+        }
         let branches = self.branches.lock().unwrap();
         let Some(branches) = branches.get(repo) else {
             return Ok(None);
@@ -212,8 +229,10 @@ impl Gates {
 
 /// The in-memory Store with one gate: a put that matches the gate's
 /// predicate signals `entered` and blocks its thread (as a slow write
-/// would) until the test releases it, then writes as asked. Tests that use
-/// it run on a multi-thread runtime.
+/// would) until the test releases it, then writes as asked. Dropping the
+/// sender instead discards the write: it fails and never lands, as the
+/// write of a `serve` killed meanwhile. Tests that use it run on a
+/// multi-thread runtime.
 #[derive(Default)]
 pub struct GatedStore {
     inner: MemStore,
@@ -226,6 +245,13 @@ type PutFilter = Box<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
 impl GatedStore {
     pub fn dump(&self) -> BTreeMap<String, Versioned> {
         self.inner.dump()
+    }
+
+    /// Every record but the receipts, which every command writes first.
+    pub fn records(&self) -> BTreeMap<String, Versioned> {
+        let mut records = self.inner.dump();
+        records.retain(|key, _| !key.starts_with("receipts/"));
+        records
     }
 
     /// Holds the next put for which `when(key, value)` holds.
@@ -257,7 +283,9 @@ impl Store for GatedStore {
         };
         if let Some(wait) = held {
             self.entered.notify_one();
-            let _ = wait.recv();
+            if wait.recv().is_err() {
+                return Err(StoreError::Io(format!("{key}: the write was discarded")));
+            }
         }
         self.inner.put(key, value, if_generation)
     }
@@ -739,7 +767,11 @@ impl Harness {
     /// the IaC double runs each service in a container of `docker`.
     pub fn with(instance: &str, docker: Arc<FakeDocker>) -> Self {
         let clock = Arc::new(ManualClock::new(Duration::from_secs(1_800_000_000)));
-        let github = Arc::new(FakeGitHub::default());
+        let gates = Arc::new(Gates::default());
+        let github = Arc::new(FakeGitHub {
+            gates: gates.clone(),
+            ..Default::default()
+        });
         for (repo, branch) in [
             ("hello", "main"),
             ("hello", "feature"),
@@ -757,15 +789,14 @@ impl Harness {
         let config = Config::from_yaml(&CONFIG.replace("{instance}", instance)).unwrap();
         let config = Arc::new(config);
         let store = Arc::new(GatedStore::default());
-        let gates = Arc::new(Gates::default());
         let executor = Arc::new(FakeExecutor::default());
-        let ops = Arc::new(Ops {
-            config: config.clone(),
-            store: store.clone(),
-            github: github.clone(),
-            executor: executor.clone(),
-            clock: clock.clone(),
-        });
+        let ops = Arc::new(Ops::new(
+            config.clone(),
+            store.clone(),
+            github.clone(),
+            executor.clone(),
+            clock.clone(),
+        ));
         let data = tempfile::tempdir().unwrap();
         let targets = Arc::new(FakeTargets {
             clock: clock.clone(),
@@ -849,13 +880,28 @@ impl Harness {
         self.converge().run(name, seq).await.unwrap()
     }
 
-    /// Starts the expiry check `serve` runs, on this harness's clock.
-    pub fn serve_expiry(&self) -> tokio::task::JoinHandle<()> {
+    /// Starts the background work `serve` runs (the receipts pass at its
+    /// start, then the tick of receipts and expiry), on this harness's clock.
+    pub fn serve_background(&self) -> tokio::task::JoinHandle<()> {
         let ops = self.ops.clone();
-        tokio::spawn(async move { ops.expire_periodically().await })
+        tokio::spawn(async move { ops.background().await })
     }
 
-    /// With the expiry check sleeping: one interval passes, and the check
+    /// A new `serve` over the same Store, GitHub, Executor and clock: the
+    /// harness's Ops and router are replaced; the old ones live on only where
+    /// a test kept them.
+    pub fn restart(&mut self) {
+        self.ops = Arc::new(Ops::new(
+            self.config.clone(),
+            self.store.clone(),
+            self.github.clone(),
+            self.executor.clone(),
+            self.clock.clone(),
+        ));
+        self.router = sandcastle_server::router(self.ops.clone(), BASE);
+    }
+
+    /// With the background work sleeping: one interval passes, and the tick
     /// runs and sleeps again.
     pub async fn tick(&self) {
         self.clock.until_sleeping(1).await;
@@ -895,6 +941,29 @@ impl Harness {
             json!({"name": name, "overrides": overrides}),
         )
         .await
+    }
+
+    /// A create with a request id, over MCP.
+    pub async fn create_with(
+        &self,
+        id: &str,
+        name: &str,
+        overrides: Value,
+    ) -> Result<Value, String> {
+        let arguments = json!({"name": name, "overrides": overrides, "request_id": id});
+        self.call("create_staging", arguments).await
+    }
+
+    /// A destroy with a request id, over MCP.
+    pub async fn destroy_with(&self, id: &str, name: &str) -> Result<Value, String> {
+        let arguments = json!({"name": name, "request_id": id});
+        self.call("destroy_staging", arguments).await
+    }
+
+    /// The record `receipts/<id>`.
+    pub fn receipt(&self, id: &str) -> Value {
+        let record = &self.store.dump()[&format!("receipts/{id}")];
+        serde_json::from_slice(&record.value).unwrap()
     }
 
     pub async fn get(&self, name: &str) -> Result<Value, String> {
@@ -1012,6 +1081,12 @@ pub fn mcp(token: Option<&str>, method: &str, params: Value) -> Request<Body> {
         request = request.header("authorization", format!("Bearer {token}"));
     }
     request.body(Body::from(body.to_string())).unwrap()
+}
+
+/// A handle without its request id, which the server made.
+pub fn without_id(mut handle: Value) -> Value {
+    handle.as_object_mut().unwrap().remove("request_id");
+    handle
 }
 
 pub fn block(value: Value) -> ResultBlock {

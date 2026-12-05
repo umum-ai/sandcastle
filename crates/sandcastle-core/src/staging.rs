@@ -16,6 +16,9 @@ pub const MAX_WAIT_SECONDS: u64 = 15 * 60;
 pub struct Handle {
     pub name: String,
     pub seq: u64,
+    /// The request id the command was recorded under: the one given, or
+    /// the one the server made.
+    pub request_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -25,6 +28,9 @@ pub enum Status {
     Ready,
     Failed,
     Destroyed,
+    /// Only `wait` answers it, for a seq a newer command superseded; never
+    /// stored, never answered by `get` or `list`.
+    Superseded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -55,6 +61,9 @@ pub struct ResultBlock {
     pub name: String,
     pub seq: u64,
     pub status: Status,
+    /// With `superseded`: the seq whose admission superseded this one (the
+    /// next admitted seq), and every field below is empty. Otherwise null.
+    pub superseded_by: Option<u64>,
     /// Service → requested ref and its SHA.
     pub composition: BTreeMap<String, Pinned>,
     /// Service → URL, from the stack's `sandcastle` output.
@@ -74,6 +83,9 @@ pub struct DestroyHandle {
     pub name: String,
     pub seq: u64,
     pub status: Status,
+    /// The request id the command was recorded under: the one given, or
+    /// the one the server made.
+    pub request_id: String,
 }
 
 /// One live staging, as `list` shows it.
@@ -124,6 +136,10 @@ pub struct Journal {
     /// The seqs admitted while they were still converging: each was
     /// superseded by the seq after it and never ends otherwise.
     pub superseded: BTreeSet<u64>,
+    /// The request id of the command that admitted each seq (an automatic
+    /// `down` has none): the evidence that a receipt was admitted when its
+    /// own update never landed.
+    pub receipts: BTreeMap<u64, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
