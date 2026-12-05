@@ -27,6 +27,22 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   and built once, others needing the key wait for it; a failed or abandoned
   claim does not block the key, a live one is never taken over. The stack
   runs each image by its digest, never by a reusable tag.
+- Every apply first writes its bundle to the Store as `bundles/<digest>`
+  (PRD §9.4): the stack's files exactly as applied, the inputs (name, refs,
+  images by digest or ID, assets) and the IaC binary's name and version;
+  identical content is one digest, stored once. The journal references its
+  bundles by digest (the pending one, the last good one, earlier ones whose
+  state still holds resources). Destroy, expiry and the replay of a dead
+  apply run from the stored bundle with the IaC version it names and fetch
+  nothing from GitHub; a version not available locally fails, naming it.
+- The sweeper is part of every reconciler pass. It removes this instance's
+  artifacts (the images it built, their `builds/<key>` entries, bundles) once
+  no journal of a staging that is not destroyed and no retained bundle has
+  referenced them for more than twice `limits.ttl`. It removes only what it
+  tagged: an image Sandcastle did not build, or one carrying another tag,
+  stays. An execution never applies an image missing from the daemon: a hit
+  whose image is gone is built again. The run history (events, logs) of a
+  destroyed staging is not swept.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new
