@@ -21,6 +21,7 @@ use sandcastle_local::{
     adapters::{
         Buildx, DockerImages, DockerJobs, DockerRemnants, HttpProber, LocalExecutor, LocalState,
     },
+    gate::RegistryGate,
     process::{SystemLauncher, identity},
     registry::OciRegistry,
     store::FsStore,
@@ -121,7 +122,7 @@ impl Local {
             binary: "docker".into(),
             instance: self.instance(),
         };
-        let registry = OciRegistry::new(self.registry(), &self.instance());
+        let registry = self.oci_registry();
         let builder = Buildx {
             launcher: self.launcher.clone(),
             binary: "buildx".into(),
@@ -139,6 +140,22 @@ impl Local {
             Arc::new(SystemClock),
             identity(std::process::id())?,
         ))
+    }
+
+    /// The local `Registry`, with the gate of `cloud.local.registry_container`
+    /// when the config names one.
+    fn oci_registry(&self) -> OciRegistry {
+        let mut registry = OciRegistry::new(self.registry(), &self.instance());
+        let local = self.config.cloud.local.as_ref();
+        registry.gate = local
+            .and_then(|l| l.registry_container.clone())
+            .map(|container| RegistryGate {
+                launcher: self.launcher.clone(),
+                binary: "docker".into(),
+                instance: self.instance(),
+                container,
+            });
+        registry
     }
 
     /// `cloud.local.registry`, if the config names one.
@@ -198,9 +215,8 @@ async fn main() -> anyhow::Result<()> {
                 logs: local.data.join("logs"),
             };
             let instance = local.instance();
-            let registry = local.registry();
             let converge = Converge {
-                registry: Arc::new(OciRegistry::new(registry, &instance)),
+                registry: Arc::new(local.oci_registry()),
                 builder: Arc::new(Buildx {
                     launcher: local.launcher.clone(),
                     binary: "buildx".into(),

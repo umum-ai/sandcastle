@@ -38,6 +38,10 @@ pub struct OciRegistry {
     /// keeps the component valid when the instance ends in `-`, as the
     /// image tags do.
     instance: String,
+    /// The registry gate of `cloud.local.registry_container`, through which
+    /// a reclamation of stored bytes stops and starts the registry; with
+    /// none, nothing is reclaimed.
+    pub gate: Option<crate::gate::RegistryGate>,
 }
 
 impl OciRegistry {
@@ -52,6 +56,7 @@ impl OciRegistry {
             http: reqwest::Client::new(),
             address,
             instance: format!("sandcastle/{instance}-i"),
+            gate: None,
         }
     }
 
