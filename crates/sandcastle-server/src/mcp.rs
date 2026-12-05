@@ -150,7 +150,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The live stagings (converging, ready or failed; never destroyed), each with name, seq, status and expires_at."
+        description = "The live stagings (converging, ready, failed or awaiting_approval; never destroyed), each with name, seq, status, approval and expires_at."
     )]
     async fn list_stagings(&self) -> Result<Json<Stagings>, String> {
         self.ops
@@ -182,7 +182,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Wait until the staging's seq is terminal (ready, failed or destroyed) and return its result block; at the timeout, return the current one. A seq superseded by a newer command is answered at once as a normal result, not an error: a result block with that seq, status superseded and superseded_by, the seq that superseded it (the next admitted seq); its other fields are empty. get_staging and list_stagings never answer superseded."
+        description = "Wait until the staging's seq is terminal (ready, failed, destroyed, or awaiting_approval: its stack content waits for a human approver, answered at once; after the approval the same seq goes on and a new wait follows it) and return its result block; at the timeout, return the current one. A seq superseded by a newer command is answered at once as a normal result, not an error: a result block with that seq, status superseded and superseded_by, the seq that superseded it (the next admitted seq); its other fields are empty. get_staging and list_stagings never answer superseded."
     )]
     async fn wait_staging(
         &self,

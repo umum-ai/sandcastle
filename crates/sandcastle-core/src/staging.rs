@@ -26,6 +26,10 @@ pub enum Status {
     Ready,
     Failed,
     Destroyed,
+    /// The seq's stack content is not trusted (PRD §11.1): nothing was
+    /// built or applied, and `approval` names what an approver must
+    /// approve; an approval restarts the same seq. Ends a `wait` at once.
+    AwaitingApproval,
     /// Only `wait` answers it, for a seq a newer command superseded; never
     /// stored, never answered by `get` or `list`.
     Superseded,
@@ -72,6 +76,8 @@ pub struct ResultBlock {
     /// Service → the image it runs and the build that made it.
     pub builds: BTreeMap<String, ImageBuild>,
     pub error: Option<StagingError>,
+    /// With `awaiting_approval`: what waits for an approver. Otherwise null.
+    pub approval: Option<Approval>,
     /// When the staging's create expires (its time plus `limits.ttl`), RFC3339 UTC.
     pub expires_at: String,
 }
@@ -183,6 +189,8 @@ pub struct Live {
     pub name: String,
     pub seq: u64,
     pub status: Status,
+    /// The block's `approval`.
+    pub approval: Option<Approval>,
     pub expires_at: String,
 }
 
@@ -244,6 +252,10 @@ pub struct Journal {
     /// The newest seq of the incarnation that ended `ready` (0: none): a
     /// sweep hold of an earlier seq no longer counts.
     pub ready: u64,
+    /// With `awaiting_approval`: the digests of `result.approval`'s
+    /// components, in its order (the pending manifest), whose trust records
+    /// an approval writes.
+    pub untrusted: Vec<String>,
 }
 
 impl Journal {

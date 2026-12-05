@@ -35,6 +35,7 @@ async fn superseded(h: &Harness, name: &str, seq: u64) {
             "phases": {},
             "builds": {},
             "error": null,
+            "approval": null,
             "expires_at": "",
         })
     );
@@ -404,6 +405,7 @@ async fn a_destroy_during_an_update_whose_new_stack_fails_init_destroys_the_firs
     // the update applies a new stack revision whose configuration is invalid
     let broken = sha("infra-broken");
     h.github.set_branch("demo/infra", "main", &broken);
+    h.trust_stack(&broken);
     *h.iac.invalid.lock().unwrap() = Some(broken);
     h.create("demo", json!({"web": "feature"})).await.unwrap();
     let release = h.gates.hold("apply", "demo");

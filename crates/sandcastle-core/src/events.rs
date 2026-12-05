@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    staging::{ImageBuild, StagingError, Status},
+    staging::{Approval, ImageBuild, StagingError, Status},
     store::{Store, StoreError},
 };
 
@@ -103,6 +103,13 @@ pub enum What {
     ApplyBundle { bundle: String, replay: bool },
     /// The destroy runs from the bundle `bundle`.
     DestroyBundle { bundle: String },
+    /// The stack content of this seq is untrusted (PRD §11.1): nothing was
+    /// built or applied, and the seq waits for an approver to approve the
+    /// manifest `id`, its components named.
+    AwaitingApproval(Approval),
+    /// The components the seq waited on are trusted now (approval `id`): it
+    /// goes on, on the same seq.
+    Trusted { id: String },
     /// Step events were dropped here to keep the log within its bound.
     Truncated { dropped: u64 },
 }

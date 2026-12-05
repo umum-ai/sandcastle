@@ -30,8 +30,9 @@ use sandcastle_core::{
         IacRunner, Image, Images, JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Recorder,
         Registry, Remnants, Scan, StackOutput, StateBackend, StateLock,
     },
-    staging::{ResultBlock, Status},
+    staging::{Component, ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
+    trust::{self, Trust},
 };
 use serde_json::{Value, json};
 use sha2::Digest as _;
@@ -307,6 +308,30 @@ impl FakeGitHub {
             .append_pair("state", &params["state"]);
         back.into()
     }
+}
+
+/// The digest of the stack component (`stack/`) of the commit `sha`, as
+/// the trust check computes it from the fetched tree.
+pub fn stack_digest(github: &FakeGitHub, sha: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, (contents, _)) in github.tree(sha) {
+        let file = dir.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, contents).unwrap();
+    }
+    trust::digest(trust::STACK, &dir.path().join("stack")).unwrap()
+}
+
+/// Writes the trust record of the stack content of `demo/infra` at `sha`.
+pub fn trust_stack(store: &dyn Store, github: &FakeGitHub, config: &Config, sha: &str) {
+    let trust = Trust {
+        role: trust::STACK.into(),
+        component: Component::at(&config.github, "demo/infra", sha, "stack"),
+        approval: "harness".into(),
+        by: "harness".into(),
+        at: "2027-01-15T08:00:00Z".into(),
+    };
+    trust::record(store, &stack_digest(github, sha), &trust).unwrap();
 }
 
 /// The query parameters of `url`.
@@ -2334,6 +2359,9 @@ impl Harness {
         let config = Config::from_yaml(&config.replace("{instance}", instance)).unwrap();
         let config = Arc::new(config);
         let store = Arc::new(GatedStore::default());
+        // The demo stack is trusted, as if approved once; the trust tests use
+        // other stack content.
+        trust_stack(&*store, &github, &config, &sha("infra-main"));
         let executor = Arc::new(FakeExecutor::default());
         let faults = Faults::new();
         let images = Arc::new(FakeImages {
@@ -2435,6 +2463,12 @@ impl Harness {
             said,
             data,
         }
+    }
+
+    /// Trusts the stack content of the commit `sha` of `demo/infra`, as an
+    /// approval of it would.
+    pub fn trust_stack(&self, sha: &str) {
+        trust_stack(&*self.store, &self.github, &self.config, sha);
     }
 
     /// The executions started from now on run with the config `config`
@@ -2695,6 +2729,26 @@ impl Harness {
     pub async fn logs(&self, name: &str, seq: u64) -> Result<Value, String> {
         self.call("get_staging_logs", json!({"name": name, "seq": seq}))
             .await
+    }
+
+    /// `POST /v1/approvals/{id}` with a token of `login`: the status and
+    /// the JSON answer.
+    pub async fn approve_as(&self, login: &str, id: &str) -> (u16, Value) {
+        let token = token_for(KEY, login, BASE, 4_000_000_000);
+        let request = Request::post(format!("/v1/approvals/{id}"))
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = self.send(request).await;
+        (status, serde_json::from_str(&body).unwrap())
+    }
+
+    /// Points `demo/infra`'s `main` at the commit `sha(seed)`, whose stack
+    /// content (naming the commit) no approval has trusted; its SHA.
+    pub fn change_stack(&self, seed: &str) -> String {
+        let commit = sha(seed);
+        self.github.set_branch("demo/infra", "main", &commit);
+        commit
     }
 
     /// GETs a link without a token: its status, content type and body.

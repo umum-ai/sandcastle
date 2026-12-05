@@ -184,11 +184,13 @@ async fn a_fetch_or_launch_failure_before_any_output_is_its_own_excerpt_and_reco
             *h.builder.launch.lock().unwrap() = Some(cause.into());
             cause
         } else {
-            let cause = "GET /repos/demo/hello/tarball: connection reset by peer";
+            let cause = "GET /repos/demo/infra/tarball: connection reset by peer";
             *h.github.fetch_fails.lock().unwrap() = Some(cause.into());
             cause
         };
-        let error = failed_at(&h, "build").await;
+        // the stack is fetched first, for the trust check
+        let step = if launch { "build" } else { "trust" };
+        let error = failed_at(&h, step).await;
         assert_eq!(error.message, cause);
         assert_eq!(error.excerpt, cause);
         assert_eq!(full(&h, &error.links[0]).await, cause);

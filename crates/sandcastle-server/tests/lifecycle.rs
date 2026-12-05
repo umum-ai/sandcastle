@@ -113,9 +113,11 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_hist
     let (history, rest): (Vec<&String>, Vec<&String>) = keys
         .iter()
         .partition(|k| k.starts_with("events/") || k.starts_with("logs/"));
-    // the journal and the record of the names holding the staging limit's
-    // slots
-    assert_eq!(rest, ["journal/demo", "live"]);
+    // the journal, the record of the names holding the staging limit's
+    // slots and the demo stack's trust, which no removal reaches
+    assert_eq!(rest[..2], ["journal/demo", "live"]);
+    assert_eq!(rest.len(), 3);
+    assert!(rest[2].starts_with("trust/"), "{rest:?}");
     assert!(history.contains(&&"events/demo/1".to_owned()));
     assert!(history.contains(&&"events/demo/2".to_owned()));
     // builds, apply, migration, probes and destroy each kept their output
@@ -339,7 +341,8 @@ async fn list_answers_the_live_stagings_only() {
     ] {
         let result = block(h.get(name).await.unwrap());
         expected.push(json!({
-            "name": name, "seq": 1, "status": status, "expires_at": result.expires_at,
+            "name": name, "seq": 1, "status": status, "approval": null,
+            "expires_at": result.expires_at,
         }));
     }
     assert_eq!(h.list().await.unwrap(), json!({"stagings": expected}));

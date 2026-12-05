@@ -59,6 +59,7 @@ fn stack(h: &Harness, seed: &str) -> String {
         ("modules/svc/main.tf".into(), ("# svc\n".into(), false)),
     ]);
     h.github.set_commit("demo/infra", "main", &sha, tree);
+    h.trust_stack(&sha);
     sha
 }
 

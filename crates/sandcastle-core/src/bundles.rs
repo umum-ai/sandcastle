@@ -101,7 +101,7 @@ impl Bundle {
     }
 }
 
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<File>) -> anyhow::Result<()> {
+pub(crate) fn walk(dir: &Path, prefix: &str, out: &mut Vec<File>) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|e| e.file_name());
@@ -162,7 +162,7 @@ pub fn read(store: &dyn Store, inc: &str, digest: &str) -> anyhow::Result<Bundle
     Ok(serde_json::from_slice(&record.value).map_err(|e| StoreError::Io(format!("{key}: {e}")))?)
 }
 
-mod hex {
+pub(crate) mod hex {
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn encode(bytes: &[u8]) -> String {

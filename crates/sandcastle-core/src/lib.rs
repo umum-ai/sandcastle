@@ -19,3 +19,4 @@ pub mod refresh;
 pub mod staging;
 pub mod store;
 pub mod sweep;
+pub mod trust;

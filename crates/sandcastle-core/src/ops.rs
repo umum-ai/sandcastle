@@ -29,12 +29,13 @@ use crate::{
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     reclaim,
     staging::{
-        Approved, BuildRef, DestroyHandle, Handle, ImageBuild, JOURNALS, Journal, Lease, Live,
-        MAX_WAIT_SECONDS, Op, Pending, Pinned, RESULT_VERSION, ResultBlock, StackPin, StagingError,
-        Status, journal_key, rfc3339, valid_name,
+        Approval, Approved, BuildRef, Component, DestroyHandle, Handle, ImageBuild, JOURNALS,
+        Journal, Lease, Live, MAX_WAIT_SECONDS, Op, Pending, Pinned, RESULT_VERSION, ResultBlock,
+        StackPin, StagingError, Status, journal_key, rfc3339, valid_name,
     },
     store::{Store, StoreError},
     sweep::{self, Held, Take},
+    trust::{self, Trust},
 };
 
 /// How often `wait` re-reads the record and a failing probe is tried again.
@@ -124,12 +125,17 @@ impl Journal {
     /// Turns the record into the next seq with `op`; a seq still converging
     /// is superseded by it.
     fn next(&mut self, op: Op) {
-        if self.result.status == Status::Converging {
+        if matches!(
+            self.result.status,
+            Status::Converging | Status::AwaitingApproval
+        ) {
             self.superseded.insert(self.result.seq);
         }
         self.result.seq += 1;
         self.result.status = Status::Converging;
         self.result.error = None;
+        self.result.approval = None;
+        self.untrusted.clear();
         self.result.phases.clear();
         self.result.builds.clear();
         self.op = op;
@@ -137,11 +143,20 @@ impl Journal {
 
     /// Past its `expires_at`, terminal, not destroyed, and its create has not
     /// had its automatic `down` yet. A converging staging waits until it is
-    /// terminal.
+    /// terminal; one waiting for approval expires as it waits.
     fn expired_at(&self, now: Duration) -> bool {
         now >= self.expires
             && !self.expired
-            && matches!(self.result.status, Status::Ready | Status::Failed)
+            && matches!(
+                self.result.status,
+                Status::Ready | Status::Failed | Status::AwaitingApproval
+            )
+    }
+
+    /// Whether the seq waits for approval on the manifest `id`.
+    fn waits_on(&self, id: &str) -> bool {
+        self.result.status == Status::AwaitingApproval
+            && self.result.approval.as_ref().is_some_and(|a| a.id == id)
     }
 }
 
@@ -188,8 +203,9 @@ fn holds(journal: &Journal, me: &str) -> bool {
 
 /// How an attempt to end a seq went.
 enum Finish {
-    /// The seq ended; the lease is released.
-    Done(Journal),
+    /// The seq ended; the lease is released: the record and the lease it
+    /// had.
+    Done(Journal, Lease),
     /// A newer seq was admitted first: the record.
     Newer(Journal),
     /// The execution no longer holds the lease: nothing was written.
@@ -205,6 +221,7 @@ fn finish(
     seq: u64,
     me: &str,
     outcome: &Result<Status, StagingError>,
+    waiting: Option<&Waiting>,
 ) -> Result<Finish, StoreError> {
     loop {
         let Some((generation, mut journal)) = read(store, name)? else {
@@ -216,10 +233,14 @@ fn finish(
         if journal.result.seq != seq {
             return Ok(Finish::Newer(journal));
         }
-        journal.lease = None;
+        let lease = journal.lease.take().expect("held");
         end(&mut journal, outcome);
+        if let Some(w) = waiting {
+            journal.result.approval = Some(w.approval.clone());
+            journal.untrusted = w.untrusted.clone();
+        }
         if put(store, name, &journal, generation)? {
-            return Ok(Finish::Done(journal));
+            return Ok(Finish::Done(journal, lease));
         }
     }
 }
@@ -263,11 +284,67 @@ fn closing(outcome: &Result<Status, StagingError>, at: &str) -> Vec<Event> {
 }
 
 /// The converging seq of `journal` that no launch has claimed (its admission
-/// crashed before the launch): a newer command ends its log as superseded,
-/// as no execution ever will.
+/// crashed before the launch), or the seq waiting for approval (its
+/// execution ended): a newer command ends its log as superseded, as no
+/// execution ever will.
 fn unclaimed(journal: &Journal) -> Option<u64> {
-    (journal.result.status == Status::Converging && journal.lease.is_none())
-        .then_some(journal.result.seq)
+    let waits = matches!(
+        journal.result.status,
+        Status::Converging | Status::AwaitingApproval
+    );
+    (waits && journal.lease.is_none()).then_some(journal.result.seq)
+}
+
+/// What a seq waits on when its stack content is untrusted: the block's
+/// `approval` and the digests of its components.
+struct Waiting {
+    approval: Approval,
+    untrusted: Vec<String>,
+}
+
+/// Turns the seq `seq` waiting for approval on `id` back to converging, once
+/// its components are all trusted, with `lease` (none: for a launch to
+/// claim, or the lease of the execution that goes on itself). The journal's
+/// compare-and-swap lets one of two restarts win: `None` when the seq waits
+/// no longer (or not yet), or its components are not all trusted.
+fn go_on(
+    store: &dyn Store,
+    clock: &dyn Clock,
+    name: &str,
+    seq: u64,
+    id: &str,
+    lease: Option<Lease>,
+) -> Result<Option<Journal>, StoreError> {
+    loop {
+        let Some((generation, mut journal)) = read(store, name)? else {
+            return Ok(None);
+        };
+        if journal.result.seq != seq || !journal.waits_on(id) || journal.lease.is_some() {
+            return Ok(None);
+        }
+        for digest in &journal.untrusted {
+            if !trust::trusted(store, digest)? {
+                return Ok(None);
+            }
+        }
+        journal.result.status = Status::Converging;
+        journal.result.approval = None;
+        journal.untrusted.clear();
+        journal.lease = lease.clone();
+        if put(store, name, &journal, generation)? {
+            let what = What::Trusted { id: id.into() };
+            events::append(
+                store,
+                name,
+                seq,
+                &[Event {
+                    at: rfc3339(clock.now()),
+                    what,
+                }],
+            )?;
+            return Ok(Some(journal));
+        }
+    }
 }
 
 /// Ends the log of each seq from `from` up to, not including, `to` with its
@@ -486,8 +563,11 @@ impl Ops {
     /// Approves the pending manifest `id` as `actor` (PRD §11.1): refused
     /// with `not_approver` unless `actor` is an approver, and with
     /// `unknown_approval` unless `id` is the pending manifest of a staging
-    /// waiting for approval, changing nothing; else it records trust of its
-    /// components and restarts every waiting staging now all trusted.
+    /// waiting for approval, changing nothing. Else it records trust of the
+    /// manifest's components first, then restarts every staging waiting for
+    /// approval whose components are now all trusted: the same seq goes on,
+    /// launched as `approval <id> by <actor>`. An execution that writes its
+    /// wait after this scan reads trust again and goes on by itself.
     pub async fn approve(&self, actor: &str, id: &str) -> Result<Approved, OpError> {
         if !self.approvers.iter().any(|a| a == actor) {
             return Err(err(
@@ -495,12 +575,62 @@ impl Ops {
                 format!("{actor} is not an approver of this instance"),
             ));
         }
-        // shortcut: no execution stops at awaiting_approval yet, so no id is
-        // pending; the trust check of milestone 20 replaces this.
-        Err(err(
-            "unknown_approval",
-            format!("no staging waits for approval {id}"),
-        ))
+        let store = &*self.store;
+        let mut pending = None;
+        for key in store.list(JOURNALS)? {
+            if let Some((_, journal)) = read(store, &key[JOURNALS.len()..])?
+                && journal.waits_on(id)
+            {
+                pending = Some(journal);
+                break;
+            }
+        }
+        let Some(pending) = pending else {
+            return Err(err(
+                "unknown_approval",
+                format!("no staging waits for approval {id}"),
+            ));
+        };
+        let approval = pending.result.approval.expect("waiting");
+        let at = rfc3339(self.clock.now());
+        for (digest, component) in pending.untrusted.iter().zip(&approval.components) {
+            let trust = Trust {
+                role: trust::STACK.into(),
+                component: component.clone(),
+                approval: id.into(),
+                by: actor.into(),
+                at: at.clone(),
+            };
+            trust::record(store, digest, &trust)?;
+        }
+        let by = format!("approval {id} by {actor}");
+        let mut restarted = Vec::new();
+        for key in store.list(JOURNALS)? {
+            let name = &key[JOURNALS.len()..];
+            let Some((_, journal)) = read(store, name)? else {
+                continue;
+            };
+            let Some(waits) = journal
+                .result
+                .approval
+                .filter(|_| journal.result.status == Status::AwaitingApproval)
+            else {
+                continue;
+            };
+            let seq = journal.result.seq;
+            if go_on(store, &*self.clock, name, seq, &waits.id, None)?.is_some() {
+                if let Err(e) = self.ensure(name, &by).await {
+                    eprintln!("{name}: {e}");
+                }
+                let name = name.to_owned();
+                restarted.push(BuildRef { name, seq });
+            }
+        }
+        Ok(Approved {
+            id: id.into(),
+            components: approval.components,
+            restarted,
+        })
     }
 
     /// The same, a reclamation's lines written by `say`.
@@ -783,6 +913,7 @@ impl Ops {
                     phases: BTreeMap::new(),
                     builds: BTreeMap::new(),
                     error: None,
+                    approval: None,
                     expires_at: rfc3339(expires),
                 },
                 op: Op::Up,
@@ -797,6 +928,7 @@ impl Ops {
                 receipts: BTreeMap::new(),
                 created: 0,
                 ready: 0,
+                untrusted: Vec::new(),
             };
             match prior {
                 Some((_, prior)) if prior.result.status != Status::Destroyed => {
@@ -1293,6 +1425,7 @@ impl Ops {
                     name: r.name,
                     seq: r.seq,
                     status: r.status,
+                    approval: r.approval,
                     expires_at: r.expires_at,
                 });
             }
@@ -1524,6 +1657,7 @@ impl Ops {
                     phases: BTreeMap::new(),
                     builds: BTreeMap::new(),
                     error: None,
+                    approval: None,
                     expires_at: String::new(),
                 });
             }
@@ -1597,6 +1731,8 @@ enum Stop {
     /// The execution no longer holds the staging's lease.
     Lost,
     Store(StoreError),
+    /// The stack content is untrusted: the seq waits for approval.
+    Waiting(Waiting),
 }
 
 impl From<StagingError> for Stop {
@@ -1677,8 +1813,13 @@ impl Converge {
                     Err(e) => Err(Stop::Failed(e)),
                 },
             };
+            let mut waiting = None;
             let outcome = match outcome {
                 Ok(status) => Ok(status),
+                Err(Stop::Waiting(w)) => {
+                    waiting = Some(w);
+                    Ok(Status::AwaitingApproval)
+                }
                 Err(Stop::Failed(error)) => Err(error),
                 Err(Stop::Newer(newer)) => {
                     journal = *newer;
@@ -1689,10 +1830,27 @@ impl Converge {
             };
             fault!(self.faults, "before-terminal-write");
             let at = rfc3339(self.clock.now());
-            match finish(store, name, seq, me, &outcome)? {
-                Finish::Done(journal) => {
+            if let Some(w) = &waiting {
+                // Before the write: what it waits on precedes a restart.
+                let what = What::AwaitingApproval(w.approval.clone());
+                let at = at.clone();
+                events::append(store, name, seq, &[Event { at, what }])?;
+            }
+            match finish(store, name, seq, me, &outcome, waiting.as_ref())? {
+                Finish::Done(done, lease) => {
                     events::append(store, name, seq, &closing(&outcome, &at))?;
-                    return Ok(journal.result);
+                    // An approval may have recorded trust after this run read
+                    // it and before it wrote its wait, and found no staging
+                    // waiting: with trust now there, the seq goes on here.
+                    if let Some(w) = &waiting {
+                        let id = &w.approval.id;
+                        let clock = &*self.clock;
+                        if let Some(resumed) = go_on(store, clock, name, seq, id, Some(lease))? {
+                            journal = resumed;
+                            continue;
+                        }
+                    }
+                    return Ok(done.result);
                 }
                 Finish::Newer(newer) => {
                     // A failure stays in the log before the supersession.
@@ -1910,6 +2068,9 @@ impl Run<'_> {
         let built = if replay {
             None
         } else {
+            if let Some(waiting) = self.untrusted().await? {
+                return Err(Stop::Waiting(waiting));
+            }
             let built = self.step("build", None, self.build()).await?;
             self.check()?;
             Some(built)
@@ -1924,6 +2085,37 @@ impl Run<'_> {
         let probes = during!(self.c.faults, "mid-probe", probes);
         self.step("probe", None, probes).await?;
         Ok(())
+    }
+
+    /// The trust check (PRD §7.3 step 2) of a create or update: the stack
+    /// fetched at its recorded SHA into this run's `stack` directory (the
+    /// bundle is made from it), the digest of its entry directory looked up
+    /// in the trust records. `None` when it is trusted; else what the seq
+    /// waits on. A fetch that fails fails the run at the step `trust`.
+    async fn untrusted(&self) -> Result<Option<Waiting>, Stop> {
+        let stack = &self.journal.stack;
+        let root = self.work.join("stack");
+        let digest = async {
+            self.fetch(&stack.repo, &stack.sha, &root).await?;
+            trust::digest(trust::STACK, &root.join(&stack.path))
+        };
+        let digest = digest
+            .await
+            .map_err(|e| Stop::Failed(self.failure("trust", &e)))?;
+        if trust::trusted(&*self.c.store, &digest).map_err(Stop::Store)? {
+            return Ok(None);
+        }
+        let github = &self.c.config.github;
+        let component = Component::at(github, &stack.repo, &stack.sha, &stack.path);
+        let untrusted = vec![digest];
+        let approval = Approval {
+            id: trust::manifest_id(&untrusted),
+            components: vec![component],
+        };
+        Ok(Some(Waiting {
+            approval,
+            untrusted,
+        }))
     }
 
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
@@ -2349,13 +2541,12 @@ impl Run<'_> {
         iac.map_or("tofu", |i| i.binary.as_str()).to_owned()
     }
 
-    /// The bundle of a new apply (PRD §9.4): the stack fetched at its
-    /// recorded SHA into `root`, the inputs, the config's IaC environment and
+    /// The bundle of a new apply (PRD §9.4): the stack as the trust check
+    /// fetched it into `root`, the inputs, the config's IaC environment and
     /// executable with the version it reports.
     async fn bundle(&self, built: Built, root: &Path) -> anyhow::Result<Bundle> {
         let journal = &self.journal;
         let stack = &journal.stack;
-        self.fetch(&stack.repo, &stack.sha, root).await?;
         let binary = self.configured_binary();
         let version = self.c.iac.version(&binary).await?;
         let refs = journal

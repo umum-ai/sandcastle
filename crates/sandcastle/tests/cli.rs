@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 
 const ALLOWED: &str = "gho_demo_agent_secret";
 const OUTSIDER: &str = "gho_outsider_secret";
+/// The GitHub token of the harness's approver, `second-agent`.
+const APPROVER: &str = "gho_second_agent_secret";
 /// A signing key of a second instance.
 const OTHER_KEY: &[u8] = b"a second instance's signing key!";
 
@@ -171,12 +173,17 @@ impl Stand {
 
     /// A Sandcastle token of demo-agent, by exchange.
     async fn token(&self) -> String {
+        self.token_of(ALLOWED).await
+    }
+
+    /// A Sandcastle token of the account of the GitHub token `github`.
+    async fn token_of(&self, github: &str) -> String {
         let form = [
             (
                 "grant_type",
                 "urn:ietf:params:oauth:grant-type:token-exchange",
             ),
-            ("subject_token", ALLOWED),
+            ("subject_token", github),
             (
                 "subject_token_type",
                 "urn:ietf:params:oauth:token-type:access_token",
@@ -860,4 +867,54 @@ async fn no_credential_goes_to_a_plain_http_host_off_loopback_or_through_a_redir
         reached.lock().unwrap()
     );
     assert!(s.stored().is_empty());
+}
+
+/// A staging waiting for approval shows its `approval` in `status`, `wait`
+/// and `list` as REST answers it; `approve` is the approver's, and a
+/// refusal of demo-agent's or of a stale id is REST's `<code>: <message>`,
+/// exit 1.
+#[tokio::test]
+async fn a_waiting_approval_shows_in_status_wait_and_list_and_approve_is_the_approvers() {
+    let s = Stand::new().await;
+    s.login().await;
+    s.h.change_stack("infra-new");
+    assert_eq!(s.cli(&["create", "demo"]).await.yaml()["seq"], 1);
+    s.h.run("demo", 1).await;
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(status, s.get("/stagings/demo").await);
+    assert_eq!(status["status"], "awaiting_approval");
+    let id = status["approval"]["id"].as_str().unwrap().to_owned();
+    let wait = s.cli(&["wait", "demo"]).await;
+    assert_eq!(wait.code, 1, "{wait:?}");
+    assert_eq!(serde_yaml::from_str::<Value>(&wait.stdout).unwrap(), status);
+    let list = s.cli(&["list"]).await.yaml();
+    assert_eq!(list, s.get("/stagings").await);
+    assert_eq!(list["stagings"][0]["approval"], status["approval"]);
+
+    let path = format!("/approvals/{id}");
+    let refused = s.rest(None, "POST", &path, None, None).await;
+    assert_eq!(refused.0, 403, "{refused:?}");
+    s.cli(&["approve", &id]).await.refused(&refused);
+    assert_eq!(s.get("/stagings/demo").await, status);
+
+    // the approver logs in with a token directory of its own
+    let dir = tempfile::tempdir().unwrap();
+    let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
+    let login = ["login", "--github-token"];
+    let out = s
+        .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
+        .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let approved = s.cli_with(&as_approver, "", &["approve", &id]).await.yaml();
+    assert_eq!(approved["id"], id.as_str());
+    assert_eq!(approved["components"], status["approval"]["components"]);
+    assert_eq!(approved["restarted"], json!([{"name": "demo", "seq": 1}]));
+    s.h.run("demo", 1).await;
+    assert_eq!(s.cli(&["status", "demo"]).await.yaml()["status"], "ready");
+    let approver = s.token_of(APPROVER).await;
+    let stale = s.rest(Some(&approver), "POST", &path, None, None).await;
+    assert_eq!(stale.0, 404, "{stale:?}");
+    s.cli_with(&as_approver, "", &["approve", &id])
+        .await
+        .refused(&stale);
 }

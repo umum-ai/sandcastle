@@ -3,7 +3,7 @@
 //! selects the instance's processes. Ports are not derived: each daemon binds
 //! port 0 and the system gives it a free one.
 
-use std::process::Command;
+use std::{path::Path, process::Command};
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
@@ -2091,6 +2091,45 @@ fn the_printed_stack_change_switches_demo_infras_default_branch() {
         .filter(|n| n.starts_with("default-branches."))
         .collect();
     assert_eq!(left, ["default-branches.partial"]);
+}
+
+/// The ref SANDCASTLE_STACK_CHANGE switches to by default has `main`'s
+/// stack directory with one file changed, by a comment only: the same
+/// files, the lock file (where there is one) the same, and the changed file
+/// is `main`'s with comment lines added.
+#[test]
+fn the_changed_stack_differs_from_mains_in_one_file_by_a_comment() {
+    let infra = Path::new(ROOT).join("demo/repos/demo/infra");
+    let files = |r: &str| {
+        let dir = infra.join(r).join("stack");
+        let mut files: Vec<(String, String)> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                assert!(e.file_type().unwrap().is_file(), "{e:?}");
+                let name = e.file_name().into_string().unwrap();
+                (name, std::fs::read_to_string(e.path()).unwrap())
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let (main, changed) = (files("main"), files("stack-comment"));
+    let names = |f: &[(String, String)]| f.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&main), names(&changed));
+    let differ: Vec<_> = main
+        .iter()
+        .zip(&changed)
+        .filter(|(a, b)| a.1 != b.1)
+        .collect();
+    assert_eq!(differ.len(), 1, "{:?}", names(&main));
+    let ((name, before), (_, after)) = differ[0];
+    assert_ne!(name, ".terraform.lock.hcl");
+    let code = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|l| !l.trim_start().starts_with('#'));
+        lines.map(str::to_owned).collect()
+    };
+    assert_eq!(code(before), code(after));
 }
 
 /// The config names the App's client id and GitHub's web base, both the fake
