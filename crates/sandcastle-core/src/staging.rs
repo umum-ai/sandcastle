@@ -110,9 +110,13 @@ pub struct Journal {
     /// The expiry check queued the current create's automatic `down`; it
     /// queues one per create.
     pub expired: bool,
-    /// What the stack was last applied from, recorded before the apply runs:
-    /// a destroy runs from it, never from the current branches.
-    pub applied: Option<AppliedFrom>,
+    /// What the IaC state may have been written from, oldest first: each
+    /// apply's bundle is added before it runs, and one that succeeds is left
+    /// alone, since its state then holds only what it manages. A destroy runs
+    /// from the newest and falls back to older ones while the state is not
+    /// empty (an update whose new stack fails `init` touched nothing), never
+    /// from the current branches.
+    pub applied: Vec<AppliedFrom>,
     /// The mark of the staging's one execution: the seq it was launched
     /// for. Admission sets it (only when it is empty) in the write of a new
     /// seq; the execution clears it in the write of the terminal status.

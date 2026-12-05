@@ -434,7 +434,9 @@ pub struct Applied {
 /// with that line. With `leave` destroy leaves that address in the state;
 /// with `destroy_fails` destroy removes everything and still fails. With
 /// `init` both fail before they touch anything, as `tofu init` does when a
-/// provider cannot be installed.
+/// provider cannot be installed; with `invalid` they fail so only for the
+/// module of that stack SHA, as `tofu init` does on a configuration it
+/// cannot parse.
 pub struct FakeIac {
     clock: Arc<ManualClock>,
     gates: Arc<Gates>,
@@ -446,6 +448,7 @@ pub struct FakeIac {
     pub leave: Mutex<Option<String>>,
     pub destroy_fails: Mutex<Option<String>>,
     pub init: Mutex<Option<String>>,
+    pub invalid: Mutex<Option<String>>,
     /// The migration jobs, by resource name; the demo stack has one.
     pub jobs: Mutex<Vec<String>>,
 }
@@ -474,7 +477,16 @@ impl FakeIac {
         format!("sandcastle_{instance}_{}_{svc}", request.inputs.name)
     }
 
-    fn init(&self) -> anyhow::Result<()> {
+    fn init(&self, applied: &Applied) -> anyhow::Result<()> {
+        let invalid = self.invalid.lock().unwrap().clone();
+        if let Some(sha) = invalid.filter(|sha| applied.module.contains(sha.as_str())) {
+            return Err(tool_failed(
+                "tofu init failed",
+                format!(
+                    "Initializing the backend...\nError: Invalid block definition in main.tf ({sha})\n"
+                ),
+            ));
+        }
         match self.init.lock().unwrap().clone() {
             Some(message) => Err(tool_failed(
                 "tofu init failed",
@@ -496,8 +508,9 @@ impl FakeIac {
 impl IacRunner for FakeIac {
     async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
         self.gates.pass("apply", &request.inputs.name).await;
-        self.applies.lock().unwrap().push(Self::saw(request)?);
-        self.init()?;
+        let saw = Self::saw(request)?;
+        self.applies.lock().unwrap().push(saw.clone());
+        self.init(&saw)?;
         self.clock.advance(Duration::from_secs(7));
         let inputs = &request.inputs;
         let instance = &request.env["TF_VAR_instance"];
@@ -547,8 +560,9 @@ impl IacRunner for FakeIac {
 
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
         self.gates.pass("destroy", &request.inputs.name).await;
-        self.destroys.lock().unwrap().push(Self::saw(request)?);
-        self.init()?;
+        let saw = Self::saw(request)?;
+        self.destroys.lock().unwrap().push(saw.clone());
+        self.init(&saw)?;
         let mut log = String::new();
         for address in self.state(&request.inputs.name).await? {
             if let Some(svc) = address.strip_prefix("docker_container.") {
@@ -792,6 +806,7 @@ impl Harness {
                 leave: Default::default(),
                 destroy_fails: Default::default(),
                 init: Default::default(),
+                invalid: Default::default(),
                 jobs: Mutex::new(vec!["hello_migrate".into()]),
             }),
             targets,

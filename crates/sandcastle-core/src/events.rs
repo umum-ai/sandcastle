@@ -123,13 +123,35 @@ pub fn read(store: &dyn Store, name: &str, seq: u64) -> Result<Option<EventLog>,
 
 /// Appends to the log of a seq, created if absent, with compare-and-swap.
 pub fn append(store: &dyn Store, name: &str, seq: u64, events: &[Event]) -> Result<(), StoreError> {
+    write(store, name, seq, |log| log.extend_from_slice(events))
+}
+
+/// Puts `events` at the start of the log of a seq: what happened before
+/// anything else of the seq, written after others may have logged.
+pub fn prepend(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    events: &[Event],
+) -> Result<(), StoreError> {
+    write(store, name, seq, |log| {
+        log.splice(0..0, events.iter().cloned());
+    })
+}
+
+fn write(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    change: impl Fn(&mut Vec<Event>),
+) -> Result<(), StoreError> {
     let key = events_key(name, seq);
     loop {
         let (generation, mut log) = match store.get(&key)? {
             Some(r) => (r.generation, parse(&key, &r.value)?),
             None => (0, EventLog::default()),
         };
-        log.events.extend_from_slice(events);
+        change(&mut log.events);
         let mut value = log.to_vec();
         if value.len() > EVENTS_LIMIT {
             log.bound(EVENTS_LIMIT);

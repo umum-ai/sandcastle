@@ -371,3 +371,80 @@ async fn expiry_of_an_updated_staging_counts_from_its_latest_create() {
     assert_eq!((result.seq, result.status), (3, Status::Destroyed));
     assert!(h.docker.all().is_empty());
 }
+
+#[tokio::test]
+async fn a_destroy_during_an_update_whose_new_stack_fails_init_destroys_the_first_deployment() {
+    let h = Harness::new();
+    let first = h.ready("demo", json!({})).await;
+    let state = h.data.path().join("state/demo.tfstate");
+    // the update applies a new stack revision whose configuration is invalid
+    let broken = sha("infra-broken");
+    h.github.set_branch("demo/infra", "main", &broken);
+    *h.iac.invalid.lock().unwrap() = Some(broken);
+    h.create("demo", json!({"web": "feature"})).await.unwrap();
+    let release = h.gates.hold("apply", "demo");
+    let converge = h.converge();
+    let run = converge.run("demo", 2);
+    let destroy = async {
+        h.gates.entered.notified().await;
+        assert_eq!(h.destroy("demo").await.unwrap()["seq"], 3);
+        release.send(()).unwrap();
+    };
+    let (result, ()) = tokio::join!(run, destroy);
+    let result = result.unwrap();
+    assert_eq!((result.seq, result.status), (3, Status::Destroyed));
+    superseded(&h, "demo", 2).await;
+
+    // the update's bundle fails init, the first one destroys what it applied
+    let applies = h.iac.applies.lock().unwrap().clone();
+    let destroys = h.iac.destroys.lock().unwrap().clone();
+    assert_eq!(destroys.len(), 2);
+    assert_eq!(destroys[0].module, applies[1].module);
+    assert_eq!(destroys[1].module, applies[0].module);
+    assert_eq!(destroys[1].request.inputs, applies[0].request.inputs);
+    assert!(h.docker.all().is_empty(), "{:?}", h.docker.all());
+    assert!(!state.exists());
+    for url in first.urls.values() {
+        assert!(h.targets.get(url).await.is_err(), "{url}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_resolve_write_stays_before_the_supersession_in_the_log() {
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    let release_build = h.gates.hold("build", "demo");
+    let converge = h.converge();
+    let run = converge.run("demo", 1);
+    let drive = async {
+        h.gates.entered.notified().await;
+        // seq 2 is admitted and its resolve events are held at their write
+        let release = h.store.hold(|key, _| key == "events/demo/2");
+        let router = h.router.clone();
+        let second = tokio::spawn(async move {
+            common::call(router, "create_staging", json!({"name": "demo"})).await
+        });
+        h.store.entered.notified().await;
+        let third = h.create("demo", json!({"web": "feature"})).await.unwrap();
+        assert_eq!(third["seq"], 3);
+        release_build.send(()).unwrap();
+        (release, second)
+    };
+    let (result, (release, second)) = tokio::join!(run, drive);
+    let result = result.unwrap();
+    assert_eq!((result.seq, result.status), (3, Status::Ready));
+    release.send(()).unwrap();
+    assert_eq!(second.await.unwrap().unwrap()["seq"], 2);
+
+    superseded(&h, "demo", 2).await;
+    let logs = h.logs("demo", 2).await.unwrap();
+    let events: Vec<&str> = logs["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(events, ["started", "ended", "superseded"]);
+    assert_eq!(logs["events"][0]["step"], "resolve");
+    assert_eq!(h.executor.starts(), [("demo".into(), 1)]);
+}

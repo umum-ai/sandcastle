@@ -137,11 +137,12 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The names that hold the slots of `limits.stagings`: every create of a new
-/// or destroyed name adds itself here with compare-and-swap before its
-/// journal is written, so two creates racing for the last slot meet on this
-/// one record. A name counts while its journal is absent (a create in
-/// flight) or not destroyed.
+/// The names that hold the slots of `limits.stagings`, each with the seq it
+/// took its slot for: every create of a new or destroyed name adds itself
+/// here with compare-and-swap before its journal is written, so two creates
+/// racing for the last slot meet on this one record. A name counts until its
+/// journal is destroyed at that seq or later: while its journal is absent or
+/// still destroyed at an earlier seq, its create is in flight.
 const LIVE: &str = "live";
 
 /// Writes the journal of an admitted seq if the record is still at
@@ -322,7 +323,7 @@ impl Ops {
                 stack: stack.clone(),
                 expires,
                 expired: false,
-                applied: None,
+                applied: Vec::new(),
                 running: None,
                 superseded: BTreeSet::new(),
             };
@@ -337,7 +338,8 @@ impl Ops {
                     journal.superseded = prior.superseded;
                 }
                 prior => {
-                    self.reserve(name)?;
+                    let seq = prior.as_ref().map_or(0, |(_, p)| p.result.seq) + 1;
+                    self.reserve(name, seq)?;
                     if let Some((_, prior)) = prior {
                         journal.result.seq = prior.result.seq;
                         journal.superseded = prior.superseded;
@@ -351,10 +353,10 @@ impl Ops {
                 break (journal.result.seq, launch);
             }
         };
-        // shortcut: an execution already running (another process) may log its
-        // first step of this seq before these events; order them by `at` if it shows.
+        // The resolve came first: an execution may already have logged this
+        // seq's steps or its supersession.
         let step = || "resolve".to_owned();
-        events::append(
+        events::prepend(
             &*self.store,
             name,
             seq,
@@ -388,23 +390,24 @@ impl Ops {
 
     /// Takes a slot of `limits.stagings` for a new or destroyed name, or
     /// refuses it while every slot is held by a live staging.
-    fn reserve(&self, name: &str) -> Result<(), OpError> {
+    fn reserve(&self, name: &str, seq: u64) -> Result<(), OpError> {
         let limit = self.config.limits.stagings;
         loop {
-            let (generation, names) = match self.store.get(LIVE)? {
-                None => (0, BTreeSet::new()),
+            let (generation, slots) = match self.store.get(LIVE)? {
+                None => (0, BTreeMap::new()),
                 Some(r) => (
                     r.generation,
-                    serde_json::from_slice::<BTreeSet<String>>(&r.value)
+                    serde_json::from_slice::<BTreeMap<String, u64>>(&r.value)
                         .map_err(|e| err("internal", format!("{LIVE}: {e}")))?,
                 ),
             };
-            let mut live = BTreeSet::new();
-            for other in names.into_iter().filter(|n| n != name) {
+            let mut live = BTreeMap::new();
+            for (other, taken) in slots.into_iter().filter(|(n, _)| n != name) {
                 match read(&*self.store, &other)? {
-                    Some((_, j)) if j.result.status == Status::Destroyed => {}
+                    Some((_, j))
+                        if j.result.status == Status::Destroyed && j.result.seq >= taken => {}
                     _ => {
-                        live.insert(other);
+                        live.insert(other, taken);
                     }
                 }
             }
@@ -417,8 +420,8 @@ impl Ops {
                     ),
                 ));
             }
-            live.insert(name.to_owned());
-            let value = serde_json::to_vec(&live).expect("a set of names serializes");
+            live.insert(name.to_owned(), seq);
+            let value = serde_json::to_vec(&live).expect("a map of names serializes");
             match self.store.put(LIVE, &value, generation) {
                 Ok(_) => return Ok(()),
                 Err(StoreError::Conflict(_)) => continue,
@@ -1033,14 +1036,24 @@ impl Run<'_> {
         };
         // Recorded before the apply runs, so that a partly applied staging
         // can be destroyed; whatever seq is the latest by then, since it is
-        // what the staging has deployed.
+        // what the staging has deployed. The earlier bundles stay until this
+        // apply succeeds: if it fails before it touches the state, they still
+        // own it.
         update(&*self.c.store, self.name(), |j| {
-            j.applied = Some(applied.clone());
+            if j.applied.last() != Some(&applied) {
+                j.applied.push(applied.clone());
+            }
         })?;
-        let applied = self.c.iac.apply(&request).await?;
-        self.keep(&applied.output)?;
-        let output = applied.value;
-        self.record(|j| j.result.urls = output.urls.clone())?;
+        let ran = self.c.iac.apply(&request).await?;
+        self.keep(&ran.output)?;
+        let output = ran.value;
+        let seq = self.seq();
+        update(&*self.c.store, self.name(), |j| {
+            j.applied = vec![applied.clone()];
+            if j.result.seq == seq {
+                j.result.urls = output.urls.clone();
+            }
+        })?;
         Ok(output)
     }
 
@@ -1145,10 +1158,11 @@ impl Run<'_> {
     }
 
     /// Destroys what the staging was applied from (the stack at its recorded
-    /// SHA, with the recorded inputs), then verifies that its state holds no
-    /// resource and that no container labelled for it remains. Only then it
-    /// removes its working directories, sources and state. The run history
-    /// (events and full outputs) stays.
+    /// SHA, with the recorded inputs; the newest bundle first, an older one
+    /// while the state still holds resources), then verifies that its state
+    /// holds no resource and that no container labelled for it remains. Only
+    /// then it removes its working directories, sources and state. The run
+    /// history (events and full outputs) stays.
     async fn destroy(&self) -> anyhow::Result<()> {
         let journal = &self.journal;
         let name = self.name();
@@ -1156,10 +1170,11 @@ impl Run<'_> {
         // The IaC destroy runs only for what its state manages: an apply that
         // failed before writing state (at init, say) left nothing to destroy,
         // and a destroy would fail the same way.
-        let (mut output, mut attempt) = (None, None);
-        if let Some(applied) = &journal.applied
-            && !iac.state(name).await?.is_empty()
-        {
+        let (mut output, mut attempt, mut kept) = (None, None, None);
+        for applied in journal.applied.iter().rev() {
+            if iac.state(name).await?.is_empty() {
+                break;
+            }
             let root = self.work.join("stack");
             let request = ApplyRequest {
                 dir: root.join(&applied.stack.path),
@@ -1172,21 +1187,21 @@ impl Run<'_> {
                 iac.destroy(&request).await
             };
             // A failed attempt is reported with what remains after it.
-            match run.await {
-                Ok(o) => output = Some(o),
-                Err(e) => {
-                    output = e.downcast_ref::<ToolFailed>().map(|t| t.output.clone());
-                    attempt = Some(format!("{e:#}"));
-                }
-            }
+            (output, attempt) = match run.await {
+                Ok(o) => (Some(o), None),
+                Err(e) => (
+                    e.downcast_ref::<ToolFailed>().map(|t| t.output.clone()),
+                    Some(format!("{e:#}")),
+                ),
+            };
+            // Kept before the checks: a check that errors must not lose the
+            // destroy's output, and a failure links the last such record.
+            kept = output
+                .as_deref()
+                .or(attempt.as_deref())
+                .map(|o| self.keep(o))
+                .transpose()?;
         }
-        // Kept before the checks: a check that errors must not lose the
-        // destroy's output, and a failure links this same record.
-        let kept = output
-            .as_deref()
-            .or(attempt.as_deref())
-            .map(|o| self.keep(o))
-            .transpose()?;
         let mut remains = Vec::new();
         let state = iac.state(name).await?;
         if !state.is_empty() {

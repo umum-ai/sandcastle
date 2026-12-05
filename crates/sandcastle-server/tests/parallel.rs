@@ -126,3 +126,42 @@ async fn two_creates_racing_for_the_last_slot_admit_exactly_one() {
     let listed: Value = h.list().await.unwrap();
     assert_eq!(listed["stagings"].as_array().unwrap().len(), 3);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recreate_and_a_new_name_racing_for_the_last_slot_admit_exactly_one() {
+    // either one has taken the slot and is held at its journal's write
+    for (held, other) in [("old", "dd"), ("dd", "old")] {
+        let h = Harness::new();
+        h.ready("old", json!({})).await;
+        h.destroyed("old").await;
+        h.create("aa", json!({})).await.unwrap();
+        h.create("bb", json!({})).await.unwrap();
+        let of = |name: &str| {
+            let prefixes = [format!("journal/{name}"), format!("events/{name}/")];
+            let dump = h.store.dump();
+            dump.into_iter()
+                .filter(|(k, _)| prefixes.iter().any(|p| k.starts_with(p.as_str())))
+                .collect::<Vec<_>>()
+        };
+        let before = of(other);
+
+        let journal = format!("journal/{held}");
+        let release = h.store.hold(move |key, _| key == journal);
+        let router = h.router.clone();
+        let name = held.to_owned();
+        let first =
+            tokio::spawn(
+                async move { call(router, "create_staging", json!({"name": name})).await },
+            );
+        h.store.entered.notified().await;
+        let refused = h.create(other, json!({})).await;
+        release.send(()).unwrap();
+        let first = first.await.unwrap().unwrap();
+
+        assert_eq!(first["seq"], if held == "old" { 3 } else { 1 }, "{held}");
+        limit_refusal(&refused.unwrap_err());
+        assert_eq!(of(other), before, "{held}");
+        let listed: Value = h.list().await.unwrap();
+        assert_eq!(listed["stagings"].as_array().unwrap().len(), 3, "{held}");
+    }
+}
