@@ -203,6 +203,11 @@ pub struct FakeExecutor {
     pub fail: Mutex<Option<String>>,
     pub hold: Mutex<Option<Hold>>,
     pub held: Notify,
+    /// A liveness check to hold: the next one of that id waits until the
+    /// test sends, then answers as of then.
+    pub alive_hold: Mutex<Option<(String, oneshot::Receiver<()>)>>,
+    /// Signalled when a held liveness check starts waiting.
+    pub alive_held: Notify,
 }
 
 impl FakeExecutor {
@@ -234,6 +239,14 @@ impl FakeExecutor {
 
     pub fn lives(&self, id: &str) -> bool {
         self.alive.lock().unwrap().contains(id)
+    }
+
+    /// Holds the next liveness check of `id`; sending on the returned
+    /// channel lets it answer.
+    pub fn hold_alive(&self, id: &str) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        *self.alive_hold.lock().unwrap() = Some((id.into(), wait));
+        release
     }
 
     /// Holds the next start of `name` at `seq`; sending on the returned
@@ -281,6 +294,20 @@ impl Executor for FakeExecutor {
     }
 
     async fn alive(&self, id: &str) -> anyhow::Result<bool> {
+        let held = {
+            let mut hold = self.alive_hold.lock().unwrap();
+            match hold.take() {
+                Some((held, wait)) if held == id => Some(wait),
+                other => {
+                    *hold = other;
+                    None
+                }
+            }
+        };
+        if let Some(wait) = held {
+            self.alive_held.notify_one();
+            let _ = wait.await;
+        }
         Ok(self.lives(id))
     }
 
@@ -1119,6 +1146,9 @@ pub struct Harness {
     pub docker: Arc<FakeDocker>,
     pub targets: Arc<FakeTargets>,
     pub config: Arc<Config>,
+    /// The config the executions run with: `config` unless the test
+    /// [`Harness::reconfigure`]s them.
+    pub converge_config: Mutex<Arc<Config>>,
     pub faults: Faults,
     pub ops: Arc<Ops>,
     pub router: Router,
@@ -1136,6 +1166,11 @@ impl Harness {
     /// `feature` and `broken`, `demo/infra` with `main`; the demo stack on
     /// the IaC double runs each service in a container of `docker`.
     pub fn with(instance: &str, docker: Arc<FakeDocker>) -> Self {
+        Self::with_config(instance, docker, CONFIG)
+    }
+
+    /// The same with the config `config` (`{instance}` replaced).
+    pub fn with_config(instance: &str, docker: Arc<FakeDocker>, config: &str) -> Self {
         let clock = Arc::new(ManualClock::new(Duration::from_secs(1_800_000_000)));
         let gates = Arc::new(Gates::default());
         let github = Arc::new(FakeGitHub {
@@ -1156,7 +1191,7 @@ impl Harness {
                 &sha(&format!("{repo}-{branch}")),
             );
         }
-        let config = Config::from_yaml(&CONFIG.replace("{instance}", instance)).unwrap();
+        let config = Config::from_yaml(&config.replace("{instance}", instance)).unwrap();
         let config = Arc::new(config);
         let store = Arc::new(GatedStore::default());
         let executor = Arc::new(FakeExecutor::default());
@@ -1229,10 +1264,18 @@ impl Harness {
             gates,
             github,
             executor,
+            converge_config: Mutex::new(config.clone()),
             config,
             faults,
             data,
         }
+    }
+
+    /// The executions started from now on run with the config `config`
+    /// (`{instance}` replaced); admission keeps the harness's.
+    pub fn reconfigure(&self, config: &str) {
+        let config = Config::from_yaml(&config.replace("{instance}", &self.instance)).unwrap();
+        *self.converge_config.lock().unwrap() = Arc::new(config);
     }
 
     pub fn work(&self) -> PathBuf {
@@ -1243,7 +1286,7 @@ impl Harness {
     /// process.
     pub fn converge_as(&self, id: &str) -> Converge {
         Converge {
-            config: self.config.clone(),
+            config: self.converge_config.lock().unwrap().clone(),
             store: self.store.clone(),
             github: self.github.clone(),
             builder: self.builder.clone(),
@@ -1295,6 +1338,37 @@ impl Harness {
         }
         self.executor.kill(&id);
         id
+    }
+
+    /// The execution of the latest start of `name`, run as a task of its
+    /// own (to its end; then its process is gone): its id and its task.
+    pub fn spawn_run(
+        &self,
+        name: &str,
+        seq: u64,
+    ) -> (String, tokio::task::JoinHandle<anyhow::Result<ResultBlock>>) {
+        let id = self.executor.last(name);
+        let (converge, executor) = (self.converge_as(&id), self.executor.clone());
+        let (name, dead) = (name.to_owned(), id.clone());
+        let task = tokio::spawn(async move {
+            let result = converge.run(&name, seq).await;
+            executor.kill(&dead);
+            result
+        });
+        (id, task)
+    }
+
+    /// Runs `run` to its end, moving the clock a second on whenever a task
+    /// sleeps on it (a waiting execution polls the Store on the clock).
+    pub async fn driven<F: std::future::Future>(&self, run: F) -> F::Output {
+        let mut run = std::pin::pin!(run);
+        loop {
+            tokio::select! {
+                biased;
+                out = &mut run => return out,
+                () = self.clock.until_sleeping(1) => self.advance(1),
+            }
+        }
     }
 
     /// Starts the background work `serve` runs (the receipts pass at its

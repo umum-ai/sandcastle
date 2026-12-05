@@ -10,8 +10,9 @@ use common::{HELLO_PROBE, Harness, block, call, sha};
 use sandcastle_core::staging::Status;
 use serde_json::{Value, json};
 
-const POINTS: [&str; 6] = [
+const POINTS: [&str; 7] = [
     "after-lease",
+    "after-build-claim",
     "mid-build",
     "mid-apply",
     "mid-migration",

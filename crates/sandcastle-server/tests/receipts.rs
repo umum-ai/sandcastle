@@ -46,7 +46,12 @@ async fn a_create_retried_answers_its_first_handle_whatever_happened_since() {
     let ready = h.run("demo", 1).await;
     assert_eq!((ready.seq, ready.status), (2, Status::Ready));
     replays(&h, retry(), &first).await;
-    assert_eq!(common::block(h.get("demo").await.unwrap()), ready);
+    let mut got = common::block(h.get("demo").await.unwrap());
+    // the links are answered under the server's base URL
+    for image in got.builds.values_mut() {
+        image.link = image.link.strip_prefix(common::BASE).unwrap().into();
+    }
+    assert_eq!(got, ready);
     // failed
     *h.builder.fail.lock().unwrap() = Some("#1 ERROR boom".into());
     h.create("demo", json!({})).await.unwrap();
