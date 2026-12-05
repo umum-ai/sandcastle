@@ -37,6 +37,8 @@ infrastructure roots.
   is of a staging's artifacts and resources. Removal on the next reconciler
   pass after destroy or expiry is soon enough. The artifact removal of
   milestones 11 and 12 is accepted as planned.
+- 2026-12-05: release tags carry the prefix `v`; every assumption the runs
+  left to the owner so far stands.
 
 ## Done
 
@@ -278,7 +280,7 @@ infrastructure roots.
     - the loop again ran Cargo directly, not `./scripts/ci.sh` (its
       per-test watchdog unexercised there; green when run after).
 
-13. **Isolated stagings** (part 2 of 2; built, QA of the epic pending). The
+13. **Isolated stagings** (part 2 of 2; passed QA in run 1, 19/19). The
     registry's stored bytes of a removed incarnation are freed: a push
     records its manifest's digest apart from its blobs; a removal owes every
     digest of its blob record to the instance's reclamation record before
@@ -302,31 +304,50 @@ infrastructure roots.
     holding the gate. Learned:
     - a digest whose links cannot be read stays owed and is named on every
       pass until it can; a copy of an artifact in another repository keeps
-      its data, as the link rule wants.
+      its data, as the link rule wants;
+    - a reclamation stops the registry for a few seconds (pulls fail then);
+      a failed one keeps its hold, so the registry may stay stopped until
+      the next pass; a live `stack-up` gate defers it to the next pass;
+    - QA did not provoke a failed reclamation: its retry is held by tests
+      only. QA saw stale `serve` PID details after a restart, MCP sessions
+      lost when `serve` restarts (a client initializes again) and one
+      `wait_staging` hang it could not reproduce: watched, not planned;
+    - the loop again did not run `./scripts/ci.sh`; run by the architect
+      at `30392e6`: 363 tests in 34 s, inside the 300 s budget.
+
 
 ## Ahead
 
-Forecast on 2026-12-05: about nine milestones (14 to 22), more if some split.
+Forecast on 2026-12-05: about ten milestones (14 to 23), more if some split.
 
-14. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
-    protected resource metadata, re-check against `allow` (mandatory for MCP
-    and REST); the optional password on output links, disabled by default.
-15. REST and the CLI (`login` included) over the same core operations, with
+14. Sandcastle's own tokens, headless: token exchange (RFC 8693) of a GitHub
+    token at `/oauth/token`, signed one-hour JWTs bound to the instance URL,
+    protected resource and authorization server metadata, the
+    `WWW-Authenticate` challenge on `/mcp`, `allow` re-checked on every call;
+    the static tokens of the config go.
+15. The browser flow: `/authorize` with PKCE through the GitHub user
+    authorization, Client ID Metadata Documents with pre-registration as
+    fallback, refresh tokens; the optional password on output links,
+    disabled by default.
+16. REST and the CLI (`login` included) over the same core operations, with
     structured error codes.
-16. Trust and approvals: component digests, service modules (`../svc/<name>`)
+17. Trust and approvals: component digests, service modules (`../svc/<name>`)
     in the bundle, `awaiting_approval`, `approve`, config from the control
-    repository with `approve-config`, `validate`; IaC binary versions
-    downloaded with checksum verification (§9.2).
-17. Ambiguous outcomes: `needs_attention` for a resource created but not in
+    repository with `approve-config`, `validate`; approvers and their test
+    token on the stand; IaC binary versions downloaded with checksum
+    verification (§9.2).
+18. Ambiguous outcomes: `needs_attention` for a resource created but not in
     state (with the import command), cleared by an approver's command;
     `unlock`; the start-count gap of a double crash (milestone 6).
-18. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
-    fork), the watermark against redelivered old commands, webhook redelivery.
-19. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
-20. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
-    against the project `fixmate-r0`. To settle: a remote build (Cloud Build)
-    that outlives its execution and ends after its staging was removed must
-    not leave an image or artifact of it.
-21. Long-lived infrastructure roots (§14).
-22. Release pipeline (binaries, multi-arch image), documentation complete, the
+19. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
+    fork), the watermark against redelivered old commands, webhook redelivery;
+    TLS for the real GitHub.
+20. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
+21. Google Cloud adapter, `bootstrap/gcp` and the example stack (signing key
+    in the secret store); contract tests against the project `fixmate-r0`.
+    To settle: a remote build (Cloud Build) that outlives its execution and
+    ends after its staging was removed must not leave an image or artifact
+    of it.
+22. Long-lived infrastructure roots (§14).
+23. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
