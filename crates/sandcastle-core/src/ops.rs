@@ -1956,7 +1956,9 @@ impl Run<'_> {
                 }
             }
             let (attempt, from, holder) = match entry {
-                None | Some(Entry::Failed { .. } | Entry::Built { .. }) => {
+                // (a `Removing` entry is of a destroyed incarnation, never this one)
+                None
+                | Some(Entry::Failed { .. } | Entry::Built { .. } | Entry::Removing { .. }) => {
                     request.attempt = builds::attempt_id()?;
                     let claim = Entry::Claimed {
                         execution: c.execution.clone(),
@@ -2127,9 +2129,11 @@ impl Run<'_> {
         let built = during!(c.faults, "mid-build", c.builder.build(request))
             .await
             .map_err(Made::Failed)?;
+        // Unknown, not failed: an image is already tagged, and its claim
+        // stays for a takeover (or a removal) to settle that tag.
         let link = self
             .keep(&built.output)
-            .map_err(|e| Made::Failed(e.into()))?;
+            .map_err(|e| Made::Unknown(e.into()))?;
         if request.output == Output::Image {
             return Ok((built.value, link));
         }

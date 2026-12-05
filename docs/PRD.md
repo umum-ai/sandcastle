@@ -260,10 +260,10 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
   that prints sensitive values (`tofu output -json`). `converge` records the
   link as a path; `serve` serves it read-only as `text/plain; charset=utf-8`
   there and prefixes its own base URL when it answers.
-- `builds/<key>` — build index: the claim of a miss (the claiming execution,
-  its attempt id) until the build succeeds, then the artifact digest, the build
-  link and the build that made it (name, seq). A failed or abandoned claim does
-  not block the key.
+- `builds/<incarnation>/<key>` — build index, per staging incarnation: the
+  claim of a miss (the claiming execution, its attempt id) until the build
+  succeeds, then the artifact digest, the build link and the build that made
+  it (name, seq). A failed or abandoned claim does not block the key.
 - `bundles/<incarnation>/<digest>` — what re-apply and destroy need (§9.4),
   per staging incarnation (a name from its create to its destroy).
 - `trust/<component-digest>`, `config/current` — in a separate, app-only area.

@@ -97,8 +97,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   until a later seq of its incarnation has ended `ready` (what that seq
   needs it holds itself, and the bundles its journal lists stay
   referenced) or until its incarnation is destroyed (the journal keeps the
-  seq of its last destroy through the creates after it, so a recreated name
-  does not revive older holds). A destroyed staging references nothing; a
+  seq of the create that began its incarnation and the newest seq of it
+  that ended `ready`; a name created again is a new incarnation, so it
+  never revives older holds). A destroyed staging references nothing; a
   failed one that is not destroyed still does (its TTL destroys it). The
   sweep record is per incarnation and, in it, per image ID, per bundle
   digest and per asset digest (keys encoded to what
@@ -208,7 +209,13 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   finished by a later pass (once the take-over is due) and overlapping passes remove each thing once.
   What remains to remove is found in the Store by the incarnation, never in
   its journal (a destroy clears the journal's bundles): a record is deleted
-  only after what it names is gone. A seq that does not end `destroyed` (a
+  only after what it names is gone. A pass lists the incarnations in the
+  Store before it reads the journals, so one created meanwhile is never
+  taken for destroyed. A claim's entry is first rewritten to name what its
+  attempt made (its tag, or its asset's digest), so the pass that wins the
+  entry's delete names it in its line. A build whose output cannot be
+  recorded keeps its claim, so its tag is settled by a takeover or by the
+  removal. A seq that does not end `destroyed` (a
   destroy that names remnants, a failed staging) removes nothing; its
   bundles are needed again. Events and logs stay. Each removal is one line
   naming what was removed and the incarnation (name and seq), on the same

@@ -409,6 +409,7 @@ pub struct GatedStore {
     inner: MemStore,
     gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
     delete_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+    list_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
     pub entered: Notify,
 }
 
@@ -443,6 +444,17 @@ impl GatedStore {
     ) -> std::sync::mpsc::Sender<()> {
         let (release, wait) = std::sync::mpsc::channel();
         *self.delete_gate.lock().unwrap() = Some((Box::new(move |k, _| when(k)), wait));
+        release
+    }
+
+    /// Holds the next list of a prefix `when` accepts, before it reads, as
+    /// [`Self::hold`]; dropping the sender fails the list.
+    pub fn hold_list(
+        &self,
+        when: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> std::sync::mpsc::Sender<()> {
+        let (release, wait) = std::sync::mpsc::channel();
+        *self.list_gate.lock().unwrap() = Some((Box::new(move |p, _| when(p)), wait));
         release
     }
 
@@ -492,6 +504,9 @@ impl Store for GatedStore {
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        if !self.pass(&self.list_gate, prefix, &[]) {
+            return Err(StoreError::Io(format!("{prefix}: the list was discarded")));
+        }
         self.inner.list(prefix)
     }
 }

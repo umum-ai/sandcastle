@@ -48,6 +48,15 @@ pub enum Entry {
     },
     /// The attempt failed: the next execution that needs the key claims it.
     Failed { attempt: String, from: BuildRef },
+    /// A claim of a destroyed incarnation being removed: written before
+    /// what its attempt made is removed, so that whichever pass wins the
+    /// entry's delete names it. `gone`: the tag of its image, the digest of
+    /// its asset bundle, none when it made nothing.
+    Removing {
+        attempt: String,
+        output: Output,
+        gone: Option<String>,
+    },
 }
 
 /// The entry at the Store key `k` ([`builds_key`]).

@@ -547,3 +547,82 @@ async fn two_overlapping_passes_remove_each_thing_once_with_one_line_each() {
     let once: BTreeSet<_> = b.iter().collect();
     assert_eq!(once.len(), b.len(), "{b:#?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_that_listed_before_the_name_was_created_again_removes_only_the_old_incarnation() {
+    let h = harness();
+    let first = h.ready("aa", json!({})).await;
+    let old = held(&h, "aa-1", &first);
+    h.destroyed("aa").await;
+    // the pass is held at its last listing of the Store's keys; meanwhile
+    // the name is created again and reaches `ready`
+    let release = h.store.hold_list(|prefix| prefix == "bundles/");
+    let (_, removal) = spawn_pass(&h);
+    h.store.entered.notified().await;
+    let again = h.ready("aa", json!({})).await;
+    let new = held(&h, "aa-3", &again);
+    let new_keys = keys(&h, "aa-3");
+    release.send(()).unwrap();
+    let lines = removed(&removal.await.unwrap());
+    assert!(
+        lines.iter().all(|l| l.ends_with(&tail("aa", 1))),
+        "{lines:#?}"
+    );
+    old.gone(&h);
+    new.kept(&h);
+    assert_eq!(keys(&h, "aa-3"), new_keys);
+    assert_eq!(block(h.get("aa").await.unwrap()).status, Status::Ready);
+    assert!(page(&h, "aa").await.starts_with("<h1>everyone</h1>"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_image_whose_build_output_was_not_kept_still_has_its_tag_removed_with_its_staging() {
+    let h = Harness::new();
+    // the first build's output never lands: its image is tagged, unindexed
+    drop(
+        h.store
+            .hold(|k, v| k.starts_with("logs/aa/1/") && v.starts_with(b"#1 building")),
+    );
+    h.create("aa", json!({})).await.unwrap();
+    assert_eq!(h.run("aa", 1).await.status, Status::Failed);
+    let (key, attempt) = claim(&h, "aa-1");
+    let tag = format!("sandcastle/test-i/build:{attempt}");
+    assert!(tags(&h).contains(&tag));
+    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
+    let lines = removed(&pass(&h).await);
+    assert!(tags(&h).is_empty(), "{:?}", tags(&h));
+    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
+    let line = format!(
+        "removed {key} (claim of attempt {attempt}; untagged {tag}){}",
+        tail("aa", 1)
+    );
+    assert!(lines.contains(&line), "{lines:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overlapping_passes_name_an_unheld_assets_manifest_once() {
+    let h = harness();
+    let (attempt, digest) = pushed_unheld(&h).await;
+    let (key, _) = claim(&h, "aa-1");
+    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
+    // A pauses at its delete of the claim, the manifest already deleted;
+    // B finishes everything; A, let go, loses the delete
+    let release = h.store.hold_delete(move |k| k == key);
+    let (_, a) = spawn_pass(&h);
+    h.store.entered.notified().await;
+    assert!(!h.registry.holds("aa-1", &digest));
+    let b = removed(&sandcastle_server::reconcile(&h.new_ops()).await);
+    release.send(()).unwrap();
+    let mut lines = removed(&a.await.unwrap());
+    lines.extend(b);
+    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
+    let deleted = format!(
+        "(claim of attempt {attempt}; deleted {}){}",
+        reference("aa-1", &digest),
+        tail("aa", 1)
+    );
+    let named = lines.iter().filter(|l| l.ends_with(&deleted));
+    assert_eq!(named.count(), 1, "{lines:#?}");
+    let once: BTreeSet<_> = lines.iter().collect();
+    assert_eq!(once.len(), lines.len(), "{lines:#?}");
+}

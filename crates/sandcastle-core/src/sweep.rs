@@ -496,6 +496,13 @@ fn finish(store: &dyn Store, key: &str, at: u64) -> Result<Option<Removal>, Stor
     }
 }
 
+fn no_answer() -> anyhow::Error {
+    anyhow::anyhow!(
+        "the registry gave no answer within {}s",
+        REGISTRY_ANSWER.as_secs()
+    )
+}
+
 fn holder(last: &Option<BuildRef>) -> String {
     match last {
         Some(by) => format!("last held by {} seq {}", by.name, by.seq),
@@ -532,13 +539,17 @@ pub struct Sweeper<'a> {
 /// each line naming the incarnation. What fails is reported on stderr and
 /// left to a later pass.
 pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<(), StoreError> {
+    // Listed before the journals are read: an incarnation created after
+    // the listing is not in it, and one created before is live in its
+    // journal, so only an incarnation that ended is taken as destroyed.
+    let incarnations = incarnations(s.store)?;
     let live = Live::read(s.store)?;
     let mut images = ImageSweep {
         store: s.store,
         images: s.images,
         listed: None,
     };
-    for inc in incarnations(s.store)? {
+    for inc in incarnations {
         let of = Of {
             inc: &inc,
             live: live.get(&inc),
@@ -665,28 +676,10 @@ impl Sweeper<'_> {
         }
         let mut manifests = false;
         for key in store.list(&format!("{}{inc}/", builds::BUILDS))? {
-            let Some((generation, entry)) = builds::read(store, &key)? else {
-                continue;
-            };
-            let asset = matches!(
-                entry,
-                Entry::Claimed {
-                    output: Output::Assets,
-                    ..
-                }
-            );
-            match self.entry(inc, &key, entry).await {
-                Ok(Some(what)) => {
-                    fault!(self.faults, "remove-after-claim");
-                    if delete(store, &key, generation)? {
-                        done.push(format!("removed {what}; {whose}"));
-                    }
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    manifests |= asset;
-                    eprintln!("removing {key}: {e:#}; a later pass tries again");
-                }
+            if let Err(e) = self.remove_entry(inc, &key, &whose, done).await {
+                // an asset claim's manifest may be left: its blobs wait
+                manifests = true;
+                eprintln!("removing {key}: {e:#}; a later pass tries again");
             }
         }
         if manifests || !store.list(&records(inc, "assets"))?.is_empty() {
@@ -717,50 +710,87 @@ impl Sweeper<'_> {
         Ok(())
     }
 
-    /// What goes with the entry `key` of a destroyed incarnation, removed
-    /// before it: a claim's attempt tag, or the artifact its attempt pushed.
-    /// What the line names; `None` while its attempt still runs.
-    async fn entry(&self, inc: &str, key: &str, entry: Entry) -> anyhow::Result<Option<String>> {
-        Ok(Some(match entry {
-            Entry::Built { digest, .. } => format!("{key} ({digest})"),
-            Entry::Failed { attempt, .. } => format!("{key} (failed attempt {attempt})"),
-            Entry::Claimed {
-                attempt,
-                output: Output::Image,
-                ..
-            } => {
-                if self.builder.find(&attempt).await? == Attempt::Running {
-                    return Ok(None);
+    /// Removes the entry `key` of a destroyed incarnation, a line if this
+    /// pass wins its delete. A claim is first rewritten `Removing`, naming
+    /// what its attempt made (nothing while the attempt still runs: it
+    /// stays), so that the pass that wins the delete names it; then that
+    /// goes (an image's tag, an asset's manifest), then the entry.
+    async fn remove_entry(
+        &self,
+        inc: &str,
+        key: &str,
+        whose: &str,
+        done: &mut Vec<String>,
+    ) -> anyhow::Result<()> {
+        loop {
+            let Some((generation, entry)) = builds::read(self.store, key)? else {
+                return Ok(());
+            };
+            let what = match entry {
+                Entry::Built { digest, .. } => format!("{key} ({digest})"),
+                Entry::Failed { attempt, .. } => format!("{key} (failed attempt {attempt})"),
+                Entry::Claimed {
+                    attempt, output, ..
+                } => {
+                    let Some(gone) = self.made(inc, &attempt, output).await? else {
+                        return Ok(());
+                    };
+                    let removing = Entry::Removing {
+                        attempt,
+                        output,
+                        gone,
+                    };
+                    builds::write(self.store, key, &removing, generation)?;
+                    continue;
                 }
-                let tag = self.builder.tag(&attempt);
-                if self.images.untag(&tag).await? {
-                    format!("{key} (claim of attempt {attempt}; untagged {tag})")
-                } else {
-                    format!("{key} (claim of attempt {attempt})")
-                }
-            }
-            Entry::Claimed {
-                attempt,
-                output: Output::Assets,
-                ..
-            } => {
-                let registry = self.registry;
-                let no_answer = || {
-                    anyhow::anyhow!(
-                        "the registry gave no answer within {}s",
-                        REGISTRY_ANSWER.as_secs()
-                    )
-                };
-                let found = answered(self.clock, registry.find(inc, &attempt)).await;
-                match found.ok_or_else(no_answer)?? {
-                    Some(digest) => {
-                        let deleted = answered(self.clock, registry.delete(inc, &digest)).await;
-                        deleted.ok_or_else(no_answer)??;
-                        let reference = registry.reference(inc, &digest);
-                        format!("{key} (claim of attempt {attempt}; deleted {reference})")
+                Entry::Removing {
+                    attempt,
+                    output,
+                    gone,
+                } => {
+                    let claim = format!("{key} (claim of attempt {attempt}");
+                    match (output, gone) {
+                        (_, None) => format!("{claim})"),
+                        (Output::Image, Some(tag)) => {
+                            self.images.untag(&tag).await?;
+                            format!("{claim}; untagged {tag})")
+                        }
+                        (Output::Assets, Some(digest)) => {
+                            let deleted =
+                                answered(self.clock, self.registry.delete(inc, &digest)).await;
+                            deleted.ok_or_else(no_answer)??;
+                            let reference = self.registry.reference(inc, &digest);
+                            format!("{claim}; deleted {reference})")
+                        }
                     }
-                    None => format!("{key} (claim of attempt {attempt})"),
                 }
+            };
+            fault!(self.faults, "remove-after-claim");
+            if delete(self.store, key, generation)? {
+                done.push(format!("removed {what}; {whose}"));
+            }
+            return Ok(());
+        }
+    }
+
+    /// What the claimed attempt `attempt` made: an image's tag, an asset
+    /// bundle's digest (pushed tagged with the attempt), `Some(None)` when
+    /// nothing; `None` while it still runs.
+    async fn made(
+        &self,
+        inc: &str,
+        attempt: &str,
+        output: Output,
+    ) -> anyhow::Result<Option<Option<String>>> {
+        Ok(Some(match output {
+            Output::Image => match self.builder.find(attempt).await? {
+                Attempt::Running => return Ok(None),
+                Attempt::Finished { .. } => Some(self.builder.tag(attempt)),
+                Attempt::Absent => None,
+            },
+            Output::Assets => {
+                let found = answered(self.clock, self.registry.find(inc, attempt)).await;
+                found.ok_or_else(no_answer)??
             }
         }))
     }
