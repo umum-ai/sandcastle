@@ -102,6 +102,34 @@ pub struct BuildRef {
     pub seq: u64,
 }
 
+/// What a seq waiting for approval waits on (PRD §6.6 `approval`): the id
+/// of its pending manifest (16 hex of the manifest's digest; stagings
+/// waiting on the same content share it) and its untrusted components.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Approval {
+    pub id: String,
+    pub components: Vec<Component>,
+}
+
+/// An untrusted component: the repository and entry directory of its
+/// content, and a link to that content at its commit on the configured
+/// GitHub web address (`<web>/<owner>/<repo>/tree/<sha>/<path>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Component {
+    pub repo: String,
+    pub path: String,
+    pub diff_url: String,
+}
+
+/// What `approve` answers: the approval it accepted (its components now
+/// trusted) and each staging it restarted, at the seq that goes on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Approved {
+    pub id: String,
+    pub components: Vec<Component>,
+    pub restarted: Vec<BuildRef>,
+}
+
 /// What `destroy` answers: the handle of the admitted `down` (status
 /// `converging`), or of a staging already destroyed (status `destroyed`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

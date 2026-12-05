@@ -1,6 +1,8 @@
 //! A fake GitHub for the local stack: the part of the GitHub REST API that
 //! sandcastle reads, serving repositories from a directory laid out as
-//! `<owner>/<repo>/<branch>/<files…>`. The default branch is `main`. A
+//! `<owner>/<repo>/<branch>/<files…>`. The default branch is `main`, or
+//! the branch a file of default branches names for the repository
+//! ([`Repos::with_default_branches`], read at every request). A
 //! branch's commit SHA is a SHA-1 of its repository, name and files, so it is
 //! stable across restarts and differs between branches.
 //!
@@ -13,6 +15,10 @@
 //!   repository, as GitHub redirects to its codeload host; that answers the
 //!   gzipped tar of the tree under the top directory `{owner}-{repo}-{sha7}/`,
 //!   or 404 for a ref that does not resolve
+//! - `GET /{owner}/{repo}/tree/{ref}/{path}` (GitHub's web page of a
+//!   directory at a commit, a component's `diff_url`) → an HTML page listing
+//!   every file under `path` at that ref with its contents; 404 when there
+//!   is none
 //!
 //! - `GET /user` with `Authorization: Bearer <token>` (or `token <token>`)
 //!   → `{login, id, type}` of the demo account [`USERS`] gives that token;
@@ -48,7 +54,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -65,11 +71,13 @@ use sha1::{Digest, Sha1};
 
 pub const DEFAULT_BRANCH: &str = "main";
 
-/// The demo accounts and their GitHub tokens: `demo-agent` is the one the
-/// stand allows, `demo-outsider` one it does not (`stack-lib.sh` prints both).
-pub const USERS: [(&str, &str); 2] = [
+/// The demo accounts and their GitHub tokens: `demo-agent` is the agent the
+/// stand allows, `demo-outsider` an account it does not, `demo-approver`
+/// the human it allows and names an approver (`stack-lib.sh` prints each).
+pub const USERS: [(&str, &str); 3] = [
     ("demo-agent", "gho_fake_demo_agent_0123456789abcdef"),
     ("demo-outsider", "gho_fake_demo_outsider_0123456789abc"),
+    ("demo-approver", "gho_fake_demo_approver_0123456789abc"),
 ];
 
 #[derive(Debug, Default)]
@@ -77,6 +85,8 @@ pub struct Repos {
     repos: BTreeMap<String, BTreeMap<String, Branch>>,
     /// The `slow-build-<x>` branches served so far, by repository.
     derived: Mutex<BTreeMap<String, BTreeMap<String, Branch>>>,
+    /// The file of default branches, if any.
+    default_branches: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -118,7 +128,36 @@ impl Repos {
         Ok(Self {
             repos,
             derived: Mutex::default(),
+            default_branches: None,
         })
+    }
+
+    /// The same, the default branch of a repository read at every request
+    /// from `file`: lines `<owner>/<repo> <branch>`, the last line of a
+    /// repository naming one of its branches winning; `main` for a
+    /// repository it does not name, or when the file is missing.
+    pub fn with_default_branches(self, file: PathBuf) -> Self {
+        Self {
+            default_branches: Some(file),
+            ..self
+        }
+    }
+
+    /// The default branch of a known repository.
+    fn default_branch(&self, full_name: &str) -> String {
+        let text = self
+            .default_branches
+            .as_ref()
+            .and_then(|file| fs::read_to_string(file).ok())
+            .unwrap_or_default();
+        text.lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(repo, branch)| {
+                *repo == full_name && self.repos[full_name].contains_key(*branch)
+            })
+            .map(|(_, branch)| branch.to_owned())
+            .last()
+            .unwrap_or_else(|| DEFAULT_BRANCH.into())
     }
 
     /// The SHA a ref of `owner/repo` resolves to.
@@ -348,6 +387,7 @@ pub fn router_with_app(repos: Repos, app: Option<App>) -> Router {
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
         .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
+        .route("/{owner}/{repo}/tree/{reference}/{*path}", get(tree))
         .route(
             "/codeload/{owner}/{repo}/legacy.tar.gz/{reference}",
             get(download),
@@ -651,9 +691,42 @@ async fn repository(State(repos): State<Arc<Repos>>, UrlPath((owner, repo)): Rep
     Json(json!({
         "full_name": format!("{owner}/{repo}"),
         "name": repo,
-        "default_branch": DEFAULT_BRANCH,
+        "default_branch": repos.default_branch(&format!("{owner}/{repo}")),
     }))
     .into_response()
+}
+
+/// The files under `path` at a ref, listed with their contents.
+async fn tree(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, reference, path)): UrlPath<(String, String, String, String)>,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
+    if !repos.repos.contains_key(&full_name) {
+        return not_found("Not Found");
+    }
+    let Some(b) = repos.find(&full_name, &reference) else {
+        return not_found("Not Found");
+    };
+    let dir = format!("{}/", path.trim_end_matches('/'));
+    let files: String = b
+        .files
+        .iter()
+        .filter(|(p, _)| p.starts_with(&dir))
+        .map(|(p, f)| {
+            let text = String::from_utf8_lossy(&f.contents);
+            format!(
+                "<h2>{}</h2><pre>{}</pre>",
+                escape(&p[dir.len()..]),
+                escape(&text)
+            )
+        })
+        .collect();
+    if files.is_empty() {
+        return not_found("Not Found");
+    }
+    let title = format!("{full_name} at {}: {}", b.sha, escape(&dir));
+    page(StatusCode::OK, &title, &files)
 }
 
 async fn branch(
@@ -942,6 +1015,7 @@ mod tests {
         for shown in [
             "demo-agent",
             "demo-outsider",
+            "demo-approver",
             "Cancel",
             "value=\"&lt;a&quot;b&gt;\"",
         ] {
@@ -1088,6 +1162,53 @@ mod tests {
             .or(value["commit"]["sha"].as_str())
             .unwrap()
             .to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_directory_at_a_commit_is_a_page_of_its_files_with_their_contents() {
+        let main = sha("/repos/demo/infra/branches/main").await;
+        let (status, page) = get(&format!("/demo/infra/tree/{main}/stack")).await;
+        let page = String::from_utf8(page).unwrap();
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(
+            page.contains(&format!("demo/infra at {main}: stack/")),
+            "{page}"
+        );
+        assert!(
+            page.contains("<h2>main.tf</h2><pre># The demo stack"),
+            "{page}"
+        );
+        for missing in [
+            format!("/demo/infra/tree/{main}/nope"),
+            "/demo/infra/tree/0000000000/stack".into(),
+            format!("/demo/nope/tree/{main}/stack"),
+        ] {
+            assert_eq!(get(&missing).await.0, StatusCode::NOT_FOUND, "{missing}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_default_branch_is_the_one_the_file_names_at_each_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("default-branches");
+        let app = router(demo().with_default_branches(file.clone()));
+        let default = |repo: &'static str| {
+            let app = app.clone();
+            async move {
+                let (_, body) = get_from(app, &format!("/repos/{repo}")).await;
+                let repo: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                repo["default_branch"].as_str().unwrap().to_owned()
+            }
+        };
+        assert_eq!(default("demo/infra").await, "main", "no file yet");
+        std::fs::write(&file, "demo/infra stack-comment\ndemo/hello nosuch\n").unwrap();
+        assert_eq!(default("demo/infra").await, "stack-comment");
+        assert_eq!(default("demo/hello").await, "main", "a branch it lacks");
+        // the stack-comment ref differs from main only by its content
+        let changed = sha("/repos/demo/infra/branches/stack-comment").await;
+        assert_ne!(changed, sha("/repos/demo/infra/branches/main").await);
+        std::fs::write(&file, "demo/infra main\n").unwrap();
+        assert_eq!(default("demo/infra").await, "main");
     }
 
     #[tokio::test]

@@ -749,7 +749,15 @@ async fn each_refusal_prints_its_rest_code_and_message_on_standard_error() {
             s.cli(args).await.refused(&rest);
         }
     }
+    // demo-agent is no approver
+    let approve = s
+        .rest(None, "POST", "/approvals/0123456789abcdef", None, None)
+        .await;
+    s.cli(&["approve", "0123456789abcdef"])
+        .await
+        .refused(&approve);
     for (rest, code) in [
+        (&approve, "not_approver"),
         (&dotted, "invalid_path"),
         (&unknown, "unknown_service"),
         (&reused, "request_id_reused"),

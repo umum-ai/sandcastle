@@ -74,7 +74,34 @@
 #   SANDCASTLE_TOKEN, when exported, overrides the stored token, so unset
 #   it to use what login stored: docs/system/overview.md walks each command),
 #   SANDCASTLE_CLI_TOKENS (that token directory, under SANDCASTLE_DATA_DIR,
-#   empty until a login; it goes with the stand)
+#   empty until a login; it goes with the stand),
+#   SANDCASTLE_APPROVER (demo-approver: the stand's human approver, in allow
+#   and the one login of SANDCASTLE_APPROVERS in serve's environment, which
+#   stack-up sets at every start of serve; demo-agent is no approver),
+#   SANDCASTLE_APPROVER_TOKEN (a Sandcastle token of demo-approver, got as
+#   SANDCASTLE_TOKEN is, beside it: for MCP and REST calls as the approver),
+#   SANDCASTLE_APPROVER_GITHUB_TOKEN (the fake GitHub's token of
+#   demo-approver),
+#   SANDCASTLE_APPROVER_CLI (the path of a script, run as copied with a
+#   command of the CLI: SANDCASTLE_BIN as demo-approver, whatever the caller
+#   exports: the stand's URL, the approver's own token directory and
+#   SANDCASTLE_TOKEN unset, so SANDCASTLE_CLI and demo-agent's token stay
+#   as they are), SANDCASTLE_APPROVER_CLI_TOKENS (that directory),
+#   SANDCASTLE_APPROVER_LOGIN (the path of a script, run as copied: logs
+#   SANDCASTLE_APPROVER_CLI in by exchange of the approver's GitHub token).
+#   Approving what a staging waits on, its id as the result block's
+#   approval.id shows it:
+#     "$SANDCASTLE_APPROVER_LOGIN"
+#     "$SANDCASTLE_APPROVER_CLI" approve <id>
+#   SANDCASTLE_STACK_CHANGE (the path of a script, run as copied, with a ref
+#   of demo/infra, stack-comment by default: makes it demo/infra's default
+#   branch in the fake GitHub, so the next create or update resolves the
+#   stack to it; stack-comment's stack is main's with one comment more, a
+#   change of content that does not change what tofu does; `main` switches
+#   back; it holds through restarts of the fake GitHub)
+# A component's diff_url, <SANDCASTLE_GITHUB_URL>/<owner>/<repo>/tree/<sha>/<path>,
+# answers with a page listing the files of that directory at that commit,
+# each with its contents.
 # The byte count of the registry's blob data (all repositories' blobs and
 # manifests, stored once each), read from its volume:
 #   "$SANDCASTLE_DATA_DIR/bin/tools" docker run --rm \
@@ -96,15 +123,15 @@
 # config.yaml pre-registers a second client, demo-other-client, with the
 # same redirect URI: only to check that a code is bound to its client (a code
 # of demo-client presented with client_id=demo-other-client is refused).
-# The fake GitHub's user authorization page offers demo-agent (allowed) and
-# demo-outsider (not), and a cancel.
+# The fake GitHub's user authorization page offers demo-agent (allowed),
+# demo-outsider (not) and demo-approver (allowed, the approver), and a cancel.
 # Taking demo-agent out of allow, and putting it back, so that the restart of
 # serve by stack-up keeps it (the restart reads config.yaml as it is):
-#   sed -i 's/^allow: \[demo-agent\]$/allow: []/' "$SANDCASTLE_DATA_DIR/config.yaml"
+#   sed -i 's/^allow: \[demo-agent, demo-approver\]$/allow: [demo-approver]/' "$SANDCASTLE_DATA_DIR/config.yaml"
 #   kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
 #   EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
 # and back the same way with
-#   sed -i 's/^allow: \[\]$/allow: [demo-agent]/' "$SANDCASTLE_DATA_DIR/config.yaml"
+#   sed -i 's/^allow: \[demo-approver\]$/allow: [demo-agent, demo-approver]/' "$SANDCASTLE_DATA_DIR/config.yaml"
 # The GitHub App's client secret is a file of serve's secret area, beside the
 # signing key and outside the Store:
 # $SANDCASTLE_DATA_DIR/data/github-app-client-secret (to search for, not a

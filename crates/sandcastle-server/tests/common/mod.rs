@@ -58,6 +58,10 @@ pub fn token_for(key: &[u8], sub: &str, aud: &str, exp: u64) -> String {
 pub static TOKEN: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| token_for(KEY, "demo-agent", BASE, 4_000_000_000));
 
+/// The harness's one approver (as `SANDCASTLE_APPROVERS` names them for
+/// `serve`): an allowed account other than demo-agent, which is no approver.
+pub const APPROVER: &str = "second-agent";
+
 /// The GitHub tokens the GitHub double knows, and the account each names:
 /// two allowed accounts and one outside `allow`.
 pub const GITHUB_USERS: [(&str, &str); 3] = [
@@ -2371,7 +2375,8 @@ impl Harness {
         let documents = Arc::new(FakeDocuments::default());
         let ops = ops
             .with_faults(faults.clone())
-            .with_documents(documents.clone());
+            .with_documents(documents.clone())
+            .with_approvers(vec![APPROVER.into()]);
         let ops = Arc::new(ops.saying(saying(&said)));
         let targets = Arc::new(FakeTargets {
             clock: clock.clone(),
@@ -2567,6 +2572,7 @@ impl Harness {
         );
         let ops = ops
             .with_documents(self.documents.clone())
+            .with_approvers(vec![APPROVER.into()])
             .saying(saying(&self.said));
         sandcastle_server::router(Arc::new(ops), key, None)
     }
@@ -2587,6 +2593,7 @@ impl Harness {
         );
         ops.with_faults(self.faults.clone())
             .with_documents(self.documents.clone())
+            .with_approvers(vec![APPROVER.into()])
             .saying(saying(&self.said))
     }
 

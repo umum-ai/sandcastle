@@ -1,5 +1,5 @@
 //! The command-line client (PRD §6.4): `login`, `create`, `destroy`,
-//! `status`, `wait`, `logs` and `list` against an instance, each command the
+//! `status`, `wait`, `logs`, `list` and `approve` against an instance, each command the
 //! REST route of the same operation (`docs/system/overview.md`, REST) with
 //! its answer printed as YAML in the server's order of fields, and a refusal
 //! as `<code>: <message>` on standard error.
@@ -156,6 +156,13 @@ pub enum Command {
     List {
         #[command(flatten)]
         instance: Instance,
+    },
+    /// Approve the content a staging waits on (approvers only): its id, as
+    /// the result block's `approval.id` shows it.
+    Approve {
+        #[command(flatten)]
+        instance: Instance,
+        id: String,
     },
 }
 
@@ -322,6 +329,10 @@ impl Command {
             Self::List { instance } => {
                 let at = At::new(&instance, cx)?;
                 at.rest(cx, Call::new(M::GET, &["stagings"])).await?
+            }
+            Self::Approve { instance, id } => {
+                let at = At::new(&instance, cx)?;
+                at.rest(cx, Call::new(M::POST, &["approvals", &id])).await?
             }
         };
         let text =

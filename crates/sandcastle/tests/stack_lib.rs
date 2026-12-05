@@ -114,9 +114,10 @@ fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
 fn the_config_holds_the_three_services_and_the_limits() {
     use std::time::Duration;
     let c = config(&[]);
-    // serve's URL is the tokens' issuer and audience; demo-agent alone is allowed
+    // serve's URL is the tokens' issuer and audience; demo-agent and the
+    // approver are allowed (the approvers are in serve's environment)
     assert_eq!(c.public_url, "http://127.0.0.1:4242");
-    assert_eq!(c.allow, ["demo-agent"]);
+    assert_eq!(c.allow, ["demo-agent", "demo-approver"]);
     assert_eq!(
         c.services.keys().collect::<Vec<_>>(),
         ["hello", "site", "web"]
@@ -581,7 +582,7 @@ fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and
     std::fs::write(&log, "listening on 127.0.0.1:4242\nremoved image x\n").unwrap();
     s.spawn("github", "exec sleep 60");
     s.bin(concat!(
-        r#"printf '%s\n' "${DOCKER_HOST-unset}" "$@" >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
+        r#"printf '%s\n' "${DOCKER_HOST-unset}" "${SANDCASTLE_APPROVERS-unset}" "$@" >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
         r#"echo "listening on ${*: -1}"; exec sleep 60"#
     ));
     let (code, _, err) =
@@ -597,6 +598,7 @@ fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and
         ran("serve").unwrap().lines().collect::<Vec<_>>(),
         [
             "unix:///saved.sock",
+            "demo-approver",
             "serve",
             "--config",
             config,
@@ -606,7 +608,13 @@ fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and
     );
     assert_eq!(
         ran("reconcile").unwrap().lines().collect::<Vec<_>>(),
-        ["unix:///saved.sock", "reconcile", "--config", config]
+        [
+            "unix:///saved.sock",
+            "unset",
+            "reconcile",
+            "--config",
+            config
+        ]
     );
     // the restart appends to serve's log: the earlier lines stay
     let log = std::fs::read_to_string(&log).unwrap();
@@ -711,6 +719,8 @@ fn the_printed_github_stop_and_start_restart_the_fake_github_on_its_address_keep
                 .join("data/github-app-client-secret")
                 .to_str()
                 .unwrap(),
+            "--default-branches",
+            s.dir().join("default-branches").to_str().unwrap(),
             "--listen",
             "127.0.0.1:1"
         ]
@@ -1481,6 +1491,8 @@ esac
 /// The access_token the [`stand_double`] issues for demo-agent's GitHub token
 /// and for the code [`CODE`].
 const ISSUED: &str = "sandcastle-token-from-the-double";
+/// The token the double issues for the approver's GitHub token.
+const ISSUED_APPROVER: &str = "approver-token-from-the-double";
 const CODE: &str = "the-code-of-the-double";
 /// The refresh token the double issues, and the one it refreshes.
 const REFRESHED: &str = "refresh-token-from-the-double";
@@ -1489,7 +1501,8 @@ const REFRESH: &str = "the-refresh-token-of-the-double";
 /// One HTTP double in the roles of serve and the fake GitHub: 200 on `GET
 /// /v1/health` and `GET /repos/demo/hello`, 401 with the challenge on `POST
 /// /mcp`, and at `POST /oauth/token` the RFC 8693 answer for the fake
-/// GitHub's demo-agent token as subject_token, a pair for the code [`CODE`]
+/// GitHub's demo-agent token (or, issuing [`ISSUED_APPROVER`], its
+/// demo-approver token) as subject_token, a pair for the code [`CODE`]
 /// or the refresh token [`REFRESH`], and an OAuth 400 for any other.
 /// Serves until the test ends, recording each request line and body.
 fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -1499,6 +1512,7 @@ fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let record = seen.clone();
     let allowed = sandcastle_local::fake_github::USERS[0].1;
+    let approver = sandcastle_local::fake_github::USERS[2].1;
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let mut conn = conn.unwrap();
@@ -1526,12 +1540,18 @@ fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                     String::new(),
                 ),
                 "POST /oauth/token HTTP/1.1"
-                    if body
-                        .split('&')
-                        .any(|f| f == format!("subject_token={allowed}")) =>
+                    if body.split('&').any(|f| {
+                        [allowed, approver]
+                            .map(|t| format!("subject_token={t}"))
+                            .contains(&f.to_owned())
+                    }) =>
                 {
+                    let issued = match body.contains(approver) {
+                        true => ISSUED_APPROVER,
+                        false => ISSUED,
+                    };
                     let token = format!(
-                        r#"{{"access_token":"{ISSUED}","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}}"#
+                        r#"{{"access_token":"{issued}","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}}"#
                     );
                     ("200 OK", "", token)
                 }
@@ -1626,9 +1646,15 @@ fn the_listen_address_the_public_url_and_the_printed_instance_url_agree() {
 fn the_printed_exchange_command_prints_a_fresh_token_or_fails_printing_none() {
     let (port, seen) = stand_double();
     let s = Stand::with(port, "http://127.0.0.1:1");
-    let [(_, allowed), (_, denied)] = sandcastle_local::fake_github::USERS;
+    let [(_, allowed), (_, denied), (approver, approver_token)] =
+        sandcastle_local::fake_github::USERS;
     assert_eq!(printed(&s, "SANDCASTLE_GITHUB_TOKEN"), allowed);
     assert_eq!(printed(&s, "SANDCASTLE_GITHUB_TOKEN_DENIED"), denied);
+    assert_eq!(printed(&s, "SANDCASTLE_APPROVER"), approver);
+    assert_eq!(
+        printed(&s, "SANDCASTLE_APPROVER_GITHUB_TOKEN"),
+        approver_token
+    );
     let command = printed(&s, "SANDCASTLE_EXCHANGE");
     let run = |token: &str| {
         Command::new("sh")
@@ -1681,6 +1707,12 @@ fn the_fresh_start_prints_the_token_of_its_exchange() {
     assert!(
         env.lines()
             .any(|l| l == format!("SANDCASTLE_TOKEN={ISSUED}")),
+        "{env}"
+    );
+    // the approver's token beside it, by exchange of its GitHub token
+    assert!(
+        env.lines()
+            .any(|l| l == format!("SANDCASTLE_APPROVER_TOKEN={ISSUED_APPROVER}")),
         "{env}"
     );
     let allowed = sandcastle_local::fake_github::USERS[0].1;
@@ -1946,6 +1978,101 @@ fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_direc
     }
 }
 
+/// SANDCASTLE_APPROVER_CLI, copied as printed and run from another
+/// directory, runs the stand's binary as the approver whatever the caller
+/// exports: the stand's URL, the approver's own token directory, no
+/// SANDCASTLE_TOKEN. SANDCASTLE_APPROVER_LOGIN logs it in with the
+/// approver's GitHub token on standard input.
+#[test]
+fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
+    for s in [
+        Stand::new(),
+        Stand::under(Some("with space"), 4242, "http://127.0.0.1:1"),
+    ] {
+        let tokens = s.dir().join("approver-cli-tokens");
+        assert_eq!(
+            evaluated(&s, "SANDCASTLE_APPROVER_CLI_TOKENS"),
+            tokens.display().to_string()
+        );
+        assert_eq!(evaluated(&s, "SANDCASTLE_APPROVER"), "demo-approver");
+        s.bin(r#"printf '%s\n' "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}" "${SANDCASTLE_TOKEN-unset}"; [[ $1 != login ]] || cat"#);
+        let run = |command: String, env: &[(&str, &str)]| {
+            let out = Command::new("sh")
+                .args(["-c", &command])
+                .current_dir("/")
+                .env_clear()
+                .env("PATH", std::env::var("PATH").unwrap())
+                .envs(env.iter().copied())
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let tokens = tokens.display();
+        let theirs = [
+            ("SANDCASTLE_URL", "https://elsewhere.test"),
+            ("SANDCASTLE_TOKEN_DIR", "/tmp/fresh"),
+            ("SANDCASTLE_TOKEN", "exported"),
+        ];
+        for env in [&[][..], &theirs[..]] {
+            let approve = format!(
+                "{} approve 0123456789abcdef",
+                printed(&s, "SANDCASTLE_APPROVER_CLI")
+            );
+            assert_eq!(
+                run(approve, env),
+                format!("approve\n0123456789abcdef\nhttp://127.0.0.1:4242\n{tokens}\nunset\n")
+            );
+            assert_eq!(
+                run(printed(&s, "SANDCASTLE_APPROVER_LOGIN"), env),
+                format!(
+                    "login\n--github-token\nhttp://127.0.0.1:4242\n{tokens}\nunset\n{}",
+                    evaluated(&s, "SANDCASTLE_APPROVER_GITHUB_TOKEN")
+                )
+            );
+        }
+    }
+}
+
+/// SANDCASTLE_STACK_CHANGE, copied as printed, names a ref of demo/infra
+/// (stack-comment by default) as its default branch in the fake GitHub's
+/// file of default branches; a ref demo/repos lacks is refused, changing
+/// nothing.
+#[test]
+fn the_printed_stack_change_switches_demo_infras_default_branch() {
+    let s = Stand::new();
+    let command = printed(&s, "SANDCASTLE_STACK_CHANGE");
+    let file = s.dir().join("default-branches");
+    let run = |args: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{command} {args}")])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(run(""), Some(0));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "demo/infra stack-comment\n"
+    );
+    for wrong in ["nosuch", "../hello", "'a b'"] {
+        assert_eq!(run(wrong), Some(2), "{wrong}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "demo/infra stack-comment\n"
+    );
+    assert_eq!(run("main"), Some(0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "demo/infra main\n");
+}
+
 /// The config names the App's client id and GitHub's web base, both the fake
 /// GitHub's, and the two pre-registered clients with the demo page as their
 /// redirect URI.
@@ -2057,6 +2184,12 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         "SANDCASTLE_BIN",
         "SANDCASTLE_DOCUMENT_CLIENT",
         "SANDCASTLE_DOCUMENT_AUTHORIZE_URL",
+        "SANDCASTLE_APPROVER_TOKEN",
+        "SANDCASTLE_APPROVER_CLI",
+        "SANDCASTLE_APPROVER_LOGIN",
+        "\"$SANDCASTLE_APPROVER_CLI\" approve <id>",
+        "SANDCASTLE_STACK_CHANGE",
+        "/tree/<sha>/<path>",
         "http://127.0.0.1:1/clients/demo.json",
         "refresh/",
         "demo-client",
@@ -2095,6 +2228,6 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
             .unwrap()
             .allow
     };
-    assert!(allow(seds[0]).is_empty());
-    assert_eq!(allow(seds[1]), ["demo-agent"]);
+    assert_eq!(allow(seds[0]), ["demo-approver"]);
+    assert_eq!(allow(seds[1]), ["demo-agent", "demo-approver"]);
 }

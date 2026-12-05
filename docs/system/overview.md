@@ -422,7 +422,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   valid but over 64 KiB, a `client_secret`, and auth method
   `client_secret_basic`; the config allows plain `http` client ids for
   them. The fake GitHub is also the stand's GitHub App: its user
-  authorization page (pick `demo-agent`, `demo-outsider` or cancel), its
+  authorization page (pick `demo-agent`, `demo-outsider`, `demo-approver`
+  or cancel), its
   token endpoint (client id and secret, PKCE verifier, `redirect_uri`;
   GitHub's 200 with `error` for a refusal; user tokens `ghu_…`, codes
   `fakecode_…`) and the demo client's redirect page, which shows the code
@@ -442,6 +443,25 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   throwaway token directory of the stand, `SANDCASTLE_CLI_TOKENS`, each
   unless the caller exports another; it sets no `SANDCASTLE_TOKEN`). Its header says how to set
   and unset the link password (below) and where to search for its leak.
+  The stand's human approver is `demo-approver` (`SANDCASTLE_APPROVER`): in
+  `allow` and the one login of `SANDCASTLE_APPROVERS`, which `stack-up`
+  puts in `serve`'s environment at every start of it; `demo-agent` is no
+  approver. `stack-up` prints the approver's Sandcastle token
+  (`SANDCASTLE_APPROVER_TOKEN`, by exchange, beside `SANDCASTLE_TOKEN`), its
+  GitHub token (`SANDCASTLE_APPROVER_GITHUB_TOKEN`), `SANDCASTLE_APPROVER_CLI`
+  (the stand's CLI as the approver whatever the caller exports: the stand's
+  URL, the token directory `SANDCASTLE_APPROVER_CLI_TOKENS`, no
+  `SANDCASTLE_TOKEN`) and `SANDCASTLE_APPROVER_LOGIN` (that CLI's `login
+  --github-token` with the approver's GitHub token). The fake GitHub
+  answers a component's `diff_url`, `<github.web>/<owner>/<repo>/tree/<sha>/<path>`,
+  with a page listing that directory's files at that commit with their
+  contents, and names as a repository's default branch the one its file of
+  default branches (`$SANDCASTLE_DATA_DIR/default-branches`, read at every
+  request) names, else `main`. `SANDCASTLE_STACK_CHANGE` (a script, given a
+  ref of `demo/infra`, `stack-comment` by default, `main` to go back) makes
+  it `demo/infra`'s default branch: `stack-comment`'s stack is `main`'s with
+  one comment more, so the next create or update resolves the stack to
+  other content that tofu applies alike.
   Whether the stand is alive or `serve` is back up is judged without the
   printed token (it expires, and its account may be out of `allow`): a
   refused token never makes `stack-up` tear the stand down.
@@ -473,6 +493,16 @@ as MCP's (`sandcastle-server`'s `links.rs`).
 | `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal, current at the timeout, or `superseded` at once |
 | `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
 | `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, expires_at}]}` |
+| `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, diff_url}], restarted: [{name, seq}]}` |
+
+Approvers are the GitHub logins of `SANDCASTLE_APPROVERS` in `serve`'s
+environment (separated by commas or whitespace; unset: none), never of the
+config. An approver calls with a Sandcastle token as any caller does
+(`allow` checked on every call); an approval of any other account is
+refused with `not_approver`, and one of an id that no staging waits on
+for approval (unknown, or stale: its stagings moved on or ran) with
+`unknown_approval`, each changing nothing. Until the trust check is built
+no staging waits, so every approver's approval is `unknown_approval`.
 
 A success is 200. The body of a create is JSON whatever its `Content-Type`;
 an unknown field in it or in a query is refused. HEAD on a GET route answers
@@ -524,7 +554,9 @@ shape. Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `invalid_query` | 400 | a query field missing, malformed or unknown |
 | `invalid_path` | 400 | the name's segment, decoded, is not UTF-8 or not of `[A-Za-z0-9._-]` (or starts with `.`) |
 | `unauthorized` | 401 | no valid Sandcastle token (with the Bearer challenge) |
+| `not_approver` | 403 | an approval from an account that is no approver |
 | `not_found` | 404 | no such staging, or no such seq of it |
+| `unknown_approval` | 404 | no staging waits for approval on this id (unknown or stale) |
 | `unknown_route` | 404 | no such path under `/v1` |
 | `method_not_allowed` | 405 | the path has no such method |
 | `staging_limit` | 409 | a new staging while `limits.stagings` are live |
@@ -550,6 +582,7 @@ refusals:
 | `wait <name> [--seq N] [--timeout D]` | `GET /v1/stagings/{name}/wait` | the result block |
 | `logs <name> [--seq N]` | `GET /v1/stagings/{name}/logs` | `{name, seq, events}`, with the links to full output |
 | `list` | `GET /v1/stagings` | the live stagings |
+| `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted |
 
 - `--request-id` is sent as `Idempotency-Key`: the same command sent again
   answers the first answer and admits nothing. `wait` and `logs` without

@@ -58,6 +58,17 @@ instance_url() { echo "http://127.0.0.1:$1"; }
 # print them, config.yaml and the data directory never hold them.
 GITHUB_TOKEN_ALLOWED=gho_fake_demo_agent_0123456789abcdef
 GITHUB_TOKEN_DENIED=gho_fake_demo_outsider_0123456789abc
+# The stand's human approver: in allow and the one approver, which serve
+# reads from its environment (APPROVERS_VAR, set by serve_start), never from
+# config.yaml; demo-agent stays an agent, no approver. Its GitHub token is
+# the fake GitHub's, as the two above.
+APPROVER=demo-approver
+GITHUB_TOKEN_APPROVER=gho_fake_demo_approver_0123456789abc
+APPROVERS_VAR=SANDCASTLE_APPROVERS
+# The fake GitHub's file of default branches (`<owner>/<repo> <branch>` per
+# line, read at every request; none: main), which stack_change writes: it
+# lives with the stand, through restarts of the fake GitHub.
+DEFAULT_BRANCHES="$STACK_DIR/default-branches"
 
 # The stand's GitHub App, the fake GitHub's: its client id, and the file of
 # its client secret in the secret area of serve's data directory, beside the
@@ -113,7 +124,7 @@ cloud:
   local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$4"), registry_container: $(q "$REGISTRY_NAME")}
 iac: {binary: tofu, version: 1.13.11}
 public_url: $(q "$(instance_url "$1")")
-allow: [demo-agent]
+allow: [demo-agent, $APPROVER]
 github: {url: $(q "$2"), web: $(q "$2"), client_id: $(q "$APP_CLIENT_ID")}
 allow_http_client_ids: true
 clients:
@@ -219,7 +230,13 @@ tool_env() {
 # - redeem: redeem of its arguments (a code and the client's id, by default
 #   demo-client) at the stand's serve, printing the access and refresh token;
 # - refresh: refresh of its arguments (a refresh token and the client's id,
-#   by default demo-client), printing the new access and refresh token.
+#   by default demo-client), printing the new access and refresh token;
+# - approver-cli: the CLI as the stand's approver, whatever the caller
+#   exports: the stand's URL, the approver's own token directory, no
+#   SANDCASTLE_TOKEN;
+# - approver-login: approver-cli's login by exchange of the approver's
+#   GitHub token;
+# - stack-change: stack_change of its argument (a ref of demo/infra).
 # Each is printed as a path that needs no quoting, so that it also runs as
 # `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
 # directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
@@ -239,7 +256,7 @@ stack_scripts() {
   printf '#!/usr/bin/env bash\nexec env %s "$@"\n' "$(tool_env)" >"$STACK_DIR/bin/tools"
   printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
     >"$STACK_DIR/reconcile"
-  for action in github-stop github-start registry-get registry-blob exchange redeem refresh; do
+  for action in github-stop github-start registry-get registry-blob exchange redeem refresh approver-login stack-change; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
@@ -250,7 +267,10 @@ stack_scripts() {
   # assigned first, since a %q inside "${…:-…}" keeps its backslashes
   printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)" dir=%q\nexport SANDCASTLE_URL="${SANDCASTLE_URL:-$url}" SANDCASTLE_TOKEN_DIR="${SANDCASTLE_TOKEN_DIR:-$dir}"\nexec %q "$@"\n' \
     "$STACK_DIR/stack.env" "$STACK_DIR/cli-tokens" "$BIN" >"$STACK_DIR/cli"
-  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh}
+  # the approver's CLI: nothing the caller exports chooses its account
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)"\nexec env -u SANDCASTLE_TOKEN SANDCASTLE_URL="$url" SANDCASTLE_TOKEN_DIR=%q %q "$@"\n' \
+    "$STACK_DIR/stack.env" "$STACK_DIR/approver-cli-tokens" "$BIN" >"$STACK_DIR/approver-cli"
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR/approver-cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh,approver-login,stack-change}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -262,13 +282,34 @@ stack_scripts() {
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
-STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli"
+STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli approver-cli approver-login stack-change"
+
+# Logs the approver's CLI (approver-cli) in by exchanging the approver's
+# GitHub token, given on its standard input.
+approver_login() {
+  printf %s "$GITHUB_TOKEN_APPROVER" | "$STACK_DIR/approver-cli" login --github-token "$@"
+}
+
+# The ref of demo/infra (a directory of demo/repos/demo/infra) the fake
+# GitHub names as its default branch from now on, so the next create or
+# update resolves the stack to it: stack-comment (by default), whose stack
+# is main's with one comment more, or main again.
+STACK_REPO=demo/infra
+stack_change() { # [ref]
+  local ref="${1:-stack-comment}"
+  if (($# > 1)) || [[ ! "$ref" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ || ! -d "$ROOT/demo/repos/$STACK_REPO/$ref" ]]; then
+    echo "stack-change: give a ref of $STACK_REPO under demo/repos/$STACK_REPO (default stack-comment, or main): '$ref'" >&2
+    return 2
+  fi
+  printf '%s %s\n' "$STACK_REPO" "$ref" >"$DEFAULT_BRANCHES.partial" && mv "$DEFAULT_BRANCHES.partial" "$DEFAULT_BRANCHES"
+  echo "stack-change: the default branch of $STACK_REPO is $ref; the next create or update resolves the stack to it" >&2
+}
 
 # The values stack-up prints once the instance is ready (stdout, one
 # shell-quoted KEY=value per line, `eval`-able): the values in effect, and the
 # paths of the stand's scripts (stack_scripts). The demo client's verifier is
 # made here, once per stand (stack.env keeps it).
-stack_env() { # serve-port github-url token registry
+stack_env() { # serve-port github-url token registry [approver-token]
   local verifier
   verifier="$(random_verifier)"
   printf '%s=%q\n' \
@@ -299,7 +340,14 @@ stack_env() { # serve-port github-url token registry
     SANDCASTLE_REGISTRY_BLOB "$(script_path registry-blob)" \
     SANDCASTLE_BIN "$BIN" \
     SANDCASTLE_CLI "$(script_path cli)" \
-    SANDCASTLE_CLI_TOKENS "$STACK_DIR/cli-tokens"
+    SANDCASTLE_CLI_TOKENS "$STACK_DIR/cli-tokens" \
+    SANDCASTLE_APPROVER "$APPROVER" \
+    SANDCASTLE_APPROVER_TOKEN "${5-}" \
+    SANDCASTLE_APPROVER_GITHUB_TOKEN "$GITHUB_TOKEN_APPROVER" \
+    SANDCASTLE_APPROVER_CLI "$(script_path approver-cli)" \
+    SANDCASTLE_APPROVER_LOGIN "$(script_path approver-login)" \
+    SANDCASTLE_APPROVER_CLI_TOKENS "$STACK_DIR/approver-cli-tokens" \
+    SANDCASTLE_STACK_CHANGE "$(script_path stack-change)"
   # in single quotes, so the URL reads as it is between them (it has none)
   printf "SANDCASTLE_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier")"
   printf "SANDCASTLE_DOCUMENT_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier" "$(document_client "$2")")"
@@ -703,7 +751,7 @@ restore() {
 # so serve, its executions and a manual reconcile reach the same daemon and
 # tools whatever the starting shell or Docker's current context says.
 serve_start() { # address
-  start serve "$1" "$RUN" serve --config "$STACK_DIR/config.yaml"
+  start serve "$1" env "$APPROVERS_VAR=$APPROVER" "$RUN" serve --config "$STACK_DIR/config.yaml"
 }
 
 # A port of 127.0.0.1 nothing listens on: config.yaml names serve's URL
@@ -734,11 +782,11 @@ serve_fresh() { # github-url publish-host registry
   echo "$port"
 }
 
-# After a fresh start: waits until the stand is ready, gets the token to print
-# by the same exchange as SANDCASTLE_EXCHANGE (of demo-agent's GitHub
-# token), and prints the values of stack.env.
+# After a fresh start: waits until the stand is ready, gets the tokens to
+# print by the same exchange as SANDCASTLE_EXCHANGE (of demo-agent's and the
+# approver's GitHub tokens), and prints the values of stack.env.
 fresh_env() { # serve-port github-url registry
-  local token
+  local token approver
   until ready "$(port_of "$2")" "$1"; do
     while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"
     ((SECONDS < deadline)) || fail "$EPIC_ID did not become ready in 60s"
@@ -746,7 +794,9 @@ fresh_env() { # serve-port github-url registry
   done
   token="$(SANDCASTLE_URL="$(instance_url "$1")" exchange "$GITHUB_TOKEN_ALLOWED")" ||
     fail "the exchange of demo-agent's GitHub token failed"
-  stack_env "$1" "$2" "$token" "$3"
+  approver="$(SANDCASTLE_URL="$(instance_url "$1")" exchange "$GITHUB_TOKEN_APPROVER")" ||
+    fail "the exchange of $APPROVER's GitHub token failed"
+  stack_env "$1" "$2" "$token" "$3" "$approver"
 }
 
 # Starts serve again on the stand's address with its config.yaml (the same
@@ -794,7 +844,8 @@ github_stop() {
 # every start), and prints its port.
 github_launch() { # address
   start github "$1" "$BIN" fake-github --repos "$ROOT/demo/repos" \
-    --client-id "$APP_CLIENT_ID" --client-secret-file "$APP_SECRET_FILE"
+    --client-id "$APP_CLIENT_ID" --client-secret-file "$APP_SECRET_FILE" \
+    --default-branches "$DEFAULT_BRANCHES"
 }
 
 # Starts the fake GitHub again on the address stack.env records, serving

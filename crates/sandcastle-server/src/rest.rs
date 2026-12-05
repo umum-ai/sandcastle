@@ -10,6 +10,8 @@
 //! - `DELETE /v1/stagings/{name}` → handle (destroy)
 //! - `GET /v1/stagings/{name}/wait?seq=N[&timeout_seconds=T]` → result block
 //! - `GET /v1/stagings/{name}/logs?seq=N` → events log
+//! - `POST /v1/approvals/{id}` → what was approved and restarted (approvers
+//!   only; never over MCP)
 //!
 //! `Idempotency-Key` on create and destroy is the command's request id; a
 //! command marked by the CLI (`Sandcastle-Surface: cli`) records the surface
@@ -33,7 +35,7 @@ use axum::{
 use sandcastle_core::{
     events::StagingLogs,
     ops::{OpError, Ops, Sender},
-    staging::{DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock},
+    staging::{Approved, DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock},
     store::valid_key,
 };
 use serde::Deserialize;
@@ -47,7 +49,8 @@ pub(crate) fn status(code: &str) -> StatusCode {
         "invalid_name" | "unknown_service" | "invalid_request_id" | "invalid_timeout"
         | "invalid_body" | "invalid_query" | "invalid_path" => StatusCode::BAD_REQUEST,
         "unauthorized" => StatusCode::UNAUTHORIZED,
-        "not_found" | "unknown_route" => StatusCode::NOT_FOUND,
+        "not_approver" => StatusCode::FORBIDDEN,
+        "not_found" | "unknown_route" | "unknown_approval" => StatusCode::NOT_FOUND,
         "method_not_allowed" => StatusCode::METHOD_NOT_ALLOWED,
         "staging_limit" | "admission_in_progress" => StatusCode::CONFLICT,
         "unresolved_ref" | "request_id_reused" => StatusCode::UNPROCESSABLE_ENTITY,
@@ -106,6 +109,7 @@ pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
         .route("/stagings/{name}", get(read).delete(destroy))
         .route("/stagings/{name}/wait", get(wait))
         .route("/stagings/{name}/logs", get(logs))
+        .route("/approvals/{id}", axum::routing::post(approve))
         .fallback(unknown_route)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(Rest { ops })
@@ -290,6 +294,20 @@ async fn logs(
     let (name, q) = (name(path)?, query(q)?);
     let logs = rest.ops.logs(&name, q.seq)?;
     Ok(Json(links::logs(rest.base(), logs)))
+}
+
+/// Approves a pending manifest as the account of the request; its body,
+/// if any, is ignored.
+async fn approve(
+    State(rest): State<Rest>,
+    account: Option<Extension<Account>>,
+    path: Result<Path<String>, PathRejection>,
+) -> Answer<Approved> {
+    let Some(Extension(Account(actor))) = account else {
+        return Err(refusal("internal", "the request has no account"));
+    };
+    let Path(id) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
+    Ok(Json(rest.ops.approve(&actor, &id).await?))
 }
 
 #[cfg(test)]

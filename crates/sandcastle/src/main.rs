@@ -10,7 +10,7 @@ use sandcastle_core::{
     clock::SystemClock,
     config::Config,
     faults::Faults,
-    ops::{Converge, Ops},
+    ops::{APPROVERS, Converge, Ops, approvers},
     process::Launcher,
     providers::GitHub,
     store::Store,
@@ -43,7 +43,8 @@ enum Command {
     /// token endpoint at `/oauth/token` and the browser flow at `/authorize`,
     /// reached at the config's `public_url` (the GitHub App's client secret
     /// and the optional link password are read from the data directory's
-    /// secret area); resume the commands
+    /// secret area; the approvers from SANDCASTLE_APPROVERS, GitHub logins
+    /// separated by commas or spaces); resume the commands
     /// received and not admitted at its start, and again with the expiry
     /// check every `limits.expiry_interval`.
     Serve {
@@ -89,6 +90,10 @@ enum Command {
         client_id: Option<String>,
         #[arg(long, requires = "client_id")]
         client_secret_file: Option<PathBuf>,
+        /// A file of default branches, `<owner>/<repo> <branch>` per line,
+        /// read at every request (else every default branch is `main`).
+        #[arg(long)]
+        default_branches: Option<PathBuf>,
     },
 }
 
@@ -210,7 +215,12 @@ async fn main() -> anyhow::Result<()> {
                 local.github = Arc::new(http);
             }
             let documents = Arc::new(HttpDocuments::default());
-            let ops = Arc::new(local.ops(config)?.with_documents(documents));
+            let approvers = match std::env::var(APPROVERS) {
+                Err(std::env::VarError::NotPresent) => Vec::new(),
+                v => approvers(&v.with_context(|| format!("reading {APPROVERS}"))?),
+            };
+            let ops = local.ops(config)?.with_documents(documents);
+            let ops = Arc::new(ops.with_approvers(approvers));
             tokio::spawn({
                 let ops = ops.clone();
                 async move { ops.background().await }
@@ -290,9 +300,13 @@ async fn main() -> anyhow::Result<()> {
             listen,
             client_id,
             client_secret_file,
+            default_branches,
         } => {
             use sandcastle_local::fake_github::{App, Repos, router_with_app};
-            let repos = Repos::load(&repos)?;
+            let mut repos = Repos::load(&repos)?;
+            if let Some(file) = default_branches {
+                repos = repos.with_default_branches(file);
+            }
             let app = match (client_id, client_secret_file) {
                 (Some(client_id), Some(file)) => {
                     let data = file.parent().context("a secret file in a directory")?;

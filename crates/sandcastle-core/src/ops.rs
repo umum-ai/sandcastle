@@ -29,7 +29,7 @@ use crate::{
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     reclaim,
     staging::{
-        BuildRef, DestroyHandle, Handle, ImageBuild, JOURNALS, Journal, Lease, Live,
+        Approved, BuildRef, DestroyHandle, Handle, ImageBuild, JOURNALS, Journal, Lease, Live,
         MAX_WAIT_SECONDS, Op, Pending, Pinned, RESULT_VERSION, ResultBlock, StackPin, StagingError,
         Status, journal_key, rfc3339, valid_name,
     },
@@ -405,8 +405,24 @@ pub struct Ops {
     /// Where a reclamation's lines go as their events happen: `serve`'s log
     /// (stderr, the default), `sandcastle reconcile`'s output.
     pub say: Say,
+    /// The GitHub logins whose `approve` is accepted ([`APPROVERS`] of
+    /// `serve`'s environment, never the config).
+    pub approvers: Vec<String>,
     admitting: Admitting,
     launching: Launching,
+}
+
+/// The variable of `serve`'s environment that names the approvers: GitHub
+/// logins, separated by commas or whitespace.
+pub const APPROVERS: &str = "SANDCASTLE_APPROVERS";
+
+/// The logins a value of [`APPROVERS`] names.
+pub fn approvers(value: &str) -> Vec<String> {
+    value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// A writer of lines, called as each event happens.
@@ -438,6 +454,7 @@ impl Ops {
             faults: Faults::default(),
             me,
             say: Arc::new(|line| eprintln!("{line}")),
+            approvers: Vec::new(),
             admitting: Admitting::default(),
             launching: Launching::default(),
         }
@@ -459,6 +476,31 @@ impl Ops {
     /// The same, fetching client metadata documents with `documents`.
     pub fn with_documents(self, documents: Arc<dyn Documents>) -> Self {
         Self { documents, ..self }
+    }
+
+    /// The same, accepting `approve` from `approvers` (GitHub logins).
+    pub fn with_approvers(self, approvers: Vec<String>) -> Self {
+        Self { approvers, ..self }
+    }
+
+    /// Approves the pending manifest `id` as `actor` (PRD §11.1): refused
+    /// with `not_approver` unless `actor` is an approver, and with
+    /// `unknown_approval` unless `id` is the pending manifest of a staging
+    /// waiting for approval, changing nothing; else it records trust of its
+    /// components and restarts every waiting staging now all trusted.
+    pub async fn approve(&self, actor: &str, id: &str) -> Result<Approved, OpError> {
+        if !self.approvers.iter().any(|a| a == actor) {
+            return Err(err(
+                "not_approver",
+                format!("{actor} is not an approver of this instance"),
+            ));
+        }
+        // shortcut: no execution stops at awaiting_approval yet, so no id is
+        // pending; the trust check of milestone 20 replaces this.
+        Err(err(
+            "unknown_approval",
+            format!("no staging waits for approval {id}"),
+        ))
     }
 
     /// The same, a reclamation's lines written by `say`.

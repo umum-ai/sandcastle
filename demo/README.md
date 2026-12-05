@@ -17,6 +17,17 @@ show how a staging behaves:
 
 The slow refs otherwise behave like `main`: the staging ends `ready`.
 
+## The stack: `demo/infra`
+
+| ref of `demo/infra` | what it is |
+|---|---|
+| `main` | the default branch: the stack in `stack/` |
+| `stack-comment` | `main`'s stack with one comment more: other content (another component digest, another approval id), the same apply |
+
+`"$SANDCASTLE_STACK_CHANGE"` makes `stack-comment` the default branch of
+`demo/infra` in the fake GitHub (`"$SANDCASTLE_STACK_CHANGE" main` goes
+back), so the next create or update resolves the stack to it.
+
 ## The asset service: `demo/site`
 
 `site` is built into an asset bundle, not an image (`output: assets`, the

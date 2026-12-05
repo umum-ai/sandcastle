@@ -11,7 +11,9 @@ use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue, Request},
 };
-use common::{BASE, CONFIG, GITHUB_USERS, Harness, KEY, TOKEN, block, browser, sha, token_for};
+use common::{
+    APPROVER, BASE, CONFIG, GITHUB_USERS, Harness, KEY, TOKEN, block, browser, sha, token_for,
+};
 use http_body_util::BodyExt;
 use sandcastle_core::{
     ops::Sender,
@@ -571,6 +573,29 @@ fn unauthorized(reply: &Reply, method: &str) {
     } else {
         reply.error(401, "unauthorized");
     }
+}
+
+/// `POST /v1/approvals/{id}` behind the bearer check: an account that is no
+/// approver is refused with `not_approver` (403) whatever the id, and an
+/// approver's id that no staging waits on with `unknown_approval` (404),
+/// each changing nothing. (MCP lists its six tools alone: surface.rs.)
+#[tokio::test]
+async fn an_approval_is_the_approvers_and_only_of_an_id_a_staging_waits_on() {
+    let h = Harness::new();
+    let path = "/v1/approvals/0123456789abcdef";
+    let before = h.store.dump();
+    rest(&h, "POST", path, "").await.error(403, "not_approver");
+    let approver = token_for(KEY, APPROVER, BASE, 4_000_000_000);
+    let reply = send_as(&h.router, Some(&approver), "POST", path, &[], "").await;
+    reply.error(404, "unknown_approval");
+    unauthorized(
+        &send_as(&h.router, None, "POST", path, &[], "").await,
+        "POST",
+    );
+    rest(&h, "GET", path, "")
+        .await
+        .error(405, "method_not_allowed");
+    assert_eq!(h.store.dump(), before);
 }
 
 #[tokio::test]
