@@ -113,13 +113,14 @@ and every create or destroy answers the request id it was recorded under
 (given or made). The same request id sent again by the same actor with the same
 command (operation, name, overrides) answers what the first one answered (the
 handle, or the refusal at admission), whatever happened to the staging since:
-nothing new is admitted. The same request id with another command or from
-another actor is refused with `request_id_reused` and changes nothing. A
-request id names one command for good: receipts are one namespace.
+nothing new is admitted. The same request id with another command is refused
+with `request_id_reused` and changes nothing. Receipts are one namespace; the
+receipt records the actor, who is not compared.
 
 **A superseded seq**: `wait` on a seq that a newer command superseded answers
-at once, as a normal result (not an error), with the status `superseded` and
-the seq whose admission superseded it (the next admitted seq of the name).
+at once, as a normal result (not an error): the result block (§6.6) with the
+status `superseded` and `superseded_by`, the seq whose admission superseded it
+(the next admitted seq of the name).
 
 **Names**: lowercase `[a-z][a-z0-9-]*`, 2–29 characters. Without a name, the
 basis gives one (`<repo>-<number>`). A name with a basis is bound to that basis;
@@ -180,7 +181,8 @@ Versioned `sandcastle-result/v1`, schema compiled into the release, returned by
 ```yaml
 name: api-76
 seq: 3
-status: ready            # converging | ready | failed | awaiting_approval | needs_attention | destroyed
+status: ready            # converging | ready | failed | awaiting_approval | needs_attention | destroyed | superseded (wait only)
+superseded_by: null      # the seq that superseded this one, when status is superseded
 basis: acme/platform#214 # or null
 composition:
   api: {requested: "#76", sha: 3f9c…}
