@@ -37,8 +37,32 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   apply run from the stored bundle with the IaC binary and version it names
   and fetch nothing from GitHub (a replay of the seq whose apply died applies
   that seq's pending bundle without building again); a binary or version not
-  available locally fails, naming the version. Until the sweeper (milestone
-  9) built images and bundles stay.
+  available locally fails, naming the version.
+- The sweeper is the last part of every reconciler pass (`serve`'s loop and
+  `sandcastle reconcile` alike). It removes an artifact once it has been
+  unreferenced for more than twice `limits.ttl`: an image labelled with this
+  instance, its `builds/<key>` entry (an entry goes with its image), a
+  `bundles/<digest>`. Only the journal of a staging that is not destroyed
+  references anything: the bundles it lists (pending, last good, earlier ones
+  whose state still holds resources), the images those bundles name, and the
+  images its builds record (those of a seq still converging included). A
+  destroyed staging references nothing; a failed one that is not destroyed
+  still does (its TTL destroys it). The time an artifact was first seen
+  unreferenced is kept in the Store, so a restart of `serve` keeps it and
+  `serve` and `sandcastle reconcile` agree on it; an artifact referenced
+  again loses it and starts over, and a removed one loses it too. Removing
+  an image removes only the tags Sandcastle gave it: an image that still
+  carries another tag keeps it and stays, and one the tool refuses to remove
+  (a container uses it) stays until a later pass. Removal is safe against
+  reuse: a hit on an entry, a waiter on a claim or an apply whose bundle is
+  already stored either pins the artifact in its journal before the sweep
+  can remove it, or finds it gone and builds or writes it again; overlapping
+  passes remove each thing once and take what the other removed as removed.
+  Each removal is one line of the pass, naming what and the staging and seq
+  that last referenced it when known: `sandcastle reconcile` prints it,
+  `serve` logs it. Not swept: the build cache, containers (destroy removes
+  them), other instances' images, claims of failed or abandoned builds,
+  events and logs.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new
