@@ -16,9 +16,16 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
 - `serve` admits commands and records them in the Store; one `converge`
   execution per staging does the work (build, apply, probe) and records the
   terminal status. The latest admitted command wins: a staging has at most
-  one execution at a time (its mark in the journal), which reads the journal
+  one execution at a time (the holder of its lease in the journal, taken by
+  the execution and released in its terminal write), which reads the journal
   between steps and converges the newest seq; older ones end superseded.
   Different stagings converge in parallel, at most `limits.stagings` live.
+- The reconciler is a pass of `serve`'s background loop (every
+  `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
+  demand, same config): it resumes receipts, queues expiry and starts a new
+  execution for a staging whose desired seq is not reached and whose lease
+  holder is dead (the `Executor` tells, also for an execution an earlier
+  `serve` launched). Three starts of one seq end it `failed`.
 - The local instance is started by `scripts/stack-up.sh` and stopped by
   `scripts/stack-down.sh` (the `stack-up` / `stack-down` scripts of `t3.json`):
   `serve` on the local adapter, a fake GitHub serving a demo project, all of it

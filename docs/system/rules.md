@@ -19,6 +19,9 @@ session needs.
   does not.
 - What only the assembled product shows is walked on the stand (`stack-up`),
   never in `ci`.
+- A test of recovery stops an execution at a named fault-injection point and
+  starts the next one itself. The points exist only in test builds (behind a
+  cargo feature the tests enable); the binary `stack-up` builds has none.
 
 ## Time is a budget
 
