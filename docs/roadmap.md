@@ -146,30 +146,56 @@ infrastructure roots.
      the daemon's whole build cache; with a build index a repeat is a hit, so
      milestone 7 gives the stand its own way to a fresh slow build.
 
+7. **Builds by key** (passed QA in run 2, 18/18). Build key and the index
+   `builds/<key>` with claims (create-if-absent), one build for concurrent
+   needs of a key, waiters retry after a failed build; images run pinned by
+   image ID; only what changed is built (reuse across updates, stagings and
+   recreation, visible in the events); build provenance (name, seq, link);
+   a lost or killed build recovered; `sandcastle reconcile` carries the
+   stand's tool environment from any directory (`SANDCASTLE_RECONCILE`). CI:
+   204 tests in 4.6 s. Learned:
+   - the image mix-up of milestone 6 was BuildKit's incremental context
+     transfer meeting identical path endings with zero mtimes: build contexts
+     now end in a path of their own and fetched files take the fetch's time;
+   - a local build dies with its execution, so recovery rebuilds an absent
+     attempt; live recovery of a still-running local build is not possible
+     with this adapter and was not checked on the stand;
+   - the reconcile command shown in the stand's startup description looks
+     wrongly escaped when copied literally (the one in `stack.env` works):
+     fixed in milestone 8;
+   - a resumed receipt can be missing from a pass summary when a later Store
+     operation of the pass fails (the error is on stderr): accepted;
+   - the loop ran raw Cargo checks instead of `./scripts/ci.sh` (run after:
+     green); a workflow matter, not the product's.
+
 ## Ahead
 
-7. Builds by key: build key and index, claims, images run by digest, only
-   what changed is built, a lost or killed build recovered; closes the image
-   mix-up and the `reconcile` environment of milestone 6.
-8. Artifacts: asset bundles through the local OCI registry, bundles
-   (`bundles/<digest>`), the sweeper of unreferenced artifacts (images left
-   by destroy and expiry).
-9. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
-   protected resource metadata, re-check against `allow`; the optional
-   password on output links. Open: does the owner's "auth is optional" reach
-   past the output links to the MCP/REST authentication of §11.2?
-10. REST and the CLI (`login` included) over the same core operations, with
+8. Bundles and the sweeper: every apply's bundle stored as `bundles/<digest>`
+   (stack files, inputs, IaC binary and version), destroy and expiry need
+   nothing from GitHub; the sweeper removes unreferenced images, index entries
+   and bundles older than twice the TTL; the stand's printed reconcile command
+   fixed.
+9. Asset bundles: the `assets` output kind exported with `--output
+   type=local`, pushed as OCI artifacts to a local registry container on the
+   stand, pulled before apply into `assets{svc}`, pinned by bundles and swept.
+10. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
+    protected resource metadata, re-check against `allow`; the optional
+    password on output links. Open: does the owner's "auth is optional" reach
+    past the output links to the MCP/REST authentication of §11.2?
+11. REST and the CLI (`login` included) over the same core operations, with
     structured error codes.
-11. Trust and approvals: component digests, `awaiting_approval`, `approve`,
-    config from the control repository with `approve-config`, `validate`.
-12. Ambiguous outcomes: `needs_attention` for a resource created but not in
+12. Trust and approvals: component digests, service modules (`../svc/<name>`)
+    in the bundle, `awaiting_approval`, `approve`, config from the control
+    repository with `approve-config`, `validate`; IaC binary versions
+    downloaded with checksum verification (§9.2).
+13. Ambiguous outcomes: `needs_attention` for a resource created but not in
     state (with the import command), cleared by an approver's command;
     `unlock`; the start-count gap of a double crash (milestone 6).
-13. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
+14. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
     fork), the watermark against redelivered old commands, webhook redelivery.
-14. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
-15. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
+15. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
+16. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
     against the project `fixmate-r0`.
-16. Long-lived infrastructure roots (§14).
-17. Release pipeline (binaries, multi-arch image), documentation complete, the
+17. Long-lived infrastructure roots (§14).
+18. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
