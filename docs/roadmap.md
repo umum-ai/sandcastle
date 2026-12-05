@@ -93,8 +93,12 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 - Published ports are reached as `host.docker.internal`
   (`SANDCASTLE_PUBLISH_HOST` overrides).
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
-  `sandcastle-core::ops`); structured codes come with REST (17). A refusal
-  carries no request id. No surface takes a basis yet (21).
+  `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
+  the HTTP status of the overview's one table. A refusal carries no request
+  id. No surface takes a basis yet (21).
+- Links to full output are capability URLs; an optional link password (one
+  per instance, HTTP Basic, any user name) guards them when set. No
+  per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
 - A double crash (launcher and child before either records the child) can

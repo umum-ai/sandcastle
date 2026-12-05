@@ -3,7 +3,8 @@
 Sandcastle builds throwaway staging environments from chosen refs of several
 GitHub repositories: it resolves each ref to a commit SHA, builds the images,
 applies the adopter's OpenTofu stack, probes the URLs the stack declares and
-reports the result block over MCP (later REST, CLI and GitHub comments). What
+reports the result block over MCP and REST (later the CLI and GitHub
+comments). What
 the product must be is `docs/PRD.md`; what is built and what comes next is
 `docs/roadmap.md`.
 
@@ -20,7 +21,7 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   the execution and released in its terminal write), which reads the journal
   between steps and converges the newest seq; older ones end superseded.
   Different stagings converge in parallel, at most `limits.stagings` live.
-- Callers of `/mcp` (later REST) authenticate with Sandcastle's own access
+- Callers of `/mcp` and of REST under `/v1` authenticate with Sandcastle's own access
   tokens only (PRD §11.2): signed JWTs of one hour on the injected clock,
   whose issuer and audience are the instance's public URL (a key of the
   config). A caller gets one in one of two ways, each issuing only to an
@@ -93,7 +94,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   first start of `serve` and kept in the adapter's secret area (local: a
   file of the data directory readable only by its owner, as the App's
   client secret is), so tokens outlive a restart. `/v1/health`, the
-  metadata and the links to full output need no token. The static tokens
+  metadata and the links to full output need no token (a link needs the
+  link password when the instance has one: below). The static tokens
   of the config are gone. A document is fetched at every `/authorize`,
   uncached; no revocation of a refresh token family, and no absolute
   session lifetime.
@@ -431,6 +433,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   `serve` by `stack-up`, where the wrong documents are and which document
   URL cannot be reached (`http://127.0.0.1:1/clients/demo.json`), and where
   to search for leaked GitHub tokens, codes, refresh tokens or the secret.
+  It prints the MCP URL and REST's base (`SANDCASTLE_REST_URL`, the
+  instance URL with `/v1`) beside the token. Its header says how to set
+  and unset the link password (below) and where to search for its leak.
   Whether the stand is alive or `serve` is back up is judged without the
   printed token (it expires, and its account may be out of `allow`): a
   refused token never makes `stack-up` tear the stand down.
@@ -441,3 +446,107 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   running stagings and the earlier lines of `serve`'s log.
 - The `ci` script of `t3.json` runs fmt, clippy with warnings denied and the
   tests, within the budget of time; the GitHub workflow runs the same.
+
+## REST
+
+Under `/v1`, over the same core operations as the MCP tools, each call doing
+what its tool does and answering the same content as JSON (PRD §6.2). Every
+route but `/v1/health` needs `Authorization: Bearer <Sandcastle access
+token>` (of either flow; never a GitHub token), and that check comes first:
+without a valid token any path, method or body under `/v1`, known or not,
+gets 401 with the same `WWW-Authenticate: Bearer resource_metadata=…`
+challenge as `/mcp` and the error `unauthorized`. Links to full output in
+answers are absolute under the config's `public_url`, made by the same code
+as MCP's (`sandcastle-server`'s `links.rs`).
+
+| Call | MCP tool | Answer |
+|---|---|---|
+| `POST /v1/stagings`, body `{"name": …, "overrides": {svc: ref}}` (`overrides` optional) | `create_staging` | handle `{name, seq, request_id}` |
+| `DELETE /v1/stagings/{name}` | `destroy_staging` | handle `{name, seq, status, request_id}` |
+| `GET /v1/stagings/{name}` | `get_staging` | `sandcastle-result/v1` block of the latest seq |
+| `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal, current at the timeout, or `superseded` at once |
+| `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
+| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, expires_at}]}` |
+
+A success is 200. The body of a create is JSON whatever its `Content-Type`;
+an unknown field in it or in a query is refused. HEAD on a GET route answers
+the GET's status and headers without a body. `Idempotency-Key` on a create
+or a destroy is the command's request id with MCP's rules, in one namespace
+with MCP's `request_id`: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (any other
+value, non-UTF-8 or sent twice: `invalid_request_id`); the same key with the
+same command answers the first answer again (the handle or the refusal) and
+admits nothing; with another command, `request_id_reused`, and nothing
+changes. Without it the server makes the id, which the handle answers. A
+REST command's receipt records the surface `api`.
+
+On the stand (`eval "$(EPIC_ID=… ./scripts/stack-up.sh)"`; a fresh token:
+`SANDCASTLE_TOKEN="$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"`):
+
+```sh
+auth="Authorization: Bearer $SANDCASTLE_TOKEN"
+# create: {"name":"demo","seq":1,"request_id":"create-demo-1"}
+curl -sS -X POST "$SANDCASTLE_REST_URL/stagings" -H "$auth" \
+  -H 'Idempotency-Key: create-demo-1' -d '{"name": "demo"}'
+# wait for seq 1: the result block once ready (status "ready", its urls)
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
+# get: the result block of the latest seq
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo" -H "$auth"
+# logs of seq 1: {"name":"demo","seq":1,"events":[…]}
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo/logs?seq=1" -H "$auth"
+# list: {"stagings":[{"name":"demo","seq":1,"status":"ready",…}]}
+curl -sS "$SANDCASTLE_REST_URL/stagings" -H "$auth"
+# destroy: {"name":"demo","seq":2,"status":"converging","request_id":"destroy-demo-1"}
+curl -sS -X DELETE "$SANDCASTLE_REST_URL/stagings/demo" -H "$auth" \
+  -H 'Idempotency-Key: destroy-demo-1'
+```
+
+Every refusal or failure under `/v1` is `{"code": …, "message": …}` under
+the status of this table (HEAD: the status and headers alone). This is the
+one table of REST's codes; a code missing from it answers 500 in the same
+shape. Over MCP the same `OpError` codes stay the text `<code>: <message>`.
+
+| Code | Status | When |
+|---|---|---|
+| `invalid_name` | 400 | the name is not `[a-z][a-z0-9-]*` of 2–29 characters |
+| `unknown_service` | 400 | an override names a service the config lacks |
+| `invalid_request_id` | 400 | the `Idempotency-Key` is malformed, not UTF-8 or repeated |
+| `invalid_timeout` | 400 | `timeout_seconds` over 900 |
+| `invalid_body` | 400 | the create's body is not the JSON object above |
+| `invalid_query` | 400 | a query field missing, malformed or unknown |
+| `invalid_path` | 400 | a path segment that is not UTF-8 once decoded |
+| `unauthorized` | 401 | no valid Sandcastle token (with the Bearer challenge) |
+| `not_found` | 404 | no such staging, or no such seq of it |
+| `unknown_route` | 404 | no such path under `/v1` |
+| `method_not_allowed` | 405 | the path has no such method |
+| `staging_limit` | 409 | a new staging while `limits.stagings` are live |
+| `admission_in_progress` | 409 | another process admits this request id now: retry |
+| `unresolved_ref` | 422 | a ref names no branch or commit |
+| `request_id_reused` | 422 | the request id was used for another command |
+| `internal` | 500 | Sandcastle failed (the Store, the executor) |
+| `github` | 502 | GitHub did not answer a resolve |
+
+## The link password
+
+Links to full output (`/logs/<name>/<seq>/<id>`) are capability URLs. An
+instance may also have a link password (one, optional, unset by default):
+`serve` reads it at its start from the adapter's secret area (local: the
+file `link-password` of the data directory, as the App's client secret;
+a file others than its owner may read, or an empty one, stops `serve` from
+starting, its content never shown). When set, a link answers 401 with
+`WWW-Authenticate: Basic realm="Sandcastle output"`, which makes a browser
+prompt, and opens only with HTTP Basic carrying that password under any
+user name (compared in constant time; `serve` keeps only its SHA-256). When
+unset, links open as before. Links in answers look the same either way.
+The password and the `Authorization` header that carries it reach no
+config, environment, log, tool output or answer.
+
+On the stand, it is set and unset by writing or removing the owner-only file
+and restarting `serve` through `stack-up`:
+
+```sh
+(umask 077 && printf %s 'a-test-password' >"$SANDCASTLE_DATA_DIR/data/link-password")
+kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
+EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
+curl -sS -u "any:$(cat "$SANDCASTLE_DATA_DIR/data/link-password")" "<a link>"  # its output
+rm "$SANDCASTLE_DATA_DIR/data/link-password"                # then the same restart
+```
