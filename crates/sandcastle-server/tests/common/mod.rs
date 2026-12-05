@@ -48,7 +48,7 @@ pub const KEY: &[u8] = b"the harness's own signing key 32";
 /// A token of the instance for `sub` with the audience `aud`, expiring at
 /// `exp` (seconds since the epoch), signed with `key`.
 pub fn token_for(key: &[u8], sub: &str, aud: &str, exp: u64) -> String {
-    let claims = json!({"iss": BASE, "aud": aud, "sub": sub, "iat": 0, "exp": exp});
+    let claims = json!({"iss": BASE, "aud": aud, "sub": sub, "iat": 0, "exp": exp, "jti": "test"});
     let key = jsonwebtoken::EncodingKey::from_secret(key).unwrap();
     jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key).unwrap()
 }
