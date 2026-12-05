@@ -28,6 +28,13 @@ The slow refs otherwise behave like `main`: the staging ends `ready`.
 `demo/infra` in the fake GitHub (`"$SANDCASTLE_STACK_CHANGE" main` goes
 back), so the next create or update resolves the stack to it.
 
+No stack content is trusted on a fresh stand: the first create waits at
+`awaiting_approval` until the approver approves its `approval.id`
+(`"$SANDCASTLE_APPROVER_LOGIN"` once, then `"$SANDCASTLE_APPROVER_CLI"
+approve <id>`). Each stack's content is approved once; trust stays across
+restarts of `serve` and `stack-up` (it lives in the Store of the data
+directory), until `stack-down` removes the stand.
+
 ## The asset service: `demo/site`
 
 `site` is built into an asset bundle, not an image (`output: assets`, the
