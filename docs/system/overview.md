@@ -25,7 +25,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   demand, same config): it resumes receipts, queues expiry and starts a new
   execution for a staging whose desired seq is not reached and whose lease
   holder is dead (the `Executor` tells, also for an execution an earlier
-  `serve` launched). Three starts of one seq end it `failed`.
+  `serve` launched). A start is counted when it is launched; when the third
+  start of one seq dies, the seq ends `failed`.
 - The local instance is started by `scripts/stack-up.sh` and stopped by
   `scripts/stack-down.sh` (the `stack-up` / `stack-down` scripts of `t3.json`):
   `serve` on the local adapter, a fake GitHub serving a demo project, all of it
