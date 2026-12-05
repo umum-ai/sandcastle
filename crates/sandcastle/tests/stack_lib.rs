@@ -999,18 +999,27 @@ echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOC
     assert!(!up.contains("start serve"), "{up}");
 }
 
-/// With the built-in `default` context in effect (no DOCKER_HOST, no
-/// `contexts/` under DOCKER_CONFIG; DOCKER_CONTEXT unset or `default`), the
-/// stand pins its endpoint as DOCKER_HOST, never DOCKER_CONTEXT=default,
-/// which tofu's docker provider cannot look up; after `docker context use
-/// other`, serve, reconcile and bin/tools still reach that endpoint.
+/// With the built-in `default` context in effect (no `contexts/` under
+/// DOCKER_CONFIG; DOCKER_CONTEXT unset or `default`, DOCKER_HOST unset or
+/// set), the stand pins the daemon as DOCKER_HOST (the inspected endpoint, or
+/// the caller's DOCKER_HOST), never DOCKER_CONTEXT=default, which tofu's
+/// docker provider cannot look up and puts before DOCKER_HOST; after `docker
+/// context use other`, serve, reconcile and bin/tools still reach it.
 #[test]
 fn the_default_context_is_pinned_by_its_endpoint() {
-    default_context_pinned_by_its_endpoint("unset DOCKER_HOST DOCKER_CONTEXT");
-    default_context_pinned_by_its_endpoint("unset DOCKER_HOST; export DOCKER_CONTEXT=default");
+    let inspected = "unix:///var/run/docker.sock";
+    default_context_pinned_by_its_endpoint("unset DOCKER_HOST DOCKER_CONTEXT", inspected);
+    default_context_pinned_by_its_endpoint(
+        "unset DOCKER_HOST; export DOCKER_CONTEXT=default",
+        inspected,
+    );
+    default_context_pinned_by_its_endpoint(
+        "export DOCKER_HOST=unix:///run/explicit.sock DOCKER_CONTEXT=default",
+        "unix:///run/explicit.sock",
+    );
 }
 
-fn default_context_pinned_by_its_endpoint(select: &str) {
+fn default_context_pinned_by_its_endpoint(select: &str, endpoint: &str) {
     use std::os::unix::fs::PermissionsExt;
     let s = Stand::new();
     let fake = s.state.path().join("fake");
@@ -1043,7 +1052,7 @@ esac
         let text = std::fs::read_to_string(s.dir().join(script)).unwrap();
         assert!(!text.contains("DOCKER_CONTEXT="), "{script}: {text}");
         assert!(
-            text.contains(" DOCKER_HOST=unix:///var/run/docker.sock"),
+            text.contains(&format!(" DOCKER_HOST={endpoint}")),
             "{script}: {text}"
         );
     }
@@ -1061,7 +1070,6 @@ esac
     let (code, tools, err) = s.lib(&format!(r#"{shell}; "$STACK_DIR/bin/tools" docker where"#));
     assert_eq!(code, 0, "{err}");
     let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
-    let endpoint = "unix:///var/run/docker.sock";
     assert_eq!(ran("serve").unwrap().trim(), endpoint);
     assert_eq!(ran("reconcile").unwrap().trim(), endpoint);
     assert_eq!(tools, endpoint);

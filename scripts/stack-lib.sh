@@ -113,12 +113,16 @@ anchor_tools() {
 # current or set in DOCKER_CONTEXT, has no
 # entry under $DOCKER_CONFIG/contexts, where tools other than the docker CLI
 # (tofu's docker provider) look a DOCKER_CONTEXT up and fail, so it is pinned
-# as DOCKER_HOST, its endpoint. Run in a command substitution, it changes
-# nothing outside.
+# as DOCKER_HOST, its endpoint. With DOCKER_HOST set, the docker CLI ignores
+# DOCKER_CONTEXT but tofu's docker provider puts DOCKER_CONTEXT first, so
+# DOCKER_CONTEXT is dropped: every tool reaches the CLI's daemon. Run in a
+# command substitution, it changes nothing outside.
 tool_env() {
   local v ctx host
   anchor_tools
-  if [[ -z "${DOCKER_HOST:-}" ]]; then
+  if [[ -n "${DOCKER_HOST:-}" ]]; then
+    unset DOCKER_CONTEXT
+  else
     ctx="${DOCKER_CONTEXT:-}"
     [[ -n "$ctx" ]] || ctx="$(docker context show 2>/dev/null)" || ctx=
     if [[ "$ctx" == default ]]; then
