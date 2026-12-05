@@ -180,6 +180,7 @@ async fn main() -> anyhow::Result<()> {
                 builder: Arc::new(Buildx {
                     launcher: local.launcher.clone(),
                     binary: "buildx".into(),
+                    docker: "docker".into(),
                     instance: instance.clone(),
                 }),
                 jobs: Arc::new(DockerJobs {

@@ -19,13 +19,13 @@ use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
 use sandcastle_core::{
     clock::{Clock, ManualClock},
-    config::Config,
+    config::{Config, Output},
     faults::Faults,
     ops::{Converge, Ops},
     process::ToolFailed,
     providers::{
-        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, JobRun, Jobs, Logged,
-        Probe, ProbeResponse, Prober, Remnants, StackOutput, StateBackend, StateLock,
+        ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, JobRun, Jobs,
+        Logged, Probe, ProbeResponse, Prober, Remnants, StackOutput, StateBackend, StateLock,
     },
     staging::{ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
@@ -73,17 +73,53 @@ pub struct FakeGitHub {
     pub down: Mutex<Option<String>>,
     branches: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     commits: Mutex<Vec<String>>,
+    /// Each commit's tree: path → contents and exec bit.
+    trees: Mutex<BTreeMap<String, Tree>>,
     pub fetches: Mutex<Vec<(String, String)>>,
     /// Every fetch fails with this message, as a dropped connection does.
     pub fetch_fails: Mutex<Option<String>>,
 }
 
+/// A source tree: path → contents and exec bit.
+pub type Tree = BTreeMap<String, (String, bool)>;
+
 impl FakeGitHub {
+    /// Points `branch` at the commit `sha`, whose tree is the demo's for that
+    /// branch: in the stack repository the root module under `stack/`
+    /// (naming the commit); in a service's, a Dockerfile, the greeting
+    /// `<service> from <branch>` and an executable migration script.
     pub fn set_branch(&self, repo: &str, branch: &str, sha: &str) {
+        let tree = if repo.ends_with("/infra") {
+            Tree::from([("stack/main.tf".into(), (format!("# {repo}@{sha}"), false))])
+        } else {
+            let svc = repo.rsplit('/').next().unwrap();
+            Tree::from([
+                (
+                    "Dockerfile".into(),
+                    ("FROM busybox:1.37\nCOPY . /\n".into(), false),
+                ),
+                (
+                    "greeting.txt".into(),
+                    (format!("{svc} from {branch}\n"), false),
+                ),
+                ("migrate.sh".into(), ("echo migrated\n".into(), true)),
+            ])
+        };
+        self.set_commit(repo, branch, sha, tree);
+    }
+
+    /// Points `branch` at the commit `sha` with the tree `tree`.
+    pub fn set_commit(&self, repo: &str, branch: &str, sha: &str, tree: Tree) {
         let mut branches = self.branches.lock().unwrap();
         let repo = branches.entry(repo.into()).or_default();
         repo.insert(branch.into(), sha.into());
         self.commits.lock().unwrap().push(sha.into());
+        self.trees.lock().unwrap().insert(sha.into(), tree);
+    }
+
+    /// The tree of the commit `sha`.
+    pub fn tree(&self, sha: &str) -> Tree {
+        self.trees.lock().unwrap()[sha].clone()
     }
 
     /// Deletes a branch; its commits stay.
@@ -126,20 +162,22 @@ impl GitHub for FakeGitHub {
         Ok(known.then(|| reference.to_owned()))
     }
 
-    /// The tree at a SHA: a file `COMMIT` naming it, and the stack's root
-    /// module under `stack/` in the stack repository.
+    /// Writes the tree at a SHA, each file with its exec bit.
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         if let Some(message) = self.fetch_fails.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
-        anyhow::ensure!(
-            self.commits.lock().unwrap().iter().any(|c| c == sha),
-            "404 {sha}"
-        );
+        let tree = self.trees.lock().unwrap().get(sha).cloned();
+        let tree = tree.ok_or_else(|| anyhow::anyhow!("404 {sha}"))?;
         self.fetches.lock().unwrap().push((repo.into(), sha.into()));
-        std::fs::write(dest.join("COMMIT"), format!("{repo}@{sha}"))?;
-        std::fs::create_dir_all(dest.join("stack"))?;
-        std::fs::write(dest.join("stack/main.tf"), format!("# {repo}@{sha}"))?;
+        for (path, (contents, exec)) in tree {
+            let file = dest.join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(&file, contents)?;
+            let mode = if exec { 0o755 } else { 0o644 };
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode))?;
+        }
         Ok(())
     }
 }
@@ -349,22 +387,113 @@ impl Store for GatedStore {
     }
 }
 
-/// What a build saw: the request and the commit its context held.
+/// What a build saw: the request, the staging whose run directory held its
+/// context, and the image it makes of that context.
 #[derive(Debug, Clone)]
 pub struct Built {
     pub request: BuildRequest,
-    pub commit: String,
+    pub staging: String,
+    pub digest: String,
+    pub greeting: String,
 }
 
-/// `buildx build`: prints its steps; with `fail` it fails printing that
-/// output instead; with `launch` it cannot be started at all and prints
-/// nothing.
+/// The builder: `buildx build` prints its steps; with `fail` it fails
+/// printing that output instead; with `launch` it cannot be started at all
+/// and prints nothing. The image's digest derives from the context it reads
+/// when the build starts (its files, the Dockerfile, target and args); the
+/// image answers with the context's `greeting.txt`, and is loaded into the
+/// Docker double when the build finishes. Each attempt is recorded under its
+/// tag: running from its submission, finished with its digest and output,
+/// absent once it failed. A local build (the default) dies with its
+/// execution: an attempt whose caller is gone mid-build is absent. With
+/// `remote` it runs on in the builder until the test [`FakeBuilder::finish`]es
+/// it, as Cloud Build does.
 pub struct FakeBuilder {
     clock: Arc<ManualClock>,
     gates: Arc<Gates>,
+    docker: Arc<FakeDocker>,
+    work: PathBuf,
     pub builds: Mutex<Vec<Built>>,
+    pub attempts: Mutex<BTreeMap<String, Attempt>>,
     pub fail: Mutex<Option<String>>,
     pub launch: Mutex<Option<String>>,
+    pub remote: Mutex<bool>,
+    pub version: Mutex<String>,
+    /// Every `find`, by attempt.
+    pub finds: Mutex<Vec<String>>,
+}
+
+impl FakeBuilder {
+    /// The attempts submitted with the greeting `greeting`.
+    pub fn of(&self, greeting: &str) -> Vec<Built> {
+        let builds = self.builds.lock().unwrap();
+        builds
+            .iter()
+            .filter(|b| b.greeting == greeting)
+            .cloned()
+            .collect()
+    }
+
+    /// The greetings built, in order of submission.
+    pub fn greetings(&self) -> Vec<String> {
+        let builds = self.builds.lock().unwrap();
+        builds.iter().map(|b| b.greeting.clone()).collect()
+    }
+
+    /// The remote attempt `attempt`, still running, finishes: its image is
+    /// loaded, and its output held.
+    pub fn finish(&self, attempt: &str) -> String {
+        let built = self.built(attempt);
+        assert_eq!(self.attempts.lock().unwrap()[attempt], Attempt::Running);
+        self.finished(&built)
+    }
+
+    /// The builder no longer holds the output of the finished `attempt`.
+    pub fn forget_output(&self, attempt: &str) {
+        let mut attempts = self.attempts.lock().unwrap();
+        let Some(Attempt::Finished { output, .. }) = attempts.get_mut(attempt) else {
+            panic!("{attempt} is not finished");
+        };
+        *output = None;
+    }
+
+    fn built(&self, attempt: &str) -> Built {
+        let builds = self.builds.lock().unwrap();
+        let built = builds.iter().find(|b| b.request.attempt == attempt);
+        built
+            .unwrap_or_else(|| panic!("no attempt {attempt}"))
+            .clone()
+    }
+
+    fn output(built: &Built) -> String {
+        format!("#1 building {}#2 DONE {}\n", built.greeting, built.digest)
+    }
+
+    fn finished(&self, built: &Built) -> String {
+        let output = Self::output(built);
+        self.docker.load(&built.digest, &built.greeting);
+        self.attempts.lock().unwrap().insert(
+            built.request.attempt.clone(),
+            Attempt::Finished {
+                digest: built.digest.clone(),
+                output: Some(output.clone()),
+            },
+        );
+        output
+    }
+}
+
+/// Ends a local attempt whose build was dropped mid-way with its execution.
+struct Dies<'a>(&'a FakeBuilder, Option<String>);
+
+impl Drop for Dies<'_> {
+    fn drop(&mut self) {
+        if let Some(attempt) = self.1.take()
+            && !*self.0.remote.lock().unwrap()
+        {
+            self.0.attempts.lock().unwrap().remove(&attempt);
+        }
+    }
 }
 
 #[async_trait]
@@ -373,26 +502,60 @@ impl Builder for FakeBuilder {
         if let Some(message) = self.launch.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
-        self.gates.pass("build", &request.name).await;
-        let commit = std::fs::read_to_string(request.context.join("COMMIT"))?;
-        self.builds.lock().unwrap().push(Built {
+        let staging = request.context.strip_prefix(&self.work)?;
+        let staging = staging
+            .iter()
+            .next()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let hash = sandcastle_core::builds::key(request, Output::Image, "image")?;
+        let greeting =
+            std::fs::read_to_string(request.context.join("greeting.txt")).unwrap_or_default();
+        let built = Built {
             request: request.clone(),
-            commit: commit.clone(),
-        });
+            staging: staging.clone(),
+            digest: format!("sha256:{hash}"),
+            greeting,
+        };
+        self.builds.lock().unwrap().push(built.clone());
+        let attempt = request.attempt.clone();
+        self.attempts
+            .lock()
+            .unwrap()
+            .insert(attempt.clone(), Attempt::Running);
+        let mut dies = Dies(self, Some(attempt.clone()));
+        self.gates.pass("build", &staging).await;
         // The build runs: an execution killed now is killed mid-build.
         tokio::task::yield_now().await;
         self.clock.advance(Duration::from_secs(5));
+        dies.1 = None;
         if let Some(output) = self.fail.lock().unwrap().clone() {
+            self.attempts
+                .lock()
+                .unwrap()
+                .insert(attempt, Attempt::Absent);
             return Err(ToolFailed {
                 message: "buildx build failed".into(),
                 output,
             }
             .into());
         }
+        let output = self.finished(&built);
         Ok(Logged {
-            value: format!("image-of-{}", commit.rsplit('@').next().unwrap()),
-            output: format!("#1 building {}\n#2 DONE\n", request.service),
+            value: built.digest,
+            output,
         })
+    }
+
+    async fn find(&self, attempt: &str) -> anyhow::Result<Attempt> {
+        self.finds.lock().unwrap().push(attempt.into());
+        let attempts = self.attempts.lock().unwrap();
+        Ok(attempts.get(attempt).cloned().unwrap_or(Attempt::Absent))
+    }
+
+    async fn version(&self) -> anyhow::Result<String> {
+        Ok(self.version.lock().unwrap().clone())
     }
 }
 
@@ -406,6 +569,8 @@ pub struct Container {
     pub service: String,
     /// What its page shows as `sha:` (the stack's `SANDCASTLE_SHA`).
     pub sha: String,
+    /// The image reference it was created with (Docker's `Config.Image`).
+    pub image: String,
     /// 0 for a container created stopped (a migration job), which publishes
     /// nothing.
     pub port: u16,
@@ -421,10 +586,19 @@ pub struct FakeDocker {
     pub shows: Mutex<BTreeMap<String, String>>,
     /// The daemon does not answer: listing its containers fails.
     pub down: Mutex<bool>,
+    /// The images loaded: image ID → the greeting it answers with.
+    pub images: Mutex<BTreeMap<String, String>>,
 }
 
 impl FakeDocker {
-    /// Runs a container (replacing one of the same name); returns its URL.
+    /// Loads an image under its ID.
+    pub fn load(&self, id: &str, greeting: &str) {
+        let mut images = self.images.lock().unwrap();
+        images.insert(id.into(), greeting.into());
+    }
+
+    /// Runs a container of the image `image` (replacing one of the same
+    /// name); returns its URL. Only an image the daemon holds runs.
     pub fn run(
         &self,
         name: &str,
@@ -432,7 +606,9 @@ impl FakeDocker {
         instance: &str,
         service: &str,
         sha: &str,
-    ) -> String {
+        image: &str,
+    ) -> Option<String> {
+        self.images.lock().unwrap().get(image)?;
         let mut ports = self.ports.lock().unwrap();
         let port = 49153 + *ports;
         *ports += 1;
@@ -444,9 +620,10 @@ impl FakeDocker {
             instance: instance.into(),
             service: service.into(),
             sha: sha.into(),
+            image: image.into(),
             port,
         });
-        format!("http://localhost:{port}")
+        Some(format!("http://localhost:{port}"))
     }
 
     /// Creates a container stopped, labelled for a staging and an instance.
@@ -459,6 +636,7 @@ impl FakeDocker {
             instance: instance.into(),
             service: "job".into(),
             sha: String::new(),
+            image: String::new(),
             port: 0,
         });
     }
@@ -485,7 +663,8 @@ impl FakeDocker {
         self.containers.lock().unwrap().clone()
     }
 
-    /// The page a published port answers, as the demo services write it.
+    /// The page a published port answers, as the demo services write it:
+    /// the greeting of the container's image and its SHA.
     fn page(&self, url: &str) -> Option<String> {
         let port: u16 = url
             .strip_prefix("http://localhost:")?
@@ -496,7 +675,8 @@ impl FakeDocker {
         let c = containers.iter().find(|c| c.port == port)?;
         let shows = self.shows.lock().unwrap();
         let sha = shows.get(&c.service).unwrap_or(&c.sha);
-        Some(format!("{} from main\nsha: {sha}\n", c.service))
+        let greeting = self.images.lock().unwrap()[&c.image].clone();
+        Some(format!("{greeting}sha: {sha}\n"))
     }
 }
 
@@ -670,13 +850,16 @@ impl FakeIac {
                 ));
                 return Err(tool_failed("tofu apply failed", log));
             }
-            let url = self.docker.run(
-                &Self::container(request, svc),
-                &inputs.name,
-                instance,
-                svc,
-                sha,
-            );
+            let image = &inputs.images[svc];
+            let Some(url) = self
+                .docker
+                .run(&container, &inputs.name, instance, svc, sha, image)
+            else {
+                log.push_str(&format!(
+                    "Error: Unable to create container: No such image: {image}\n"
+                ));
+                return Err(tool_failed("tofu apply failed", log));
+            };
             add(&mut state, address)?;
             // The apply runs on: an execution killed now is killed mid-apply.
             tokio::task::yield_now().await;
@@ -1003,9 +1186,15 @@ impl Harness {
             builder: Arc::new(FakeBuilder {
                 clock: clock.clone(),
                 gates: gates.clone(),
+                docker: docker.clone(),
+                work: data.path().join("work"),
                 builds: Default::default(),
+                attempts: Default::default(),
                 fail: Default::default(),
                 launch: Default::default(),
+                remote: Default::default(),
+                version: Mutex::new("fake-builder 1".into()),
+                finds: Default::default(),
             }),
             jobs: Arc::new(FakeJobs {
                 clock: clock.clone(),

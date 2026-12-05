@@ -120,6 +120,9 @@ impl Tools {
 
     fn result(&self, mut result: ResultBlock) -> Json<ResultBlock> {
         self.error(&mut result.error);
+        for image in result.builds.values_mut() {
+            image.link.insert_str(0, &self.base);
+        }
         Json(result)
     }
 }
@@ -195,6 +198,7 @@ impl Tools {
             match &mut event.what {
                 What::Ended { links, .. } => self.links(links),
                 What::Failed(error) => self.links(&mut error.links),
+                What::Image { image, .. } => image.link.insert_str(0, &self.base),
                 _ => {}
             }
         }

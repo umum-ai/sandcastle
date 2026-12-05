@@ -127,8 +127,34 @@ pub struct Service {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Build {
+    /// Relative to the repository's root, the build context.
     #[serde(default = "default_dockerfile")]
     pub dockerfile: String,
+    #[serde(default)]
+    pub target: Option<String>,
+    /// Build arguments; `{name}` in a value becomes the staging's name.
+    #[serde(default)]
+    pub args: BTreeMap<String, String>,
+    #[serde(default)]
+    pub output: Output,
+}
+
+/// What a build produces: only an image in this milestone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Output {
+    #[default]
+    Image,
+}
+
+impl Build {
+    /// The build arguments for the staging `name`.
+    pub fn args_for(&self, name: &str) -> BTreeMap<String, String> {
+        self.args
+            .iter()
+            .map(|(k, v)| (k.clone(), v.replace("{name}", name)))
+            .collect()
+    }
 }
 
 /// A duration as `90s`, `1m30s`, `500ms` or `1h`.
@@ -224,6 +250,31 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn a_build_reads_target_and_templated_args_and_only_the_image_output() {
+        let config = Config::from_yaml(&MINIMAL.replace(
+            "services: {}",
+            "services: {web: {repo: a/w, build: {dockerfile: d/Dockerfile, target: app, args: {URL: 'https://{name}.x/{name}', N: '1'}}}}",
+        ))
+        .unwrap();
+        let build = &config.services["web"].build;
+        assert_eq!(
+            (build.dockerfile.as_str(), build.target.as_deref()),
+            ("d/Dockerfile", Some("app"))
+        );
+        assert_eq!(build.output, Output::Image);
+        let args = build.args_for("api-7");
+        assert_eq!(args["URL"], "https://api-7.x/api-7");
+        assert_eq!(args["N"], "1");
+        assert!(
+            Config::from_yaml(&MINIMAL.replace(
+                "services: {}",
+                "services: {web: {repo: a/w, build: {output: assets}}}",
+            ))
+            .is_err()
+        );
     }
 
     #[test]

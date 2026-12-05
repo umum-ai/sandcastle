@@ -111,7 +111,10 @@ async fn a_dead_execution_s_lock_is_released_at_its_generation_and_the_same_bund
     {
         let applies = h.iac.applies.lock().unwrap();
         assert_eq!(applies.len(), 2);
-        assert_eq!(applies[1].request, pending);
+        // the same inputs, from a stack fetched into the new run's own directory
+        assert_eq!(applies[1].request.inputs, pending.inputs);
+        assert_eq!(applies[1].request.env, pending.env);
+        assert_eq!(applies[1].module, applies[0].module);
     }
     assert!(h.iac.locks.lock().unwrap().is_empty());
     assert_eq!(
@@ -184,8 +187,15 @@ async fn a_replay_the_iac_refuses_on_a_name_conflict_ends_failed_at_apply_and_fr
     h.create("demo", json!({})).await.unwrap();
     h.crash_at("mid-apply", "demo", 1).await;
     // the dead apply had created web's container, not yet in the state
-    h.docker
-        .run("sandcastle_test_demo_web", "demo", "test", "web", "x");
+    let image = h.builder.of("web from main\n")[0].digest.clone();
+    h.docker.run(
+        "sandcastle_test_demo_web",
+        "demo",
+        "test",
+        "web",
+        "x",
+        &image,
+    );
     h.restart();
     pass(&h).await;
     let result = h.run("demo", 1).await;

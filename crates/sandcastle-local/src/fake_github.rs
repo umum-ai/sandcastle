@@ -15,8 +15,20 @@
 //!   or 404 for a ref that does not resolve
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
+//!
+//! A file's exec bit is kept: in its commit's SHA and in the tarball's mode.
+//! A repository with a `slow-build` branch also serves, on request, any
+//! branch `slow-build-<x>` (`<x>` of `[a-z0-9-]`, from a letter or digit): the
+//! tree of `slow-build` with its `greeting.txt` reading `<repo> from
+//! slow-build-<x>`, under a SHA of its own, so that each new `<x>` is a build
+//! no index and no layer cache holds yet (demo/README.md).
 
-use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, bail};
 use axum::{
@@ -32,14 +44,27 @@ use sha1::{Digest, Sha1};
 pub const DEFAULT_BRANCH: &str = "main";
 
 #[derive(Debug, Default)]
-pub struct Repos(BTreeMap<String, BTreeMap<String, Branch>>);
+pub struct Repos {
+    repos: BTreeMap<String, BTreeMap<String, Branch>>,
+    /// The `slow-build-<x>` branches served so far, by repository.
+    derived: Mutex<BTreeMap<String, BTreeMap<String, Branch>>>,
+}
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Branch {
     sha: String,
-    /// Path (with `/`) → contents, sorted by path.
-    files: BTreeMap<String, Vec<u8>>,
+    /// Path (with `/`) → contents and exec bit, sorted by path.
+    files: BTreeMap<String, File>,
 }
+
+#[derive(Debug, Clone)]
+struct File {
+    contents: Vec<u8>,
+    exec: bool,
+}
+
+/// The branch a `slow-build-<x>` ref derives from.
+const SLOW_BUILD: &str = "slow-build";
 
 impl Repos {
     /// Reads `<dir>/<owner>/<repo>/<branch>/…`.
@@ -61,26 +86,76 @@ impl Repos {
                 repos.insert(full_name, branches);
             }
         }
-        Ok(Self(repos))
+        Ok(Self {
+            repos,
+            derived: Mutex::default(),
+        })
     }
 
     /// The SHA a ref of `owner/repo` resolves to.
-    pub fn resolve(&self, full_name: &str, reference: &str) -> Option<&str> {
-        self.find(full_name, reference).map(|b| b.sha.as_str())
+    pub fn resolve(&self, full_name: &str, reference: &str) -> Option<String> {
+        self.find(full_name, reference).map(|b| b.sha)
     }
 
-    fn find(&self, full_name: &str, reference: &str) -> Option<&Branch> {
-        let branches = self.0.get(full_name)?;
-        if let Some(branch) = branches.get(reference) {
+    /// The branch `name`: one of the directory, or a `slow-build-<x>`
+    /// derived now or earlier.
+    fn branch(&self, full_name: &str, name: &str) -> Option<Branch> {
+        let branches = self.repos.get(full_name)?;
+        if let Some(branch) = branches.get(name) {
+            return Some(branch.clone());
+        }
+        let mut derived = self.derived.lock().unwrap();
+        let derived = derived.entry(full_name.into()).or_default();
+        if !derived.contains_key(name) {
+            derived.insert(name.into(), derive(full_name, branches, name)?);
+        }
+        derived.get(name).cloned()
+    }
+
+    /// A branch, or the commit a full SHA or a unique prefix of 7+ names.
+    fn find(&self, full_name: &str, reference: &str) -> Option<Branch> {
+        if let Some(branch) = self.branch(full_name, reference) {
             return Some(branch);
         }
         if reference.len() < 7 || !reference.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
-        let mut found = branches.values().filter(|b| b.sha.starts_with(reference));
+        let derived = self.derived.lock().unwrap();
+        let derived = derived
+            .get(full_name)
+            .into_iter()
+            .flat_map(BTreeMap::values);
+        let mut found = self.repos[full_name]
+            .values()
+            .chain(derived)
+            .filter(|b| b.sha.starts_with(reference));
         let branch = found.next()?;
-        found.all(|other| other.sha == branch.sha).then_some(branch)
+        found
+            .all(|other| other.sha == branch.sha)
+            .then(|| branch.clone())
     }
+}
+
+/// The branch `slow-build-<x>` of a repository that has `slow-build`.
+fn derive(full_name: &str, branches: &BTreeMap<String, Branch>, reference: &str) -> Option<Branch> {
+    let x = reference.strip_prefix(SLOW_BUILD)?.strip_prefix('-')?;
+    let valid = x.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && x.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    if !valid {
+        return None;
+    }
+    let mut files = branches.get(SLOW_BUILD)?.files.clone();
+    let repo = full_name.rsplit('/').next().unwrap_or(full_name);
+    files.insert(
+        "greeting.txt".into(),
+        File {
+            contents: format!("{repo} from {reference}\n").into_bytes(),
+            exec: false,
+        },
+    );
+    let sha = commit_sha(full_name, reference, &files);
+    Some(Branch { sha, files })
 }
 
 fn subdirs(dir: &Path) -> anyhow::Result<Vec<String>> {
@@ -94,29 +169,31 @@ fn subdirs(dir: &Path) -> anyhow::Result<Vec<String>> {
     Ok(names)
 }
 
-fn read_tree(
-    dir: &Path,
-    prefix: &str,
-    files: &mut BTreeMap<String, Vec<u8>>,
-) -> anyhow::Result<()> {
+fn read_tree(dir: &Path, prefix: &str, files: &mut BTreeMap<String, File>) -> anyhow::Result<()> {
     for entry in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let entry = entry?;
         let path = format!("{prefix}{}", entry.file_name().to_string_lossy());
         if entry.file_type()?.is_dir() {
             read_tree(&entry.path(), &format!("{path}/"), files)?;
         } else {
-            files.insert(path, fs::read(entry.path())?);
+            let exec = {
+                use std::os::unix::fs::PermissionsExt;
+                entry.metadata()?.permissions().mode() & 0o111 != 0
+            };
+            let contents = fs::read(entry.path())?;
+            files.insert(path, File { contents, exec });
         }
     }
     Ok(())
 }
 
-fn commit_sha(full_name: &str, branch: &str, files: &BTreeMap<String, Vec<u8>>) -> String {
+fn commit_sha(full_name: &str, branch: &str, files: &BTreeMap<String, File>) -> String {
     let mut hash = Sha1::new();
     hash.update(format!("{full_name}\0{branch}\0"));
-    for (path, contents) in files {
-        hash.update(format!("{path}\0{}\0", contents.len()));
-        hash.update(contents);
+    for (path, file) in files {
+        let mode = if file.exec { "755" } else { "644" };
+        hash.update(format!("{path}\0{mode}\0{}\0", file.contents.len()));
+        hash.update(&file.contents);
     }
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -151,7 +228,7 @@ fn no_commit(reference: &str) -> Response {
 }
 
 async fn repository(State(repos): State<Arc<Repos>>, UrlPath((owner, repo)): Repo) -> Response {
-    if !repos.0.contains_key(&format!("{owner}/{repo}")) {
+    if !repos.repos.contains_key(&format!("{owner}/{repo}")) {
         return not_found("Not Found");
     }
     Json(json!({
@@ -166,10 +243,11 @@ async fn branch(
     State(repos): State<Arc<Repos>>,
     UrlPath((owner, repo, name)): RepoRef,
 ) -> Response {
-    let Some(branches) = repos.0.get(&format!("{owner}/{repo}")) else {
+    let full_name = format!("{owner}/{repo}");
+    if !repos.repos.contains_key(&full_name) {
         return not_found("Not Found");
-    };
-    match branches.get(&name) {
+    }
+    match repos.branch(&full_name, &name) {
         Some(b) => Json(json!({"name": name, "commit": {"sha": b.sha}})).into_response(),
         None => not_found("Branch not found"),
     }
@@ -180,7 +258,7 @@ async fn commit(
     UrlPath((owner, repo, reference)): RepoRef,
 ) -> Response {
     let full_name = format!("{owner}/{repo}");
-    if !repos.0.contains_key(&full_name) {
+    if !repos.repos.contains_key(&full_name) {
         return not_found("Not Found");
     }
     match repos.find(&full_name, &reference) {
@@ -193,7 +271,7 @@ async fn tarball(
     State(repos): State<Arc<Repos>>,
     UrlPath((owner, repo, reference)): RepoRef,
 ) -> Response {
-    if !repos.0.contains_key(&format!("{owner}/{repo}")) {
+    if !repos.repos.contains_key(&format!("{owner}/{repo}")) {
         return not_found("Not Found");
     }
     let location = format!("/codeload/{owner}/{repo}/legacy.tar.gz/{reference}");
@@ -214,14 +292,15 @@ async fn download(
     }
 }
 
-fn tar_gz(top: &str, files: &BTreeMap<String, Vec<u8>>) -> std::io::Result<Vec<u8>> {
+fn tar_gz(top: &str, files: &BTreeMap<String, File>) -> std::io::Result<Vec<u8>> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     let mut tar = tar::Builder::new(gz);
-    for (path, contents) in files {
+    for (path, file) in files {
         let mut header = tar::Header::new_gnu();
-        header.set_size(contents.len() as u64);
-        header.set_mode(0o644);
-        tar.append_data(&mut header, format!("{top}/{path}"), contents.as_slice())?;
+        header.set_size(file.contents.len() as u64);
+        header.set_mode(if file.exec { 0o755 } else { 0o644 });
+        let contents = file.contents.as_slice();
+        tar.append_data(&mut header, format!("{top}/{path}"), contents)?;
     }
     tar.into_inner()?.finish()
 }
@@ -242,8 +321,12 @@ mod tests {
     }
 
     async fn get(path: &str) -> (StatusCode, Vec<u8>) {
+        get_from(router(demo()), path).await
+    }
+
+    async fn get_from(router: Router, path: &str) -> (StatusCode, Vec<u8>) {
         let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
-        let response = router(demo()).oneshot(request).await.unwrap();
+        let response = router.oneshot(request).await.unwrap();
         let status = response.status();
         (
             status,
@@ -329,5 +412,136 @@ mod tests {
             paths.contains(&format!("demo-hello-{}/Dockerfile", &main[..7])),
             "{paths:?}"
         );
+    }
+
+    /// The files of a tarball the fake answers: path → (mode, contents).
+    async fn tarball(
+        router: Router,
+        owner_repo: &str,
+        reference: &str,
+    ) -> BTreeMap<String, (u32, String)> {
+        let (status, body) = get_from(
+            router,
+            &format!("/codeload/{owner_repo}/legacy.tar.gz/{reference}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reference}");
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(body.as_slice()));
+        let mut files = BTreeMap::new();
+        for entry in archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let path = entry.path().unwrap().to_string_lossy().into_owned();
+            let path = path.split_once('/').unwrap().1.to_owned();
+            let mode = entry.header().mode().unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut entry, &mut text).unwrap();
+            files.insert(path, (mode, text));
+        }
+        files
+    }
+
+    #[tokio::test]
+    async fn a_files_exec_bit_is_kept_in_its_commits_sha_and_its_tarball() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("o/r/main");
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(main.join("run.sh"), "echo hi\n").unwrap();
+        std::fs::write(main.join("data.txt"), "x\n").unwrap();
+        let mode = |m| {
+            std::fs::set_permissions(main.join("run.sh"), fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(0o644);
+        let plain = Repos::load(dir.path())
+            .unwrap()
+            .resolve("o/r", "main")
+            .unwrap();
+        mode(0o755);
+        let repos = Repos::load(dir.path()).unwrap();
+        let exec = repos.resolve("o/r", "main").unwrap();
+        // only the exec bit changed: another commit
+        assert_ne!(plain, exec);
+        let files = tarball(router(repos), "o/r", &exec).await;
+        assert_eq!(files["run.sh"].0, 0o755);
+        assert_eq!(files["data.txt"].0, 0o644);
+        // the demo's migration script is executable
+        let main = demo().resolve("demo/hello", "main").unwrap();
+        let files = tarball(router(demo()), "demo/hello", &main).await;
+        assert_eq!(files["migrate.sh"].0, 0o755);
+        assert_eq!(files["Dockerfile"].0, 0o644);
+    }
+
+    #[tokio::test]
+    async fn a_slow_build_ref_of_any_suffix_is_served_on_request_with_its_own_greeting_and_sha() {
+        // One running fake, never reloaded.
+        let app = router(demo());
+        let slow = demo().resolve("demo/hello", "slow-build").unwrap();
+        let mut shas = vec![slow.clone()];
+        for x in ["a1", "2026-12-05-b"] {
+            let reference = format!("slow-build-{x}");
+            let (status, body) = get_from(
+                app.clone(),
+                &format!("/repos/demo/hello/commits/{reference}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{reference}");
+            let sha = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["sha"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let (status, body) = get_from(
+                app.clone(),
+                &format!("/repos/demo/hello/branches/{reference}"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let branch: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(branch["commit"]["sha"], sha.as_str());
+            // fetched by its SHA: slow-build's tree with a greeting of its own
+            let files = tarball(app.clone(), "demo/hello", &sha).await;
+            let base = tarball(app.clone(), "demo/hello", &slow).await;
+            assert_eq!(files["greeting.txt"].1, format!("hello from {reference}\n"));
+            assert_eq!(files["Dockerfile"], base["Dockerfile"]);
+            assert_eq!(files["migrate.sh"], base["migrate.sh"]);
+            assert_eq!(files.len(), base.len());
+            // by a prefix too, and the same again on the next request
+            let (status, _) = get_from(
+                app.clone(),
+                &format!("/repos/demo/hello/commits/{}", &sha[..7]),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let (_, again) = get_from(
+                app.clone(),
+                &format!("/repos/demo/hello/commits/{reference}"),
+            )
+            .await;
+            assert!(String::from_utf8(again).unwrap().contains(&sha));
+            shas.push(sha);
+        }
+        shas.dedup();
+        assert_eq!(shas.len(), 3, "{shas:?}");
+        // slow-build's Dockerfile copies the greeting before its slow step,
+        // so a new greeting misses the layer cache of that step
+        let dockerfile = &tarball(app.clone(), "demo/hello", &slow).await["Dockerfile"].1;
+        let copy = dockerfile.find("COPY greeting.txt").unwrap();
+        let sleep = dockerfile.find("sleep 30").unwrap();
+        assert!(copy < sleep, "{dockerfile}");
+        // no other suffix and no other repository derives a ref
+        for (repo, reference) in [
+            ("demo/hello", "slow-build-"),
+            ("demo/hello", "slow-build-A"),
+            ("demo/hello", "slow-build--x"),
+            ("demo/hello", "slow-probe-x"),
+            ("demo/web", "slow-build-x"),
+        ] {
+            let (status, _) =
+                get_from(app.clone(), &format!("/repos/{repo}/commits/{reference}")).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{repo} {reference}"
+            );
+        }
     }
 }

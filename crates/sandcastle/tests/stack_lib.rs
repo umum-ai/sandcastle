@@ -197,20 +197,23 @@ fn stack_up_prints_the_limits_in_effect() {
 }
 
 /// SANDCASTLE_RECONCILE, evaluated, runs the stand's own binary with its
-/// config.yaml, also when the state directory has a space in it.
+/// config.yaml and the PATH stack-up had (where serve's executions find
+/// buildx, tofu and docker), also when the state directory has a space in
+/// it, and the same from another directory in a shell whose PATH has none
+/// of those tools.
 #[test]
 fn stack_env_prints_the_reconcile_command_of_the_stand() {
     let state = tempfile::tempdir().unwrap();
     let state = state.path().join("with space");
+    let tools = "/opt/mise/installs/buildx/bin:/opt/mise/installs/opentofu/bin:/usr/bin:/bin";
     let script = r#"source scripts/stack-lib.sh
-eval "$(stack_env 1 gh tok)"
-eval "set -- $SANDCASTLE_RECONCILE"
-printf '%s\n' "$@""#;
+stack_env 1 gh tok"#;
     let out = Command::new("bash")
         .args(["-c", script])
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", &state)
         .env("EPIC_ID", "t")
+        .env("PATH", tools)
         .output()
         .unwrap();
     assert!(
@@ -218,20 +221,52 @@ printf '%s\n' "$@""#;
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let printed = String::from_utf8(out.stdout).unwrap();
+    // The stand's binary, here one that prints its PATH, directory and argv.
     let stand = state.join("sandcastle/stacks/t");
-    let argv = [
-        stand.join("bin/sandcastle").to_str().unwrap().to_owned(),
-        "reconcile".into(),
-        "--config".into(),
-        stand.join("config.yaml").to_str().unwrap().to_owned(),
-    ];
-    assert_eq!(
-        String::from_utf8(out.stdout)
+    std::fs::create_dir_all(stand.join("bin")).unwrap();
+    let bin = stand.join("bin/sandcastle");
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\necho \"$PATH\"; pwd; printf '%s\\n' \"$@\"\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    for shell in ["bash", "sh"] {
+        // another directory, an environment with only a bare PATH
+        let out = Command::new(shell)
+            .args(["-c", r#"eval "$printed"; eval "$SANDCASTLE_RECONCILE""#])
+            .current_dir(elsewhere.path())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("printed", &printed)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{shell}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let lines: Vec<String> = String::from_utf8(out.stdout)
             .unwrap()
             .lines()
-            .collect::<Vec<_>>(),
-        argv
-    );
+            .map(str::to_owned)
+            .collect();
+        let dir = elsewhere.path().canonicalize().unwrap();
+        assert_eq!(
+            lines,
+            [
+                tools,
+                dir.to_str().unwrap(),
+                "reconcile",
+                "--config",
+                stand.join("config.yaml").to_str().unwrap(),
+            ],
+            "{shell}"
+        );
+    }
 }
 
 #[test]

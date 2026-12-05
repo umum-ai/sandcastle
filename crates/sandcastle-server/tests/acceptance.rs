@@ -141,8 +141,13 @@ async fn converge_works_from_the_pinned_shas_after_the_branches_move() {
     let h = Harness::new();
     h.create("demo", json!({"hello": "feature"})).await.unwrap();
     let (feature, stack) = (sha("hello-feature"), sha("infra-main"));
+    let mut moved = h.github.tree(&feature);
+    moved.insert(
+        "greeting.txt".into(),
+        ("hello from feature 2\n".into(), false),
+    );
     h.github
-        .set_branch(HELLO, "feature", &sha("hello-feature-2"));
+        .set_commit(HELLO, "feature", &sha("hello-feature-2"), moved);
     h.github
         .set_branch("demo/infra", "main", &sha("infra-main-2"));
 
@@ -151,9 +156,8 @@ async fn converge_works_from_the_pinned_shas_after_the_branches_move() {
 
     let builds = h.builder.builds.lock().unwrap().clone();
     assert_eq!(builds.len(), 2);
-    assert_eq!(builds[0].commit, format!("{HELLO}@{feature}"));
-    assert_eq!(builds[1].commit, format!("demo/web@{}", sha("web-main")));
-    assert_eq!(builds[0].request.service, "hello");
+    assert_eq!(builds[0].greeting, "hello from feature\n");
+    assert_eq!(builds[1].greeting, "web from main\n");
     assert_eq!(builds[0].request.dockerfile, "Dockerfile");
     assert!(
         builds[0]
@@ -170,7 +174,7 @@ async fn converge_works_from_the_pinned_shas_after_the_branches_move() {
     assert!(apply.request.dir.ends_with("stack"));
     let inputs = &apply.request.inputs;
     assert_eq!(inputs.name, "demo");
-    assert_eq!(inputs.images["hello"], format!("image-of-{feature}"));
+    assert_eq!(inputs.images["hello"], builds[0].digest);
     assert!(inputs.assets.is_empty());
     assert_eq!(inputs.refs["hello"], feature);
     assert_eq!(inputs.refs["web"], sha("web-main"));

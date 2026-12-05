@@ -71,9 +71,32 @@ pub struct ResultBlock {
     /// Phase → whole seconds it took (`resolve`, `build`, `apply`, `migrate`,
     /// `probe`, `destroy`).
     pub phases: BTreeMap<String, u64>,
+    /// Service → the image it runs and the build that made it.
+    pub builds: BTreeMap<String, ImageBuild>,
     pub error: Option<StagingError>,
     /// When the staging's create expires (its time plus `limits.ttl`), RFC3339 UTC.
     pub expires_at: String,
+}
+
+/// The image a service runs (PRD §6.6 `builds`): its digest, whether this
+/// seq built it or reused it, the build that made it and that build's
+/// output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ImageBuild {
+    /// What the stack runs: the image digest, which pins it.
+    pub digest: String,
+    /// Built for this seq; else reused from an earlier build.
+    pub built: bool,
+    /// The staging and seq whose build made it.
+    pub from: BuildRef,
+    /// The build's full output, or a note that it was lost.
+    pub link: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BuildRef {
+    pub name: String,
+    pub seq: u64,
 }
 
 /// What `destroy` answers: the handle of the admitted `down` (status

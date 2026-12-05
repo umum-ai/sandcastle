@@ -33,6 +33,7 @@ async fn superseded(h: &Harness, name: &str, seq: u64) {
             "composition": {},
             "urls": {},
             "phases": {},
+            "builds": {},
             "error": null,
             "expires_at": "",
         })
@@ -165,7 +166,13 @@ async fn three_quick_commands_end_with_the_last_composition_and_one_execution() 
     }
     // only the last composition was built
     let builds = h.builder.builds.lock().unwrap().clone();
-    assert!(builds.iter().all(|b| b.request.seq == 3), "{builds:?}");
+    let greetings: Vec<_> = builds.iter().map(|b| b.greeting.as_str()).collect();
+    assert_eq!(greetings, ["hello from feature\n", "web from feature\n"]);
+    assert!(
+        builds
+            .iter()
+            .all(|b| b.request.context.starts_with(h.work().join("demo/3")))
+    );
     assert_eq!(h.executor.starts().len(), 1);
     superseded(&h, "demo", 1).await;
     superseded(&h, "demo", 2).await;

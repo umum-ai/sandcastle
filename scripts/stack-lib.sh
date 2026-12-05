@@ -70,7 +70,10 @@ YAML
 }
 
 # The values stack-up prints once the instance is ready (stdout, one
-# shell-quoted KEY=value per line, `eval`-able): the values in effect.
+# shell-quoted KEY=value per line, `eval`-able): the values in effect. The
+# reconcile command carries the PATH serve was started with, where its
+# executions find buildx, tofu and docker, and only absolute paths: it runs
+# the same from any directory and any shell.
 stack_env() { # serve-port github-url token
   printf '%s=%q\n' \
     SANDCASTLE_EPIC_ID "$EPIC_ID" \
@@ -82,7 +85,7 @@ stack_env() { # serve-port github-url token
     SANDCASTLE_TTL "$TTL" \
     SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" \
     SANDCASTLE_STAGINGS "$STAGINGS" \
-    SANDCASTLE_RECONCILE "$(printf '%q reconcile --config %q' "$BIN" "$STACK_DIR/config.yaml")"
+    SANDCASTLE_RECONCILE "$(printf 'env PATH=%q %q reconcile --config %q' "$PATH" "$BIN" "$STACK_DIR/config.yaml")"
 }
 # HTTP over bash's /dev/tcp: no client to install, and the token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,

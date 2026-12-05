@@ -33,7 +33,7 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_hist
     let h = Harness::new();
     h.ready("demo", json!({"web": "feature"})).await;
     let state = h.data.path().join("state/demo.tfstate");
-    assert!(state.exists() && h.work().join("demo/1/src/web").exists());
+    assert!(state.exists() && h.work().join("demo/1").exists());
     // both services and the migration job
     assert_eq!(h.docker.labelled("demo", "test").len(), 3);
 
@@ -83,7 +83,11 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_hist
     let (history, rest): (Vec<&String>, Vec<&String>) = keys
         .iter()
         .partition(|k| k.starts_with("events/") || k.starts_with("logs/"));
-    // the journal and the record of the names holding the staging limit's slots
+    // the journal, the record of the names holding the staging limit's slots
+    // and the build index, whose images outlive the staging (shared by key)
+    let (index, rest): (Vec<&String>, Vec<&String>) =
+        rest.iter().partition(|k| k.starts_with("builds/"));
+    assert_eq!(index.len(), 2);
     assert_eq!(rest, ["journal/demo", "live"]);
     assert!(history.contains(&&"events/demo/1".to_owned()));
     assert!(history.contains(&&"events/demo/2".to_owned()));
@@ -119,8 +123,9 @@ async fn a_resource_left_in_the_state_fails_the_destroy_until_it_is_gone() {
 async fn a_labelled_container_outside_the_state_fails_the_destroy_until_it_is_gone() {
     let h = Harness::new();
     h.ready("demo", json!({})).await;
+    h.docker.load("sidecar", "");
     h.docker
-        .run("stray-sidecar", "demo", "test", "sidecar", "x");
+        .run("stray-sidecar", "demo", "test", "sidecar", "x", "sidecar");
     let result = h.destroyed("demo").await;
     failed_at_destroy(&result, "stray-sidecar");
     assert!(h.iac.state_dir.join("demo.tfstate").exists());
@@ -254,7 +259,10 @@ async fn list_answers_the_live_stagings_only() {
     h.destroyed("gone").await;
     h.ready("up", json!({})).await;
     *h.builder.fail.lock().unwrap() = Some("no".into());
-    h.create("broke", json!({})).await.unwrap();
+    // contents no build made yet: a miss, whose build fails
+    h.create("broke", json!({"hello": "feature"}))
+        .await
+        .unwrap();
     h.run("broke", 1).await;
     *h.builder.fail.lock().unwrap() = None;
     h.create("going", json!({})).await.unwrap();
@@ -355,8 +363,9 @@ async fn an_automatic_destroy_that_fails_is_not_tried_again() {
     let _expiry = h.serve_background();
     let expires = h.now().as_secs() + TTL;
     h.ready("demo", json!({})).await;
+    h.docker.load("sidecar", "");
     h.docker
-        .run("stray-sidecar", "demo", "test", "sidecar", "x");
+        .run("stray-sidecar", "demo", "test", "sidecar", "x", "sidecar");
     ticks_until(&h, expires, "demo", 1).await;
     failed_at_destroy(&h.run("demo", 2).await, "stray-sidecar");
     for _ in 0..4 {
@@ -373,8 +382,9 @@ async fn an_explicit_destroy_that_failed_before_expiry_is_followed_by_one_automa
     let _expiry = h.serve_background();
     let expires = h.now().as_secs() + TTL;
     h.ready("demo", json!({})).await;
+    h.docker.load("sidecar", "");
     h.docker
-        .run("stray-sidecar", "demo", "test", "sidecar", "x");
+        .run("stray-sidecar", "demo", "test", "sidecar", "x", "sidecar");
     failed_at_destroy(&h.destroyed("demo").await, "stray-sidecar");
     h.docker.remove("stray-sidecar");
     ticks_until(&h, expires, "demo", 2).await;

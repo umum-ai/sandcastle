@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    staging::{StagingError, Status},
+    staging::{ImageBuild, StagingError, Status},
     store::{Store, StoreError},
 };
 
@@ -64,8 +64,39 @@ pub enum What {
         generation: u64,
         holder: String,
     },
+    /// The image a service runs in this seq, built for it or reused from
+    /// the build named.
+    Image { service: String, image: ImageBuild },
+    /// Another live execution holds the claim on the service's build key:
+    /// this run waits for its attempt and builds nothing meanwhile.
+    WaitingForBuild {
+        service: String,
+        key: String,
+        attempt: String,
+        holder: String,
+    },
+    /// The claim on the service's build key was abandoned (its execution
+    /// `holder` dead) and this start took it: what the builder said of the
+    /// claimed attempt, and what this start did.
+    ClaimTaken {
+        service: String,
+        key: String,
+        attempt: String,
+        holder: String,
+        found: Found,
+        then: String,
+    },
     /// Step events were dropped here to keep the log within its bound.
     Truncated { dropped: u64 },
+}
+
+/// What the builder said of a claimed attempt, found by its tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Found {
+    Running,
+    Finished,
+    Absent,
 }
 
 /// What `logs` answers: the events log of one seq, in order.

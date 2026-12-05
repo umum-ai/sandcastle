@@ -2,6 +2,7 @@
 //! and the converge run, on the provider traits of PRD §8 and an injected
 //! clock. Adapters implement the traits.
 
+pub mod builds;
 pub mod clock;
 pub mod config;
 pub mod events;

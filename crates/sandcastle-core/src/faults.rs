@@ -7,7 +7,8 @@
 //! Points: `after-reservation` (admission: the slot reserved, the journal not
 //! written), `after-claim` (a launcher: the lease claimed, nothing launched),
 //! `after-launch` (a launcher: the execution launched, its id not recorded),
-//! `after-lease`, `mid-build`, `mid-apply` (the lock held, the
+//! `after-lease`, `after-build-claim` (a build key claimed, its attempt not
+//! submitted), `mid-build` (the attempt submitted and running), `mid-apply` (the lock held, the
 //! pending bundle written, the attempt running), `mid-migration`,
 //! `mid-probe` and `before-terminal-write`. A `mid-` point stops the run once
 //! its tool has started and waits (its first poll is pending).

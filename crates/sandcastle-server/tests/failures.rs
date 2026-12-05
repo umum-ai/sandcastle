@@ -275,8 +275,9 @@ async fn a_destroy_that_leaves_remnants_links_its_output_and_a_failing_one_that_
  {
     let h = Harness::new();
     h.ready("demo", json!({})).await;
+    h.docker.load("sidecar", "");
     h.docker
-        .run("stray-sidecar", "demo", "test", "sidecar", "x");
+        .run("stray-sidecar", "demo", "test", "sidecar", "x", "sidecar");
     let result = h.destroyed("demo").await;
     let error = result.error.unwrap();
     assert_eq!(error.step, "destroy");

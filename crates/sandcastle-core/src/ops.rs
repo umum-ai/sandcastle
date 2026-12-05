@@ -13,21 +13,22 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    builds::{self, Entry},
     clock::Clock,
     config::Config,
-    events::{self, Event, StagingLogs, What},
+    events::{self, Event, Found as AttemptFound, StagingLogs, What},
     faults::{Faults, during, fault},
     logs,
     process::ToolFailed,
     providers::{
-        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, Jobs, Probe, Prober,
-        Remnants, StackInputs, StackOutput, StateBackend,
+        ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, Jobs, Probe,
+        Prober, Remnants, StackInputs, StackOutput, StateBackend,
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     staging::{
-        AppliedFrom, DestroyHandle, Handle, JOURNALS, Journal, Lease, Live, MAX_WAIT_SECONDS, Op,
-        Pinned, RESULT_VERSION, ResultBlock, StackPin, StagingError, Status, journal_key, rfc3339,
-        valid_name,
+        AppliedFrom, BuildRef, DestroyHandle, Handle, ImageBuild, JOURNALS, Journal, Lease, Live,
+        MAX_WAIT_SECONDS, Op, Pinned, RESULT_VERSION, ResultBlock, StackPin, StagingError, Status,
+        journal_key, rfc3339, valid_name,
     },
     store::{Store, StoreError},
 };
@@ -126,6 +127,7 @@ impl Journal {
         self.result.status = Status::Converging;
         self.result.error = None;
         self.result.phases.clear();
+        self.result.builds.clear();
         self.op = op;
     }
 
@@ -671,6 +673,7 @@ impl Ops {
                     composition: composition.clone(),
                     urls: BTreeMap::new(),
                     phases: BTreeMap::new(),
+                    builds: BTreeMap::new(),
                     error: None,
                     expires_at: rfc3339(expires),
                 },
@@ -1299,6 +1302,7 @@ impl Ops {
                     composition: BTreeMap::new(),
                     urls: BTreeMap::new(),
                     phases: BTreeMap::new(),
+                    builds: BTreeMap::new(),
                     error: None,
                     expires_at: String::new(),
                 });
@@ -1431,7 +1435,15 @@ impl Converge {
             }
             let run = Run {
                 c: self,
-                work: self.work.join(name).join(seq.to_string()),
+                // A run's own directory: no build context is shared between
+                // executions or attempts, so no builder's cache of an earlier
+                // context at the same path (BuildKit keeps one per path) can
+                // stand for this one.
+                work: self
+                    .work
+                    .join(name)
+                    .join(seq.to_string())
+                    .join(builds::attempt_id()?),
                 journal,
                 links: Mutex::default(),
                 firsts: Mutex::default(),
@@ -1661,8 +1673,13 @@ impl Run<'_> {
         self.c.github.fetch(repo, sha, dest).await
     }
 
+    /// The build: each service's context fetched at its pinned SHA into
+    /// this run's own directory, its key computed, its image taken from
+    /// the build index or built (PRD §9.3). Each image is recorded in the
+    /// result block and the events as it is known.
     async fn build(&self) -> anyhow::Result<BTreeMap<String, String>> {
         let journal = &self.journal;
+        let version = self.c.builder.version().await?;
         let mut images = BTreeMap::new();
         for (svc, pinned) in &journal.result.composition {
             let service = self
@@ -1673,20 +1690,201 @@ impl Run<'_> {
                 .ok_or_else(|| anyhow::anyhow!("service {svc} is no longer in the config"))?;
             let context = self.work.join("src").join(svc);
             self.fetch(&service.repo, &pinned.sha, &context).await?;
+            let build = &service.build;
             let request = BuildRequest {
-                name: journal.result.name.clone(),
-                seq: journal.result.seq,
-                service: svc.clone(),
                 context,
-                dockerfile: service.build.dockerfile.clone(),
-                args: BTreeMap::new(),
+                dockerfile: build.dockerfile.clone(),
+                target: build.target.clone(),
+                args: build.args_for(self.name()),
+                attempt: String::new(),
             };
-            let built = during!(self.c.faults, "mid-build", self.c.builder.build(&request));
-            let built = built.await?;
-            self.keep(&built.output)?;
-            images.insert(svc.clone(), built.value);
+            let key = builds::key(&request, build.output, &version)?;
+            let image = self.image(svc, &key, request).await?;
+            self.record(|j| {
+                j.result.builds.insert(svc.clone(), image.clone());
+            })?;
+            self.event(What::Image {
+                service: svc.clone(),
+                image: image.clone(),
+            })?;
+            images.insert(svc.clone(), image.digest);
         }
         Ok(images)
+    }
+
+    fn me(&self) -> BuildRef {
+        BuildRef {
+            name: self.name().into(),
+            seq: self.seq(),
+        }
+    }
+
+    /// The image of the build key `key`. A `builds/<key>` entry an
+    /// execution wrote after a successful build is a hit. A miss (no entry,
+    /// or a failed one) is claimed create-if-absent, conditional on the
+    /// generation read, and built under a new attempt. A claim of another
+    /// live execution is waited for, the Store read again every [`POLL`] on
+    /// the clock, and nothing is built meanwhile. A claim whose execution
+    /// is dead (or this one's, from an earlier run) is taken at the
+    /// generation read (a loser reads the winner's claim and waits), and
+    /// its attempt is asked of the builder: running, it is waited for;
+    /// finished, its image is indexed as the claimant's build; absent, it
+    /// is built again.
+    async fn image(
+        &self,
+        svc: &str,
+        key: &str,
+        mut request: BuildRequest,
+    ) -> anyhow::Result<ImageBuild> {
+        let c = self.c;
+        let store = &*c.store;
+        let mut waiting = None;
+        loop {
+            let (generation, entry) = match builds::read(store, key)? {
+                Some((generation, entry)) => (generation, Some(entry)),
+                None => (0, None),
+            };
+            let (attempt, from, holder) = match entry {
+                Some(Entry::Built { digest, link, from }) => {
+                    let built = from == self.me();
+                    return Ok(ImageBuild {
+                        digest,
+                        built,
+                        from,
+                        link,
+                    });
+                }
+                None | Some(Entry::Failed { .. }) => {
+                    request.attempt = builds::attempt_id()?;
+                    let claim = Entry::Claimed {
+                        execution: c.execution.clone(),
+                        attempt: request.attempt.clone(),
+                        from: self.me(),
+                    };
+                    let Some(generation) = builds::write(store, key, &claim, generation)? else {
+                        continue;
+                    };
+                    fault!(c.faults, "after-build-claim");
+                    return self.submit(key, generation, &request).await;
+                }
+                Some(Entry::Claimed {
+                    execution,
+                    attempt,
+                    from,
+                }) => (attempt, from, execution),
+            };
+            if holder != c.execution && c.executor.alive(&holder).await? {
+                if waiting.as_ref() != Some(&attempt) {
+                    self.event(What::WaitingForBuild {
+                        service: svc.into(),
+                        key: key.into(),
+                        attempt: attempt.clone(),
+                        holder,
+                    })?;
+                    waiting = Some(attempt);
+                }
+                c.clock.sleep(POLL).await;
+                continue;
+            }
+            let taken = Entry::Claimed {
+                execution: c.execution.clone(),
+                attempt: attempt.clone(),
+                from: from.clone(),
+            };
+            let Some(mut generation) = builds::write(store, key, &taken, generation)? else {
+                continue;
+            };
+            let mut found = c.builder.find(&attempt).await?;
+            let (kind, then) = match &found {
+                Attempt::Running => (AttemptFound::Running, "waits for it".to_owned()),
+                Attempt::Finished { .. } => {
+                    (AttemptFound::Finished, "indexes its image".to_owned())
+                }
+                Attempt::Absent => (AttemptFound::Absent, "builds again".to_owned()),
+            };
+            self.event(What::ClaimTaken {
+                service: svc.into(),
+                key: key.into(),
+                attempt: attempt.clone(),
+                holder: holder.clone(),
+                found: kind,
+                then,
+            })?;
+            while found == Attempt::Running {
+                c.clock.sleep(POLL).await;
+                found = c.builder.find(&attempt).await?;
+            }
+            if let Attempt::Finished { digest, output } = found {
+                let output = output.unwrap_or_else(|| {
+                    format!(
+                        "The output of attempt {attempt} was lost with its execution {holder}: \
+                         the builder still holds its image {digest}, no longer its output.\n"
+                    )
+                });
+                let link = self.keep(&output)?;
+                return self.index(key, generation, digest, link, from);
+            }
+            request.attempt = builds::attempt_id()?;
+            let claim = Entry::Claimed {
+                execution: c.execution.clone(),
+                attempt: request.attempt.clone(),
+                from: self.me(),
+            };
+            let Some(claimed) = builds::write(store, key, &claim, generation)? else {
+                continue;
+            };
+            generation = claimed;
+            return self.submit(key, generation, &request).await;
+        }
+    }
+
+    /// Submits the claimed attempt `request.attempt` and indexes its image
+    /// under the claim at `generation`; a failed build marks the key failed,
+    /// so the next execution that needs it claims it again.
+    async fn submit(
+        &self,
+        key: &str,
+        generation: u64,
+        request: &BuildRequest,
+    ) -> anyhow::Result<ImageBuild> {
+        let built = during!(self.c.faults, "mid-build", self.c.builder.build(request));
+        let built = match built.await {
+            Ok(built) => built,
+            Err(e) => {
+                let failed = Entry::Failed {
+                    attempt: request.attempt.clone(),
+                    from: self.me(),
+                };
+                builds::write(&*self.c.store, key, &failed, generation)?;
+                return Err(e);
+            }
+        };
+        let link = self.keep(&built.output)?;
+        self.index(key, generation, built.value, link, self.me())
+    }
+
+    /// Writes the hit of `key` over the claim at `generation`. Should the
+    /// claim have been taken meanwhile, its taker indexes the same attempt.
+    fn index(
+        &self,
+        key: &str,
+        generation: u64,
+        digest: String,
+        link: String,
+        from: BuildRef,
+    ) -> anyhow::Result<ImageBuild> {
+        let entry = Entry::Built {
+            digest: digest.clone(),
+            link: link.clone(),
+            from: from.clone(),
+        };
+        builds::write(&*self.c.store, key, &entry, generation)?;
+        Ok(ImageBuild {
+            built: from == self.me(),
+            digest,
+            from,
+            link,
+        })
     }
 
     /// Applies the stack and records its URLs, which stay when a later step

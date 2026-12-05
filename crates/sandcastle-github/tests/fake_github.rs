@@ -69,7 +69,38 @@ async fn resolves_refs_and_fetches_trees_at_a_sha() {
         github.fetch("demo/hello", sha, dir.path()).await.unwrap();
         assert!(read(dir.path(), "Dockerfile").contains("COPY migrate.sh"));
         assert!(read(dir.path(), "migrate.sh").contains("applied"));
+        // its exec bit kept from the tree to the fetched file
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |f: &str| {
+            std::fs::metadata(dir.path().join(f))
+                .unwrap()
+                .permissions()
+                .mode()
+        };
+        assert_eq!(mode("migrate.sh") & 0o111, 0o111);
+        assert_eq!(mode("greeting.txt") & 0o111, 0);
     }
+
+    // a fresh slow ref, resolved and fetched by its SHA from the running fake
+    let slow = github
+        .resolve("demo/hello", "slow-build-q7")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(
+        slow,
+        github
+            .resolve("demo/hello", "slow-build")
+            .await
+            .unwrap()
+            .unwrap()
+    );
+    let dir = tempfile::tempdir().unwrap();
+    github.fetch("demo/hello", &slow, dir.path()).await.unwrap();
+    assert_eq!(
+        read(dir.path(), "greeting.txt"),
+        "hello from slow-build-q7\n"
+    );
 
     // a ref that fails at each step, each distinct from main and the others
     let mut shas = vec![main.clone(), feature.clone()];

@@ -65,23 +65,45 @@ pub trait StateBackend: Send + Sync {
     async fn release(&self, name: &str, generation: u64) -> Result<bool>;
 }
 
+/// One build of an image (PRD §9.3). It carries nothing of a staging: the
+/// same inputs build the same image for any of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRequest {
-    pub name: String,
-    pub seq: u64,
-    pub service: String,
-    /// The source tree at the pinned SHA.
+    /// The fetched source tree, a directory of this attempt alone.
     pub context: PathBuf,
     /// Relative to the context.
     pub dockerfile: String,
-    /// Build arguments; never the commit SHA (PRD §9.3).
+    pub target: Option<String>,
+    /// Build arguments after `{name}` templating; never the commit SHA.
     pub args: BTreeMap<String, String>,
+    /// The attempt id the build is tagged with, by which it is found.
+    pub attempt: String,
+}
+
+/// What the builder knows of an attempt, found by its tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attempt {
+    /// Still building.
+    Running,
+    /// Built: the image's digest, and the build's output while the builder
+    /// still holds it.
+    Finished {
+        digest: String,
+        output: Option<String>,
+    },
+    /// Never submitted, failed, or gone with the execution that ran it.
+    Absent,
 }
 
 #[async_trait]
 pub trait Builder: Send + Sync {
-    /// Builds the image and returns the reference the stack runs it by.
+    /// Submits the build tagged with `request.attempt` and awaits it: the
+    /// image's digest, as the tool reports it, with the build's output.
     async fn build(&self, request: &BuildRequest) -> Result<Logged<String>>;
+    /// The attempt tagged `attempt`.
+    async fn find(&self, attempt: &str) -> Result<Attempt>;
+    /// The builder's version, a part of every build key.
+    async fn version(&self) -> Result<String>;
 }
 
 /// The inputs of the stack contract (PRD §9.1).

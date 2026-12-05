@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use sandcastle_core::{
     process::{Cmd, Launcher},
     providers::{
-        BuildRequest, Builder, Executor, JobRun, Jobs, Logged, ProbeResponse, Prober, Remnants,
-        StateBackend, StateLock,
+        Attempt, BuildRequest, Builder, Executor, JobRun, Jobs, Logged, ProbeResponse, Prober,
+        Remnants, StateBackend, StateLock,
     },
 };
 
@@ -86,24 +86,32 @@ impl Executor for LocalExecutor {
 /// Builds with standalone `buildx` against the local Docker daemon and loads
 /// the image there. Parallel executions build on the same (default) builder
 /// at once: BuildKit runs concurrent builds and shares its cache between
-/// them, and each build loads its own tag (see [`Buildx::tag`]).
+/// them. A build is tagged with its attempt alone and labelled with the
+/// instance (which `stack-down` removes images by), never with a staging.
+/// A local build runs as a tool of its execution and dies with it (PRD §10):
+/// an attempt is found only finished (its image under its tag) or absent.
 pub struct Buildx {
     pub launcher: Arc<dyn Launcher>,
     pub binary: String,
+    /// `docker`, which finds an attempt's image by its tag.
+    pub docker: String,
     /// The instance key (`EPIC_ID`).
     pub instance: String,
 }
 
 impl Buildx {
-    /// One tag per instance, staging, service and seq, so no two meet
-    /// (`/` is in none of them). The fixed `-i` and `-s` suffixes keep a
-    /// component valid when the instance or name ends in `-`, which Docker
-    /// refuses at the end of a path component.
-    pub fn tag(&self, request: &BuildRequest) -> String {
-        format!(
-            "sandcastle/{}-i/{}-s/{}:{}",
-            self.instance, request.name, request.service, request.seq
-        )
+    /// The attempt's tag. The fixed `-i` suffix keeps the component valid
+    /// when the instance ends in `-`, which Docker refuses at the end of a
+    /// path component.
+    pub fn tag(&self, attempt: &str) -> String {
+        format!("sandcastle/{}-i/build:{attempt}", self.instance)
+    }
+
+    /// Where `buildx` writes the image ID (`--iidfile`): beside the context,
+    /// in the run's own directory.
+    pub fn iidfile(request: &BuildRequest) -> std::path::PathBuf {
+        let dir = request.context.parent().unwrap_or(&request.context);
+        dir.join(format!("{}.iid", request.attempt))
     }
 
     pub fn command(&self, request: &BuildRequest) -> Cmd {
@@ -111,11 +119,11 @@ impl Buildx {
             "build".into(),
             "--load".into(),
             "--tag".into(),
-            self.tag(request),
-            "--label".into(),
-            format!("sandcastle={}", request.name),
+            self.tag(&request.attempt),
             "--label".into(),
             format!("sandcastle-instance={}", self.instance),
+            "--iidfile".into(),
+            Self::iidfile(request).display().to_string(),
             "--file".into(),
             request
                 .context
@@ -123,25 +131,74 @@ impl Buildx {
                 .display()
                 .to_string(),
         ]);
+        if let Some(target) = &request.target {
+            cmd = cmd.args(["--target".into(), target.clone()]);
+        }
         for (key, value) in &request.args {
             cmd = cmd.args(["--build-arg".into(), format!("{key}={value}")]);
         }
         cmd.args([request.context.display().to_string()])
+    }
+
+    /// `docker image inspect`: the ID of the image under the attempt's tag.
+    pub fn find_command(&self, attempt: &str) -> Cmd {
+        Cmd::new(&self.docker).args([
+            "image".into(),
+            "inspect".into(),
+            "--format".into(),
+            "{{.Id}}".into(),
+            self.tag(attempt),
+        ])
+    }
+
+    pub fn version_command(&self) -> Cmd {
+        Cmd::new(&self.binary).args(["version"])
     }
 }
 
 #[async_trait]
 impl Builder for Buildx {
     async fn build(&self, request: &BuildRequest) -> anyhow::Result<Logged<String>> {
+        let iidfile = Self::iidfile(request);
         let out = self
             .launcher
             .run(&self.command(request))
             .await?
             .check("buildx build")?;
+        let id = std::fs::read_to_string(&iidfile).map_err(|e| {
+            anyhow::anyhow!("buildx wrote no image ID to {}: {e}", iidfile.display())
+        })?;
+        let id = id.trim();
+        anyhow::ensure!(
+            id.starts_with("sha256:"),
+            "buildx wrote no image ID to {}: {id:?}",
+            iidfile.display()
+        );
         Ok(Logged {
-            value: self.tag(request),
+            value: id.into(),
             output: out.combined(),
         })
+    }
+
+    async fn find(&self, attempt: &str) -> anyhow::Result<Attempt> {
+        let out = self.launcher.run(&self.find_command(attempt)).await?;
+        if !out.success() && out.stderr.contains("No such image") {
+            return Ok(Attempt::Absent);
+        }
+        let out = out.check("docker image inspect")?;
+        Ok(Attempt::Finished {
+            digest: out.stdout.trim().into(),
+            output: None,
+        })
+    }
+
+    async fn version(&self) -> anyhow::Result<String> {
+        let out = self
+            .launcher
+            .run(&self.version_command())
+            .await?
+            .check("buildx version")?;
+        Ok(out.stdout.trim().into())
     }
 }
 
@@ -497,6 +554,7 @@ mod tests {
                 "ps" => format!("{JOB}\n"),
                 _ => String::new(),
             };
+            write_iidfile(cmd);
             Ok(Output {
                 code: Some(0),
                 stdout,
@@ -517,17 +575,11 @@ mod tests {
         let buildx = Buildx {
             launcher: ways.clone(),
             binary: "buildx".into(),
+            docker: "docker".into(),
             instance: "epic-a".into(),
         };
-        let request = BuildRequest {
-            name: "demo".into(),
-            seq: 1,
-            service: "hello".into(),
-            context: "/ctx".into(),
-            dockerfile: "Dockerfile".into(),
-            args: BTreeMap::new(),
-        };
-        buildx.build(&request).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        buildx.build(&request(dir.path())).await.unwrap();
         let jobs = DockerJobs {
             launcher: ways.clone(),
             binary: "docker".into(),
@@ -569,25 +621,43 @@ mod tests {
         );
     }
 
+    /// Writes the image ID a `buildx build` writes to its `--iidfile`.
+    fn write_iidfile(cmd: &Cmd) {
+        if let Some(i) = cmd.args.iter().position(|a| a == "--iidfile") {
+            std::fs::write(&cmd.args[i + 1], format!("{IMAGE}\n")).unwrap();
+        }
+    }
+
+    const IMAGE: &str = "sha256:5d0da3dc976460b72c77d94c8a1ad043720b0416bfc16c52c45d4847e53fadb6";
+
+    /// A build of the context `<dir>/src/hello`, as an execution asks it.
+    fn request(dir: &std::path::Path) -> BuildRequest {
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        BuildRequest {
+            context: dir.join("src/hello"),
+            dockerfile: "Dockerfile".into(),
+            target: None,
+            args: BTreeMap::new(),
+            attempt: "0123456789abcdef0123456789abcdef".into(),
+        }
+    }
+
     #[tokio::test]
     async fn a_failed_build_returns_its_whole_output_stdout_then_stderr() {
-        let request = BuildRequest {
-            name: "demo".into(),
-            seq: 1,
-            service: "hello".into(),
-            context: "/ctx".into(),
-            dockerfile: "Dockerfile".into(),
-            args: BTreeMap::new(),
-        };
+        let dir = tempfile::tempdir().unwrap();
+        let request = request(dir.path());
         for code in [0, 1] {
+            let launcher = Arc::new(Scripted(Default::default(), code));
             let buildx = Buildx {
-                launcher: Arc::new(Scripted(Default::default(), code)),
+                launcher: launcher.clone(),
                 binary: "buildx".into(),
+                docker: "docker".into(),
                 instance: "epic-a".into(),
             };
+            std::fs::write(Buildx::iidfile(&request), format!("{IMAGE}\n")).unwrap();
             let output = match buildx.build(&request).await {
                 Ok(built) => {
-                    assert_eq!(built.value, buildx.tag(&request));
+                    assert_eq!(built.value, IMAGE);
                     built.output
                 }
                 Err(e) => {
@@ -604,67 +674,172 @@ mod tests {
 
     const SHA: &str = "3f9c2a6d0e1b4c5f8a7d6e5c4b3a29180716f5e4";
 
-    #[test]
-    fn the_buildx_invocation_carries_no_sha_and_labels_the_image() {
+    /// Records each command; a build writes [`IMAGE`] to its `--iidfile`,
+    /// `docker image inspect` answers the image of the tags in `images`
+    /// (else Docker's "No such image"), `buildx version` its version line.
+    #[derive(Default)]
+    struct Recording {
+        cmds: std::sync::Mutex<Vec<Cmd>>,
+        images: std::sync::Mutex<BTreeMap<String, String>>,
+    }
+
+    #[async_trait]
+    impl Launcher for Recording {
+        async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
+            self.cmds.lock().unwrap().push(cmd.clone());
+            let ok = |stdout: String| Output {
+                code: Some(0),
+                stdout,
+                stderr: String::new(),
+            };
+            Ok(match cmd.args[0].as_str() {
+                "build" => {
+                    write_iidfile(cmd);
+                    ok("#1 [internal] load build definition\n#5 DONE 0.1s\n".into())
+                }
+                "version" => ok("github.com/docker/buildx v0.39.1 4a5ba2a\n".into()),
+                "image" => {
+                    let tag = cmd.args.last().unwrap();
+                    match self.images.lock().unwrap().get(tag) {
+                        Some(id) => ok(format!("{id}\n")),
+                        None => Output {
+                            code: Some(1),
+                            stdout: "\n".into(),
+                            stderr: format!("Error response from daemon: No such image: {tag}\n"),
+                        },
+                    }
+                }
+                other => unreachable!("{other}"),
+            })
+        }
+        async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn buildx_builds_by_attempt_tag_with_the_configured_inputs_and_nothing_of_a_staging() {
+        let launcher = Arc::new(Recording::default());
         let buildx = Buildx {
-            launcher: Arc::new(Never),
-            binary: "buildx".into(),
+            launcher: launcher.clone(),
+            binary: "/tools/buildx".into(),
+            docker: "/tools/docker".into(),
             instance: "epic-a".into(),
         };
+        // An execution of staging `demo` at seq 7 fetched the context into
+        // its run's directory: the command names no staging all the same.
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("work/demo/7/run");
         let request = BuildRequest {
-            name: "demo".into(),
-            seq: 1,
-            service: "hello".into(),
-            context: format!("/data/work/demo/1/src/hello-{SHA}").into(),
-            dockerfile: "Dockerfile".into(),
-            args: BTreeMap::from([("MODE".into(), "staging".into())]),
+            dockerfile: "docker/App.Dockerfile".into(),
+            target: Some("runtime".into()),
+            args: BTreeMap::from([
+                ("PUBLIC_URL".into(), "https://demo.staging.test".into()),
+                ("MODE".into(), "staging".into()),
+            ]),
+            ..request(&run)
         };
-        let cmd = buildx.command(&request);
+        let built = buildx.build(&request).await.unwrap();
+        // the digest is the image ID buildx reported, never a tag's
+        assert_eq!(built.value, IMAGE);
+        assert!(built.output.contains("#5 DONE"));
         let context = request.context.display().to_string();
+        let iidfile = run.join("src/0123456789abcdef0123456789abcdef.iid");
+        let cmd = launcher.cmds.lock().unwrap()[0].clone();
+        assert_eq!(cmd.program, PathBuf::from("/tools/buildx"));
         assert_eq!(
             cmd.args,
             [
                 "build",
                 "--load",
                 "--tag",
-                "sandcastle/epic-a-i/demo-s/hello:1",
-                "--label",
-                "sandcastle=demo",
+                "sandcastle/epic-a-i/build:0123456789abcdef0123456789abcdef",
                 "--label",
                 "sandcastle-instance=epic-a",
+                "--iidfile",
+                iidfile.to_str().unwrap(),
                 "--file",
-                &format!("{context}/Dockerfile"),
+                &format!("{context}/docker/App.Dockerfile"),
+                "--target",
+                "runtime",
                 "--build-arg",
                 "MODE=staging",
+                "--build-arg",
+                "PUBLIC_URL=https://demo.staging.test",
                 &context,
             ]
         );
-        let build_args: Vec<_> = cmd
-            .args
-            .windows(2)
-            .filter(|w| w[0] == "--build-arg")
-            .collect();
-        assert!(build_args.iter().all(|w| !w[1].contains(SHA)));
+        // nothing of the staging in its tag, its labels or its arguments
+        // other than the context's path
+        let named: Vec<_> = cmd.args.iter().filter(|a| a.contains("demo/7")).collect();
+        assert_eq!(
+            named,
+            [
+                &iidfile.display().to_string(),
+                &format!("{context}/docker/App.Dockerfile"),
+                &context
+            ]
+        );
+        assert!(cmd.args.iter().all(|a| !a.contains(SHA)));
         assert!(cmd.env.is_empty());
 
-        // An instance or a name ending in `-` still gives a valid tag: no path
-        // component ends in a separator.
+        // An attempt is found by its tag: finished (its image ID, no
+        // output: the daemon keeps none) or absent.
+        let tag = buildx.tag("0123456789abcdef0123456789abcdef");
+        launcher
+            .images
+            .lock()
+            .unwrap()
+            .insert(tag.clone(), IMAGE.into());
+        assert_eq!(
+            buildx
+                .find("0123456789abcdef0123456789abcdef")
+                .await
+                .unwrap(),
+            Attempt::Finished {
+                digest: IMAGE.into(),
+                output: None
+            }
+        );
+        assert_eq!(buildx.find("ffff").await.unwrap(), Attempt::Absent);
+        assert_eq!(
+            buildx.version().await.unwrap(),
+            "github.com/docker/buildx v0.39.1 4a5ba2a"
+        );
+        let cmds = launcher.cmds.lock().unwrap();
+        assert_eq!(cmds[1].program, PathBuf::from("/tools/docker"));
+        assert_eq!(
+            cmds[1].args,
+            ["image", "inspect", "--format", "{{.Id}}", &tag]
+        );
+        assert_eq!(cmds[3].program, PathBuf::from("/tools/buildx"));
+        assert_eq!(cmds[3].args, ["version"]);
+
+        // An instance ending in `-` still gives a valid tag.
         let buildx = Buildx {
             instance: "review-".into(),
             ..buildx
         };
-        let request = BuildRequest {
-            name: "a-".into(),
-            ..request
-        };
-        let tag = buildx.tag(&request);
-        assert_eq!(tag, "sandcastle/review--i/a--s/hello:1");
+        let tag = buildx.tag("ab12");
+        assert_eq!(tag, "sandcastle/review--i/build:ab12");
         let path = tag.split(':').next().unwrap();
         assert!(
             path.split('/')
                 .all(|c| c.ends_with(|c: char| c.is_ascii_alphanumeric())),
             "{tag}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_find_fails_when_docker_does_not_answer() {
+        let buildx = Buildx {
+            launcher: Arc::new(Scripted(Default::default(), 1)),
+            binary: "buildx".into(),
+            docker: "docker".into(),
+            instance: "epic-a".into(),
+        };
+        let e = buildx.find("ab12").await.unwrap_err();
+        assert!(e.to_string().contains("docker image inspect failed"), "{e}");
     }
 
     #[test]

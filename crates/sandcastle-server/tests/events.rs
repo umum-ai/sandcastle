@@ -9,7 +9,7 @@ use sandcastle_core::staging::Status;
 use serde_json::{Value, json};
 
 /// Each event as `<event> <step>` (`failed <step>`, `finished <status>`,
-/// `execution_started <start>`).
+/// `execution_started <start>`, `image <service>`).
 fn steps(logs: &Value) -> Vec<String> {
     logs["events"]
         .as_array()
@@ -20,6 +20,7 @@ fn steps(logs: &Value) -> Vec<String> {
             let of = e["step"]
                 .as_str()
                 .or(e["status"].as_str())
+                .or(e["service"].as_str())
                 .map(str::to_owned);
             let of = of.or(e["start"].as_u64().map(|n| n.to_string()));
             format!("{what} {}", of.unwrap_or_default())
@@ -43,12 +44,20 @@ fn durations(logs: &Value) -> Vec<(String, u64)> {
         .collect()
 }
 
-/// The steps' events, the launch of start 1 after the resolve (admission's)
-/// or first.
+/// The steps' events (a build with the image of each service), the launch
+/// of start 1 after the resolve (admission's) or first.
 fn up(steps: &[&str]) -> Vec<String> {
     let mut events: Vec<String> = steps
         .iter()
-        .flat_map(|s| [format!("started {s}"), format!("ended {s}")])
+        .flat_map(|s| match *s {
+            "build" => vec![
+                "started build".into(),
+                "image hello".into(),
+                "image web".into(),
+                "ended build".into(),
+            ],
+            s => vec![format!("started {s}"), format!("ended {s}")],
+        })
         .collect();
     let launch = usize::from(steps.first() == Some(&"resolve")) * 2;
     events.insert(launch, "execution_started 1".into());
@@ -106,14 +115,14 @@ async fn a_failed_run_logs_its_failure_with_excerpt_and_links() {
     let mut expected = up(&["resolve", "build", "apply"]);
     expected.extend(["failed apply".into(), "finished failed".into()]);
     assert_eq!(steps(&logs), expected);
-    let failed = &logs["events"][7];
+    let failed = &logs["events"][9];
     let result = block(h.get("demo").await.unwrap());
     let error = result.error.unwrap();
     assert_eq!(failed["message"], error.message);
     assert_eq!(failed["excerpt"], error.excerpt);
     assert_eq!(failed["links"], json!(error.links));
     // the failing run's link is on the step's end too
-    assert_eq!(logs["events"][6]["links"], json!(error.links));
+    assert_eq!(logs["events"][8]["links"], json!(error.links));
 }
 
 #[tokio::test]
