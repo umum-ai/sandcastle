@@ -165,3 +165,48 @@ async fn a_recreate_and_a_new_name_racing_for_the_last_slot_admit_exactly_one() 
         assert_eq!(listed["stagings"].as_array().unwrap().len(), 3, "{held}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stale_recreate_retrying_keeps_the_newer_reservation_of_its_name() {
+    let h = Harness::new();
+    h.ready("old", json!({})).await;
+    h.destroyed("old").await;
+    h.create("aa", json!({})).await.unwrap();
+    h.create("bb", json!({})).await.unwrap();
+
+    // the stale recreate read old destroyed at 2 and is held at its write
+    // of the slot for seq 3
+    let release_stale = h.store.hold(|key, _| key == "live");
+    let router = h.router.clone();
+    let stale =
+        tokio::spawn(async move { call(router, "create_staging", json!({"name": "old"})).await });
+    h.store.entered.notified().await;
+    // meanwhile old is recreated at 3 and destroyed at 4, and a fresh
+    // recreate takes the slot for 5 and is held at its journal's write
+    h.ready("old", json!({})).await;
+    h.destroyed("old").await;
+    let release_fresh = h.store.hold(|key, _| key == "journal/old");
+    let router = h.router.clone();
+    let fresh =
+        tokio::spawn(async move { call(router, "create_staging", json!({"name": "old"})).await });
+    h.store.entered.notified().await;
+    // the stale one retries its slot and is held again at its journal's write
+    let release_again = h.store.hold(|key, _| key == "journal/old");
+    release_stale.send(()).unwrap();
+    h.store.entered.notified().await;
+
+    let before = h.store.dump();
+    let refused = h.create("dd", json!({})).await;
+    limit_refusal(&refused.unwrap_err());
+    let after = h.store.dump();
+    assert!(after.keys().all(|k| !k.contains("/dd")), "{after:?}");
+    assert_eq!(after, before);
+
+    release_fresh.send(()).unwrap();
+    assert_eq!(fresh.await.unwrap().unwrap()["seq"], 5);
+    release_again.send(()).unwrap();
+    // the stale request finds old live again: an update
+    assert_eq!(stale.await.unwrap().unwrap()["seq"], 6);
+    let listed: Value = h.list().await.unwrap();
+    assert_eq!(listed["stagings"].as_array().unwrap().len(), 3);
+}

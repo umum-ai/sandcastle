@@ -401,6 +401,10 @@ impl Ops {
                         .map_err(|e| err("internal", format!("{LIVE}: {e}")))?,
                 ),
             };
+            // A stale request retrying never lowers a newer reservation of
+            // its name: the slot stays held until the journal is destroyed
+            // at the highest seq taken for it.
+            let seq = slots.get(name).map_or(seq, |&taken| taken.max(seq));
             let mut live = BTreeMap::new();
             for (other, taken) in slots.into_iter().filter(|(n, _)| n != name) {
                 match read(&*self.store, &other)? {
