@@ -24,9 +24,9 @@ use sandcastle_core::{
     ops::{Converge, Ops},
     process::ToolFailed,
     providers::{
-        ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, Image, Images,
-        JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Recorder, Registry, Remnants, Scan,
-        StackOutput, StateBackend, StateLock,
+        ApplyRequest, Attempt, BuildRequest, Builder, Collected, Executor, GitHub, IacRunner,
+        Image, Images, JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Recorder, Registry,
+        Remnants, Scan, StackOutput, StateBackend, StateLock,
     },
     staging::{ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
@@ -789,9 +789,11 @@ pub fn files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
 /// registry stopped (every call fails as with `down`), a collector that
 /// outlives its caller (pausable, [`FakeRegistry::pause_collector`]) checks
 /// again and deletes the data still unlinked, the registry started and
+/// what it deleted given to `free`'s record, the registry started and
 /// probed, the gate released. Its points: `reclaim-after-stop`,
-/// `reclaim-after-collect` (the last deletion done, nothing reported) and
-/// `reclaim-before-start`.
+/// `reclaim-after-collect` (the last deletion done, nothing recorded),
+/// `reclaim-before-start` (recorded) and `reclaim-after-start` (the registry
+/// accepting pushes, nothing reported).
 pub struct FakeRegistry {
     pub instance: String,
     pub clock: Arc<ManualClock>,
@@ -1314,7 +1316,7 @@ impl Registry for FakeRegistry {
         Ok(scan)
     }
 
-    async fn free(&self, digests: &[String]) -> anyhow::Result<Scan> {
+    async fn free(&self, digests: &[String], record: &Collected<'_>) -> anyhow::Result<Scan> {
         let faults = self.faults.lock().unwrap().clone();
         let kept = self.gate.lock().unwrap().clone();
         match kept.as_deref() {
@@ -1344,9 +1346,12 @@ impl Registry for FakeRegistry {
         self.saw(format!("collector {}", digests.join(" ")));
         let scan = self.collector(digests).await?;
         faults.at("reclaim-after-collect").await;
+        record(&scan)?;
+        self.saw("recorded");
         faults.at("reclaim-before-start").await;
         *self.stopped.lock().unwrap() = false;
         self.saw("start");
+        faults.at("reclaim-after-start").await;
         self.saw("probe");
         *self.gate.lock().unwrap() = None;
         self.saw("released");

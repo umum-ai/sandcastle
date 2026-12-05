@@ -181,15 +181,22 @@ pub trait Registry: Send + Sync {
     /// registry stopped, the instance's registry gate held, then started and
     /// answering again before it returns), and reports what it freed. It
     /// deletes no manifest, tag or link, and frees nothing a link names.
-    /// Called again after a failure or by a taker, it finishes what an
+    /// What the collection deleted it gives `record` before the registry
+    /// accepts a write again (a later push may link a freed digest anew, so
+    /// no later scan can tell it was freed), and starts nothing when that
+    /// fails. Called again after a failure or by a taker, it finishes what an
     /// earlier call left (a collector still running ends first). On
     /// Artifact Registry it frees nothing.
-    async fn free(&self, digests: &[String]) -> Result<Scan>;
+    async fn free(&self, digests: &[String], record: &Collected<'_>) -> Result<Scan>;
 }
 
 /// What a push gives before its first upload: the blob digests it will
 /// upload, and the digest of the manifest it will put.
 pub type Recorder<'a> = dyn for<'b> Fn(&'b [String], &'b str) -> Result<()> + Send + Sync + 'a;
+
+/// What [`Registry::free`] gives before the registry accepts writes again:
+/// the scan of its collection (its `unlinked`, the data it deleted).
+pub type Collected<'a> = dyn Fn(&Scan) -> Result<()> + Send + Sync + 'a;
 
 /// What the registry's storage holds of some digests, as
 /// [`Registry::eligible`] or [`Registry::free`] tells it. A digest in none

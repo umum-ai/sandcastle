@@ -84,6 +84,7 @@ fn collection(digests: &BTreeMap<String, u64>) -> Vec<String> {
         "gate".into(),
         "stop".into(),
         format!("collector {}", list.join(" ")),
+        "recorded".into(),
         "start".into(),
         "probe".into(),
         "released".into(),
@@ -420,6 +421,46 @@ async fn a_holder_killed_after_the_last_deletion_is_taken_over_reporting_what_it
 #[tokio::test]
 async fn a_holder_killed_before_the_start_is_taken_over() {
     killed_holder("reclaim-before-start").await;
+}
+
+/// A holder killed once the registry accepts pushes again, before it
+/// reported: a push by hand links a digest it deleted anew in another
+/// repository; the taker keeps that data and still reports what the holder
+/// freed, from the record it wrote before the start.
+#[tokio::test]
+async fn a_holder_killed_after_the_start_is_taken_over_reporting_what_it_freed_though_pushed_again()
+{
+    let h = harness(NAMED);
+    let aa = h.ready("aa", json!({})).await;
+    let bb = h.ready("bb", json!({})).await;
+    let (a, b) = (Own::of(&h, "aa-1", &aa), Own::of(&h, "bb-1", &bb));
+    let own = a.own(&h);
+    h.destroyed("aa").await;
+    let holder = h.new_ops();
+    let reached = h.faults.arm("reclaim-after-start");
+    tokio::select! {
+        _ = reached => {}
+        _ = sandcastle_server::reconcile(&holder) => panic!("the run ended before its start"),
+    }
+    h.executor.kill(&holder.me);
+    assert!(!h.registry.stores(&a.layer));
+    h.registry.link("qa/again", std::slice::from_ref(&a.layer));
+
+    let taker = h.new_ops();
+    let resumed = tokio::spawn(async move { sandcastle_server::reconcile(&taker).await });
+    h.driven(resumed).await.unwrap();
+    let resumed = format!(
+        "reclamation of the registry's stored bytes resumed, left by {}: 2 digests, {} bytes",
+        holder.me,
+        own.values().sum::<u64>()
+    );
+    assert_eq!(h.said(), [started(&own), resumed, freed(&own), END.into()]);
+    assert!(h.registry.stores(&a.layer));
+    assert!(!h.registry.stores(&a.manifest));
+    assert!(h.registry.stores(&b.config));
+    assert!(!*h.registry.stopped.lock().unwrap());
+    assert!(h.registry.gate.lock().unwrap().is_none());
+    assert!(owed(&h).is_empty());
 }
 
 #[tokio::test]

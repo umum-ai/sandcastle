@@ -18,7 +18,7 @@ use oci_client::{
     manifest::{IMAGE_LAYER_GZIP_MEDIA_TYPE, OCI_IMAGE_MEDIA_TYPE, OciImageManifest},
     secrets::RegistryAuth,
 };
-use sandcastle_core::providers::{Recorder, Registry, Scan};
+use sandcastle_core::providers::{Collected, Recorder, Registry, Scan};
 use sha2::{Digest, Sha256};
 
 use crate::gate::Gate;
@@ -300,10 +300,10 @@ impl Registry for OciRegistry {
     }
 
     /// The gate taken (or, an earlier run's, kept), the registry stopped,
-    /// the collector run (after any earlier one ended), the registry started
-    /// and answering, the gate released. `registry garbage-collect` is never
+    /// the collector run (after any earlier one ended), what it deleted
+    /// recorded, the registry started and answering, the gate released. `registry garbage-collect` is never
     /// used: it collects registry-wide.
-    async fn free(&self, digests: &[String]) -> anyhow::Result<Scan> {
+    async fn free(&self, digests: &[String], record: &Collected<'_>) -> anyhow::Result<Scan> {
         let Some(gate) = &self.gate else {
             return Ok(Scan::default());
         };
@@ -319,6 +319,8 @@ impl Registry for OciRegistry {
         };
         gate.registry("stop").await?;
         let scan = gate.collect(digests).await?;
+        // before any push can link a deleted digest anew
+        record(&scan)?;
         gate.registry("start").await?;
         self.probe(&*gate.clock).await?;
         gate.release(&id).await?;

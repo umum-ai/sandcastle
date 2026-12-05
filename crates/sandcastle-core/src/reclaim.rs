@@ -14,12 +14,14 @@
 //! no line, nothing of the registry touched. Otherwise it takes the hold
 //! (naming itself, its batch and what was eligible with its bytes, the
 //! counter raised), writes its start line and frees ([`Registry::free`]
-//! stops the registry, collects, starts it and waits for its answer), writes
-//! what was freed, clears the hold and retires only its batch (a digest owed
-//! again since stays owed), and writes its end line. A run that failed, or
-//! whose holder the `Executor` tells dead, is unfinished: the first pass that
-//! sees it takes it over and resumes it through its end, freeing again and
-//! reporting what was eligible at its start and is not linked now.
+//! stops the registry, collects, records in the hold what the collection
+//! deleted, starts it and waits for its answer), writes what was freed,
+//! clears the hold and retires only its batch (a digest owed again since
+//! stays owed), and writes its end line. A run that failed, or whose holder
+//! the `Executor` tells dead, is unfinished: the first pass that sees it
+//! takes it over and resumes it through its end, freeing again and reporting
+//! what was eligible at its start and is either recorded freed or not
+//! linked now (a push after the start may link a freed digest anew).
 //!
 //! An execution's registry calls go through a [`Guard`]: none is dispatched
 //! while a hold exists, and one that fails while a hold exists, or after the
@@ -35,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     clock::Clock,
     ops::POLL,
-    providers::{Executor, Registry},
+    providers::{Executor, Registry, Scan},
     store::{Store, StoreError},
 };
 
@@ -67,6 +69,10 @@ pub struct Hold {
     /// Digests of the batch whose links could not be read at its start:
     /// they stay owed.
     pub unresolved: BTreeSet<String>,
+    /// The digests a collection of this run deleted, recorded before the
+    /// registry accepted writes again: freed, whatever a later scan shows.
+    #[serde(default)]
+    pub freed: BTreeSet<String>,
     /// Why it failed: any later pass resumes it.
     pub failed: Option<String>,
 }
@@ -190,6 +196,7 @@ impl Reclaimer<'_> {
                 batch,
                 eligible: scan.unlinked,
                 unresolved,
+                freed: BTreeSet::new(),
                 failed: None,
             };
             reclaim.hold = Some(hold.clone());
@@ -206,6 +213,24 @@ impl Reclaimer<'_> {
         }
     }
 
+    /// Adds what a collection deleted to the hold's `freed`, while the hold
+    /// is still this pass's.
+    fn collected(&self, scan: &Scan) -> Result<(), StoreError> {
+        loop {
+            let (generation, mut reclaim) = read(self.store)?;
+            let Some(hold) = reclaim.hold.as_mut().filter(|h| h.holder == self.me) else {
+                return Err(StoreError::Io(format!(
+                    "{KEY}: the reclamation is no longer held by {}",
+                    self.me
+                )));
+            };
+            hold.freed.extend(scan.unlinked.keys().cloned());
+            if put(self.store, &reclaim, generation)? {
+                return Ok(());
+            }
+        }
+    }
+
     fn unresolved(&self, unresolved: &BTreeMap<String, String>) {
         for (digest, why) in unresolved {
             (self.say)(&format!(
@@ -218,7 +243,8 @@ impl Reclaimer<'_> {
     /// and retires its batch. A failure is named and left to a later pass.
     async fn run(&self, hold: Hold) -> Result<(), StoreError> {
         let digests: Vec<String> = hold.eligible.keys().cloned().collect();
-        let scan = match self.registry.free(&digests).await {
+        let record = |scan: &Scan| self.collected(scan).map_err(anyhow::Error::from);
+        let scan = match self.registry.free(&digests, &record).await {
             Ok(scan) => scan,
             Err(e) => {
                 let (generation, mut reclaim) = read(self.store)?;
@@ -232,12 +258,23 @@ impl Reclaimer<'_> {
                 return Ok(());
             }
         };
-        // What was eligible at the start and is linked by none now was
-        // freed, by this call or an earlier one of the run.
+        // What a collection of the run recorded deleting was freed; what was
+        // eligible at the start and is linked by none now was too, by a
+        // collection that ended before its record, the registry still
+        // stopped (no push can have linked it since).
+        let recorded = read(self.store)?
+            .1
+            .hold
+            .filter(|h| h.holder == self.me)
+            .map(|h| h.freed)
+            .unwrap_or_default();
         let freed: BTreeMap<String, u64> = hold
             .eligible
             .iter()
-            .filter(|(d, _)| !scan.linked.contains(*d) && !scan.unresolved.contains_key(*d))
+            .filter(|(d, _)| {
+                recorded.contains(*d)
+                    || !scan.linked.contains(*d) && !scan.unresolved.contains_key(*d)
+            })
             .map(|(d, b)| (d.clone(), *b))
             .collect();
         (self.say)(&format!(

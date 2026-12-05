@@ -295,6 +295,19 @@ async fn registry(answers: &[(i32, &str)]) -> (Arc<Docker>, OciRegistry) {
     (docker, registry)
 }
 
+/// `free`'s record, seen by `docker` among its commands: `recorded` and
+/// the digests the collection deleted.
+async fn free(docker: &Arc<Docker>, registry: &OciRegistry, a: &str) -> anyhow::Result<Scan> {
+    let seen = docker.clone();
+    let record = move |scan: &Scan| {
+        let mut line = vec!["recorded".to_owned()];
+        line.extend(scan.unlinked.keys().cloned());
+        seen.seen.lock().unwrap().push(line);
+        Ok(())
+    };
+    registry.free(&[a.to_owned()], &record).await
+}
+
 fn seen(docker: &Docker) -> Vec<Vec<String>> {
     docker.seen.lock().unwrap().clone()
 }
@@ -363,7 +376,7 @@ async fn a_collection_takes_the_gate_stops_collects_starts_probes_and_releases_i
         (0, ""),
     ])
     .await;
-    let scan = registry.free(std::slice::from_ref(&a)).await.unwrap();
+    let scan = free(&docker, &registry, &a).await.unwrap();
     assert_eq!(scan.unlinked, BTreeMap::from([(a.clone(), 12)]));
     let me = sandcastle_local::process::identity(std::process::id()).unwrap();
     assert_eq!(
@@ -381,6 +394,7 @@ async fn a_collection_takes_the_gate_stops_collects_starts_probes_and_releases_i
             collector_run("delete", &[&a]),
             args(WAIT),
             args(RM),
+            args(&format!("recorded {a}")),
             args("start sandcastle-registry-epic-a"),
             args("rm -v gate-id"),
         ]
@@ -406,7 +420,7 @@ async fn a_taker_keeps_the_runs_gate_and_lets_its_running_collector_end_first() 
         (0, ""),
     ])
     .await;
-    let scan = registry.free(std::slice::from_ref(&a)).await.unwrap();
+    let scan = free(&docker, &registry, &a).await.unwrap();
     assert_eq!(scan, Scan::default());
     let seen = seen(&docker);
     // no gate made anew: the run's is kept and released by its id; the
@@ -414,8 +428,9 @@ async fn a_taker_keeps_the_runs_gate_and_lets_its_running_collector_end_first() 
     assert_eq!(seen[3], args("stop sandcastle-registry-epic-a"));
     assert_eq!(seen[5..7], [args(WAIT), args(RM)]);
     assert_eq!(seen[7], collector_run("delete", &[&a]));
-    assert_eq!(seen[10], args("start sandcastle-registry-epic-a"));
-    assert_eq!(seen[11], args("rm -v old-gate"));
+    assert_eq!(seen[10], args("recorded"));
+    assert_eq!(seen[11], args("start sandcastle-registry-epic-a"));
+    assert_eq!(seen[12], args("rm -v old-gate"));
 }
 
 #[tokio::test]
@@ -427,7 +442,31 @@ async fn a_live_stack_ups_gate_fails_the_collection_before_anything_stops() {
         (0, &format!("other stack-up {me}\n")),
     ])
     .await;
-    let e = registry.free(&[digest("a")]).await.unwrap_err();
+    let e = free(&docker, &registry, &digest("a")).await.unwrap_err();
     assert!(format!("{e:#}").contains("held by stack-up"), "{e:#}");
     assert_eq!(seen(&docker).len(), 3);
+}
+
+#[tokio::test]
+async fn a_collection_whose_record_fails_leaves_the_registry_stopped_and_the_gate_held() {
+    let a = digest("a");
+    let out = format!("unlinked {a} 12\n");
+    let gone = "Error: No such container: sandcastle-registry-epic-a-collector";
+    let (docker, registry) = registry(&[
+        (0, "sha256:img\n"),
+        (0, "gate-id\n"),
+        (0, ""),
+        (0, "sha256:img\n"),
+        (1, gone),
+        (1, gone),
+        (0, &out),
+        (0, "0\n"),
+        (0, ""),
+    ])
+    .await;
+    let record = |_: &Scan| anyhow::bail!("store: unwritable");
+    let e = registry.free(&[a], &record).await.unwrap_err();
+    assert!(format!("{e:#}").contains("unwritable"), "{e:#}");
+    // no start (a push could link a deleted digest anew), no release
+    assert_eq!(seen(&docker).last().unwrap(), &args(RM));
 }
