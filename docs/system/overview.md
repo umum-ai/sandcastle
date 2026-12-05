@@ -122,9 +122,12 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   showed it), the record is set *deleting*, naming its remover (the
   `serve` or `sandcastle reconcile` process, so a later pass can tell it is
   dead, as the reconciler tells a dead execution) and when — the point of no
-  return; the registry delete by digest (an answer that the manifest is
-  absent counts as done; one that fails or does not answer leaves the
-  record *deleting* for a later pass); the delete of the record, conditional
+  return; the registry delete by digest, each request of it first
+  recording on the record when it was sent (an answer that the manifest is
+  absent counts as done; one that fails leaves the record *deleting* for a
+  later pass, and so does one that gives no answer within 20s on the
+  clock, which the record keeps as unanswered: it may still land, so no
+  delete finishes the removal until one interval past it); the delete of the record, conditional
   on its generation, by which the pass that wins writes the removal's one
   line (a crash between that delete and the line loses the line, not the
   safety). A
@@ -136,8 +139,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   remover, or by a later pass that takes it up with a write conditional on
   its generation naming itself as remover, and only once the remover is
   confirmed dead (a probe that cannot tell counts as alive) and the record
-  has been *deleting* for more than one `limits.expiry_interval` (so a
-  request the dead remover already sent has long been answered); never by
+  has been *deleting* for more than one `limits.expiry_interval` since the
+  remover set it or sent its last request (so a request the dead remover
+  already sent has long been answered: this assumes the registry ends a
+  request within one interval); never by
   a holder. No hold lands on a *deleting* record: a holder that meets one
   waits, polling on the clock as a waiter on a live claim does, until the
   record is gone. A build pushes before it takes its hold, so a build that
@@ -148,8 +153,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   it absent pushes its export again (and checks again), a hit, a waiter or a recovered attempt (none has an export) takes
   it as a miss and builds, and a replay (which holds the record its pending
   bundle pins, bound to no entry) fails its step naming the digest. A
-  check the registry does not answer fails the step naming the full
-  reference; it is never taken as absent. With
+  check the registry does not answer within 20s on the clock fails the
+  step naming the full reference; it is never taken as absent. With
   the hold landed, no removal can reach *deleting* on that record, so what
   the check saw stays. The line names the full reference
   `<registry>/<repository>@<digest>` and the last holder (`swept asset

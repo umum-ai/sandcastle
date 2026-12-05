@@ -118,5 +118,6 @@ reconciler pass of `serve` logs one line, `swept asset
 <n>` (`sandcastle reconcile` prints it); then
 `"$SANDCASTLE_REGISTRY_GET"` answers 404 for it, and a staging that needs it
 again builds and pushes it anew (`asset` with `built` true, `asset_pushed`).
-An artifact pushed by hand, or kept in another repository, is never
-deleted; the registry's blob storage is left to its own garbage collection.
+An artifact pushed by hand under a digest Sandcastle never recorded, or
+kept in another repository, is never deleted (a tag pushed by hand onto a
+recorded digest goes with that manifest); the registry's blob storage is left to its own garbage collection.
