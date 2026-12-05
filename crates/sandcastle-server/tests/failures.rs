@@ -322,7 +322,11 @@ async fn a_destroy_whose_check_errors_still_links_the_destroy_output() {
     let result = h.destroyed("demo").await;
     let error = result.error.unwrap();
     assert_eq!(error.step, "destroy");
-    assert!(error.message.contains("Cannot connect to the Docker daemon"));
+    assert!(
+        error
+            .message
+            .contains("Cannot connect to the Docker daemon")
+    );
     let logs = h.logs("demo", 2).await.unwrap();
     let ended = &logs["events"][1];
     assert_eq!(ended["step"], "destroy");

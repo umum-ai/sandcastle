@@ -5,7 +5,9 @@ use std::{path::PathBuf, sync::Arc};
 use async_trait::async_trait;
 use sandcastle_core::{
     process::{Cmd, Launcher},
-    providers::{BuildRequest, Builder, Executor, JobRun, Jobs, Logged, ProbeResponse, Prober, Remnants},
+    providers::{
+        BuildRequest, Builder, Executor, JobRun, Jobs, Logged, ProbeResponse, Prober, Remnants,
+    },
 };
 
 /// Starts `sandcastle converge` as a child process of `serve`.

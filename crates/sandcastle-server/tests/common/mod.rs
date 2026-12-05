@@ -22,8 +22,8 @@ use sandcastle_core::{
     ops::{Converge, Ops},
     process::ToolFailed,
     providers::{
-        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, JobRun, Jobs, Logged, Probe,
-        ProbeResponse, Prober, Remnants, StackOutput,
+        ApplyRequest, BuildRequest, Builder, Executor, GitHub, IacRunner, JobRun, Jobs, Logged,
+        Probe, ProbeResponse, Prober, Remnants, StackOutput,
     },
     staging::{ResultBlock, Status},
     store::MemStore,

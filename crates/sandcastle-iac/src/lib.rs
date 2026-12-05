@@ -445,8 +445,14 @@ mod tests {
         let cases = [
             (r#"{"migrate": "SECRET-1"}"#, "sandcastle.migrate"),
             (r#"{"urls": {"hello": ["SECRET-1"]}}"#, "sandcastle.urls"),
-            (r#"{"probes": [{"url": "SECRET-1", "timeout": "SECRET-1"}]}"#, "timeout"),
-            (r#"{"probes": [{"url": "u", "status": ["SECRET-1"]}]}"#, "status"),
+            (
+                r#"{"probes": [{"url": "SECRET-1", "timeout": "SECRET-1"}]}"#,
+                "timeout",
+            ),
+            (
+                r#"{"probes": [{"url": "u", "status": ["SECRET-1"]}]}"#,
+                "status",
+            ),
         ];
         for (value, field) in cases {
             let fixture = format!(
