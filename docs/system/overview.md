@@ -29,19 +29,24 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   runs each image by its digest, never by a reusable tag.
 - Every apply first writes its bundle to the Store as `bundles/<digest>`
   (PRD §9.4): the stack's files exactly as applied, the inputs (name, refs,
-  images by digest or ID, assets) and the IaC binary's name and version;
+  images by digest or ID, assets), the IaC environment of the apply and the
+  IaC binary's name and version;
   identical content is one digest, stored once. The journal references its
   bundles by digest (the pending one, the last good one, earlier ones whose
   state still holds resources). Destroy, expiry and the replay of a dead
   apply run from the stored bundle with the IaC version it names and fetch
-  nothing from GitHub; a version not available locally fails, naming it.
+  nothing from GitHub (a replay applies the dead execution's pending bundle
+  without building again); a version not available locally fails, naming it.
 - The sweeper is part of every reconciler pass. It removes this instance's
   artifacts (the images it built, their `builds/<key>` entries, bundles) once
   no journal of a staging that is not destroyed and no retained bundle has
-  referenced them for more than twice `limits.ttl`. It removes only what it
+  referenced them for more than twice `limits.ttl`, counted from the first
+  pass that found them unreferenced; the pass names each thing it removes
+  (`sandcastle reconcile` on stdout, `serve` in its log). It removes only what it
   tagged: an image Sandcastle did not build, or one carrying another tag,
-  stays. An execution never applies an image missing from the daemon: a hit
-  whose image is gone is built again. The run history (events, logs) of a
+  stays. An execution never applies an image missing from the daemon,
+  however a sweep and a build hit interleave: a hit that loses its image is
+  built again. The run history (events, logs) of a
   destroyed staging is not swept.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
