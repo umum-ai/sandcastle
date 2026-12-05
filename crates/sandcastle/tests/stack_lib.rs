@@ -92,6 +92,7 @@ fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
         .env("EPIC_ID", "epic-a")
         .env_remove("SANDCASTLE_TTL")
         .env_remove("SANDCASTLE_EXPIRY_INTERVAL")
+        .env_remove("SANDCASTLE_STAGINGS")
         .envs(env.iter().copied());
     let out = bash.output().unwrap();
     assert!(
@@ -111,12 +112,33 @@ fn the_config_holds_the_two_services_and_the_limits() {
     assert_eq!(c.cloud.local.unwrap().instance, "epic-a");
     assert_eq!(c.limits.ttl, Duration::from_secs(72 * 3600));
     assert_eq!(c.limits.expiry_interval, Duration::from_secs(300));
+    assert_eq!(c.limits.stagings, 6);
     let c = config(&[
         ("SANDCASTLE_TTL", "2m"),
         ("SANDCASTLE_EXPIRY_INTERVAL", "30s"),
+        ("SANDCASTLE_STAGINGS", "3"),
     ]);
     assert_eq!(c.limits.ttl, Duration::from_secs(120));
     assert_eq!(c.limits.expiry_interval, Duration::from_secs(30));
+    assert_eq!(c.limits.stagings, 3);
+}
+
+/// The `stack-up` entry of t3.json, as the workflow runs it in a bare
+/// environment, starts the stand with 2m, 30s and 3.
+#[test]
+fn the_t3_entry_starts_the_stand_with_short_limits() {
+    let t3: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{ROOT}/t3.json")).unwrap()).unwrap();
+    let entry = t3["scripts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"] == "stack-up")
+        .unwrap();
+    assert_eq!(
+        entry["command"],
+        "env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
+    );
 }
 
 #[test]
@@ -127,6 +149,10 @@ fn a_limit_that_is_no_duration_is_refused() {
         "SANDCASTLE_TTL=0m0s",
         "SANDCASTLE_TTL=",
         "SANDCASTLE_EXPIRY_INTERVAL=",
+        "SANDCASTLE_STAGINGS=0",
+        "SANDCASTLE_STAGINGS=",
+        "SANDCASTLE_STAGINGS=-1",
+        "SANDCASTLE_STAGINGS=3x",
     ] {
         let script = format!("{env}; source scripts/stack-lib.sh; check_limits");
         assert_eq!(lib(Some("a"), &script).0, 2, "{env}");

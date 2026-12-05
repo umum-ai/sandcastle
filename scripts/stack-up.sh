@@ -7,10 +7,12 @@
 # KEY=value per line, `eval`-able; logs go to stderr):
 #   SANDCASTLE_EPIC_ID, SANDCASTLE_MCP_URL, SANDCASTLE_HEALTH_URL,
 #   SANDCASTLE_TOKEN, SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
-#   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL
+#   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs;
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
-# limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m).
+# limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
+# SANDCASTLE_STAGINGS sets limits.stagings (a positive number; unset: 6).
+# The `stack-up` entry of t3.json runs it with 2m, 30s and 3.
 # Running it again for a live instance prints the same values.
 set -euo pipefail
 umask 077 # the token is in config.yaml and stack.env
@@ -124,5 +126,6 @@ printf '%s=%q\n' \
   SANDCASTLE_GITHUB_URL "$GITHUB_URL" \
   SANDCASTLE_DATA_DIR "$STACK_DIR" \
   SANDCASTLE_TTL "$TTL" \
-  SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" >"$STACK_DIR/stack.env"
+  SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" \
+  SANDCASTLE_STAGINGS "$STAGINGS" >"$STACK_DIR/stack.env"
 cat "$STACK_DIR/stack.env"

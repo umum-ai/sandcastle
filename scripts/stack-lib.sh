@@ -16,12 +16,18 @@ BIN_RE="^$(printf %s "$BIN" | sed 's/[][\.*^$+?(){}|]/\\&/g')( |\$)"
 # When a process started (one line), or nothing: with its pid, its identity.
 started() { ps -o lstart= -p "$1" 2>/dev/null | xargs || true; }
 
-# The stand's limits (PRD §12): durations such as 72h, 2m, 30s. The defaults
-# apply only when unset: an empty value reaches check_limits and is refused.
+# The stand's limits (PRD §12): durations such as 72h, 2m, 30s, and the number
+# of live stagings. The defaults apply only when unset: an empty value reaches
+# check_limits and is refused.
 TTL="${SANDCASTLE_TTL-72h}"
 EXPIRY_INTERVAL="${SANDCASTLE_EXPIRY_INTERVAL-5m}"
+STAGINGS="${SANDCASTLE_STAGINGS-6}"
 check_limits() {
   local v
+  [[ "$STAGINGS" =~ ^[1-9][0-9]{0,8}$ ]] || {
+    echo "SANDCASTLE_STAGINGS must be a positive whole number such as 3: '$STAGINGS'" >&2
+    return 2
+  }
   for v in "$TTL" "$EXPIRY_INTERVAL"; do
     [[ "$v" =~ ^([0-9]+(ms|s|m|h))+$ && "$v" =~ [1-9] ]] || {
       echo "SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL must be nonzero durations such as 2m or 30s: '$v'" >&2
@@ -51,6 +57,6 @@ stack: {repo: demo/infra, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
   web: {repo: demo/web, build: {dockerfile: Dockerfile}}
-limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL")}
+limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $STAGINGS}
 YAML
 }

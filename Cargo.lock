@@ -1139,6 +1139,7 @@ dependencies = [
  "sandcastle-iac",
  "sandcastle-local",
  "sandcastle-server",
+ "serde_json",
  "tokio",
 ]
 

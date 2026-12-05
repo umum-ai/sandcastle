@@ -38,6 +38,10 @@ pub struct Limits {
     /// How often `serve` checks for stagings past their `expires_at` (PRD §7.5).
     #[serde(default = "default_expiry_interval", deserialize_with = "duration")]
     pub expiry_interval: Duration,
+    /// How many stagings may be live (not destroyed; failed counts) at once: a
+    /// create of a new or destroyed name past it is refused (PRD §7.4).
+    #[serde(default = "default_stagings", deserialize_with = "positive")]
+    pub stagings: usize,
 }
 
 impl Default for Limits {
@@ -45,6 +49,7 @@ impl Default for Limits {
         Self {
             ttl: default_ttl(),
             expiry_interval: default_expiry_interval(),
+            stagings: default_stagings(),
         }
     }
 }
@@ -55,6 +60,17 @@ fn default_ttl() -> Duration {
 
 fn default_expiry_interval() -> Duration {
     Duration::from_secs(5 * 60)
+}
+
+fn default_stagings() -> usize {
+    6
+}
+
+fn positive<'de, D: Deserializer<'de>>(d: D) -> Result<usize, D::Error> {
+    match usize::deserialize(d)? {
+        0 => Err(serde::de::Error::custom("must not be zero")),
+        n => Ok(n),
+    }
 }
 
 fn duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
@@ -177,21 +193,26 @@ mod tests {
     const MINIMAL: &str = "version: 1\ncloud: {adapter: local}\nallow: []\ngithub: {url: x}\nstack: {repo: a/b, path: s}\nservices: {}\n";
 
     #[test]
-    fn limits_default_to_72h_and_5m() {
+    fn limits_default_to_72h_5m_and_6_stagings() {
         let config = Config::from_yaml(MINIMAL).unwrap();
         assert_eq!(config.limits.ttl, Duration::from_secs(72 * 3600));
         assert_eq!(config.limits.expiry_interval, Duration::from_secs(300));
+        assert_eq!(config.limits.stagings, 6);
     }
 
     #[test]
     fn limits_read_durations() {
         let config = Config::from_yaml(&format!(
-            "{MINIMAL}limits: {{ttl: 2m, expiry_interval: 30s}}\n"
+            "{MINIMAL}limits: {{ttl: 2m, expiry_interval: 30s, stagings: 3}}\n"
         ))
         .unwrap();
         assert_eq!(config.limits.ttl, Duration::from_secs(120));
         assert_eq!(config.limits.expiry_interval, Duration::from_secs(30));
+        assert_eq!(config.limits.stagings, 3);
         for bad in [
+            "stagings: 0",
+            "stagings: -1",
+            "stagings: 2m",
             "ttl: 3d",
             "ttl: 0s",
             "expiry_interval: 0s",

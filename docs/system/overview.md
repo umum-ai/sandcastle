@@ -19,6 +19,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
 - The local instance is started by `scripts/stack-up.sh` and stopped by
   `scripts/stack-down.sh` (the `stack-up` / `stack-down` scripts of `t3.json`):
   `serve` on the local adapter, a fake GitHub serving a demo project, all of it
-  keyed by `EPIC_ID`.
+  keyed by `EPIC_ID`. The `stack-up` entry of `t3.json` starts it with
+  `limits.ttl` 2m, `limits.expiry_interval` 30s and `limits.stagings` 3
+  (`SANDCASTLE_TTL`, `SANDCASTLE_EXPIRY_INTERVAL`, `SANDCASTLE_STAGINGS`); the
+  script's own defaults are 72h, 5m and 6.
 - The `ci` script of `t3.json` runs fmt, clippy with warnings denied and the
   tests, within the budget of time; the GitHub workflow runs the same.
