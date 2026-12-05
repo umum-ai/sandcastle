@@ -60,3 +60,18 @@ services:
 limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $STAGINGS}
 YAML
 }
+
+# The values stack-up prints once the instance is ready (stdout, one
+# shell-quoted KEY=value per line, `eval`-able): the values in effect.
+stack_env() { # serve-port github-url token
+  printf '%s=%q\n' \
+    SANDCASTLE_EPIC_ID "$EPIC_ID" \
+    SANDCASTLE_MCP_URL "http://127.0.0.1:$1/mcp" \
+    SANDCASTLE_HEALTH_URL "http://127.0.0.1:$1/v1/health" \
+    SANDCASTLE_TOKEN "$3" \
+    SANDCASTLE_GITHUB_URL "$2" \
+    SANDCASTLE_DATA_DIR "$STACK_DIR" \
+    SANDCASTLE_TTL "$TTL" \
+    SANDCASTLE_EXPIRY_INTERVAL "$EXPIRY_INTERVAL" \
+    SANDCASTLE_STAGINGS "$STAGINGS"
+}

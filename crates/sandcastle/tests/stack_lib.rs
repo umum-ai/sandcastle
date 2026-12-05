@@ -14,7 +14,10 @@ fn lib(epic_id: Option<&str>, script: &str) -> (i32, String) {
         .arg(format!("source scripts/stack-lib.sh; {script}"))
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", "/state")
-        .env_remove("EPIC_ID");
+        .env_remove("EPIC_ID")
+        .env_remove("SANDCASTLE_TTL")
+        .env_remove("SANDCASTLE_EXPIRY_INTERVAL")
+        .env_remove("SANDCASTLE_STAGINGS");
     if let Some(id) = epic_id {
         bash.env("EPIC_ID", id);
     }
@@ -135,10 +138,62 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
         .iter()
         .find(|s| s["name"] == "stack-up")
         .unwrap();
+    let command = entry["command"].as_str().unwrap();
     assert_eq!(
-        entry["command"],
+        command,
         "env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
     );
+
+    // The entry's own environment in an empty one, with stack-up's limit
+    // check, config and printed values in place of the start of services.
+    let prefix = command.strip_suffix("./scripts/stack-up.sh").unwrap();
+    let in_entry = |script: &str| {
+        let line =
+            format!("{prefix}bash -c 'source scripts/stack-lib.sh; check_limits && {script}'");
+        let out = Command::new("sh")
+            .args(["-c", &line])
+            .current_dir(ROOT)
+            .env_clear()
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{line}: {stderr}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let config = in_entry("stack_config tok http://gh host");
+    let c = sandcastle_core::config::Config::from_yaml(&config).unwrap();
+    assert_eq!(c.limits.ttl, std::time::Duration::from_secs(120));
+    assert_eq!(c.limits.expiry_interval, std::time::Duration::from_secs(30));
+    assert_eq!(c.limits.stagings, 3);
+    let printed = in_entry("stack_env 8080 http://gh tok");
+    for line in [
+        "SANDCASTLE_TTL=2m",
+        "SANDCASTLE_EXPIRY_INTERVAL=30s",
+        "SANDCASTLE_STAGINGS=3",
+        "SANDCASTLE_MCP_URL=http://127.0.0.1:8080/mcp",
+        "SANDCASTLE_TOKEN=tok",
+    ] {
+        assert!(printed.lines().any(|l| l == line), "{line} in {printed}");
+    }
+}
+
+/// What stack-up prints with the script's own defaults and an override.
+#[test]
+fn stack_up_prints_the_limits_in_effect() {
+    let printed = |env: &str| {
+        let script = "source scripts/stack-lib.sh; check_limits && stack_env 1 gh tok";
+        lib(Some("a"), &format!("{env} bash -c '{script}'")).1
+    };
+    let defaults = printed("");
+    for line in [
+        "SANDCASTLE_TTL=72h",
+        "SANDCASTLE_EXPIRY_INTERVAL=5m",
+        "SANDCASTLE_STAGINGS=6",
+    ] {
+        assert!(defaults.lines().any(|l| l == line), "{line} in {defaults}");
+    }
+    let set = printed("SANDCASTLE_STAGINGS=4");
+    assert!(set.lines().any(|l| l == "SANDCASTLE_STAGINGS=4"), "{set}");
 }
 
 #[test]

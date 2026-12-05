@@ -15,7 +15,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   later) implements them.
 - `serve` admits commands and records them in the Store; one `converge`
   execution per staging does the work (build, apply, probe) and records the
-  terminal status.
+  terminal status. The latest admitted command wins: a staging has at most
+  one execution at a time (its mark in the journal), which reads the journal
+  between steps and converges the newest seq; older ones end superseded.
+  Different stagings converge in parallel, at most `limits.stagings` live.
 - The local instance is started by `scripts/stack-up.sh` and stopped by
   `scripts/stack-down.sh` (the `stack-up` / `stack-down` scripts of `t3.json`):
   `serve` on the local adapter, a fake GitHub serving a demo project, all of it
