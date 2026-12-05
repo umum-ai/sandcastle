@@ -42,7 +42,7 @@ infrastructure roots.
    - published ports are reached as `host.docker.internal` by default;
      `SANDCASTLE_PUBLISH_HOST` overrides it where that does not resolve;
    - the HTTP client has no TLS yet: real GitHub and HTTPS probes need it
-     (the GitHub App and the Google Cloud adapter, milestones 15 and 17);
+     (the GitHub App and the Google Cloud adapter, milestones 16 and 18);
    - QA's browser is headless Chromium (T3's built-in browser was blocked on
      the host); cold CI on a fresh GitHub runner is still unverified.
 
@@ -118,7 +118,7 @@ infrastructure roots.
      a receipt;
    - a refusal carries no request id; errors over MCP are a code prefixed to
      the message text, which a client must parse (structured codes come with
-     REST, milestone 12);
+     REST, milestone 13);
    - the loop did not run `./scripts/ci.sh` itself; run by the architect at
      `3d48c52`: 138 tests in 16 s warm, inside the 300 s budget.
 
@@ -134,7 +134,7 @@ infrastructure roots.
    CI: 13 s warm. Left open, planned below:
    - when launcher and child both die before either records the child, the
      launch can reuse a start number and escape the three-start count (a
-     double crash; milestone 14);
+     double crash; milestone 15);
    - `sandcastle reconcile` run from a shell outside the repository lacked the
      repository's tool setup (`buildx`) and its recovered build failed
      (milestone 7);
@@ -181,7 +181,7 @@ infrastructure roots.
    - the sweeper (8b) was not built: images, index entries and bundles
      still stay after destroy — milestone 9;
    - a bundle records the IaC binary's name and reported version, not its
-     bytes or checksum (checksums come with §9.2, milestone 13); bundle
+     bytes or checksum (checksums come with §9.2, milestone 14); bundle
      files are regular files with UTF-8 paths;
    - the loop again did not run `./scripts/ci.sh` itself and wrote the
      first round's acceptance tests after the code: workflow matters, not
@@ -210,41 +210,47 @@ infrastructure roots.
    - the stand overwrites `serve.log` when it restarts `serve`, so earlier
      lines (sweep lines among them) are lost: fixed in milestone 10.
 
+10. **Asset bundles** (passed QA in run 2, 25/25; part 1 of the plan). The
+    `assets` output kind exported with `--output type=local`, pushed as an OCI
+    artifact (`oci-client`, archive entries sorted so identical exports give
+    one digest) to the stand's registry container (`registry:3.0.0`, its data
+    kept across restarts), one repository per instance, tagged with the
+    attempt; keyed, claimed, recovered by tag and reused like images; pulled
+    by digest before apply, destroy and replay; the demo service `site`
+    serves staging-specific static assets; `serve.log` appended across
+    restarts; the stand pins the Docker daemon it was made on. Learned:
+    - asset artifacts and their `builds/` entries are never swept yet: the
+      registry only grows (milestone 11);
+    - the demo templates `{name}` into the asset's build argument, so reuse
+      shows on a same-name recreation and an update, not across names (kept,
+      put to the owner as a decision);
+    - rustls uses AWS-LC: a C toolchain is needed on a cold build;
+    - the loop had no scripted walk of a live stand: registry and demo were
+      seen only by QA.
+
 ## Ahead
 
-10. Asset bundles: the `assets` output kind exported with `--output
-    type=local`, pushed as OCI artifacts to a registry container on the
-    stand, pulled before apply (and destroy) into `assets{svc}`, keyed and
-    reused like images, pinned by bundles and swept; a demo service of static
-    assets; the stand keeps `serve.log` across restarts. Planned in two
-    parts: this one without the sweeping of assets. Part 1 is built, awaiting
-    QA: a `Registry` provider (push tagged with the attempt, find by tag,
-    pull by digest) on `oci-client`; asset artifacts get no sweep record or
-    hold, and the sweeper leaves them and their `builds/` entries alone.
-10b. Sweeping asset bundles: sweep records for asset artifacts, pinned by the
-    bundles naming them, deleted from the registry with their `builds/`
-    entries. Open: a registry deletes a manifest by digest, unconditionally,
-    while a rebuild during a removal pushes the same digest; the image rule
-    (only the tags in the mark are removed) does not carry over, and the plan
-    must say how the new holder keeps its artifact.
-11. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
+11. Sweeping asset bundles: sweep records and holds for asset artifacts,
+    deleted from the registry with their `builds/` entries once unreferenced
+    for twice the TTL, without ever deleting an artifact a new holder took.
+12. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
     protected resource metadata, re-check against `allow`; the optional
     password on output links. Open: does the owner's "auth is optional" reach
     past the output links to the MCP/REST authentication of §11.2?
-12. REST and the CLI (`login` included) over the same core operations, with
+13. REST and the CLI (`login` included) over the same core operations, with
     structured error codes.
-13. Trust and approvals: component digests, service modules (`../svc/<name>`)
+14. Trust and approvals: component digests, service modules (`../svc/<name>`)
     in the bundle, `awaiting_approval`, `approve`, config from the control
     repository with `approve-config`, `validate`; IaC binary versions
     downloaded with checksum verification (§9.2).
-14. Ambiguous outcomes: `needs_attention` for a resource created but not in
+15. Ambiguous outcomes: `needs_attention` for a resource created but not in
     state (with the import command), cleared by an approver's command;
     `unlock`; the start-count gap of a double crash (milestone 6).
-15. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
+16. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
     fork), the watermark against redelivered old commands, webhook redelivery.
-16. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
-17. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
+17. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
+18. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
     against the project `fixmate-r0`.
-18. Long-lived infrastructure roots (§14).
-19. Release pipeline (binaries, multi-arch image), documentation complete, the
+19. Long-lived infrastructure roots (§14).
+20. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
