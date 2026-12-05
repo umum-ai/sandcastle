@@ -882,7 +882,10 @@ impl FakeRegistry {
     /// The blob deletes landed so far, as logged.
     pub fn blob_deletes(&self) -> Vec<String> {
         let log = self.log.lock().unwrap();
-        log.iter().filter(|l| l.contains(" blob ")).cloned().collect()
+        log.iter()
+            .filter(|l| l.contains(" blob "))
+            .cloned()
+            .collect()
     }
 
     /// The repository of `inc`, as it is now.
@@ -935,7 +938,10 @@ impl FakeRegistry {
     }
 
     /// Waits as `call`'s trap says; `Err` when it is to fail.
-    fn wait(&self, call: Call) -> Result<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>, ()> {
+    fn wait(
+        &self,
+        call: Call,
+    ) -> Result<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>, ()> {
         Ok(match self.trapped(call) {
             Some(Trap::Fail) => return Err(()),
             Some(Trap::Delay(by)) => {
@@ -1042,8 +1048,8 @@ impl Registry for FakeRegistry {
             anyhow::bail!("{at} the registry {REGISTRY}: MANIFEST_UNKNOWN");
         }
         let artifact = self.files(inc, digest);
-        let artifact =
-            artifact.ok_or_else(|| anyhow::anyhow!("{at} the registry {REGISTRY}: BLOB_UNKNOWN"))?;
+        let artifact = artifact
+            .ok_or_else(|| anyhow::anyhow!("{at} the registry {REGISTRY}: BLOB_UNKNOWN"))?;
         for (path, bytes) in artifact {
             let file = dest.join(path);
             std::fs::create_dir_all(file.parent().unwrap())?;

@@ -839,11 +839,15 @@ async fn the_reconcile_command_reports_its_launch_when_a_later_part_of_its_pass_
     let pass = tokio::spawn(async move { sandcastle_server::reconcile(&ops).await });
     h.store.entered.notified().await;
     drop(discard);
+    let lines = pass.await.unwrap();
     assert_eq!(
-        pass.await.unwrap(),
-        [format!(
-            "demo seq 1: holder {dead} of start 1 is dead; launched start 2"
-        )]
+        lines[0],
+        format!("demo seq 1: holder {dead} of start 1 is dead; launched start 2")
+    );
+    // then only the removal of what destroyed aa built
+    assert!(
+        lines[1..].iter().all(|l| l.starts_with("removed ")),
+        "{lines:#?}"
     );
     let demo = h.executor.starts().into_iter().filter(|(n, _)| n == "demo");
     assert_eq!(demo.count(), 2);
