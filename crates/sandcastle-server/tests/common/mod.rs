@@ -129,9 +129,10 @@ impl FakeGitHub {
     /// Points `branch` of `demo/site` at the commit `sha`: a Dockerfile whose
     /// `assets` stage exports `public/`, the page `public/index.html`
     /// templated with `@STAGING@` and naming the branch, and
-    /// `public/site.css`.
+    /// `public/site.css`; the branch `broken` has no `public/`, so its asset
+    /// stage fails to build.
     pub fn set_site(&self, branch: &str, sha: &str) {
-        let tree = Tree::from([
+        let mut tree = Tree::from([
             (
                 "Dockerfile".into(),
                 ("FROM scratch AS assets\nCOPY public/ /\n".into(), false),
@@ -145,6 +146,9 @@ impl FakeGitHub {
                 ("h1 { color: teal }\n".into(), false),
             ),
         ]);
+        if branch == "broken" {
+            tree.retain(|path, _| !path.starts_with("public/"));
+        }
         self.set_commit("demo/site", branch, sha, tree);
     }
 
@@ -513,7 +517,8 @@ pub struct Built {
 /// it, as Cloud Build does. An `assets` build makes no image: it exports
 /// the context's `public/` into [`BuildRequest::exported`], each `@<ARG>@`
 /// replaced by that build arg's value (as the demo's asset stage templates
-/// its page), and gives that directory.
+/// its page), and gives that directory; without `public/` it fails, as the
+/// stage's `COPY public/ /` does.
 pub struct FakeBuilder {
     instance: String,
     clock: Arc<ManualClock>,
@@ -656,6 +661,16 @@ impl Builder for FakeBuilder {
         }
         if request.output == Output::Assets {
             self.attempts.lock().unwrap().remove(&attempt);
+            if !request.context.join("public").is_dir() {
+                return Err(ToolFailed {
+                    message: "buildx build failed".into(),
+                    output: format!(
+                        "{}#3 [assets 1/1] COPY public/ /\n#3 ERROR: failed to calculate checksum of ref: \"/public\": not found\n",
+                        Self::output(&built)
+                    ),
+                }
+                .into());
+            }
             let dest = request.exported();
             export(&request.context.join("public"), &dest, &request.args)?;
             return Ok(Logged {
@@ -1540,7 +1555,7 @@ impl Harness {
                 &sha(&format!("{repo}-{branch}")),
             );
         }
-        for branch in ["main", "second"] {
+        for branch in ["main", "second", "broken"] {
             github.set_site(branch, &sha(&format!("site-{branch}")));
         }
         let config = Config::from_yaml(&config.replace("{instance}", instance)).unwrap();
