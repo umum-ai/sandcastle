@@ -1874,6 +1874,55 @@ fn the_printed_refresh_command_prints_the_new_pair_or_the_error() {
     assert_eq!(run("").status.code(), Some(2));
 }
 
+/// SANDCASTLE_CLI, copied as printed and run from another directory, runs
+/// the stand's binary (SANDCASTLE_BIN) with its arguments, the stand's URL
+/// and its throwaway token directory (SANDCASTLE_CLI_TOKENS, in the stand's
+/// directory), each unless the caller exports another; it sets no
+/// SANDCASTLE_TOKEN, so one the caller exports reaches the CLI.
+#[test]
+fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_directory() {
+    let s = Stand::new();
+    let bin = s.dir().join("bin/sandcastle");
+    assert_eq!(printed(&s, "SANDCASTLE_BIN"), bin.display().to_string());
+    let tokens = s.dir().join("cli-tokens");
+    assert_eq!(
+        evaluated(&s, "SANDCASTLE_CLI_TOKENS"),
+        tokens.display().to_string()
+    );
+    s.bin(r#"printf '%s\n' "$0" "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}" "${SANDCASTLE_TOKEN-unset}""#);
+    let command = printed(&s, "SANDCASTLE_CLI");
+    let run = |env: &[(&str, &str)]| {
+        let out = Command::new("sh")
+            .args(["-c", &format!("{command} wait demo --seq '2 3'")])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let (bin, tokens) = (bin.display(), tokens.display());
+    assert_eq!(
+        run(&[]),
+        format!("{bin}\nwait\ndemo\n--seq\n2 3\nhttp://127.0.0.1:4242\n{tokens}\nunset\n")
+    );
+    let theirs = [
+        ("SANDCASTLE_URL", "https://elsewhere.test"),
+        ("SANDCASTLE_TOKEN_DIR", "/tmp/fresh"),
+        ("SANDCASTLE_TOKEN", "exported"),
+    ];
+    assert_eq!(
+        run(&theirs),
+        format!("{bin}\nwait\ndemo\n--seq\n2 3\nhttps://elsewhere.test\n/tmp/fresh\nexported\n")
+    );
+}
+
 /// The config names the App's client id and GitHub's web base, both the fake
 /// GitHub's, and the two pre-registered clients with the demo page as their
 /// redirect URI.
@@ -1980,6 +2029,9 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         "SANDCASTLE_CODE_VERIFIER",
         "SANDCASTLE_REDEEM",
         "SANDCASTLE_REFRESH",
+        "SANDCASTLE_CLI",
+        "SANDCASTLE_CLI_TOKENS",
+        "SANDCASTLE_BIN",
         "SANDCASTLE_DOCUMENT_CLIENT",
         "SANDCASTLE_DOCUMENT_AUTHORIZE_URL",
         "http://127.0.0.1:1/clients/demo.json",

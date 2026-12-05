@@ -244,7 +244,12 @@ stack_scripts() {
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
   done
-  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh}
+  # the CLI: the stand's binary, its URL and throwaway token directory unless
+  # the caller exports others; it does not source stack.env, whose
+  # SANDCASTLE_TOKEN would override a stored token
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)"\nexport SANDCASTLE_URL="${SANDCASTLE_URL:-$url}" SANDCASTLE_TOKEN_DIR="${SANDCASTLE_TOKEN_DIR:-%q}"\nexec %q "$@"\n' \
+    "$STACK_DIR/stack.env" "$STACK_DIR/cli-tokens" "$BIN" >"$STACK_DIR/cli"
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -256,7 +261,7 @@ stack_scripts() {
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
-STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh"
+STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli"
 
 # The values stack-up prints once the instance is ready (stdout, one
 # shell-quoted KEY=value per line, `eval`-able): the values in effect, and the
@@ -290,7 +295,10 @@ stack_env() { # serve-port github-url token registry
     SANDCASTLE_REGISTRY "$4" \
     SANDCASTLE_REGISTRY_CONTAINER "$REGISTRY_NAME" \
     SANDCASTLE_REGISTRY_GET "$(script_path registry-get)" \
-    SANDCASTLE_REGISTRY_BLOB "$(script_path registry-blob)"
+    SANDCASTLE_REGISTRY_BLOB "$(script_path registry-blob)" \
+    SANDCASTLE_BIN "$BIN" \
+    SANDCASTLE_CLI "$(script_path cli)" \
+    SANDCASTLE_CLI_TOKENS "$STACK_DIR/cli-tokens"
   # in single quotes, so the URL reads as it is between them (it has none)
   printf "SANDCASTLE_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier")"
   printf "SANDCASTLE_DOCUMENT_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier" "$(document_client "$2")")"

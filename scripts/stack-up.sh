@@ -65,7 +65,16 @@
 #   or manifest digest, sha256:<hex>: reads the registry's volume read-only
 #   and prints `<digest> stored <bytes>` and succeeds when its storage holds
 #   that digest's data, `<digest> not stored` and exits 1 when its data file
-#   is confirmed missing, and exits 3 when the storage could not be read)
+#   is confirmed missing, and exits 3 when the storage could not be read),
+#   SANDCASTLE_BIN (the stand's binary, which serve runs: the CLI too),
+#   SANDCASTLE_CLI (the path of a script, run as copied with a command of
+#   the CLI, e.g. "$SANDCASTLE_CLI" list: runs SANDCASTLE_BIN with
+#   SANDCASTLE_URL the stand's and SANDCASTLE_TOKEN_DIR the stand's
+#   throwaway token directory, each unless the caller exports another;
+#   SANDCASTLE_TOKEN, when exported, overrides the stored token, so unset
+#   it to use what login stored: docs/system/overview.md walks each command),
+#   SANDCASTLE_CLI_TOKENS (that token directory, under SANDCASTLE_DATA_DIR,
+#   empty until a login; it goes with the stand)
 # The byte count of the registry's blob data (all repositories' blobs and
 # manifests, stored once each), read from its volume:
 #   "$SANDCASTLE_DATA_DIR/bin/tools" docker run --rm \
