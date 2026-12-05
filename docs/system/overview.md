@@ -20,6 +20,22 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   the execution and released in its terminal write), which reads the journal
   between steps and converges the newest seq; older ones end superseded.
   Different stagings converge in parallel, at most `limits.stagings` live.
+- Callers of `/mcp` (later REST) authenticate with Sandcastle's own access
+  tokens only (PRD §11.2): signed JWTs of one hour on the injected clock,
+  whose issuer and audience are the instance's public URL (a key of the
+  config). A caller gets one by exchanging a GitHub token at `POST
+  /oauth/token` (RFC 8693 token exchange): the instance asks the configured
+  GitHub which account the token names and issues only to an account in
+  `allow`; the GitHub token serves only that question and is never stored,
+  logged or echoed. `allow` is checked again on every call, so removing an
+  account refuses its unexpired tokens. A missing or refused token gets 401
+  with a `WWW-Authenticate: Bearer` challenge pointing at the Protected
+  Resource Metadata (RFC 9728); the Authorization Server Metadata (RFC 8414)
+  names the token endpoint and the grant. The signing key is made at the
+  first start of `serve` and kept in the adapter's secret area (local: a file
+  of the data directory readable only by its owner), so tokens outlive a
+  restart. `/v1/health`, the metadata and the links to full output need no
+  token. The static tokens of the config are gone.
 - Nothing is shared between stagings. A staging's incarnation is its name from
   a create to the destroy that ends it, named by the name and the seq of that
   create (the journal keeps seqs through a destroy, so a name created again is
@@ -322,10 +338,14 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   and prints its address, a ready command that fetches an artifact by full
   reference and one that, given a blob digest, tells whether the registry's
   storage still holds its bytes; its header says how to see the size of
-  that storage's blob data in bytes. `stack-down` removes the registry,
+  that storage's blob data in bytes. It prints the instance URL (the
+  tokens' audience), a ready Sandcastle token of the allowed demo account,
+  the fake GitHub's tokens of an allowed and a not-allowed demo account, and
+  a ready command that exchanges a GitHub token for a fresh Sandcastle token.
+  `stack-down` removes the registry,
   any collector and the gate. When the stand exists and
   only `serve` died, `stack-up` starts `serve` again on the same address with
-  the same config and token, keeping the data, the registry's content, the
+  the same config and signing key, keeping the data, the registry's content, the
   running stagings and the earlier lines of `serve`'s log.
 - The `ci` script of `t3.json` runs fmt, clippy with warnings denied and the
   tests, within the budget of time; the GitHub workflow runs the same.
