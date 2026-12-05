@@ -254,7 +254,8 @@ stack_scripts() {
   mkdir -p "$STACK_DIR/bin"
   printf '#!/usr/bin/env bash\nexec env %s %q "$@"\n' "$(tool_env)" "$BIN" >"$RUN"
   printf '#!/usr/bin/env bash\nexec env %s "$@"\n' "$(tool_env)" >"$STACK_DIR/bin/tools"
-  printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
+  # only serve gets the approvers (serve_start), whatever the caller exports
+  printf '#!/usr/bin/env bash\nexec env -u %s %q reconcile --config %q\n' "$APPROVERS_VAR" "$RUN" "$STACK_DIR/config.yaml" \
     >"$STACK_DIR/reconcile"
   for action in github-stop github-start registry-get registry-blob exchange redeem refresh approver-login stack-change; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
@@ -301,7 +302,15 @@ stack_change() { # [ref]
     echo "stack-change: give a ref of $STACK_REPO under demo/repos/$STACK_REPO (default stack-comment, or main): '$ref'" >&2
     return 2
   fi
-  printf '%s %s\n' "$STACK_REPO" "$ref" >"$DEFAULT_BRANCHES.partial" && mv "$DEFAULT_BRANCHES.partial" "$DEFAULT_BRANCHES"
+  # a temporary file of its own beside the file, renamed over it (never into a
+  # directory of that name): success is said only once the file names $ref
+  local tmp
+  tmp="$(mktemp "$DEFAULT_BRANCHES.XXXXXX")" || { echo "stack-change: cannot write beside $DEFAULT_BRANCHES" >&2; return 1; }
+  if ! { printf '%s %s\n' "$STACK_REPO" "$ref" >"$tmp" && mv -fT "$tmp" "$DEFAULT_BRANCHES"; }; then
+    rm -f "$tmp"
+    echo "stack-change: could not replace $DEFAULT_BRANCHES; the default branch is unchanged" >&2
+    return 1
+  fi
   echo "stack-change: the default branch of $STACK_REPO is $ref; the next create or update resolves the stack to it" >&2
 }
 

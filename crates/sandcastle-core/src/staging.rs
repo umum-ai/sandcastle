@@ -127,12 +127,33 @@ impl Component {
     pub fn at(github: &crate::config::GitHub, repo: &str, sha: &str, path: &str) -> Self {
         let web = github.web.as_deref().unwrap_or(&github.url);
         let path = path.trim_matches('/');
+        // each segment percent-encoded (a `#` or `?` of a directory's name
+        // stays in the path); `.` and empty ones dropped, so the repository's
+        // root links to `/tree/<sha>`
+        let segments: String = path
+            .split('/')
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(|s| format!("/{}", encode_segment(s)))
+            .collect();
         Self {
             repo: repo.to_owned(),
             path: path.to_owned(),
-            diff_url: format!("{}/{repo}/tree/{sha}/{path}", web.trim_end_matches('/')),
+            diff_url: format!("{}/{repo}/tree/{sha}{segments}", web.trim_end_matches('/')),
         }
     }
+}
+
+/// `segment` with every byte but RFC 3986's unreserved ones as `%XX`.
+fn encode_segment(segment: &str) -> String {
+    segment
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                (b as char).to_string()
+            }
+            b => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// What `approve` answers: the approval it accepted (its components now

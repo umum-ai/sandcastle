@@ -586,10 +586,12 @@ fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and
         r#"echo "listening on ${*: -1}"; exec sleep 60"#
     ));
     let (code, _, err) =
-        s.up("export DOCKER_HOST=unix:///restarting.sock; ready() { alive serve; }; restart_serve");
+        s.up("export DOCKER_HOST=unix:///restarting.sock SANDCASTLE_APPROVERS=caller; ready() { alive serve; }; restart_serve");
     assert_eq!(code, 0, "{err}");
-    let (code, _, err) =
-        s.up(r#"cd /; export DOCKER_HOST=unix:///caller.sock; eval "$SANDCASTLE_RECONCILE""#);
+    // a caller's approvers reach neither serve nor reconcile
+    let (code, _, err) = s.up(
+        r#"cd /; export DOCKER_HOST=unix:///caller.sock SANDCASTLE_APPROVERS=caller; eval "$SANDCASTLE_RECONCILE""#,
+    );
     assert_eq!(code, 0, "{err}");
     let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
     let config = s.dir().join("config.yaml");
@@ -2071,6 +2073,24 @@ fn the_printed_stack_change_switches_demo_infras_default_branch() {
     );
     assert_eq!(run("main"), Some(0));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "demo/infra main\n");
+    // a leftover of a fixed temporary name does not stop it
+    std::fs::create_dir(s.dir().join("default-branches.partial")).unwrap();
+    assert_eq!(run(""), Some(0));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "demo/infra stack-comment\n"
+    );
+    // a file it cannot replace fails it, leaving no temporary file
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("x")).unwrap();
+    assert_eq!(run("main"), Some(1));
+    assert!(file.join("x").is_dir());
+    let left: Vec<_> = std::fs::read_dir(s.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("default-branches."))
+        .collect();
+    assert_eq!(left, ["default-branches.partial"]);
 }
 
 /// The config names the App's client id and GitHub's web base, both the fake

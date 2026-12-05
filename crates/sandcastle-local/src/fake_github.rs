@@ -387,6 +387,8 @@ pub fn router_with_app(repos: Repos, app: Option<App>) -> Router {
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
         .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
+        .route("/{owner}/{repo}/tree/{reference}", get(tree_root))
+        .route("/{owner}/{repo}/tree/{reference}/", get(tree_root))
         .route("/{owner}/{repo}/tree/{reference}/{*path}", get(tree))
         .route(
             "/codeload/{owner}/{repo}/legacy.tar.gz/{reference}",
@@ -701,14 +703,29 @@ async fn tree(
     State(repos): State<Arc<Repos>>,
     UrlPath((owner, repo, reference, path)): UrlPath<(String, String, String, String)>,
 ) -> Response {
+    tree_page(&repos, &owner, &repo, &reference, &path)
+}
+
+/// The repository's root: every file of the commit.
+async fn tree_root(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, reference)): RepoRef,
+) -> Response {
+    tree_page(&repos, &owner, &repo, &reference, "")
+}
+
+fn tree_page(repos: &Repos, owner: &str, repo: &str, reference: &str, path: &str) -> Response {
     let full_name = format!("{owner}/{repo}");
     if !repos.repos.contains_key(&full_name) {
         return not_found("Not Found");
     }
-    let Some(b) = repos.find(&full_name, &reference) else {
+    let Some(b) = repos.find(&full_name, reference) else {
         return not_found("Not Found");
     };
-    let dir = format!("{}/", path.trim_end_matches('/'));
+    let dir = match path.trim_matches('/') {
+        "" => String::new(),
+        p => format!("{p}/"),
+    };
     let files: String = b
         .files
         .iter()
@@ -1187,6 +1204,40 @@ mod tests {
         assert!(
             page.contains("<h2>main.tf</h2><pre># The demo stack"),
             "{page}"
+        );
+        // a directory named with reserved characters, and the repository's
+        // root (a stack at `.`), are pages of their own files
+        let dir = tempfile::tempdir().unwrap();
+        let branch = dir.path().join("o/r/main");
+        for (path, text) in [("stack/a.tf", "plain"), ("stack#prod/b.tf", "prod")] {
+            fs::create_dir_all(branch.join(path).parent().unwrap()).unwrap();
+            fs::write(branch.join(path), text).unwrap();
+        }
+        let repos = Repos::load(dir.path()).unwrap();
+        let sha = repos.resolve("o/r", "main").unwrap();
+        let app = router(repos);
+        let page_of = |path: &'static str| {
+            let url = sandcastle_core::staging::Component::at(&github, "o/r", &sha, path).diff_url;
+            let app = app.clone();
+            async move {
+                let (status, page) = get_from(app, url.strip_prefix("http://gh").unwrap()).await;
+                assert_eq!(status, StatusCode::OK, "{url}");
+                (url, String::from_utf8(page).unwrap())
+            }
+        };
+        let (url, page) = page_of("stack#prod").await;
+        assert!(url.ends_with(&format!("/tree/{sha}/stack%23prod")), "{url}");
+        assert!(page.contains("<h2>b.tf</h2><pre>prod"), "{page}");
+        assert!(!page.contains("a.tf"), "{page}");
+        let (url, page) = page_of(".").await;
+        assert!(url.ends_with(&format!("/tree/{sha}")), "{url}");
+        assert!(page.contains("<h2>stack/a.tf</h2>"), "{page}");
+        assert!(page.contains("<h2>stack#prod/b.tf</h2>"), "{page}");
+        let (status, _) = get_from(app.clone(), &format!("/o/r/tree/{sha}/")).await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "the root as a browser normalizes it"
         );
         for missing in [
             format!("/demo/infra/tree/{main}/nope"),
