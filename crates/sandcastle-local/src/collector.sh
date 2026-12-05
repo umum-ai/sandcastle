@@ -26,15 +26,20 @@ check | delete) ;;
   exit 2
   ;;
 esac
-links=$(mktemp) && errs=$(mktemp) || exit 1
-trap 'rm -f "$links" "$errs"' EXIT
+paths=$(mktemp) && links=$(mktemp) && errs=$(mktemp) || exit 1
+trap 'rm -f "$paths" "$links" "$errs"' EXIT
 why=
 if [ ! -d "$root" ]; then
   why="no storage at $root"
 elif [ -e "$root/repositories" ]; then
-  # awk ends each link's content with a newline, as the registry writes none
   find "$root/repositories" -type f -name link \( -path '*/_layers/*' -o -path '*/_manifests/*' \) \
-    -exec awk 1 {} + >"$links" 2>"$errs" || why="the link scan failed: $(head -n 1 "$errs")"
+    >"$paths" 2>"$errs" || why="the link scan failed: $(head -n 1 "$errs")"
+  # each link's content, a digest, on a line of its own (the registry
+  # writes none after it); a link that cannot be read fails the scan
+  while [ -z "$why" ] && IFS= read -r path; do
+    { cat -- "$path" && echo; } >>"$links" 2>"$errs" ||
+      why="the link scan failed: $(head -n 1 "$errs")"
+  done <"$paths"
 fi
 for d; do
   hex=${d#sha256:}

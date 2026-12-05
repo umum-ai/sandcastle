@@ -208,27 +208,30 @@ fn a_failed_link_scan_is_unresolved_for_every_digest_and_deletes_nothing() {
     let s = Storage::new();
     let owned = digest("owned");
     s.dir("sandcastle/epic-a-i/aa-1", "_layers", &owned, false);
+    s.layer("qa/blob", &digest("other"));
     s.store(&owned, 10);
-    let tools = tempfile::tempdir().unwrap();
-    let find = tools.path().join("find");
-    std::fs::write(
-        &find,
-        "#!/bin/sh\necho \"find: '$1/x': Permission denied\" >&2\nexit 1\n",
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&find, std::fs::Permissions::from_mode(0o755)).unwrap();
     let malformed = "sha256:XYZ".to_owned();
+    // the directories cannot be listed, or a link cannot be read (as root
+    // every file reads: the tool fails instead)
+    for (tool, says) in [("find", "find:"), ("cat", "cat:")] {
+        let tools = tempfile::tempdir().unwrap();
+        let fails = tools.path().join(tool);
+        let script = format!("#!/bin/sh\necho \"{tool}: '$1': Permission denied\" >&2\nexit 1\n");
+        std::fs::write(&fails, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fails, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    let out = s.collect("delete", &[&owned, &malformed], Some(tools.path()));
-    let scan = scan(&out).unwrap();
-    assert!(scan.unlinked.is_empty() && scan.linked.is_empty(), "{out}");
-    assert!(
-        scan.unresolved[&owned].starts_with("the link scan failed: find:"),
-        "{out}"
-    );
-    assert_eq!(scan.unresolved[&malformed], "not a sha256 digest");
-    assert!(s.data(&owned).exists());
+        let out = s.collect("delete", &[&owned, &malformed], Some(tools.path()));
+        let scan = scan(&out).unwrap();
+        assert!(scan.unlinked.is_empty() && scan.linked.is_empty(), "{out}");
+        let why = &scan.unresolved[&owned];
+        assert!(
+            why.starts_with(&format!("the link scan failed: {says}")),
+            "{out}"
+        );
+        assert_eq!(scan.unresolved[&malformed], "not a sha256 digest");
+        assert!(s.data(&owned).exists());
+    }
 }
 
 /// Answers each docker command with the next scripted output, recording it.
