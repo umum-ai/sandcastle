@@ -89,7 +89,9 @@ fn the_cleanup_of_one_id_selects_none_of_another() {
 fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
     let mut bash = Command::new("bash");
     bash.arg("-c")
-        .arg("source scripts/stack-lib.sh; check_limits && stack_config tok http://gh host")
+        .arg(
+            "source scripts/stack-lib.sh; check_limits && stack_config tok http://gh host reg:5000",
+        )
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", "/state")
         .env("EPIC_ID", "epic-a")
@@ -112,7 +114,9 @@ fn the_config_holds_the_two_services_and_the_limits() {
     let c = config(&[]);
     assert_eq!(c.services.keys().collect::<Vec<_>>(), ["hello", "web"]);
     assert_eq!(c.repos, ["demo/infra", "demo/hello", "demo/web"]);
-    assert_eq!(c.cloud.local.unwrap().instance, "epic-a");
+    let local = c.cloud.local.unwrap();
+    assert_eq!(local.instance, "epic-a");
+    assert_eq!(local.registry.as_deref(), Some("reg:5000"));
     assert_eq!(c.limits.ttl, Duration::from_secs(72 * 3600));
     assert_eq!(c.limits.expiry_interval, Duration::from_secs(300));
     assert_eq!(c.limits.stagings, 6);
@@ -160,18 +164,20 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
         assert!(out.status.success(), "{line}: {stderr}");
         String::from_utf8(out.stdout).unwrap()
     };
-    let config = in_entry("stack_config tok http://gh host");
+    let config = in_entry("stack_config tok http://gh host reg:5000");
     let c = sandcastle_core::config::Config::from_yaml(&config).unwrap();
     assert_eq!(c.limits.ttl, std::time::Duration::from_secs(120));
     assert_eq!(c.limits.expiry_interval, std::time::Duration::from_secs(30));
     assert_eq!(c.limits.stagings, 3);
-    let printed = in_entry("stack_env 8080 http://gh tok");
+    let printed = in_entry("stack_env 8080 http://gh tok reg:5000");
     for line in [
         "SANDCASTLE_TTL=2m",
         "SANDCASTLE_EXPIRY_INTERVAL=30s",
         "SANDCASTLE_STAGINGS=3",
         "SANDCASTLE_MCP_URL=http://127.0.0.1:8080/mcp",
         "SANDCASTLE_TOKEN=tok",
+        "SANDCASTLE_REGISTRY=reg:5000",
+        "SANDCASTLE_REGISTRY_CONTAINER=sandcastle-registry-default",
     ] {
         assert!(printed.lines().any(|l| l == line), "{line} in {printed}");
     }
@@ -181,7 +187,7 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
 #[test]
 fn stack_up_prints_the_limits_in_effect() {
     let printed = |env: &str| {
-        let script = "source scripts/stack-lib.sh; check_limits && stack_env 1 gh tok";
+        let script = "source scripts/stack-lib.sh; check_limits && stack_env 1 gh tok reg:5000";
         lib(Some("a"), &format!("{env} bash -c '{script}'")).1
     };
     let defaults = printed("");
@@ -231,7 +237,8 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
         "{\"currentContext\":\"x\"}",
     )
     .unwrap();
-    let script = format!("source {ROOT}/scripts/stack-lib.sh\nstack_scripts\nstack_env 1 gh tok");
+    let script =
+        format!("source {ROOT}/scripts/stack-lib.sh\nstack_scripts\nstack_env 1 gh tok reg:5000");
     let out = Command::new("bash")
         .args(["-c", &script])
         .current_dir(&launch)
@@ -367,7 +374,7 @@ impl Stand {
         }
         std::fs::write(dir.join("config.yaml"), "version: 1\n").unwrap();
         let (code, _, err) = stand.lib(
-            r#"stack_scripts && stack_env 4242 http://127.0.0.1:1 tok >"$STACK_DIR/stack.env""#,
+            r#"stack_scripts && stack_env 4242 http://127.0.0.1:1 tok 127.0.0.1:4243 >"$STACK_DIR/stack.env""#,
         );
         assert_eq!(code, 0, "{err}");
         stand
@@ -519,6 +526,9 @@ fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and
     let mut s = Stand::new();
     let (code, _, err) = s.lib(r#"DOCKER_HOST=unix:///saved.sock stack_scripts"#);
     assert_eq!(code, 0, "{err}");
+    // what the serve that died logged, its port line among it
+    let log = s.dir().join("logs/serve.log");
+    std::fs::write(&log, "listening on 127.0.0.1:4242\nremoved image x\n").unwrap();
     s.spawn("github", "exec sleep 60");
     s.bin(concat!(
         r#"printf '%s\n' "${DOCKER_HOST-unset}" "$@" >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
@@ -547,6 +557,14 @@ fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and
     assert_eq!(
         ran("reconcile").unwrap().lines().collect::<Vec<_>>(),
         ["unix:///saved.sock", "reconcile", "--config", config]
+    );
+    // the restart appends to serve's log: the earlier lines stay
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        log.starts_with(
+            "listening on 127.0.0.1:4242\nremoved image x\nlistening on 127.0.0.1:4242\n"
+        ),
+        "{log}"
     );
     // stack-down finds the new serve among the groups it stops
     assert!(s.alive("serve"));
@@ -651,4 +669,116 @@ fn the_printed_github_stop_and_start_restart_the_fake_github_on_its_address_keep
     let id = std::fs::read_to_string(s.dir().join("github.id")).unwrap();
     let pids = std::fs::read_to_string(s.dir().join("pids")).unwrap();
     assert!(pids.ends_with(&id), "{id} in {pids}");
+}
+
+/// A registry double serving the OCI Distribution API's `GET
+/// /v2/<name>/manifests/<digest>`: 200 with the manifest for the one it
+/// holds, 404 for any other. Answers `n` requests, recording each request
+/// line, then ends.
+fn registry_double(holds: &'static str, n: usize) -> (u16, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for _ in 0..n {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(conn.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let first = first.trim_end().to_owned();
+            let path = format!("GET /v2/{holds} HTTP/1.1").replace('@', "/manifests/");
+            let (status, body) = if first == path {
+                (
+                    "200 OK",
+                    r#"{"mediaType":"application/vnd.oci.image.manifest.v1+json"}"#,
+                )
+            } else {
+                (
+                    "404 Not Found",
+                    r#"{"errors":[{"code":"MANIFEST_UNKNOWN"}]}"#,
+                )
+            };
+            write!(
+                conn,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            seen.push(first);
+        }
+        seen
+    });
+    (port, served)
+}
+
+/// SANDCASTLE_REGISTRY_GET, copied as printed and run from another directory
+/// with a bare environment, asks the stand's registry for the manifest of the
+/// full reference an event names (the registry's address, the repository and
+/// the digest): it prints the manifest and succeeds when the registry has it,
+/// fails naming the status when not, and refuses a reference that is not one.
+#[test]
+fn the_printed_registry_get_asks_the_stands_registry_for_a_reference() {
+    const DIGEST: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let held: &'static str = Box::leak(format!("sandcastle/assets@{DIGEST}").into_boxed_str());
+    let (port, served) = registry_double(held, 2);
+    let s = Stand::new();
+    let registry = format!("127.0.0.1:{port}");
+    let (code, _, err) = s.lib(&format!(
+        r#"stack_env 4242 http://127.0.0.1:1 tok {registry} >"$STACK_DIR/stack.env""#
+    ));
+    assert_eq!(code, 0, "{err}");
+    let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
+    let copied = env
+        .lines()
+        .find_map(|l| l.strip_prefix("SANDCASTLE_REGISTRY_GET="))
+        .unwrap()
+        .to_owned();
+    let run = |reference: &str| {
+        let out = Command::new("sh")
+            .args(["-c", &format!("{copied} {reference}")])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (
+            out.status.code().unwrap(),
+            text(out.stdout),
+            text(out.stderr),
+        )
+    };
+
+    let (code, out, err) = run(&format!("{registry}/{held}"));
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("application/vnd.oci.image.manifest.v1+json"),
+        "{out}"
+    );
+    let other = format!("{registry}/sandcastle/assets@sha256:{}", "b".repeat(64));
+    let (code, _, err) = run(&other);
+    assert_eq!(code, 1);
+    assert!(err.contains("404"), "{err}");
+    assert_eq!(
+        served.join().unwrap(),
+        [
+            format!("GET /v2/sandcastle/assets/manifests/{DIGEST} HTTP/1.1"),
+            format!(
+                "GET /v2/sandcastle/assets/manifests/sha256:{} HTTP/1.1",
+                "b".repeat(64)
+            ),
+        ]
+    );
+    for bad in [
+        "sandcastle/assets",
+        "sandcastle/assets:latest",
+        "x@sha256:abc",
+    ] {
+        assert_eq!(run(bad).0, 2, "{bad}");
+    }
 }

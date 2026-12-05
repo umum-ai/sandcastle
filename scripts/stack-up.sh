@@ -16,13 +16,24 @@
 #   under TMPDIR where the stand's directory would need it),
 #   SANDCASTLE_GITHUB_STOP, SANDCASTLE_GITHUB_START (paths of scripts, run as
 #   copied: stop the fake GitHub alone, and start it again on the same address
-#   serving the same refs; serve, the data and the running stagings stay)
+#   serving the same refs; serve, the data and the running stagings stay),
+#   SANDCASTLE_REGISTRY (host:port of the stand's OCI registry, plain HTTP,
+#   no authentication; config.yaml's cloud.local.registry),
+#   SANDCASTLE_REGISTRY_CONTAINER (its container: `docker stop` it to make the
+#   registry fail; `docker start` or stack-up starts it again on its address),
+#   SANDCASTLE_REGISTRY_GET (the path of a script, run as copied with the full
+#   reference an event names, <registry>/<repository>@sha256:<digest>: prints
+#   the artifact's manifest and succeeds when the registry has it)
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs;
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
 # limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
 # SANDCASTLE_STAGINGS sets limits.stagings (a positive number; unset: 6).
 # The `stack-up` entry of t3.json runs it with 2m, 30s and 3.
-# Running it again for a live instance prints the same values; when only its
+# The registry's content is on a volume: it lives as long as the stand, through
+# restarts of serve and of the registry's container. serve's log
+# (logs/serve.log under SANDCASTLE_DATA_DIR) is appended to, never overwritten.
+# Running it again for a live instance prints the same values (starting the
+# registry's container again when it was stopped); when only its
 # serve died, it starts serve again on the same address with the same config,
 # token and tool environment (the saved bin/run's), keeping the data, the fake
 # GitHub and the running executions; when only the fake GitHub is gone (as
@@ -42,17 +53,18 @@ anchor_tools
 if [[ -f "$STACK_DIR/stack.env" ]]; then
   source "$STACK_DIR/stack.env"
   deadline=$((SECONDS + 10))
-  case "$(stand_plan)" in
-    print)
-      cat "$STACK_DIR/stack.env"
-      exit 0
-      ;;
-    restore)
-      restore
-      cat "$STACK_DIR/stack.env"
-      exit 0
-      ;;
-  esac
+  plan="$(stand_plan)"
+  if [[ "$plan" != rebuild ]]; then
+    [[ -n "$(registry_up "${SANDCASTLE_REGISTRY##*:}")" ]] || fail "the registry of $EPIC_ID did not start"
+    [[ "$plan" == print ]] || restore
+    deadline=$((SECONDS + 60))
+    until http_ok "$SANDCASTLE_REGISTRY" "" get /v2/; do
+      ((SECONDS < deadline)) || fail "the registry $SANDCASTLE_REGISTRY did not answer in 60s"
+      pause
+    done
+    cat "$STACK_DIR/stack.env"
+    exit 0
+  fi
   echo "stack-up: $EPIC_ID left over and not answering; removing it first" >&2
 fi
 [[ -d "$STACK_DIR" ]] && "$ROOT/scripts/stack-down.sh" >&2
@@ -77,16 +89,19 @@ deadline=$((SECONDS + 60))
 TEARDOWN=1 # a failed start removes what it started
 GITHUB_PORT="$(start github 127.0.0.1:0 "$BIN" fake-github --repos "$ROOT/demo/repos")"
 GITHUB_URL="http://127.0.0.1:$GITHUB_PORT"
+REGISTRY_PORT="$(registry_up)"
+[[ -n "$REGISTRY_PORT" ]] || fail "the registry of $EPIC_ID did not start"
+REGISTRY="$PUBLISH_HOST:$REGISTRY_PORT"
 
-stack_config "$TOKEN" "$GITHUB_URL" "$PUBLISH_HOST" >"$STACK_DIR/config.yaml"
+stack_config "$TOKEN" "$GITHUB_URL" "$PUBLISH_HOST" "$REGISTRY" >"$STACK_DIR/config.yaml"
 SERVE_PORT="$(start serve 127.0.0.1:0 "$BIN" serve --config "$STACK_DIR/config.yaml")"
 
-until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN"; do
+until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN" && http_ok "$REGISTRY" "" get /v2/; do
   while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"
   ((SECONDS < deadline)) || fail "$EPIC_ID did not become ready in 60s"
   pause
 done
 
 stack_scripts
-stack_env "$SERVE_PORT" "$GITHUB_URL" "$TOKEN" >"$STACK_DIR/stack.env"
+stack_env "$SERVE_PORT" "$GITHUB_URL" "$TOKEN" "$REGISTRY" >"$STACK_DIR/stack.env"
 cat "$STACK_DIR/stack.env"

@@ -57,3 +57,25 @@ resolve its refs). Starting it again binds the same address
 resolve to the same SHAs. Running `stack-up` again while the fake GitHub is
 stopped restores it the same way (as it restarts a `serve` that died), and
 prints the same values.
+
+## The stand's registry
+
+Asset bundles go to the stand's OCI registry: one container per `EPIC_ID`
+(`SANDCASTLE_REGISTRY_CONTAINER`, image `registry:3.0.0`), labelled with the
+instance, its data on a volume of the same name and label. `stack-up` prints
+its address (`SANDCASTLE_REGISTRY`, `host:port`, plain HTTP, no
+authentication; `serve` and every execution read it from `config.yaml`'s
+`cloud.local.registry`) and a script that asks it for an artifact by the full
+reference an event names:
+
+```sh
+"$SANDCASTLE_REGISTRY_GET" "$SANDCASTLE_REGISTRY/<repository>@sha256:<digest>"
+# prints the artifact's manifest and exits 0 when the registry has it; 1 naming the status when not
+```
+
+Its content lives as long as the stand: through restarts of `serve` and of
+the container. `docker stop "$SANDCASTLE_REGISTRY_CONTAINER"` makes pushes
+and pulls fail; `docker start` (or `stack-up`) starts it again on the same
+address. `stack-down` removes the container and its volume. `serve`'s log
+(`$SANDCASTLE_DATA_DIR/logs/serve.log`) is appended to when the stand
+restarts `serve`: the earlier lines stay.

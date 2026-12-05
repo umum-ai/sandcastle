@@ -99,6 +99,11 @@ pub struct LocalCloud {
     pub instance: String,
     /// Directory the local adapter owns: store, sources, IaC state.
     pub data: String,
+    /// `host:port` of the instance's OCI registry (the `Registry` of PRD §8),
+    /// spoken to over plain HTTP with no authentication: asset bundles are
+    /// pushed to and pulled from it. `stack-up` starts one per `EPIC_ID`.
+    #[serde(default)]
+    pub registry: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

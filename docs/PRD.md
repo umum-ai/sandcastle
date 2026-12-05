@@ -573,7 +573,11 @@ escapes), and the stack contract offline.
   they create is keyed by `EPIC_ID` when set (ports, data directory), so two
   stacks run side by side. `stack-up` prints the REST and MCP URLs, a ready
   test token for an allowed account and one for an approver, and the fake
-  GitHub's URL for posting comments.
+  GitHub's URL for posting comments. It also starts the instance's registry
+  (a local OCI registry container, plain HTTP, its data on a volume labelled
+  with the instance) and prints its address and a ready command that asks it
+  for an artifact by the full reference the events name; `stack-down`
+  removes both.
 
 ## 14. Long-lived infrastructure roots (replaces Digger)
 

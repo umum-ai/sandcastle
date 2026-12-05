@@ -48,13 +48,14 @@ check_limits() {
 q() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; printf '"%s"' "${s//$'\t'/\\t}"; }
 
 # The config.yaml of this instance (stdout): the two-service demo project
-# served by the fake GitHub, keyed by EPIC_ID, with the limits above.
-stack_config() { # token github-url publish-host
+# served by the fake GitHub, keyed by EPIC_ID, with the limits above and the
+# address of the stand's registry (registry_up).
+stack_config() { # token github-url publish-host registry
   cat <<YAML
 version: 1
 cloud:
   adapter: local
-  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data")}
+  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$4")}
 iac: {binary: tofu, version: 1.13.11}
 allow: [demo-agent]
 tokens: {demo-agent: $(q "$1")}
@@ -123,7 +124,8 @@ tool_env() {
 # - reconcile: one reconciler pass of that binary against config.yaml;
 # - github-stop, github-start: stop the fake GitHub, and start it again on the
 #   address stack.env records, serving the same demo/repos (so the same refs
-#   at the same SHAs); serve, data/ and the running stagings stay.
+#   at the same SHAs); serve, data/ and the running stagings stay;
+# - registry-get: registry_get of its one argument against the stand's registry.
 # Each is printed as a path that needs no quoting, so that it also runs as
 # `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
 # directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
@@ -142,13 +144,13 @@ stack_scripts() {
   printf '#!/usr/bin/env bash\nexec env %s %q "$@"\n' "$(tool_env)" "$BIN" >"$RUN"
   printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
     >"$STACK_DIR/reconcile"
-  for action in stop start; do
-    printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\ngithub_%s\n' \
-      "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "$action" \
-      >"$STACK_DIR/github-$action"
+  for action in github-stop github-start registry-get; do
+    printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
+      "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
+      >"$STACK_DIR/$action"
   done
-  chmod u+x "$RUN" "$STACK_DIR/reconcile" "$STACK_DIR"/github-{stop,start}
-  for name in reconcile github-stop github-start; do
+  chmod u+x "$RUN" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get}
+  for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
     mkdir -p -m 700 "${link%/*}"
@@ -158,10 +160,13 @@ stack_scripts() {
   done
 }
 
+# The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
+STAND_SCRIPTS="reconcile github-stop github-start registry-get"
+
 # The values stack-up prints once the instance is ready (stdout, one
 # shell-quoted KEY=value per line, `eval`-able): the values in effect, and the
 # paths of the stand's scripts (stack_scripts).
-stack_env() { # serve-port github-url token
+stack_env() { # serve-port github-url token registry
   printf '%s=%q\n' \
     SANDCASTLE_EPIC_ID "$EPIC_ID" \
     SANDCASTLE_MCP_URL "http://127.0.0.1:$1/mcp" \
@@ -174,15 +179,20 @@ stack_env() { # serve-port github-url token
     SANDCASTLE_STAGINGS "$STAGINGS" \
     SANDCASTLE_RECONCILE "$(script_path reconcile)" \
     SANDCASTLE_GITHUB_STOP "$(script_path github-stop)" \
-    SANDCASTLE_GITHUB_START "$(script_path github-start)"
+    SANDCASTLE_GITHUB_START "$(script_path github-start)" \
+    SANDCASTLE_REGISTRY "$4" \
+    SANDCASTLE_REGISTRY_CONTAINER "$REGISTRY_NAME" \
+    SANDCASTLE_REGISTRY_GET "$(script_path registry-get)"
 }
 # HTTP over bash's /dev/tcp: no client to install, and the token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,
 # its body holds it (an empty needle: any body); gives up at the deadline.
-http_ok() { # port needle request-command...
-  local left=$((deadline - SECONDS)) line code
+# A bare port is one on 127.0.0.1.
+http_ok() { # port|host:port needle request-command...
+  local left=$((deadline - SECONDS)) line code at="$1"
   ((left > 0)) || return 1
-  { exec 3<>"/dev/tcp/127.0.0.1/$1"; } 2>/dev/null || return 1
+  [[ "$at" == *:* ]] || at="127.0.0.1:$at"
+  { exec 3<>"/dev/tcp/${at%:*}/${at##*:}"; } 2>/dev/null || return 1
   "${@:3}" >&3
   read -r -t "$left" _ code _ <&3 || code=""
   if [[ "$code" == 200 && -n "$2" ]]; then
@@ -207,6 +217,76 @@ ready() { # github-port serve-port token
 }
 port_of() { local p="${1#http://127.0.0.1:}"; echo "${p%%/*}"; }
 
+# The stand's OCI registry (PRD §8 `Registry`): one container of the image
+# below per EPIC_ID, labelled with the instance, its data on a volume of the
+# same name and label (no anonymous volume, no host directory), so that its
+# content lives as long as the stand, through restarts of serve and of the
+# container. It publishes its port on 127.0.0.1 of the daemon's host, reached
+# as PUBLISH_HOST:<port> (like a staging's URLs) over plain HTTP, no
+# authentication; deleting is enabled for the sweeper. stack-down removes the
+# container and the volume with the instance's other labelled objects.
+REGISTRY_NAME="sandcastle-registry-$EPIC_ID"
+REGISTRY_IMAGE=registry:3.0.0
+registry_run() { # host-port, empty: one the daemon picks
+  docker run -d --name "$REGISTRY_NAME" --label "$INSTANCE_LABEL" \
+    -e REGISTRY_STORAGE_DELETE_ENABLED=true \
+    -v "$REGISTRY_NAME:/var/lib/registry" -p "127.0.0.1:$1:5000" "$REGISTRY_IMAGE" >/dev/null
+}
+registry_port() { docker port "$REGISTRY_NAME" 5000/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p' | head -n 1; }
+
+# Runs the stand's registry, on <port> when given, and prints its port: a
+# stopped one is started again (on the port it was created with), a missing
+# one created anew on the same volume. A fresh one gets a port the daemon
+# picks, then is created again bound to it, so that a `docker start` after a
+# `docker stop` keeps the address config.yaml holds.
+registry_up() { # [port]
+  local port="${1:-}"
+  case "$(docker inspect -f '{{.State.Running}}' "$REGISTRY_NAME" 2>/dev/null)" in
+    true) ;;
+    false) docker start "$REGISTRY_NAME" >/dev/null ;;
+    *)
+      docker volume create --label "$INSTANCE_LABEL" "$REGISTRY_NAME" >/dev/null
+      registry_run "$port"
+      if [[ -z "$port" ]]; then
+        port="$(registry_port)"
+        docker rm -f "$REGISTRY_NAME" >/dev/null
+        registry_run "$port"
+      fi
+      ;;
+  esac
+  registry_port
+}
+
+# Asks the stand's registry for the manifest of <reference>, the full
+# reference the events name ([<registry>/]<repository>@<digest>): prints the
+# manifest and succeeds when the registry has it; fails naming the status (or
+# that the registry does not answer) when not, 2 for a malformed reference.
+registry_get() { # reference
+  local ref="${1#"$SANDCASTLE_REGISTRY"/}" code line
+  if [[ ! "$ref" =~ ^[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]]; then
+    echo "registry-get: give the reference as the events name it, <registry>/<repository>@sha256:<digest>: '$1'" >&2
+    return 2
+  fi
+  { exec 3<>"/dev/tcp/${SANDCASTLE_REGISTRY%:*}/${SANDCASTLE_REGISTRY##*:}"; } 2>/dev/null || {
+    echo "registry-get: the registry $SANDCASTLE_REGISTRY does not answer" >&2
+    return 1
+  }
+  printf 'GET /v2/%s/manifests/%s HTTP/1.1\r\nHost: %s\r\nAccept: %s\r\nConnection: close\r\n\r\n' \
+    "${ref%@*}" "${ref#*@}" "$SANDCASTLE_REGISTRY" \
+    "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" >&3
+  read -r -t 10 _ code _ <&3 || code=""
+  while IFS= read -r -t 10 line <&3 && [[ -n "${line%$'\r'}" ]]; do :; done
+  if [[ "$code" == 200 ]]; then
+    cat <&3
+    echo
+  fi
+  exec 3<&-
+  [[ "$code" == 200 ]] || {
+    echo "registry-get: ${code:-no answer} from $SANDCASTLE_REGISTRY for $ref" >&2
+    return 1
+  }
+}
+
 
 # Ends stack-up with $1 and the last lines of the logs. With TEARDOWN set (a
 # fresh start sets it), stack-down removes what was started; else (a restart of
@@ -222,17 +302,20 @@ fail() {
 # Starts `command... --listen <address>` as the leader of its own process group
 # (job control), so stack-down can end it with every child it starts (converge,
 # tofu, buildx), and records "<pid> <start>" in <name>.id and in pids, which
-# stack-down reads. Prints the port it logs that it listens on.
+# stack-down reads. Prints the port it logs that it listens on. Its output is
+# appended to logs/<name>.log: a restart keeps the earlier lines, and only
+# the lines after them tell the port.
 start() { # name address command...
-  local name="$1" address="$2" log="$STACK_DIR/logs/$1.log" pid port=""
+  local name="$1" address="$2" log="$STACK_DIR/logs/$1.log" pid port="" from
   shift 2
+  from=$(($({ wc -c <"$log"; } 2>/dev/null || echo 0) + 1))
   set -m
-  "$@" --listen "$address" >"$log" 2>&1 </dev/null &
+  "$@" --listen "$address" >>"$log" 2>&1 </dev/null &
   pid=$!
   set +m
   echo "$pid $(started "$pid")" >"$STACK_DIR/$name.id"
   cat "$STACK_DIR/$name.id" >>"$STACK_DIR/pids"
-  until port="$(sed -n 's/^listening on 127\.0\.0\.1:\([0-9]*\)$/\1/p' "$log")" && [[ -n "$port" ]]; do
+  until port="$(tail -c "+$from" "$log" | sed -n 's/^listening on 127\.0\.0\.1:\([0-9]*\)$/\1/p')" && [[ -n "$port" ]]; do
     kill -0 "$pid" 2>/dev/null || fail "$name exited"
     ((SECONDS < deadline)) || fail "$name did not listen in 60s"
     pause

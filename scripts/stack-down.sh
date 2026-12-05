@@ -2,7 +2,8 @@
 # Removes the local instance of EPIC_ID and everything it and its stagings
 # created: its process groups (serve and the fake GitHub with every child, such
 # as converge, tofu and buildx), the containers, images, volumes and networks
-# labelled sandcastle-instance=$EPIC_ID, and its data directory. Nothing of
+# labelled sandcastle-instance=$EPIC_ID (the stand's registry container and
+# its volume among them), and its data directory. Nothing of
 # another EPIC_ID is touched. Exits nonzero, keeping the data directory so that
 # it can run again, when a process does not end or Docker cannot be cleaned.
 set -euo pipefail
@@ -49,7 +50,7 @@ ids="$(docker volume ls -q --filter "label=$INSTANCE_LABEL")"
 ids="$(docker network ls -q --filter "label=$INSTANCE_LABEL")"
 [[ -z "$ids" ]] || docker network rm $ids >/dev/null
 
-for name in reconcile github-stop github-start; do
+for name in $STAND_SCRIPTS; do
   link="$(script_path "$name")"
   [[ "$link" == "$STACK_DIR/$name" ]] || rm -f "$link"
 done
