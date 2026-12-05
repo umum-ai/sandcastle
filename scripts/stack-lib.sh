@@ -109,7 +109,8 @@ anchor_tools() {
 # With neither DOCKER_HOST nor DOCKER_CONTEXT set, docker reads the current
 # context from its config on every call, so a later `docker context use` would
 # move the stand to another daemon: the context in effect now is pinned. A
-# named context is pinned as DOCKER_CONTEXT; the built-in `default` has no
+# named context is pinned as DOCKER_CONTEXT; the built-in `default`, whether
+# current or set in DOCKER_CONTEXT, has no
 # entry under $DOCKER_CONFIG/contexts, where tools other than the docker CLI
 # (tofu's docker provider) look a DOCKER_CONTEXT up and fail, so it is pinned
 # as DOCKER_HOST, its endpoint. Run in a command substitution, it changes
@@ -117,12 +118,16 @@ anchor_tools() {
 tool_env() {
   local v ctx host
   anchor_tools
-  if [[ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ]] && ctx="$(docker context show 2>/dev/null)" && [[ -n "$ctx" ]]; then
-    if [[ "$ctx" != default ]]; then
+  if [[ -z "${DOCKER_HOST:-}" ]]; then
+    ctx="${DOCKER_CONTEXT:-}"
+    [[ -n "$ctx" ]] || ctx="$(docker context show 2>/dev/null)" || ctx=
+    if [[ "$ctx" == default ]]; then
+      if host="$(docker context inspect default --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" && [[ -n "$host" ]]; then
+        DOCKER_HOST="$host"
+        unset DOCKER_CONTEXT
+      fi
+    elif [[ -n "$ctx" ]]; then
       DOCKER_CONTEXT="$ctx"
-    elif host="$(docker context inspect default --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" && [[ -n "$host" ]]; then
-      DOCKER_HOST="$host"
-      unset DOCKER_CONTEXT
     fi
   fi
   for v in "${TOOL_VARS[@]}"; do

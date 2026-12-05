@@ -1000,12 +1000,17 @@ echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOC
 }
 
 /// With the built-in `default` context in effect (no DOCKER_HOST, no
-/// DOCKER_CONTEXT, no `contexts/` under DOCKER_CONFIG), the stand pins its
-/// endpoint as DOCKER_HOST, never DOCKER_CONTEXT=default, which tofu's docker
-/// provider cannot look up; after `docker context use other`, serve,
-/// reconcile and bin/tools still reach that endpoint.
+/// `contexts/` under DOCKER_CONFIG; DOCKER_CONTEXT unset or `default`), the
+/// stand pins its endpoint as DOCKER_HOST, never DOCKER_CONTEXT=default,
+/// which tofu's docker provider cannot look up; after `docker context use
+/// other`, serve, reconcile and bin/tools still reach that endpoint.
 #[test]
 fn the_default_context_is_pinned_by_its_endpoint() {
+    default_context_pinned_by_its_endpoint("unset DOCKER_HOST DOCKER_CONTEXT");
+    default_context_pinned_by_its_endpoint("unset DOCKER_HOST; export DOCKER_CONTEXT=default");
+}
+
+fn default_context_pinned_by_its_endpoint(select: &str) {
     use std::os::unix::fs::PermissionsExt;
     let s = Stand::new();
     let fake = s.state.path().join("fake");
@@ -1028,7 +1033,7 @@ esac
     let conf = s.state.path().join("docker-conf");
     std::fs::create_dir_all(&conf).unwrap();
     let shell = format!(
-        r#"unset DOCKER_HOST DOCKER_CONTEXT; export PATH={}:"$PATH" DOCKER_CONFIG={}"#,
+        r#"{select}; export PATH={}:"$PATH" DOCKER_CONFIG={}"#,
         fake.display(),
         conf.display()
     );
