@@ -91,14 +91,33 @@ impl OciRegistry {
 }
 
 /// The files under `dir` as a gzipped tar, links kept as links, with
-/// neither times nor owners.
+/// neither times nor owners, in the order of their names: the same files
+/// give the same digest, whatever order the directory lists them in.
 fn pack(dir: &Path) -> std::io::Result<Vec<u8>> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let mut tar = tar::Builder::new(gz);
     tar.mode(tar::HeaderMode::Deterministic);
     tar.follow_symlinks(false);
-    tar.append_dir_all(".", dir)?;
+    append_sorted(&mut tar, dir, dir)?;
     tar.into_inner()?.finish()
+}
+
+fn append_sorted<W: std::io::Write>(
+    tar: &mut tar::Builder<W>,
+    root: &Path,
+    dir: &Path,
+) -> std::io::Result<()> {
+    let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let path = entry.path();
+        let name = path.strip_prefix(root).expect("under the root");
+        tar.append_path_with_name(&path, name)?;
+        if entry.file_type()?.is_dir() {
+            append_sorted(tar, root, &path)?;
+        }
+    }
+    Ok(())
 }
 
 fn sha256(bytes: &[u8]) -> String {

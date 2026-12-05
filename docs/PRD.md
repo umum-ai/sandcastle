@@ -373,7 +373,11 @@ works through the same runner; it is supported, not maintained.
   as an OCI artifact (an empty config, one gzipped tar of the files, artifact
   type `application/vnd.sandcastle.assets.v1`) to the instance's repository,
   tagged with its attempt id; the index entry holds its digest, and a lost
-  submit is recovered by the tag in the registry. It is pulled by digest into
+  submit is recovered by the tag in the registry. A push that fails is asked
+  of the registry by that tag at once (a registry commits the manifest and
+  its tag before it answers): found, the push counts as done; absent, the key
+  is marked failed; the registry not answering, the claim stays for the
+  execution that takes it over. It is pulled by digest into
   a local directory before every apply, destroy and replay; a failed push or
   pull fails its step naming the digest and the registry. The events name the
   push and the pull by full reference (`<registry>/<repository>@<digest>`).

@@ -349,6 +349,13 @@ impl Launching {
     }
 }
 
+/// Why an attempt made nothing: its build or push failed, or its push's fate
+/// is unknown (the claim stays, for whoever takes it over to find by tag).
+enum Made {
+    Failed(anyhow::Error),
+    Unknown(anyhow::Error),
+}
+
 /// What became of the execution of a staging's lease.
 enum Found {
     /// It lives, or its launch is in flight.
@@ -2031,7 +2038,10 @@ impl Run<'_> {
     /// Submits the claimed attempt `request.attempt` (an asset bundle: and
     /// pushes its files tagged with the attempt) and indexes what it made
     /// under the claim at `generation`; a failed build or push marks the key
-    /// failed, so the next execution that needs it claims it again.
+    /// failed, so the next execution that needs it claims it again. A push
+    /// whose fate is unknown (its answer lost, and the registry not telling
+    /// whether the attempt's tag is there) keeps the claim: the execution
+    /// that takes it over asks the registry for the tag.
     async fn submit(
         &self,
         svc: &str,
@@ -2041,7 +2051,8 @@ impl Run<'_> {
     ) -> anyhow::Result<ImageBuild> {
         let (digest, link) = match self.make(svc, request).await {
             Ok(made) => made,
-            Err(e) => {
+            Err(Made::Unknown(e)) => return Err(e),
+            Err(Made::Failed(e)) => {
                 let failed = Entry::Failed {
                     attempt: request.attempt.clone(),
                     from: self.me(),
@@ -2055,22 +2066,39 @@ impl Run<'_> {
     }
 
     /// Builds the attempt, and pushes an asset bundle's files tagged with
-    /// it: the digest, and the link to the build's output.
-    async fn make(&self, svc: &str, request: &BuildRequest) -> anyhow::Result<(String, String)> {
+    /// it: the digest, and the link to the build's output. A failed push is
+    /// asked of the registry by the attempt's tag: a registry commits the
+    /// manifest and its tag before it answers, so a lost answer leaves them
+    /// there, and the push counts as done.
+    async fn make(&self, svc: &str, request: &BuildRequest) -> Result<(String, String), Made> {
         let c = self.c;
-        let built = during!(c.faults, "mid-build", c.builder.build(request)).await?;
-        let link = self.keep(&built.output)?;
+        let built = during!(c.faults, "mid-build", c.builder.build(request))
+            .await
+            .map_err(Made::Failed)?;
+        let link = self
+            .keep(&built.output)
+            .map_err(|e| Made::Failed(e.into()))?;
         if request.output == Output::Image {
             return Ok((built.value, link));
         }
-        let push = c.registry.push(Path::new(&built.value), &request.attempt);
-        let digest = during!(c.faults, "mid-push", push)
-            .await
-            .map_err(|e| e.context(format!("pushing the asset bundle of {svc}")))?;
+        let attempt = &request.attempt;
+        let push = c.registry.push(Path::new(&built.value), attempt);
+        let digest = match during!(c.faults, "mid-push", push).await {
+            Ok(digest) => digest,
+            Err(e) => {
+                let e = e.context(format!("pushing the asset bundle of {svc}"));
+                match c.registry.find(attempt).await {
+                    Ok(Some(digest)) => digest,
+                    Ok(None) => return Err(Made::Failed(e)),
+                    Err(_) => return Err(Made::Unknown(e)),
+                }
+            }
+        };
         self.event(What::AssetPushed {
             service: svc.into(),
             reference: c.registry.reference(&digest),
-        })?;
+        })
+        .map_err(|e| Made::Unknown(e.into()))?;
         Ok((digest, link))
     }
 

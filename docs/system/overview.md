@@ -36,7 +36,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   (`sandcastle/<instance>-i/assets`), addressed by its digest. It goes
   through the same index, claims, waiters, attempt tag and recovery as an
   image (the push is tagged with the attempt, and a claim taken from a dead
-  execution finds its artifact by that tag in the registry); the output kind
+  execution finds its artifact by that tag in the registry, as a failed push
+  does at once: its answer may be lost after the registry committed it, and
+  with the registry not answering the claim stays for its next taker); the
+  output kind
   is part of the key. The events show the asset as a miss or a hit
   (`asset`), its push (`asset_pushed`) and each pull (`asset_pulled`), each
   naming the full reference `<registry>/<repository>@<digest>`; the result

@@ -740,15 +740,25 @@ pub fn files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
 /// its digest) and the registry. A push stores the artifact and its tag,
 /// then answers: an execution killed in between (at `mid-push`) leaves the
 /// artifact pushed and its answer lost. A pull of a digest it does not hold
-/// fails as `MANIFEST_UNKNOWN`.
+/// fails as `MANIFEST_UNKNOWN`. With `push_error`, a push fails while the
+/// other calls are answered: [`PushError::Lost`] after it stored the
+/// artifact and its tag (the connection closed before the answer),
+/// [`PushError::Refused`] before.
 pub struct FakeRegistry {
     pub instance: String,
     pub artifacts: Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>,
     pub tags: Mutex<BTreeMap<String, String>>,
     pub down: Mutex<bool>,
+    pub push_error: Mutex<Option<PushError>>,
     /// Every push, by tag, and every pull, by digest.
     pub pushes: Mutex<Vec<String>>,
     pub pulls: Mutex<Vec<String>>,
+}
+
+#[derive(Clone, Copy)]
+pub enum PushError {
+    Lost,
+    Refused,
 }
 
 impl FakeRegistry {
@@ -769,14 +779,20 @@ impl Registry for FakeRegistry {
         let hash = sha2::Sha256::digest(serde_json::to_vec(&files)?);
         let digest: String = hash.iter().map(|b| format!("{b:02x}")).collect();
         let digest = format!("sha256:{digest}");
-        self.refused(format!(
-            "pushing {} (tag {tag}) to",
-            self.reference(&digest)
-        ))?;
+        let at = format!("pushing {} (tag {tag}) to", self.reference(&digest));
+        self.refused(at.clone())?;
+        let error = *self.push_error.lock().unwrap();
+        let failed = |why: &str| Err(anyhow::anyhow!("{at} the registry {REGISTRY}: {why}"));
+        if let Some(PushError::Refused) = error {
+            return failed("500 Internal Server Error");
+        }
         self.artifacts.lock().unwrap().insert(digest.clone(), files);
         self.tags.lock().unwrap().insert(tag.into(), digest.clone());
         self.pushes.lock().unwrap().push(tag.into());
         tokio::task::yield_now().await;
+        if let Some(PushError::Lost) = error {
+            return failed("connection closed before message completed");
+        }
         Ok(digest)
     }
 
@@ -1612,6 +1628,7 @@ impl Harness {
                 artifacts: Default::default(),
                 tags: Default::default(),
                 down: Default::default(),
+                push_error: Default::default(),
                 pushes: Default::default(),
                 pulls: Default::default(),
             }),

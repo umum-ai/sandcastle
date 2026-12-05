@@ -9,7 +9,7 @@ mod common;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use common::{FakeDocker, Harness, REGISTRY, TTL, assets_config, block};
+use common::{FakeDocker, Harness, PushError, REGISTRY, TTL, assets_config, block};
 use sandcastle_core::{
     builds::Entry,
     bundles::Bundle,
@@ -423,7 +423,8 @@ async fn a_failing_asset_build_fails_the_staging_at_build_with_an_excerpt_and_a_
 }
 
 #[tokio::test]
-async fn a_failed_push_fails_the_build_naming_the_digest_and_the_registry_and_frees_the_key() {
+async fn a_push_to_a_registry_that_is_down_fails_the_build_naming_the_digest_and_the_registry_and_keeps_the_claim()
+ {
     let h = harness(STAGED);
     *h.registry.down.lock().unwrap() = true;
     h.create("aa", json!({})).await.unwrap();
@@ -441,12 +442,72 @@ async fn a_failed_push_fails_the_build_naming_the_digest_and_the_registry_and_fr
         "{}",
         error.message
     );
-    // the digest the push would have given
+    // whether the push reached the registry is unknown: the claim stays
+    let attempt = asset_builds(&h)[0].request.attempt.clone();
+    assert!(
+        index(&h)
+            .values()
+            .any(|e| matches!(e, Entry::Claimed { attempt: a, .. } if *a == attempt))
+    );
+    // the next execution takes it over, finds no artifact by its tag and builds again
     *h.registry.down.lock().unwrap() = false;
     let update = h.ready("aa", json!({})).await;
+    let taken = of_kind(&h, "aa", 2, "claim_taken").await;
+    assert_eq!(
+        (&taken[0]["attempt"], &taken[0]["found"]),
+        (&json!(attempt), &json!("absent"))
+    );
+    // the digest the push would have given
     let digest = &update.builds["site"].digest;
     assert!(error.message.contains(digest.as_str()), "{}", error.message);
     assert_eq!(asset_builds(&h).len(), 2);
+}
+
+#[tokio::test]
+async fn a_push_the_registry_refused_fails_the_build_and_frees_the_key() {
+    let h = harness(STAGED);
+    *h.registry.push_error.lock().unwrap() = Some(PushError::Refused);
+    h.create("aa", json!({})).await.unwrap();
+    let result = h.run("aa", 1).await;
+    assert_eq!(result.status, Status::Failed);
+    let error = result.error.unwrap();
+    assert_eq!(error.step, "build");
+    assert!(
+        error.message.contains(&format!("the registry {REGISTRY}")),
+        "{}",
+        error.message
+    );
+    let attempt = asset_builds(&h)[0].request.attempt.clone();
+    assert!(
+        index(&h)
+            .values()
+            .any(|e| matches!(e, Entry::Failed { attempt: a, .. } if *a == attempt))
+    );
+    assert!(h.registry.tags.lock().unwrap().is_empty());
+}
+
+/// A registry commits the manifest and its tag before it answers: a push
+/// whose answer is lost is found by the attempt's tag, in the same execution.
+#[tokio::test]
+async fn a_push_whose_answer_is_lost_is_found_by_its_tag_with_no_second_build() {
+    let h = harness(STAGED);
+    *h.registry.push_error.lock().unwrap() = Some(PushError::Lost);
+    h.create("aa", json!({})).await.unwrap();
+    let result = h.run("aa", 1).await;
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    let attempt = asset_builds(&h)[0].request.attempt.clone();
+    let digest = h.registry.tags.lock().unwrap()[&attempt].clone();
+    let site = site(&h, "aa").await;
+    assert_eq!((&site.digest, site.built), (&digest, true));
+    assert!(
+        index(&h)
+            .values()
+            .any(|e| matches!(e, Entry::Built { digest: d, .. } if *d == digest))
+    );
+    let pushed = of_kind(&h, "aa", 1, "asset_pushed").await;
+    assert_eq!(pushed[0]["reference"], json!(reference(&h, &digest)));
+    assert_eq!(asset_builds(&h).len(), 1);
+    assert_eq!(h.registry.pushes.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

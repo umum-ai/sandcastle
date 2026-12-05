@@ -30,6 +30,9 @@ struct Repos {
     /// repository:tag → digest
     tags: BTreeMap<String, String>,
     uploads: u64,
+    /// A manifest PUT stores the manifest and its tag, then closes the
+    /// connection with no answer (as a registry whose answer is lost).
+    lose_manifest_answer: bool,
 }
 
 type Shared = Arc<Mutex<Repos>>;
@@ -100,6 +103,11 @@ async fn v2(
             repos
                 .tags
                 .insert(format!("{name}:{reference}"), digest.clone());
+        }
+        if repos.lose_manifest_answer {
+            drop(repos);
+            // ends the connection's task with no answer, and prints nothing
+            std::panic::resume_unwind(Box::new("answer lost"));
         }
         let location = format!("/v2/{name}/manifests/{digest}");
         return (
@@ -216,6 +224,29 @@ async fn an_artifact_pushed_under_its_attempt_tag_is_found_by_it_and_pulled_by_d
     );
 
     // pulled by digest: the same files
+    let dest = tempfile::tempdir().unwrap();
+    registry.pull(&digest, dest.path()).await.unwrap();
+    assert_eq!(files(dest.path()), files(dir.path()));
+}
+
+/// Distribution commits the manifest and its tag before it answers: a push
+/// whose answer is lost fails, and its attempt's tag finds the artifact by
+/// the digest the failure names.
+#[tokio::test]
+async fn a_push_whose_answer_is_lost_is_found_by_its_tag_with_the_digest_it_named() {
+    let (address, repos) = registry().await;
+    repos.lock().unwrap().lose_manifest_answer = true;
+    let registry = OciRegistry::new(Some(address.clone()), "epic-a");
+    let dir = assets();
+    let attempt = "0123456789abcdef0123456789abcdef";
+    let e = format!(
+        "{:#}",
+        registry.push(dir.path(), attempt).await.unwrap_err()
+    );
+    assert!(e.contains(&format!("the registry {address}")), "{e}");
+
+    let digest = registry.find(attempt).await.unwrap().expect("the tag");
+    assert!(e.contains(&registry.reference(&digest)), "{e}");
     let dest = tempfile::tempdir().unwrap();
     registry.pull(&digest, dest.path()).await.unwrap();
     assert_eq!(files(dest.path()), files(dir.path()));
