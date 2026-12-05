@@ -317,7 +317,7 @@ The core depends only on these traits; an adapter implements all of them.
 | `Store` | get / put-if-generation / create-if-absent / list / delete | Cloud Storage (generation preconditions) | filesystem with atomic rename + lock file |
 | `Executor` | start a converge execution with args; liveness; terminal state | Cloud Run job executions | child processes |
 | `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit, registry cache) | standalone `buildx` against the local Docker daemon |
-| `Registry` | in a repository per staging incarnation: push an artifact tagged with its attempt; find an attempt's digest by its tag; pull by digest into a directory; artifact exists by digest; delete an artifact (manifest and tags; its blobs in that repository when its incarnation is removed); reclaiming the stored bytes is milestone 12b | Artifact Registry | the stand's OCI registry container (`registry:3.0.0`), plain HTTP without authentication, through `oci-client` |
+| `Registry` | in a repository per staging incarnation: push an artifact tagged with its attempt; find an attempt's digest by its tag; pull by digest into a directory; artifact exists by digest; delete an artifact (manifest and tags; its blobs in that repository when its incarnation is removed); reclaiming the stored bytes is milestone 13 | Artifact Registry | the stand's OCI registry container (`registry:3.0.0`), plain HTTP without authentication, through `oci-client` |
 | `Secrets` | read a named secret | Secret Manager | env file |
 | `StateBackend` | backend config for a state prefix; read lock (id, generation); release lock by generation | `gcs` backend | `local` backend |
 | `Identity` | short-lived credentials for the IaC run and the builder | metadata server / ADC | none |
@@ -389,7 +389,7 @@ works through the same runner; it is supported, not maintained.
 - Stagings are isolated: each builds its own images and asset bundles, and a
   destroyed staging takes them with it (images, asset artifacts with their
   blobs, build index entries, bundles; the registry's stored bytes from
-  milestone 12b; its events and logs
+  milestone 13; its events and logs
   stay). Only the builder's layer cache is shared: one trust domain,
   accepted. Staging artifacts are never promoted.
 
