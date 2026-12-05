@@ -15,7 +15,7 @@ use axum::{
     extract::{Request, State, rejection::FormRejection},
     http::{
         HeaderValue, StatusCode,
-        header::{AUTHORIZATION, CACHE_CONTROL, WWW_AUTHENTICATE},
+        header::{AUTHORIZATION, CACHE_CONTROL, PRAGMA, WWW_AUTHENTICATE},
     },
     middleware::Next,
     response::{IntoResponse, Response},
@@ -134,12 +134,19 @@ fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response {
 /// an allowed account for a token of this instance.
 pub async fn token(
     State(auth): State<Auth>,
-    form: Result<Form<HashMap<String, String>>, FormRejection>,
+    form: Result<Form<Vec<(String, String)>>, FormRejection>,
 ) -> Response {
     let bad = |description| oauth_error(StatusCode::BAD_REQUEST, "invalid_request", description);
-    let Ok(Form(form)) = form else {
+    let Ok(Form(fields)) = form else {
         return bad("the request is not a form (application/x-www-form-urlencoded)");
     };
+    // RFC 6749 §3.2: a parameter sent twice is an invalid request, never last-wins.
+    let mut form = HashMap::new();
+    for (name, value) in fields {
+        if form.insert(name, value).is_some() {
+            return bad("a parameter is repeated");
+        }
+    }
     match form.get("grant_type").map(String::as_str) {
         Some(TOKEN_EXCHANGE) => {}
         None => return bad("grant_type is missing"),
@@ -179,7 +186,11 @@ pub async fn token(
         "token_type": "Bearer",
         "expires_in": LIFETIME,
     });
-    ([(CACHE_CONTROL, "no-store")], Json(body)).into_response()
+    (
+        [(CACHE_CONTROL, "no-store"), (PRAGMA, "no-cache")],
+        Json(body),
+    )
+        .into_response()
 }
 
 /// RFC 9728: the instance is the resource and its own authorization server.

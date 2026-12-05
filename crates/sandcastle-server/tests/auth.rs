@@ -180,6 +180,24 @@ async fn a_refused_exchange_issues_nothing_and_says_the_same_for_any_refused_acc
             "invalid_request",
         ),
         (vec![grant, ("subject_token", AGENT)], "invalid_request"),
+        // a repeated parameter never resolves to its last value
+        (
+            vec![
+                grant,
+                ("subject_token", UNKNOWN),
+                ("subject_token", AGENT),
+                typed,
+            ],
+            "invalid_request",
+        ),
+        (
+            vec![other_grant, grant, ("subject_token", AGENT), typed],
+            "invalid_request",
+        ),
+        (
+            vec![grant, ("subject_token", AGENT), jwt, typed],
+            "invalid_request",
+        ),
     ] {
         let (status, body) = post_token(&h.router, &fields).await;
         assert_eq!(status, 400, "{fields:?}: {body}");
