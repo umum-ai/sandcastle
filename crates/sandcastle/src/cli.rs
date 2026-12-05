@@ -474,6 +474,14 @@ impl At {
     /// The REST call `call` with the bearer: the answer's JSON (in its
     /// order), or the refusal `{code, message}`.
     async fn rest(&self, cx: &Context, call: Call) -> Res<serde_yaml::Value> {
+        // a dot segment would change the route (the URL drops it): refused
+        // as REST refuses a name's segment that starts with `.`
+        if let Some(dot) = call.segments.iter().find(|s| *s == "." || *s == "..") {
+            return Err(Failure::Refused {
+                code: "invalid_path".into(),
+                message: format!("{dot:?} is not a segment of [A-Za-z0-9._-]"),
+            });
+        }
         let token = self.bearer(cx).await?;
         let mut segments = vec!["v1"];
         segments.extend(call.segments.iter().map(String::as_str));

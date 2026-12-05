@@ -699,7 +699,24 @@ async fn each_refusal_prints_its_rest_code_and_message_on_standard_error() {
     s.cli_with(&[("SANDCASTLE_TOKEN", "bogus")], "", &["list"])
         .await
         .refused(&bogus);
+    // a dot segment would change the route: refused as REST refuses a name
+    // that starts with `.`, before anything is sent
+    let dotted = s.rest(None, "GET", "/stagings/.x", None, None).await;
+    s.cli(&["status", ".x"]).await.refused(&dotted);
+    for dot in [".", ".."] {
+        let message = dotted.1["message"].as_str().unwrap().replace(".x", dot);
+        let rest = (400, json!({"code": "invalid_path", "message": message}));
+        for args in [
+            &["status", dot][..],
+            &["destroy", dot],
+            &["wait", dot, "--seq", "1"],
+            &["logs", dot],
+        ] {
+            s.cli(args).await.refused(&rest);
+        }
+    }
     for (rest, code) in [
+        (&dotted, "invalid_path"),
         (&unknown, "unknown_service"),
         (&reused, "request_id_reused"),
         (&missing, "not_found"),
