@@ -89,9 +89,25 @@ fn spawned(child: &tokio::process::Child) -> anyhow::Result<String> {
 }
 
 /// The state and start time (in clock ticks since boot) of process `pid`,
-/// from `/proc/<pid>/stat`; `None` when there is no such process.
-fn stat(pid: u32) -> Option<(char, u64)> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+/// from `/proc/<pid>/stat`; `None` when there is no such process, an error
+/// when that cannot be told (the file unreadable, or not a stat line).
+fn stat(pid: u32) -> anyhow::Result<Option<(char, u64)>> {
+    let text = match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(text) => text,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(anyhow::anyhow!("reading /proc/{pid}/stat: {e}")),
+    };
+    parse_stat(&text)
+        .map(Some)
+        .ok_or_else(|| anyhow::anyhow!("/proc/{pid}/stat is not a stat line: {text:?}"))
+}
+
+fn parse_stat(text: &str) -> Option<(char, u64)> {
     // The command name (field 2) is in parentheses and may hold anything.
     let mut fields = text[text.rfind(')')? + 1..].split_whitespace();
     let state = fields.next()?.chars().next()?;
@@ -103,7 +119,7 @@ fn stat(pid: u32) -> Option<(char, u64)> {
 /// The id of the execution process `pid`: its pid and start time, so that a
 /// later process reusing the pid is never taken for it.
 pub fn identity(pid: u32) -> anyhow::Result<String> {
-    let (_, start) = stat(pid).ok_or_else(|| anyhow::anyhow!("no process {pid}"))?;
+    let (_, start) = stat(pid)?.ok_or_else(|| anyhow::anyhow!("no process {pid}"))?;
     Ok(format!("{pid}@{start}"))
 }
 
@@ -115,7 +131,7 @@ pub fn alive(id: &str) -> anyhow::Result<bool> {
         .split_once('@')
         .and_then(|(p, s)| Some((p.parse().ok()?, s.parse::<u64>().ok()?)))
         .ok_or_else(|| anyhow::anyhow!("{id:?} is no execution id"))?;
-    Ok(stat(pid).is_some_and(|(state, s)| s == start && !matches!(state, 'Z' | 'X' | 'x')))
+    Ok(stat(pid)?.is_some_and(|(state, s)| s == start && !matches!(state, 'Z' | 'X' | 'x')))
 }
 
 /// The id ([`identity`]) of the live process launched with `--launch key` in
@@ -173,6 +189,14 @@ mod tests {
         assert!(!alive(&format!("{pid}@{}", start + 1)).unwrap());
         assert!(!alive(&format!("{pid}@{}", start - 1)).unwrap());
         assert!(alive("garbage").is_err());
+    }
+
+    #[test]
+    fn a_stat_line_that_does_not_parse_is_no_process_state() {
+        assert_eq!(parse_stat("1 (a b) S 0"), None);
+        assert_eq!(parse_stat("no name"), None);
+        let me = std::fs::read_to_string("/proc/self/stat").unwrap();
+        assert!(parse_stat(&me).is_some());
     }
 
     #[test]
@@ -246,7 +270,7 @@ mod tests {
             )
         };
         assert_eq!(waited, 0);
-        assert_eq!(stat(child.id()).unwrap().0, 'Z');
+        assert_eq!(stat(child.id()).unwrap().unwrap().0, 'Z');
         assert!(!alive(&id).unwrap());
         child.wait().unwrap();
         assert!(!alive(&id).unwrap());

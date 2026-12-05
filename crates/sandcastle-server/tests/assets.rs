@@ -9,7 +9,9 @@ mod common;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use common::{BASE, FakeDocker, Harness, PushError, REGISTRY, TTL, assets_config, block};
+use common::{
+    BASE, Call, FakeDocker, Harness, PushError, REGISTRY, TTL, Trap, assets_config, block,
+};
 use sandcastle_core::{
     builds::Entry,
     bundles::Bundle,
@@ -529,7 +531,8 @@ async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_regi
     let h = harness(FIXED);
     let ready = h.ready("aa", json!({})).await;
     let digest = ready.builds["site"].digest.clone();
-    *h.registry.down.lock().unwrap() = true;
+    // the registry fails the pull alone: the build's presence check is answered
+    let pull_fails = || h.registry.trap(Call::Pull, Trap::Fail);
     let named = |message: &str| {
         assert!(message.contains(&reference(&h, &digest)), "{message}");
         assert!(
@@ -538,6 +541,7 @@ async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_regi
         );
     };
     // an update reusing the asset fails at its apply, which pulls it
+    pull_fails();
     h.create("aa", json!({"hello": "feature"})).await.unwrap();
     let update = h.run("aa", 2).await;
     let error = update.error.unwrap();
@@ -547,6 +551,7 @@ async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_regi
     );
     named(&error.message);
     // the destroy fails at its pull, and the staging stays
+    pull_fails();
     h.destroy("aa").await.unwrap();
     let down = h.run("aa", 3).await;
     let error = down.error.unwrap();
@@ -556,8 +561,7 @@ async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_regi
     );
     named(&error.message);
     assert!(!h.docker.labelled("aa", "test").is_empty());
-    // with the registry back, the destroy goes through
-    *h.registry.down.lock().unwrap() = false;
+    // with the registry answering, the destroy goes through
     assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
 }
 

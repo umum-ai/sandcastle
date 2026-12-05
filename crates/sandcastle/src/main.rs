@@ -121,15 +121,23 @@ impl Local {
             binary: "docker".into(),
             instance: self.instance(),
         };
+        let registry = OciRegistry::new(self.registry(), &self.instance());
         Ok(Ops::new(
             self.config,
             self.store,
             self.github,
             Arc::new(executor),
             Arc::new(images),
+            Arc::new(registry),
             Arc::new(SystemClock),
             identity(std::process::id())?,
         ))
+    }
+
+    /// `cloud.local.registry`, if the config names one.
+    fn registry(&self) -> Option<String> {
+        let local = self.config.cloud.local.as_ref();
+        local.and_then(|l| l.registry.clone())
     }
 
     fn instance(&self) -> String {
@@ -183,12 +191,7 @@ async fn main() -> anyhow::Result<()> {
                 logs: local.data.join("logs"),
             };
             let instance = local.instance();
-            let registry = local
-                .config
-                .cloud
-                .local
-                .as_ref()
-                .and_then(|l| l.registry.clone());
+            let registry = local.registry();
             let converge = Converge {
                 registry: Arc::new(OciRegistry::new(registry, &instance)),
                 builder: Arc::new(Buildx {

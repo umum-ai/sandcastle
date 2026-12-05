@@ -196,6 +196,51 @@ impl Registry for OciRegistry {
         })
     }
 
+    async fn delete(&self, digest: &str) -> anyhow::Result<()> {
+        let address = self.address()?;
+        // oci-client has no manifest delete: a plain unauthenticated request.
+        let url = format!("http://{address}/v2/{}/manifests/{digest}", self.repository);
+        let status = reqwest::Client::new()
+            .delete(&url)
+            .send()
+            .await
+            .map(|r| r.status())
+            .map_err(|e| anyhow::anyhow!("{e:#}"));
+        let failed = |why: String| {
+            anyhow::anyhow!(
+                "deleting {} from the registry {address}: {why}",
+                self.reference(digest)
+            )
+        };
+        match status {
+            Ok(s) if s.is_success() || s == reqwest::StatusCode::NOT_FOUND => Ok(()),
+            Ok(s) => Err(failed(format!("answered {s}"))),
+            Err(e) => Err(failed(e.to_string())),
+        }
+    }
+
+    async fn contains(&self, digest: &str) -> anyhow::Result<bool> {
+        let reference = self.at(digest, true).await?;
+        let auth = RegistryAuth::Anonymous;
+        match self.client.fetch_manifest_digest(&reference, &auth).await {
+            Ok(_) => Ok(true),
+            Err(OciDistributionError::RegistryError { envelope, .. })
+                if envelope
+                    .errors
+                    .iter()
+                    .any(|e| e.code == OciErrorCode::ManifestUnknown) =>
+            {
+                Ok(false)
+            }
+            Err(OciDistributionError::ServerError { code: 404, .. }) => Ok(false),
+            Err(e) => Err(anyhow::anyhow!(
+                "checking {} in the registry {}: {e}",
+                self.reference(digest),
+                self.address()?
+            )),
+        }
+    }
+
     fn reference(&self, digest: &str) -> String {
         let address = self.address.as_deref().unwrap_or("(no registry)");
         format!("{address}/{}@{digest}", self.repository)

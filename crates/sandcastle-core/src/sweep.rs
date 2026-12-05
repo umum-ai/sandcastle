@@ -11,6 +11,13 @@
 //! first ([`hold`]), so a removal, marked conditional on the generation it
 //! checked references against, loses to any hold taken before its mark; a
 //! hold that meets the mark takes the artifact as absent and makes it anew.
+//!
+//! An asset bundle (`sweep/assets/<digest>`) is removed by digest from the
+//! registry, which deletes unconditionally and with every tag: its removal
+//! goes past a point of no return (*deleting*, naming its remover) that no
+//! hold passes. A holder that meets it waits until the record is gone, and
+//! every asset hold is followed by a check that the digest is in the
+//! registry ([`Held`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,13 +29,15 @@ use serde::{Deserialize, Serialize};
 use crate::{
     builds::{self, Entry},
     bundles,
-    providers::Images,
+    faults::{Faults, fault},
+    providers::{Executor, Images, Registry},
     staging::{BuildRef, JOURNALS, Journal, Status},
     store::{Store, StoreError},
 };
 
 pub const IMAGES: &str = "sweep/images/";
 pub const BUNDLES: &str = "sweep/bundles/";
+pub const ASSETS: &str = "sweep/assets/";
 
 /// `id` as one key part: ASCII letters, digits and `-` stay, every other
 /// byte becomes `_` and two hex digits (`sha256:ab` is `sha256_3aab`).
@@ -49,6 +58,10 @@ pub fn bundle_key(digest: &str) -> String {
     format!("{BUNDLES}{}", encode(digest))
 }
 
+pub fn asset_key(digest: &str) -> String {
+    format!("{ASSETS}{}", encode(digest))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     /// The image ID or the bundle digest.
@@ -64,6 +77,20 @@ pub struct Record {
     pub since: Option<Duration>,
     /// A removal in progress: what it saw goes, and only that.
     pub removing: Option<Removal>,
+    /// An asset's removal past its point of no return: no hold lands, and
+    /// only this remover finishes it (or a pass that takes it up once the
+    /// remover is confirmed dead and one `limits.expiry_interval` passed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleting: Option<Deleting>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleting {
+    /// The process of the pass (`serve`, `sandcastle reconcile`), as the
+    /// `Executor` tells whether it lives.
+    pub by: String,
+    /// When it set (or took up) the record *deleting*.
+    pub at: Duration,
 }
 
 /// What a removal saw before its mark, which every pass that resumes it
@@ -103,6 +130,17 @@ fn put(store: &dyn Store, key: &str, record: &Record, generation: u64) -> Result
     }
 }
 
+/// What a [`hold`] came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    Taken,
+    /// A reuse refused: the artifact is to be taken as absent and made anew.
+    Refused,
+    /// An asset being deleted from the registry: nothing landed, and the
+    /// holder waits until the record is gone.
+    Deleting,
+}
+
 /// How a hold comes by its artifact.
 #[derive(Debug, Clone, Copy)]
 pub enum Take<'a> {
@@ -113,23 +151,24 @@ pub enum Take<'a> {
 }
 
 /// Takes the hold of `by` on the record `key` of `artifact`; it clears the
-/// time the artifact was found unreferenced. A reuse is refused (`false`:
-/// the artifact is to be taken as absent and made anew) when no record is
-/// left, or when a removal took exactly what it read. What is made anew
-/// always gets its hold, and outlives a removal, which removes only what it
-/// saw: its tag is taken off the removal's.
+/// time the artifact was found unreferenced. A reuse is refused when no
+/// record is left, or when a removal took exactly what it read. What is
+/// made anew always gets its hold, and outlives a removal, which removes
+/// only what it saw: its tag is taken off the removal's. No hold lands on a
+/// record *deleting*.
 pub fn hold(
     store: &dyn Store,
     key: &str,
     artifact: &str,
     by: &BuildRef,
     take: Take,
-) -> Result<bool, StoreError> {
+) -> Result<Held, StoreError> {
     loop {
         let (generation, mut record) = match (read(store, key)?, take) {
+            (Some((_, record)), _) if record.deleting.is_some() => return Ok(Held::Deleting),
             (Some(found), _) => found,
             // only a removal that finished leaves none behind a reusable key
-            (None, Take::Reuse(..)) => return Ok(false),
+            (None, Take::Reuse(..)) => return Ok(Held::Refused),
             (None, Take::Made(_)) => {
                 let artifact = artifact.to_owned();
                 (
@@ -149,7 +188,7 @@ pub fn hold(
                 // no longer what was read (a removal ended, and the record is
                 // one made anew since).
                 if taken || store.get(k)?.map(|v| v.generation) != Some(g) {
-                    return Ok(false);
+                    return Ok(Held::Refused);
                 }
             }
             Take::Made(tag) => {
@@ -166,7 +205,7 @@ pub fn hold(
         *seq = (*seq).max(by.seq);
         record.last = Some(by.clone());
         if put(store, key, &record, generation)? {
-            return Ok(true);
+            return Ok(Held::Taken);
         }
     }
 }
@@ -177,6 +216,7 @@ struct References {
     destroyed: BTreeMap<String, u64>,
     bundles: BTreeSet<String>,
     images: BTreeSet<String>,
+    assets: BTreeSet<String>,
 }
 
 impl References {
@@ -185,6 +225,7 @@ impl References {
             destroyed: BTreeMap::new(),
             bundles: BTreeSet::new(),
             images: BTreeSet::new(),
+            assets: BTreeSet::new(),
         };
         for key in store.list(JOURNALS)? {
             let Some(record) = store.get(&key)? else {
@@ -203,6 +244,7 @@ impl References {
                     && let Ok(bundle) = bundles::read(store, digest)
                 {
                     refs.images.extend(bundle.inputs.images.into_values());
+                    refs.assets.extend(bundle.inputs.assets.into_values());
                 }
             }
         }
@@ -338,34 +380,196 @@ fn holder(last: &Option<BuildRef>) -> String {
     }
 }
 
-/// One sweep: every bundle and image due is removed, one line each (and
-/// one per `builds/` entry), naming what and its last holder. An artifact
-/// that fails is reported on stderr and left to a later pass.
-pub async fn sweep(
-    store: &dyn Store,
-    images: &dyn Images,
-    now: Duration,
-    grace: Duration,
-    done: &mut Vec<String>,
-) -> Result<(), StoreError> {
+/// What a sweep works with: the providers it removes from, and who and
+/// when it is.
+pub struct Sweeper<'a> {
+    pub store: &'a dyn Store,
+    pub images: &'a dyn Images,
+    pub registry: &'a dyn Registry,
+    /// Tells whether the remover of an asset *deleting* lives.
+    pub executor: &'a dyn Executor,
+    /// The process of this pass, the remover it names.
+    pub me: &'a str,
+    pub faults: &'a Faults,
+    pub now: Duration,
+    /// Twice `limits.ttl`.
+    pub grace: Duration,
+    /// `limits.expiry_interval`: how long a dead remover's *deleting* stays
+    /// its own.
+    pub interval: Duration,
+}
+
+/// One sweep: every bundle, image and asset due is removed, one line each
+/// (and one per image's `builds/` entry), naming what and its last holder.
+/// An artifact that fails is reported on stderr and left to a later pass.
+pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<(), StoreError> {
+    let (store, now, grace) = (s.store, s.now, s.grace);
     let refs = References::read(store)?;
     for key in store.list(BUNDLES)? {
         if let Err(e) = sweep_bundle(store, &key, &refs, now, grace, done) {
             eprintln!("sweeping {key}: {e}");
         }
     }
+    let mut entries = None;
     let mut sweep = ImageSweep {
         store,
-        images,
+        images: s.images,
         listed: None,
-        entries: None,
+        entries: &mut entries,
     };
     for key in store.list(IMAGES)? {
         if let Err(e) = sweep.image(&key, &refs, now, grace, done).await {
             eprintln!("sweeping {key}: {e:#}");
         }
     }
+    // After the bundles: an asset a stored bundle names is not marked.
+    let assets = store.list(ASSETS)?;
+    if assets.is_empty() {
+        return Ok(());
+    }
+    let stored = stored_assets(store);
+    for key in assets {
+        if let Err(e) = s
+            .asset(&key, &refs, stored.as_ref(), &mut entries, done)
+            .await
+        {
+            eprintln!("sweeping {key}: {e:#}");
+        }
+    }
     Ok(())
+}
+
+/// The assets every stored bundle names; `None` when one cannot be read.
+fn stored_assets(store: &dyn Store) -> Option<BTreeSet<String>> {
+    let mut assets = BTreeSet::new();
+    for key in store.list(bundles::BUNDLES).ok()? {
+        let bundle = bundles::read(store, &key[bundles::BUNDLES.len()..]);
+        match bundle {
+            Ok(bundle) => assets.extend(bundle.inputs.assets.into_values()),
+            Err(e) => {
+                eprintln!("sweeping assets: {key}: {e:#}; no asset is marked");
+                return None;
+            }
+        }
+    }
+    Some(assets)
+}
+
+/// The `builds/` entries naming each image ID or asset digest, with their
+/// generations: read once a pass, before any mark of it.
+type Entries = BTreeMap<String, BTreeMap<String, u64>>;
+
+fn entries_of(
+    store: &dyn Store,
+    entries: &mut Option<Entries>,
+    digest: &str,
+) -> Result<BTreeMap<String, u64>, StoreError> {
+    if entries.is_none() {
+        let mut read: Entries = BTreeMap::new();
+        for key in store.list("builds/")? {
+            let k = &key["builds/".len()..];
+            if let Some((generation, Entry::Built { digest, .. })) = builds::read(store, k)? {
+                read.entry(digest).or_default().insert(key, generation);
+            }
+        }
+        *entries = Some(read);
+    }
+    let entries = entries.as_ref().expect("read");
+    Ok(entries.get(digest).cloned().unwrap_or_default())
+}
+
+impl Sweeper<'_> {
+    /// An asset due is removed in this order, each step resumable by a later
+    /// pass: the mark; its entries deleted at the generations read; the
+    /// record set *deleting*, naming this pass's process, while no hold
+    /// landed since the mark (else the mark is dropped and the asset stays);
+    /// the registry delete by digest; the record deleted at its generation,
+    /// by which the pass that wins writes the line.
+    async fn asset(
+        &self,
+        key: &str,
+        refs: &References,
+        stored: Option<&BTreeSet<String>>,
+        entries: &mut Option<Entries>,
+        done: &mut Vec<String>,
+    ) -> anyhow::Result<()> {
+        let store = self.store;
+        let judged = judge(store, key, refs, &refs.assets, self.now, self.grace)?;
+        let Some((generation, mut record)) = judged else {
+            return Ok(());
+        };
+        let digest = record.artifact.clone();
+        if record.removing.is_none() && !stored.is_some_and(|s| !s.contains(&digest)) {
+            return Ok(());
+        }
+        let found = entries_of(store, entries, &digest)?;
+        if !mark(store, key, generation, &mut record, BTreeSet::new(), || {
+            Ok(found)
+        })? {
+            return Ok(());
+        }
+        fault!(self.faults, "sweep-after-mark");
+        let removal = record.removing.clone().expect("marked");
+        if record.deleting.is_none() {
+            for (entry, at) in &removal.keys {
+                delete(store, entry, *at)?;
+            }
+            fault!(self.faults, "sweep-after-entries");
+        }
+        loop {
+            let Some((generation, mut record)) = read(store, key)? else {
+                return Ok(());
+            };
+            if record.removing.as_ref().is_none_or(|r| r.at != removal.at) {
+                return Ok(());
+            }
+            match &record.deleting {
+                // A hold landed since the mark: the removal loses.
+                None if !record.holds.is_empty() => {
+                    record.removing = None;
+                    if put(store, key, &record, generation)? {
+                        return Ok(());
+                    }
+                }
+                None => {
+                    record.deleting = Some(Deleting {
+                        by: self.me.into(),
+                        at: self.now,
+                    });
+                    if put(store, key, &record, generation)? {
+                        fault!(self.faults, "sweep-after-deleting");
+                    }
+                }
+                Some(d) if d.by == self.me => {
+                    let reference = self.registry.reference(&digest);
+                    if let Err(e) = self.registry.delete(&digest).await {
+                        anyhow::bail!("{e:#}; it stays deleting for a later pass");
+                    }
+                    fault!(self.faults, "sweep-after-registry-delete");
+                    if delete(store, key, generation)? {
+                        fault!(self.faults, "sweep-after-record-delete");
+                        let holder = holder(&removal.last);
+                        done.push(format!("swept asset {reference}; {holder}"));
+                    }
+                    return Ok(());
+                }
+                // Another remover's: taken up only once it is confirmed dead
+                // (a probe that cannot tell counts as alive) and a request
+                // it sent has long been answered.
+                Some(d) => {
+                    let due = self.now.saturating_sub(d.at) > self.interval;
+                    if !due || !matches!(self.executor.alive(&d.by).await, Ok(false)) {
+                        return Ok(());
+                    }
+                    record.deleting = Some(Deleting {
+                        by: self.me.into(),
+                        at: self.now,
+                    });
+                    put(store, key, &record, generation)?;
+                }
+            }
+        }
+    }
 }
 
 fn sweep_bundle(
@@ -403,8 +607,7 @@ struct ImageSweep<'a> {
     images: &'a dyn Images,
     /// This instance's images: ID → tags, listed again after an untag.
     listed: Option<BTreeMap<String, Vec<String>>>,
-    /// The `builds/` entries naming each image ID, with their generations.
-    entries: Option<BTreeMap<String, BTreeMap<String, u64>>>,
+    entries: &'a mut Option<Entries>,
 }
 
 impl ImageSweep<'_> {
@@ -414,23 +617,6 @@ impl ImageSweep<'_> {
             self.listed = Some(listed.into_iter().map(|i| (i.id, i.tags)).collect());
         }
         Ok(self.listed.as_ref().expect("listed").get(id))
-    }
-
-    fn entries(&mut self, id: &str) -> Result<BTreeMap<String, u64>, StoreError> {
-        if self.entries.is_none() {
-            let mut entries: BTreeMap<String, BTreeMap<String, u64>> = BTreeMap::new();
-            for key in self.store.list("builds/")? {
-                let k = &key["builds/".len()..];
-                if let Some((generation, Entry::Built { digest, .. })) =
-                    builds::read(self.store, k)?
-                {
-                    entries.entry(digest).or_default().insert(key, generation);
-                }
-            }
-            self.entries = Some(entries);
-        }
-        let entries = self.entries.as_ref().expect("read");
-        Ok(entries.get(id).cloned().unwrap_or_default())
     }
 
     async fn image(
@@ -454,7 +640,7 @@ impl ImageSweep<'_> {
         if record.removing.is_none() && issued.is_empty() {
             return Ok(());
         }
-        let entries = self.entries(&id)?;
+        let entries = entries_of(store, self.entries, &id)?;
         if !mark(store, key, generation, &mut record, issued, || Ok(entries))? {
             return Ok(());
         }

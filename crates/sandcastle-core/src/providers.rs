@@ -144,6 +144,15 @@ pub trait Registry: Send + Sync {
     /// Writes the files of the artifact `digest` into the empty directory
     /// `dest`. A failure names the digest and the registry.
     async fn pull(&self, digest: &str, dest: &Path) -> Result<()>;
+    /// Deletes the artifact `digest` from the instance's repository (and no
+    /// other), by digest: the registry drops it with every tag naming it.
+    /// One already absent counts as deleted. A refusal, or no answer, is an
+    /// error naming the digest and the registry.
+    async fn delete(&self, digest: &str) -> Result<()>;
+    /// Whether the instance's repository holds the artifact `digest`. A
+    /// registry that does not answer is an error naming the digest and the
+    /// registry, never `false`.
+    async fn contains(&self, digest: &str) -> Result<bool>;
     /// The artifact's full reference, `<registry>/<repository>@<digest>`.
     fn reference(&self, digest: &str) -> String;
 }

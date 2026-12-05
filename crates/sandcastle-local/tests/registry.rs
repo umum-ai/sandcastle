@@ -2,7 +2,8 @@
 //! API (v1.1) over plain HTTP on a local listener: blob uploads (POST, then a
 //! monolithic PUT with `?digest=`, checked), blobs and manifests by digest,
 //! manifests by tag, and the spec's error envelope (`BLOB_UNKNOWN`,
-//! `MANIFEST_UNKNOWN`, `DIGEST_INVALID`) with 404 or 400. No authentication,
+//! `MANIFEST_UNKNOWN`, `DIGEST_INVALID`) with 404 or 400; manifest HEAD and
+//! DELETE by digest. Every request is recorded. No authentication,
 //! as on the stand.
 
 use std::{
@@ -33,6 +34,10 @@ struct Repos {
     /// A manifest PUT stores the manifest and its tag, then closes the
     /// connection with no answer (as a registry whose answer is lost).
     lose_manifest_answer: bool,
+    /// Every request so far: method, path.
+    requests: Vec<(String, String)>,
+    /// A manifest DELETE is refused with this status (`UNSUPPORTED`).
+    refuse_delete: Option<StatusCode>,
 }
 
 type Shared = Arc<Mutex<Repos>>;
@@ -60,6 +65,9 @@ async fn v2(
 ) -> Response {
     let path = uri.path().strip_prefix("/v2/").unwrap_or_default();
     let mut repos = repos.lock().unwrap();
+    repos
+        .requests
+        .push((method.to_string(), uri.path().to_owned()));
     if path.is_empty() {
         return (StatusCode::OK, "{}").into_response();
     }
@@ -93,6 +101,20 @@ async fn v2(
     let Some((name, reference)) = path.rsplit_once("/manifests/") else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if method == Method::DELETE {
+        if let Some(status) = repos.refuse_delete {
+            return error(status, "UNSUPPORTED");
+        }
+        // the manifest and every tag of this repository naming it
+        if repos.manifests.remove(reference).is_none() {
+            return error(StatusCode::NOT_FOUND, "MANIFEST_UNKNOWN");
+        }
+        let prefix = format!("{name}:");
+        repos
+            .tags
+            .retain(|tag, digest| !(tag.starts_with(&prefix) && digest == reference));
+        return StatusCode::ACCEPTED.into_response();
+    }
     if method == Method::PUT {
         let digest = sha256(&body);
         let kind = headers[header::CONTENT_TYPE].to_str().unwrap().to_owned();
@@ -155,6 +177,12 @@ async fn registry() -> (String, Shared) {
     let address = listener.local_addr().unwrap().to_string();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (address, repos)
+}
+
+/// An address nobody listens on.
+fn dead_address() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().to_string()
 }
 
 /// Every file under `dir`: its path, its bytes.
@@ -295,4 +323,82 @@ async fn without_a_configured_registry_every_call_fails_saying_so() {
     );
     let e = format!("{:#}", registry.find("ab12").await.unwrap_err());
     assert!(e.contains("no registry is configured"), "{e}");
+}
+
+const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
+
+#[tokio::test]
+async fn a_delete_sends_one_delete_of_the_manifest_by_digest_in_the_instance_repository() {
+    let (address, repos) = registry().await;
+    let registry = OciRegistry::new(Some(address), "epic-a");
+    let digest = registry.push(assets().path(), ATTEMPT).await.unwrap();
+    repos.lock().unwrap().requests.clear();
+
+    registry.delete(&digest).await.unwrap();
+    assert_eq!(
+        repos.lock().unwrap().requests,
+        [(
+            "DELETE".to_owned(),
+            format!("/v2/sandcastle/epic-a-i/assets/manifests/{digest}")
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_artifact_is_not_found_pulled_or_contained() {
+    let (address, _) = registry().await;
+    let registry = OciRegistry::new(Some(address), "epic-a");
+    let digest = registry.push(assets().path(), ATTEMPT).await.unwrap();
+    assert!(registry.contains(&digest).await.unwrap());
+
+    registry.delete(&digest).await.unwrap();
+    assert_eq!(registry.find(ATTEMPT).await.unwrap(), None);
+    let dest = tempfile::tempdir().unwrap();
+    registry.pull(&digest, dest.path()).await.unwrap_err();
+    assert!(!registry.contains(&digest).await.unwrap());
+}
+
+#[tokio::test]
+async fn deleting_an_absent_artifact_again_is_done() {
+    let (address, _) = registry().await;
+    let registry = OciRegistry::new(Some(address), "epic-a");
+    let digest = registry.push(assets().path(), ATTEMPT).await.unwrap();
+    registry.delete(&digest).await.unwrap();
+    registry.delete(&digest).await.unwrap();
+    registry
+        .delete(&format!("sha256:{}", "0".repeat(64)))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_delete_fails_naming_the_digest_and_the_registry() {
+    let (address, repos) = registry().await;
+    let registry = OciRegistry::new(Some(address.clone()), "epic-a");
+    let digest = registry.push(assets().path(), ATTEMPT).await.unwrap();
+    repos.lock().unwrap().refuse_delete = Some(StatusCode::METHOD_NOT_ALLOWED);
+    let e = format!("{:#}", registry.delete(&digest).await.unwrap_err());
+    assert!(e.contains(&registry.reference(&digest)), "{e}");
+    assert!(e.contains(&format!("the registry {address}")), "{e}");
+    assert!(registry.contains(&digest).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_delete_to_a_registry_that_does_not_answer_fails_naming_the_digest_and_the_registry() {
+    let address = dead_address();
+    let registry = OciRegistry::new(Some(address.clone()), "epic-a");
+    let digest = format!("sha256:{}", "1".repeat(64));
+    let e = format!("{:#}", registry.delete(&digest).await.unwrap_err());
+    assert!(e.contains(&registry.reference(&digest)), "{e}");
+    assert!(e.contains(&format!("the registry {address}")), "{e}");
+}
+
+#[tokio::test]
+async fn contains_with_a_registry_that_does_not_answer_is_an_error_never_false() {
+    let address = dead_address();
+    let registry = OciRegistry::new(Some(address.clone()), "epic-a");
+    let digest = format!("sha256:{}", "1".repeat(64));
+    let e = format!("{:#}", registry.contains(&digest).await.unwrap_err());
+    assert!(e.contains(&registry.reference(&digest)), "{e}");
+    assert!(e.contains(&format!("the registry {address}")), "{e}");
 }

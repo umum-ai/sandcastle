@@ -255,6 +255,8 @@ pub struct FakeExecutor {
     pub alive_hold: Mutex<Option<(String, oneshot::Receiver<()>)>>,
     /// Signalled when a held liveness check starts waiting.
     pub alive_held: Notify,
+    /// Ids whose next liveness check cannot tell (fails), once each.
+    pub alive_fails: Mutex<BTreeSet<String>>,
 }
 
 impl FakeExecutor {
@@ -354,6 +356,9 @@ impl Executor for FakeExecutor {
         if let Some(wait) = held {
             self.alive_held.notify_one();
             let _ = wait.await;
+        }
+        if self.alive_fails.lock().unwrap().remove(id) {
+            anyhow::bail!("reading the process table: permission denied");
         }
         Ok(self.lives(id))
     }
@@ -743,16 +748,28 @@ pub fn files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
 /// fails as `MANIFEST_UNKNOWN`. With `push_error`, a push fails while the
 /// other calls are answered: [`PushError::Lost`] after it stored the
 /// artifact and its tag (the connection closed before the answer),
-/// [`PushError::Refused`] before.
+/// [`PushError::Refused`] before. A delete, by digest, drops the artifact
+/// with every tag naming it, at once, and one absent answers 404 (done); a
+/// presence check answers whether it holds the digest. One call can be
+/// trapped ([`FakeRegistry::trap`]): delayed on the clock or paused, as a
+/// request sent and not yet answered (a delete lands when it is answered,
+/// also once its sender is gone), or failed.
 pub struct FakeRegistry {
     pub instance: String,
-    pub artifacts: Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>,
-    pub tags: Mutex<BTreeMap<String, String>>,
+    pub clock: Arc<ManualClock>,
+    pub artifacts: Arc<Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>>,
+    pub tags: Arc<Mutex<BTreeMap<String, String>>>,
     pub down: Mutex<bool>,
     pub push_error: Mutex<Option<PushError>>,
     /// Every push, by tag, and every pull, by digest.
     pub pushes: Mutex<Vec<String>>,
     pub pulls: Mutex<Vec<String>>,
+    /// In order: `pushed <digest>` and, as each delete lands, `deleted
+    /// <reference>` or `absent <reference>` (answered 404).
+    pub log: Arc<Mutex<Vec<String>>>,
+    pub trap: Mutex<Option<(Call, Trap)>>,
+    /// Signalled when a delayed or paused call starts waiting.
+    pub trapped: Arc<Notify>,
 }
 
 #[derive(Clone, Copy)]
@@ -761,7 +778,58 @@ pub enum PushError {
     Refused,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Call {
+    Delete,
+    Contains,
+    Pull,
+}
+
+pub enum Trap {
+    /// Answered (and, for a delete, landed) this long after it was sent,
+    /// on the clock.
+    Delay(Duration),
+    /// Answered once the test sends (or drops the sender).
+    Pause(oneshot::Receiver<()>),
+    /// Fails, as a registry answering 500.
+    Fail,
+}
+
 impl FakeRegistry {
+    /// Traps the next `call`.
+    pub fn trap(&self, call: Call, trap: Trap) {
+        *self.trap.lock().unwrap() = Some((call, trap));
+    }
+
+    /// Pauses the next `call`: sending on the returned channel answers it.
+    pub fn pause(&self, call: Call) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        self.trap(call, Trap::Pause(wait));
+        release
+    }
+
+    fn trapped(&self, call: Call) -> Option<Trap> {
+        let mut trap = self.trap.lock().unwrap();
+        match trap.take() {
+            Some((c, t)) if c == call => Some(t),
+            other => {
+                *trap = other;
+                None
+            }
+        }
+    }
+
+    /// The deletes landed so far, as logged.
+    pub fn deletes(&self) -> Vec<String> {
+        let log = self.log.lock().unwrap();
+        let deletes = log.iter().filter(|l| !l.starts_with("pushed "));
+        deletes.cloned().collect()
+    }
+
+    pub fn holds(&self, digest: &str) -> bool {
+        self.artifacts.lock().unwrap().contains_key(digest)
+    }
+
     fn refused(&self, what: String) -> anyhow::Result<()> {
         if *self.down.lock().unwrap() {
             anyhow::bail!(
@@ -789,6 +857,7 @@ impl Registry for FakeRegistry {
         self.artifacts.lock().unwrap().insert(digest.clone(), files);
         self.tags.lock().unwrap().insert(tag.into(), digest.clone());
         self.pushes.lock().unwrap().push(tag.into());
+        self.log.lock().unwrap().push(format!("pushed {digest}"));
         tokio::task::yield_now().await;
         if let Some(PushError::Lost) = error {
             return failed("connection closed before message completed");
@@ -804,6 +873,9 @@ impl Registry for FakeRegistry {
     async fn pull(&self, digest: &str, dest: &Path) -> anyhow::Result<()> {
         let at = format!("pulling {} from", self.reference(digest));
         self.refused(at.clone())?;
+        if let Some(Trap::Fail) = self.trapped(Call::Pull) {
+            anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error");
+        }
         self.pulls.lock().unwrap().push(digest.into());
         let artifact = self.artifacts.lock().unwrap().get(digest).cloned();
         let artifact = artifact
@@ -814,6 +886,64 @@ impl Registry for FakeRegistry {
             std::fs::write(file, bytes)?;
         }
         Ok(())
+    }
+
+    async fn delete(&self, digest: &str) -> anyhow::Result<()> {
+        let reference = self.reference(digest);
+        let at = format!("deleting {reference} from");
+        self.refused(at.clone())?;
+        let wait: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> =
+            match self.trapped(Call::Delete) {
+                Some(Trap::Fail) => {
+                    anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error")
+                }
+                Some(Trap::Delay(by)) => {
+                    let clock = self.clock.clone();
+                    Some(Box::pin(async move { clock.sleep(by).await }))
+                }
+                Some(Trap::Pause(wait)) => Some(Box::pin(async move {
+                    let _ = wait.await;
+                })),
+                None => None,
+            };
+        // The request is sent: it lands when answered, its sender alive or not.
+        let land = {
+            let (artifacts, tags, log) =
+                (self.artifacts.clone(), self.tags.clone(), self.log.clone());
+            let (digest, trapped) = (digest.to_owned(), self.trapped.clone());
+            async move {
+                if let Some(wait) = wait {
+                    trapped.notify_one();
+                    wait.await;
+                }
+                let found = artifacts.lock().unwrap().remove(&digest).is_some();
+                tags.lock().unwrap().retain(|_, d| *d != digest);
+                let what = if found { "deleted" } else { "absent" };
+                log.lock().unwrap().push(format!("{what} {reference}"));
+            }
+        };
+        tokio::spawn(land).await?;
+        Ok(())
+    }
+
+    async fn contains(&self, digest: &str) -> anyhow::Result<bool> {
+        let at = format!("checking {} in", self.reference(digest));
+        self.refused(at.clone())?;
+        match self.trapped(Call::Contains) {
+            Some(Trap::Fail) => {
+                anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error")
+            }
+            Some(Trap::Delay(by)) => {
+                self.trapped.notify_one();
+                self.clock.sleep(by).await;
+            }
+            Some(Trap::Pause(wait)) => {
+                self.trapped.notify_one();
+                let _ = wait.await;
+            }
+            None => {}
+        }
+        Ok(self.holds(digest))
     }
 
     fn reference(&self, digest: &str) -> String {
@@ -1585,12 +1715,26 @@ impl Harness {
             gates: gates.clone(),
             untagged: Default::default(),
         });
+        let registry = Arc::new(FakeRegistry {
+            instance: instance.into(),
+            clock: clock.clone(),
+            artifacts: Default::default(),
+            tags: Default::default(),
+            down: Default::default(),
+            push_error: Default::default(),
+            pushes: Default::default(),
+            pulls: Default::default(),
+            log: Default::default(),
+            trap: Default::default(),
+            trapped: Default::default(),
+        });
         let ops = Ops::new(
             config.clone(),
             store.clone(),
             github.clone(),
             executor.clone(),
             images.clone(),
+            registry.clone(),
             clock.clone(),
             executor.process(),
         );
@@ -1623,15 +1767,7 @@ impl Harness {
                 finds: Default::default(),
                 ids: Default::default(),
             }),
-            registry: Arc::new(FakeRegistry {
-                instance: instance.into(),
-                artifacts: Default::default(),
-                tags: Default::default(),
-                down: Default::default(),
-                push_error: Default::default(),
-                pushes: Default::default(),
-                pulls: Default::default(),
-            }),
+            registry,
             jobs: Arc::new(FakeJobs {
                 clock: clock.clone(),
                 gates: gates.clone(),
@@ -1801,6 +1937,7 @@ impl Harness {
             self.github.clone(),
             self.executor.clone(),
             self.images.clone(),
+            self.registry.clone(),
             self.clock.clone(),
             self.executor.process(),
         );

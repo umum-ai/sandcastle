@@ -13,7 +13,11 @@
 //! journal references the pending bundle and the apply attempt of its seq,
 //! the apply not started), `mid-apply` (the lock held, the
 //! pending bundle written, the attempt running), `mid-migration`,
-//! `mid-probe` and `before-terminal-write`. A `mid-` point stops the run once
+//! `mid-probe` and `before-terminal-write`; in a sweeper's removal of an
+//! asset bundle, `sweep-after-mark`, `sweep-after-entries` (its `builds/`
+//! entries deleted), `sweep-after-deleting` (the record set *deleting*),
+//! `sweep-after-registry-delete` and `sweep-after-record-delete` (its line
+//! not written yet). A `mid-` point stops the run once
 //! its tool has started and waits (its first poll is pending).
 
 /// Stops at the point if a test armed it: the code after it never runs.

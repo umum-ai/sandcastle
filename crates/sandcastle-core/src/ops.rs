@@ -32,7 +32,7 @@ use crate::{
         Status, journal_key, rfc3339, valid_name,
     },
     store::{Store, StoreError},
-    sweep::{self, Take},
+    sweep::{self, Held, Take},
 };
 
 /// How often `wait` re-reads the record and a failing probe is tried again.
@@ -387,6 +387,8 @@ pub struct Ops {
     pub executor: Arc<dyn Executor>,
     /// This instance's images, for the sweeper.
     pub images: Arc<dyn Images>,
+    /// The instance's registry, whose asset bundles the sweeper deletes.
+    pub registry: Arc<dyn Registry>,
     pub clock: Arc<dyn Clock>,
     pub faults: Faults,
     /// This process's id, by which the `Executor` tells whether it lives: the
@@ -403,6 +405,7 @@ impl Ops {
         github: Arc<dyn GitHub>,
         executor: Arc<dyn Executor>,
         images: Arc<dyn Images>,
+        registry: Arc<dyn Registry>,
         clock: Arc<dyn Clock>,
         me: String,
     ) -> Self {
@@ -412,6 +415,7 @@ impl Ops {
             github,
             executor,
             images,
+            registry,
             clock,
             faults: Faults::default(),
             me,
@@ -1262,9 +1266,19 @@ impl Ops {
             eprintln!("expiry check: {e}");
         }
         let mut swept = Vec::new();
-        let grace = self.config.limits.ttl * 2;
-        let (store, images) = (&*self.store, &*self.images);
-        if let Err(e) = sweep::sweep(store, images, self.clock.now(), grace, &mut swept).await {
+        let limits = &self.config.limits;
+        let sweeper = sweep::Sweeper {
+            store: &*self.store,
+            images: &*self.images,
+            registry: &*self.registry,
+            executor: &*self.executor,
+            me: &self.me,
+            faults: &self.faults,
+            now: self.clock.now(),
+            grace: limits.ttl * 2,
+            interval: limits.expiry_interval,
+        };
+        if let Err(e) = sweep::sweep(&sweeper, &mut swept).await {
             eprintln!("sweep: {e}");
         }
         (done, swept)
@@ -1897,31 +1911,31 @@ impl Run<'_> {
                 Some((generation, entry)) => (generation, Some(entry)),
                 None => (0, None),
             };
-            let (attempt, from, holder) = match entry {
-                // Held before the journal names it; an entry a removal took
-                // is taken as absent: claimed over at the generation read, so
-                // that the removal loses it, and built.
-                // shortcut: an asset bundle has no sweep record, hence no
-                // hold, until its sweeping comes (roadmap 10b).
-                Some(Entry::Built { digest, link, from })
-                    if request.output == Output::Assets
-                        || sweep::hold(
-                            store,
-                            &sweep::image_key(&digest),
-                            &digest,
-                            &self.me(),
-                            Take::Reuse(&builds::builds_key(key), generation),
-                        )? =>
-                {
-                    let built = from == self.me();
+            // Held before the journal names it; an entry a removal took (or
+            // an asset the registry no longer holds) is taken as absent:
+            // claimed over at the generation read, so that the removal loses
+            // it, and built.
+            if let Some(Entry::Built { digest, link, from }) = &entry {
+                let entry_key = builds::builds_key(key);
+                let bound = Take::Reuse(&entry_key, generation);
+                let reused = match request.output {
+                    Output::Image => {
+                        let record = sweep::image_key(digest);
+                        sweep::hold(store, &record, digest, &self.me(), bound)? == Held::Taken
+                    }
+                    Output::Assets => self.hold_asset(digest, bound).await?,
+                };
+                if reused {
                     return Ok(ImageBuild {
-                        digest,
+                        digest: digest.clone(),
                         reference: None,
-                        built,
-                        from,
-                        link,
+                        built: *from == self.me(),
+                        from: from.clone(),
+                        link: link.clone(),
                     });
                 }
+            }
+            let (attempt, from, holder) = match entry {
                 None | Some(Entry::Failed { .. } | Entry::Built { .. }) => {
                     request.attempt = builds::attempt_id()?;
                     let claim = Entry::Claimed {
@@ -1987,10 +2001,13 @@ impl Run<'_> {
                 c.clock.sleep(POLL).await;
                 found = self.find(output, &attempt).await?;
             }
+            // Held as made, and indexed; an asset the registry no longer
+            // holds (removed meanwhile) is built again, as an absent attempt.
             if let Attempt::Finished {
                 digest,
                 output: log,
             } = found
+                && self.hold_made(&digest, output, &attempt).await?
             {
                 let holds = match output {
                     Output::Image => "the builder still holds its image",
@@ -2003,7 +2020,7 @@ impl Run<'_> {
                     )
                 });
                 let link = self.keep(&log)?;
-                return self.index(key, generation, digest, output, &attempt, link, from);
+                return Ok(self.index(key, generation, digest, link, from)?);
             }
             request.attempt = builds::attempt_id()?;
             let claim = Entry::Claimed {
@@ -2049,7 +2066,18 @@ impl Run<'_> {
         generation: u64,
         request: &BuildRequest,
     ) -> anyhow::Result<ImageBuild> {
-        let (digest, link) = match self.make(svc, request).await {
+        let made = async {
+            let (mut digest, link) = self.make(svc, request).await?;
+            // Held before the entry names it; an asset the registry no
+            // longer holds (removed between the push and the hold) is
+            // pushed again.
+            let (output, attempt) = (request.output, &request.attempt);
+            while !(self.hold_made(&digest, output, attempt).await).map_err(Made::Unknown)? {
+                digest = self.push(svc, &request.exported(), attempt).await?;
+            }
+            Ok((digest, link))
+        };
+        let (digest, link) = match made.await {
             Ok(made) => made,
             Err(Made::Unknown(e)) => return Err(e),
             Err(Made::Failed(e)) => {
@@ -2061,8 +2089,7 @@ impl Run<'_> {
                 return Err(e);
             }
         };
-        let (output, attempt) = (request.output, &request.attempt);
-        self.index(key, generation, digest, output, attempt, link, self.me())
+        Ok(self.index(key, generation, digest, link, self.me())?)
     }
 
     /// Builds the attempt, and pushes an asset bundle's files tagged with
@@ -2081,8 +2108,14 @@ impl Run<'_> {
         if request.output == Output::Image {
             return Ok((built.value, link));
         }
-        let attempt = &request.attempt;
-        let push = c.registry.push(Path::new(&built.value), attempt);
+        let digest = self.push(svc, Path::new(&built.value), &request.attempt);
+        Ok((digest.await?, link))
+    }
+
+    /// Pushes the asset files under `dir` tagged with `attempt`: the digest.
+    async fn push(&self, svc: &str, dir: &Path, attempt: &str) -> Result<String, Made> {
+        let c = self.c;
+        let push = c.registry.push(dir, attempt);
         let digest = match during!(c.faults, "mid-push", push).await {
             Ok(digest) => digest,
             Err(e) => {
@@ -2099,35 +2132,60 @@ impl Run<'_> {
             reference: c.registry.reference(&digest),
         })
         .map_err(|e| Made::Unknown(e.into()))?;
-        Ok((digest, link))
+        Ok(digest)
     }
 
-    /// Writes the hit of `key` over the claim at `generation`, after the
-    /// hold of this seq with the tag the build issued (an image's; an asset
-    /// bundle has no sweep record until roadmap 10b). Should the claim have
-    /// been taken meanwhile, its taker indexes the same attempt.
-    #[allow(clippy::too_many_arguments)]
+    /// The hold of this seq on what it made: an image with the tag its
+    /// build issued; an asset bundle, then checked in the registry (`false`:
+    /// absent).
+    async fn hold_made(&self, digest: &str, output: Output, attempt: &str) -> anyhow::Result<bool> {
+        match output {
+            Output::Image => {
+                let (record, tag) = (sweep::image_key(digest), self.c.builder.tag(attempt));
+                let made = Take::Made(Some(&tag));
+                sweep::hold(&*self.c.store, &record, digest, &self.me(), made)?;
+                Ok(true)
+            }
+            Output::Assets => self.hold_asset(digest, Take::Made(None)).await,
+        }
+    }
+
+    /// The hold of this seq on the asset bundle `digest`, taken as `take`
+    /// says, then the check that the registry holds it: `false` when the
+    /// reuse is refused or the digest is absent. A record being deleted
+    /// takes no hold: it is waited for, polled on the clock as a live claim
+    /// is, until it is gone. A check the registry does not answer fails,
+    /// naming the full reference; it is never taken as absent.
+    async fn hold_asset(&self, digest: &str, take: Take<'_>) -> anyhow::Result<bool> {
+        let c = self.c;
+        let record = sweep::asset_key(digest);
+        loop {
+            match sweep::hold(&*c.store, &record, digest, &self.me(), take)? {
+                Held::Taken => break,
+                Held::Refused => return Ok(false),
+                Held::Deleting => c.clock.sleep(POLL).await,
+            }
+        }
+        c.registry.contains(digest).await
+    }
+
+    /// Writes the hit of `key` over the claim at `generation`, once this
+    /// seq holds it. Should the claim have been taken meanwhile, its taker
+    /// indexes the same attempt.
     fn index(
         &self,
         key: &str,
         generation: u64,
         digest: String,
-        output: Output,
-        attempt: &str,
         link: String,
         from: BuildRef,
-    ) -> anyhow::Result<ImageBuild> {
-        let store = &*self.c.store;
-        if output == Output::Image {
-            let (record, tag) = (sweep::image_key(&digest), self.c.builder.tag(attempt));
-            sweep::hold(store, &record, &digest, &self.me(), Take::Made(Some(&tag)))?;
-        }
+    ) -> Result<ImageBuild, StoreError> {
         let entry = Entry::Built {
             digest: digest.clone(),
             link: link.clone(),
             from: from.clone(),
         };
-        builds::write(store, key, &entry, generation)?;
+        builds::write(&*self.c.store, key, &entry, generation)?;
         Ok(ImageBuild {
             built: from == self.me(),
             digest,
@@ -2238,13 +2296,10 @@ impl Run<'_> {
                 // written anew, which that removal then loses.
                 let key = bundles::bundle_key(&digest);
                 let held = match store.get(&key)? {
-                    Some(b) => sweep::hold(
-                        store,
-                        &record,
-                        &digest,
-                        &me,
-                        Take::Reuse(&key, b.generation),
-                    )?,
+                    Some(b) => {
+                        let bound = Take::Reuse(&key, b.generation);
+                        sweep::hold(store, &record, &digest, &me, bound)? == Held::Taken
+                    }
                     None => false,
                 };
                 if !held {
@@ -2257,6 +2312,16 @@ impl Run<'_> {
                 let pending = self.journal.pending.as_ref().expect("a replay's pending");
                 let bundle = bundles::read(store, &pending.bundle)?;
                 self.binary(&pending.bundle, &bundle).await?;
+                // Each asset it pins held, bound to no entry, and found in the
+                // registry: one gone cannot be built again here.
+                for (svc, asset) in &bundle.inputs.assets {
+                    if !self.hold_asset(asset, Take::Made(None)).await? {
+                        let reference = self.c.registry.reference(asset);
+                        anyhow::bail!(
+                            "the asset bundle of {svc}, {reference}, is no longer in the registry: the replay cannot apply it"
+                        );
+                    }
+                }
                 (pending.bundle.clone(), bundle, true)
             }
         };
