@@ -51,10 +51,19 @@ for d; do
     echo "unresolved $d $why"
     continue
   fi
-  if grep -qxF "$d" "$links"; then
+  # grep: 0 a match, 1 none; anything else is a failed lookup, never "none"
+  grep -qxF "$d" "$links" 2>"$errs"
+  case $? in
+  0)
     echo "linked $d"
     continue
-  fi
+    ;;
+  1) ;;
+  *)
+    echo "unresolved $d the link lookup failed: $(head -n 1 "$errs")"
+    continue
+    ;;
+  esac
   dir=$root/blobs/sha256/${hex%"${hex#??}"}/$hex
   if [ ! -e "$dir/data" ]; then
     echo "absent $d"

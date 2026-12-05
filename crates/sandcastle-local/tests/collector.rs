@@ -206,31 +206,41 @@ fn check_names_exactly_what_delete_deletes_and_only_unlinked_owed_data_goes() {
 #[test]
 fn a_failed_link_scan_is_unresolved_for_every_digest_and_deletes_nothing() {
     let s = Storage::new();
-    let owned = digest("owned");
+    let (owned, foreign) = (digest("owned"), digest("foreign"));
     s.dir("sandcastle/epic-a-i/aa-1", "_layers", &owned, false);
-    s.layer("qa/blob", &digest("other"));
+    s.dir("sandcastle/epic-a-i/aa-1", "_layers", &foreign, false);
+    s.layer("qa/blob", &foreign);
     s.store(&owned, 10);
+    s.store(&foreign, 20);
     let malformed = "sha256:XYZ".to_owned();
-    // the directories cannot be listed, or a link cannot be read (as root
-    // every file reads: the tool fails instead)
-    for (tool, says) in [("find", "find:"), ("cat", "cat:")] {
+    let before = s.files();
+    // the directories cannot be listed, a link cannot be read (as root every
+    // file reads: the tool fails instead), or the lookup of a digest among
+    // the links fails (grep's status 2, not its 1 of no match)
+    for (tool, code, says) in [
+        ("find", 1, "the link scan failed: find:"),
+        ("cat", 1, "the link scan failed: cat:"),
+        ("grep", 2, "the link lookup failed: grep:"),
+    ] {
         let tools = tempfile::tempdir().unwrap();
         let fails = tools.path().join(tool);
-        let script = format!("#!/bin/sh\necho \"{tool}: '$1': Permission denied\" >&2\nexit 1\n");
+        let script =
+            format!("#!/bin/sh\necho \"{tool}: '$1': Input/output error\" >&2\nexit {code}\n");
         std::fs::write(&fails, script).unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fails, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let out = s.collect("delete", &[&owned, &malformed], Some(tools.path()));
-        let scan = scan(&out).unwrap();
-        assert!(scan.unlinked.is_empty() && scan.linked.is_empty(), "{out}");
-        let why = &scan.unresolved[&owned];
-        assert!(
-            why.starts_with(&format!("the link scan failed: {says}")),
-            "{out}"
-        );
-        assert_eq!(scan.unresolved[&malformed], "not a sha256 digest");
-        assert!(s.data(&owned).exists());
+        for mode in ["check", "delete"] {
+            let given = [&owned, &foreign, &malformed];
+            let out = s.collect(mode, &given, Some(tools.path()));
+            let scan = scan(&out).unwrap();
+            assert!(scan.unlinked.is_empty() && scan.linked.is_empty(), "{out}");
+            for d in [&owned, &foreign] {
+                assert!(scan.unresolved[d].starts_with(says), "{tool} {mode}: {out}");
+            }
+            assert_eq!(scan.unresolved[&malformed], "not a sha256 digest");
+            assert_eq!(s.files(), before, "{tool} {mode}");
+        }
     }
 }
 
