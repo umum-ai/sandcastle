@@ -16,7 +16,8 @@ use crate::process;
 
 /// Starts `sandcastle converge` as a child process of `serve` (or of
 /// `sandcastle reconcile`), which it outlives; an execution's id is its
-/// process id with its start time ([`process::identity`]).
+/// process id with its start time ([`process::identity`]). Its launch key is
+/// in its argv (`--launch`), where [`process::launched`] finds it.
 pub struct LocalExecutor {
     pub launcher: Arc<dyn Launcher>,
     /// The running binary (`std::env::current_exe()`): stack-down finds
@@ -28,7 +29,7 @@ pub struct LocalExecutor {
 }
 
 impl LocalExecutor {
-    pub fn command(&self, name: &str, seq: u64) -> Cmd {
+    pub fn command(&self, name: &str, seq: u64, key: &str) -> Cmd {
         Cmd::new(&self.exe).args([
             "converge".into(),
             "--config".into(),
@@ -37,21 +38,30 @@ impl LocalExecutor {
             name.into(),
             "--seq".into(),
             seq.to_string(),
+            "--launch".into(),
+            key.into(),
         ])
     }
 }
 
 #[async_trait]
 impl Executor for LocalExecutor {
-    async fn start(&self, name: &str, seq: u64) -> anyhow::Result<String> {
+    async fn start(&self, name: &str, seq: u64, key: &str) -> anyhow::Result<String> {
         let log = self.logs.join(format!("{name}-{seq}.log"));
-        let pid = self.launcher.spawn(&self.command(name, seq), &log).await?;
+        let pid = self
+            .launcher
+            .spawn(&self.command(name, seq, key), &log)
+            .await?;
         // A child that died at once is still a zombie here: its stat is there.
         process::identity(pid)
     }
 
     async fn alive(&self, id: &str) -> anyhow::Result<bool> {
         process::alive(id)
+    }
+
+    async fn launched(&self, key: &str) -> anyhow::Result<Option<String>> {
+        process::launched(key)
     }
 }
 
@@ -513,7 +523,7 @@ mod tests {
             config: "/state/epic-a/config.yaml".into(),
             logs: "/state/epic-a/data/logs".into(),
         };
-        let id = executor.start("demo", 1).await.unwrap();
+        let id = executor.start("demo", 1, "demo.1.1.k").await.unwrap();
         assert!(executor.alive(&id).await.unwrap());
         let ways = ways.0.lock().unwrap();
         let ran: Vec<_> = ways.iter().map(|(w, p)| (*w, p.as_str())).collect();
@@ -635,7 +645,7 @@ mod tests {
             config: "/state/epic-a/config.yaml".into(),
             logs: "/state/epic-a/data/logs".into(),
         };
-        let cmd = executor.command("demo", 1);
+        let cmd = executor.command("demo", 1, "demo.1.1.k");
         assert_eq!(cmd.program, PathBuf::from("/state/epic-a/bin/sandcastle"));
         assert_eq!(
             cmd.args,
@@ -646,7 +656,9 @@ mod tests {
                 "--name",
                 "demo",
                 "--seq",
-                "1"
+                "1",
+                "--launch",
+                "demo.1.1.k"
             ]
         );
     }

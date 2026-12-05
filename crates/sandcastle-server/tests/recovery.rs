@@ -287,7 +287,7 @@ async fn re_entry_by_the_holder_costs_no_start_and_a_competing_live_execution_do
     assert_eq!(starts(&h), 1);
     // another execution, launched anyway, exits without work
     use sandcastle_core::providers::Executor;
-    let other = h.executor.start("demo", 1).await.unwrap();
+    let other = h.executor.start("demo", 1, "other").await.unwrap();
     let e = h.converge_as(&other).run("demo", 1).await.unwrap_err();
     assert!(e.to_string().contains(&holder), "{e}");
     assert!(h.builder.builds.lock().unwrap().is_empty());
@@ -408,41 +408,64 @@ async fn a_launched_execution_not_yet_holding_the_lease_is_not_doubled_and_resta
 }
 
 #[tokio::test]
-async fn a_claim_no_execution_took_is_cleared_after_an_interval_and_a_terminal_staging_s_lease_too()
-{
-    let h = Harness::new();
-    // serve dies in the launch: the lease is claimed, no execution has it
-    let _release = h.executor.hold("demo", 1);
-    let create = tokio::spawn(call(
-        h.router.clone(),
-        "create_staging",
-        json!({"name": "demo"}),
-    ));
-    h.executor.held.notified().await;
-    create.abort();
-    h.executor.kill("exec-1");
+async fn a_claim_whose_launcher_died_before_the_launch_is_launched_as_the_same_start() {
+    let mut h = Harness::new();
+    // serve dies with the lease claimed, nothing launched
+    let reached = h.faults.arm("after-claim");
+    tokio::select! {
+        biased;
+        _ = reached => {}
+        r = h.create("demo", json!({})) => panic!("{r:?}"),
+    }
     assert_eq!(journal(&h, "demo")["lease"]["holder"], Value::Null);
+    assert_eq!(starts(&h), 0);
+    h.restart();
     pass(&h).await;
     assert_eq!(starts(&h), 1);
-    h.advance(common::INTERVAL);
+    assert_eq!(recovery(&h, "demo", 1).await, ["start 1"]);
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+}
+
+#[tokio::test]
+async fn an_execution_its_dead_launcher_never_recorded_is_found_by_its_key_and_counted() {
+    let mut h = Harness::new();
+    // serve dies with the execution launched, its id not recorded
+    let reached = h.faults.arm("after-launch");
+    tokio::select! {
+        biased;
+        _ = reached => {}
+        r = h.create("demo", json!({})) => panic!("{r:?}"),
+    }
+    assert_eq!(journal(&h, "demo")["lease"]["holder"], Value::Null);
+    h.restart();
+    pass(&h).await;
+    pass(&h).await;
+    // alive: recorded, not doubled
+    assert_eq!(starts(&h), 1);
+    assert_eq!(journal(&h, "demo")["lease"]["holder"], "exec-1");
+    h.executor.kill("exec-1");
     pass(&h).await;
     assert_eq!(starts(&h), 2);
     assert_eq!(
         recovery(&h, "demo", 1).await,
-        ["start 1", "dead 1 null", "start 2"]
+        ["start 1", "dead 1 \"exec-1\"", "start 2"]
     );
     assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+}
 
-    // a lease left on a ready staging
+#[tokio::test]
+async fn a_lease_left_on_a_terminal_staging_is_cleared() {
+    let h = Harness::new();
+    h.ready("demo", json!({})).await;
     let mut record: Value = journal(&h, "demo");
     record["lease"] =
-        json!({"holder": "exec-9", "seq": 1, "start": 1, "claimed": {"secs": 0, "nanos": 0}});
+        json!({"holder": "exec-9", "launcher": "serve-9", "key": "k", "seq": 1, "start": 1});
     let generation = h.store.dump()["journal/demo"].generation;
     let value = serde_json::to_vec(&record).unwrap();
     sandcastle_core::store::Store::put(&*h.store, "journal/demo", &value, generation).unwrap();
     pass(&h).await;
     assert_eq!(journal(&h, "demo")["lease"], Value::Null);
-    assert_eq!(starts(&h), 2);
+    assert_eq!(starts(&h), 1);
     assert_eq!(block(h.get("demo").await.unwrap()).status, Status::Ready);
 }
 
@@ -511,6 +534,43 @@ async fn a_create_and_another_process_s_pass_meeting_on_its_receipt_admit_it_onc
     assert_eq!(h.executor.starts(), [("demo".into(), 1)]);
     assert_eq!(slots(&h), ["demo"]);
     assert_eq!(recovery(&h, "demo", 1).await, ["start 1"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn another_process_s_pass_never_decides_or_frees_an_admission_in_flight() {
+    let h = Harness::new();
+    h.ready("aa", json!({})).await;
+    h.ready("bb", json!({})).await;
+    h.github
+        .set_branch("demo/hello", "topic", &sha("hello-topic"));
+    // serve's create of cc has resolved its ref and reserved the last slot,
+    // and is held at its journal's write
+    let release = h.store.hold(|key, _| key == "journal/cc");
+    let arguments = json!({"name": "cc", "request_id": "r-cc", "overrides": {"hello": "topic"}});
+    let create = tokio::spawn(call(h.router.clone(), "create_staging", arguments));
+    h.store.entered.notified().await;
+    // the ref is gone when `sandcastle reconcile` meets the receipt
+    h.github.remove_branch("demo/hello", "topic");
+    sandcastle_server::reconcile(&h.new_ops()).await;
+    assert_eq!(h.receipt("r-cc")["state"], "received");
+    assert_eq!(slots(&h), ["aa", "bb", "cc"]);
+    let refused = h.create("dd", json!({})).await.unwrap_err();
+    assert!(refused.starts_with("staging_limit: "), "{refused}");
+    release.send(()).unwrap();
+    let handle = create.await.unwrap().unwrap();
+    assert_eq!(
+        (handle["seq"].clone(), handle["request_id"].clone()),
+        (json!(1), json!("r-cc"))
+    );
+    assert_eq!(h.receipt("r-cc")["state"], "admitted");
+    let cc = h
+        .executor
+        .starts()
+        .iter()
+        .filter(|(n, _)| n == "cc")
+        .count();
+    assert_eq!(cc, 1);
+    assert_eq!(slots(&h), ["aa", "bb", "cc"]);
 }
 
 #[tokio::test]

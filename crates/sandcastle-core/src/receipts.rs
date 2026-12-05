@@ -64,6 +64,10 @@ pub struct Receipt {
     pub state: State,
     /// Set with `admitted` or `rejected`.
     pub answer: Option<Answer>,
+    /// The process admitting it (`serve`, `sandcastle reconcile`): the one
+    /// that wrote it, or one that took it over once that one was dead. No
+    /// other process settles it while the admitter lives.
+    pub admitter: String,
 }
 
 /// PRD §6.1: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, so it never leaves the

@@ -5,7 +5,9 @@
 //! macros expand to nothing at all.
 //!
 //! Points: `after-reservation` (admission: the slot reserved, the journal not
-//! written), `after-lease`, `mid-build`, `mid-apply` (the lock held, the
+//! written), `after-claim` (a launcher: the lease claimed, nothing launched),
+//! `after-launch` (a launcher: the execution launched, its id not recorded),
+//! `after-lease`, `mid-build`, `mid-apply` (the lock held, the
 //! pending bundle written, the attempt running), `mid-migration`,
 //! `mid-probe` and `before-terminal-write`. A `mid-` point stops the run once
 //! its tool has started and waits (its first poll is pending).

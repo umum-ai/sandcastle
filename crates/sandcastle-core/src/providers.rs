@@ -30,13 +30,16 @@ pub trait GitHub: Send + Sync {
 /// Starts `converge` executions and tells whether one still lives.
 #[async_trait]
 pub trait Executor: Send + Sync {
-    /// Launches one execution of `name` for `seq`; returns its id once it is
-    /// launched. An id names that execution alone: never a later one that
-    /// reuses its resources (a process id, say).
-    async fn start(&self, name: &str, seq: u64) -> Result<String>;
-    /// Whether the execution `id` still lives, also one an earlier `serve`
-    /// launched; an execution that ended or was killed does not.
+    /// Launches one execution of `name` for `seq` with the launch key `key`;
+    /// returns its id once it is launched. An id names that execution alone:
+    /// never a later one that reuses its resources (a process id, say).
+    async fn start(&self, name: &str, seq: u64, key: &str) -> Result<String>;
+    /// Whether the execution (or the process of `serve` or `sandcastle
+    /// reconcile`) `id` still lives, also one an earlier `serve` launched; one
+    /// that ended or was killed does not.
     async fn alive(&self, id: &str) -> Result<bool>;
+    /// The id of the live execution launched with `key`, if one lives.
+    async fn launched(&self, key: &str) -> Result<Option<String>>;
 }
 
 /// The lock on a staging's IaC state, as its backend records it.

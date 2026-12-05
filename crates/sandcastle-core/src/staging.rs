@@ -149,16 +149,21 @@ pub struct Journal {
 /// Who holds a staging's lease, and which start of which seq it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lease {
-    /// The execution's id (the `Executor`'s); `None` while the launch that
-    /// claimed the lease is in flight and the execution has not taken it.
+    /// The execution's id (the `Executor`'s): recorded by its launcher once
+    /// it is launched, or by the execution when it takes the lease first.
+    /// `None` while the launch is in flight.
     pub holder: Option<String>,
+    /// The process (`serve`, `sandcastle reconcile`) that claimed the lease
+    /// and launches its execution: a claim without a holder is in flight
+    /// while it lives.
+    pub launcher: String,
+    /// The key the execution is launched with: the `Executor` finds it by
+    /// this key when its launcher died before recording its id.
+    pub key: String,
     /// The seq whose starts it counts.
     pub seq: u64,
     /// Its number among the starts of `seq`, from 1.
     pub start: u32,
-    /// When the launch claimed it, since the epoch: a claim no execution
-    /// took within `limits.expiry_interval` is dead.
-    pub claimed: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

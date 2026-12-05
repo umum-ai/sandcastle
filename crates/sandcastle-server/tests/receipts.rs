@@ -234,6 +234,7 @@ async fn a_receipt_is_written_before_admission_and_a_server_made_id_replays() {
         "issued_at": "2027-01-15T08:00:00Z",
         "state": "received",
         "answer": null,
+        "admitter": h.ops.me,
     });
     assert_eq!(h.receipt("r-1"), received);
     release.send(()).unwrap();

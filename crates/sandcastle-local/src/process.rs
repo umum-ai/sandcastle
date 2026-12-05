@@ -109,6 +109,26 @@ pub fn alive(id: &str) -> anyhow::Result<bool> {
     Ok(stat(pid).is_some_and(|(state, s)| s == start && !matches!(state, 'Z' | 'X' | 'x')))
 }
 
+/// The id ([`identity`]) of the live process launched with `--launch key` in
+/// its argv, if one is: an execution whose launcher died before recording
+/// it. A zombie's argv is empty: it is never found.
+pub fn launched(key: &str) -> anyhow::Result<Option<String>> {
+    for entry in std::fs::read_dir("/proc")? {
+        let Some(pid) = entry?.file_name().to_str().and_then(|p| p.parse().ok()) else {
+            continue;
+        };
+        // A process gone meanwhile has no cmdline: it is not the one.
+        let Ok(argv) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        let mut args = argv.split(|b| *b == 0);
+        if args.any(|a| a == b"--launch") && args.next() == Some(key.as_bytes()) {
+            return Ok(identity(pid).ok().filter(|id| alive(id).unwrap_or(false)));
+        }
+    }
+    Ok(None)
+}
+
 /// The process holding a POSIX write lock on `file` (as the `local` tofu
 /// backend locks its state), if one does; none for a missing file. A lock
 /// dies with its process: only a live process is ever named.
@@ -165,6 +185,22 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(rt.block_on(backend.lock("demo")).unwrap(), None);
+    }
+
+    #[test]
+    fn an_execution_is_found_by_its_launch_key_while_it_lives() {
+        let key = format!("demo.1.1.{}", std::process::id());
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "read _", "sh", "--launch", &key])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = identity(child.id()).unwrap();
+        assert_eq!(launched(&key).unwrap(), Some(id));
+        assert_eq!(launched("demo.1.1.other").unwrap(), None);
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert_eq!(launched(&key).unwrap(), None);
     }
 
     #[test]

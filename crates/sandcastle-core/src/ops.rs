@@ -307,6 +307,43 @@ impl Admitting {
     }
 }
 
+/// The launches in flight in this process, by launch key: a lease this
+/// process claimed and has no holder yet is in flight while its launch's
+/// future lives (a dropped one, the client gone, launched nothing more).
+#[derive(Default)]
+struct Launching(Mutex<BTreeSet<String>>);
+
+struct Launch<'a>(&'a Launching, String);
+
+impl Drop for Launch<'_> {
+    fn drop(&mut self) {
+        self.0.0.lock().unwrap().remove(&self.1);
+    }
+}
+
+impl Launching {
+    fn begin(&self, key: &str) -> Launch<'_> {
+        self.0.lock().unwrap().insert(key.to_owned());
+        Launch(self, key.to_owned())
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.0.lock().unwrap().contains(key)
+    }
+}
+
+/// What became of the execution of a staging's lease.
+enum Found {
+    /// It lives, or its launch is in flight.
+    Live,
+    /// Launched, its launcher died before recording it: it lives, with this id.
+    Unrecorded(String),
+    /// It died: its start is used.
+    Dead,
+    /// Never launched (its launcher died first): its start is not used.
+    Unlaunched,
+}
+
 /// Who sent a command, and how.
 pub struct Sender<'a> {
     /// The account it was authenticated as.
@@ -325,7 +362,11 @@ pub struct Ops {
     pub executor: Arc<dyn Executor>,
     pub clock: Arc<dyn Clock>,
     pub faults: Faults,
+    /// This process's id, by which the `Executor` tells whether it lives: the
+    /// admitter of the receipts and the launcher of the leases it writes.
+    pub me: String,
     admitting: Admitting,
+    launching: Launching,
 }
 
 impl Ops {
@@ -335,6 +376,7 @@ impl Ops {
         github: Arc<dyn GitHub>,
         executor: Arc<dyn Executor>,
         clock: Arc<dyn Clock>,
+        me: String,
     ) -> Self {
         Self {
             config,
@@ -343,8 +385,18 @@ impl Ops {
             executor,
             clock,
             faults: Faults::default(),
+            me,
             admitting: Admitting::default(),
+            launching: Launching::default(),
         }
+    }
+
+    /// Whether the execution or process `id` lives.
+    async fn lives(&self, id: &str) -> Result<bool, OpError> {
+        self.executor
+            .alive(id)
+            .await
+            .map_err(|e| err("internal", format!("the liveness of {id}: {e:#}")))
     }
 
     /// The same, stopping at the fault-injection points `faults` arms.
@@ -421,6 +473,7 @@ impl Ops {
             issued_at: rfc3339(self.clock.now()),
             state: State::Received,
             answer: None,
+            admitter: self.me.clone(),
         };
         let store = &*self.store;
         if !receipts::put(store, &id, &receipt, 0)? {
@@ -446,15 +499,30 @@ impl Ops {
     /// refusal is stored as `rejected`. An internal error stores nothing: the
     /// receipt stays `received` for the next pass. When another process
     /// (`sandcastle reconcile` beside `serve`) stored its answer first, that
-    /// answer stands. A staging left converging gets an execution if no live
-    /// one holds its lease.
+    /// answer stands. Another process's receipt is settled only once that
+    /// admitter is dead, after taking it over: while it lives it alone
+    /// decides (`admission_in_progress`). A staging left converging gets an
+    /// execution if no live one holds its lease.
     async fn settle(&self, id: &str, _mark: Mark<'_>) -> Result<Answer, OpError> {
         let store = &*self.store;
-        let (generation, mut receipt) = receipts::read(store, id)?
-            .ok_or_else(|| err("internal", format!("no receipt {id}")))?;
-        if let Some(answer) = receipt.answer {
-            return Ok(answer);
-        }
+        let (generation, mut receipt) = loop {
+            let (generation, mut receipt) = receipts::read(store, id)?
+                .ok_or_else(|| err("internal", format!("no receipt {id}")))?;
+            if let Some(answer) = receipt.answer {
+                return Ok(answer);
+            }
+            if receipt.admitter == self.me {
+                break (generation, receipt);
+            }
+            if self.lives(&receipt.admitter).await? {
+                return Err(err(
+                    "admission_in_progress",
+                    format!("{} is admitting request {id}", receipt.admitter),
+                ));
+            }
+            receipt.admitter = self.me.clone();
+            receipts::put(store, id, &receipt, generation)?;
+        };
         let name = receipt.command.name.clone();
         let evidence = match valid_name(&name) {
             true => read(store, &name)?
@@ -519,6 +587,7 @@ impl Ops {
                 receipts::read(&*self.store, id)?.is_some_and(|(_, r)| r.answer.is_none());
             if let Some(mark) = pending.then(|| self.admitting.try_mark(id)).flatten()
                 && let Err(e) = self.settle(id, mark).await
+                && e.code != "admission_in_progress"
             {
                 eprintln!("receipt {id}: {e}");
             }
@@ -758,41 +827,46 @@ impl Ops {
 
     /// Starts an execution of `name` when its latest seq converges and no
     /// live execution holds its lease (PRD §7.4, §7.5): the admission's and
-    /// the reconciler's. The lease is claimed with the start's number before
-    /// the launch, so that launchers meeting on it launch one execution; the
-    /// launch then records the execution's id in it, unless the execution
-    /// took it first. A dead lease (its holder dead, or a claim no execution
-    /// took within `limits.expiry_interval`) is replaced by the next start of
-    /// the seq, the first when it counted an older seq; when the last start
-    /// of a seq is dead the seq ends `failed`. A lease left on a terminal
-    /// staging is cleared. A failed launch ends its seq at `start`; when
-    /// newer commands came meanwhile it hands over to the newest.
+    /// the reconciler's. The lease is claimed by this process with the
+    /// start's number and a launch key before the launch, so that launchers
+    /// meeting on it launch one execution; the launch then records the
+    /// execution's id in it, unless the execution took it first. A claim
+    /// without a holder is in flight while its launcher lives; once that
+    /// one is dead, an execution found by its key is recorded, and with none
+    /// the start was never launched and is claimed again. A dead holder is
+    /// replaced by the next start of the seq, the first when it counted an
+    /// older seq; when the last start of a seq is dead the seq ends
+    /// `failed`. A lease left on a terminal staging is cleared. A failed
+    /// launch ends its seq at `start`; when newer commands came meanwhile it
+    /// hands over to the newest.
     async fn ensure(&self, name: &str) -> Result<(), OpError> {
         let store = &*self.store;
         loop {
             let Some((generation, mut journal)) = read(store, name)? else {
                 return Ok(());
             };
-            let now = self.clock.now();
             let seq = journal.result.seq;
-            let dead = match journal.lease.clone() {
+            // The lease that ended, and whether its execution used its start.
+            let ended = match journal.lease.clone() {
                 None => None,
-                Some(lease) => {
-                    let alive =
-                        match &lease.holder {
-                            Some(id) => self.executor.alive(id).await.map_err(|e| {
-                                err("internal", format!("the liveness of {id}: {e:#}"))
-                            })?,
-                            None => now < lease.claimed + self.config.limits.expiry_interval,
-                        };
-                    if alive {
-                        return Ok(());
+                Some(lease) => match self.find(&lease).await? {
+                    Found::Live => return Ok(()),
+                    Found::Unrecorded(id) => {
+                        journal.lease.as_mut().expect("read").holder = Some(id);
+                        if put(store, name, &journal, generation)? {
+                            let at = rfc3339(self.clock.now());
+                            let what = What::ExecutionStarted { start: lease.start };
+                            events::append(store, name, lease.seq, &[Event { at, what }])?;
+                            return Ok(());
+                        }
+                        continue;
                     }
-                    Some(lease)
-                }
+                    Found::Dead => Some((lease, true)),
+                    Found::Unlaunched => Some((lease, false)),
+                },
             };
             if journal.result.status.is_terminal() {
-                if dead.is_none() {
+                if ended.is_none() {
                     return Ok(());
                 }
                 journal.lease = None;
@@ -801,21 +875,26 @@ impl Ops {
                     false => continue,
                 }
             }
-            let at = rfc3339(now);
+            let at = rfc3339(self.clock.now());
             let mut log = Vec::new();
-            if let Some(lease) = &dead {
-                let what = What::DeadHolder {
-                    start: lease.start,
-                    holder: lease.holder.clone(),
-                };
-                log.push(Event {
-                    at: at.clone(),
-                    what,
-                });
-            }
-            let start = match &dead {
-                Some(lease) if lease.seq == seq => lease.start + 1,
-                _ => 1,
+            let start = match &ended {
+                Some((lease, dead)) => {
+                    if *dead {
+                        let what = What::DeadHolder {
+                            start: lease.start,
+                            holder: lease.holder.clone().expect("a dead holder"),
+                        };
+                        log.push(Event {
+                            at: at.clone(),
+                            what,
+                        });
+                    }
+                    match lease.seq == seq {
+                        true => lease.start + u32::from(*dead),
+                        false => 1,
+                    }
+                }
+                None => 1,
             };
             if start > MAX_STARTS {
                 let failed = Err(StagingError {
@@ -837,23 +916,24 @@ impl Ops {
             }
             let claim = Lease {
                 holder: None,
+                launcher: self.me.clone(),
+                key: format!("{name}.{seq}.{start}.{}", receipts::new_request_id()?),
                 seq,
                 start,
-                claimed: now,
             };
+            let _launch = self.launching.begin(&claim.key);
             journal.lease = Some(claim.clone());
             if !put(store, name, &journal, generation)? {
                 continue;
             }
-            // A dead holder's own seq and those admitted after it end here.
-            if let Some(lease) = dead.as_ref().filter(|l| l.seq < seq) {
+            // An ended lease's own seq and those admitted after it end here.
+            if let Some((lease, _)) = ended.as_ref().filter(|(l, _)| l.seq < seq) {
                 supersede(store, &*self.clock, name, lease.seq, seq)?;
             }
-            log.push(Event {
-                at,
-                what: What::ExecutionStarted { start },
-            });
-            events::append(store, name, seq, &log)?;
+            if !log.is_empty() {
+                events::append(store, name, seq, &log)?;
+            }
+            fault!(self.faults, "after-claim");
             match self.launch(name, &claim).await? {
                 true => return Ok(()),
                 false => continue,
@@ -861,23 +941,56 @@ impl Ops {
         }
     }
 
-    /// Launches the execution of `claim` and records its id in the lease.
-    /// Its attempt is a `start` step in the events log only when it fails: a
-    /// started execution logs its own steps. A failed launch ends its seq at
-    /// `start` while that seq is the latest and returns `true`; with a newer
-    /// seq it releases the claim and returns `false`, for the caller to
-    /// launch for the newest. A claim replaced meanwhile changes nothing.
+    /// What became of the execution of `lease` (see [`Found`]).
+    async fn find(&self, lease: &Lease) -> Result<Found, OpError> {
+        if let Some(id) = &lease.holder {
+            return Ok(match self.lives(id).await? {
+                true => Found::Live,
+                false => Found::Dead,
+            });
+        }
+        let in_flight = match lease.launcher == self.me {
+            true => self.launching.contains(&lease.key),
+            false => self.lives(&lease.launcher).await?,
+        };
+        if in_flight {
+            return Ok(Found::Live);
+        }
+        let found = self.executor.launched(&lease.key).await.map_err(|e| {
+            err(
+                "internal",
+                format!("the execution launched as {}: {e:#}", lease.key),
+            )
+        })?;
+        // shortcut: an execution that died before anyone recorded it, its
+        // launcher dead too, leaves no trace: its start is not counted.
+        Ok(found.map_or(Found::Unlaunched, Found::Unrecorded))
+    }
+
+    /// Launches the execution of `claim`, records its id in the lease and
+    /// logs its start. Its attempt is a `start` step in the events log only
+    /// when it fails: a started execution logs its own steps. A failed
+    /// launch ends its seq at `start` while that seq is the latest and
+    /// returns `true`; with a newer seq it releases the claim and returns
+    /// `false`, for the caller to launch for the newest. A claim replaced
+    /// meanwhile changes nothing.
     async fn launch(&self, name: &str, claim: &Lease) -> Result<bool, OpError> {
         let store = &*self.store;
         let seq = claim.seq;
+        let mine = |j: &Journal| j.lease.as_ref().is_some_and(|l| l.key == claim.key);
         let started = self.clock.now();
-        let e = match self.executor.start(name, seq).await {
+        let e = match self.executor.start(name, seq, &claim.key).await {
             Ok(id) => {
+                fault!(self.faults, "after-launch");
                 update(store, name, |j| {
-                    if let Some(lease) = j.lease.as_mut().filter(|l| *l == claim) {
-                        lease.holder = Some(id.clone());
+                    if mine(j) {
+                        let lease = j.lease.as_mut().expect("mine");
+                        lease.holder.get_or_insert_with(|| id.clone());
                     }
                 })?;
+                let at = rfc3339(self.clock.now());
+                let what = What::ExecutionStarted { start: claim.start };
+                events::append(store, name, seq, &[Event { at, what }])?;
                 return Ok(true);
             }
             Err(e) => e,
@@ -918,7 +1031,7 @@ impl Ops {
             let Some((generation, mut journal)) = read(store, name)? else {
                 return Ok(true);
             };
-            if journal.lease.as_ref() != Some(claim) {
+            if !mine(&journal) {
                 return Ok(true);
             }
             journal.lease = None;

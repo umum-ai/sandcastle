@@ -150,7 +150,8 @@ pub type Hold = ((String, u64), oneshot::Receiver<Result<(), String>>);
 
 /// Records each start and gives it the id `exec-<n>`; an execution lives
 /// from its launch until the test ends or kills it (the harness ends it when
-/// its run returns). A start can be held: the start of `hold`'s name and seq
+/// its run returns), and is found by its launch key while it lives. The
+/// processes of `serve` (`serve-<n>`) live in the same table. A start can be held: the start of `hold`'s name and seq
 /// is launched, signals `held` and returns only once the test sends on its
 /// channel (an `Err` kills it and fails the start).
 #[derive(Default)]
@@ -158,6 +159,9 @@ pub struct FakeExecutor {
     pub starts: Mutex<Vec<(String, u64)>>,
     pub ids: Mutex<Vec<String>>,
     pub alive: Mutex<BTreeSet<String>>,
+    /// The execution launched with each key.
+    pub keys: Mutex<BTreeMap<String, String>>,
+    pub processes: Mutex<u32>,
     pub fail: Mutex<Option<String>>,
     pub hold: Mutex<Option<Hold>>,
     pub held: Notify,
@@ -174,6 +178,15 @@ impl FakeExecutor {
         let i = starts.iter().rposition(|(n, _)| n == name);
         let i = i.unwrap_or_else(|| panic!("no execution of {name} was started"));
         self.ids.lock().unwrap()[i].clone()
+    }
+
+    /// A new live process of `serve` (or `sandcastle reconcile`): its id.
+    pub fn process(&self) -> String {
+        let mut n = self.processes.lock().unwrap();
+        *n += 1;
+        let id = format!("serve-{n}");
+        self.alive.lock().unwrap().insert(id.clone());
+        id
     }
 
     /// The execution ends or is killed: it lives no more.
@@ -196,7 +209,7 @@ impl FakeExecutor {
 
 #[async_trait]
 impl Executor for FakeExecutor {
-    async fn start(&self, name: &str, seq: u64) -> anyhow::Result<String> {
+    async fn start(&self, name: &str, seq: u64, key: &str) -> anyhow::Result<String> {
         if let Some(message) = self.fail.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
@@ -207,6 +220,7 @@ impl Executor for FakeExecutor {
             ids.last().unwrap().clone()
         };
         self.alive.lock().unwrap().insert(id.clone());
+        self.keys.lock().unwrap().insert(key.into(), id.clone());
         self.starts.lock().unwrap().push((name.into(), seq));
         let held = {
             let mut hold = self.hold.lock().unwrap();
@@ -230,6 +244,11 @@ impl Executor for FakeExecutor {
 
     async fn alive(&self, id: &str) -> anyhow::Result<bool> {
         Ok(self.lives(id))
+    }
+
+    async fn launched(&self, key: &str) -> anyhow::Result<Option<String>> {
+        let id = self.keys.lock().unwrap().get(key).cloned();
+        Ok(id.filter(|id| self.lives(id)))
     }
 }
 
@@ -966,6 +985,7 @@ impl Harness {
             github.clone(),
             executor.clone(),
             clock.clone(),
+            executor.process(),
         );
         let ops = Arc::new(ops.with_faults(faults.clone()));
         let data = tempfile::tempdir().unwrap();
@@ -1097,9 +1117,10 @@ impl Harness {
     }
 
     /// A new `serve` over the same Store, GitHub, Executor and clock: the
-    /// harness's Ops and router are replaced; the old ones live on only where
-    /// a test kept them.
+    /// harness's Ops and router are replaced, the old process is dead (its
+    /// Ops live on only where a test kept them).
     pub fn restart(&mut self) {
+        self.executor.kill(&self.ops.me);
         self.ops = Arc::new(self.new_ops());
         self.router = sandcastle_server::router(self.ops.clone(), BASE);
     }
@@ -1113,6 +1134,7 @@ impl Harness {
             self.github.clone(),
             self.executor.clone(),
             self.clock.clone(),
+            self.executor.process(),
         );
         ops.with_faults(self.faults.clone())
     }

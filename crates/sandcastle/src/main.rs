@@ -59,6 +59,10 @@ enum Command {
         name: String,
         #[arg(long)]
         seq: u64,
+        /// The key it was launched with: a reconciler finds it by its argv
+        /// when its launcher died before recording it.
+        #[arg(long)]
+        launch: String,
     },
     /// Serve a fake GitHub from `<repos>/<owner>/<repo>/<branch>/` (local stack only).
     #[command(hide = true)]
@@ -114,6 +118,7 @@ impl Local {
             self.github,
             Arc::new(executor),
             Arc::new(SystemClock),
+            identity(std::process::id())?,
         ))
     }
 
@@ -151,7 +156,12 @@ async fn main() -> anyhow::Result<()> {
             sandcastle_server::reconcile(&ops).await;
             return Ok(());
         }
-        Command::Converge { config, name, seq } => {
+        Command::Converge {
+            config,
+            name,
+            seq,
+            launch: _,
+        } => {
             let config = std::path::absolute(&config)?;
             let local = Local::load(&config)?;
             let executor = LocalExecutor {
