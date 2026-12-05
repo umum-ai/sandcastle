@@ -251,7 +251,8 @@ impl Stand {
             .current_dir(ROOT)
             .env("XDG_STATE_HOME", self.state.path())
             .env("EPIC_ID", "t")
-            .env_remove("TEARDOWN")
+            // only a fresh start of stack-up tears down: an inherited value does not count
+            .env("TEARDOWN", "1")
             .output()
             .unwrap();
         let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim().to_owned();
@@ -263,10 +264,11 @@ impl Stand {
     }
 
     /// Runs `script` as stack-up does on a saved stand: after stack-lib.sh
-    /// and the stand's stack.env.
+    /// and the stand's stack.env, its polling loops spinning instead of
+    /// sleeping.
     fn up(&self, script: &str) -> (i32, String, String) {
         self.lib(&format!(
-            r#"source "$STACK_DIR/stack.env"; deadline=$((SECONDS + 10)); {script}"#
+            r#"source "$STACK_DIR/stack.env"; deadline=$((SECONDS + 10)); pause() {{ :; }}; {script}"#
         ))
     }
 
@@ -286,13 +288,23 @@ impl Stand {
         pid
     }
 
-    /// Kills the leader `pid` alone (as `kill -9 <pid>`) and reaps it.
+    /// Kills the leader `pid` alone (as `kill -9 <pid>`) and leaves it a
+    /// zombie: dead, not reaped yet, its pid and start still in `ps`.
     fn kill_leader(&mut self, pid: u32) {
-        let at = self.children.iter().position(|c| c.id() == pid).unwrap();
-        let mut child = self.children.remove(at);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        self.children.push(child);
+        self.child(pid).kill().unwrap();
+        let state = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        assert!(String::from_utf8(state.stdout).unwrap().starts_with('Z'));
+    }
+
+    fn reap(&mut self, pid: u32) {
+        self.child(pid).wait().unwrap();
+    }
+
+    fn child(&mut self, pid: u32) -> &mut std::process::Child {
+        self.children.iter_mut().find(|c| c.id() == pid).unwrap()
     }
 
     fn alive(&self, role: &str) -> bool {
@@ -335,6 +347,12 @@ fn stack_up_restarts_serve_only_when_its_leader_is_gone_and_the_fake_github_runs
     assert_eq!(plan(&s, false), "rebuild", "serve runs and does not answer");
 
     s.kill_leader(serve);
+    assert_eq!(
+        plan(&s, false),
+        "restart",
+        "the leader is dead, not reaped yet"
+    );
+    s.reap(serve);
     let group = Command::new("kill")
         .args(["-0", "--", &format!("-{serve}")])
         .status()
@@ -380,8 +398,22 @@ fn a_failed_restart_fails_and_leaves_the_stand_as_it_is() {
     let mut s = Stand::new();
     s.spawn("github", "exec sleep 60");
     s.bin("echo 'binding 127.0.0.1:4242: address in use'; exit 1");
-    let (code, _, err) = s.up("ready() { false; }; restart_serve");
+    // a stand-in for stack-down, which a failed restart must not run
+    let down = s.state.path().join("scripts/stack-down.sh");
+    std::fs::create_dir_all(down.parent().unwrap()).unwrap();
+    std::fs::write(
+        &down,
+        "#!/usr/bin/env bash
+touch \"$0.ran\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&down, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (code, _, err) = s.up(&format!(
+        "ROOT={:?}; ready() {{ false; }}; restart_serve",
+        s.state.path()
+    ));
     assert_eq!(code, 1);
+    assert!(!s.state.path().join("scripts/stack-down.sh.ran").exists());
     assert!(
         err.contains("serve exited") && err.contains("address in use"),
         "{err}"

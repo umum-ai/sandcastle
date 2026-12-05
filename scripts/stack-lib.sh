@@ -14,7 +14,15 @@ BIN="$STACK_DIR/bin/sandcastle"
 BIN_RE="^$(printf %s "$BIN" | sed 's/[][\.*^$+?(){}|]/\\&/g')( |\$)"
 
 # When a process started (one line), or nothing: with its pid, its identity.
-started() { ps -o lstart= -p "$1" 2>/dev/null | xargs || true; }
+# A zombie (dead, its parent has not reaped it yet) has ended: nothing.
+started() {
+  local s
+  s="$(ps -o stat= -o lstart= -p "$1" 2>/dev/null | xargs)" || true
+  [[ -z "$s" || "$s" == Z* ]] || echo "${s#* }"
+}
+
+# The step of every polling loop; a test replaces it so that it never sleeps.
+pause() { sleep 0.2; }
 
 # The stand's limits (PRD §12): durations such as 72h, 2m, 30s, and the number
 # of live stagings. The defaults apply only when unset: an empty value reaches
@@ -108,8 +116,9 @@ port_of() { local p="${1#http://127.0.0.1:}"; echo "${p%%/*}"; }
 
 
 # Ends stack-up with $1 and the last lines of the logs. With TEARDOWN set (a
-# fresh start), stack-down removes what was started; else (a restart of serve)
-# the stand stays as it is, its data and running stagings with it.
+# fresh start sets it), stack-down removes what was started; else (a restart of
+# serve) the stand stays as it is, its data and running stagings with it.
+TEARDOWN="" # never inherited from the environment
 fail() {
   echo "stack-up: $1; the logs:" >&2
   tail -n 20 "$STACK_DIR"/logs/*.log >&2 || true
@@ -133,7 +142,7 @@ start() { # name address command...
   until port="$(sed -n 's/^listening on 127\.0\.0\.1:\([0-9]*\)$/\1/p' "$log")" && [[ -n "$port" ]]; do
     kill -0 "$pid" 2>/dev/null || fail "$name exited"
     ((SECONDS < deadline)) || fail "$name did not listen in 60s"
-    sleep 0.2
+    pause
   done
   echo "$port"
 }
@@ -167,11 +176,12 @@ restart_serve() {
   local port
   port="$(port_of "$SANDCASTLE_HEALTH_URL")"
   echo "stack-up: serve of $EPIC_ID is gone; starting it again on port $port" >&2
+  TEARDOWN=""
   deadline=$((SECONDS + 60))
   start serve "127.0.0.1:$port" "$BIN" serve --config "$STACK_DIR/config.yaml" >/dev/null
   until ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$port" "$SANDCASTLE_TOKEN"; do
     alive serve || fail "serve exited"
     ((SECONDS < deadline)) || fail "serve did not answer in 60s"
-    sleep 0.2
+    pause
   done
 }

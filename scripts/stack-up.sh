@@ -70,7 +70,7 @@ SERVE_PORT="$(start serve 127.0.0.1:0 "$BIN" serve --config "$STACK_DIR/config.y
 until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN"; do
   while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"
   ((SECONDS < deadline)) || fail "$EPIC_ID did not become ready in 60s"
-  sleep 0.2
+  pause
 done
 
 stack_env "$SERVE_PORT" "$GITHUB_URL" "$TOKEN" >"$STACK_DIR/stack.env"
