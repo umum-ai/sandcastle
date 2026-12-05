@@ -126,6 +126,21 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   URL resolves to (no filtering of private addresses). The consent page
   shows a document's host without its port. A repeated
   `stack-up` prints its saved token, which may have expired.
+- The CLI (18): the surface `cli` is a declared mark (`Sandcastle-Surface:
+  cli`), attribution and not authority: any REST caller may send it. Two
+  CLI processes renewing one stored token at once both present the same
+  refresh token: one rotation wins, the other is refused (`invalid_grant`)
+  and says to log in again; the file is replaced whole, so it is never torn.
+  The CLI's `https` to an instance is unexercised (tests and the stand use
+  plain `http` on loopback). Agents' choices, open to the owner: loopback is
+  an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
+  the CLI uses no proxy; a stored token is renewed 60 s before its expiry;
+  the token directory's variable is `SANDCASTLE_TOKEN_DIR`, its files are
+  named by the SHA-256 of the instance URL; the mark is the header
+  `Sandcastle-Surface`; the built-in client id is `sandcastle-cli` with the
+  callback path `/callback`; `login` opens no browser and waits for its
+  redirect without a time limit; a command without any token says so
+  before it reaches the instance.
 - Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
   curl). Check them when an environment allows.
