@@ -80,9 +80,11 @@ infrastructure roots.
 
 ## Ahead
 
-4. Admission and concurrency, and live expiry on the stand (closes 3):
-   receipts and request ids, update of a live staging with supersession
-   (latest wins), parallel stagings and the staging limit.
+4. Admission and concurrency, and live expiry on the stand (closes 3), in two
+   parts. First: live expiry seen on a stand started with a short TTL by the
+   `stack-up` entry of `t3.json`, update of a live staging with supersession
+   (latest wins), parallel stagings and the staging limit. Then: receipts and
+   request ids (idempotent retries) on create and destroy.
 5. Crash recovery: leases with dead holders, the reconciler, three starts per
    seq, fault-injection points, automatic release of a dead execution's state
    lock.
