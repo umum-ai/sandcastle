@@ -24,7 +24,8 @@
 #   SANDCASTLE_REGISTRY_GET (the path of a script, run as copied with the full
 #   reference an event names, <registry>/<repository>@sha256:<digest>: prints
 #   the artifact's manifest and succeeds when the registry has it)
-# SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs;
+# SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs (not the
+# registry's: that is where its loopback-published port answers here);
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
 # limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
 # SANDCASTLE_STAGINGS sets limits.stagings (a positive number; unset: 6).
@@ -55,7 +56,7 @@ if [[ -f "$STACK_DIR/stack.env" ]]; then
   deadline=$((SECONDS + 10))
   plan="$(stand_plan)"
   if [[ "$plan" != rebuild ]]; then
-    [[ -n "$(registry_up "${SANDCASTLE_REGISTRY##*:}")" ]] || fail "the registry of $EPIC_ID did not start"
+    registry_up "${SANDCASTLE_REGISTRY##*:}" >/dev/null || fail "the registry of $EPIC_ID did not start"
     [[ "$plan" == print ]] || restore
     deadline=$((SECONDS + 60))
     until http_ok "$SANDCASTLE_REGISTRY" "" get /v2/; do
@@ -77,6 +78,7 @@ docker info >/dev/null 2>&1 || { echo "stack-up: Docker is not reachable" >&2; e
 cargo build --locked -p sandcastle >&2
 mkdir -p "$STACK_DIR"/{bin,logs,data}
 cp target/debug/sandcastle "$BIN"
+stack_scripts # bin/tools first: the registry is handled through it
 # Where the daemon's published ports answer: on this machine, unless it runs
 # beside the daemon (in a container, or Docker Desktop/OrbStack's VM).
 PUBLISH_HOST="${SANDCASTLE_PUBLISH_HOST:-}"
@@ -89,19 +91,20 @@ deadline=$((SECONDS + 60))
 TEARDOWN=1 # a failed start removes what it started
 GITHUB_PORT="$(start github 127.0.0.1:0 "$BIN" fake-github --repos "$ROOT/demo/repos")"
 GITHUB_URL="http://127.0.0.1:$GITHUB_PORT"
-REGISTRY_PORT="$(registry_up)"
-[[ -n "$REGISTRY_PORT" ]] || fail "the registry of $EPIC_ID did not start"
-REGISTRY="$PUBLISH_HOST:$REGISTRY_PORT"
+REGISTRY_PORT="$(registry_up)" || fail "the registry of $EPIC_ID did not start"
+until REGISTRY="$(registry_address "$REGISTRY_PORT")"; do
+  ((SECONDS < deadline)) || fail "the registry of $EPIC_ID did not answer on port $REGISTRY_PORT in 60s"
+  pause
+done
 
 stack_config "$TOKEN" "$GITHUB_URL" "$PUBLISH_HOST" "$REGISTRY" >"$STACK_DIR/config.yaml"
 SERVE_PORT="$(start serve 127.0.0.1:0 "$BIN" serve --config "$STACK_DIR/config.yaml")"
 
-until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN" && http_ok "$REGISTRY" "" get /v2/; do
+until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN"; do
   while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"
   ((SECONDS < deadline)) || fail "$EPIC_ID did not become ready in 60s"
   pause
 done
 
-stack_scripts
 stack_env "$SERVE_PORT" "$GITHUB_URL" "$TOKEN" "$REGISTRY" >"$STACK_DIR/stack.env"
 cat "$STACK_DIR/stack.env"

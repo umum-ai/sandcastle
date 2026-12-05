@@ -756,9 +756,10 @@ fn the_printed_registry_get_asks_the_stands_registry_for_a_reference() {
 
     let (code, out, err) = run(&format!("{registry}/{held}"));
     assert_eq!(code, 0, "{err}");
-    assert!(
-        out.contains("application/vnd.oci.image.manifest.v1+json"),
-        "{out}"
+    // the manifest's bytes exactly, so that they hash to the digest asked for
+    assert_eq!(
+        out,
+        r#"{"mediaType":"application/vnd.oci.image.manifest.v1+json"}"#
     );
     let other = format!("{registry}/sandcastle/assets@sha256:{}", "b".repeat(64));
     let (code, _, err) = run(&other);
@@ -775,10 +776,80 @@ fn the_printed_registry_get_asks_the_stands_registry_for_a_reference() {
         ]
     );
     for bad in [
+        "",
+        "sandcastle/assets@sha256:{DIGEST} extra",
         "sandcastle/assets",
         "sandcastle/assets:latest",
         "x@sha256:abc",
     ] {
-        assert_eq!(run(bad).0, 2, "{bad}");
+        let bad = bad.replace("sha256:{DIGEST}", DIGEST);
+        assert_eq!(run(&bad).0, 2, "{bad}");
     }
+}
+
+/// registry_up handles the registry's container with the docker the stand
+/// saved (bin/tools), never the caller's, and stops at the first docker
+/// command that fails: a failed volume create runs no container (docker would
+/// make an unlabelled volume for it), a failed run fails the start.
+#[test]
+fn registry_up_uses_the_saved_docker_and_stops_at_its_first_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let fake = |dir: &std::path::Path, script: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        let docker = dir.join("docker");
+        std::fs::write(&docker, format!("#!/usr/bin/env bash\n{script}\n")).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let saved = s.state.path().join("saved");
+    let caller = s.state.path().join("caller");
+    let log = s.state.path().join("docker.log");
+    // no container yet; the daemon picks port 5555
+    fake(
+        &saved,
+        r#"echo "$*" >>"$DOCKER_LOG"
+[[ "$*" != "$FAIL"* ]] || exit 1
+case "$1" in inspect) exit 1 ;; port) echo 127.0.0.1:5555 ;; esac"#,
+    );
+    fake(&caller, r#"echo "caller $*" >>"$DOCKER_LOG"; exit 1"#);
+    let (code, _, err) = s.lib(&format!(
+        r#"export PATH={}:"$PATH"; stack_scripts"#,
+        saved.display()
+    ));
+    assert_eq!(code, 0, "{err}");
+    let up = |fail: &str| {
+        let _ = std::fs::remove_file(&log);
+        let (code, out, _) = s.lib(&format!(
+            r#"export PATH={}:"$PATH" DOCKER_LOG={} FAIL={fail:?}; registry_up"#,
+            caller.display(),
+            log.display()
+        ));
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        let calls: Vec<String> = calls
+            .lines()
+            .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        (code, out, calls)
+    };
+
+    let (code, out, calls) = up("none");
+    assert_eq!((code, out.as_str()), (0, "5555"));
+    assert_eq!(
+        calls,
+        [
+            "inspect -f",
+            "volume create",
+            "run -d",
+            "port sandcastle-registry-t",
+            "rm -f",
+            "run -d",
+            "port sandcastle-registry-t"
+        ]
+    );
+    let (code, _, calls) = up("volume create");
+    assert_ne!(code, 0);
+    assert_eq!(calls, ["inspect -f", "volume create"]);
+    let (code, _, calls) = up("run");
+    assert_ne!(code, 0);
+    assert_eq!(calls, ["inspect -f", "volume create", "run -d"]);
 }

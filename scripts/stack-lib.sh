@@ -121,6 +121,8 @@ tool_env() {
 # - bin/run: the stand's binary with serve's tool environment (tool_env), where
 #   its executions find buildx, tofu and docker and the daemon they use; a
 #   restarted serve runs through it;
+# - bin/tools: any command with that same environment (the stand's registry
+#   container is handled through it, on the daemon serve uses);
 # - reconcile: one reconciler pass of that binary against config.yaml;
 # - github-stop, github-start: stop the fake GitHub, and start it again on the
 #   address stack.env records, serving the same demo/repos (so the same refs
@@ -142,6 +144,7 @@ stack_scripts() {
   local action name link
   mkdir -p "$STACK_DIR/bin"
   printf '#!/usr/bin/env bash\nexec env %s %q "$@"\n' "$(tool_env)" "$BIN" >"$RUN"
+  printf '#!/usr/bin/env bash\nexec env %s "$@"\n' "$(tool_env)" >"$STACK_DIR/bin/tools"
   printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
     >"$STACK_DIR/reconcile"
   for action in github-stop github-start registry-get; do
@@ -149,7 +152,7 @@ stack_scripts() {
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
   done
-  chmod u+x "$RUN" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get}
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -222,39 +225,58 @@ port_of() { local p="${1#http://127.0.0.1:}"; echo "${p%%/*}"; }
 # same name and label (no anonymous volume, no host directory), so that its
 # content lives as long as the stand, through restarts of serve and of the
 # container. It publishes its port on 127.0.0.1 of the daemon's host, reached
-# as PUBLISH_HOST:<port> (like a staging's URLs) over plain HTTP, no
-# authentication; deleting is enabled for the sweeper. stack-down removes the
-# container and the volume with the instance's other labelled objects.
+# at registry_address over plain HTTP, no authentication; deleting is enabled
+# for the sweeper. stack-down removes the container and the volume with the
+# instance's other labelled objects. Every docker command on it runs with the
+# stand's saved tool environment (bin/tools, written by stack_scripts), so a
+# rerun of stack-up from another shell reaches the daemon serve uses.
 REGISTRY_NAME="sandcastle-registry-$EPIC_ID"
 REGISTRY_IMAGE=registry:3.0.0
+stand_docker() { "$STACK_DIR/bin/tools" docker "$@"; }
 registry_run() { # host-port, empty: one the daemon picks
-  docker run -d --name "$REGISTRY_NAME" --label "$INSTANCE_LABEL" \
+  stand_docker run -d --name "$REGISTRY_NAME" --label "$INSTANCE_LABEL" \
     -e REGISTRY_STORAGE_DELETE_ENABLED=true \
     -v "$REGISTRY_NAME:/var/lib/registry" -p "127.0.0.1:$1:5000" "$REGISTRY_IMAGE" >/dev/null
 }
-registry_port() { docker port "$REGISTRY_NAME" 5000/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p' | head -n 1; }
+registry_port() { stand_docker port "$REGISTRY_NAME" 5000/tcp | sed -n 's/^127\.0\.0\.1:\([0-9]*\)$/\1/p' | head -n 1; }
 
 # Runs the stand's registry, on <port> when given, and prints its port: a
 # stopped one is started again (on the port it was created with), a missing
 # one created anew on the same volume. A fresh one gets a port the daemon
 # picks, then is created again bound to it, so that a `docker start` after a
-# `docker stop` keeps the address config.yaml holds.
+# `docker stop` keeps the address config.yaml holds. Fails, creating
+# nothing more, at the first docker command that fails (it runs in a command
+# substitution, where errexit does not hold).
 registry_up() { # [port]
-  local port="${1:-}"
-  case "$(docker inspect -f '{{.State.Running}}' "$REGISTRY_NAME" 2>/dev/null)" in
+  local port="${1:-}" state
+  state="$(stand_docker inspect -f '{{.State.Running}}' "$REGISTRY_NAME" 2>/dev/null)" || state=""
+  case "$state" in
     true) ;;
-    false) docker start "$REGISTRY_NAME" >/dev/null ;;
+    false) stand_docker start "$REGISTRY_NAME" >/dev/null || return 1 ;;
     *)
-      docker volume create --label "$INSTANCE_LABEL" "$REGISTRY_NAME" >/dev/null
-      registry_run "$port"
+      stand_docker volume create --label "$INSTANCE_LABEL" "$REGISTRY_NAME" >/dev/null || return 1
+      registry_run "$port" || return 1
       if [[ -z "$port" ]]; then
-        port="$(registry_port)"
-        docker rm -f "$REGISTRY_NAME" >/dev/null
-        registry_run "$port"
+        port="$(registry_port)" && [[ -n "$port" ]] || return 1
+        stand_docker rm -f "$REGISTRY_NAME" >/dev/null || return 1
+        registry_run "$port" || return 1
       fi
       ;;
   esac
-  registry_port
+  port="$(registry_port)" && [[ -n "$port" ]] || return 1
+  echo "$port"
+}
+
+# The registry's address, host:port, on a host where its loopback-published
+# <port> answers /v2/ (from this machine: localhost, or host.docker.internal
+# where the daemon runs in a VM, as on OrbStack), whatever SANDCASTLE_PUBLISH_HOST
+# names for staging URLs; fails while neither answers.
+registry_address() { # port
+  local h
+  for h in host.docker.internal localhost; do
+    http_ok "$h:$1" "" get /v2/ && echo "$h:$1" && return 0
+  done
+  return 1
 }
 
 # Asks the stand's registry for the manifest of <reference>, the full
@@ -262,6 +284,10 @@ registry_up() { # [port]
 # manifest and succeeds when the registry has it; fails naming the status (or
 # that the registry does not answer) when not, 2 for a malformed reference.
 registry_get() { # reference
+  if (($# != 1)); then
+    echo "registry-get: give one reference, as the events name it: <registry>/<repository>@sha256:<digest>" >&2
+    return 2
+  fi
   local ref="${1#"$SANDCASTLE_REGISTRY"/}" code line
   if [[ ! "$ref" =~ ^[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$ ]]; then
     echo "registry-get: give the reference as the events name it, <registry>/<repository>@sha256:<digest>: '$1'" >&2
@@ -276,10 +302,7 @@ registry_get() { # reference
     "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" >&3
   read -r -t 10 _ code _ <&3 || code=""
   while IFS= read -r -t 10 line <&3 && [[ -n "${line%$'\r'}" ]]; do :; done
-  if [[ "$code" == 200 ]]; then
-    cat <&3
-    echo
-  fi
+  [[ "$code" != 200 ]] || cat <&3 # the manifest's bytes as served, so they hash to its digest
   exec 3<&-
   [[ "$code" == 200 ]] || {
     echo "registry-get: ${code:-no answer} from $SANDCASTLE_REGISTRY for $ref" >&2
