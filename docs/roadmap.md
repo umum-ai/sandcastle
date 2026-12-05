@@ -140,7 +140,7 @@ infrastructure roots.
      (milestone 7);
    - a `slow-probe` staging answered with `slow-build`'s greeting at the right
      SHA: a staging ran an image not built from its ref (milestone 7);
-   - destroy and expiry leave the built images behind (milestone 8: once
+   - destroy and expiry leave the built images behind (milestone 8b: once
      images are shared by key, only the sweeper may remove them);
    - repeating a slow build needs `docker builder prune --force`, which drops
      the daemon's whole build cache; with a build index a repeat is a hit, so
@@ -170,11 +170,26 @@ infrastructure roots.
 
 ## Ahead
 
-8. Bundles and the sweeper: every apply's bundle stored as `bundles/<digest>`
-   (stack files, inputs, IaC binary and version), destroy and expiry need
-   nothing from GitHub; the sweeper removes unreferenced images, index entries
-   and bundles older than twice the TTL; the stand's printed reconcile command
-   fixed.
+8. Bundles and the sweeper, in two epics, each planned whole:
+   - 8a. Bundles: every apply's bundle stored as `bundles/<digest>` (stack
+     files, inputs, the apply's IaC environment, IaC binary name and
+     version); destroy, expiry and the replay of a dead apply run from it and
+     need nothing from GitHub; the stand gets a documented stop and restore
+     of the fake GitHub; the stand's printed reconcile command fixed.
+   - 8b. The sweeper: unreferenced images (only Sandcastle's own tags, only
+     this instance's label), their index entries and bundles removed once
+     unreferenced for more than twice the TTL, on every reconciler pass,
+     each removal named (`reconcile` on stdout, `serve` in its log). Its plan
+     must hold: a reference counts only from a journal of a staging that is
+     not destroyed, directly or through a bundle that journal references, so
+     a destroyed staging's image, index entry and bundle go in one pass; the
+     first-unreferenced time is in the Store, not in one reconciler's memory;
+     no interleaving of a sweep with a build hit or with the reuse of an
+     existing bundle (an update back to earlier refs, a recreation) leaves a
+     live journal referencing an image or bundle that is gone; criteria per
+     artifact (a tag QA added keeps the image ID; a build shared with a live
+     staging keeps its tag and entry). Open for the owner: does a failed
+     staging holding no resources pin its artifacts until destroy?
 9. Asset bundles: the `assets` output kind exported with `--output
    type=local`, pushed as OCI artifacts to a local registry container on the
    stand, pulled before apply into `assets{svc}`, pinned by bundles and swept.
