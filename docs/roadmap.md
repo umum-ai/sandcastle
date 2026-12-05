@@ -187,16 +187,36 @@ infrastructure roots.
      first round's acceptance tests after the code: workflow matters, not
      the product's.
 
+9. **The sweeper** (passed QA in run 1, 18/18). The last part of every
+   reconciler pass (`serve` and `sandcastle reconcile`): an image (only this
+   instance's, only the tags Sandcastle issued for it), its `builds/<key>`
+   entries and a `bundles/<digest>` removed once unreferenced for more than
+   twice the TTL, each removal one line naming what and its last holder.
+   Sweep records per image ID and bundle digest keep holds, the last holder
+   and the time first seen unreferenced, in the Store; every path that gives
+   an artifact to a journal takes a hold first; removals are marked, bound to
+   the generations they read, and lose to a hold; a failed staging not
+   destroyed still pins its artifacts. Learned:
+   - a build's attempt tag is deterministic (`Builder::tag`); `FsStore` keeps
+     a tombstone per deleted key so generations never repeat (tombstones
+     accumulate: accepted);
+   - an image whose issued tags were all removed or moved by hand keeps its
+     sweep record and build entries (a leak, accepted);
+   - Docker removes a tag by name: a tag moved by hand between the check and
+     the removal would be removed from its new image (residual risk of the
+     local adapter);
+   - the last holder a removal names can be an update's seq, not only a
+     create's or a destroy's;
+   - the stand overwrites `serve.log` when it restarts `serve`, so earlier
+     lines (sweep lines among them) are lost: fixed in milestone 10.
+
 ## Ahead
 
-9. The sweeper: unreferenced images (only Sandcastle's own, only this
-   instance's), their `builds/` entries and bundles removed once
-   unreferenced for more than twice the TTL, on every reconciler pass, each
-   removal named. A failed staging that is not destroyed still pins its
-   artifacts (it is destroyed at its TTL anyway).
 10. Asset bundles: the `assets` output kind exported with `--output
-    type=local`, pushed as OCI artifacts to a local registry container on the
-    stand, pulled before apply into `assets{svc}`, pinned by bundles and swept.
+    type=local`, pushed as OCI artifacts to a registry container on the
+    stand, pulled before apply (and destroy) into `assets{svc}`, keyed and
+    reused like images, pinned by bundles and swept; a demo service of static
+    assets; the stand keeps `serve.log` across restarts.
 11. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
     protected resource metadata, re-check against `allow`; the optional
     password on output links. Open: does the owner's "auth is optional" reach
