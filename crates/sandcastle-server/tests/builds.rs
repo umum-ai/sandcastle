@@ -328,6 +328,37 @@ async fn a_templated_arg_is_a_key_of_each_staging_and_a_fixed_one_is_shared() {
     assert!(!image(&h, "bb", "web").await.built);
 }
 
+/// Two services of one staging built from the same inputs (an API and its
+/// worker from one image) share a key: the first builds it, the second
+/// reuses that build in the same run.
+#[tokio::test]
+async fn services_sharing_a_key_in_one_staging_build_it_once_and_the_second_reuses_it() {
+    let both = CONFIG.replace(
+        "  web: {repo",
+        "  worker: {repo: demo/hello, build: {dockerfile: Dockerfile}}\n  web: {repo",
+    );
+    let h = Harness::with_config("test", Arc::default(), &both);
+    h.ready("aa", json!({})).await;
+    assert_eq!(h.builder.of("hello from main\n").len(), 1);
+    let hello = image(&h, "aa", "hello").await;
+    assert!(hello.built);
+    let worker = image(&h, "aa", "worker").await;
+    assert_eq!(
+        worker,
+        ImageBuild {
+            built: false,
+            ..hello.clone()
+        }
+    );
+    let shown = events(&h, "aa", 1, "image").await;
+    let of = |svc: &str| shown.iter().find(|e| e["service"] == svc).unwrap()["image"].clone();
+    assert_eq!(of("hello"), json!(hello));
+    assert_eq!(of("worker"), json!(worker));
+    // the outputs of hello's and web's builds, none of the worker's own
+    assert_eq!(build_links(&h, "aa", 1).await.len(), 2);
+    answers(&h, "aa", "main").await;
+}
+
 #[tokio::test]
 async fn the_stack_runs_each_image_by_the_digest_of_its_index_entry() {
     let h = Harness::new();

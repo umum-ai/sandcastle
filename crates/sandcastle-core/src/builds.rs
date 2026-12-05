@@ -85,10 +85,10 @@ pub fn key(request: &BuildRequest, output: Output, version: &str) -> std::io::Re
         hash.update(bytes);
     };
     let mut files = Vec::new();
-    tree(&request.context, "", &mut files)?;
+    tree(&request.context, b"", &mut files)?;
     field(b"tree");
     for (path, kind, contents) in &files {
-        field(path.as_bytes());
+        field(path);
         field(kind.as_bytes());
         field(contents);
     }
@@ -113,22 +113,24 @@ pub fn key(request: &BuildRequest, output: Output, version: &str) -> std::io::Re
 
 /// Every file and link under `dir`, sorted by path: its path with `/`, its
 /// kind (`file`, `exec` for a file with an exec bit, `link`) and its
-/// contents (a link's target).
+/// contents (a link's target). Paths and targets are kept as their exact
+/// bytes (on Unix, the bytes Git stored): a lossy conversion would let two
+/// trees with different names share a key.
 fn tree(
     dir: &Path,
-    prefix: &str,
-    out: &mut Vec<(String, &'static str, Vec<u8>)>,
+    prefix: &[u8],
+    out: &mut Vec<(Vec<u8>, &'static str, Vec<u8>)>,
 ) -> std::io::Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
-        let path = format!("{prefix}{}", entry.file_name().to_string_lossy());
+        let path = [prefix, entry.file_name().as_encoded_bytes()].concat();
         let meta = std::fs::symlink_metadata(entry.path())?;
         if meta.is_dir() {
-            tree(&entry.path(), &format!("{path}/"), out)?;
+            tree(&entry.path(), &[&path[..], b"/"].concat(), out)?;
         } else if meta.file_type().is_symlink() {
             let target = std::fs::read_link(entry.path())?;
-            out.push((path, "link", target.to_string_lossy().as_bytes().to_vec()));
+            out.push((path, "link", target.as_os_str().as_encoded_bytes().to_vec()));
         } else {
             let kind = if executable(&meta) { "exec" } else { "file" };
             out.push((path, kind, std::fs::read(entry.path())?));
@@ -146,4 +148,39 @@ fn executable(meta: &std::fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn executable(_: &std::fs::Metadata) -> bool {
     false
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::PathBuf};
+
+    use super::*;
+
+    fn context_with(name: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sandcastle-key-{}", attempt_id().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(OsStr::from_bytes(name)), b"same").unwrap();
+        dir
+    }
+
+    fn key_of(context: PathBuf) -> String {
+        let request = BuildRequest {
+            context: context.clone(),
+            dockerfile: "Dockerfile".into(),
+            target: None,
+            args: Default::default(),
+            attempt: "a".into(),
+        };
+        let key = key(&request, Output::Image, "v1").unwrap();
+        std::fs::remove_dir_all(context).unwrap();
+        key
+    }
+
+    #[test]
+    fn paths_that_differ_only_in_bytes_outside_utf8_give_distinct_keys() {
+        // `\u{fffd}` is what a lossy conversion makes of the byte 0xff.
+        let replacement = key_of(context_with("a\u{fffd}".as_bytes()));
+        let raw = key_of(context_with(b"a\xff"));
+        assert_ne!(replacement, raw);
+    }
 }

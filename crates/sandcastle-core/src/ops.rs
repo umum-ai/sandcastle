@@ -1681,6 +1681,7 @@ impl Run<'_> {
         let journal = &self.journal;
         let version = self.c.builder.version().await?;
         let mut images = BTreeMap::new();
+        let mut keys = BTreeSet::new();
         for (svc, pinned) in &journal.result.composition {
             let service = self
                 .c
@@ -1699,7 +1700,9 @@ impl Run<'_> {
                 attempt: String::new(),
             };
             let key = builds::key(&request, build.output, &version)?;
-            let image = self.image(svc, &key, request).await?;
+            let mut image = self.image(svc, &key, request).await?;
+            // a service sharing its key with an earlier one of this run reuses its image
+            image.built &= keys.insert(key);
             self.record(|j| {
                 j.result.builds.insert(svc.clone(), image.clone());
             })?;
