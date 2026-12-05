@@ -243,6 +243,8 @@ pub struct FakeDocker {
     ports: Mutex<u16>,
     /// Service → a SHA its containers show instead of their own.
     pub shows: Mutex<BTreeMap<String, String>>,
+    /// The daemon does not answer: listing its containers fails.
+    pub down: Mutex<bool>,
 }
 
 impl FakeDocker {
@@ -542,6 +544,10 @@ pub struct FakeRemnants {
 #[async_trait]
 impl Remnants for FakeRemnants {
     async fn containers(&self, name: &str) -> anyhow::Result<Vec<String>> {
+        anyhow::ensure!(
+            !*self.docker.down.lock().unwrap(),
+            "docker ps failed: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+        );
         Ok(self.docker.labelled(name, &self.instance))
     }
 }

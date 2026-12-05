@@ -282,8 +282,13 @@ async fn a_destroy_that_leaves_remnants_links_its_output_and_a_failing_one_that_
         "{}",
         error.excerpt
     );
+    assert_eq!(error.links.len(), 1);
     let output = full(&h, &error.links[0]).await;
     assert!(output.contains("docker_container.hello: Destruction complete"));
+    // the step links that same record, once
+    let logs = h.logs("demo", 2).await.unwrap();
+    let ended = &logs["events"][1];
+    assert_eq!(ended["links"], json!(error.links));
 
     h.docker.remove("stray-sidecar");
     h.ready("again", json!({})).await;
@@ -302,6 +307,28 @@ async fn a_destroy_that_leaves_remnants_links_its_output_and_a_failing_one_that_
         full(&h, link)
             .await
             .ends_with("timeout waiting for the daemon\n")
+    );
+}
+
+#[tokio::test]
+async fn a_destroy_whose_check_errors_still_links_the_destroy_output() {
+    let h = Harness::new();
+    h.ready("demo", json!({})).await;
+    *h.docker.down.lock().unwrap() = true;
+    let result = h.destroyed("demo").await;
+    let error = result.error.unwrap();
+    assert_eq!(error.step, "destroy");
+    assert!(error.message.contains("Cannot connect to the Docker daemon"));
+    let logs = h.logs("demo", 2).await.unwrap();
+    let ended = &logs["events"][1];
+    assert_eq!(ended["step"], "destroy");
+    let mut outputs = Vec::new();
+    for link in ended["links"].as_array().unwrap() {
+        outputs.push(full(&h, link.as_str().unwrap()).await);
+    }
+    assert!(
+        outputs.iter().any(|o| o.ends_with("Destroy complete!\n")),
+        "{outputs:?}"
     );
 }
 

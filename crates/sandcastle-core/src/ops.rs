@@ -481,6 +481,15 @@ struct ProbeFailed {
     attempts: String,
 }
 
+/// A failure whose tool output is already kept under `link`.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct Kept {
+    message: String,
+    output: String,
+    link: String,
+}
+
 /// What one `converge` execution does for a staging: build, apply, migrate,
 /// probe, record the terminal status. It never resolves a ref: it works from
 /// the SHAs recorded at admission.
@@ -573,6 +582,14 @@ impl Run<'_> {
     /// excerpt; where no tool wrote anything, the diagnostic stands for it.
     fn failure(&self, step: &str, e: &anyhow::Error) -> StagingError {
         let message = format!("{e:#}");
+        if let Some(Kept { output, link, .. }) = e.downcast_ref() {
+            return StagingError {
+                step: step.into(),
+                message,
+                excerpt: logs::excerpt(output),
+                links: vec![link.clone()],
+            };
+        }
         let (output, excerpt) = match (e.downcast_ref::<ToolFailed>(), e.downcast_ref()) {
             (Some(t), _) if !t.output.trim().is_empty() => {
                 (t.output.clone(), logs::excerpt(&t.output))
@@ -858,6 +875,13 @@ impl Run<'_> {
                 }
             }
         }
+        // Kept before the checks: a check that errors must not lose the
+        // destroy's output, and a failure links this same record.
+        let kept = output
+            .as_deref()
+            .or(attempt.as_deref())
+            .map(|o| self.keep(o))
+            .transpose()?;
         let mut remains = Vec::new();
         let state = iac.state(name).await?;
         if !state.is_empty() {
@@ -879,13 +903,15 @@ impl Run<'_> {
                 "{name} is not destroyed; remaining {}{failed}",
                 remains.join("; ")
             );
-            return Err(match output {
-                Some(output) => ToolFailed { message, output }.into(),
-                None => anyhow::anyhow!(message),
+            return Err(match (output, kept) {
+                (Some(output), Some(link)) => Kept {
+                    message,
+                    output,
+                    link,
+                }
+                .into(),
+                _ => anyhow::anyhow!(message),
             });
-        }
-        if let Some(output) = output.or(attempt) {
-            self.keep(&output)?;
         }
         iac.remove_state(name).await?;
         match std::fs::remove_dir_all(self.c.work.join(name)) {
