@@ -21,6 +21,39 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   the execution and released in its terminal write), which reads the journal
   between steps and converges the newest seq; older ones end superseded.
   Different stagings converge in parallel, at most `limits.stagings` live.
+- Trust of the stack (PRD §11.1, §7.3 step 2). The stack's entry directory
+  (`stack.path` in `stack.repo` at the SHA resolved at admission) is one
+  component, role `stack`; its digest is SHA-256 over the role and each
+  file's path in that directory and contents (its provider lock file
+  included; nothing outside it). It is trusted when the Store has
+  `trust/<digest>` (the component, the approval and its approver); no
+  shortcut by branch. Trust records outlive a restart of `serve`, and no
+  sweep, removal or expiry deletes one. An execution of a create or update
+  fetches the stack before anything else (the bundle is made from that
+  fetch) and checks it: untrusted, it builds, applies and probes nothing
+  and ends the seq at `awaiting_approval`, releasing its lease in the same
+  write; the block then carries `approval: {id, components: [{repo, path,
+  diff_url}]}` (else `approval: null`), the id 16 hex of the SHA-256 of
+  the pending manifest (the untrusted components' digests), so stagings
+  waiting on the same content share it, and `diff_url`
+  `<github.web>/<owner>/<repo>/tree/<sha>/<path>` (each segment
+  percent-encoded). The events log records `awaiting_approval` with the id
+  and components, then `finished`; a stack that cannot be fetched fails
+  the seq at the step `trust`. Destroy and expiry skip the check (they run
+  the recorded bundles), and so does the replay of a dead apply's pending
+  bundle. `list` entries carry the block's `approval`. A waiting seq ends
+  a `wait` at once; it is live (it holds its slot of `limits.stagings` and
+  is listed), is not restarted by the reconciler, expires by its TTL, can
+  be destroyed, and a newer command supersedes it as it does a converging
+  seq (`wait` on it then answers `superseded`), the newer seq checked
+  again. An approval (REST and the CLI only, below) records trust of every
+  component of the manifest first, then turns every staging waiting on
+  components now all trusted back to converging on the same seq (event
+  `trusted`) and launches its execution (`approval <id> by <login>`), so a
+  new `wait` on that seq follows it to its end. An execution that wrote
+  its wait reads trust once more after that write and goes on itself
+  (`trusted`) when its components are trusted by then; the journal's
+  compare-and-swap lets one of the two restarts win.
 - Callers of `/mcp` and of REST under `/v1` authenticate with Sandcastle's own access
   tokens only (PRD §11.2): signed JWTs of one hour on the injected clock,
   whose issuer and audience are the instance's public URL (a key of the
@@ -492,7 +525,7 @@ as MCP's (`sandcastle-server`'s `links.rs`).
 | `GET /v1/stagings/{name}` | `get_staging` | `sandcastle-result/v1` block of the latest seq |
 | `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal, current at the timeout, or `superseded` at once |
 | `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
-| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, expires_at}]}` |
+| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, expires_at}]}` |
 | `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, diff_url}], restarted: [{name, seq}]}` |
 
 Approvers are the GitHub logins of `SANDCASTLE_APPROVERS` in `serve`'s
@@ -501,8 +534,12 @@ config. An approver calls with a Sandcastle token as any caller does
 (`allow` checked on every call); an approval of any other account is
 refused with `not_approver`, and one of an id that no staging waits on
 for approval (unknown, or stale: its stagings moved on or ran) with
-`unknown_approval`, each changing nothing. Until the trust check is built
-no staging waits, so every approver's approval is `unknown_approval`.
+`unknown_approval`, each changing nothing. An accepted approval records
+trust and restarts the stagings waiting on it (section Trust of the stack,
+above); its answer names the components and each staging restarted, at
+the seq that goes on. An id is refused once no staging waits on it: after
+its stagings ran, or moved on to other content (a newer seq waits on
+another id).
 
 A success is 200. The body of a create is JSON whatever its `Content-Type`;
 an unknown field in it or in a query is refused. HEAD on a GET route answers
@@ -526,8 +563,22 @@ auth="Authorization: Bearer $SANDCASTLE_TOKEN"
 # create: {"name":"demo","seq":1,"request_id":"create-demo-1"}
 curl -sS -X POST "$SANDCASTLE_REST_URL/stagings" -H "$auth" \
   -H 'Idempotency-Key: create-demo-1' -d '{"name": "demo"}'
-# wait for seq 1: the result block once ready (status "ready", its urls)
+# wait for seq 1: on a fresh stand the stack is untrusted, so at once
+# {"status":"awaiting_approval",…,"approval":{"id":"<16 hex>","components":
+#  [{"repo":"demo/infra","path":"stack","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/stack"}]},…}
 curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
+id=…   # the approval's id
+curl -sS "<the diff_url>"                          # the stack's files at that commit
+# demo-agent is no approver: {"code":"not_approver",…} (403); nothing changes
+curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" -H "$auth"
+# the approver: {"id":…,"components":[…],"restarted":[{"name":"demo","seq":1}]}
+curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" \
+  -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"
+# the same seq goes on: the result block once ready (status "ready", its urls)
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
+# the id again, now that it ran: {"code":"unknown_approval",…} (404)
+curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" \
+  -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"
 # get: the result block of the latest seq
 curl -sS "$SANDCASTLE_REST_URL/stagings/demo" -H "$auth"
 # logs of seq 1: {"name":"demo","seq":1,"events":[…]}
@@ -592,7 +643,7 @@ refusals:
   terminal or current, or `superseded` at once.
 - Output: the answer's JSON as YAML, its fields in the order the instance
   sends them (the result block in the form of PRD §6.6 with the fields it
-  has today: no basis, digest or approval yet), on standard output. A
+  has today: no basis or digest yet), on standard output. A
   refusal prints `<code>: <message>` (REST's code and message, any code of
   the table above, or the OAuth error and its description for `login` and
   a renewal) on standard error and exits 1; so does anything else that
@@ -600,7 +651,7 @@ refusals:
   not reached, a redirect, no token, an expired token that cannot be
   renewed. `wait` prints the block and exits 0 only on `ready` or
   `destroyed`, 1 on any other ending (the timeout, `failed`,
-  `superseded`). A usage error exits 2. A staging's name `.` or `..`,
+  `awaiting_approval`, `superseded`). A usage error exits 2. A staging's name `.` or `..`,
   which the URL would drop from the route, is refused as REST refuses a
   segment starting with `.` (`invalid_path`), before a request is sent.
 - The instance is `--url`, else `SANDCASTLE_URL`, else the CLI says so. It
@@ -658,7 +709,8 @@ refusals:
 On the stand (`eval "$(EPIC_ID=… ./scripts/stack-up.sh)"`), each command
 through the printed `SANDCASTLE_CLI`. The printed `SANDCASTLE_TOKEN`
 overrides a stored token wherever it is exported, so the walk unsets it.
-The answers shown are those of a fresh stand.
+The answers shown are those of a fresh stand, whose stack no approval
+has trusted yet: the first create waits for the approver.
 
 ```sh
 unset SANDCASTLE_TOKEN
@@ -672,25 +724,41 @@ printf %s "$SANDCASTLE_GITHUB_TOKEN_DENIED" | "$cli" login --github-token
 #   invalid_request: the subject_token names no account allowed on this instance  (exit 1)
 "$cli" create demo --request-id cli-demo-1
 #   name: demo / seq: 1 / request_id: cli-demo-1
-"$cli" wait demo                                   # status: ready, its urls; exit 0
+"$cli" wait demo                                   # at once: status: awaiting_approval, its approval (exit 1)
+id="$("$cli" status demo | sed -n 's/^  id: //p')"  # the approval's id
+"$cli" list                                        # demo, awaiting_approval, the same approval
+"$cli" approve "$id"                               # not_approver: …  (exit 1): demo-agent is no approver
+"$SANDCASTLE_APPROVER_LOGIN"                       # logged in to http://127.0.0.1:<port> (its own token directory)
+"$SANDCASTLE_APPROVER_CLI" approve "$id"           # id, components, restarted: [{name: demo, seq: 1}]
+"$cli" wait demo                                   # the same seq: status: ready, its urls; exit 0
+"$SANDCASTLE_APPROVER_CLI" approve "$id"           # unknown_approval: …  (exit 1): it ran
+"$cli" create other && "$cli" wait other           # the same stack, trusted now: ready; exit 0
+"$cli" destroy other
+# the stack changed: the next update or create waits on a new id; the old one is refused
+"$SANDCASTLE_STACK_CHANGE"                         # demo/infra's default branch is stack-comment
+"$cli" create demo web=feature && "$cli" wait demo # seq 2, awaiting_approval, another id (exit 1)
+"$SANDCASTLE_APPROVER_CLI" approve "$id"           # unknown_approval: …  (exit 1)
+new="$("$cli" status demo | sed -n 's/^  id: //p')"
+"$SANDCASTLE_APPROVER_CLI" approve "$new" && "$cli" wait demo   # restarted seq 2; ready
+"$SANDCASTLE_STACK_CHANGE" main                    # back to main's stack (trusted already)
 "$cli" status demo                                 # the same block REST's GET answers
-"$cli" logs demo                                   # name, seq: 1, events with their links
-"$cli" list                                        # stagings: [{name: demo, seq: 1, status: ready, …}]
+"$cli" logs demo                                   # name, seq: 2, events with their links
+"$cli" list                                        # stagings: [{name: demo, seq: 2, status: ready, …}]
 "$cli" destroy demo --request-id cli-destroy-1
-#   name: demo / seq: 2 / status: converging / request_id: cli-destroy-1
+#   name: demo / seq: 3 / status: converging / request_id: cli-destroy-1
 "$cli" wait demo                                   # status: destroyed; exit 0
-"$cli" logs demo --seq 1                           # seq 1's events, not seq 2's
+"$cli" logs demo --seq 1                           # seq 1's events (its wait, trusted, its run), not seq 3's
 # the same command again answers the first handle; another command with its id is refused
 "$cli" create demo --request-id cli-demo-1         # name: demo / seq: 1 / request_id: cli-demo-1
 "$cli" destroy demo --request-id cli-demo-1        # request_id_reused: …  (exit 1)
 # a receipt records cli; one of curl (SANDCASTLE_TOKEN from the exchange script) api
 grep -o '"surface":"[a-z]*"' "$SANDCASTLE_DATA_DIR/data/store/receipts/cli-demo-1"   # "surface":"cli"
 # the endings of wait other than ready and destroyed exit 1, printing the block
-# (a fresh slow build, about 30 s: seq 3 is still building when seq 4 comes)
+# (a fresh slow build, about 30 s: seq 4 is still building when seq 5 comes)
 slow="hello=slow-build-$(date +%H%M%S)"
-"$cli" create demo "$slow" && "$cli" wait demo --timeout 5s     # seq 3, status: converging (exit 1)
+"$cli" create demo "$slow" && "$cli" wait demo --timeout 5s     # seq 4, status: converging (exit 1)
 "$cli" create demo "$slow" web=feature
-"$cli" wait demo --seq 3                                        # status: superseded, superseded_by: 4 (exit 1)
+"$cli" wait demo --seq 4                                        # status: superseded, superseded_by: 5 (exit 1)
 "$cli" create broken hello=broken-build && "$cli" wait broken  # status: failed, its error (exit 1)
 # refusals: <code>: <message> on standard error, exit 1
 "$cli" create Bad                                  # invalid_name: …

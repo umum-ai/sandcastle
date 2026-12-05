@@ -82,6 +82,11 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
     (39/39), issue #62.
 19. Trust of the stack, approvals — cancelled with no result, nothing
     merged; re-planned smaller as 20 (the local module closure moved to 21).
+20. Trust of the stack's directory: `trust/<digest>` records,
+    `awaiting_approval` with its `approval` block on every surface,
+    approvers in `SANDCASTLE_APPROVERS`, `approve` over REST and the CLI
+    (never MCP), the restart of waiting stagings on the same seq; the
+    stand's approver, `diff_url` page and stack change — built, QA pending.
 
 ## What still holds
 
@@ -115,13 +120,29 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 - A local build dies with its execution; recovery rebuilds it.
 - A bundle records the IaC binary's name and version, not its checksum:
   milestone 23 (§9.2).
-- No trust yet (§11.1): any stack content runs (20 brings the stack's own
-  directory under approval), the bundle holds the stack's directory only (no
-  local module outside it: 21), services have no `module` (21), the config
-  is a local file of `serve`, not the control repository's `config/current`
-  (22). Without a basis the stack follows its default branch, and no
-  surface names the stack's ref: on the stand only its fake GitHub can
-  change what the stack is.
+- Trust (§11.1) covers the stack's own directory only (20): the bundle
+  holds that directory alone (no local module outside it: 21), services
+  have no `module` (21), the config is a local file of `serve`, not the
+  control repository's `config/current` (22). Without a basis the stack
+  follows its default branch, and no surface names the stack's ref: on the
+  stand only its fake GitHub can change what the stack is
+  (`SANDCASTLE_STACK_CHANGE`). No revocation of trust, and a trust record
+  is never removed. `diff_url` links the component's content at its
+  commit, not a diff against approved content (25). Approvals only over
+  REST and the CLI (by comment: 25). The trust records share the Store with
+  everything else; the app-only trust area is 27.
+- Trust (20), agents' choices, open to the owner: the component's digest is
+  SHA-256 over JSON of its role and its files' paths (relative to the
+  entry directory) and contents, not their exec bits; the approval id is
+  the first 16 hex of SHA-256 over the JSON array of the untrusted
+  components' digests; the check fetches the stack before any build (the
+  bundle is made from that fetch), and a stack that cannot be fetched fails
+  the seq at the step `trust`; the events `awaiting_approval` (id and
+  components, before the terminal write) and `trusted` (the seq goes on);
+  a restart by an approval is a new execution launched as `approval <id>
+  by <login>`, counted as start 1 of its seq; `wait` exits 1 on
+  `awaiting_approval`; the approvers' variable is read once at `serve`'s
+  start.
 - A milestone that changes what every create goes through (trust does) makes
   every existing test and stand walk that creates a staging meet it: plan
   that churn into the milestone, it is not free.
@@ -169,10 +190,8 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 
 ## Ahead
 
-Forecast on 2026-12-06: about ten milestones (20 to 29), more if some split.
+Forecast on 2026-12-06: about nine milestones (21 to 29), more if some split.
 
-20. Trust of the stack's directory: `awaiting_approval`, approvers, `approve`
-    over REST and the CLI, the restart of waiting stagings.
 21. Local module closures and service modules as components (`module` per
     service, `../svc/<name>` in the bundle); remote modules only from listed
     repositories, pinned; only approved files in a bundle.
