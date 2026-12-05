@@ -505,9 +505,8 @@ fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and
         r#"printf '%s\n' "${DOCKER_HOST-unset}" "$@" >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
         r#"echo "listening on ${*: -1}"; exec sleep 60"#
     ));
-    let (code, _, err) = s.up(
-        "export DOCKER_HOST=unix:///restarting.sock; ready() { alive serve; }; restart_serve",
-    );
+    let (code, _, err) =
+        s.up("export DOCKER_HOST=unix:///restarting.sock; ready() { alive serve; }; restart_serve");
     assert_eq!(code, 0, "{err}");
     let (code, _, err) =
         s.up(r#"cd /; export DOCKER_HOST=unix:///caller.sock; eval "$SANDCASTLE_RECONCILE""#);
