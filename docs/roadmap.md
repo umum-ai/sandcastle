@@ -78,30 +78,53 @@ infrastructure roots.
      timed step, a failed launch is a timed `start` step, a shortened probe
      excerpt keeps the start of the body.
 
+4. **Admission and concurrency, live expiry on the stand** (passed QA, 23/23;
+   only its first part was built). Closes milestone 3: a staging expiring on
+   its own was seen on the stand, which the `stack-up` entry of `t3.json` now
+   starts with `SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s
+   SANDCASTLE_STAGINGS=3`. Update of a live staging, also while it converges
+   (refs resolved again, next seq, TTL restarts, latest wins; an older
+   converging seq ends superseded after its current step); destroy of a
+   converging staging; one execution per staging; parallel stagings; the
+   staging limit (`staging_limit`, failed ones count). Learned:
+   - the milestone was planned in two parts and the epic built only the first:
+     receipts and request ids were never built. A milestone is planned as one
+     part from now on;
+   - a superseded seq names the next admitted seq; a `wait` on it answers at
+     once with the MCP error `superseded`, which a client checking only
+     `isError` takes for a failure (changed in milestone 5); a `wait` on an
+     older seq that ended normally answers `not_found` with a history hint;
+   - the journal keeps the highest reserved seq per name; a failed apply keeps
+     the earlier bundles so a destroy can retry while the IaC state holds
+     resources;
+   - a crash can leave the execution mark (`running`) or a reserved slot stuck
+     until execution recovery (milestone 6);
+   - `./scripts/ci.sh` at `d01b244`: 122 tests in 14 s warm, far inside the
+     300 s budget.
+
 ## Ahead
 
-4. Admission and concurrency, and live expiry on the stand (closes 3), in two
-   parts. First: live expiry seen on a stand started with a short TTL by the
-   `stack-up` entry of `t3.json`, update of a live staging with supersession
-   (latest wins), parallel stagings and the staging limit. Then: receipts and
-   request ids (idempotent retries) on create and destroy.
-5. Crash recovery: leases with dead holders, the reconciler, three starts per
-   seq, fault-injection points, automatic release of a dead execution's state
-   lock.
-6. Builds: build keys and index, claims, build only what changed, asset bundles
+5. Receipts and request ids: idempotent retries of create and destroy, a
+   command recorded before it is admitted and resumed after a crash of
+   `serve`, a restart of `serve` on the stand, `wait` on a superseded seq as
+   a normal answer.
+6. Execution recovery: leases with dead holders, the reconciler, three starts
+   per seq, fault-injection points, automatic release of a dead execution's
+   state lock, stuck marks and slots cleared.
+7. Builds: build keys and index, claims, build only what changed, asset bundles
    through the local OCI registry.
-7. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
+8. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
    protected resource metadata, re-check against `allow`; the optional
    password on output links. Open: does the owner's "auth is optional" reach
    past the output links to the MCP/REST authentication of §11.2?
-8. REST and the CLI (`login` included) over the same core operations.
-9. Trust and approvals: component digests, `awaiting_approval`, `approve`,
-   config from the control repository with `approve-config`, `validate`.
-10. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
+9. REST and the CLI (`login` included) over the same core operations.
+10. Trust and approvals: component digests, `awaiting_approval`, `approve`,
+    config from the control repository with `approve-config`, `validate`.
+11. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
     fork), the watermark against redelivered old commands, webhook redelivery.
-11. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
-12. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
+12. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
+13. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
     against the project `fixmate-r0`.
-13. Long-lived infrastructure roots (§14).
-14. Release pipeline (binaries, multi-arch image), documentation complete, the
+14. Long-lived infrastructure roots (§14).
+15. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
