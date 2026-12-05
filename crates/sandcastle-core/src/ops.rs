@@ -16,14 +16,14 @@ use crate::{
     builds::{self, Entry},
     bundles::{self, Bundle, IacBinary},
     clock::Clock,
-    config::Config,
+    config::{Config, Output},
     events::{self, Event, Found as AttemptFound, StagingLogs, What},
     faults::{Faults, during, fault},
     logs,
     process::ToolFailed,
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, Images, Jobs,
-        Probe, Prober, Remnants, StackInputs, StackOutput, StateBackend,
+        Probe, Prober, Registry, Remnants, StackInputs, StackOutput, StateBackend,
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     staging::{
@@ -1452,6 +1452,8 @@ pub struct Converge {
     pub store: Arc<dyn Store>,
     pub github: Arc<dyn GitHub>,
     pub builder: Arc<dyn Builder>,
+    /// Where asset bundles are pushed and pulled from.
+    pub registry: Arc<dyn Registry>,
     pub iac: Arc<dyn IacRunner>,
     pub jobs: Arc<dyn Jobs>,
     pub remnants: Arc<dyn Remnants>,
@@ -1614,6 +1616,13 @@ impl Converge {
     }
 }
 
+/// What a build gave the stack: each service's image, or its asset bundle,
+/// by digest.
+struct Built {
+    images: BTreeMap<String, String>,
+    assets: BTreeMap<String, String>,
+}
+
 /// One run of a seq: the journal it started from and what its steps share.
 struct Run<'a> {
     c: &'a Converge,
@@ -1763,14 +1772,14 @@ impl Run<'_> {
             .pending
             .as_ref()
             .is_some_and(|p| p.seq == self.seq() && p.execution != self.c.execution);
-        let images = if replay {
+        let built = if replay {
             None
         } else {
-            let images = self.step("build", None, self.build()).await?;
+            let built = self.step("build", None, self.build()).await?;
             self.check()?;
-            Some(images)
+            Some(built)
         };
-        let output = self.step("apply", None, self.apply(images)).await?;
+        let output = self.step("apply", None, self.apply(built)).await?;
         self.check()?;
         for job in &output.migrate {
             self.step("migrate", Some(job), self.migrate(job)).await?;
@@ -1791,13 +1800,13 @@ impl Run<'_> {
     }
 
     /// The build: each service's context fetched at its pinned SHA into
-    /// this run's own directory, its key computed, its image taken from
-    /// the build index or built (PRD §9.3). Each image is recorded in the
-    /// result block and the events as it is known.
-    async fn build(&self) -> anyhow::Result<BTreeMap<String, String>> {
+    /// this run's own directory, its key computed, its image or asset bundle
+    /// taken from the build index or built (PRD §9.3). Each is recorded in
+    /// the result block and the events as it is known.
+    async fn build(&self) -> anyhow::Result<Built> {
         let journal = &self.journal;
         let version = self.c.builder.version().await?;
-        let mut images = BTreeMap::new();
+        let (mut images, mut assets) = (BTreeMap::new(), BTreeMap::new());
         let mut keys = BTreeSet::new();
         for (svc, pinned) in &journal.result.composition {
             let service = self
@@ -1821,22 +1830,32 @@ impl Run<'_> {
                 dockerfile: build.dockerfile.clone(),
                 target: build.target.clone(),
                 args: build.args_for(self.name()),
+                output: build.output,
                 attempt: String::new(),
             };
-            let key = builds::key(&request, build.output, &version)?;
+            let key = builds::key(&request, &version)?;
             let mut image = self.image(svc, &key, request).await?;
             // a service sharing its key with an earlier one of this run reuses its image
             image.built &= keys.insert(key);
+            if build.output == Output::Assets {
+                image.reference = Some(self.c.registry.reference(&image.digest));
+            }
             self.record(|j| {
                 j.result.builds.insert(svc.clone(), image.clone());
             })?;
-            self.event(What::Image {
-                service: svc.clone(),
-                image: image.clone(),
-            })?;
-            images.insert(svc.clone(), image.digest);
+            let (service, digest) = (svc.clone(), image.digest.clone());
+            match build.output {
+                Output::Image => {
+                    self.event(What::Image { service, image })?;
+                    images.insert(svc.clone(), digest);
+                }
+                Output::Assets => {
+                    self.event(What::Asset { service, image })?;
+                    assets.insert(svc.clone(), digest);
+                }
+            }
         }
-        Ok(images)
+        Ok(Built { images, assets })
     }
 
     fn me(&self) -> BuildRef {
@@ -1846,7 +1865,7 @@ impl Run<'_> {
         }
     }
 
-    /// The image of the build key `key`. A `builds/<key>` entry an
+    /// The image or asset bundle of the build key `key`. A `builds/<key>` entry an
     /// execution wrote after a successful build is a hit. A miss (no entry,
     /// or a failed one) is claimed create-if-absent, conditional on the
     /// generation read, and built under a new attempt. A claim of another
@@ -1875,18 +1894,22 @@ impl Run<'_> {
                 // Held before the journal names it; an entry a removal took
                 // is taken as absent: claimed over at the generation read, so
                 // that the removal loses it, and built.
+                // shortcut: an asset bundle has no sweep record, hence no
+                // hold, until its sweeping comes (roadmap 10b).
                 Some(Entry::Built { digest, link, from })
-                    if sweep::hold(
-                        store,
-                        &sweep::image_key(&digest),
-                        &digest,
-                        &self.me(),
-                        Take::Reuse(&builds::builds_key(key), generation),
-                    )? =>
+                    if request.output == Output::Assets
+                        || sweep::hold(
+                            store,
+                            &sweep::image_key(&digest),
+                            &digest,
+                            &self.me(),
+                            Take::Reuse(&builds::builds_key(key), generation),
+                        )? =>
                 {
                     let built = from == self.me();
                     return Ok(ImageBuild {
                         digest,
+                        reference: None,
                         built,
                         from,
                         link,
@@ -1903,7 +1926,7 @@ impl Run<'_> {
                         continue;
                     };
                     fault!(c.faults, "after-build-claim");
-                    return self.submit(key, generation, &request).await;
+                    return self.submit(svc, key, generation, &request).await;
                 }
                 Some(Entry::Claimed {
                     execution,
@@ -1932,11 +1955,16 @@ impl Run<'_> {
             let Some(mut generation) = builds::write(store, key, &taken, generation)? else {
                 continue;
             };
-            let mut found = c.builder.find(&attempt).await?;
+            let output = request.output;
+            let mut found = self.find(output, &attempt).await?;
+            let artifact = match output {
+                Output::Image => "image",
+                Output::Assets => "asset bundle",
+            };
             let (kind, then) = match &found {
                 Attempt::Running => (AttemptFound::Running, "waits for it".to_owned()),
                 Attempt::Finished { .. } => {
-                    (AttemptFound::Finished, "indexes its image".to_owned())
+                    (AttemptFound::Finished, format!("indexes its {artifact}"))
                 }
                 Attempt::Absent => (AttemptFound::Absent, "builds again".to_owned()),
             };
@@ -1950,18 +1978,25 @@ impl Run<'_> {
             })?;
             while found == Attempt::Running {
                 c.clock.sleep(POLL).await;
-                found = c.builder.find(&attempt).await?;
+                found = self.find(output, &attempt).await?;
             }
-            if let Attempt::Finished { digest, output } = found {
-                let output = output.unwrap_or_else(|| {
+            if let Attempt::Finished {
+                digest,
+                output: log,
+            } = found
+            {
+                let holds = match output {
+                    Output::Image => "the builder still holds its image",
+                    Output::Assets => "the registry holds its asset bundle",
+                };
+                let log = log.unwrap_or_else(|| {
                     format!(
                         "The output of attempt {attempt} was lost with its execution {holder}: \
-                         the builder still holds its image {digest}, no longer its output.\n"
+                         {holds} {digest}, no longer its output.\n"
                     )
                 });
-                let link = self.keep(&output)?;
-                let tag = c.builder.tag(&attempt);
-                return self.index(key, generation, digest, &tag, link, from);
+                let link = self.keep(&log)?;
+                return self.index(key, generation, digest, output, &attempt, link, from);
             }
             request.attempt = builds::attempt_id()?;
             let claim = Entry::Claimed {
@@ -1973,22 +2008,39 @@ impl Run<'_> {
                 continue;
             };
             generation = claimed;
-            return self.submit(key, generation, &request).await;
+            return self.submit(svc, key, generation, &request).await;
         }
     }
 
-    /// Submits the claimed attempt `request.attempt` and indexes its image
-    /// under the claim at `generation`; a failed build marks the key failed,
-    /// so the next execution that needs it claims it again.
+    /// The attempt `attempt` found by its tag: an image's by the builder, an
+    /// asset bundle's in the registry, where only a pushed one is (a local
+    /// build dies with its execution, so none still runs).
+    async fn find(&self, output: Output, attempt: &str) -> anyhow::Result<Attempt> {
+        match output {
+            Output::Image => self.c.builder.find(attempt).await,
+            Output::Assets => Ok(match self.c.registry.find(attempt).await? {
+                Some(digest) => Attempt::Finished {
+                    digest,
+                    output: None,
+                },
+                None => Attempt::Absent,
+            }),
+        }
+    }
+
+    /// Submits the claimed attempt `request.attempt` (an asset bundle: and
+    /// pushes its files tagged with the attempt) and indexes what it made
+    /// under the claim at `generation`; a failed build or push marks the key
+    /// failed, so the next execution that needs it claims it again.
     async fn submit(
         &self,
+        svc: &str,
         key: &str,
         generation: u64,
         request: &BuildRequest,
     ) -> anyhow::Result<ImageBuild> {
-        let built = during!(self.c.faults, "mid-build", self.c.builder.build(request));
-        let built = match built.await {
-            Ok(built) => built,
+        let (digest, link) = match self.make(svc, request).await {
+            Ok(made) => made,
             Err(e) => {
                 let failed = Entry::Failed {
                     attempt: request.attempt.clone(),
@@ -1998,26 +2050,50 @@ impl Run<'_> {
                 return Err(e);
             }
         };
+        let (output, attempt) = (request.output, &request.attempt);
+        self.index(key, generation, digest, output, attempt, link, self.me())
+    }
+
+    /// Builds the attempt, and pushes an asset bundle's files tagged with
+    /// it: the digest, and the link to the build's output.
+    async fn make(&self, svc: &str, request: &BuildRequest) -> anyhow::Result<(String, String)> {
+        let c = self.c;
+        let built = during!(c.faults, "mid-build", c.builder.build(request)).await?;
         let link = self.keep(&built.output)?;
-        let tag = self.c.builder.tag(&request.attempt);
-        self.index(key, generation, built.value, &tag, link, self.me())
+        if request.output == Output::Image {
+            return Ok((built.value, link));
+        }
+        let push = c.registry.push(Path::new(&built.value), &request.attempt);
+        let digest = during!(c.faults, "mid-push", push)
+            .await
+            .map_err(|e| e.context(format!("pushing the asset bundle of {svc}")))?;
+        self.event(What::AssetPushed {
+            service: svc.into(),
+            reference: c.registry.reference(&digest),
+        })?;
+        Ok((digest, link))
     }
 
     /// Writes the hit of `key` over the claim at `generation`, after the
-    /// hold of this seq with the tag the build issued. Should the claim have
+    /// hold of this seq with the tag the build issued (an image's; an asset
+    /// bundle has no sweep record until roadmap 10b). Should the claim have
     /// been taken meanwhile, its taker indexes the same attempt.
+    #[allow(clippy::too_many_arguments)]
     fn index(
         &self,
         key: &str,
         generation: u64,
         digest: String,
-        tag: &str,
+        output: Output,
+        attempt: &str,
         link: String,
         from: BuildRef,
     ) -> anyhow::Result<ImageBuild> {
         let store = &*self.c.store;
-        let record = sweep::image_key(&digest);
-        sweep::hold(store, &record, &digest, &self.me(), Take::Made(Some(tag)))?;
+        if output == Output::Image {
+            let (record, tag) = (sweep::image_key(&digest), self.c.builder.tag(attempt));
+            sweep::hold(store, &record, &digest, &self.me(), Take::Made(Some(&tag)))?;
+        }
         let entry = Entry::Built {
             digest: digest.clone(),
             link: link.clone(),
@@ -2027,6 +2103,7 @@ impl Run<'_> {
         Ok(ImageBuild {
             built: from == self.me(),
             digest,
+            reference: None,
             from,
             link,
         })
@@ -2041,11 +2118,7 @@ impl Run<'_> {
     /// The bundle of a new apply (PRD §9.4): the stack fetched at its
     /// recorded SHA into `root`, the inputs, the config's IaC environment and
     /// executable with the version it reports.
-    async fn bundle(
-        &self,
-        images: BTreeMap<String, String>,
-        root: &Path,
-    ) -> anyhow::Result<Bundle> {
+    async fn bundle(&self, built: Built, root: &Path) -> anyhow::Result<Bundle> {
         let journal = &self.journal;
         let stack = &journal.stack;
         self.fetch(&stack.repo, &stack.sha, root).await?;
@@ -2059,8 +2132,8 @@ impl Run<'_> {
             .collect();
         let inputs = StackInputs {
             name: journal.result.name.clone(),
-            images,
-            assets: BTreeMap::new(),
+            images: built.images,
+            assets: built.assets,
             refs,
         };
         let env = self.c.config.env.clone();
@@ -2089,26 +2162,47 @@ impl Run<'_> {
     }
 
     /// The request that runs `bundle`, its files materialised into this
-    /// run's `stack` directory.
-    fn request(&self, bundle: &Bundle) -> std::io::Result<ApplyRequest> {
+    /// run's `stack` directory, each asset bundle it names pulled by digest
+    /// into a directory of this run (`assets/<svc>`), which the stack gets
+    /// as `assets{svc}`: the bundle names only digests.
+    async fn request(&self, bundle: &Bundle) -> anyhow::Result<ApplyRequest> {
+        let mut inputs = bundle.inputs.clone();
+        for (svc, asset) in &mut inputs.assets {
+            let dest = self.work.join("assets").join(svc);
+            if dest.exists() {
+                std::fs::remove_dir_all(&dest)?;
+            }
+            std::fs::create_dir_all(&dest)?;
+            let registry = &self.c.registry;
+            let reference = registry.reference(asset);
+            registry
+                .pull(asset, &dest)
+                .await
+                .map_err(|e| e.context(format!("pulling the asset bundle of {svc}")))?;
+            self.event(What::AssetPulled {
+                service: svc.clone(),
+                reference,
+            })?;
+            *asset = dest.display().to_string();
+        }
         Ok(ApplyRequest {
             binary: bundle.iac.binary.clone(),
             dir: bundle.materialise(&self.work.join("stack"))?,
-            inputs: bundle.inputs.clone(),
+            inputs,
             env: bundle.env.clone(),
         })
     }
 
     /// Applies a bundle and records its URLs, which stay when a later step
-    /// fails: the bundle of `images` (written to the Store first), or with
-    /// none the pending bundle a dead execution of this seq left, which
+    /// fails: the bundle of what was `built` (written to the Store first), or
+    /// with none the pending bundle a dead execution of this seq left, which
     /// needs nothing from GitHub.
-    async fn apply(&self, images: Option<BTreeMap<String, String>>) -> anyhow::Result<StackOutput> {
+    async fn apply(&self, built: Option<Built>) -> anyhow::Result<StackOutput> {
         let (store, name) = (&*self.c.store, self.name());
         let root = self.work.join("stack");
-        let (digest, bundle, replay) = match images {
-            Some(images) => {
-                let bundle = self.bundle(images, &root).await?;
+        let (digest, bundle, replay) = match built {
+            Some(built) => {
+                let bundle = self.bundle(built, &root).await?;
                 let digest = bundle.digest();
                 let (record, me) = (sweep::bundle_key(&digest), self.me());
                 // Held before the journal names it. One absent, or taken by
@@ -2138,11 +2232,11 @@ impl Run<'_> {
                 (pending.bundle.clone(), bundle, true)
             }
         };
+        let request = self.request(&bundle).await?;
         self.event(What::ApplyBundle {
             bundle: digest.clone(),
             replay,
         })?;
-        let request = self.request(&bundle)?;
         self.unlock().await?;
         // Referenced before the apply runs, so that a partly applied staging
         // can be destroyed; whatever seq is the latest by then, since it is
@@ -2355,10 +2449,11 @@ impl Run<'_> {
             if empty {
                 break;
             }
+            let request = self.request(&bundle).await?;
             self.event(What::DestroyBundle {
                 bundle: digest.clone(),
             })?;
-            let run = async { iac.destroy(&self.request(&bundle)?).await };
+            let run = iac.destroy(&request);
             // A failed attempt is reported with what remains after it.
             (output, attempt) = match run.await {
                 Ok(o) => (Some(o), None),

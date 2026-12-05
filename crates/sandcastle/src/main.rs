@@ -22,6 +22,7 @@ use sandcastle_local::{
         Buildx, DockerImages, DockerJobs, DockerRemnants, HttpProber, LocalExecutor, LocalState,
     },
     process::{SystemLauncher, identity},
+    registry::OciRegistry,
     store::FsStore,
 };
 
@@ -182,7 +183,14 @@ async fn main() -> anyhow::Result<()> {
                 logs: local.data.join("logs"),
             };
             let instance = local.instance();
+            let registry = local
+                .config
+                .cloud
+                .local
+                .as_ref()
+                .and_then(|l| l.registry.clone());
             let converge = Converge {
+                registry: Arc::new(OciRegistry::new(registry, &instance)),
                 builder: Arc::new(Buildx {
                     launcher: local.launcher.clone(),
                     binary: "buildx".into(),

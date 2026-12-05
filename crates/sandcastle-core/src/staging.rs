@@ -81,8 +81,13 @@ pub struct ResultBlock {
 /// output.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ImageBuild {
-    /// What the stack runs: the image digest, which pins it.
+    /// What the stack runs: the image digest, which pins it; of an asset
+    /// bundle, the artifact's digest, which it is pulled by.
     pub digest: String,
+    /// An asset bundle's full reference in the registry,
+    /// `<registry>/<repository>@<digest>`; none for an image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
     /// Built for this seq; else reused from an earlier build.
     pub built: bool,
     /// The staging and seq whose build made it.

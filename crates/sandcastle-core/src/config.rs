@@ -144,12 +144,15 @@ pub struct Build {
     pub output: Output,
 }
 
-/// What a build produces: only an image in this milestone.
+/// What a build produces (PRD §9.3): an image, or an asset bundle (the
+/// files of the `target` stage, pushed to the instance's registry as an OCI
+/// artifact). The kind is part of the build key.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Output {
     #[default]
     Image,
+    Assets,
 }
 
 impl Build {
@@ -199,7 +202,16 @@ fn default_dockerfile() -> String {
 
 impl Config {
     pub fn from_yaml(text: &str) -> Result<Self, serde_yaml::Error> {
-        serde_yaml::from_str(text)
+        let config: Self = serde_yaml::from_str(text)?;
+        for (svc, service) in &config.services {
+            let build = &service.build;
+            if build.output == Output::Assets && build.target.is_none() {
+                return Err(serde::de::Error::custom(format!(
+                    "services.{svc}.build: output: assets needs a target, the stage whose files are exported"
+                )));
+            }
+        }
+        Ok(config)
     }
 
     /// The account the token belongs to, if that account is allowed.
@@ -258,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    fn a_build_reads_target_and_templated_args_and_only_the_image_output() {
+    fn a_build_reads_target_and_templated_args_and_its_output() {
         let config = Config::from_yaml(&MINIMAL.replace(
             "services: {}",
             "services: {web: {repo: a/w, build: {dockerfile: d/Dockerfile, target: app, args: {URL: 'https://{name}.x/{name}', N: '1'}}}}",
@@ -273,13 +285,20 @@ mod tests {
         let args = build.args_for("api-7");
         assert_eq!(args["URL"], "https://api-7.x/api-7");
         assert_eq!(args["N"], "1");
-        assert!(
+        let assets = |build: &str| {
             Config::from_yaml(&MINIMAL.replace(
                 "services: {}",
-                "services: {web: {repo: a/w, build: {output: assets}}}",
+                &format!("services: {{site: {{repo: a/s, build: {build}}}}}"),
             ))
-            .is_err()
+        };
+        let config = assets("{target: files, output: assets}").unwrap();
+        assert_eq!(config.services["site"].build.output, Output::Assets);
+        let refused = assets("{output: assets}").unwrap_err().to_string();
+        assert!(
+            refused.contains("services.site.build: output: assets needs a target"),
+            "{refused}"
         );
+        assert!(assets("{target: files, output: tarball}").is_err());
     }
 
     #[test]

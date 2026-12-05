@@ -8,7 +8,8 @@
 //! written), `after-claim` (a launcher: the lease claimed, nothing launched),
 //! `after-launch` (a launcher: the execution launched, its id not recorded),
 //! `after-lease`, `after-build-claim` (a build key claimed, its attempt not
-//! submitted), `mid-build` (the attempt submitted and running), `after-pending` (the
+//! submitted), `mid-build` (the attempt submitted and running), `mid-push` (an asset
+//! bundle built, its push to the registry running), `after-pending` (the
 //! journal references the pending bundle and the apply attempt of its seq,
 //! the apply not started), `mid-apply` (the lock held, the
 //! pending bundle written, the attempt running), `mid-migration`,

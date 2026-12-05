@@ -25,13 +25,14 @@ use sandcastle_core::{
     process::ToolFailed,
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, Image, Images,
-        JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Remnants, StackOutput, StateBackend,
-        StateLock,
+        JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Registry, Remnants, StackOutput,
+        StateBackend, StateLock,
     },
     staging::{ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
 };
 use serde_json::{Value, json};
+use sha2::Digest as _;
 use tokio::sync::{Notify, oneshot};
 use tower::ServiceExt;
 
@@ -55,6 +56,20 @@ services:
   web: {repo: demo/web, build: {dockerfile: Dockerfile}}
 limits: {ttl: 2m, expiry_interval: 30s, stagings: 3}
 "#;
+
+/// [`CONFIG`] with a third service, `site`, built into an asset bundle from
+/// the stage `assets` with the build args `args` (a YAML map).
+pub fn assets_config(args: &str) -> String {
+    CONFIG.replace(
+        "limits:",
+        &format!(
+            "  site: {{repo: demo/site, build: {{dockerfile: Dockerfile, target: assets, output: assets, args: {args}}}}}\nlimits:"
+        ),
+    )
+}
+
+/// The registry the [`FakeRegistry`] answers as.
+pub const REGISTRY: &str = "registry.test:5000";
 
 pub const TTL: u64 = 120;
 pub const INTERVAL: u64 = 30;
@@ -109,6 +124,28 @@ impl FakeGitHub {
             ])
         };
         self.set_commit(repo, branch, sha, tree);
+    }
+
+    /// Points `branch` of `demo/site` at the commit `sha`: a Dockerfile whose
+    /// `assets` stage exports `public/`, the page `public/index.html`
+    /// templated with `@STAGING@` and naming the branch, and
+    /// `public/site.css`.
+    pub fn set_site(&self, branch: &str, sha: &str) {
+        let tree = Tree::from([
+            (
+                "Dockerfile".into(),
+                ("FROM scratch AS assets\nCOPY public/ /\n".into(), false),
+            ),
+            (
+                "public/index.html".into(),
+                (format!("<h1>@STAGING@</h1> site from {branch}\n"), false),
+            ),
+            (
+                "public/site.css".into(),
+                ("h1 { color: teal }\n".into(), false),
+            ),
+        ]);
+        self.set_commit("demo/site", branch, sha, tree);
     }
 
     /// Points `branch` at the commit `sha` with the tree `tree`.
@@ -473,7 +510,10 @@ pub struct Built {
 /// absent once it failed. A local build (the default) dies with its
 /// execution: an attempt whose caller is gone mid-build is absent. With
 /// `remote` it runs on in the builder until the test [`FakeBuilder::finish`]es
-/// it, as Cloud Build does.
+/// it, as Cloud Build does. An `assets` build makes no image: it exports
+/// the context's `public/` into [`BuildRequest::exported`], each `@<ARG>@`
+/// replaced by that build arg's value (as the demo's asset stage templates
+/// its page), and gives that directory.
 pub struct FakeBuilder {
     instance: String,
     clock: Arc<ManualClock>,
@@ -581,7 +621,7 @@ impl Builder for FakeBuilder {
             .to_string_lossy()
             .into_owned();
         let label = format!("sandcastle-instance={}", self.instance);
-        let hash = sandcastle_core::builds::key(request, Output::Image, &label)?;
+        let hash = sandcastle_core::builds::key(request, &label)?;
         let greeting =
             std::fs::read_to_string(request.context.join("greeting.txt")).unwrap_or_default();
         let ids = self.ids.lock().unwrap().get(&greeting).cloned();
@@ -614,6 +654,15 @@ impl Builder for FakeBuilder {
             }
             .into());
         }
+        if request.output == Output::Assets {
+            self.attempts.lock().unwrap().remove(&attempt);
+            let dest = request.exported();
+            export(&request.context.join("public"), &dest, &request.args)?;
+            return Ok(Logged {
+                value: dest.display().to_string(),
+                output: Self::output(&built),
+            });
+        }
         let output = self.finished(&built);
         Ok(Logged {
             value: built.digest,
@@ -633,6 +682,111 @@ impl Builder for FakeBuilder {
 
     fn tag(&self, attempt: &str) -> String {
         format!("sandcastle/{}-i/build:{attempt}", self.instance)
+    }
+}
+
+/// Copies the files under `from` to `to`, each `@<ARG>@` replaced by `args`.
+fn export(from: &Path, to: &Path, args: &BTreeMap<String, String>) -> anyhow::Result<()> {
+    for (path, bytes) in files(from)? {
+        let mut text = String::from_utf8(bytes)?;
+        for (arg, value) in args {
+            text = text.replace(&format!("@{arg}@"), value);
+        }
+        let file = to.join(path);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(file, text)?;
+    }
+    Ok(())
+}
+
+/// Every file under `dir` (which must be a directory), by its path
+/// relative to it.
+pub fn files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for entry in std::fs::read_dir(&d)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                let name = path.strip_prefix(dir)?.display().to_string();
+                out.insert(name, std::fs::read(path)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The instance's OCI registry, answering as [`REGISTRY`]: an artifact is
+/// the files of a pushed directory, addressed by a digest of them, in the
+/// instance's repository; a tag names one. With `down` it does not answer:
+/// every call fails, a push or a pull naming the artifact's reference (with
+/// its digest) and the registry. A push stores the artifact and its tag,
+/// then answers: an execution killed in between (at `mid-push`) leaves the
+/// artifact pushed and its answer lost. A pull of a digest it does not hold
+/// fails as `MANIFEST_UNKNOWN`.
+pub struct FakeRegistry {
+    pub instance: String,
+    pub artifacts: Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>,
+    pub tags: Mutex<BTreeMap<String, String>>,
+    pub down: Mutex<bool>,
+    /// Every push, by tag, and every pull, by digest.
+    pub pushes: Mutex<Vec<String>>,
+    pub pulls: Mutex<Vec<String>>,
+}
+
+impl FakeRegistry {
+    fn refused(&self, what: String) -> anyhow::Result<()> {
+        if *self.down.lock().unwrap() {
+            anyhow::bail!(
+                "{what} the registry {REGISTRY}: error sending request: Connection refused (os error 111)"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Registry for FakeRegistry {
+    async fn push(&self, dir: &Path, tag: &str) -> anyhow::Result<String> {
+        let files = files(dir)?;
+        let hash = sha2::Sha256::digest(serde_json::to_vec(&files)?);
+        let digest: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let digest = format!("sha256:{digest}");
+        self.refused(format!(
+            "pushing {} (tag {tag}) to",
+            self.reference(&digest)
+        ))?;
+        self.artifacts.lock().unwrap().insert(digest.clone(), files);
+        self.tags.lock().unwrap().insert(tag.into(), digest.clone());
+        self.pushes.lock().unwrap().push(tag.into());
+        tokio::task::yield_now().await;
+        Ok(digest)
+    }
+
+    async fn find(&self, tag: &str) -> anyhow::Result<Option<String>> {
+        self.refused(format!("finding the tag {tag} in"))?;
+        Ok(self.tags.lock().unwrap().get(tag).cloned())
+    }
+
+    async fn pull(&self, digest: &str, dest: &Path) -> anyhow::Result<()> {
+        let at = format!("pulling {} from", self.reference(digest));
+        self.refused(at.clone())?;
+        self.pulls.lock().unwrap().push(digest.into());
+        let artifact = self.artifacts.lock().unwrap().get(digest).cloned();
+        let artifact = artifact
+            .ok_or_else(|| anyhow::anyhow!("{at} the registry {REGISTRY}: MANIFEST_UNKNOWN"))?;
+        for (path, bytes) in artifact {
+            let file = dest.join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, bytes)?;
+        }
+        Ok(())
+    }
+
+    fn reference(&self, digest: &str) -> String {
+        format!("{REGISTRY}/sandcastle/{}-i/assets@{digest}", self.instance)
     }
 }
 
@@ -837,6 +991,8 @@ pub struct Applied {
     pub request: ApplyRequest,
     pub module: String,
     pub files: BTreeMap<String, (Vec<u8>, bool)>,
+    /// The files of each `assets{svc}` directory, as the run found them.
+    pub assets: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
 }
 
 /// The IaC runner on the local backend, running the demo stack against the
@@ -943,10 +1099,19 @@ impl FakeIac {
             let name = entry.file_name().into_string().unwrap();
             files.insert(name, (std::fs::read(entry.path())?, exec));
         }
+        // The stack reads each asset directory (an asset service's files are
+        // uploaded into its container): one that is not there fails the run.
+        let mut assets = BTreeMap::new();
+        for (svc, dir) in &request.inputs.assets {
+            let found = self::files(Path::new(dir))
+                .map_err(|e| anyhow::anyhow!("Error: assets.{svc}: {dir}: {e}"))?;
+            assets.insert(svc.clone(), found);
+        }
         Ok(Applied {
             request: request.clone(),
             module: std::fs::read_to_string(request.dir.join("main.tf"))?,
             files,
+            assets,
         })
     }
 
@@ -1040,7 +1205,18 @@ impl FakeIac {
                 ));
                 return Err(tool_failed("tofu apply failed", log));
             }
-            let image = &inputs.images[svc];
+            // An asset service runs a static server of its uploaded files,
+            // which answers its page.
+            let image = match inputs.assets.get(svc) {
+                Some(dir) => {
+                    let page = std::fs::read_to_string(Path::new(dir).join("index.html"))?;
+                    let image = format!("static/{container}");
+                    self.docker.load(&image, &page);
+                    image
+                }
+                None => inputs.images[svc].clone(),
+            };
+            let image = &image;
             let Some(url) = self
                 .docker
                 .run(&container, &inputs.name, instance, svc, sha, image)
@@ -1312,6 +1488,7 @@ pub struct Harness {
     pub github: Arc<FakeGitHub>,
     pub executor: Arc<FakeExecutor>,
     pub builder: Arc<FakeBuilder>,
+    pub registry: Arc<FakeRegistry>,
     pub iac: Arc<FakeIac>,
     pub jobs: Arc<FakeJobs>,
     pub docker: Arc<FakeDocker>,
@@ -1363,6 +1540,9 @@ impl Harness {
                 &sha(&format!("{repo}-{branch}")),
             );
         }
+        for branch in ["main", "second"] {
+            github.set_site(branch, &sha(&format!("site-{branch}")));
+        }
         let config = Config::from_yaml(&config.replace("{instance}", instance)).unwrap();
         let config = Arc::new(config);
         let store = Arc::new(GatedStore::default());
@@ -1411,6 +1591,14 @@ impl Harness {
                 version: Mutex::new("fake-builder 1".into()),
                 finds: Default::default(),
                 ids: Default::default(),
+            }),
+            registry: Arc::new(FakeRegistry {
+                instance: instance.into(),
+                artifacts: Default::default(),
+                tags: Default::default(),
+                down: Default::default(),
+                pushes: Default::default(),
+                pulls: Default::default(),
             }),
             jobs: Arc::new(FakeJobs {
                 clock: clock.clone(),
@@ -1474,6 +1662,7 @@ impl Harness {
             store: self.store.clone(),
             github: self.github.clone(),
             builder: self.builder.clone(),
+            registry: self.registry.clone(),
             iac: Arc::new(IacAs {
                 iac: self.iac.clone(),
                 holder: id.into(),

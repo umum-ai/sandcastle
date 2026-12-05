@@ -21,5 +21,6 @@ sandcastle-core = { workspace = true, features = ["fault-injection"] }
 anyhow.workspace = true
 async-trait.workspace = true
 http-body-util.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 tower.workspace = true

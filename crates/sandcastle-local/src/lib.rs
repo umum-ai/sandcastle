@@ -5,4 +5,5 @@
 pub mod adapters;
 pub mod fake_github;
 pub mod process;
+pub mod registry;
 pub mod store;

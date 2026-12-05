@@ -5,6 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use sandcastle_core::{
+    config::Output,
     process::{Cmd, Launcher},
     providers::{
         Attempt, BuildRequest, Builder, Executor, Image, Images, JobRun, Jobs, Logged,
@@ -88,6 +89,7 @@ impl Executor for LocalExecutor {
 /// at once: BuildKit runs concurrent builds and shares its cache between
 /// them. A build is tagged with its attempt alone and labelled with the
 /// instance (which `stack-down` removes images by), never with a staging.
+/// An `assets` build exports its target stage's files into a directory instead.
 /// A local build runs as a tool of its execution and dies with it (PRD §10):
 /// an attempt is found only finished (its image under its tag) or absent.
 pub struct Buildx {
@@ -107,16 +109,26 @@ impl Buildx {
         dir.join(format!("{}.iid", request.attempt))
     }
 
+    /// An image is loaded into Docker under the attempt's tag; an asset
+    /// bundle's files are exported into [`BuildRequest::exported`] with
+    /// `--output type=local`, and no image is made.
     pub fn command(&self, request: &BuildRequest) -> Cmd {
-        let mut cmd = Cmd::new(&self.binary).args([
-            "build".into(),
-            "--load".into(),
-            "--tag".into(),
-            self.tag(&request.attempt),
-            "--label".into(),
-            format!("sandcastle-instance={}", self.instance),
-            "--iidfile".into(),
-            Self::iidfile(request).display().to_string(),
+        let output = match request.output {
+            Output::Image => vec![
+                "--load".into(),
+                "--tag".into(),
+                self.tag(&request.attempt),
+                "--label".into(),
+                format!("sandcastle-instance={}", self.instance),
+                "--iidfile".into(),
+                Self::iidfile(request).display().to_string(),
+            ],
+            Output::Assets => vec![
+                "--output".into(),
+                format!("type=local,dest={}", request.exported().display()),
+            ],
+        };
+        let mut cmd = Cmd::new(&self.binary).args(["build"]).args(output).args([
             "--file".into(),
             request
                 .context
@@ -158,6 +170,12 @@ impl Builder for Buildx {
             .run(&self.command(request))
             .await?
             .check("buildx build")?;
+        if request.output == Output::Assets {
+            return Ok(Logged {
+                value: request.exported().display().to_string(),
+                output: out.combined(),
+            });
+        }
         let id = std::fs::read_to_string(&iidfile).map_err(|e| {
             anyhow::anyhow!("buildx wrote no image ID to {}: {e}", iidfile.display())
         })?;
@@ -706,6 +724,7 @@ mod tests {
             dockerfile: "Dockerfile".into(),
             target: None,
             args: BTreeMap::new(),
+            output: sandcastle_core::config::Output::Image,
             attempt: "0123456789abcdef0123456789abcdef".into(),
         }
     }
@@ -895,6 +914,49 @@ mod tests {
             path.split('/')
                 .all(|c| c.ends_with(|c: char| c.is_ascii_alphanumeric())),
             "{tag}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_asset_build_exports_its_target_stage_into_a_directory_and_makes_no_image() {
+        let launcher = Arc::new(Recording::default());
+        let buildx = Buildx {
+            launcher: launcher.clone(),
+            binary: "/tools/buildx".into(),
+            docker: "/tools/docker".into(),
+            instance: "epic-a".into(),
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("work/demo/7/run");
+        let request = BuildRequest {
+            target: Some("assets".into()),
+            args: BTreeMap::from([("STAGING".into(), "demo".into())]),
+            output: sandcastle_core::config::Output::Assets,
+            ..request(&run)
+        };
+        let built = buildx.build(&request).await.unwrap();
+        // the files are in the attempt's own directory, beside the context
+        let exported = run.join("src/0123456789abcdef0123456789abcdef.assets");
+        assert_eq!(built.value, exported.display().to_string());
+        assert!(built.output.contains("#5 DONE"));
+        let context = request.context.display().to_string();
+        let cmd = launcher.cmds.lock().unwrap()[0].clone();
+        assert_eq!(cmd.program, PathBuf::from("/tools/buildx"));
+        // no --load, tag, label or iidfile: no image is made
+        assert_eq!(
+            cmd.args,
+            [
+                "build",
+                "--output",
+                &format!("type=local,dest={}", exported.display()),
+                "--file",
+                &format!("{context}/Dockerfile"),
+                "--target",
+                "assets",
+                "--build-arg",
+                "STAGING=demo",
+                &context,
+            ]
         );
     }
 

@@ -69,6 +69,15 @@ pub enum What {
     /// The image a service runs in this seq, built for it or reused from
     /// the build named.
     Image { service: String, image: ImageBuild },
+    /// The asset bundle a service's stack gets in this seq, built and pushed
+    /// for it or reused from the build named; `image.reference` names it.
+    Asset { service: String, image: ImageBuild },
+    /// A build of this seq pushed the service's asset bundle: its full
+    /// reference, with the digest.
+    AssetPushed { service: String, reference: String },
+    /// The service's asset bundle was pulled by digest into a local
+    /// directory, for the apply or the destroy that follows.
+    AssetPulled { service: String, reference: String },
     /// Another live execution holds the claim on the service's build key:
     /// this run waits for its attempt and builds nothing meanwhile.
     WaitingForBuild {

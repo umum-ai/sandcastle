@@ -2,10 +2,16 @@
 //! implements them (`sandcastle-local`, `sandcastle-github`, `sandcastle-iac`);
 //! the acceptance tests give each a double.
 
-use std::{collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+
+use crate::config::Output;
 
 pub type Result<T> = anyhow::Result<T>;
 
@@ -65,8 +71,8 @@ pub trait StateBackend: Send + Sync {
     async fn release(&self, name: &str, generation: u64) -> Result<bool>;
 }
 
-/// One build of an image (PRD §9.3). It carries nothing of a staging: the
-/// same inputs build the same image for any of them.
+/// One build of an image or an asset bundle (PRD §9.3). It carries nothing
+/// of a staging: the same inputs build the same artifact for any of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRequest {
     /// The fetched source tree, a directory of this attempt alone.
@@ -76,8 +82,20 @@ pub struct BuildRequest {
     pub target: Option<String>,
     /// Build arguments after `{name}` templating; never the commit SHA.
     pub args: BTreeMap<String, String>,
+    /// An image, or (`assets`) the `target` stage's files exported into
+    /// [`BuildRequest::exported`], with no image made.
+    pub output: Output,
     /// The attempt id the build is tagged with, by which it is found.
     pub attempt: String,
+}
+
+impl BuildRequest {
+    /// Where an `assets` build exports its files: a directory of this
+    /// attempt alone, beside the context.
+    pub fn exported(&self) -> PathBuf {
+        let dir = self.context.parent().unwrap_or(&self.context);
+        dir.join(format!("{}.assets", self.attempt))
+    }
 }
 
 /// What the builder knows of an attempt, found by its tag.
@@ -98,15 +116,36 @@ pub enum Attempt {
 #[async_trait]
 pub trait Builder: Send + Sync {
     /// Submits the build tagged with `request.attempt` and awaits it: the
-    /// image's digest, as the tool reports it, with the build's output.
+    /// image's digest, as the tool reports it, with the build's output. An
+    /// `assets` build writes the stage's files into
+    /// [`BuildRequest::exported`] and gives that directory instead.
     async fn build(&self, request: &BuildRequest) -> Result<Logged<String>>;
-    /// The attempt tagged `attempt`.
+    /// The image attempt tagged `attempt` (an asset attempt is found in the
+    /// [`Registry`]).
     async fn find(&self, attempt: &str) -> Result<Attempt>;
     /// The builder's version, a part of every build key.
     async fn version(&self) -> Result<String>;
     /// The tag the build of `attempt` issues to its image: the sweeper
     /// removes only tags Sandcastle issued.
     fn tag(&self, attempt: &str) -> String;
+}
+
+/// The instance's OCI registry (PRD §8 `Registry`), which holds the asset
+/// bundles: each an artifact of one repository of its own, addressed by
+/// its manifest's digest.
+#[async_trait]
+pub trait Registry: Send + Sync {
+    /// Pushes the files under `dir` as one artifact tagged `tag` (the
+    /// attempt that built it); returns its digest, `sha256:<hex>`. A failure
+    /// names the digest and the registry.
+    async fn push(&self, dir: &Path, tag: &str) -> Result<String>;
+    /// The digest of the artifact tagged `tag`; `None` when none is.
+    async fn find(&self, tag: &str) -> Result<Option<String>>;
+    /// Writes the files of the artifact `digest` into the empty directory
+    /// `dest`. A failure names the digest and the registry.
+    async fn pull(&self, digest: &str, dest: &Path) -> Result<()>;
+    /// The artifact's full reference, `<registry>/<repository>@<digest>`.
+    fn reference(&self, digest: &str) -> String;
 }
 
 /// An image of this instance, as the image store lists it.
@@ -137,6 +176,8 @@ pub trait Images: Send + Sync {
 pub struct StackInputs {
     pub name: String,
     pub images: BTreeMap<String, String>,
+    /// Each asset bundle by digest in a bundle; the local directory it was
+    /// pulled into in the request that runs it.
     pub assets: BTreeMap<String, String>,
     pub refs: BTreeMap<String, String>,
 }

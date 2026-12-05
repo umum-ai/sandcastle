@@ -1,7 +1,7 @@
-//! The build index, `builds/<key>` (PRD §7.2, §9.3): an image's key hashes
-//! its build inputs, never the commit SHA. An entry is the claim of a miss
-//! until its build ends, then the image it built, or the failure that leaves
-//! the key free for the next claim.
+//! The build index, `builds/<key>` (PRD §7.2, §9.3): an image's or an asset
+//! bundle's key hashes its build inputs, never the commit SHA. An entry is
+//! the claim of a miss until its build ends, then the artifact it built, or
+//! the failure that leaves the key free for the next claim.
 
 use std::path::Path;
 
@@ -30,8 +30,10 @@ pub enum Entry {
         attempt: String,
         from: BuildRef,
     },
-    /// A hit: written only after a successful build.
+    /// A hit: written only after a successful build (of an asset bundle:
+    /// and its push).
     Built {
+        /// The image ID, or the asset artifact's digest.
         digest: String,
         /// The build's full output, or the note that it was lost.
         link: String,
@@ -78,7 +80,7 @@ pub fn attempt_id() -> Result<String, StoreError> {
 /// file's path, contents and exec bit; a link's target), the Dockerfile,
 /// the target, the build arguments, the output kind and the builder's
 /// version. The attempt is not an input.
-pub fn key(request: &BuildRequest, output: Output, version: &str) -> std::io::Result<String> {
+pub fn key(request: &BuildRequest, version: &str) -> std::io::Result<String> {
     let mut hash = Sha256::new();
     let mut field = |bytes: &[u8]| {
         hash.update((bytes.len() as u64).to_le_bytes());
@@ -103,8 +105,9 @@ pub fn key(request: &BuildRequest, output: Output, version: &str) -> std::io::Re
         field(value.as_bytes());
     }
     field(b"output");
-    field(match output {
+    field(match request.output {
         Output::Image => b"image",
+        Output::Assets => b"assets",
     });
     field(b"builder");
     field(version.as_bytes());
@@ -169,9 +172,10 @@ mod tests {
             dockerfile: "Dockerfile".into(),
             target: None,
             args: Default::default(),
+            output: Output::Image,
             attempt: "a".into(),
         };
-        let key = key(&request, Output::Image, "v1").unwrap();
+        let key = key(&request, "v1").unwrap();
         std::fs::remove_dir_all(context).unwrap();
         key
     }
