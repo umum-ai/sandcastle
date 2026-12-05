@@ -43,7 +43,8 @@ if ! stand_docker info >/dev/null 2>&1; then
   exit 1
 fi
 ids="$(stand_docker ps -aq --filter "label=$INSTANCE_LABEL")"
-[[ -z "$ids" ]] || stand_docker rm -f $ids >/dev/null
+# -v: the gate, created from the registry's image, has an anonymous volume
+[[ -z "$ids" ]] || stand_docker rm -fv $ids >/dev/null
 ids="$(stand_docker images -q --filter "label=$INSTANCE_LABEL" | sort -u)"
 [[ -z "$ids" ]] || stand_docker rmi -f $ids >/dev/null
 ids="$(stand_docker volume ls -q --filter "label=$INSTANCE_LABEL")"

@@ -291,26 +291,42 @@ proc_identity() { # pid
   set -- "$1" $s
   [[ "$2" == [ZXx] ]] || echo "$1@${21}"
 }
-# Takes the gate for this stack-up and prints its id. Returns 3 while another
-# live holder (a reclamation, alive or not, or a live stack-up) holds it, 1
-# when docker fails.
-registry_gate_take() {
+# Takes the gate for this stack-up, held by process <pid>, and prints its
+# id. Returns 3 while another live holder (a reclamation, alive or not, or a
+# live stack-up) holds it, 1 when docker fails. Every gate is removed with -v:
+# created from the registry's image, it has an anonymous volume of its own.
+registry_gate_take() { # holder-pid
   local id kind holder _
   for _ in 1 2 3; do
     id="$(stand_docker create --name "$REGISTRY_GATE" --label "$INSTANCE_LABEL" \
-      --label sandcastle-gate=stack-up --label "sandcastle-gate-holder=$(proc_identity $$)" \
+      --label sandcastle-gate=stack-up --label "sandcastle-gate-holder=$(proc_identity "$1")" \
       "$REGISTRY_IMAGE" 2>/dev/null)" && echo "$id" && return 0
     read -r id kind holder < <(stand_docker inspect -f \
       '{{.Id}} {{index .Config.Labels "sandcastle-gate"}} {{index .Config.Labels "sandcastle-gate-holder"}}' \
       "$REGISTRY_GATE" 2>/dev/null) || continue # gone meanwhile, or docker fails
     if [[ "$kind" == stack-up && "$(proc_identity "${holder%@*}")" != "$holder" ]]; then
-      stand_docker rm "$id" >/dev/null 2>&1 || true # a killed stack-up's: by id, never a newer one
+      stand_docker rm -v "$id" >/dev/null 2>&1 || true # a killed stack-up's: by id, never a newer one
       continue
     fi
     echo "stack-up: the registry gate $REGISTRY_GATE is held (${kind:-?} ${holder:-?}); the registry is left to its holder" >&2
     return 3
   done
   return 1
+}
+# Runs command... holding the gate, in a worker that is the gate's holder and
+# outlives a killed stack-up: it ignores the signals a terminal or a kill of
+# the stand's scripts sends, so the gate stays live until the command (a
+# docker start or create the daemon may still carry out) has returned, then
+# releases it by id. Returns 3 while another holds the gate, 1 on a failure.
+registry_gated() { # command...
+  (
+    trap '' INT TERM HUP PIPE
+    me=$BASHPID rc=0
+    gate="$(registry_gate_take "$me")" || exit
+    "$@" || rc=1
+    stand_docker rm -v "$gate" >/dev/null 2>&1 || rc=1
+    exit "$rc"
+  )
 }
 # Holds the gate while a reclamation (or another stack-up) holds it: then
 # the registry is not ours to start, nor to wait for.
@@ -321,21 +337,21 @@ registry_gate_held() { stand_docker inspect "$REGISTRY_GATE" >/dev/null 2>&1; }
 # one created anew on the same volume, each decided and done while holding
 # the registry gate; one that runs is left as it is. A fresh one gets a port
 # the daemon picks, then is created again bound to it, so that a `docker
-# start` after a `docker stop` keeps the address config.yaml holds. Returns
+# start` after a `docker stop` keeps the address config.yaml holds; a given
+# port is printed as it is. Returns
 # 3, printing nothing and starting nothing, while another holds the gate (a
 # reclamation starts the registry itself). Fails, creating nothing more, at
 # the first docker command that fails (it runs in a command substitution,
 # where errexit does not hold).
 registry_state() { stand_docker inspect -f '{{.State.Running}}' "$REGISTRY_NAME" 2>/dev/null || true; }
 registry_up() { # [port]
-  local port="${1:-}" gate rc=0
+  local port="${1:-}"
   if [[ "$(registry_state)" != true ]]; then
-    gate="$(registry_gate_take)" || return
-    registry_start "$port" || rc=1
-    stand_docker rm "$gate" >/dev/null 2>&1 || rc=1
-    ((rc == 0)) || return 1
+    registry_gated registry_start "$port" || return
   fi
-  port="$(registry_port)" && [[ -n "$port" ]] || return 1
+  # A saved port stays the registry's (a start keeps it): not looked up, as a
+  # reclamation's stop would make the lookup fail.
+  [[ -n "$port" ]] || { port="$(registry_port)" && [[ -n "$port" ]]; } || return 1
   echo "$port"
 }
 registry_start() { # [port]; with the gate held
@@ -411,25 +427,43 @@ registry_blob() { # digest
     return 2
   fi
   local hex="${1#sha256:}" out
+  # Only a lookup that finds no such file is "not stored"; any other failure
+  # of it (a directory not readable, a path that is no directory) is exit 3.
   out="$(stand_docker run --rm --label "$INSTANCE_LABEL" --volumes-from "$REGISTRY_NAME:ro" \
-    --entrypoint sh "$REGISTRY_IMAGE" -c 'if [ -f "$1" ]; then stat -c %s "$1"; else echo none; fi' \
+    --entrypoint sh "$REGISTRY_IMAGE" -c 'if s="$(stat -c "%F %s" "$1" 2>&1)"; then echo "$s"; else case "$s" in *": No such file or directory"*) echo none ;; *) echo "$s" >&2 ;; esac; fi' \
     sh "$REGISTRY_BLOBS/sha256/${hex:0:2}/$hex/data")" || out=""
   case "$out" in
     none) echo "$1 not stored" && return 1 ;;
-    [0-9]*) echo "$1 stored $out" ;;
+    "regular file "[0-9]* | "regular empty file "[0-9]*) echo "$1 stored ${out##* }" ;;
     *) echo "registry-blob: the volume of $REGISTRY_NAME could not be read" >&2 && return 3 ;;
   esac
 }
 
 
+# Runs stack-down holding the registry gate, so that no reclamation is
+# under way while the instance is removed (stack-down removes the gate with
+# it); while one holds the gate, removes nothing, saying so, and returns 3.
+# When the gate could be neither taken nor seen held (docker fails), stack-down
+# runs, and keeps the state itself where Docker does not answer.
+teardown() {
+  local rc=0
+  registry_gate_take $$ >/dev/null || rc=$?
+  if ((rc == 3)); then
+    echo "stack-up: $EPIC_ID is left as it is while its registry gate is held; run stack-up again once it is released" >&2
+    return 3
+  fi
+  "$ROOT/scripts/stack-down.sh" >&2
+}
+
 # Ends stack-up with $1 and the last lines of the logs. With TEARDOWN set (a
-# fresh start sets it), stack-down removes what was started; else (a restart of
-# serve) the stand stays as it is, its data and running stagings with it.
+# fresh start sets it), what was started is removed (teardown); else (a
+# restart of serve) the stand stays as it is, its data and running stagings
+# with it.
 TEARDOWN="" # never inherited from the environment
 fail() {
   echo "stack-up: $1; the logs:" >&2
   tail -n 20 "$STACK_DIR"/logs/*.log >&2 || true
-  [[ -z "${TEARDOWN:-}" ]] || "$ROOT/scripts/stack-down.sh" >&2
+  [[ -z "${TEARDOWN:-}" ]] || teardown || true
   exit 1
 }
 

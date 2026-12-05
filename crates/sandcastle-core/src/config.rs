@@ -113,11 +113,14 @@ pub struct LocalCloud {
     ///   for a reclamation, `stack-up` for the stand's script) and
     ///   `sandcastle-gate-holder=<pid>@<start>` (the holder's process, as
     ///   the local `Executor` names one). It is taken by `docker create
-    ///   --name` (atomic: a second create fails) and released by `docker rm`
-    ///   of the id the create gave. A reclamation holds it from before it
+    ///   --name` (atomic: a second create fails) and released by `docker rm
+    ///   -v` of the id the create gave (-v: made from the registry's image,
+    ///   it has an anonymous volume). A reclamation holds it from before it
     ///   stops the registry until the registry answers again; `stack-up`
-    ///   holds it while it decides to start a stopped registry and starts
-    ///   it, and leaves the registry alone while another holds it. A
+    ///   holds it, in a worker that outlives a killed `stack-up` and names
+    ///   itself as holder, while it decides to start a stopped registry and
+    ///   starts it, and while it removes a stand to start it anew; it leaves
+    ///   the registry and the stand alone while another holds it. A
     ///   `stack-up` gate whose holder is dead may be removed by its id by
     ///   anyone; a `reclaim` gate only by the taker of its reclamation.
     /// - `<registry_container>-collector`, the collector, labelled

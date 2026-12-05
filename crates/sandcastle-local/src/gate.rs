@@ -4,7 +4,8 @@
 //! scripts/stack-lib.sh). A created, never started container named
 //! `<registry container>-gate`, labelled with the instance, the gate's kind
 //! and its holder; taken by `docker create --name` (atomic), released by
-//! `docker rm` of the id the create printed, never by name.
+//! `docker rm -v` of the id the create printed, never by name (-v: created
+//! from the registry's image, the gate has an anonymous volume of its own).
 
 use std::sync::Arc;
 
@@ -124,7 +125,7 @@ impl RegistryGate {
     /// Releases the gate by the id its take gave (or [`Gate::Held`]'s, for
     /// a taker); one already gone counts as released.
     pub async fn release(&self, id: &str) -> anyhow::Result<()> {
-        let out = self.launcher.run(&self.docker(["rm", id])).await?;
+        let out = self.launcher.run(&self.docker(["rm", "-v", id])).await?;
         if out.success() || out.stderr.contains("No such container") {
             return Ok(());
         }
@@ -132,6 +133,8 @@ impl RegistryGate {
     }
 
     /// Whether a collector runs: a taker waits for it to end before going on.
+    /// Only a collector docker shows stopped or confirms missing is not
+    /// running; any other answer is an error, never taken as ended.
     pub async fn collector_running(&self) -> anyhow::Result<bool> {
         let out = self
             .launcher
@@ -142,7 +145,17 @@ impl RegistryGate {
                 self.collector(),
             ]))
             .await?;
-        Ok(out.success() && out.stdout.trim() == "true")
+        if !out.success()
+            && (out.stderr.contains("No such object") || out.stderr.contains("No such container"))
+        {
+            return Ok(false);
+        }
+        let out = out.check("docker inspect (the collector)")?;
+        match out.stdout.trim() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => anyhow::bail!("docker inspect (the collector) answered {other:?}"),
+        }
     }
 }
 
@@ -214,7 +227,7 @@ mod tests {
                 "inspect -f {{.Image}} sandcastle-registry-epic-a",
                 "create --name sandcastle-registry-epic-a-gate --label sandcastle-instance=epic-a \
                  --label sandcastle-gate=reclaim --label sandcastle-gate-holder=7@9 sha256:img",
-                "rm abc",
+                "rm -v abc",
             ]
         );
     }
@@ -241,7 +254,7 @@ mod tests {
             (0, "new\n"),
         ]);
         assert_eq!(gate.take("7@9").await.unwrap(), Gate::Taken("new".into()));
-        assert_eq!(args(&script)[3], "rm old");
+        assert_eq!(args(&script)[3], "rm -v old");
     }
 
     #[tokio::test]
@@ -255,6 +268,29 @@ mod tests {
         assert!(
             matches!(gate.take("7@9").await.unwrap(), Gate::Held { kind, .. } if kind == "stack-up")
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_stopped_or_missing_collector_has_ended() {
+        let (_, gate) = gate(&[
+            (0, "false\n"),
+            (
+                1,
+                "Error: No such object: sandcastle-registry-epic-a-collector",
+            ),
+            (
+                1,
+                "Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+            ),
+            (
+                1,
+                "permission denied while trying to connect to the Docker daemon",
+            ),
+        ]);
+        assert!(!gate.collector_running().await.unwrap());
+        assert!(!gate.collector_running().await.unwrap());
+        assert!(gate.collector_running().await.is_err());
+        assert!(gate.collector_running().await.is_err());
     }
 
     #[tokio::test]

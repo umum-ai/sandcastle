@@ -29,7 +29,8 @@
 #   SANDCASTLE_REGISTRY_BLOB (the path of a script, run as copied with a blob
 #   or manifest digest, sha256:<hex>: reads the registry's volume read-only
 #   and prints `<digest> stored <bytes>` and succeeds when its storage holds
-#   that digest's data, else `<digest> not stored` and exits 1)
+#   that digest's data, `<digest> not stored` and exits 1 when its data file
+#   is confirmed missing, and exits 3 when the storage could not be read)
 # The byte count of the registry's blob data (all repositories' blobs and
 # manifests, stored once each), read from its volume:
 #   "$SANDCASTLE_DATA_DIR/bin/tools" docker run --rm \
@@ -47,7 +48,9 @@
 # Running it again for a live instance prints the same values (starting the
 # registry's container again when it was stopped and no reclamation holds
 # the registry gate; while one does, it returns without failing and leaves
-# the registry to it); when only its
+# the registry to it); a stand it would remove and start anew (neither serve
+# nor the fake GitHub answers) is removed only holding the registry gate, and
+# left as it is, failing, while another holds it; when only its
 # serve died, it starts serve again on the same address with the same config,
 # token and tool environment (the saved bin/run's), keeping the data, the fake
 # GitHub and the running executions; when only the fake GitHub is gone (as
@@ -89,7 +92,7 @@ if [[ -f "$STACK_DIR/stack.env" ]]; then
   fi
   echo "stack-up: $EPIC_ID left over and not answering; removing it first" >&2
 fi
-[[ -d "$STACK_DIR" ]] && "$ROOT/scripts/stack-down.sh" >&2
+if [[ -d "$STACK_DIR" ]]; then teardown || exit 1; fi
 
 for tool in cargo docker tofu buildx; do
   command -v "$tool" >/dev/null || { echo "stack-up: $tool is not on PATH" >&2; exit 1; }
