@@ -672,6 +672,9 @@ async fn overlapping_passes_name_once_an_unindexed_images_tag_untagged_by_the_pa
     );
     h.create("aa", json!({})).await.unwrap();
     assert_eq!(h.run("aa", 1).await.status, Status::Failed);
+    // the discarded write left a permit on `entered`: take it, or the wait
+    // for A below returns before A reaches its gate
+    h.store.entered.notified().await;
     let (key, attempt) = claim(&h, "aa-1");
     let tag = format!("sandcastle/test-i/build:{attempt}");
     assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
