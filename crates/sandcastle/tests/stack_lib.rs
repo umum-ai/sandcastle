@@ -687,6 +687,13 @@ fn the_printed_github_stop_and_start_restart_the_fake_github_on_its_address_keep
             "fake-github",
             "--repos",
             repos.to_str().unwrap(),
+            "--client-id",
+            "Iv23.sandcastle-stand",
+            "--client-secret-file",
+            s.dir()
+                .join("data/github-app-client-secret")
+                .to_str()
+                .unwrap(),
             "--listen",
             "127.0.0.1:1"
         ]
@@ -1454,13 +1461,16 @@ esac
     assert_eq!(tools, endpoint);
 }
 
-/// The access_token the [`stand_double`] issues for demo-agent's GitHub token.
+/// The access_token the [`stand_double`] issues for demo-agent's GitHub token
+/// and for the code [`CODE`].
 const ISSUED: &str = "sandcastle-token-from-the-double";
+const CODE: &str = "the-code-of-the-double";
 
 /// One HTTP double in the roles of serve and the fake GitHub: 200 on `GET
 /// /v1/health` and `GET /repos/demo/hello`, 401 with the challenge on `POST
 /// /mcp`, and at `POST /oauth/token` the RFC 8693 answer for the fake
-/// GitHub's demo-agent token as subject_token and an OAuth 400 for any other.
+/// GitHub's demo-agent token as subject_token or the code [`CODE`], and an
+/// OAuth 400 for any other.
 /// Serves until the test ends, recording each request line and body.
 fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
@@ -1505,6 +1515,19 @@ fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                     );
                     ("200 OK", "", token)
                 }
+                "POST /oauth/token HTTP/1.1"
+                    if body.split('&').any(|f| f == format!("code={CODE}")) =>
+                {
+                    let token = format!(
+                        r#"{{"access_token":"{ISSUED}","token_type":"Bearer","expires_in":3600}}"#
+                    );
+                    ("200 OK", "", token)
+                }
+                "POST /oauth/token HTTP/1.1" if body.contains("grant_type=authorization_code") => (
+                    "400 Bad Request",
+                    "",
+                    r#"{"error":"invalid_grant","error_description":"no such code"}"#.into(),
+                ),
                 "POST /oauth/token HTTP/1.1" => (
                     "400 Bad Request",
                     "",
@@ -1667,4 +1690,236 @@ fn the_stand_lives_on_health_and_the_challenge_whatever_the_printed_token() {
     let mut s = Stand::with(port, &github);
     s.spawn("serve", "exec sleep 60");
     assert_ne!(s.up("stand_plan").1, "print");
+}
+
+/// The value of `key` in the stand's stack.env, as `eval` gives it.
+fn evaluated(s: &Stand, key: &str) -> String {
+    let (code, value, err) = s.lib(&format!(
+        r#"source "$STACK_DIR/stack.env"; printf %s "${key}""#
+    ));
+    assert_eq!(code, 0, "{err}");
+    value
+}
+
+/// SANDCASTLE_AUTHORIZE_URL is the demo client's request with a fixed
+/// state and the challenge of the printed verifier, its redirect URI the
+/// fake GitHub's demo page; SANDCASTLE_REDEEM, copied as printed and run in
+/// an empty environment, redeems the code it is given with the demo client's
+/// id, redirect URI and verifier and prints the access_token alone, or fails
+/// printing none.
+#[test]
+fn the_printed_authorization_url_and_redeem_command_are_the_demo_clients() {
+    use std::collections::BTreeMap;
+    let (port, seen) = stand_double();
+    let s = Stand::with(port, "http://127.0.0.1:1");
+    let verifier = evaluated(&s, "SANDCASTLE_CODE_VERIFIER");
+    assert!(
+        sandcastle_core::pkce::valid_verifier(&verifier),
+        "{verifier}"
+    );
+    assert_ne!(
+        evaluated(&Stand::new(), "SANDCASTLE_CODE_VERIFIER"),
+        verifier
+    );
+    let printed_url = printed(&s, "SANDCASTLE_AUTHORIZE_URL");
+    let url = url::Url::parse(printed_url.trim_matches('\'')).unwrap();
+    assert_eq!(evaluated(&s, "SANDCASTLE_AUTHORIZE_URL"), url.as_str());
+    assert_eq!(
+        url.as_str().split('?').next().unwrap(),
+        format!("http://127.0.0.1:{port}/authorize")
+    );
+    let params: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+    let challenge = sandcastle_core::pkce::s256(&verifier);
+    let expected = [
+        ("client_id", "demo-client"),
+        ("code_challenge", &challenge),
+        ("code_challenge_method", "S256"),
+        ("redirect_uri", "http://127.0.0.1:1/demo/callback"),
+        ("response_type", "code"),
+        ("state", "demo-state"),
+    ];
+    let expected: BTreeMap<String, String> = expected
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    assert_eq!(params, expected);
+
+    let command = printed(&s, "SANDCASTLE_REDEEM");
+    let run = |code: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{command} {code}")])
+            .current_dir("/")
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    let out = run(CODE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("{ISSUED}\n")
+    );
+    let sent = seen.lock().unwrap().last().unwrap().clone();
+    let (line, form) = sent.split_once(" HTTP/1.1 ").unwrap();
+    assert_eq!(line, "POST /oauth/token");
+    let mut fields: Vec<&str> = form.split('&').collect();
+    fields.sort();
+    assert_eq!(
+        fields,
+        [
+            "client_id=demo-client".to_owned(),
+            format!("code={CODE}"),
+            format!("code_verifier={verifier}"),
+            "grant_type=authorization_code".into(),
+            "redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2Fdemo%2Fcallback".into(),
+        ]
+    );
+    let out = run("not-a-code-of-the-double");
+    assert!(!out.status.success());
+    assert_eq!(out.stdout, b"");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("400") && stderr.contains("invalid_grant"),
+        "{stderr}"
+    );
+}
+
+/// The config names the App's client id and GitHub's web base, both the fake
+/// GitHub's, and the two pre-registered clients with the demo page as their
+/// redirect URI.
+#[test]
+fn the_config_names_the_app_and_the_two_demo_clients() {
+    let c = config(&[]);
+    assert_eq!(c.github.client_id.as_deref(), Some("Iv23.sandcastle-stand"));
+    assert_eq!(c.github.web.as_deref(), Some("http://gh"));
+    let clients: Vec<(&str, &[String])> = c
+        .clients
+        .iter()
+        .map(|c| (c.id.as_str(), c.redirect_uris.as_slice()))
+        .collect();
+    let page = ["http://gh/demo/callback".to_owned()];
+    assert_eq!(
+        clients,
+        [("demo-client", &page[..]), ("demo-other-client", &page[..])]
+    );
+}
+
+/// The App's client secret is made once, readable only by its owner, in the
+/// secret area of serve's data directory; the fake GitHub is given its file
+/// at a fresh start (before serve), at github-start and at a restore, and the
+/// secret is in no output, not in config.yaml or stack.env, and not in
+/// serve's environment.
+#[test]
+fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Stand::new();
+    let mut outputs = Vec::new();
+    let mut run = |s: &Stand, script: &str| {
+        let (code, out, err) = s.up(script);
+        assert_eq!(code, 0, "{script}: {err}");
+        outputs.push(format!("{out}\n{err}"));
+    };
+    run(&s, "app_secret");
+    let file = s.dir().join("data/github-app-client-secret");
+    let secret = std::fs::read_to_string(&file).unwrap();
+    assert!(secret.len() >= 32, "{secret:?}");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    run(&s, "app_secret");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), secret);
+
+    s.bin(concat!(
+        r#"cmd=$1; env >"$0.env.$cmd"; "#,
+        r#"for ((i = 1; i < $#; i++)); do j=$((i + 1)); [[ ${!i} != --client-secret-file ]] || cat "${!j}" >>"$0.given"; done; "#,
+        r#"echo "listening on ${*: -1}"; exec sleep 60"#
+    ));
+    let given_file = s.dir().join("bin/sandcastle.given");
+    let given = || std::fs::read_to_string(&given_file).unwrap();
+    // the fresh start: the secret first, then the fake GitHub, then serve
+    run(&s, "github_launch 127.0.0.1:0");
+    assert_eq!(given(), secret);
+    let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
+    let at = |line: &str| up.find(line).unwrap_or_else(|| panic!("{line}"));
+    assert!(at("app_secret ||") < at("github_launch 127.0.0.1:0"));
+    assert!(at("github_launch 127.0.0.1:0") < at("serve_fresh "));
+    // github-start, and the restore of a stand whose fake GitHub is gone
+    run(&s, "github_stop; github_start");
+    assert_eq!(given(), secret.repeat(2));
+    s.spawn("serve", "exec sleep 60");
+    run(&s, "github_stop; restore");
+    assert_eq!(given(), secret.repeat(3));
+    // serve, fresh: neither its config nor its environment has the secret
+    run(&s, "serve_fresh http://127.0.0.1:1 host reg:5000");
+    let serve_env = std::fs::read_to_string(s.dir().join("bin/sandcastle.env.serve")).unwrap();
+    let config = std::fs::read_to_string(s.dir().join("config.yaml")).unwrap();
+    let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
+    for (what, text) in [
+        ("serve's environment", &serve_env),
+        ("config.yaml", &config),
+        ("stack.env", &env),
+    ]
+    .into_iter()
+    .chain(outputs.iter().map(|o| ("an output", o)))
+    {
+        assert!(!text.contains(&secret), "{what}");
+    }
+    assert!(
+        config.contains("client_id: \"Iv23.sandcastle-stand\""),
+        "{config}"
+    );
+}
+
+/// The header of stack-up.sh names the browser flow's printed values, the
+/// second client, the leak search's places and prefixes and the secret's
+/// file; its commands that take demo-agent out of `allow` and put it back
+/// do so on the config.yaml stack_config writes.
+#[test]
+fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_leaks() {
+    use sandcastle_local::fake_github::{CODE_PREFIX, TOKEN_PREFIX};
+    let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
+    let header: Vec<&str> = up
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with('#'))
+        .collect();
+    let text = header.join("\n");
+    for needed in [
+        "SANDCASTLE_AUTHORIZE_URL",
+        "SANDCASTLE_CODE_VERIFIER",
+        "SANDCASTLE_REDEEM",
+        "demo-client",
+        "demo-other-client",
+        "/demo/callback",
+        "logs/serve.log",
+        "data/store",
+        "$SANDCASTLE_DATA_DIR/data/github-app-client-secret",
+        CODE_PREFIX,
+        TOKEN_PREFIX,
+    ] {
+        assert!(text.contains(needed), "{needed} in the header");
+    }
+    let seds: Vec<&str> = header
+        .iter()
+        .filter_map(|l| l.strip_prefix("#   sed -i "))
+        .collect();
+    assert_eq!(seds.len(), 2, "{text}");
+    let dir = tempfile::tempdir().unwrap();
+    let (code, yaml) = lib(Some("a"), "stack_config 1 http://gh host reg:5000");
+    assert_eq!(code, 0);
+    std::fs::write(dir.path().join("config.yaml"), yaml).unwrap();
+    let allow = |sed: &str| {
+        let out = Command::new("bash")
+            .args(["-c", &format!("sed -i {sed}")])
+            .env("SANDCASTLE_DATA_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{sed}");
+        let text = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+        sandcastle_core::config::Config::from_yaml(&text)
+            .unwrap()
+            .allow
+    };
+    assert!(allow(seds[0]).is_empty());
+    assert_eq!(allow(seds[1]), ["demo-agent"]);
 }

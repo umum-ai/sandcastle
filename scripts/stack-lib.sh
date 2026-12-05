@@ -59,6 +59,41 @@ instance_url() { echo "http://127.0.0.1:$1"; }
 GITHUB_TOKEN_ALLOWED=gho_fake_demo_agent_0123456789abcdef
 GITHUB_TOKEN_DENIED=gho_fake_demo_outsider_0123456789abc
 
+# The stand's GitHub App, the fake GitHub's: its client id, and the file of
+# its client secret in the secret area of serve's data directory, beside the
+# signing key and outside the Store (app_secret makes it). config.yaml names
+# the id only; serve and the fake GitHub read the secret from the file.
+APP_CLIENT_ID=Iv23.sandcastle-stand
+APP_SECRET_FILE="$STACK_DIR/data/github-app-client-secret"
+# The stand's pre-registered OAuth clients, both with the redirect URI of the
+# fake GitHub's demo page (redirect_uri): the demo client of the printed
+# authorization URL, and a second one, only to check that a code is bound to
+# its client. The printed URL carries a fixed state.
+DEMO_CLIENT=demo-client
+OTHER_CLIENT=demo-other-client
+DEMO_STATE=demo-state
+redirect_uri() { echo "$1/demo/callback"; } # github-url
+
+# Makes the App's client secret once per stand (random, readable only by its
+# owner); a later call keeps it. Nothing prints it.
+app_secret() {
+  [[ -s "$APP_SECRET_FILE" ]] && return 0
+  mkdir -p "${APP_SECRET_FILE%/*}"
+  (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$APP_SECRET_FILE.partial") &&
+    mv "$APP_SECRET_FILE.partial" "$APP_SECRET_FILE"
+}
+
+# A PKCE verifier (RFC 7636: 64 hex digits) and the S256 challenge of one.
+random_verifier() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
+challenge() { # verifier
+  printf "$(printf %s "$1" | sha256sum | sed 's/ .*//; s/../\\x&/g')" | base64 | tr '+/' '-_' | tr -d '=\n'
+}
+# The demo client's ready authorization URL at serve's port.
+authorize_url() { # serve-port github-url verifier
+  printf '%s/authorize?response_type=code&client_id=%s&redirect_uri=%s&state=%s&code_challenge=%s&code_challenge_method=S256' \
+    "$(instance_url "$1")" "$DEMO_CLIENT" "$(urlencode "$(redirect_uri "$2")")" "$DEMO_STATE" "$(challenge "$3")"
+}
+
 # The config.yaml of this instance (stdout): the demo project (hello and web
 # images, the site's asset bundle, templated with the staging's name)
 # served by the fake GitHub, keyed by EPIC_ID, with the limits above, the
@@ -72,7 +107,10 @@ cloud:
 iac: {binary: tofu, version: 1.13.11}
 public_url: $(q "$(instance_url "$1")")
 allow: [demo-agent]
-github: {url: $(q "$2")}
+github: {url: $(q "$2"), web: $(q "$2"), client_id: $(q "$APP_CLIENT_ID")}
+clients:
+  - {id: $DEMO_CLIENT, name: "Sandcastle demo client", redirect_uris: [$(q "$(redirect_uri "$2")")]}
+  - {id: $OTHER_CLIENT, name: "Sandcastle second demo client", redirect_uris: [$(q "$(redirect_uri "$2")")]}
 repos: [demo/infra, demo/hello, demo/web, demo/site]
 env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$3")}
 stack: {repo: demo/infra, path: stack}
@@ -169,7 +207,9 @@ tool_env() {
 # - registry-get: registry_get of its one argument against the stand's registry;
 # - registry-blob: registry_blob of its one argument (a digest);
 # - exchange: exchange of its one argument (a GitHub token) at the stand's
-#   serve, printing a fresh Sandcastle token alone.
+#   serve, printing a fresh Sandcastle token alone;
+# - redeem: redeem of its one argument (a code of the demo client) at the
+#   stand's serve, printing the Sandcastle token alone.
 # Each is printed as a path that needs no quoting, so that it also runs as
 # `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
 # directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
@@ -189,12 +229,12 @@ stack_scripts() {
   printf '#!/usr/bin/env bash\nexec env %s "$@"\n' "$(tool_env)" >"$STACK_DIR/bin/tools"
   printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
     >"$STACK_DIR/reconcile"
-  for action in github-stop github-start registry-get registry-blob exchange; do
+  for action in github-stop github-start registry-get registry-blob exchange redeem; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
   done
-  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange}
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -206,12 +246,15 @@ stack_scripts() {
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
-STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange"
+STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem"
 
 # The values stack-up prints once the instance is ready (stdout, one
 # shell-quoted KEY=value per line, `eval`-able): the values in effect, and the
-# paths of the stand's scripts (stack_scripts).
+# paths of the stand's scripts (stack_scripts). The demo client's verifier is
+# made here, once per stand (stack.env keeps it).
 stack_env() { # serve-port github-url token registry
+  local verifier
+  verifier="$(random_verifier)"
   printf '%s=%q\n' \
     SANDCASTLE_EPIC_ID "$EPIC_ID" \
     SANDCASTLE_URL "$(instance_url "$1")" \
@@ -221,6 +264,8 @@ stack_env() { # serve-port github-url token registry
     SANDCASTLE_GITHUB_TOKEN "$GITHUB_TOKEN_ALLOWED" \
     SANDCASTLE_GITHUB_TOKEN_DENIED "$GITHUB_TOKEN_DENIED" \
     SANDCASTLE_EXCHANGE "$(script_path exchange)" \
+    SANDCASTLE_CODE_VERIFIER "$verifier" \
+    SANDCASTLE_REDEEM "$(script_path redeem)" \
     SANDCASTLE_GITHUB_URL "$2" \
     SANDCASTLE_DATA_DIR "$STACK_DIR" \
     SANDCASTLE_TTL "$TTL" \
@@ -233,6 +278,8 @@ stack_env() { # serve-port github-url token registry
     SANDCASTLE_REGISTRY_CONTAINER "$REGISTRY_NAME" \
     SANDCASTLE_REGISTRY_GET "$(script_path registry-get)" \
     SANDCASTLE_REGISTRY_BLOB "$(script_path registry-blob)"
+  # in single quotes, so the URL reads as it is between them (it has none)
+  printf "SANDCASTLE_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier")"
 }
 # HTTP over bash's /dev/tcp: no client to install, and a token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,
@@ -282,11 +329,27 @@ exchange() { # github-token
     echo "exchange: give one GitHub token" >&2
     return 2
   fi
-  local at="${SANDCASTLE_URL#http://}" body code line json="" re='"access_token":"([^"]+)"'
+  token_request exchange "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token&subject_token=$(urlencode "$1")"
+}
+# Redeems the code <code> of the demo client (its id, the redirect URI of
+# the demo page and the verifier of the printed authorization URL) at the
+# stand's POST /oauth/token and prints the Sandcastle access_token alone; on
+# an OAuth error, or no answer, prints no token, says why on stderr and
+# fails. Bash builtins only, as exchange.
+redeem() { # code
+  if (($# != 1)) || [[ -z "$1" ]]; then
+    echo "redeem: give one code, as the demo page shows it" >&2
+    return 2
+  fi
+  token_request redeem "grant_type=authorization_code&code=$(urlencode "$1")&client_id=$DEMO_CLIENT&redirect_uri=$(urlencode "$(redirect_uri "$SANDCASTLE_GITHUB_URL")")&code_verifier=$(urlencode "$SANDCASTLE_CODE_VERIFIER")"
+}
+# POSTs the form <body> to the stand's /oauth/token and prints the
+# access_token of a 200 alone; else says why, as <name>, and fails.
+token_request() { # name body
+  local name="$1" body="$2" at="${SANDCASTLE_URL#http://}" code line json="" re='"access_token":"([^"]+)"'
   at="${at%%/*}"
-  body="grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token&subject_token=$(urlencode "$1")"
   { exec 3<>"/dev/tcp/${at%:*}/${at##*:}"; } 2>/dev/null || {
-    echo "exchange: $SANDCASTLE_URL does not answer" >&2
+    echo "$name: $SANDCASTLE_URL does not answer" >&2
     return 1
   }
   printf 'POST /oauth/token HTTP/1.1\r\nHost: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: %s\r\n\r\n%s' \
@@ -299,7 +362,7 @@ exchange() { # github-token
     echo "${BASH_REMATCH[1]}"
     return 0
   fi
-  echo "exchange: ${code:-no answer} from $SANDCASTLE_URL/oauth/token: $json" >&2
+  echo "$name: ${code:-no answer} from $SANDCASTLE_URL/oauth/token: $json" >&2
   return 1
 }
 # Percent-encodes a form value byte by byte.
@@ -680,6 +743,14 @@ github_stop() {
   echo "the fake GitHub of $EPIC_ID stopped; $SANDCASTLE_GITHUB_START starts it again" >&2
 }
 
+# Starts the fake GitHub on <address>, serving demo/repos with the stand's
+# App (its client id, and the file of its client secret, which it reads at
+# every start), and prints its port.
+github_launch() { # address
+  start github "$1" "$BIN" fake-github --repos "$ROOT/demo/repos" \
+    --client-id "$APP_CLIENT_ID" --client-secret-file "$APP_SECRET_FILE"
+}
+
 # Starts the fake GitHub again on the address stack.env records, serving
 # demo/repos as at the stand's start (a ref's SHA is a hash of its files), and
 # returns once it listens; a failure leaves the rest of the stand as it is.
@@ -692,6 +763,6 @@ github_start() {
   fi
   TEARDOWN=""
   deadline=$((SECONDS + 60))
-  start github "127.0.0.1:$port" "$BIN" fake-github --repos "$ROOT/demo/repos" >/dev/null
+  github_launch "127.0.0.1:$port" >/dev/null
   echo "the fake GitHub of $EPIC_ID serves on port $port again" >&2
 }

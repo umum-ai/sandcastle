@@ -15,6 +15,17 @@
 #   SANDCASTLE_EXCHANGE (the path of a script, run as copied with a GitHub
 #   token: exchanges it at /oauth/token and prints the access_token alone;
 #   on an OAuth error it prints no token and exits non-zero),
+#   SANDCASTLE_AUTHORIZE_URL (in single quotes: the URL is what is between
+#   them; the browser flow's ready authorization URL of
+#   the pre-registered client demo-client: state demo-state, the S256
+#   challenge of SANDCASTLE_CODE_VERIFIER; it ends on the fake GitHub's demo
+#   page, $SANDCASTLE_GITHUB_URL/demo/callback, showing the code and the
+#   state, or the error), SANDCASTLE_CODE_VERIFIER (that URL's PKCE
+#   verifier, made once per stand),
+#   SANDCASTLE_REDEEM (the path of a script, run as copied with a code of
+#   demo-client: redeems it at /oauth/token with demo-client's id, redirect
+#   URI and verifier and prints the access_token alone; on an OAuth error it
+#   prints no token and exits non-zero),
 #   SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
 #   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS,
 #   SANDCASTLE_RECONCILE (the path of a script: one reconciler pass of this
@@ -45,6 +56,27 @@
 #   "$SANDCASTLE_DATA_DIR/bin/tools" docker run --rm \
 #     --volumes-from "$SANDCASTLE_REGISTRY_CONTAINER:ro" --entrypoint du \
 #     registry:3.0.0 -sb /var/lib/registry/docker/registry/v2/blobs
+# config.yaml pre-registers a second client, demo-other-client, with the
+# same redirect URI: only to check that a code is bound to its client (a code
+# of demo-client presented with client_id=demo-other-client is refused).
+# The fake GitHub's user authorization page offers demo-agent (allowed) and
+# demo-outsider (not), and a cancel.
+# Taking demo-agent out of allow, and putting it back, so that the restart of
+# serve by stack-up keeps it (the restart reads config.yaml as it is):
+#   sed -i 's/^allow: \[demo-agent\]$/allow: []/' "$SANDCASTLE_DATA_DIR/config.yaml"
+#   kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
+#   EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
+# and back the same way with
+#   sed -i 's/^allow: \[\]$/allow: [demo-agent]/' "$SANDCASTLE_DATA_DIR/config.yaml"
+# The GitHub App's client secret is a file of serve's secret area, beside the
+# signing key and outside the Store:
+# $SANDCASTLE_DATA_DIR/data/github-app-client-secret (to search for, not a
+# leak itself; config.yaml names only the App's client id). Where to search
+# for a leaked GitHub user token (prefix ghu_), upstream code (prefix
+# fakecode_) or that secret: serve's log ($SANDCASTLE_DATA_DIR/logs/serve.log),
+# the Store ($SANDCASTLE_DATA_DIR/data/store) and stack-up's output, e.g.
+#   grep -rE 'ghu_|fakecode_' "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/data/store"
+#   grep -rF -f "$SANDCASTLE_DATA_DIR/data/github-app-client-secret" "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/data/store"
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs (not the
 # registry's: that is where its loopback-published port answers here);
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
@@ -123,7 +155,8 @@ fi
 
 deadline=$((SECONDS + 60))
 TEARDOWN=1 # a failed start removes what it started
-GITHUB_PORT="$(start github 127.0.0.1:0 "$BIN" fake-github --repos "$ROOT/demo/repos")"
+app_secret || fail "could not make the GitHub App's client secret"
+GITHUB_PORT="$(github_launch 127.0.0.1:0)"
 GITHUB_URL="http://127.0.0.1:$GITHUB_PORT"
 REGISTRY_PORT="$(registry_up)" || fail "the registry of $EPIC_ID did not start"
 until REGISTRY="$(registry_address "$REGISTRY_PORT")"; do
