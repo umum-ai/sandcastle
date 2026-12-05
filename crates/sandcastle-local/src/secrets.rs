@@ -20,6 +20,10 @@ const KEY_BYTES: usize = 32;
 /// upstream leg sends to GitHub (`stack-up` writes the stand's).
 pub const GITHUB_APP_SECRET: &str = "github-app-client-secret";
 
+/// The file of the optional password on links to full output (none: links
+/// open without one).
+pub const LINK_PASSWORD: &str = "link-password";
+
 /// The secret `name` of the area `data` (its file, without a final newline),
 /// or `None` when there is none. A file others may read is refused. No error
 /// shows the content.
@@ -119,5 +123,33 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         let error = format!("{:#}", secret(dir.path(), GITHUB_APP_SECRET).unwrap_err());
         assert!(!error.contains("s3cret"), "{error}");
+    }
+
+    #[test]
+    fn the_link_password_is_refused_when_others_may_read_it_or_it_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(secret(dir.path(), LINK_PASSWORD).unwrap(), None);
+        let path = dir.path().join(LINK_PASSWORD);
+        fs::write(&path, "link-pass\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            secret(dir.path(), LINK_PASSWORD).unwrap().as_deref(),
+            Some("link-pass")
+        );
+        for mode in [0o640, 0o604] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            let error = format!("{:#}", secret(dir.path(), LINK_PASSWORD).unwrap_err());
+            assert!(error.contains("read by others"), "{error}");
+            assert!(
+                !error.contains("link-pass\n") && !error.contains(": link-pass"),
+                "{error}"
+            );
+        }
+        for empty in ["", "\n"] {
+            fs::write(&path, empty).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            let error = format!("{:#}", secret(dir.path(), LINK_PASSWORD).unwrap_err());
+            assert!(error.ends_with("is empty"), "{error}");
+        }
     }
 }

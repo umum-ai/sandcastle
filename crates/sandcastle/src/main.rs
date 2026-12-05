@@ -24,7 +24,7 @@ use sandcastle_local::{
     gate::RegistryGate,
     process::{SystemLauncher, identity},
     registry::OciRegistry,
-    secrets::{GITHUB_APP_SECRET, secret, signing_key},
+    secrets::{GITHUB_APP_SECRET, LINK_PASSWORD, secret, signing_key},
     store::FsStore,
 };
 
@@ -37,10 +37,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve `/v1/health`, the MCP server at `/mcp`, the token endpoint at
-    /// `/oauth/token` and the browser flow at `/authorize`, reached at the
-    /// config's `public_url` (the GitHub App's client secret is read from the
-    /// data directory's secret area); resume the commands
+    /// Serve `/v1/health`, REST under `/v1`, the MCP server at `/mcp`, the
+    /// token endpoint at `/oauth/token` and the browser flow at `/authorize`,
+    /// reached at the config's `public_url` (the GitHub App's client secret
+    /// and the optional link password are read from the data directory's
+    /// secret area); resume the commands
     /// received and not admitted at its start, and again with the expiry
     /// check every `limits.expiry_interval`.
     Serve {
@@ -192,6 +193,8 @@ async fn main() -> anyhow::Result<()> {
             let config = std::path::absolute(&config)?;
             let mut local = Local::load(&config)?;
             let key = signing_key(&local.data)?;
+            // Read once here; an unreadable, shared or empty file stops the start.
+            let link_password = secret(&local.data, LINK_PASSWORD)?;
             let github = &local.config.github;
             if let (Some(client_id), Some(app_secret)) =
                 (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
@@ -206,7 +209,10 @@ async fn main() -> anyhow::Result<()> {
                 let ops = ops.clone();
                 async move { ops.background().await }
             });
-            (sandcastle_server::router(ops, &key), listen)
+            (
+                sandcastle_server::router(ops, &key, link_password.as_deref()),
+                listen,
+            )
         }
         Command::Reconcile { config } => {
             let config = std::path::absolute(&config)?;

@@ -1,28 +1,36 @@
-//! The ways in: `/v1/health`, the MCP server at `/mcp` behind the check of
+//! The ways in: `/v1/health`, REST under `/v1` and the MCP server at `/mcp`, both behind the check of
 //! Sandcastle's own access tokens, the token endpoint at `/oauth/token` (token
 //! exchange and authorization code), the browser flow at `/authorize` and
 //! `/oauth/callback`, their discovery documents under `/.well-known/`, and the full outputs of
 //! tool runs at their capability links `/logs/<name>/<seq>/<id>` (PRD §11.2,
-//! local adapter).
+//! local adapter), behind the instance's link password when it has one.
 
 pub mod auth;
 mod authorize;
+mod links;
 mod mcp;
+mod rest;
 
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
     extract::{Path, State},
-    http::{StatusCode, header::CONTENT_TYPE},
+    http::{
+        HeaderMap, HeaderValue, StatusCode,
+        header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE},
+    },
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::Engine as _;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 use sandcastle_core::ops::Ops;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 pub use mcp::{
     CreateStaging, DestroyStaging, GetStaging, GetStagingLogs, Stagings, Tools, WaitStaging,
@@ -50,7 +58,9 @@ pub async fn reconcile(ops: &Ops) -> Vec<String> {
 
 /// The axum router of `serve`: it is reached at the config's `public_url`,
 /// which prefixes the links it answers, and signs its tokens with `key`.
-pub fn router(ops: Arc<Ops>, key: &[u8]) -> Router {
+/// With `link_password`, a link to full output opens only with it (HTTP
+/// Basic, any user name); the router keeps only its SHA-256.
+pub fn router(ops: Arc<Ops>, key: &[u8], link_password: Option<&str>) -> Router {
     let auth = auth::Auth::new(ops.clone(), key);
     let tools = Tools::new(ops.clone(), &ops.config.public_url);
     let mcp: StreamableHttpService<Tools, LocalSessionManager> = StreamableHttpService::new(
@@ -78,17 +88,67 @@ pub fn router(ops: Arc<Ops>, key: &[u8]) -> Router {
             "/.well-known/oauth-authorization-server",
             get(auth::authorization_server),
         )
-        .with_state(auth)
+        .with_state(auth.clone())
         .route("/v1/health", get(health))
-        .route("/logs/{name}/{seq}/{id}", get(output).with_state(ops))
+        .nest("/v1", rest::router(ops.clone(), auth))
+        .route(
+            "/logs/{name}/{seq}/{id}",
+            get(output).with_state(Output {
+                ops,
+                password: link_password.map(|p| Sha256::digest(p).into()),
+            }),
+        )
+}
+
+#[derive(Clone)]
+struct Output {
+    ops: Arc<Ops>,
+    /// The SHA-256 of the link password, when the instance has one.
+    password: Option<[u8; 32]>,
+}
+
+/// Whether the request may open a link: always without a link password;
+/// with one, only an `Authorization: Basic` whose password (after the first
+/// colon; the user name is ignored) is it, compared in constant time.
+fn opens(password: Option<&[u8; 32]>, headers: &HeaderMap) -> bool {
+    let Some(password) = password else {
+        return true;
+    };
+    let given = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
+        .and_then(|(_, credential)| {
+            base64::engine::general_purpose::STANDARD
+                .decode(credential.trim())
+                .ok()
+        });
+    let Some(given) = given else {
+        return false;
+    };
+    let pass = given
+        .iter()
+        .position(|&b| b == b':')
+        .map_or(&given[..0], |colon| &given[colon + 1..]);
+    Sha256::digest(pass).ct_eq(password).into()
 }
 
 /// A tool run's full output, read-only and without a bearer: the random id
-/// of its link is the capability.
+/// of its link is the capability, and the link password, when set, guards it.
 async fn output(
-    State(ops): State<Arc<Ops>>,
+    State(Output { ops, password }): State<Output>,
+    headers: HeaderMap,
     Path((name, seq, id)): Path<(String, String, String)>,
 ) -> Response {
+    if !opens(password.as_ref(), &headers) {
+        let challenge =
+            HeaderValue::from_static(r#"Basic realm="Sandcastle output", charset="UTF-8""#);
+        let mut response =
+            (StatusCode::UNAUTHORIZED, "the link password is required\n").into_response();
+        response.headers_mut().insert(WWW_AUTHENTICATE, challenge);
+        return response;
+    }
     match ops.output(&name, &seq, &id) {
         Ok(Some(text)) => ([(CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),

@@ -127,7 +127,35 @@ impl Auth {
 /// Only a live token of this instance for an allowed account passes; the
 /// handlers see its account. Anything else gets the 401 challenge and
 /// reaches nothing.
-pub async fn require_token(State(auth): State<Auth>, mut request: Request, next: Next) -> Response {
+pub async fn require_token(State(auth): State<Auth>, request: Request, next: Next) -> Response {
+    gate(&auth, request, next, |challenge| challenge).await
+}
+
+/// The same check in front of everything under `/v1` but `/v1/health`, known
+/// path or not: its 401 has the same challenge and the JSON error
+/// `unauthorized` (no body on HEAD, as every `/v1` answer).
+pub async fn require_token_v1(State(auth): State<Auth>, request: Request, next: Next) -> Response {
+    gate(&auth, request, next, |challenge| {
+        let mut response = crate::rest::refused(
+            "unauthorized",
+            "a valid Sandcastle access token is required: Authorization: Bearer <token>",
+        );
+        if let Some(value) = challenge.headers().get(WWW_AUTHENTICATE) {
+            response
+                .headers_mut()
+                .insert(WWW_AUTHENTICATE, value.clone());
+        }
+        response
+    })
+    .await
+}
+
+async fn gate(
+    auth: &Auth,
+    mut request: Request,
+    next: Next,
+    refused: impl FnOnce(Response) -> Response,
+) -> Response {
     let account = request
         .headers()
         .get(AUTHORIZATION)
@@ -139,7 +167,7 @@ pub async fn require_token(State(auth): State<Auth>, mut request: Request, next:
             request.extensions_mut().insert(Account(account));
             next.run(request).await
         }
-        None => auth.challenge(),
+        None => refused(auth.challenge()),
     }
 }
 

@@ -16,13 +16,13 @@ use rmcp::{
     schemars, tool, tool_router,
 };
 use sandcastle_core::{
-    events::{StagingLogs, What},
+    events::StagingLogs,
     ops::{Ops, Sender},
-    staging::{DestroyHandle, Handle, Live, MAX_WAIT_SECONDS, ResultBlock, StagingError},
+    staging::{DestroyHandle, Handle, Live, MAX_WAIT_SECONDS, ResultBlock},
 };
 use serde::{Deserialize, Serialize};
 
-use crate::Account;
+use crate::{Account, links};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateStaging {
@@ -92,18 +92,6 @@ impl Tools {
         }
     }
 
-    fn links(&self, links: &mut [String]) {
-        for link in links {
-            link.insert_str(0, &self.base);
-        }
-    }
-
-    fn error(&self, error: &mut Option<StagingError>) {
-        if let Some(error) = error {
-            self.links(&mut error.links);
-        }
-    }
-
     /// The sender of a command over MCP: the account the bearer check put
     /// on the request.
     fn sender<'a>(parts: &'a Parts, request_id: Option<&'a str>) -> Result<Sender<'a>, String> {
@@ -118,12 +106,8 @@ impl Tools {
         })
     }
 
-    fn result(&self, mut result: ResultBlock) -> Json<ResultBlock> {
-        self.error(&mut result.error);
-        for image in result.builds.values_mut() {
-            image.link.insert_str(0, &self.base);
-        }
-        Json(result)
+    fn result(&self, result: ResultBlock) -> Json<ResultBlock> {
+        Json(links::result(&self.base, result))
     }
 }
 
@@ -193,18 +177,8 @@ impl Tools {
         &self,
         Parameters(GetStagingLogs { name, seq }): Parameters<GetStagingLogs>,
     ) -> Result<Json<StagingLogs>, String> {
-        let mut logs = self.ops.logs(&name, seq).map_err(|e| e.to_string())?;
-        for event in &mut logs.events {
-            match &mut event.what {
-                What::Ended { links, .. } => self.links(links),
-                What::Failed(error) => self.links(&mut error.links),
-                What::Image { image, .. } | What::Asset { image, .. } => {
-                    image.link.insert_str(0, &self.base)
-                }
-                _ => {}
-            }
-        }
-        Ok(Json(logs))
+        let logs = self.ops.logs(&name, seq).map_err(|e| e.to_string())?;
+        Ok(Json(links::logs(&self.base, logs)))
     }
 
     #[tool(

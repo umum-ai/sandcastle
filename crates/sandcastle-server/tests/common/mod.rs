@@ -2383,7 +2383,7 @@ impl Harness {
         });
         Self {
             instance: instance.into(),
-            router: sandcastle_server::router(ops.clone(), KEY),
+            router: sandcastle_server::router(ops.clone(), KEY, None),
             ops,
             builder,
             registry,
@@ -2546,7 +2546,7 @@ impl Harness {
     pub fn restart(&mut self) {
         self.executor.kill(&self.ops.me);
         self.ops = Arc::new(self.new_ops());
-        self.router = sandcastle_server::router(self.ops.clone(), KEY);
+        self.router = sandcastle_server::router(self.ops.clone(), KEY, None);
     }
 
     /// The router of a `serve` on the same Store, GitHub, Executor and clock
@@ -2565,7 +2565,7 @@ impl Harness {
             self.executor.process(),
         );
         let ops = ops.with_documents(self.documents.clone());
-        sandcastle_server::router(Arc::new(ops), key)
+        sandcastle_server::router(Arc::new(ops), key, None)
     }
 
     /// Another `serve` (or `sandcastle reconcile`) on the same Store, GitHub,

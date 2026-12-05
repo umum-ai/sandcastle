@@ -1,0 +1,281 @@
+//! REST under `/v1` (PRD §6.2): the six core operations over the same `Ops`
+//! as the MCP tools, answering the same content as JSON. Every route but
+//! `/v1/health` sits behind the bearer check, which runs first, also for an
+//! unknown path or method. Every refusal is `{"code": …, "message": …}` under
+//! the status of [`status`]; HEAD answers carry no body.
+//!
+//! - `POST /v1/stagings` `{"name", "overrides"?}` → handle (create)
+//! - `GET /v1/stagings` → `{"stagings": [...]}` (list)
+//! - `GET /v1/stagings/{name}` → result block (get)
+//! - `DELETE /v1/stagings/{name}` → handle (destroy)
+//! - `GET /v1/stagings/{name}/wait?seq=N[&timeout_seconds=T]` → result block
+//! - `GET /v1/stagings/{name}/logs?seq=N` → events log
+//!
+//! `Idempotency-Key` on create and destroy is the command's request id.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use axum::{
+    Extension, Json, Router,
+    body::{Body, Bytes},
+    extract::{
+        Path, Query, Request, State,
+        rejection::{BytesRejection, PathRejection, QueryRejection},
+    },
+    http::{HeaderMap, Method, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use sandcastle_core::{
+    events::StagingLogs,
+    ops::{OpError, Ops, Sender},
+    staging::{DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock},
+};
+use serde::Deserialize;
+
+use crate::{Account, Stagings, auth, links};
+
+/// The surface REST commands are recorded under.
+const SURFACE: &str = "api";
+
+/// The HTTP status of an error code: the one table of `docs/system/overview.md`.
+/// A code not in it answers 500.
+pub(crate) fn status(code: &str) -> StatusCode {
+    match code {
+        "invalid_name" | "unknown_service" | "invalid_request_id" | "invalid_timeout"
+        | "invalid_body" | "invalid_query" | "invalid_path" => StatusCode::BAD_REQUEST,
+        "unauthorized" => StatusCode::UNAUTHORIZED,
+        "not_found" | "unknown_route" => StatusCode::NOT_FOUND,
+        "method_not_allowed" => StatusCode::METHOD_NOT_ALLOWED,
+        "staging_limit" | "admission_in_progress" => StatusCode::CONFLICT,
+        "unresolved_ref" | "request_id_reused" => StatusCode::UNPROCESSABLE_ENTITY,
+        "github" => StatusCode::BAD_GATEWAY,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+/// The answer of a `/v1` refusal: its status and its JSON body.
+pub(crate) fn refused(code: &str, message: &str) -> Response {
+    refusal(code, message).into_response()
+}
+
+/// A refusal or failure of a `/v1` call.
+pub(crate) struct Refusal(OpError);
+
+impl From<OpError> for Refusal {
+    fn from(e: OpError) -> Self {
+        Self(e)
+    }
+}
+
+fn refusal(code: &str, message: impl Into<String>) -> Refusal {
+    Refusal(OpError {
+        code: code.into(),
+        message: message.into(),
+    })
+}
+
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        let OpError { code, message } = self.0;
+        let body = serde_json::json!({"code": code, "message": message});
+        (status(&code), Json(body)).into_response()
+    }
+}
+
+type Answer<T> = Result<Json<T>, Refusal>;
+
+#[derive(Clone)]
+struct Rest {
+    ops: Arc<Ops>,
+}
+
+impl Rest {
+    fn base(&self) -> &str {
+        &self.ops.config.public_url
+    }
+}
+
+/// The routes under `/v1` (but `/v1/health`), behind the bearer check.
+pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
+    Router::new()
+        .route("/stagings", get(list).post(create))
+        .route("/stagings/{name}", get(read).delete(destroy))
+        .route("/stagings/{name}/wait", get(wait))
+        .route("/stagings/{name}/logs", get(logs))
+        .fallback(unknown_route)
+        .method_not_allowed_fallback(method_not_allowed)
+        .with_state(Rest { ops })
+        .layer(middleware::from_fn_with_state(auth, auth::require_token_v1))
+        .layer(middleware::from_fn(no_body_on_head))
+}
+
+/// HTTP forbids a body on an answer to HEAD: its status and headers alone.
+async fn no_body_on_head(request: Request, next: Next) -> Response {
+    let head = request.method() == Method::HEAD;
+    let response = next.run(request).await;
+    match head {
+        true => Response::from_parts(response.into_parts().0, Body::empty()),
+        false => response,
+    }
+}
+
+async fn unknown_route() -> Refusal {
+    refusal("unknown_route", "no such route under /v1")
+}
+
+async fn method_not_allowed(method: Method) -> Refusal {
+    refusal(
+        "method_not_allowed",
+        format!("{method} is not a method of this route"),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateBody {
+    name: String,
+    #[serde(default)]
+    overrides: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WaitQuery {
+    seq: u64,
+    #[serde(default = "max_wait")]
+    timeout_seconds: u64,
+}
+
+fn max_wait() -> u64 {
+    MAX_WAIT_SECONDS
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogsQuery {
+    seq: u64,
+}
+
+fn name(path: Result<Path<String>, PathRejection>) -> Result<String, Refusal> {
+    path.map(|Path(name)| name)
+        .map_err(|e| refusal("invalid_path", e.body_text()))
+}
+
+fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, Refusal> {
+    query
+        .map(|Query(q)| q)
+        .map_err(|e| refusal("invalid_query", e.body_text()))
+}
+
+/// The command's sender: the account the bearer check put on the request,
+/// the `Idempotency-Key` as its request id (one header, visible ASCII).
+fn sender<'a>(
+    account: &'a Option<Extension<Account>>,
+    headers: &'a HeaderMap,
+) -> Result<Sender<'a>, Refusal> {
+    let Some(Extension(Account(actor))) = account else {
+        return Err(refusal("internal", "the request has no account"));
+    };
+    let mut keys = headers.get_all("idempotency-key").iter();
+    let request_id = match (keys.next(), keys.next()) {
+        (None, _) => None,
+        (Some(key), None) => Some(key.to_str().map_err(|_| {
+            refusal(
+                "invalid_request_id",
+                "the Idempotency-Key is not [A-Za-z0-9][A-Za-z0-9._-]{0,127}",
+            )
+        })?),
+        _ => {
+            return Err(refusal(
+                "invalid_request_id",
+                "the Idempotency-Key is sent more than once",
+            ));
+        }
+    };
+    Ok(Sender {
+        actor,
+        surface: SURFACE,
+        request_id,
+    })
+}
+
+async fn create(
+    State(rest): State<Rest>,
+    account: Option<Extension<Account>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Answer<Handle> {
+    let body = body.map_err(|e| refusal("invalid_body", e.body_text()))?;
+    let CreateBody { name, overrides } = serde_json::from_slice(&body).map_err(|e| {
+        refusal(
+            "invalid_body",
+            format!("the body is not {{\"name\": …, \"overrides\": {{…}}}}: {e}"),
+        )
+    })?;
+    let sender = sender(&account, &headers)?;
+    Ok(Json(rest.ops.create(&sender, &name, &overrides).await?))
+}
+
+async fn destroy(
+    State(rest): State<Rest>,
+    account: Option<Extension<Account>>,
+    headers: HeaderMap,
+    path: Result<Path<String>, PathRejection>,
+) -> Answer<DestroyHandle> {
+    let name = name(path)?;
+    let sender = sender(&account, &headers)?;
+    Ok(Json(rest.ops.destroy(&sender, &name).await?))
+}
+
+async fn list(State(rest): State<Rest>) -> Answer<Stagings> {
+    let stagings = rest.ops.list()?;
+    Ok(Json(Stagings { stagings }))
+}
+
+async fn read(
+    State(rest): State<Rest>,
+    path: Result<Path<String>, PathRejection>,
+) -> Answer<ResultBlock> {
+    let result = rest.ops.get(&name(path)?)?;
+    Ok(Json(links::result(rest.base(), result)))
+}
+
+async fn wait(
+    State(rest): State<Rest>,
+    path: Result<Path<String>, PathRejection>,
+    q: Result<Query<WaitQuery>, QueryRejection>,
+) -> Answer<ResultBlock> {
+    let (name, q) = (name(path)?, query(q)?);
+    let result = rest.ops.wait(&name, q.seq, q.timeout_seconds).await?;
+    Ok(Json(links::result(rest.base(), result)))
+}
+
+async fn logs(
+    State(rest): State<Rest>,
+    path: Result<Path<String>, PathRejection>,
+    q: Result<Query<LogsQuery>, QueryRejection>,
+) -> Answer<StagingLogs> {
+    let (name, q) = (name(path)?, query(q)?);
+    let logs = rest.ops.logs(&name, q.seq)?;
+    Ok(Json(links::logs(rest.base(), logs)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::BodyExt;
+
+    #[tokio::test]
+    async fn a_code_missing_from_the_table_answers_500_in_the_same_shape() {
+        let response = refusal("brand_new_code", "something new").into_response();
+        assert_eq!(response.status(), 500);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"code": "brand_new_code", "message": "something new"})
+        );
+    }
+}
