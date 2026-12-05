@@ -122,12 +122,19 @@ impl Local {
             instance: self.instance(),
         };
         let registry = OciRegistry::new(self.registry(), &self.instance());
+        let builder = Buildx {
+            launcher: self.launcher.clone(),
+            binary: "buildx".into(),
+            docker: "docker".into(),
+            instance: self.instance(),
+        };
         Ok(Ops::new(
             self.config,
             self.store,
             self.github,
             Arc::new(executor),
             Arc::new(images),
+            Arc::new(builder),
             Arc::new(registry),
             Arc::new(SystemClock),
             identity(std::process::id())?,

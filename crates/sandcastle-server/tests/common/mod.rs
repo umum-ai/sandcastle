@@ -738,52 +738,84 @@ pub fn files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     Ok(out)
 }
 
-/// The instance's OCI registry, answering as [`REGISTRY`]: an artifact is
-/// the files of a pushed directory, addressed by a digest of them, in the
-/// instance's repository; a tag names one. With `down` it does not answer:
-/// every call fails, a push or a pull naming the artifact's reference (with
-/// its digest) and the registry. A push stores the artifact and its tag,
-/// then answers: an execution killed in between (at `mid-push`) leaves the
-/// artifact pushed and its answer lost. A pull of a digest it does not hold
-/// fails as `MANIFEST_UNKNOWN`. With `push_error`, a push fails while the
-/// other calls are answered: [`PushError::Lost`] after it stored the
-/// artifact and its tag (the connection closed before the answer),
-/// [`PushError::Refused`] before. A delete, by digest, drops the artifact
-/// with every tag naming it, at once, and one absent answers 404 (done); a
-/// presence check answers whether it holds the digest. One call can be
-/// trapped ([`FakeRegistry::trap`]): delayed on the clock or paused, as a
-/// request sent and not yet answered (a delete lands when it is answered,
-/// also once its sender is gone), or failed.
+/// The instance's OCI registry, answering as [`REGISTRY`], as `registry:3`
+/// does: an artifact is a manifest naming two blobs, a layer (the files of a
+/// pushed directory, addressed by a digest of them) and the empty config
+/// every artifact shares, in the repository of an incarnation
+/// (`sandcastle/<instance>-i/<inc>`); a tag of that repository names one.
+/// A push links its blobs in the repository, then stores the manifest and
+/// its tag, then answers: an execution killed in between (at `mid-push`)
+/// leaves the artifact pushed and its answer lost. A manifest delete drops
+/// the manifest with every tag naming it and leaves its blobs linked
+/// (fetchable by digest); a blob delete unlinks the blob in that repository
+/// only (another repository's link of the same digest stays), also under a
+/// live manifest, which then fails to pull; one not linked answers 404,
+/// which counts as done. A pull of a manifest the repository does not hold
+/// fails as `MANIFEST_UNKNOWN`, one whose layer it no longer links as
+/// `BLOB_UNKNOWN`. With `down` it does not answer: every call fails, a push
+/// or a pull naming the artifact's reference (with its digest) and the
+/// registry. With `push_error`, a push fails while the other calls are
+/// answered: [`PushError::Lost`] after it stored the artifact and its tag
+/// (the connection closed before the answer), [`PushError::Refused`] before
+/// any upload, [`PushError::Interrupted`] after its blobs were uploaded and
+/// before its manifest. Before its first upload a push gives its blob
+/// digests to the caller. One call can be trapped ([`FakeRegistry::trap`]):
+/// delayed on the clock or paused, as a request sent and not yet answered (a
+/// delete lands when it is answered, also once its sender is gone), or
+/// failed.
 pub struct FakeRegistry {
     pub instance: String,
     pub clock: Arc<ManualClock>,
-    pub artifacts: Arc<Mutex<BTreeMap<String, Files>>>,
-    pub tags: Arc<Mutex<BTreeMap<String, String>>>,
+    pub repos: Arc<Mutex<BTreeMap<String, Repo>>>,
+    /// Every blob uploaded, by digest: a layer's files (the config's none).
+    pub contents: Mutex<BTreeMap<String, Files>>,
     pub down: Mutex<bool>,
     pub push_error: Mutex<Option<PushError>>,
     /// Every push, by tag, and every pull, by digest.
     pub pushes: Mutex<Vec<String>>,
     pub pulls: Mutex<Vec<String>>,
     /// In order: `pushed <digest>` and, as each delete lands, `deleted
-    /// <reference>` or `absent <reference>` (answered 404).
+    /// <reference>` or `absent <reference>` (answered 404), and for a blob
+    /// `deleted blob <reference>` or `absent blob <reference>`.
     pub log: Arc<Mutex<Vec<String>>>,
     pub trap: Mutex<Option<(Call, Trap)>>,
     /// Signalled when a delayed or paused call starts waiting.
     pub trapped: Arc<Notify>,
 }
 
+/// One repository of the registry.
+#[derive(Debug, Clone, Default)]
+pub struct Repo {
+    /// Each manifest by digest: the blobs it names, layer and config.
+    pub manifests: BTreeMap<String, [String; 2]>,
+    pub tags: BTreeMap<String, String>,
+    /// The blobs linked here, fetchable by digest.
+    pub blobs: BTreeSet<String>,
+}
+
 /// An artifact's files: path → contents.
 pub type Files = BTreeMap<String, Vec<u8>>;
+
+/// The digest of the empty config every artifact shares, `{}`.
+pub fn empty_config() -> String {
+    format!("sha256:{}", hex(&sha2::Sha256::digest(b"{}")))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 #[derive(Clone, Copy)]
 pub enum PushError {
     Lost,
     Refused,
+    Interrupted,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Call {
     Delete,
+    DeleteBlob,
     Contains,
     Pull,
 }
@@ -799,6 +831,22 @@ pub enum Trap {
 }
 
 impl FakeRegistry {
+    pub fn new(instance: &str, clock: Arc<ManualClock>) -> Self {
+        Self {
+            instance: instance.into(),
+            clock,
+            repos: Default::default(),
+            contents: Default::default(),
+            down: Default::default(),
+            push_error: Default::default(),
+            pushes: Default::default(),
+            pulls: Default::default(),
+            log: Default::default(),
+            trap: Default::default(),
+            trapped: Default::default(),
+        }
+    }
+
     /// Traps the next `call`.
     pub fn trap(&self, call: Call, trap: Trap) {
         *self.trap.lock().unwrap() = Some((call, trap));
@@ -822,15 +870,55 @@ impl FakeRegistry {
         }
     }
 
-    /// The deletes landed so far, as logged.
+    /// The manifest deletes landed so far, as logged.
     pub fn deletes(&self) -> Vec<String> {
         let log = self.log.lock().unwrap();
-        let deletes = log.iter().filter(|l| !l.starts_with("pushed "));
+        let deletes = log
+            .iter()
+            .filter(|l| !l.starts_with("pushed ") && !l.contains(" blob "));
         deletes.cloned().collect()
     }
 
-    pub fn holds(&self, digest: &str) -> bool {
-        self.artifacts.lock().unwrap().contains_key(digest)
+    /// The blob deletes landed so far, as logged.
+    pub fn blob_deletes(&self) -> Vec<String> {
+        let log = self.log.lock().unwrap();
+        log.iter().filter(|l| l.contains(" blob ")).cloned().collect()
+    }
+
+    /// The repository of `inc`, as it is now.
+    pub fn repo(&self, inc: &str) -> Repo {
+        let repos = self.repos.lock().unwrap();
+        repos.get(inc).cloned().unwrap_or_default()
+    }
+
+    /// Whether the repository of `inc` holds the manifest `digest`.
+    pub fn holds(&self, inc: &str, digest: &str) -> bool {
+        self.repo(inc).manifests.contains_key(digest)
+    }
+
+    /// Whether the blob `digest` is fetchable in the repository of `inc`.
+    pub fn has_blob(&self, inc: &str, digest: &str) -> bool {
+        self.repo(inc).blobs.contains(digest)
+    }
+
+    /// The blobs, layer and config, the manifest `digest` of `inc` names.
+    pub fn blobs_of(&self, inc: &str, digest: &str) -> [String; 2] {
+        self.repo(inc).manifests[digest].clone()
+    }
+
+    /// The files of the artifact `digest` of `inc`, when it pulls whole.
+    pub fn files(&self, inc: &str, digest: &str) -> Option<Files> {
+        let repo = self.repo(inc);
+        let [layer, config] = repo.manifests.get(digest)?;
+        if !(repo.blobs.contains(layer) && repo.blobs.contains(config)) {
+            return None;
+        }
+        self.contents.lock().unwrap().get(layer).cloned()
+    }
+
+    /// The digest the tag `tag` of `inc` names.
+    pub fn tagged(&self, inc: &str, tag: &str) -> Option<String> {
+        self.repo(inc).tags.get(tag).cloned()
     }
 
     fn refused(&self, what: String) -> anyhow::Result<()> {
@@ -841,24 +929,94 @@ impl FakeRegistry {
         }
         Ok(())
     }
+
+    fn repository(&self, inc: &str) -> String {
+        format!("sandcastle/{}-i/{inc}", self.instance)
+    }
+
+    /// Waits as `call`'s trap says; `Err` when it is to fail.
+    fn wait(&self, call: Call) -> Result<Option<std::pin::Pin<Box<dyn Future<Output = ()> + Send>>>, ()> {
+        Ok(match self.trapped(call) {
+            Some(Trap::Fail) => return Err(()),
+            Some(Trap::Delay(by)) => {
+                let clock = self.clock.clone();
+                Some(Box::pin(async move { clock.sleep(by).await }))
+            }
+            Some(Trap::Pause(wait)) => Some(Box::pin(async move {
+                let _ = wait.await;
+            })),
+            None => None,
+        })
+    }
+
+    /// A delete sent: it lands when answered, its sender alive or not.
+    async fn land(
+        &self,
+        call: Call,
+        at: &str,
+        change: impl FnOnce() -> bool + Send + 'static,
+        logged: String,
+    ) -> anyhow::Result<()> {
+        let Ok(wait) = self.wait(call) else {
+            anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error");
+        };
+        let (log, trapped) = (self.log.clone(), self.trapped.clone());
+        let land = async move {
+            if let Some(wait) = wait {
+                trapped.notify_one();
+                wait.await;
+            }
+            let found = change();
+            let what = if found { "deleted" } else { "absent" };
+            log.lock().unwrap().push(format!("{what} {logged}"));
+        };
+        tokio::spawn(land).await?;
+        Ok(())
+    }
+
+    fn change<T>(&self, inc: &str, change: impl FnOnce(&mut Repo) -> T) -> T {
+        change(self.repos.lock().unwrap().entry(inc.into()).or_default())
+    }
 }
 
 #[async_trait]
 impl Registry for FakeRegistry {
-    async fn push(&self, dir: &Path, tag: &str) -> anyhow::Result<String> {
+    async fn push(
+        &self,
+        inc: &str,
+        dir: &Path,
+        tag: &str,
+        blobs: &(dyn for<'b> Fn(&'b [String]) -> anyhow::Result<()> + Send + Sync),
+    ) -> anyhow::Result<String> {
         let files = files(dir)?;
-        let hash = sha2::Sha256::digest(serde_json::to_vec(&files)?);
-        let digest: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-        let digest = format!("sha256:{digest}");
-        let at = format!("pushing {} (tag {tag}) to", self.reference(&digest));
+        let layer = format!(
+            "sha256:{}",
+            hex(&sha2::Sha256::digest(serde_json::to_vec(&files)?))
+        );
+        let config = empty_config();
+        let manifest = format!("{layer} {config}");
+        let digest = format!("sha256:{}", hex(&sha2::Sha256::digest(manifest)));
+        let at = format!("pushing {} (tag {tag}) to", self.reference(inc, &digest));
+        blobs(&[layer.clone(), config.clone()])?;
         self.refused(at.clone())?;
         let error = *self.push_error.lock().unwrap();
         let failed = |why: &str| Err(anyhow::anyhow!("{at} the registry {REGISTRY}: {why}"));
         if let Some(PushError::Refused) = error {
             return failed("500 Internal Server Error");
         }
-        self.artifacts.lock().unwrap().insert(digest.clone(), files);
-        self.tags.lock().unwrap().insert(tag.into(), digest.clone());
+        {
+            let mut contents = self.contents.lock().unwrap();
+            contents.insert(layer.clone(), files);
+            contents.insert(config.clone(), Files::new());
+        }
+        self.change(inc, |r| r.blobs.extend([layer.clone(), config.clone()]));
+        if let Some(PushError::Interrupted) = error {
+            return failed("connection reset by peer");
+        }
+        self.change(inc, |r| {
+            r.manifests.insert(digest.clone(), [layer, config]);
+            r.tags.insert(tag.into(), digest.clone());
+        });
         self.pushes.lock().unwrap().push(tag.into());
         self.log.lock().unwrap().push(format!("pushed {digest}"));
         tokio::task::yield_now().await;
@@ -868,21 +1026,24 @@ impl Registry for FakeRegistry {
         Ok(digest)
     }
 
-    async fn find(&self, tag: &str) -> anyhow::Result<Option<String>> {
+    async fn find(&self, inc: &str, tag: &str) -> anyhow::Result<Option<String>> {
         self.refused(format!("finding the tag {tag} in"))?;
-        Ok(self.tags.lock().unwrap().get(tag).cloned())
+        Ok(self.tagged(inc, tag))
     }
 
-    async fn pull(&self, digest: &str, dest: &Path) -> anyhow::Result<()> {
-        let at = format!("pulling {} from", self.reference(digest));
+    async fn pull(&self, inc: &str, digest: &str, dest: &Path) -> anyhow::Result<()> {
+        let at = format!("pulling {} from", self.reference(inc, digest));
         self.refused(at.clone())?;
         if let Some(Trap::Fail) = self.trapped(Call::Pull) {
             anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error");
         }
         self.pulls.lock().unwrap().push(digest.into());
-        let artifact = self.artifacts.lock().unwrap().get(digest).cloned();
-        let artifact = artifact
-            .ok_or_else(|| anyhow::anyhow!("{at} the registry {REGISTRY}: MANIFEST_UNKNOWN"))?;
+        if !self.holds(inc, digest) {
+            anyhow::bail!("{at} the registry {REGISTRY}: MANIFEST_UNKNOWN");
+        }
+        let artifact = self.files(inc, digest);
+        let artifact =
+            artifact.ok_or_else(|| anyhow::anyhow!("{at} the registry {REGISTRY}: BLOB_UNKNOWN"))?;
         for (path, bytes) in artifact {
             let file = dest.join(path);
             std::fs::create_dir_all(file.parent().unwrap())?;
@@ -891,66 +1052,51 @@ impl Registry for FakeRegistry {
         Ok(())
     }
 
-    async fn delete(&self, digest: &str) -> anyhow::Result<()> {
-        let reference = self.reference(digest);
+    async fn delete(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
+        let reference = self.reference(inc, digest);
         let at = format!("deleting {reference} from");
         self.refused(at.clone())?;
-        let wait: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> =
-            match self.trapped(Call::Delete) {
-                Some(Trap::Fail) => {
-                    anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error")
-                }
-                Some(Trap::Delay(by)) => {
-                    let clock = self.clock.clone();
-                    Some(Box::pin(async move { clock.sleep(by).await }))
-                }
-                Some(Trap::Pause(wait)) => Some(Box::pin(async move {
-                    let _ = wait.await;
-                })),
-                None => None,
-            };
-        // The request is sent: it lands when answered, its sender alive or not.
-        let land = {
-            let (artifacts, tags, log) =
-                (self.artifacts.clone(), self.tags.clone(), self.log.clone());
-            let (digest, trapped) = (digest.to_owned(), self.trapped.clone());
-            async move {
-                if let Some(wait) = wait {
-                    trapped.notify_one();
-                    wait.await;
-                }
-                let found = artifacts.lock().unwrap().remove(&digest).is_some();
-                tags.lock().unwrap().retain(|_, d| *d != digest);
-                let what = if found { "deleted" } else { "absent" };
-                log.lock().unwrap().push(format!("{what} {reference}"));
-            }
+        let (inc, digest) = (inc.to_owned(), digest.to_owned());
+        let repos = self.repos.clone();
+        let change = move || {
+            let mut repos = repos.lock().unwrap();
+            let repo = repos.entry(inc).or_default();
+            repo.tags.retain(|_, d| *d != digest);
+            repo.manifests.remove(&digest).is_some()
         };
-        tokio::spawn(land).await?;
-        Ok(())
+        self.land(Call::Delete, &at, change, reference).await
     }
 
-    async fn contains(&self, digest: &str) -> anyhow::Result<bool> {
-        let at = format!("checking {} in", self.reference(digest));
+    async fn delete_blob(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
+        let reference = self.reference(inc, digest);
+        let at = format!("deleting the blob {reference} from");
         self.refused(at.clone())?;
-        match self.trapped(Call::Contains) {
-            Some(Trap::Fail) => {
-                anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error")
-            }
-            Some(Trap::Delay(by)) => {
-                self.trapped.notify_one();
-                self.clock.sleep(by).await;
-            }
-            Some(Trap::Pause(wait)) => {
-                self.trapped.notify_one();
-                let _ = wait.await;
-            }
-            None => {}
-        }
-        Ok(self.holds(digest))
+        let (inc, digest) = (inc.to_owned(), digest.to_owned());
+        let repos = self.repos.clone();
+        let change = move || {
+            let mut repos = repos.lock().unwrap();
+            repos.entry(inc).or_default().blobs.remove(&digest)
+        };
+        self.land(Call::DeleteBlob, &at, change, format!("blob {reference}"))
+            .await
     }
 
-    fn reference(&self, digest: &str) -> String {
-        format!("{REGISTRY}/sandcastle/{}-i/assets@{digest}", self.instance)
+    async fn contains(&self, inc: &str, digest: &str) -> anyhow::Result<bool> {
+        let at = format!("checking {} in", self.reference(inc, digest));
+        self.refused(at.clone())?;
+        match self.wait(Call::Contains) {
+            Err(()) => anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error"),
+            Ok(Some(wait)) => {
+                self.trapped.notify_one();
+                wait.await;
+            }
+            Ok(None) => {}
+        }
+        Ok(self.holds(inc, digest))
+    }
+
+    fn reference(&self, inc: &str, digest: &str) -> String {
+        format!("{REGISTRY}/{}@{digest}", self.repository(inc))
     }
 }
 
@@ -1718,18 +1864,22 @@ impl Harness {
             gates: gates.clone(),
             untagged: Default::default(),
         });
-        let registry = Arc::new(FakeRegistry {
+        let registry = Arc::new(FakeRegistry::new(instance, clock.clone()));
+        let data = tempfile::tempdir().unwrap();
+        let builder = Arc::new(FakeBuilder {
             instance: instance.into(),
             clock: clock.clone(),
-            artifacts: Default::default(),
-            tags: Default::default(),
-            down: Default::default(),
-            push_error: Default::default(),
-            pushes: Default::default(),
-            pulls: Default::default(),
-            log: Default::default(),
-            trap: Default::default(),
-            trapped: Default::default(),
+            gates: gates.clone(),
+            docker: docker.clone(),
+            work: data.path().join("work"),
+            builds: Default::default(),
+            attempts: Default::default(),
+            fail: Default::default(),
+            launch: Default::default(),
+            remote: Default::default(),
+            version: Mutex::new("fake-builder 1".into()),
+            finds: Default::default(),
+            ids: Default::default(),
         });
         let ops = Ops::new(
             config.clone(),
@@ -1737,12 +1887,12 @@ impl Harness {
             github.clone(),
             executor.clone(),
             images.clone(),
+            builder.clone(),
             registry.clone(),
             clock.clone(),
             executor.process(),
         );
         let ops = Arc::new(ops.with_faults(faults.clone()));
-        let data = tempfile::tempdir().unwrap();
         let targets = Arc::new(FakeTargets {
             clock: clock.clone(),
             docker: docker.clone(),
@@ -1755,21 +1905,7 @@ impl Harness {
             instance: instance.into(),
             router: sandcastle_server::router(ops.clone(), BASE),
             ops,
-            builder: Arc::new(FakeBuilder {
-                instance: instance.into(),
-                clock: clock.clone(),
-                gates: gates.clone(),
-                docker: docker.clone(),
-                work: data.path().join("work"),
-                builds: Default::default(),
-                attempts: Default::default(),
-                fail: Default::default(),
-                launch: Default::default(),
-                remote: Default::default(),
-                version: Mutex::new("fake-builder 1".into()),
-                finds: Default::default(),
-                ids: Default::default(),
-            }),
+            builder,
             registry,
             jobs: Arc::new(FakeJobs {
                 clock: clock.clone(),
@@ -1940,6 +2076,7 @@ impl Harness {
             self.github.clone(),
             self.executor.clone(),
             self.images.clone(),
+            self.builder.clone(),
             self.registry.clone(),
             self.clock.clone(),
             self.executor.process(),

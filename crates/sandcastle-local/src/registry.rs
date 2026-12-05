@@ -1,9 +1,11 @@
 //! The local `Registry` (PRD §8): the stand's OCI registry container, spoken
 //! to with `oci-client` over plain HTTP and without authentication (the
 //! registry is local to the stand). An asset bundle is one OCI artifact in
-//! the instance's repository: an empty config, one gzipped tar layer of the
-//! exported files, the artifact type [`ARTIFACT_TYPE`]; it is tagged with the
-//! attempt that built it and addressed by its manifest's digest.
+//! the repository of its staging incarnation, under the instance's
+//! (`sandcastle/<instance>-i/<incarnation>`): an empty config, one gzipped
+//! tar layer of the exported files, the artifact type [`ARTIFACT_TYPE`]; it
+//! is tagged with the attempt that built it and addressed by its manifest's
+//! digest.
 
 use std::path::Path;
 
@@ -29,9 +31,10 @@ pub struct OciRegistry {
     /// `host:port`, as `cloud.local.registry` names it; with none, every
     /// call fails saying so.
     address: Option<String>,
-    /// The instance's repository; the fixed `-i` suffix keeps the component
-    /// valid when the instance ends in `-`, as the image tags do.
-    repository: String,
+    /// The instance's part of every repository; the fixed `-i` suffix
+    /// keeps the component valid when the instance ends in `-`, as the
+    /// image tags do.
+    instance: String,
 }
 
 impl OciRegistry {
@@ -44,8 +47,13 @@ impl OciRegistry {
         Self {
             client,
             address,
-            repository: format!("sandcastle/{instance}-i/assets"),
+            instance: format!("sandcastle/{instance}-i"),
         }
+    }
+
+    /// The repository of the incarnation `inc`.
+    fn repository(&self, inc: &str) -> String {
+        format!("{}/{inc}", self.instance)
     }
 
     fn address(&self) -> anyhow::Result<&str> {
@@ -54,10 +62,11 @@ impl OciRegistry {
             .context("no registry is configured (cloud.local.registry)")
     }
 
-    /// The reference of `tag` (or of `digest`), with no authentication.
-    async fn at(&self, tag: &str, digest: bool) -> anyhow::Result<Reference> {
+    /// The reference of `tag` (or of `digest`) in the repository of `inc`,
+    /// with no authentication.
+    async fn at(&self, inc: &str, tag: &str, digest: bool) -> anyhow::Result<Reference> {
         let address = self.address()?.to_owned();
-        let (repository, tag) = (self.repository.clone(), tag.to_owned());
+        let (repository, tag) = (self.repository(inc), tag.to_owned());
         let reference = if digest {
             Reference::with_digest(address.clone(), repository, tag)
         } else {
@@ -68,8 +77,8 @@ impl OciRegistry {
         Ok(reference)
     }
 
-    async fn download(&self, digest: &str, dest: &Path) -> anyhow::Result<()> {
-        let reference = self.at(digest, true).await?;
+    async fn download(&self, inc: &str, digest: &str, dest: &Path) -> anyhow::Result<()> {
+        let reference = self.at(inc, digest, true).await?;
         let auth = RegistryAuth::Anonymous;
         let (body, _) = self
             .client
@@ -128,9 +137,42 @@ fn sha256(bytes: &[u8]) -> String {
     format!("sha256:{hex}")
 }
 
+impl OciRegistry {
+    /// A plain unauthenticated DELETE of `what` (`manifests/<digest>` or
+    /// `blobs/<digest>`) in the repository of `inc`, which oci-client has no
+    /// call for: done when the registry answers success or 404 (unknown).
+    async fn delete_at(&self, inc: &str, what: &str, digest: &str) -> anyhow::Result<()> {
+        let address = self.address()?;
+        let url = format!("http://{address}/v2/{}/{what}", self.repository(inc));
+        let status = reqwest::Client::new()
+            .delete(&url)
+            .send()
+            .await
+            .map(|r| r.status())
+            .map_err(|e| anyhow::anyhow!("{e:#}"));
+        let failed = |why: String| {
+            anyhow::anyhow!(
+                "deleting {} from the registry {address}: {why}",
+                self.reference(inc, digest)
+            )
+        };
+        match status {
+            Ok(s) if s.is_success() || s == reqwest::StatusCode::NOT_FOUND => Ok(()),
+            Ok(s) => Err(failed(format!("answered {s}"))),
+            Err(e) => Err(failed(e.to_string())),
+        }
+    }
+}
+
 #[async_trait]
 impl Registry for OciRegistry {
-    async fn push(&self, dir: &Path, tag: &str) -> anyhow::Result<String> {
+    async fn push(
+        &self,
+        inc: &str,
+        dir: &Path,
+        tag: &str,
+        blobs: &(dyn for<'b> Fn(&'b [String]) -> anyhow::Result<()> + Send + Sync),
+    ) -> anyhow::Result<String> {
         let layer = ImageLayer::new(pack(dir)?, IMAGE_LAYER_GZIP_MEDIA_TYPE.into(), None);
         let config = Config::new(b"{}".to_vec(), EMPTY_CONFIG.into(), None);
         let mut manifest = OciImageManifest::build(std::slice::from_ref(&layer), &config, None);
@@ -138,14 +180,16 @@ impl Registry for OciRegistry {
         manifest.artifact_type = Some(ARTIFACT_TYPE.into());
         let bytes = serde_json::to_vec(&manifest)?;
         let digest = sha256(&bytes);
+        let (layer_digest, config_digest) = (&manifest.layers[0].digest, &manifest.config.digest);
+        blobs(&[layer_digest.clone(), config_digest.clone()])?;
         let pushed = async {
-            let reference = self.at(tag, false).await?;
+            let reference = self.at(inc, tag, false).await?;
             let client = &self.client;
             client
-                .push_blob(&reference, layer.data, &manifest.layers[0].digest)
+                .push_blob(&reference, layer.data, layer_digest)
                 .await?;
             client
-                .push_blob(&reference, config.data, &manifest.config.digest)
+                .push_blob(&reference, config.data, config_digest)
                 .await?;
             let kind = OCI_IMAGE_MEDIA_TYPE.parse().expect("a header value");
             client.push_manifest_raw(&reference, bytes, kind).await?;
@@ -154,15 +198,15 @@ impl Registry for OciRegistry {
         pushed.await.map_err(|e| {
             anyhow::anyhow!(
                 "pushing {} (tag {tag}) to the registry {}: {e:#}",
-                self.reference(&digest),
+                self.reference(inc, &digest),
                 self.address.as_deref().unwrap_or("(none)")
             )
         })?;
         Ok(digest)
     }
 
-    async fn find(&self, tag: &str) -> anyhow::Result<Option<String>> {
-        let reference = self.at(tag, false).await?;
+    async fn find(&self, inc: &str, tag: &str) -> anyhow::Result<Option<String>> {
+        let reference = self.at(inc, tag, false).await?;
         let auth = RegistryAuth::Anonymous;
         let found = self
             .client
@@ -180,47 +224,35 @@ impl Registry for OciRegistry {
             }
             Err(OciDistributionError::ServerError { code: 404, .. }) => Ok(None),
             Err(e) => Err(anyhow::anyhow!(
-                "finding the tag {tag} in the registry {}: {e}",
+                "finding the tag {tag} in {} of the registry {}: {e}",
+                self.repository(inc),
                 self.address()?
             )),
         }
     }
 
-    async fn pull(&self, digest: &str, dest: &Path) -> anyhow::Result<()> {
-        self.download(digest, dest).await.map_err(|e| {
+    async fn pull(&self, inc: &str, digest: &str, dest: &Path) -> anyhow::Result<()> {
+        self.download(inc, digest, dest).await.map_err(|e| {
             anyhow::anyhow!(
                 "pulling {} from the registry {}: {e:#}",
-                self.reference(digest),
+                self.reference(inc, digest),
                 self.address.as_deref().unwrap_or("(none)")
             )
         })
     }
 
-    async fn delete(&self, digest: &str) -> anyhow::Result<()> {
-        let address = self.address()?;
-        // oci-client has no manifest delete: a plain unauthenticated request.
-        let url = format!("http://{address}/v2/{}/manifests/{digest}", self.repository);
-        let status = reqwest::Client::new()
-            .delete(&url)
-            .send()
+    async fn delete(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
+        self.delete_at(inc, &format!("manifests/{digest}"), digest)
             .await
-            .map(|r| r.status())
-            .map_err(|e| anyhow::anyhow!("{e:#}"));
-        let failed = |why: String| {
-            anyhow::anyhow!(
-                "deleting {} from the registry {address}: {why}",
-                self.reference(digest)
-            )
-        };
-        match status {
-            Ok(s) if s.is_success() || s == reqwest::StatusCode::NOT_FOUND => Ok(()),
-            Ok(s) => Err(failed(format!("answered {s}"))),
-            Err(e) => Err(failed(e.to_string())),
-        }
     }
 
-    async fn contains(&self, digest: &str) -> anyhow::Result<bool> {
-        let reference = self.at(digest, true).await?;
+    async fn delete_blob(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
+        self.delete_at(inc, &format!("blobs/{digest}"), digest)
+            .await
+    }
+
+    async fn contains(&self, inc: &str, digest: &str) -> anyhow::Result<bool> {
+        let reference = self.at(inc, digest, true).await?;
         let auth = RegistryAuth::Anonymous;
         match self.client.fetch_manifest_digest(&reference, &auth).await {
             Ok(_) => Ok(true),
@@ -235,14 +267,14 @@ impl Registry for OciRegistry {
             Err(OciDistributionError::ServerError { code: 404, .. }) => Ok(false),
             Err(e) => Err(anyhow::anyhow!(
                 "checking {} in the registry {}: {e}",
-                self.reference(digest),
+                self.reference(inc, digest),
                 self.address()?
             )),
         }
     }
 
-    fn reference(&self, digest: &str) -> String {
+    fn reference(&self, inc: &str, digest: &str) -> String {
         let address = self.address.as_deref().unwrap_or("(no registry)");
-        format!("{address}/{}@{digest}", self.repository)
+        format!("{address}/{}@{digest}", self.repository(inc))
     }
 }

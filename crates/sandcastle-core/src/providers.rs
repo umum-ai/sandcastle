@@ -147,7 +147,7 @@ pub trait Registry: Send + Sync {
         inc: &str,
         dir: &Path,
         tag: &str,
-        blobs: &(dyn Fn(&[String]) -> Result<()> + Send + Sync),
+        blobs: &(dyn for<'b> Fn(&'b [String]) -> Result<()> + Send + Sync),
     ) -> Result<String>;
     /// The digest of the artifact tagged `tag` in the repository of `inc`;
     /// `None` when none is.
