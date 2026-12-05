@@ -102,29 +102,49 @@ infrastructure roots.
    - `./scripts/ci.sh` at `d01b244`: 122 tests in 14 s warm, far inside the
      300 s budget.
 
+5. **Receipts and request ids** (passed QA, 24/24). Create and destroy take a
+   request id (or get one generated, 32 hex digits) and a receipt is written
+   before admission (`received`, `admitted`, `rejected`); a retry with the same
+   id and command answers the same handle, across accounts too; `serve`
+   resumes receipts left `received` at startup and on every background pass;
+   `stack-up` starts a dead `serve` again on the stand's address, config and
+   token, and QA restarted it during a convergence; `wait` on a superseded seq
+   is a normal result naming `superseded_by`. Learned:
+   - executions launched by a `serve` that died run on and finish; nothing yet
+     restarts an execution that died itself: a crash still leaves the mark
+     (`running`) or a reserved slot stuck — milestone 6;
+   - one live `serve` per Store is assumed until leases; two could disagree on
+     a receipt;
+   - a refusal carries no request id; errors over MCP are a code prefixed to
+     the message text, which a client must parse (structured codes come with
+     REST, milestone 9);
+   - the loop did not run `./scripts/ci.sh` itself; run by the architect at
+     `3d48c52`: 138 tests in 16 s warm, inside the 300 s budget.
+
 ## Ahead
 
-5. Receipts and request ids: idempotent retries of create and destroy, a
-   command recorded before it is admitted and resumed after a crash of
-   `serve`, a restart of `serve` on the stand, `wait` on a superseded seq as
-   a normal answer.
-6. Execution recovery: leases with dead holders, the reconciler, three starts
-   per seq, fault-injection points, automatic release of a dead execution's
-   state lock, stuck marks and slots cleared.
+6. Execution recovery: leases and the liveness of executions (also those an
+   earlier `serve` launched), the reconciler restarting dead ones (three starts
+   per seq, then `failed`), stuck marks and slots cleared, a dead execution's
+   state lock released, fault-injection points, `sandcastle reconcile`.
 7. Builds: build keys and index, claims, build only what changed, asset bundles
-   through the local OCI registry.
+   through the local OCI registry; kill between claim and build submit.
 8. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
    protected resource metadata, re-check against `allow`; the optional
    password on output links. Open: does the owner's "auth is optional" reach
    past the output links to the MCP/REST authentication of §11.2?
-9. REST and the CLI (`login` included) over the same core operations.
+9. REST and the CLI (`login` included) over the same core operations, with
+   structured error codes.
 10. Trust and approvals: component digests, `awaiting_approval`, `approve`,
     config from the control repository with `approve-config`, `validate`.
-11. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
+11. Ambiguous outcomes: `needs_attention` for a resource created but not in
+    state (with the import command), cleared by an approver's command;
+    `unlock`.
+12. GitHub App: comments, mirroring, basis resolution, refusals (bot, edit,
     fork), the watermark against redelivered old commands, webhook redelivery.
-12. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
-13. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
+13. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
+14. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
     against the project `fixmate-r0`.
-14. Long-lived infrastructure roots (§14).
-15. Release pipeline (binaries, multi-arch image), documentation complete, the
+15. Long-lived infrastructure roots (§14).
+16. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
