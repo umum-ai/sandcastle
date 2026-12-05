@@ -867,7 +867,8 @@ case "$1" in inspect) exit 1 ;; port) echo 127.0.0.1:5555 ;; esac"#,
 
 /// stack-down removes the instance's labelled containers and volumes (the
 /// registry's among them) on the daemon the stand saved (bin/tools), even
-/// when the caller's docker reaches another daemon that holds none of them.
+/// when the caller's docker reaches another daemon that holds none of them,
+/// and when `docker context use` has since made another context current.
 #[test]
 fn stack_down_removes_the_registry_through_the_saved_docker() {
     use std::os::unix::fs::PermissionsExt;
@@ -881,18 +882,36 @@ fn stack_down_removes_the_registry_through_the_saved_docker() {
     let saved = s.state.path().join("saved");
     let caller = s.state.path().join("caller");
     let log = s.state.path().join("docker.log");
+    // as docker does, DOCKER_CONTEXT or else the config's current context;
+    // only the context `stand` holds the instance's objects
     fake(
         &saved,
-        r#"echo "$*" >>"$DOCKER_LOG"
+        r#"ctx="${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOCKER_CONFIG/config.json")}"
+[[ "$1 $2" != "context show" ]] || { echo "$ctx"; exit; }
+echo "$ctx $*" >>"$DOCKER_LOG"
+[[ "$ctx" == stand ]] || exit 0
 case "$1 $2" in "ps -aq") echo registry-id ;; "volume ls") echo sandcastle-registry-t ;; esac"#,
     );
     // reachable, and holding nothing of the instance
     fake(&caller, r#"echo "caller $*" >>"$DOCKER_LOG""#);
+    let conf = s.state.path().join("docker-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    let current = |ctx: &str| {
+        std::fs::write(
+            conf.join("config.json"),
+            format!(r#"{{"currentContext":"{ctx}"}}"#),
+        )
+        .unwrap()
+    };
+    current("stand");
     let (code, _, err) = s.lib(&format!(
-        r#"export PATH={}:"$PATH"; stack_scripts"#,
-        saved.display()
+        r#"unset DOCKER_HOST DOCKER_CONTEXT; export PATH={}:"$PATH" DOCKER_CONFIG={}; stack_scripts"#,
+        saved.display(),
+        conf.display()
     ));
     assert_eq!(code, 0, "{err}");
+    // `docker context use other` after the stand was made
+    current("other");
 
     let out = Command::new("bash")
         .arg("scripts/stack-down.sh")
@@ -917,13 +936,13 @@ case "$1 $2" in "ps -aq") echo registry-id ;; "volume ls") echo sandcastle-regis
     assert_eq!(
         calls,
         [
-            "info".to_owned(),
-            format!("ps -aq --filter {label}"),
-            "rm -f registry-id".to_owned(),
-            format!("images -q --filter {label}"),
-            format!("volume ls -q --filter {label}"),
-            "volume rm -f sandcastle-registry-t".to_owned(),
-            format!("network ls -q --filter {label}"),
+            "stand info".to_owned(),
+            format!("stand ps -aq --filter {label}"),
+            "stand rm -f registry-id".to_owned(),
+            format!("stand images -q --filter {label}"),
+            format!("stand volume ls -q --filter {label}"),
+            "stand volume rm -f sandcastle-registry-t".to_owned(),
+            format!("stand network ls -q --filter {label}"),
         ]
     );
     assert!(!s.dir().exists());

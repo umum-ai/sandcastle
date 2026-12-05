@@ -106,9 +106,16 @@ anchor_tools() {
 # serve's tool environment as `env` arguments (shell-quoted): `-u` for each of
 # TOOL_VARS that is unset (a caller's DOCKER_HOST would outrank serve's
 # DOCKER_CONTEXT), then its PATH and the set ones, anchored (anchor_tools).
+# With neither DOCKER_HOST nor DOCKER_CONTEXT set, docker reads the current
+# context from its config on every call, so a later `docker context use` would
+# move the stand to another daemon: the context in effect now is pinned as
+# DOCKER_CONTEXT. Run in a command substitution, it changes nothing outside.
 tool_env() {
-  local v
+  local v ctx
   anchor_tools
+  if [[ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ]] && ctx="$(docker context show 2>/dev/null)" && [[ -n "$ctx" ]]; then
+    DOCKER_CONTEXT="$ctx"
+  fi
   for v in "${TOOL_VARS[@]}"; do
     [[ -n "${!v+set}" ]] || printf -- '-u %s ' "$v"
   done
