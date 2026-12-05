@@ -53,10 +53,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   `sandcastle reconcile` alike). It removes an artifact once it has been
   unreferenced for more than twice `limits.ttl`: an image (by ID) with the
   tags Sandcastle issued for it, the `builds/<key>` entries naming that ID,
-  a `bundles/<digest>`, an asset artifact (by digest, deleted from the
-  `Registry`) with the `builds/<key>` entries naming it. An asset is pinned by
-  the bundles that name it and held like an image, by the same records, holds,
-  marks and generations. Only a staging that is not destroyed references
+  a `bundles/<digest>`. Asset artifacts and their `builds/<key>` entries are
+  not swept yet (roadmap 10b): the sweeper leaves them alone. Only a staging that is not destroyed references
   anything: the bundles its journal lists (pending, last good, earlier ones
   whose state still holds resources), the images those bundles name, and
   every artifact it holds. Every path that gives an artifact to a journal (a

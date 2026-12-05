@@ -216,7 +216,14 @@ infrastructure roots.
     type=local`, pushed as OCI artifacts to a registry container on the
     stand, pulled before apply (and destroy) into `assets{svc}`, keyed and
     reused like images, pinned by bundles and swept; a demo service of static
-    assets; the stand keeps `serve.log` across restarts.
+    assets; the stand keeps `serve.log` across restarts. Planned in two
+    parts: this one without the sweeping of assets.
+10b. Sweeping asset bundles: sweep records for asset artifacts, pinned by the
+    bundles naming them, deleted from the registry with their `builds/`
+    entries. Open: a registry deletes a manifest by digest, unconditionally,
+    while a rebuild during a removal pushes the same digest; the image rule
+    (only the tags in the mark are removed) does not carry over, and the plan
+    must say how the new holder keeps its artifact.
 11. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
     protected resource metadata, re-check against `allow`; the optional
     password on output links. Open: does the owner's "auth is optional" reach
