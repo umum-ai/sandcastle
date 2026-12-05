@@ -1134,6 +1134,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "libc",
  "sandcastle-core",
  "sandcastle-github",
  "sandcastle-iac",

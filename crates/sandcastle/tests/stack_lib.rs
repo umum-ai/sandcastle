@@ -292,6 +292,11 @@ impl Stand {
     /// zombie: dead, not reaped yet, its pid and start still in `ps`.
     fn kill_leader(&mut self, pid: u32) {
         self.child(pid).kill().unwrap();
+        // SIGKILL is delivered asynchronously: wait for the exit, leaving it unreaped (WNOWAIT)
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let waited =
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
         let state = Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .output()
