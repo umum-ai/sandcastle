@@ -8,7 +8,7 @@ mod common;
 
 use std::{collections::BTreeMap, future::Future};
 
-use common::{Harness, call, sha};
+use common::{Harness, call, last_event, sha};
 use sandcastle_core::{ops::Sender, staging::Status};
 use serde_json::{Value, json};
 
@@ -430,4 +430,10 @@ async fn a_command_whose_journal_write_landed_is_recognized_without_a_resolve() 
         .map(|e| e["start"].clone())
         .collect();
     assert_eq!(starts, [json!(1)]);
+    // seq 1, overtaken before any launch, ends its log as superseded
+    let last = last_event(&h, "demo", 1).await;
+    assert_eq!(
+        (&last["event"], &last["by"]),
+        (&json!("superseded"), &json!(2))
+    );
 }

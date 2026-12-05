@@ -453,6 +453,44 @@ async fn an_execution_its_dead_launcher_never_recorded_is_found_by_its_key_and_c
     assert_eq!(h.run("demo", 1).await.status, Status::Ready);
 }
 
+/// Stops `create` of `name` once its execution is launched and before the
+/// launch is recorded in the lease, then lets `serve` die.
+async fn launched_unrecorded(h: &mut Harness, name: &str) {
+    let reached = h.faults.arm("after-launch");
+    tokio::select! {
+        biased;
+        _ = reached => {}
+        r = h.create(name, json!({})) => panic!("{r:?}"),
+    }
+    assert_eq!(journal(h, name)["lease"]["holder"], Value::Null);
+    h.restart();
+}
+
+#[tokio::test]
+async fn an_unrecorded_launch_that_takes_the_lease_and_ends_logs_its_start_once() {
+    let mut h = Harness::new();
+    launched_unrecorded(&mut h, "demo").await;
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+    pass(&h).await;
+    assert_eq!(starts(&h), 1);
+    assert_eq!(recovery(&h, "demo", 1).await, ["start 1"]);
+    assert_eq!(block(h.get("demo").await.unwrap()).status, Status::Ready);
+}
+
+#[tokio::test]
+async fn an_unrecorded_launch_dead_before_the_lease_is_counted_and_replaced_by_start_2() {
+    let mut h = Harness::new();
+    launched_unrecorded(&mut h, "demo").await;
+    h.executor.kill("exec-1");
+    pass(&h).await;
+    assert_eq!(starts(&h), 2);
+    assert_eq!(
+        recovery(&h, "demo", 1).await,
+        ["start 1", "dead 1 \"exec-1\"", "start 2"]
+    );
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+}
+
 #[tokio::test]
 async fn a_lease_left_on_a_terminal_staging_is_cleared() {
     let h = Harness::new();
@@ -563,6 +601,50 @@ async fn another_process_s_pass_never_decides_or_frees_an_admission_in_flight() 
         (json!(1), json!("r-cc"))
     );
     assert_eq!(h.receipt("r-cc")["state"], "admitted");
+    let cc = h
+        .executor
+        .starts()
+        .iter()
+        .filter(|(n, _)| n == "cc")
+        .count();
+    assert_eq!(cc, 1);
+    assert_eq!(slots(&h), ["aa", "bb", "cc"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_request_for_the_same_name_never_frees_the_slot_of_the_first_in_flight() {
+    let h = Harness::new();
+    h.ready("aa", json!({})).await;
+    h.ready("bb", json!({})).await;
+    h.github
+        .set_branch("demo/hello", "topic", &sha("hello-topic"));
+    // request A's create of cc has reserved the last slot and is held at its
+    // journal's write
+    let release = h.store.hold(|key, _| key == "journal/cc");
+    let arguments = json!({"name": "cc", "request_id": "r-a"});
+    let create = tokio::spawn(call(h.router.clone(), "create_staging", arguments));
+    h.store.entered.notified().await;
+    // request B for cc shares the slot; its journal write never lands
+    drop(h.store.hold(|key, _| key == "journal/cc"));
+    let b = h
+        .create_with("r-b", "cc", json!({"hello": "topic"}))
+        .await
+        .unwrap_err();
+    assert!(b.starts_with("internal: "), "{b}");
+    assert_eq!(h.receipt("r-b")["state"], "received");
+    // B's ref is gone when the pass resumes it: refused, A keeps the slot
+    h.github.remove_branch("demo/hello", "topic");
+    pass(&h).await;
+    assert_eq!(h.receipt("r-b")["state"], "rejected");
+    assert_eq!(slots(&h), ["aa", "bb", "cc"]);
+    let refused = h.create("dd", json!({})).await.unwrap_err();
+    assert!(refused.starts_with("staging_limit: "), "{refused}");
+    release.send(()).unwrap();
+    let handle = create.await.unwrap().unwrap();
+    assert_eq!(
+        (handle["seq"].clone(), handle["request_id"].clone()),
+        (json!(1), json!("r-a"))
+    );
     let cc = h
         .executor
         .starts()

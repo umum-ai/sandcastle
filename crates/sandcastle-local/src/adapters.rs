@@ -16,8 +16,11 @@ use crate::process;
 
 /// Starts `sandcastle converge` as a child process of `serve` (or of
 /// `sandcastle reconcile`), which it outlives; an execution's id is its
-/// process id with its start time ([`process::identity`]). Its launch key is
-/// in its argv (`--launch`), where [`process::launched`] finds it.
+/// process id with its start time ([`process::identity`]). Each launch is
+/// recorded under `<logs>/launches/<key>` with that id, so a launch is found
+/// by its key also once its execution is dead; its key is in its argv
+/// (`--launch`) too, where [`process::launched`] finds a live one launched
+/// just before its record was written.
 pub struct LocalExecutor {
     pub launcher: Arc<dyn Launcher>,
     /// The running binary (`std::env::current_exe()`): stack-down finds
@@ -53,7 +56,11 @@ impl Executor for LocalExecutor {
             .spawn(&self.command(name, seq, key), &log)
             .await?;
         // A child that died at once is still a zombie here: its stat is there.
-        process::identity(pid)
+        let id = process::identity(pid)?;
+        let launches = self.logs.join("launches");
+        std::fs::create_dir_all(&launches)?;
+        std::fs::write(launches.join(key), &id)?;
+        Ok(id)
     }
 
     async fn alive(&self, id: &str) -> anyhow::Result<bool> {
@@ -61,7 +68,14 @@ impl Executor for LocalExecutor {
     }
 
     async fn launched(&self, key: &str) -> anyhow::Result<Option<String>> {
-        process::launched(key)
+        // shortcut: a launcher killed between the spawn and this record,
+        // its execution dead too before anyone recorded it, leaves no trace:
+        // that start is not counted. A double fault in a window of a write.
+        match std::fs::read_to_string(self.logs.join("launches").join(key)) {
+            Ok(id) => Ok(Some(id)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => process::launched(key),
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
@@ -517,14 +531,19 @@ mod tests {
         };
         jobs.run("demo", JOB).await.unwrap();
         // `tofu` runs through the same `Launcher::run` (sandcastle-iac's tests).
+        let logs = tempfile::tempdir().unwrap();
         let executor = LocalExecutor {
             launcher: ways.clone(),
             exe: "/state/epic-a/bin/sandcastle".into(),
             config: "/state/epic-a/config.yaml".into(),
-            logs: "/state/epic-a/data/logs".into(),
+            logs: logs.path().into(),
         };
         let id = executor.start("demo", 1, "demo.1.1.k").await.unwrap();
         assert!(executor.alive(&id).await.unwrap());
+        // the launch is recorded: found by its key, also once it is dead
+        let found = executor.launched("demo.1.1.k").await.unwrap();
+        assert_eq!(found.as_ref(), Some(&id));
+        assert_eq!(executor.launched("demo.1.1.other").await.unwrap(), None);
         let ways = ways.0.lock().unwrap();
         let ran: Vec<_> = ways.iter().map(|(w, p)| (*w, p.as_str())).collect();
         assert_eq!(

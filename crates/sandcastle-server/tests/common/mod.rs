@@ -150,7 +150,7 @@ pub type Hold = ((String, u64), oneshot::Receiver<Result<(), String>>);
 
 /// Records each start and gives it the id `exec-<n>`; an execution lives
 /// from its launch until the test ends or kills it (the harness ends it when
-/// its run returns), and is found by its launch key while it lives. The
+/// its run returns), and is found by its launch key, alive or dead. The
 /// processes of `serve` (`serve-<n>`) live in the same table. A start can be held: the start of `hold`'s name and seq
 /// is launched, signals `held` and returns only once the test sends on its
 /// channel (an `Err` kills it and fails the start).
@@ -247,8 +247,7 @@ impl Executor for FakeExecutor {
     }
 
     async fn launched(&self, key: &str) -> anyhow::Result<Option<String>> {
-        let id = self.keys.lock().unwrap().get(key).cloned();
-        Ok(id.filter(|id| self.lives(id)))
+        Ok(self.keys.lock().unwrap().get(key).cloned())
     }
 }
 

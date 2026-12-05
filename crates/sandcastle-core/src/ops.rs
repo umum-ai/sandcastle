@@ -148,18 +148,22 @@ fn millis(d: Duration) -> u64 {
 }
 
 /// The names that hold the slots of `limits.stagings`, each with the seq it
-/// took its slot for and the receipt that took it: every create of a new or
-/// destroyed name adds itself here with compare-and-swap before its journal
-/// is written, so two creates racing for the last slot meet on this one
-/// record. A name counts until its journal is destroyed at that seq or
-/// later; while its journal is absent or still destroyed at an earlier seq,
-/// only as long as its receipt can be resumed (see [`Ops::held`]).
+/// took its slot for and the receipts of the admissions that took it: every
+/// create of a new or destroyed name adds itself here with compare-and-swap
+/// before its journal is written, so two creates racing for the last slot
+/// meet on this one record. A name counts until its journal is destroyed at
+/// that seq or later; while its journal is absent or still destroyed at an
+/// earlier seq, only as long as one of its receipts can be resumed (see
+/// [`Ops::held`]).
 const LIVE: &str = "live";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Slot {
     seq: u64,
-    receipt: String,
+    /// Every receipt whose admission may still write the journal: two
+    /// requests for one name share its slot, and neither frees it while
+    /// the other is in flight.
+    receipts: BTreeSet<String>,
 }
 
 /// The seq the journal records for receipt `id`, if it admitted one.
@@ -250,6 +254,14 @@ fn closing(outcome: &Result<Status, StagingError>, at: &str) -> Vec<Event> {
     events
 }
 
+/// The converging seq of `journal` that no launch has claimed (its admission
+/// crashed before the launch): a newer command ends its log as superseded,
+/// as no execution ever will.
+fn unclaimed(journal: &Journal) -> Option<u64> {
+    (journal.result.status == Status::Converging && journal.lease.is_none())
+        .then_some(journal.result.seq)
+}
+
 /// Ends the log of each seq from `from` up to, not including, `to` with its
 /// supersession by the seq after it.
 fn supersede(
@@ -338,8 +350,9 @@ enum Found {
     Live,
     /// Launched, its launcher died before recording it: it lives, with this id.
     Unrecorded(String),
-    /// It died: its start is used.
-    Dead,
+    /// The execution with this id died (also one that died before anyone
+    /// recorded it): its start is used.
+    Dead(String),
     /// Never launched (its launcher died first): its start is not used.
     Unlaunched,
 }
@@ -696,11 +709,15 @@ impl Ops {
                     }
                 }
             }
+            let unclaimed = unclaimed(&journal);
             journal.next(Op::Up);
             journal.receipts.insert(journal.result.seq, id.into());
             let resolve = secs(created - started);
             journal.result.phases.insert("resolve".into(), resolve);
             if put(&*self.store, name, &journal, generation)? {
+                if let Some(old) = unclaimed {
+                    supersede(&*self.store, &*self.clock, name, old, old + 1)?;
+                }
                 break journal.result.seq;
             }
         };
@@ -751,32 +768,45 @@ impl Ops {
     /// seq or later. The receipt is read first: an admission writes the
     /// journal before it answers the receipt.
     fn held(&self, name: &str, slot: &Slot) -> Result<bool, OpError> {
-        let resumable =
-            receipts::read(&*self.store, &slot.receipt)?.is_some_and(|(_, r)| r.answer.is_none());
-        Ok(resumable
-            || read(&*self.store, name)?.is_some_and(|(_, j)| {
-                j.result.seq >= slot.seq && j.result.status != Status::Destroyed
-            }))
+        for id in &slot.receipts {
+            if self.resumable(id)? {
+                return Ok(true);
+            }
+        }
+        Ok(read(&*self.store, name)?
+            .is_some_and(|(_, j)| j.result.seq >= slot.seq && j.result.status != Status::Destroyed))
+    }
+
+    /// Whether receipt `id` has no answer yet: its admission is in flight, or
+    /// a crash left it for the next pass.
+    fn resumable(&self, id: &str) -> Result<bool, OpError> {
+        Ok(receipts::read(&*self.store, id)?.is_some_and(|(_, r)| r.answer.is_none()))
     }
 
     /// Takes a slot of `limits.stagings` for a new or destroyed name by
     /// receipt `id`, or refuses it while every slot is held. A reservation
-    /// its name already has (this receipt's, before a crash) is used, and
-    /// counts once.
+    /// its name already has (this receipt's before a crash, or another
+    /// request's for the same name) is shared, and counts once.
     fn reserve(&self, name: &str, seq: u64, id: &str) -> Result<(), OpError> {
         let limit = self.config.limits.stagings;
         loop {
             let (generation, slots) = self.slots()?;
             // A stale request retrying never lowers a newer reservation of
             // its name: the slot stays held until the journal is destroyed
-            // at the highest seq taken for it.
-            let mine = match slots.get(name) {
-                Some(taken) if taken.seq > seq => taken.clone(),
-                _ => Slot {
-                    seq,
-                    receipt: id.into(),
-                },
+            // at the highest seq taken for it. The receipts answered since
+            // hold it no more.
+            let mut mine = Slot {
+                seq,
+                receipts: BTreeSet::from([id.to_owned()]),
             };
+            if let Some(taken) = slots.get(name) {
+                mine.seq = mine.seq.max(taken.seq);
+                for other in &taken.receipts {
+                    if self.resumable(other)? {
+                        mine.receipts.insert(other.clone());
+                    }
+                }
+            }
             let mut live = BTreeMap::new();
             for (other, slot) in slots.into_iter().filter(|(n, _)| n != name) {
                 if self.held(&other, &slot)? {
@@ -832,8 +862,10 @@ impl Ops {
     /// meeting on it launch one execution; the launch then records the
     /// execution's id in it, unless the execution took it first. A claim
     /// without a holder is in flight while its launcher lives; once that
-    /// one is dead, an execution found by its key is recorded, and with none
-    /// the start was never launched and is claimed again. A dead holder is
+    /// one is dead, an execution found by its key is recorded while it
+    /// lives and replaced as a dead holder once dead (its start logged
+    /// then, as no one did), and with none the start was never launched and
+    /// is claimed again. A dead holder is
     /// replaced by the next start of the seq, the first when it counted an
     /// older seq; when the last start of a seq is dead the seq ends
     /// `failed`. A lease left on a terminal staging is cleared. A failed
@@ -861,8 +893,8 @@ impl Ops {
                         }
                         continue;
                     }
-                    Found::Dead => Some((lease, true)),
-                    Found::Unlaunched => Some((lease, false)),
+                    Found::Dead(holder) => Some((lease, Some(holder))),
+                    Found::Unlaunched => Some((lease, None)),
                 },
             };
             if journal.result.status.is_terminal() {
@@ -877,12 +909,22 @@ impl Ops {
             }
             let at = rfc3339(self.clock.now());
             let mut log = Vec::new();
+            // A launch its dead launcher never recorded, dead too, found by
+            // its key: its start was logged by no one.
+            let unlogged = ended
+                .as_ref()
+                .filter(|(lease, dead)| lease.holder.is_none() && dead.is_some())
+                .map(|(lease, _)| {
+                    let what = What::ExecutionStarted { start: lease.start };
+                    let at = at.clone();
+                    (lease.seq, Event { at, what })
+                });
             let start = match &ended {
                 Some((lease, dead)) => {
-                    if *dead {
+                    if let Some(holder) = dead {
                         let what = What::DeadHolder {
                             start: lease.start,
-                            holder: lease.holder.clone().expect("a dead holder"),
+                            holder: holder.clone(),
                         };
                         log.push(Event {
                             at: at.clone(),
@@ -890,7 +932,7 @@ impl Ops {
                         });
                     }
                     match lease.seq == seq {
-                        true => lease.start + u32::from(*dead),
+                        true => lease.start + u32::from(dead.is_some()),
                         false => 1,
                     }
                 }
@@ -908,6 +950,9 @@ impl Ops {
                 journal.lease = None;
                 end(&mut journal, &failed);
                 if put(store, name, &journal, generation)? {
+                    if let Some((seq, event)) = unlogged {
+                        events::append(store, name, seq, &[event])?;
+                    }
                     log.extend(closing(&failed, &at));
                     events::append(store, name, seq, &log)?;
                     return Ok(());
@@ -925,6 +970,9 @@ impl Ops {
             journal.lease = Some(claim.clone());
             if !put(store, name, &journal, generation)? {
                 continue;
+            }
+            if let Some((seq, event)) = unlogged {
+                events::append(store, name, seq, &[event])?;
             }
             // An ended lease's own seq and those admitted after it end here.
             if let Some((lease, _)) = ended.as_ref().filter(|(l, _)| l.seq < seq) {
@@ -946,7 +994,7 @@ impl Ops {
         if let Some(id) = &lease.holder {
             return Ok(match self.lives(id).await? {
                 true => Found::Live,
-                false => Found::Dead,
+                false => Found::Dead(id.clone()),
             });
         }
         let in_flight = match lease.launcher == self.me {
@@ -962,13 +1010,16 @@ impl Ops {
                 format!("the execution launched as {}: {e:#}", lease.key),
             )
         })?;
-        // shortcut: an execution that died before anyone recorded it, its
-        // launcher dead too, leaves no trace: its start is not counted.
-        Ok(found.map_or(Found::Unlaunched, Found::Unrecorded))
+        Ok(match found {
+            None => Found::Unlaunched,
+            Some(id) if self.lives(&id).await? => Found::Unrecorded(id),
+            Some(id) => Found::Dead(id),
+        })
     }
 
     /// Launches the execution of `claim`, records its id in the lease and
-    /// logs its start. Its attempt is a `start` step in the events log only
+    /// logs its start, unless the execution took the lease first (it logs
+    /// its start then). Its attempt is a `start` step in the events log only
     /// when it fails: a started execution logs its own steps. A failed
     /// launch ends its seq at `start` while that seq is the latest and
     /// returns `true`; with a newer seq it releases the claim and returns
@@ -982,15 +1033,21 @@ impl Ops {
         let e = match self.executor.start(name, seq, &claim.key).await {
             Ok(id) => {
                 fault!(self.faults, "after-launch");
+                let mut recorded = false;
                 update(store, name, |j| {
-                    if mine(j) {
-                        let lease = j.lease.as_mut().expect("mine");
-                        lease.holder.get_or_insert_with(|| id.clone());
+                    recorded = false;
+                    if let Some(lease) = j.lease.as_mut().filter(|l| l.key == claim.key)
+                        && lease.holder.is_none()
+                    {
+                        lease.holder = Some(id.clone());
+                        recorded = true;
                     }
                 })?;
-                let at = rfc3339(self.clock.now());
-                let what = What::ExecutionStarted { start: claim.start };
-                events::append(store, name, seq, &[Event { at, what }])?;
+                if recorded {
+                    let at = rfc3339(self.clock.now());
+                    let what = What::ExecutionStarted { start: claim.start };
+                    events::append(store, name, seq, &[Event { at, what }])?;
+                }
                 return Ok(true);
             }
             Err(e) => e,
@@ -1076,10 +1133,14 @@ impl Ops {
             if journal.result.status == Status::Destroyed {
                 return Ok(handle(&journal));
             }
+            let unclaimed = unclaimed(&journal);
             journal.next(Op::Down);
             let seq = journal.result.seq;
             journal.receipts.insert(seq, id.into());
             if put(&*self.store, name, &journal, generation)? {
+                if let Some(old) = unclaimed {
+                    supersede(&*self.store, &*self.clock, name, old, old + 1)?;
+                }
                 return Ok(handle(&journal));
             }
         }
@@ -1348,6 +1409,8 @@ impl Converge {
     /// The execution launched for `launched`: it takes the staging's lease
     /// (again without a write when it holds it already; it exits without
     /// work when another execution holds it) and converges the latest seq.
+    /// Whoever writes the execution into the lease first, it or its
+    /// launcher, logs its start, once.
     /// Between steps it reads the journal again (a step in flight is never
     /// interrupted); on a newer seq it ends the older one as superseded,
     /// counts itself the first start of the newer one and converges it from
@@ -1370,7 +1433,11 @@ impl Converge {
                 }
                 None => {
                     lease.holder = Some(me.into());
+                    let (seq, start) = (lease.seq, lease.start);
                     if put(store, name, &journal, generation)? {
+                        let at = rfc3339(self.clock.now());
+                        let what = What::ExecutionStarted { start };
+                        events::append(store, name, seq, &[Event { at, what }])?;
                         break journal;
                     }
                 }

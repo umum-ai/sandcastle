@@ -38,7 +38,9 @@ pub trait Executor: Send + Sync {
     /// reconcile`) `id` still lives, also one an earlier `serve` launched; one
     /// that ended or was killed does not.
     async fn alive(&self, id: &str) -> Result<bool>;
-    /// The id of the live execution launched with `key`, if one lives.
+    /// The id of the execution launched with `key`, alive or dead, if one
+    /// was launched: a launch whose launcher died before recording it is
+    /// found, and counted, by its key.
     async fn launched(&self, key: &str) -> Result<Option<String>>;
 }
 
