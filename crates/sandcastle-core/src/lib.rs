@@ -10,6 +10,7 @@ pub mod events;
 pub mod faults;
 pub mod logs;
 pub mod ops;
+pub mod pkce;
 pub mod process;
 pub mod providers;
 pub mod receipts;

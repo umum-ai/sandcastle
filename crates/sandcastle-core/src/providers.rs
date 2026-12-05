@@ -35,6 +35,17 @@ pub trait GitHub: Send + Sync {
     /// /user`); `None` when GitHub refuses the token. The token goes only
     /// into the request to GitHub: never into an error or a log.
     async fn user(&self, token: &str) -> Result<Option<String>>;
+    /// The URL of the GitHub App's user authorization page, where a browser
+    /// goes with `state`, the PKCE `challenge` (S256) and `redirect_uri`, the
+    /// callback GitHub sends it back to with a code and that state.
+    fn authorize_url(&self, state: &str, challenge: &str, redirect_uri: &str) -> Result<String>;
+    /// Exchanges a code of the user authorization for a user token (GitHub's
+    /// `login/oauth/access_token`, with the App's client id and secret, the
+    /// PKCE `verifier` and the `redirect_uri` the code was sent to). Any
+    /// refusal is an error; no error names the code, verifier, secret or
+    /// token.
+    async fn exchange_code(&self, code: &str, verifier: &str, redirect_uri: &str)
+    -> Result<String>;
 }
 
 /// Starts `converge` executions and tells whether one still lives.

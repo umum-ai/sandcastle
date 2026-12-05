@@ -16,6 +16,31 @@ pub const SIGNING_KEY: &str = "signing-key";
 
 const KEY_BYTES: usize = 32;
 
+/// The file of the GitHub App's client secret, which the browser flow's
+/// upstream leg sends to GitHub (`stack-up` writes the stand's).
+pub const GITHUB_APP_SECRET: &str = "github-app-client-secret";
+
+/// The secret `name` of the area `data` (its file, without a final newline),
+/// or `None` when there is none. A file others may read is refused. No error
+/// shows the content.
+pub fn secret(data: &Path, name: &str) -> anyhow::Result<Option<String>> {
+    use std::os::unix::fs::PermissionsExt;
+    let path = data.join(name);
+    let meta = match fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        meta => meta.with_context(|| format!("reading {}", path.display()))?,
+    };
+    ensure!(
+        meta.permissions().mode() & 0o077 == 0,
+        "{} may be read by others than its owner",
+        path.display()
+    );
+    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    ensure!(!text.is_empty(), "{} is empty", path.display());
+    Ok(Some(text.to_owned()))
+}
+
 /// The key that signs the instance's access tokens, from `<data>/signing-key`:
 /// made (random, mode 0600) at the first call, read again at every later one,
 /// so tokens outlive a restart of `serve`.
@@ -80,5 +105,19 @@ mod tests {
         );
         let other = tempfile::tempdir().unwrap();
         assert_ne!(signing_key(other.path()).unwrap(), key);
+    }
+
+    #[test]
+    fn a_secret_is_read_from_its_owner_only_file_and_never_shown_in_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(secret(dir.path(), GITHUB_APP_SECRET).unwrap(), None);
+        let path = dir.path().join(GITHUB_APP_SECRET);
+        fs::write(&path, "s3cret-value\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let read = secret(dir.path(), GITHUB_APP_SECRET).unwrap();
+        assert_eq!(read.as_deref(), Some("s3cret-value"));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let error = format!("{:#}", secret(dir.path(), GITHUB_APP_SECRET).unwrap_err());
+        assert!(!error.contains("s3cret"), "{error}");
     }
 }

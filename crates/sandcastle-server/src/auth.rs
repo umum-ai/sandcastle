@@ -1,14 +1,18 @@
-//! Sandcastle's own access tokens (PRD §11.2, headless half): the RFC 8693
-//! token exchange at `POST /oauth/token`, the bearer check in front of
-//! `/mcp` with its RFC 9728 challenge, and the discovery documents (RFC 9728
-//! Protected Resource Metadata, RFC 8414 Authorization Server Metadata).
+//! Sandcastle's own access tokens (PRD §11.2): the RFC 8693 token exchange
+//! and the authorization code grant (of the browser flow, `authorize.rs`) at
+//! `POST /oauth/token`, the bearer check in front of `/mcp` with its RFC 9728
+//! challenge, and the discovery documents (RFC 9728 Protected Resource
+//! Metadata, RFC 8414 Authorization Server Metadata).
 //!
 //! A token is a JWT signed with the instance's key (HS256): `iss` = `aud` =
 //! the config's `public_url`, `sub` = the GitHub account, `exp` = one hour
 //! after its issue on the injected clock. A GitHub token presented for exchange
 //! goes only to GitHub's `GET /user`: it is never stored, logged or echoed.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     Form, Json,
@@ -25,20 +29,23 @@ use sandcastle_core::ops::Ops;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::Account;
+use crate::{Account, authorize::Flow};
 
 pub const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+pub const AUTHORIZATION_CODE: &str = "authorization_code";
 pub const ACCESS_TOKEN: &str = "urn:ietf:params:oauth:token-type:access_token";
 /// How long a token lives, in seconds.
 pub const LIFETIME: u64 = 3600;
 
-/// What the router's auth needs: the core (config, clock, GitHub) and the
-/// signing key.
+/// What the router's auth needs: the core (config, clock, GitHub), the
+/// signing key and the browser flow's pending authorizations and codes (in
+/// memory: a restart of `serve` loses them, and the person starts again).
 #[derive(Clone)]
 pub struct Auth {
-    ops: Arc<Ops>,
+    pub(crate) ops: Arc<Ops>,
     encoding: EncodingKey,
     decoding: DecodingKey,
+    pub(crate) flow: Arc<Mutex<Flow>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -57,14 +64,19 @@ impl Auth {
             ops,
             encoding: EncodingKey::from_secret(key).expect("a signing key"),
             decoding: DecodingKey::from_secret(key).expect("a signing key"),
+            flow: Arc::default(),
         }
     }
 
-    fn url(&self) -> &str {
+    pub(crate) fn url(&self) -> &str {
         &self.ops.config.public_url
     }
 
-    fn issue(&self, account: &str) -> String {
+    pub(crate) fn allowed(&self, account: &str) -> bool {
+        self.ops.config.allow.iter().any(|a| a == account)
+    }
+
+    pub(crate) fn issue(&self, account: &str) -> String {
         let now = self.ops.clock.now().as_secs();
         let claims = Claims {
             iss: self.url().into(),
@@ -90,7 +102,7 @@ impl Auth {
             .ok()?
             .claims;
         let live = self.ops.clock.now().as_secs() < claims.exp;
-        (live && self.ops.config.allow.contains(&claims.sub)).then_some(claims.sub)
+        (live && self.allowed(&claims.sub)).then_some(claims.sub)
     }
 
     fn challenge(&self) -> Response {
@@ -125,13 +137,14 @@ pub async fn require_token(State(auth): State<Auth>, mut request: Request, next:
     }
 }
 
-fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response {
+pub(crate) fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response {
     let body = json!({"error": error, "error_description": description});
     (status, [(CACHE_CONTROL, "no-store")], Json(body)).into_response()
 }
 
 /// `POST /oauth/token`: RFC 8693 token exchange of a GitHub access token of
-/// an allowed account for a token of this instance.
+/// an allowed account for a token of this instance, or the redemption of a
+/// code of the browser flow (`grant_type=authorization_code`).
 pub async fn token(
     State(auth): State<Auth>,
     form: Result<Form<Vec<(String, String)>>, FormRejection>,
@@ -148,16 +161,36 @@ pub async fn token(
         }
     }
     match form.get("grant_type").map(String::as_str) {
-        Some(TOKEN_EXCHANGE) => {}
-        None => return bad("grant_type is missing"),
-        Some(_) => {
-            return oauth_error(
-                StatusCode::BAD_REQUEST,
-                "unsupported_grant_type",
-                "the only grant is urn:ietf:params:oauth:grant-type:token-exchange",
-            );
-        }
+        Some(TOKEN_EXCHANGE) => exchange(&auth, &form).await,
+        Some(AUTHORIZATION_CODE) => crate::authorize::redeem(&auth, &form),
+        None => bad("grant_type is missing"),
+        Some(_) => oauth_error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_grant_type",
+            "the grants are authorization_code and urn:ietf:params:oauth:grant-type:token-exchange",
+        ),
     }
+}
+
+/// The answer that issues a token for `account`, with the fields of the grant.
+pub(crate) fn issued(auth: &Auth, account: &str, extra: serde_json::Value) -> Response {
+    let mut body = json!({
+        "access_token": auth.issue(account),
+        "token_type": "Bearer",
+        "expires_in": LIFETIME,
+    });
+    if let (Some(body), serde_json::Value::Object(extra)) = (body.as_object_mut(), extra) {
+        body.extend(extra);
+    }
+    (
+        [(CACHE_CONTROL, "no-store"), (PRAGMA, "no-cache")],
+        Json(body),
+    )
+        .into_response()
+}
+
+async fn exchange(auth: &Auth, form: &HashMap<String, String>) -> Response {
+    let bad = |description| oauth_error(StatusCode::BAD_REQUEST, "invalid_request", description);
     let Some(github_token) = form.get("subject_token").filter(|t| !t.is_empty()) else {
         return bad("subject_token is missing");
     };
@@ -168,7 +201,9 @@ pub async fn token(
         Ok(account) => account,
         Err(e) => {
             // `GitHub::user` names no token in its errors.
-            eprintln!("token exchange: GitHub did not tell the account: {e:#}");
+            (auth.ops.say)(&format!(
+                "token exchange: GitHub did not tell the account: {e:#}"
+            ));
             return oauth_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "temporarily_unavailable",
@@ -177,20 +212,10 @@ pub async fn token(
         }
     };
     // A token GitHub refuses and an account outside `allow` get the same answer.
-    let Some(account) = account.filter(|a| auth.ops.config.allow.contains(a)) else {
+    let Some(account) = account.filter(|a| auth.allowed(a)) else {
         return bad("the subject_token names no account allowed on this instance");
     };
-    let body = json!({
-        "access_token": auth.issue(&account),
-        "issued_token_type": ACCESS_TOKEN,
-        "token_type": "Bearer",
-        "expires_in": LIFETIME,
-    });
-    (
-        [(CACHE_CONTROL, "no-store"), (PRAGMA, "no-cache")],
-        Json(body),
-    )
-        .into_response()
+    issued(auth, &account, json!({"issued_token_type": ACCESS_TOKEN}))
 }
 
 /// RFC 9728: the instance is the resource and its own authorization server.
@@ -202,14 +227,17 @@ pub async fn protected_resource(State(auth): State<Auth>) -> Json<serde_json::Va
     }))
 }
 
-/// RFC 8414: the token endpoint and its one grant (no authorization
-/// endpoint until the browser flow).
+/// RFC 8414: the authorization endpoint of the browser flow (code with PKCE
+/// S256 only, for public clients) and the token endpoint with its two
+/// grants. No registration endpoint: clients are pre-registered.
 pub async fn authorization_server(State(auth): State<Auth>) -> Json<serde_json::Value> {
     Json(json!({
         "issuer": auth.url(),
+        "authorization_endpoint": format!("{}/authorize", auth.url()),
         "token_endpoint": format!("{}/oauth/token", auth.url()),
-        "grant_types_supported": [TOKEN_EXCHANGE],
-        "response_types_supported": [],
+        "grant_types_supported": [AUTHORIZATION_CODE, TOKEN_EXCHANGE],
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
     }))
 }

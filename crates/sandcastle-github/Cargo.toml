@@ -11,7 +11,7 @@ sandcastle-core.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 flate2.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["form"] }
 serde_json.workspace = true
 tar.workspace = true
 

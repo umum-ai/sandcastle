@@ -18,6 +18,10 @@ pub struct Config {
     /// GitHub accounts that may call the instance, checked on every call.
     pub allow: Vec<String>,
     pub github: GitHub,
+    /// The OAuth clients pre-registered for the authorization code flow
+    /// (PRD §11.2): any other client id is unknown.
+    #[serde(default)]
+    pub clients: Vec<Client>,
     #[serde(default)]
     pub repos: Vec<String>,
     /// Passed to the IaC run as its environment (`TF_VAR_…`).
@@ -151,6 +155,25 @@ pub struct Iac {
 pub struct GitHub {
     /// Base URL of the GitHub REST API (the fake GitHub locally).
     pub url: String,
+    /// Base URL of GitHub's web, where `login/oauth/authorize` and
+    /// `login/oauth/access_token` live (`https://github.com`; the fake GitHub
+    /// locally); unset: `url`.
+    #[serde(default)]
+    pub web: Option<String>,
+    /// The client id of the GitHub App whose user authorization is the
+    /// upstream leg of the browser flow. Its client secret is a secret of the
+    /// adapter's secret area, never of this file.
+    #[serde(default)]
+    pub client_id: Option<String>,
+}
+
+/// A public OAuth client, pre-registered: its id, the name the consent page
+/// shows and the redirect URIs it may use (matched exactly).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Client {
+    pub id: String,
+    pub name: String,
+    pub redirect_uris: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

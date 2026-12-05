@@ -1,7 +1,9 @@
 //! The GitHub client: the repository contents sandcastle reads over the REST
 //! API (default branch, ref → SHA, the tree at a SHA), and the account a
-//! caller's GitHub token names. This milestone talks to the fake GitHub of
-//! the local stack, over plain HTTP; only `user` sends a token.
+//! caller's GitHub token names, and the GitHub App's user authorization (the
+//! upstream leg of the browser flow). This milestone talks to the fake GitHub
+//! of the local stack, over plain HTTP; only `user` sends a token, and only
+//! `exchange_code` the App's client secret.
 
 use std::path::{Component, Path};
 
@@ -15,6 +17,15 @@ pub struct HttpGitHub {
     base: String,
     // Follows redirects by default: the tarball answers with one.
     client: reqwest::Client,
+    app: Option<App>,
+}
+
+/// The GitHub App of the user authorization: GitHub's web base, its client
+/// id and its client secret.
+struct App {
+    web: String,
+    client_id: String,
+    secret: String,
 }
 
 impl HttpGitHub {
@@ -22,7 +33,28 @@ impl HttpGitHub {
         Self {
             base: base.trim_end_matches('/').into(),
             client: reqwest::Client::new(),
+            app: None,
         }
+    }
+
+    /// The same, with the GitHub App whose user authorization lives under
+    /// GitHub's web base `web` (`https://github.com`).
+    pub fn with_app(self, web: &str, client_id: &str, secret: &str) -> Self {
+        let app = App {
+            web: web.trim_end_matches('/').into(),
+            client_id: client_id.into(),
+            secret: secret.into(),
+        };
+        Self {
+            app: Some(app),
+            ..self
+        }
+    }
+
+    fn app(&self) -> anyhow::Result<&App> {
+        self.app
+            .as_ref()
+            .context("no GitHub App is configured (github.client_id and its client secret)")
     }
 
     /// GETs `/repos/{repo}/{rest...}`, each part one percent-encoded path
@@ -112,6 +144,73 @@ impl GitHub for HttpGitHub {
                 Ok(Some(login.into()))
             }
             status => bail!("GET {url}: {status}"),
+        }
+    }
+
+    fn authorize_url(
+        &self,
+        state: &str,
+        challenge: &str,
+        redirect_uri: &str,
+    ) -> anyhow::Result<String> {
+        let app = self.app()?;
+        let url = reqwest::Url::parse_with_params(
+            &format!("{}/login/oauth/authorize", app.web),
+            [
+                ("client_id", app.client_id.as_str()),
+                ("redirect_uri", redirect_uri),
+                ("state", state),
+                ("code_challenge", challenge),
+                ("code_challenge_method", "S256"),
+            ],
+        )?;
+        Ok(url.into())
+    }
+
+    async fn exchange_code(
+        &self,
+        code: &str,
+        verifier: &str,
+        redirect_uri: &str,
+    ) -> anyhow::Result<String> {
+        let app = self.app()?;
+        let url = format!("{}/login/oauth/access_token", app.web);
+        // The errors name the URL, the status and GitHub's error code, never
+        // the code, the verifier, the secret, the token or GitHub's text.
+        let response = self
+            .client
+            .post(&url)
+            .header("accept", "application/json")
+            .header("user-agent", "sandcastle")
+            .form(&[
+                ("client_id", app.client_id.as_str()),
+                ("client_secret", app.secret.as_str()),
+                ("code", code),
+                ("redirect_uri", redirect_uri),
+                ("code_verifier", verifier),
+            ])
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("POST {url}: {status}");
+        }
+        let value: Value = serde_json::from_slice(&response.bytes().await?)
+            .map_err(|_| anyhow::anyhow!("POST {url}: an answer that is not JSON"))?;
+        // GitHub answers a refused code with 200 and an error code.
+        if let Some(error) = value.get("error") {
+            let error = error
+                .as_str()
+                .filter(|e| e.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'));
+            bail!(
+                "POST {url}: GitHub refused the code: {}",
+                error.unwrap_or("an error")
+            );
+        }
+        match value["access_token"].as_str() {
+            Some(token) if !token.is_empty() => Ok(token.into()),
+            _ => bail!("POST {url}: an answer without access_token"),
         }
     }
 }

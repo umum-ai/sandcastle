@@ -72,6 +72,9 @@ cloud: {adapter: local, local: {instance: {instance}, data: /nonexistent}}
 public_url: "http://sandcastle.test:8080/"
 allow: [demo-agent, second-agent]
 github: {url: "http://127.0.0.1:1"}
+clients:
+  - {id: demo-client, name: "Demo <client> & co", redirect_uris: ["http://client.test/callback?app=1", "http://client.test/other"]}
+  - {id: other-client, name: Other client, redirect_uris: ["http://client.test/callback?app=1"]}
 env: {TF_VAR_instance: {instance}, TF_VAR_host: localhost}
 stack: {repo: demo/infra, path: stack}
 services:
@@ -123,6 +126,26 @@ pub struct FakeGitHub {
     pub users: BTreeMap<String, String>,
     /// The tokens `GET /user` was asked about.
     pub asked: Mutex<Vec<String>>,
+    /// The codes of the App's user authorization not redeemed yet.
+    pub codes: Mutex<BTreeMap<String, Grant>>,
+    /// The user tokens the code exchange issued, and their accounts.
+    pub user_tokens: Mutex<BTreeMap<String, String>>,
+    /// Every code and user token the double issued.
+    pub issued: Mutex<Vec<String>>,
+}
+
+/// GitHub's web base the double answers as, and its App's client id and
+/// client secret (the secret stays in the adapter: the core never gets it).
+pub const GITHUB_WEB: &str = "https://github.test";
+pub const GITHUB_APP_ID: &str = "Iv23.test-app";
+pub const GITHUB_APP_SECRET: &str = "the-test-apps-client-secret-0123";
+
+/// What a code of the user authorization was issued for.
+#[derive(Debug, Clone)]
+pub struct Grant {
+    pub login: String,
+    pub redirect_uri: String,
+    pub challenge: String,
 }
 
 /// A source tree: path → contents and exec bit.
@@ -202,6 +225,52 @@ impl FakeGitHub {
     pub fn branch(&self, repo: &str, branch: &str) -> String {
         self.branches.lock().unwrap()[repo][branch].clone()
     }
+
+    /// The person at GitHub's user authorization page `url` (one the double
+    /// made) signs in as `login`: the URL GitHub sends the browser back to,
+    /// with a code and the state.
+    pub fn approve(&self, url: &str, login: &str) -> String {
+        let params = query_of(url);
+        assert_eq!(params["client_id"], GITHUB_APP_ID);
+        assert_eq!(params["code_challenge_method"], "S256");
+        let code = format!("ghcode_{}", sandcastle_core::pkce::random());
+        let grant = Grant {
+            login: login.into(),
+            redirect_uri: params["redirect_uri"].clone(),
+            challenge: params["code_challenge"].clone(),
+        };
+        self.codes.lock().unwrap().insert(code.clone(), grant);
+        self.issued.lock().unwrap().push(code.clone());
+        let mut back = url::Url::parse(&params["redirect_uri"]).unwrap();
+        back.query_pairs_mut()
+            .append_pair("code", &code)
+            .append_pair("state", &params["state"]);
+        back.into()
+    }
+
+    /// The person cancels at `url`: back with `error=access_denied` and the
+    /// state, as GitHub sends it.
+    pub fn deny(&self, url: &str) -> String {
+        let params = query_of(url);
+        let mut back = url::Url::parse(&params["redirect_uri"]).unwrap();
+        back.query_pairs_mut()
+            .append_pair("error", "access_denied")
+            .append_pair(
+                "error_description",
+                "The user has denied your application access.",
+            )
+            .append_pair("state", &params["state"]);
+        back.into()
+    }
+}
+
+/// The query parameters of `url`.
+pub fn query_of(url: &str) -> BTreeMap<String, String> {
+    url::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
 }
 
 #[async_trait]
@@ -262,7 +331,60 @@ impl GitHub for FakeGitHub {
         if let Some(message) = self.down.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
-        Ok(self.users.get(token).cloned())
+        let issued = self.user_tokens.lock().unwrap().get(token).cloned();
+        Ok(issued.or_else(|| self.users.get(token).cloned()))
+    }
+
+    fn authorize_url(
+        &self,
+        state: &str,
+        challenge: &str,
+        redirect_uri: &str,
+    ) -> anyhow::Result<String> {
+        let url = url::Url::parse_with_params(
+            &format!("{GITHUB_WEB}/login/oauth/authorize"),
+            [
+                ("client_id", GITHUB_APP_ID),
+                ("redirect_uri", redirect_uri),
+                ("state", state),
+                ("code_challenge", challenge),
+                ("code_challenge_method", "S256"),
+            ],
+        )?;
+        Ok(url.into())
+    }
+
+    /// Redeems a code once, as GitHub's `login/oauth/access_token` does: its
+    /// `redirect_uri` and verifier must match; a refusal (GitHub's 200 with
+    /// an `error`) is an error naming GitHub's error code alone.
+    async fn exchange_code(
+        &self,
+        code: &str,
+        verifier: &str,
+        redirect_uri: &str,
+    ) -> anyhow::Result<String> {
+        *self.calls.lock().unwrap() += 1;
+        if let Some(message) = self.down.lock().unwrap().clone() {
+            anyhow::bail!(message);
+        }
+        let grant = self.codes.lock().unwrap().remove(code);
+        let grant = grant
+            .ok_or_else(|| anyhow::anyhow!("GitHub refused the code: bad_verification_code"))?;
+        anyhow::ensure!(
+            grant.redirect_uri == redirect_uri,
+            "GitHub refused the code: redirect_uri_mismatch"
+        );
+        anyhow::ensure!(
+            sandcastle_core::pkce::s256(verifier) == grant.challenge,
+            "GitHub refused the code: bad_verification_code"
+        );
+        let token = format!("ghu_{}", sandcastle_core::pkce::random());
+        self.user_tokens
+            .lock()
+            .unwrap()
+            .insert(token.clone(), grant.login);
+        self.issued.lock().unwrap().push(token.clone());
+        Ok(token)
     }
 }
 

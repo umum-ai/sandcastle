@@ -24,7 +24,7 @@ use sandcastle_local::{
     gate::RegistryGate,
     process::{SystemLauncher, identity},
     registry::OciRegistry,
-    secrets::signing_key,
+    secrets::{GITHUB_APP_SECRET, secret, signing_key},
     store::FsStore,
 };
 
@@ -37,8 +37,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve `/v1/health`, the MCP server at `/mcp` and the token exchange at
-    /// `/oauth/token`, reached at the config's `public_url`; resume the commands
+    /// Serve `/v1/health`, the MCP server at `/mcp`, the token endpoint at
+    /// `/oauth/token` and the browser flow at `/authorize`, reached at the
+    /// config's `public_url` (the GitHub App's client secret is read from the
+    /// data directory's secret area); resume the commands
     /// received and not admitted at its start, and again with the expiry
     /// check every `limits.expiry_interval`.
     Serve {
@@ -71,13 +73,19 @@ enum Command {
         #[arg(long)]
         launch: String,
     },
-    /// Serve a fake GitHub from `<repos>/<owner>/<repo>/<branch>/` (local stack only).
+    /// Serve a fake GitHub from `<repos>/<owner>/<repo>/<branch>/` (local stack
+    /// only), with the user authorization of a GitHub App when given its
+    /// client id and the file of its client secret (read at the start).
     #[command(hide = true)]
     FakeGithub {
         #[arg(long)]
         repos: PathBuf,
         #[arg(long)]
         listen: SocketAddr,
+        #[arg(long, requires = "client_secret_file")]
+        client_id: Option<String>,
+        #[arg(long, requires = "client_id")]
+        client_secret_file: Option<PathBuf>,
     },
 }
 
@@ -182,8 +190,16 @@ async fn main() -> anyhow::Result<()> {
     let (router, listen) = match Cli::parse().command {
         Command::Serve { config, listen } => {
             let config = std::path::absolute(&config)?;
-            let local = Local::load(&config)?;
+            let mut local = Local::load(&config)?;
             let key = signing_key(&local.data)?;
+            let github = &local.config.github;
+            if let (Some(client_id), Some(app_secret)) =
+                (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
+            {
+                let web = github.web.as_deref().unwrap_or(&github.url);
+                let http = HttpGitHub::new(&github.url).with_app(web, client_id, &app_secret);
+                local.github = Arc::new(http);
+            }
             let ops = Arc::new(local.ops(config)?);
             tokio::spawn({
                 let ops = ops.clone();
@@ -256,9 +272,28 @@ async fn main() -> anyhow::Result<()> {
             eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
             return Ok(());
         }
-        Command::FakeGithub { repos, listen } => {
-            let repos = sandcastle_local::fake_github::Repos::load(&repos)?;
-            (sandcastle_local::fake_github::router(repos), listen)
+        Command::FakeGithub {
+            repos,
+            listen,
+            client_id,
+            client_secret_file,
+        } => {
+            use sandcastle_local::fake_github::{App, Repos, router_with_app};
+            let repos = Repos::load(&repos)?;
+            let app = match (client_id, client_secret_file) {
+                (Some(client_id), Some(file)) => {
+                    let data = file.parent().context("a secret file in a directory")?;
+                    let name = file.file_name().context("a secret file")?;
+                    let client_secret = secret(data, &name.to_string_lossy())?
+                        .with_context(|| format!("{} does not exist", file.display()))?;
+                    Some(App {
+                        client_id,
+                        client_secret,
+                    })
+                }
+                _ => None,
+            };
+            (router_with_app(repos, app), listen)
         }
     };
     let listener = tokio::net::TcpListener::bind(listen)

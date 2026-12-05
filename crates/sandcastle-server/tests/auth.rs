@@ -88,7 +88,10 @@ async fn a_missing_or_garbage_token_gets_the_challenge_and_discovery_needs_no_be
     assert_eq!(status, 200);
     assert_eq!(server["issuer"], BASE);
     assert_eq!(server["token_endpoint"], format!("{BASE}/oauth/token"));
-    assert_eq!(server["grant_types_supported"], json!([EXCHANGE]));
+    assert_eq!(
+        server["grant_types_supported"],
+        json!(["authorization_code", EXCHANGE])
+    );
     // health and the output links stay open: a link that names nothing is 404, not 401
     assert_eq!(get_json(&h.router, "/v1/health").await.0, 200);
     let (status, _) = get_json(&h.router, "/logs/demo/1/nothing").await;

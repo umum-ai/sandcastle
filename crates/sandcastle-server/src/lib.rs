@@ -1,10 +1,12 @@
 //! The ways in: `/v1/health`, the MCP server at `/mcp` behind the check of
-//! Sandcastle's own access tokens, the token exchange at `/oauth/token` and
-//! its discovery documents under `/.well-known/`, and the full outputs of
+//! Sandcastle's own access tokens, the token endpoint at `/oauth/token` (token
+//! exchange and authorization code), the browser flow at `/authorize` and
+//! `/oauth/callback`, their discovery documents under `/.well-known/`, and the full outputs of
 //! tool runs at their capability links `/logs/<name>/<seq>/<id>` (PRD §11.2,
 //! local adapter).
 
 pub mod auth;
+mod authorize;
 mod mcp;
 
 use std::sync::Arc;
@@ -63,6 +65,11 @@ pub fn router(ops: Arc<Ops>, key: &[u8]) -> Router {
             auth::require_token,
         ))
         .route("/oauth/token", post(auth::token))
+        .route(
+            "/authorize",
+            get(authorize::authorize).post(authorize::consent),
+        )
+        .route("/oauth/callback", get(authorize::callback))
         .route(
             "/.well-known/oauth-protected-resource",
             get(auth::protected_resource),
