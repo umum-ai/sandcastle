@@ -24,6 +24,7 @@ use sandcastle_local::{
     gate::RegistryGate,
     process::{SystemLauncher, identity},
     registry::OciRegistry,
+    secrets::signing_key,
     store::FsStore,
 };
 
@@ -36,7 +37,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve `/v1/health` and the MCP server at `/mcp`; resume the commands
+    /// Serve `/v1/health`, the MCP server at `/mcp` and the token exchange at
+    /// `/oauth/token`, reached at the config's `public_url`; resume the commands
     /// received and not admitted at its start, and again with the expiry
     /// check every `limits.expiry_interval`.
     Serve {
@@ -177,21 +179,17 @@ impl Local {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // The router is made once the listener is bound: serve's links name the
-    // address it listens on.
-    type MakeRouter = Box<dyn FnOnce(&str) -> axum::Router>;
-    let (router, listen): (MakeRouter, SocketAddr) = match Cli::parse().command {
+    let (router, listen) = match Cli::parse().command {
         Command::Serve { config, listen } => {
             let config = std::path::absolute(&config)?;
-            let ops = Arc::new(Local::load(&config)?.ops(config)?);
+            let local = Local::load(&config)?;
+            let key = signing_key(&local.data)?;
+            let ops = Arc::new(local.ops(config)?);
             tokio::spawn({
                 let ops = ops.clone();
                 async move { ops.background().await }
             });
-            (
-                Box::new(move |base| sandcastle_server::router(ops, base)),
-                listen,
-            )
+            (sandcastle_server::router(ops, &key), listen)
         }
         Command::Reconcile { config } => {
             let config = std::path::absolute(&config)?;
@@ -260,10 +258,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::FakeGithub { repos, listen } => {
             let repos = sandcastle_local::fake_github::Repos::load(&repos)?;
-            (
-                Box::new(move |_: &str| sandcastle_local::fake_github::router(repos)),
-                listen,
-            )
+            (sandcastle_local::fake_github::router(repos), listen)
         }
     };
     let listener = tokio::net::TcpListener::bind(listen)
@@ -272,7 +267,7 @@ async fn main() -> anyhow::Result<()> {
     let addr = listener.local_addr()?;
     // stack-up binds port 0 and reads the port the system chose from this line.
     eprintln!("listening on {addr}");
-    axum::serve(listener, router(&format!("http://{addr}")))
+    axum::serve(listener, router)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

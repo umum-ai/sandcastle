@@ -7,4 +7,5 @@ pub mod fake_github;
 pub mod gate;
 pub mod process;
 pub mod registry;
+pub mod secrets;
 pub mod store;

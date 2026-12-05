@@ -36,18 +36,41 @@ use sha2::Digest as _;
 use tokio::sync::{Notify, oneshot};
 use tower::ServiceExt;
 
-pub const TOKEN: &str = "good-token";
-
-/// The URL the router is told it is reached at; links start with it.
+/// The URL the router is reached at (the config's `public_url`): links
+/// start with it, and it is the issuer and audience of its tokens.
 pub const BASE: &str = "http://sandcastle.test:8080";
+
+/// The harness's signing key.
+pub const KEY: &[u8] = b"the harness's own signing key 32";
+
+/// A token of the instance for `sub` with the audience `aud`, expiring at
+/// `exp` (seconds since the epoch), signed with `key`.
+pub fn token_for(key: &[u8], sub: &str, aud: &str, exp: u64) -> String {
+    let claims = json!({"iss": BASE, "aud": aud, "sub": sub, "iat": 0, "exp": exp});
+    let key = jsonwebtoken::EncodingKey::from_secret(key).unwrap();
+    jsonwebtoken::encode(&jsonwebtoken::Header::default(), &claims, &key).unwrap()
+}
+
+/// The bearer of `demo-agent` the tool calls send: signed with [`KEY`] and
+/// valid as long as any test's clock runs.
+pub static TOKEN: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| token_for(KEY, "demo-agent", BASE, 4_000_000_000));
+
+/// The GitHub tokens the GitHub double knows, and the account each names:
+/// two allowed accounts and one outside `allow`.
+pub const GITHUB_USERS: [(&str, &str); 3] = [
+    ("gho_demo_agent_secret", "demo-agent"),
+    ("gho_second_agent_secret", "second-agent"),
+    ("gho_outsider_secret", "outsider"),
+];
 
 /// The config of instance `{instance}`: two services, a TTL of 2m, an
 /// expiry check every 30s and a limit of 3 live stagings, as on the stand.
 pub const CONFIG: &str = r#"
 version: 1
 cloud: {adapter: local, local: {instance: {instance}, data: /nonexistent}}
-allow: [demo-agent]
-tokens: {demo-agent: good-token, someone-else: other-token}
+public_url: "http://sandcastle.test:8080/"
+allow: [demo-agent, second-agent]
 github: {url: "http://127.0.0.1:1"}
 env: {TF_VAR_instance: {instance}, TF_VAR_host: localhost}
 stack: {repo: demo/infra, path: stack}
@@ -96,6 +119,10 @@ pub struct FakeGitHub {
     pub fetch_fails: Mutex<Option<String>>,
     /// Every call made, answered or failed.
     pub calls: Mutex<usize>,
+    /// The tokens `GET /user` answers for, and their accounts.
+    pub users: BTreeMap<String, String>,
+    /// The tokens `GET /user` was asked about.
+    pub asked: Mutex<Vec<String>>,
 }
 
 /// A source tree: path → contents and exec bit.
@@ -226,6 +253,16 @@ impl GitHub for FakeGitHub {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode))?;
         }
         Ok(())
+    }
+
+    /// The account of a known token; GitHub refuses any other (401).
+    async fn user(&self, token: &str) -> anyhow::Result<Option<String>> {
+        *self.calls.lock().unwrap() += 1;
+        self.asked.lock().unwrap().push(token.into());
+        if let Some(message) = self.down.lock().unwrap().clone() {
+            anyhow::bail!(message);
+        }
+        Ok(self.users.get(token).cloned())
     }
 }
 
@@ -2101,6 +2138,10 @@ impl Harness {
         let gates = Arc::new(Gates::default());
         let github = Arc::new(FakeGitHub {
             gates: gates.clone(),
+            users: GITHUB_USERS
+                .iter()
+                .map(|(token, login)| (token.to_string(), login.to_string()))
+                .collect(),
             ..Default::default()
         });
         for (repo, branch) in [
@@ -2172,7 +2213,7 @@ impl Harness {
         });
         Self {
             instance: instance.into(),
-            router: sandcastle_server::router(ops.clone(), BASE),
+            router: sandcastle_server::router(ops.clone(), KEY),
             ops,
             builder,
             registry,
@@ -2334,7 +2375,25 @@ impl Harness {
     pub fn restart(&mut self) {
         self.executor.kill(&self.ops.me);
         self.ops = Arc::new(self.new_ops());
-        self.router = sandcastle_server::router(self.ops.clone(), BASE);
+        self.router = sandcastle_server::router(self.ops.clone(), KEY);
+    }
+
+    /// The router of a `serve` on the same Store, GitHub, Executor and clock
+    /// with the config `config` (`{instance}` replaced) and the key `key`.
+    pub fn router_with(&self, config: &str, key: &[u8]) -> Router {
+        let config = Config::from_yaml(&config.replace("{instance}", &self.instance)).unwrap();
+        let ops = Ops::new(
+            Arc::new(config),
+            self.store.clone(),
+            self.github.clone(),
+            self.executor.clone(),
+            self.images.clone(),
+            self.builder.clone(),
+            self.registry.clone(),
+            self.clock.clone(),
+            self.executor.process(),
+        );
+        sandcastle_server::router(Arc::new(ops), key)
     }
 
     /// Another `serve` (or `sandcastle reconcile`) on the same Store, GitHub,
@@ -2494,8 +2553,18 @@ pub async fn send(router: Router, request: Request<Body>) -> (u16, String) {
 /// A tool call over MCP on `router`, for a task of its own: `Ok(structured
 /// result)` or `Err(error text)`.
 pub async fn call(router: Router, tool: &str, arguments: Value) -> Result<Value, String> {
+    call_as(router, &TOKEN, tool, arguments).await
+}
+
+/// A tool call over MCP on `router` with the bearer `token`.
+pub async fn call_as(
+    router: Router,
+    token: &str,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, String> {
     let params = json!({"name": tool, "arguments": arguments});
-    let (status, body) = send(router, mcp(Some(TOKEN), "tools/call", params)).await;
+    let (status, body) = send(router, mcp(Some(token), "tools/call", params)).await;
     assert_eq!(status, 200, "{body}");
     let result = &rpc_result(&body)["result"];
     let text = result["content"][0]["text"].as_str().unwrap_or_default();

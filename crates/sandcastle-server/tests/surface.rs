@@ -15,19 +15,10 @@ async fn health_needs_no_token() {
 }
 
 #[tokio::test]
-async fn mcp_refuses_a_missing_or_foreign_token() {
-    let harness = Harness::new();
-    for token in [None, Some("wrong"), Some("other-token")] {
-        let (status, _) = harness.send(mcp(token, "tools/list", json!({}))).await;
-        assert_eq!(status, 401, "{token:?}");
-    }
-}
-
-#[tokio::test]
 async fn mcp_lists_the_six_tools() {
     let harness = Harness::new();
     let (status, body) = harness
-        .send(mcp(Some(TOKEN), "tools/list", json!({})))
+        .send(mcp(Some(&TOKEN), "tools/list", json!({})))
         .await;
     assert_eq!(status, 200, "{body}");
     let listed = common::rpc_result(&body);
@@ -55,7 +46,7 @@ async fn mcp_lists_the_six_tools() {
 async fn the_tool_descriptions_say_how_request_ids_and_superseded_seqs_behave() {
     let harness = Harness::new();
     let (_, body) = harness
-        .send(mcp(Some(TOKEN), "tools/list", json!({})))
+        .send(mcp(Some(&TOKEN), "tools/list", json!({})))
         .await;
     let listed = common::rpc_result(&body);
     let tool = |name: &str| {

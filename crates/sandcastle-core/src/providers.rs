@@ -31,6 +31,10 @@ pub trait GitHub: Send + Sync {
     async fn resolve(&self, repo: &str, reference: &str) -> Result<Option<String>>;
     /// Writes the tree of `repo` at `sha` into the empty directory `dest`.
     async fn fetch(&self, repo: &str, sha: &str, dest: &std::path::Path) -> Result<()>;
+    /// The login of the account the GitHub token `token` names (`GET
+    /// /user`); `None` when GitHub refuses the token. The token goes only
+    /// into the request to GitHub: never into an error or a log.
+    async fn user(&self, token: &str) -> Result<Option<String>>;
 }
 
 /// Starts `converge` executions and tells whether one still lives.

@@ -137,3 +137,20 @@ async fn resolves_refs_and_fetches_trees_at_a_sha() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn user_names_the_account_of_each_demo_token_and_reports_a_refusal() {
+    use sandcastle_local::fake_github::USERS;
+    let github = fake().await;
+    for (login, token) in USERS {
+        assert_eq!(github.user(token).await.unwrap().as_deref(), Some(login));
+    }
+    assert_eq!(github.user("gho_not_a_demo_token").await.unwrap(), None);
+    // a GitHub that does not answer is an error, which never names the token
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let gone = HttpGitHub::new(&format!("http://{}", listener.local_addr().unwrap()));
+    drop(listener);
+    let error = format!("{:#}", gone.user(USERS[0].1).await.unwrap_err());
+    assert!(error.contains("/user"), "{error}");
+    assert!(!error.contains(USERS[0].1), "{error}");
+}

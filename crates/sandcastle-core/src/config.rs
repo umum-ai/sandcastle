@@ -11,12 +11,12 @@ pub struct Config {
     pub cloud: Cloud,
     #[serde(default)]
     pub iac: Option<Iac>,
-    /// GitHub accounts that may call the instance.
+    /// The instance's public URL (no trailing `/`): the issuer and audience
+    /// of its access tokens, and the prefix of the links it answers.
+    #[serde(deserialize_with = "url")]
+    pub public_url: String,
+    /// GitHub accounts that may call the instance, checked on every call.
     pub allow: Vec<String>,
-    /// Local only: the bearer token of each account (account → token). Only a
-    /// token of an account in `allow` is accepted.
-    #[serde(default)]
-    pub tokens: BTreeMap<String, String>,
     pub github: GitHub,
     #[serde(default)]
     pub repos: Vec<String>,
@@ -83,6 +83,16 @@ fn duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
         Ok(d) => Ok(d),
         Err(e) => Err(serde::de::Error::custom(format!("duration {text:?}: {e}"))),
     }
+}
+
+fn url<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = String::deserialize(d)?;
+    if !(text.starts_with("http://") || text.starts_with("https://")) {
+        return Err(serde::de::Error::custom(format!(
+            "public_url {text:?}: an http:// or https:// URL"
+        )));
+    }
+    Ok(text.trim_end_matches('/').into())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -238,27 +248,22 @@ impl Config {
         }
         Ok(config)
     }
-
-    /// The account the token belongs to, if that account is allowed.
-    pub fn account_for_token(&self, token: &str) -> Option<&str> {
-        self.tokens
-            .iter()
-            .find(|(account, t)| {
-                constant_time_eq(t.as_bytes(), token.as_bytes()) && self.allow.contains(account)
-            })
-            .map(|(account, _)| account.as_str())
-    }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const MINIMAL: &str = "version: 1\ncloud: {adapter: local}\nallow: []\ngithub: {url: x}\nstack: {repo: a/b, path: s}\nservices: {}\n";
+    const MINIMAL: &str = "version: 1\ncloud: {adapter: local}\npublic_url: http://x/\nallow: []\ngithub: {url: x}\nstack: {repo: a/b, path: s}\nservices: {}\n";
+
+    #[test]
+    fn the_public_url_is_an_http_url_kept_without_its_trailing_slash() {
+        assert_eq!(Config::from_yaml(MINIMAL).unwrap().public_url, "http://x");
+        for bad in ["public_url: x\n", "public_url: ftp://x\n", ""] {
+            let text = MINIMAL.replace("public_url: http://x/\n", bad);
+            assert!(Config::from_yaml(&text).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn limits_default_to_72h_5m_and_6_stagings() {

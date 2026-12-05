@@ -1,6 +1,7 @@
 //! The GitHub client: the repository contents sandcastle reads over the REST
-//! API (default branch, ref → SHA, the tree at a SHA). This milestone talks
-//! to the fake GitHub of the local stack, over plain HTTP and without a token.
+//! API (default branch, ref → SHA, the tree at a SHA), and the account a
+//! caller's GitHub token names. This milestone talks to the fake GitHub of
+//! the local stack, over plain HTTP; only `user` sends a token.
 
 use std::path::{Component, Path};
 
@@ -89,6 +90,29 @@ impl GitHub for HttpGitHub {
         }
         let bytes = response.bytes().await?;
         unpack(&bytes, dest).with_context(|| format!("unpacking {repo}@{sha}"))
+    }
+
+    async fn user(&self, token: &str) -> anyhow::Result<Option<String>> {
+        let url = format!("{}/user", self.base);
+        // The errors name the URL and the status, never the token or GitHub's body.
+        let response = self
+            .client
+            .get(&url)
+            .bearer_auth(token)
+            .header("accept", "application/vnd.github+json")
+            .header("user-agent", "sandcastle")
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED => Ok(None),
+            status if status.is_success() => {
+                let value: Value = serde_json::from_slice(&response.bytes().await?)?;
+                let login = value["login"].as_str().context("a user without login")?;
+                Ok(Some(login.into()))
+            }
+            status => bail!("GET {url}: {status}"),
+        }
     }
 }
 

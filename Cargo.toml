@@ -22,6 +22,8 @@ clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 getrandom = "0.4"
 http-body-util = "0.1"
+# HS256 over the aws-lc-rs that rustls already brings.
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 libc = "0.2"
 rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = "1"

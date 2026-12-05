@@ -1,26 +1,26 @@
-//! The ways in: `/v1/health`, the MCP server at `/mcp` behind its bearer
-//! token check, and the full outputs of tool runs at their capability links
-//! `/logs/<name>/<seq>/<id>` (PRD §11.2, local adapter).
+//! The ways in: `/v1/health`, the MCP server at `/mcp` behind the check of
+//! Sandcastle's own access tokens, the token exchange at `/oauth/token` and
+//! its discovery documents under `/.well-known/`, and the full outputs of
+//! tool runs at their capability links `/logs/<name>/<seq>/<id>` (PRD §11.2,
+//! local adapter).
 
+pub mod auth;
 mod mcp;
 
 use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{Path, Request, State},
-    http::{
-        StatusCode,
-        header::{AUTHORIZATION, CONTENT_TYPE},
-    },
-    middleware::{self, Next},
+    extract::{Path, State},
+    http::{StatusCode, header::CONTENT_TYPE},
+    middleware,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-use sandcastle_core::{config::Config, ops::Ops};
+use sandcastle_core::ops::Ops;
 
 pub use mcp::{
     CreateStaging, DestroyStaging, GetStaging, GetStagingLogs, Stagings, Tools, WaitStaging,
@@ -46,11 +46,11 @@ pub async fn reconcile(ops: &Ops) -> Vec<String> {
     done
 }
 
-/// The axum router of `serve`; `base` is the URL it is reached at (no
-/// trailing `/`), which prefixes the links it answers.
-pub fn router(ops: Arc<Ops>, base: &str) -> Router {
-    let config = ops.config.clone();
-    let tools = Tools::new(ops.clone(), base);
+/// The axum router of `serve`: it is reached at the config's `public_url`,
+/// which prefixes the links it answers, and signs its tokens with `key`.
+pub fn router(ops: Arc<Ops>, key: &[u8]) -> Router {
+    let auth = auth::Auth::new(ops.clone(), key);
+    let tools = Tools::new(ops.clone(), &ops.config.public_url);
     let mcp: StreamableHttpService<Tools, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Default::default(),
@@ -58,7 +58,20 @@ pub fn router(ops: Arc<Ops>, base: &str) -> Router {
     );
     Router::new()
         .route_service("/mcp", mcp)
-        .route_layer(middleware::from_fn_with_state(config, require_token))
+        .route_layer(middleware::from_fn_with_state(
+            auth.clone(),
+            auth::require_token,
+        ))
+        .route("/oauth/token", post(auth::token))
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(auth::protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(auth::authorization_server),
+        )
+        .with_state(auth)
         .route("/v1/health", get(health))
         .route("/logs/{name}/{seq}/{id}", get(output).with_state(ops))
 }
@@ -78,26 +91,4 @@ async fn output(
 
 async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({"status": "ok"}))
-}
-
-/// Only the token of an allowed account from the instance config passes.
-async fn require_token(
-    State(config): State<Arc<Config>>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let account = request
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .and_then(|token| config.account_for_token(token))
-        .map(str::to_owned);
-    match account {
-        Some(account) => {
-            request.extensions_mut().insert(Account(account));
-            next.run(request).await
-        }
-        None => StatusCode::UNAUTHORIZED.into_response(),
-    }
 }

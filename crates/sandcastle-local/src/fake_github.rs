@@ -14,6 +14,10 @@
 //!   gzipped tar of the tree under the top directory `{owner}-{repo}-{sha7}/`,
 //!   or 404 for a ref that does not resolve
 //!
+//! - `GET /user` with `Authorization: Bearer <token>` (or `token <token>`)
+//!   → `{login, id, type}` of the demo account [`USERS`] gives that token;
+//!   any other token, or none, → 401 `{message: "Bad credentials"}`
+//!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
 //! A file's exec bit is kept: in its commit's SHA and in the tarball's mode.
@@ -42,6 +46,13 @@ use serde_json::json;
 use sha1::{Digest, Sha1};
 
 pub const DEFAULT_BRANCH: &str = "main";
+
+/// The demo accounts and their GitHub tokens: `demo-agent` is the one the
+/// stand allows, `demo-outsider` one it does not (`stack-lib.sh` prints both).
+pub const USERS: [(&str, &str); 2] = [
+    ("demo-agent", "gho_fake_demo_agent_0123456789abcdef"),
+    ("demo-outsider", "gho_fake_demo_outsider_0123456789abc"),
+];
 
 #[derive(Debug, Default)]
 pub struct Repos {
@@ -208,7 +219,28 @@ pub fn router(repos: Repos) -> Router {
             "/codeload/{owner}/{repo}/legacy.tar.gz/{reference}",
             get(download),
         )
+        .route("/user", get(user))
         .with_state(Arc::new(repos))
+}
+
+async fn user(headers: header::HeaderMap) -> Response {
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or(v.strip_prefix("token ")));
+    match (1..)
+        .zip(USERS)
+        .find(|(_, (_, token))| Some(*token) == presented)
+    {
+        Some((id, (login, _))) => {
+            Json(json!({"login": login, "id": id, "type": "User"})).into_response()
+        }
+        None => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"message": "Bad credentials"})),
+        )
+            .into_response(),
+    }
 }
 
 type Repo = UrlPath<(String, String)>;
@@ -338,6 +370,44 @@ mod tests {
                 .to_bytes()
                 .to_vec(),
         )
+    }
+
+    #[tokio::test]
+    async fn user_names_the_demo_account_of_a_token_and_refuses_any_other() {
+        let user = |auth: Option<String>| async move {
+            let mut request = axum::http::Request::get("/user");
+            if let Some(auth) = auth {
+                request = request.header(header::AUTHORIZATION, auth);
+            }
+            let response = router(demo())
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            )
+        };
+        for (login, token) in USERS {
+            for scheme in ["Bearer", "token"] {
+                let (status, body) = user(Some(format!("{scheme} {token}"))).await;
+                assert_eq!(
+                    (status, body["login"].as_str()),
+                    (StatusCode::OK, Some(login))
+                );
+            }
+        }
+        for auth in [
+            Some("Bearer gho_unknown".into()),
+            Some(USERS[0].1.into()),
+            None,
+        ] {
+            let (status, body) = user(auth.clone()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{auth:?}");
+            assert_eq!(body["message"], "Bad credentials");
+        }
     }
 
     async fn redirect(path: &str) -> (StatusCode, String) {
