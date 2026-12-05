@@ -105,7 +105,7 @@ async fn a_dead_execution_s_lock_is_released_at_its_generation_and_the_same_bund
     let lock = h.iac.locks.lock().unwrap()["demo"].clone();
     assert_eq!(lock.holder, dead);
     let pending = h.iac.applies.lock().unwrap()[0].request.clone();
-    assert_eq!(journal(&h, "demo")["attempt"], json!(dead));
+    assert_eq!(journal(&h, "demo")["pending"]["execution"], json!(dead));
     pass(&h).await;
     let result = h.run("demo", 1).await;
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);

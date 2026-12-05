@@ -7,8 +7,6 @@ use std::time::Duration;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::providers::StackInputs;
-
 /// The longest a `wait` may block (PRD §6.1).
 pub const MAX_WAIT_SECONDS: u64 = 15 * 60;
 
@@ -145,21 +143,25 @@ pub struct Journal {
     /// The expiry check queued the current create's automatic `down`; it
     /// queues one per create.
     pub expired: bool,
-    /// What the IaC state may have been written from, oldest first: each
-    /// apply's bundle is added before it runs, and one that succeeds is left
-    /// alone, since its state then holds only what it manages. A destroy runs
-    /// from the newest and falls back to older ones while the state is not
-    /// empty (an update whose new stack fails `init` touched nothing), never
-    /// from the current branches.
-    pub applied: Vec<AppliedFrom>,
+    /// The bundles (`bundles/<digest>`, PRD §9.4) whose apply may have
+    /// written the IaC state, oldest first: each apply's bundle is added
+    /// before it runs, and one that succeeds leaves only itself, since the
+    /// state then holds only what it manages. A destroy runs from the newest
+    /// and falls back to older ones while the state is not empty (an update
+    /// whose new stack fails `init` touched nothing); one that empties the
+    /// state leaves none.
+    pub bundles: Vec<String>,
+    /// The bundle of the last apply that succeeded.
+    pub good: Option<String>,
     /// The lease of the staging's one execution (PRD §7.2): claimed when an
     /// execution is launched, taken by it, released in the write of the
     /// terminal status.
     pub lease: Option<Lease>,
-    /// The execution whose apply attempt runs: set with the pending bundle
-    /// before the apply, cleared when it ends. A dead one's attempt left
-    /// here owns the state lock it left.
-    pub attempt: Option<String>,
+    /// The apply attempt that runs: set with its pending bundle before the
+    /// apply, cleared when it ends. A dead one's attempt left here owns the
+    /// state lock it left, and the next execution of its seq applies its
+    /// bundle again.
+    pub pending: Option<Pending>,
     /// The seqs admitted while they were still converging: each was
     /// superseded by the seq after it and never ends otherwise.
     pub superseded: BTreeSet<u64>,
@@ -200,12 +202,13 @@ pub enum Op {
     Down,
 }
 
+/// An apply attempt: the bundle it applies, the seq it converges and the
+/// execution that runs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppliedFrom {
-    pub stack: StackPin,
-    pub inputs: StackInputs,
-    /// The environment the IaC runner was given (the config's `env`).
-    pub env: BTreeMap<String, String>,
+pub struct Pending {
+    pub bundle: String,
+    pub seq: u64,
+    pub execution: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

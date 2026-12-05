@@ -56,6 +56,12 @@ fn up(steps: &[&str]) -> Vec<String> {
                 "image web".into(),
                 "ended build".into(),
             ],
+            // the apply and the destroy name the bundle they run
+            "apply" | "destroy" => vec![
+                format!("started {s}"),
+                format!("{s}_bundle"),
+                format!("ended {s}"),
+            ],
             s => vec![format!("started {s}"), format!("ended {s}")],
         })
         .collect();
@@ -115,14 +121,14 @@ async fn a_failed_run_logs_its_failure_with_excerpt_and_links() {
     let mut expected = up(&["resolve", "build", "apply"]);
     expected.extend(["failed apply".into(), "finished failed".into()]);
     assert_eq!(steps(&logs), expected);
-    let failed = &logs["events"][9];
+    let failed = &logs["events"][10];
     let result = block(h.get("demo").await.unwrap());
     let error = result.error.unwrap();
     assert_eq!(failed["message"], error.message);
     assert_eq!(failed["excerpt"], error.excerpt);
     assert_eq!(failed["links"], json!(error.links));
     // the failing run's link is on the step's end too
-    assert_eq!(logs["events"][8]["links"], json!(error.links));
+    assert_eq!(logs["events"][9]["links"], json!(error.links));
 }
 
 #[tokio::test]
@@ -176,7 +182,7 @@ async fn a_destroy_run_is_read_after_the_destroy_and_the_up_seq_stays() {
     let mut expected = up(&["destroy"]);
     expected.push("finished destroyed".into());
     assert_eq!(steps(&logs), expected);
-    assert_eq!(logs["events"][2]["links"].as_array().unwrap().len(), 1);
+    assert_eq!(logs["events"][3]["links"].as_array().unwrap().len(), 1);
     let first = h.logs("demo", 1).await.unwrap();
     assert_eq!(steps(&first).last().unwrap(), "finished ready");
 }

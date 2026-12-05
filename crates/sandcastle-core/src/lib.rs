@@ -3,6 +3,7 @@
 //! clock. Adapters implement the traits.
 
 pub mod builds;
+pub mod bundles;
 pub mod clock;
 pub mod config;
 pub mod events;

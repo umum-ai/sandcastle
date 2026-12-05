@@ -707,11 +707,14 @@ impl FakeDocker {
     }
 }
 
-/// What an apply or a destroy saw: the request and the root module it was given.
+/// What an apply or a destroy saw: the request, the root module it was
+/// given (`main.tf`) and every file of the module's directory (bytes and
+/// exec bit, by path).
 #[derive(Debug, Clone)]
 pub struct Applied {
     pub request: ApplyRequest,
     pub module: String,
+    pub files: BTreeMap<String, (Vec<u8>, bool)>,
 }
 
 /// The IaC runner on the local backend, running the demo stack against the
@@ -738,6 +741,13 @@ pub struct Applied {
 /// a newer generation (by its holder) and releases nothing. A container
 /// that runs under a service's name but is not in the state fails the apply
 /// with the Docker provider's name conflict, after the services before it.
+///
+/// The executables: each run names the one it runs (`binary`), as a
+/// launcher runs it; `versions` holds what each executable on the machine
+/// reports (`tofu` 1.13.11 at first), and one not in it fails to start, as
+/// a missing file does. `invoked` records every executable run, in order
+/// (a state listing runs only where a state file exists, as `tofu state
+/// list` is skipped then).
 pub struct FakeIac {
     clock: Arc<ManualClock>,
     gates: Arc<Gates>,
@@ -755,6 +765,8 @@ pub struct FakeIac {
     pub locks: Mutex<BTreeMap<String, StateLock>>,
     generations: Mutex<u64>,
     pub relock: Mutex<bool>,
+    pub versions: Mutex<BTreeMap<String, String>>,
+    pub invoked: Mutex<Vec<String>>,
 }
 
 fn tool_failed(message: &str, output: String) -> anyhow::Error {
@@ -801,10 +813,38 @@ impl FakeIac {
     }
 
     fn saw(request: &ApplyRequest) -> anyhow::Result<Applied> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut files = BTreeMap::new();
+        for entry in std::fs::read_dir(&request.dir)? {
+            let entry = entry?;
+            let exec = entry.metadata()?.permissions().mode() & 0o111 != 0;
+            let name = entry.file_name().into_string().unwrap();
+            files.insert(name, (std::fs::read(entry.path())?, exec));
+        }
         Ok(Applied {
             request: request.clone(),
             module: std::fs::read_to_string(request.dir.join("main.tf"))?,
+            files,
         })
+    }
+
+    /// Starts the executable `binary`, as a launcher does: recorded, and an
+    /// error when the machine has none of that name. Returns its version.
+    fn invoke(&self, binary: &str) -> anyhow::Result<String> {
+        self.invoked.lock().unwrap().push(binary.into());
+        let version = self.versions.lock().unwrap().get(binary).cloned();
+        version.ok_or_else(|| {
+            anyhow::anyhow!("spawning {binary}: No such file or directory (os error 2)")
+        })
+    }
+
+    /// The addresses the state of `name` holds, one per line of its file.
+    pub fn addresses(&self, name: &str) -> anyhow::Result<Vec<String>> {
+        match std::fs::read_to_string(self.file(name)) {
+            Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Writes the lock of `name` for `holder` at the next generation.
@@ -845,6 +885,7 @@ impl FakeIac {
         request: &ApplyRequest,
     ) -> anyhow::Result<Logged<StackOutput>> {
         self.gates.pass("apply", &request.inputs.name).await;
+        self.invoke(&request.binary)?;
         let saw = Self::saw(request)?;
         self.applies.lock().unwrap().push(saw.clone());
         self.init(&saw)?;
@@ -858,7 +899,7 @@ impl FakeIac {
         self.clock.advance(Duration::from_secs(7));
         let inputs = &request.inputs;
         let instance = &request.env["TF_VAR_instance"];
-        let mut state = self.state(&inputs.name).await?;
+        let mut state = self.addresses(&inputs.name)?;
         let mut output = StackOutput::default();
         let mut log = String::from("Initializing provider plugins...\n");
         let mut add = |state: &mut Vec<String>, address: String| -> anyhow::Result<()> {
@@ -918,6 +959,7 @@ impl FakeIac {
     /// The destroy, run by the execution `holder`.
     async fn destroy_as(&self, holder: &str, request: &ApplyRequest) -> anyhow::Result<String> {
         self.gates.pass("destroy", &request.inputs.name).await;
+        self.invoke(&request.binary)?;
         let saw = Self::saw(request)?;
         self.destroys.lock().unwrap().push(saw.clone());
         self.init(&saw)?;
@@ -929,7 +971,7 @@ impl FakeIac {
 
     async fn locked_destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
         let mut log = String::new();
-        for address in self.state(&request.inputs.name).await? {
+        for address in self.addresses(&request.inputs.name)? {
             if let Some(svc) = address.strip_prefix("docker_container.") {
                 self.docker.remove(&Self::container(request, svc));
                 log.push_str(&format!("{address}: Destruction complete\n"));
@@ -983,35 +1025,19 @@ impl IacRunner for IacAs {
         self.iac.destroy_as(&self.holder, request).await
     }
 
-    async fn state(&self, name: &str) -> anyhow::Result<Vec<String>> {
-        self.iac.state(name).await
-    }
-
-    async fn remove_state(&self, name: &str) -> anyhow::Result<()> {
-        self.iac.remove_state(name).await
-    }
-}
-
-#[async_trait]
-impl IacRunner for FakeIac {
-    async fn apply(&self, _: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
-        unreachable!("an execution runs the IaC as itself: IacAs")
-    }
-
-    async fn destroy(&self, _: &ApplyRequest) -> anyhow::Result<String> {
-        unreachable!("an execution runs the IaC as itself: IacAs")
-    }
-
-    async fn state(&self, name: &str) -> anyhow::Result<Vec<String>> {
-        match std::fs::read_to_string(self.file(name)) {
-            Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
+    async fn state(&self, name: &str, binary: &str) -> anyhow::Result<Vec<String>> {
+        if self.iac.file(name).exists() {
+            self.iac.invoke(binary)?;
         }
+        self.iac.addresses(name)
+    }
+
+    async fn version(&self, binary: &str) -> anyhow::Result<String> {
+        self.iac.invoke(binary)
     }
 
     async fn remove_state(&self, name: &str) -> anyhow::Result<()> {
-        match std::fs::remove_file(self.file(name)) {
+        match std::fs::remove_file(self.iac.file(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
@@ -1256,6 +1282,8 @@ impl Harness {
                 locks: Default::default(),
                 generations: Default::default(),
                 relock: Default::default(),
+                versions: Mutex::new(BTreeMap::from([("tofu".into(), "1.13.11".into())])),
+                invoked: Default::default(),
             }),
             targets,
             docker,

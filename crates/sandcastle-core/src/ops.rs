@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     builds::{self, Entry},
+    bundles::{self, Bundle, IacBinary},
     clock::Clock,
     config::Config,
     events::{self, Event, Found as AttemptFound, StagingLogs, What},
@@ -26,9 +27,9 @@ use crate::{
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     staging::{
-        AppliedFrom, BuildRef, DestroyHandle, Handle, ImageBuild, JOURNALS, Journal, Lease, Live,
-        MAX_WAIT_SECONDS, Op, Pinned, RESULT_VERSION, ResultBlock, StackPin, StagingError, Status,
-        journal_key, rfc3339, valid_name,
+        BuildRef, DestroyHandle, Handle, ImageBuild, JOURNALS, Journal, Lease, Live,
+        MAX_WAIT_SECONDS, Op, Pending, Pinned, RESULT_VERSION, ResultBlock, StackPin, StagingError,
+        Status, journal_key, rfc3339, valid_name,
     },
     store::{Store, StoreError},
 };
@@ -700,9 +701,10 @@ impl Ops {
                 stack: stack.clone(),
                 expires,
                 expired: false,
-                applied: Vec::new(),
+                bundles: Vec::new(),
+                good: None,
                 lease: None,
-                attempt: None,
+                pending: None,
                 superseded: BTreeSet::new(),
                 receipts: BTreeMap::new(),
             };
@@ -712,9 +714,10 @@ impl Ops {
                     journal.result.seq = prior.result.seq;
                     journal.result.status = prior.result.status;
                     journal.result.urls = prior.result.urls;
-                    journal.applied = prior.applied;
+                    journal.bundles = prior.bundles;
+                    journal.good = prior.good;
                     journal.lease = prior.lease;
-                    journal.attempt = prior.attempt;
+                    journal.pending = prior.pending;
                     journal.superseded = prior.superseded;
                     journal.receipts = prior.receipts;
                 }
@@ -725,7 +728,7 @@ impl Ops {
                     if let Some((_, prior)) = prior {
                         journal.result.seq = prior.result.seq;
                         journal.lease = prior.lease;
-                        journal.attempt = prior.attempt;
+                        journal.pending = prior.pending;
                         journal.superseded = prior.superseded;
                         journal.receipts = prior.receipts;
                     }
@@ -1728,8 +1731,21 @@ impl Run<'_> {
     }
 
     async fn up(&self) -> Result<(), Stop> {
-        let images = self.step("build", None, self.build()).await?;
-        self.check()?;
+        // A dead execution of this seq left the apply of its pending bundle
+        // unfinished: that bundle is applied again, with the images it pins,
+        // and its builds stay as that execution recorded them.
+        let replay = self
+            .journal
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.seq == self.seq() && p.execution != self.c.execution);
+        let images = if replay {
+            None
+        } else {
+            let images = self.step("build", None, self.build()).await?;
+            self.check()?;
+            Some(images)
+        };
         let output = self.step("apply", None, self.apply(images)).await?;
         self.check()?;
         for job in &output.migrate {
@@ -1974,55 +1990,124 @@ impl Run<'_> {
         })
     }
 
-    /// Applies the stack and records its URLs, which stay when a later step
-    /// fails.
-    async fn apply(&self, images: BTreeMap<String, String>) -> anyhow::Result<StackOutput> {
+    /// The IaC executable the config names.
+    fn configured_binary(&self) -> String {
+        let iac = self.c.config.iac.as_ref();
+        iac.map_or("tofu", |i| i.binary.as_str()).to_owned()
+    }
+
+    /// The bundle of a new apply (PRD §9.4): the stack fetched at its
+    /// recorded SHA into `root`, the inputs, the config's IaC environment and
+    /// executable with the version it reports.
+    async fn bundle(
+        &self,
+        images: BTreeMap<String, String>,
+        root: &Path,
+    ) -> anyhow::Result<Bundle> {
         let journal = &self.journal;
         let stack = &journal.stack;
-        let root = self.work.join("stack");
-        self.fetch(&stack.repo, &stack.sha, &root).await?;
+        self.fetch(&stack.repo, &stack.sha, root).await?;
+        let binary = self.configured_binary();
+        let version = self.c.iac.version(&binary).await?;
         let refs = journal
             .result
             .composition
             .iter()
             .map(|(svc, pinned)| (svc.clone(), pinned.sha.clone()))
             .collect();
-        let request = ApplyRequest {
-            dir: root.join(&stack.path),
-            inputs: StackInputs {
-                name: journal.result.name.clone(),
-                images,
-                assets: BTreeMap::new(),
-                refs,
-            },
-            env: self.c.config.env.clone(),
+        let inputs = StackInputs {
+            name: journal.result.name.clone(),
+            images,
+            assets: BTreeMap::new(),
+            refs,
         };
-        let applied = AppliedFrom {
-            stack: stack.clone(),
-            inputs: request.inputs.clone(),
-            env: request.env.clone(),
+        let env = self.c.config.env.clone();
+        Bundle::of(
+            root,
+            &stack.path,
+            inputs,
+            env,
+            IacBinary { binary, version },
+        )
+    }
+
+    /// The executable `bundle` names, once it reports the bundle's version:
+    /// no other executable or version runs it.
+    async fn binary<'b>(&self, digest: &str, bundle: &'b Bundle) -> anyhow::Result<&'b str> {
+        let IacBinary { binary, version } = &bundle.iac;
+        match self.c.iac.version(binary).await {
+            Ok(v) if v == *version => Ok(binary),
+            Ok(v) => anyhow::bail!(
+                "the bundle {digest} runs {binary} at version {version}, and {binary} reports version {v}; no other version is used"
+            ),
+            Err(e) => anyhow::bail!(
+                "the bundle {digest} runs {binary} at version {version}, which is not available here: {e:#}"
+            ),
+        }
+    }
+
+    /// The request that runs `bundle`, its files materialised into this
+    /// run's `stack` directory.
+    fn request(&self, bundle: &Bundle) -> std::io::Result<ApplyRequest> {
+        Ok(ApplyRequest {
+            binary: bundle.iac.binary.clone(),
+            dir: bundle.materialise(&self.work.join("stack"))?,
+            inputs: bundle.inputs.clone(),
+            env: bundle.env.clone(),
+        })
+    }
+
+    /// Applies a bundle and records its URLs, which stay when a later step
+    /// fails: the bundle of `images` (written to the Store first), or with
+    /// none the pending bundle a dead execution of this seq left, which
+    /// needs nothing from GitHub.
+    async fn apply(&self, images: Option<BTreeMap<String, String>>) -> anyhow::Result<StackOutput> {
+        let (store, name) = (&*self.c.store, self.name());
+        let root = self.work.join("stack");
+        let (digest, bundle, replay) = match images {
+            Some(images) => {
+                let bundle = self.bundle(images, &root).await?;
+                (bundles::store(store, &bundle)?, bundle, false)
+            }
+            None => {
+                let pending = self.journal.pending.as_ref().expect("a replay's pending");
+                let bundle = bundles::read(store, &pending.bundle)?;
+                self.binary(&pending.bundle, &bundle).await?;
+                (pending.bundle.clone(), bundle, true)
+            }
         };
+        self.event(What::ApplyBundle {
+            bundle: digest.clone(),
+            replay,
+        })?;
+        let request = self.request(&bundle)?;
         self.unlock().await?;
-        // Recorded before the apply runs, so that a partly applied staging
+        // Referenced before the apply runs, so that a partly applied staging
         // can be destroyed; whatever seq is the latest by then, since it is
         // what the staging has deployed. The earlier bundles stay until this
         // apply succeeds: if it fails before it touches the state, they still
-        // own it. The attempt names this execution until it ends.
-        let me = &self.c.execution;
-        update(&*self.c.store, self.name(), |j| {
-            if j.applied.last() != Some(&applied) {
-                j.applied.push(applied.clone());
+        // own it. The pending attempt names this execution until it ends.
+        let pending = Pending {
+            bundle: digest.clone(),
+            seq: self.seq(),
+            execution: self.c.execution.clone(),
+        };
+        update(store, name, |j| {
+            if j.bundles.last() != Some(&digest) {
+                j.bundles.push(digest.clone());
             }
-            j.attempt = Some(me.clone());
+            j.pending = Some(pending.clone());
         })?;
+        fault!(self.c.faults, "after-pending");
         let ran = during!(self.c.faults, "mid-apply", self.c.iac.apply(&request)).await;
-        update(&*self.c.store, self.name(), |j| j.attempt = None)?;
+        update(store, name, |j| j.pending = None)?;
         let ran = ran?;
         self.keep(&ran.output)?;
         let output = ran.value;
         let seq = self.seq();
-        update(&*self.c.store, self.name(), |j| {
-            j.applied = vec![applied.clone()];
+        update(store, name, |j| {
+            j.bundles = vec![digest.clone()];
+            j.good = Some(digest.clone());
             if j.result.seq == seq {
                 j.result.urls = output.urls.clone();
             }
@@ -2039,7 +2124,7 @@ impl Run<'_> {
         let Some(lock) = state.lock(name).await? else {
             return Ok(());
         };
-        let attempt = read(&*self.c.store, name)?.and_then(|(_, j)| j.attempt);
+        let attempt = read(&*self.c.store, name)?.and_then(|(_, j)| j.pending.map(|p| p.execution));
         let dead = match attempt {
             Some(a) if a == lock.holder && a != self.c.execution => {
                 !self.c.executor.alive(&a).await?
@@ -2167,36 +2252,33 @@ impl Run<'_> {
         }
     }
 
-    /// Destroys what the staging was applied from (the stack at its recorded
-    /// SHA, with the recorded inputs; the newest bundle first, an older one
-    /// while the state still holds resources), then verifies that its state
+    /// Destroys what the staging was applied from, from its bundles in the
+    /// Store (the newest first, an older one while the state still holds
+    /// resources), each with its own files, inputs, IaC environment and
+    /// executable, and nothing from GitHub; then verifies that its state
     /// holds no resource and that no container labelled for it remains. Only
-    /// then it removes its working directories, sources and state. The run
-    /// history (events and full outputs) stays.
+    /// then it removes its working directories and state, and the journal
+    /// references no bundle. The run history (events and full outputs) and
+    /// the bundles stay.
     async fn destroy(&self) -> anyhow::Result<()> {
         let journal = &self.journal;
-        let name = self.name();
-        let iac = &self.c.iac;
+        let (store, name, iac) = (&*self.c.store, self.name(), &self.c.iac);
         self.unlock().await?;
         // The IaC destroy runs only for what its state manages: an apply that
         // failed before writing state (at init, say) left nothing to destroy,
         // and a destroy would fail the same way.
+        let mut binary = self.configured_binary();
         let (mut output, mut attempt, mut kept) = (None, None, None);
-        for applied in journal.applied.iter().rev() {
-            if iac.state(name).await?.is_empty() {
+        for digest in journal.bundles.iter().rev() {
+            let bundle = bundles::read(store, digest)?;
+            binary = self.binary(digest, &bundle).await?.to_owned();
+            if iac.state(name, &binary).await?.is_empty() {
                 break;
             }
-            let root = self.work.join("stack");
-            let request = ApplyRequest {
-                dir: root.join(&applied.stack.path),
-                inputs: applied.inputs.clone(),
-                env: applied.env.clone(),
-            };
-            let run = async {
-                self.fetch(&applied.stack.repo, &applied.stack.sha, &root)
-                    .await?;
-                iac.destroy(&request).await
-            };
+            self.event(What::DestroyBundle {
+                bundle: digest.clone(),
+            })?;
+            let run = async { iac.destroy(&self.request(&bundle)?).await };
             // A failed attempt is reported with what remains after it.
             (output, attempt) = match run.await {
                 Ok(o) => (Some(o), None),
@@ -2214,7 +2296,7 @@ impl Run<'_> {
                 .transpose()?;
         }
         let mut remains = Vec::new();
-        let state = iac.state(name).await?;
+        let state = iac.state(name, &binary).await?;
         if !state.is_empty() {
             remains.push(format!("in the IaC state: {}", state.join(", ")));
         }
@@ -2245,6 +2327,9 @@ impl Run<'_> {
             });
         }
         iac.remove_state(name).await?;
+        update(store, name, |j| {
+            (j.bundles, j.good, j.pending) = (Vec::new(), None, None);
+        })?;
         match std::fs::remove_dir_all(self.c.work.join(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),

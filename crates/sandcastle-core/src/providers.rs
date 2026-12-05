@@ -117,10 +117,13 @@ pub struct StackInputs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyRequest {
-    /// The stack's root module, from the stack repository at the recorded SHA.
+    /// The IaC executable to run: the config's at apply, the bundle's at
+    /// destroy and replay.
+    pub binary: String,
+    /// The stack's root module, materialised from its bundle.
     pub dir: PathBuf,
     pub inputs: StackInputs,
-    /// The config's `env` (PRD §12).
+    /// The config's `env` (PRD §12) at apply; the bundle's at destroy.
     pub env: BTreeMap<String, String>,
 }
 
@@ -153,8 +156,11 @@ pub trait IacRunner: Send + Sync {
     /// returns the IaC run's output.
     async fn destroy(&self, request: &ApplyRequest) -> Result<String>;
     /// The resource addresses the staging's state still holds (none when it
-    /// has no state).
-    async fn state(&self, name: &str) -> Result<Vec<String>>;
+    /// has no state), as the executable `binary` lists them.
+    async fn state(&self, name: &str, binary: &str) -> Result<Vec<String>>;
+    /// The version the executable `binary` reports; an error when it cannot
+    /// run.
+    async fn version(&self, binary: &str) -> Result<String>;
     /// Removes the staging's state.
     async fn remove_state(&self, name: &str) -> Result<()>;
 }

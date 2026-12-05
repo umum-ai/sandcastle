@@ -88,6 +88,12 @@ pub enum What {
         found: Found,
         then: String,
     },
+    /// The apply runs the bundle `bundle` (`bundles/<digest>`); with
+    /// `replay`, the pending bundle a dead execution of this seq left, applied
+    /// again without a build.
+    ApplyBundle { bundle: String, replay: bool },
+    /// The destroy runs from the bundle `bundle`.
+    DestroyBundle { bundle: String },
     /// Step events were dropped here to keep the log within its bound.
     Truncated { dropped: u64 },
 }

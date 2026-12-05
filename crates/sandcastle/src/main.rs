@@ -173,11 +173,6 @@ async fn main() -> anyhow::Result<()> {
                 logs: local.data.join("logs"),
             };
             let instance = local.instance();
-            let iac = local
-                .config
-                .iac
-                .as_ref()
-                .map_or("tofu", |i| i.binary.as_str());
             let converge = Converge {
                 builder: Arc::new(Buildx {
                     launcher: local.launcher.clone(),
@@ -197,7 +192,6 @@ async fn main() -> anyhow::Result<()> {
                 }),
                 iac: Arc::new(Tofu {
                     launcher: local.launcher.clone(),
-                    binary: iac.into(),
                     state_dir: local.data.join("state"),
                     plugin_cache: local.data.join("plugins"),
                 }),

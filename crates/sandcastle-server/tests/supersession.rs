@@ -112,7 +112,12 @@ async fn a_newer_command_during_an_apply_or_a_migration_is_seen_only_after_that_
             assert_eq!(handle["seq"], 2);
             // the step in flight goes on: seq 1 is not ended yet
             assert_eq!(started(&h, "demo", 1).await.last().unwrap(), step);
-            assert_eq!(last_event(&h, "demo", 1).await["event"], "started");
+            let last = if step == "apply" {
+                "apply_bundle"
+            } else {
+                "started"
+            };
+            assert_eq!(last_event(&h, "demo", 1).await["event"], last);
             release.send(()).unwrap();
         };
         let (result, ()) = tokio::join!(run, update);

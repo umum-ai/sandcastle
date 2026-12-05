@@ -83,11 +83,15 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_hist
     let (history, rest): (Vec<&String>, Vec<&String>) = keys
         .iter()
         .partition(|k| k.starts_with("events/") || k.starts_with("logs/"));
-    // the journal, the record of the names holding the staging limit's slots
-    // and the build index, whose images outlive the staging (shared by key)
+    // the journal, the record of the names holding the staging limit's slots,
+    // the build index, whose images outlive the staging (shared by key), and
+    // the bundle, which stays until the sweeper (milestone 8b)
     let (index, rest): (Vec<&String>, Vec<&String>) =
         rest.iter().partition(|k| k.starts_with("builds/"));
     assert_eq!(index.len(), 2);
+    let (bundles, rest): (Vec<&String>, Vec<&String>) =
+        rest.iter().partition(|k| k.starts_with("bundles/"));
+    assert_eq!(bundles.len(), 1);
     assert_eq!(rest, ["journal/demo", "live"]);
     assert!(history.contains(&&"events/demo/1".to_owned()));
     assert!(history.contains(&&"events/demo/2".to_owned()));

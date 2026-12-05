@@ -19,8 +19,6 @@ pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct Tofu {
     pub launcher: Arc<dyn Launcher>,
-    /// `tofu` or a path to it.
-    pub binary: String,
     /// Holds `<name>.tfstate` of each staging.
     pub state_dir: PathBuf,
     /// Providers are downloaded once per instance. Parallel executions share
@@ -34,7 +32,7 @@ pub struct Tofu {
 
 impl Tofu {
     fn cmd(&self, request: &ApplyRequest, args: &[&str]) -> Cmd {
-        let mut cmd = Cmd::new(&self.binary)
+        let mut cmd = Cmd::new(&request.binary)
             .args([format!("-chdir={}", request.dir.display())])
             .args(args.iter().copied());
         cmd.env = request.env.clone();
@@ -120,12 +118,12 @@ impl IacRunner for Tofu {
 
     /// `tofu state list` prints one resource address per line; it reads the
     /// state file alone, so it runs in the state directory, where no module is.
-    async fn state(&self, name: &str) -> anyhow::Result<Vec<String>> {
+    async fn state(&self, name: &str, binary: &str) -> anyhow::Result<Vec<String>> {
         let file = self.state_file(name);
         if !file.exists() {
             return Ok(Vec::new());
         }
-        let mut list = Cmd::new(&self.binary).args([
+        let mut list = Cmd::new(binary).args([
             "state".into(),
             "list".into(),
             "-no-color".into(),
@@ -141,6 +139,23 @@ impl IacRunner for Tofu {
             .filter(|l| !l.is_empty())
             .map(str::to_owned)
             .collect())
+    }
+
+    /// `tofu version -json` prints `{"terraform_version": "1.13.11", ...}`.
+    async fn version(&self, binary: &str) -> anyhow::Result<String> {
+        let mut cmd = Cmd::new(binary).args(["version", "-json"]);
+        cmd.env.insert("TF_IN_AUTOMATION".into(), "1".into());
+        let out = self
+            .launcher
+            .run(&cmd)
+            .await?
+            .check(&format!("{binary} version"))?;
+        let json: Value = serde_json::from_str(&out.stdout)
+            .map_err(|_| anyhow!("{binary} version -json printed no JSON"))?;
+        json["terraform_version"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow!("{binary} version -json printed no terraform_version"))
     }
 
     /// The state file and the backup tofu keeps beside it.
@@ -241,6 +256,8 @@ mod tests {
             }
             let stdout = if cmd.args.iter().any(|a| a == "output") {
                 self.2.unwrap_or(FIXTURE).into()
+            } else if cmd.args.first().is_some_and(|a| a == "version") {
+                r#"{"terraform_version": "1.13.11", "platform": "linux_arm64"}"#.into()
             } else if cmd.args.first().is_some_and(|a| a == "state") {
                 "docker_container.hello\ndocker_container.web\n".into()
             } else {
@@ -296,6 +313,7 @@ mod tests {
 
     fn request() -> ApplyRequest {
         ApplyRequest {
+            binary: "/opt/tofu-a".into(),
             dir: "/work/stack/stack".into(),
             inputs: StackInputs {
                 name: "demo".into(),
@@ -310,7 +328,6 @@ mod tests {
     fn tofu(launcher: Arc<Recorder>, data: &Path) -> Tofu {
         Tofu {
             launcher,
-            binary: "tofu".into(),
             state_dir: data.join("state"),
             plugin_cache: data.join("plugins"),
         }
@@ -322,7 +339,7 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let tofu = tofu(launcher.clone(), data.path());
         // No state file: nothing is listed and tofu does not run.
-        assert!(tofu.state("demo").await.unwrap().is_empty());
+        assert!(tofu.state("demo", "/opt/tofu-a").await.unwrap().is_empty());
         assert!(launcher.0.lock().unwrap().is_empty());
 
         tofu.destroy(&request()).await.unwrap();
@@ -331,7 +348,7 @@ mod tests {
         std::fs::write(tofu.state_dir.join("demo.tfstate.backup"), "{}").unwrap();
         std::fs::write(tofu.state_dir.join("demo-2.tfstate"), "{}").unwrap();
         assert_eq!(
-            tofu.state("demo").await.unwrap(),
+            tofu.state("demo", "/opt/tofu-a").await.unwrap(),
             ["docker_container.hello", "docker_container.web"]
         );
 
@@ -352,6 +369,8 @@ mod tests {
         );
         assert_eq!(destroy.env["TF_VAR_instance"], "epic-a");
         let list = &cmds[2];
+        // every run is of the executable named
+        assert!(cmds.iter().all(|c| c.program == Path::new("/opt/tofu-a")));
         assert_eq!(list.args, ["state", "list", "-no-color", &state_arg]);
         assert_eq!(list.dir.as_deref(), Some(tofu.state_dir.as_path()));
 
@@ -360,6 +379,17 @@ mod tests {
         assert!(!tofu.state_dir.join("demo.tfstate.backup").exists());
         assert!(tofu.state_dir.join("demo-2.tfstate").exists());
         tofu.remove_state("demo").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_version_is_the_one_the_named_executable_reports() {
+        let launcher = Arc::new(Recorder::default());
+        let data = tempfile::tempdir().unwrap();
+        let tofu = tofu(launcher.clone(), data.path());
+        assert_eq!(tofu.version("/opt/tofu-b").await.unwrap(), "1.13.11");
+        let cmds = launcher.0.lock().unwrap();
+        assert_eq!(cmds[0].program, Path::new("/opt/tofu-b"));
+        assert_eq!(cmds[0].args, ["version", "-json"]);
     }
 
     #[tokio::test]
@@ -377,7 +407,7 @@ mod tests {
         assert_eq!(verbs, ["init", "apply", "output"]);
         let state = format!("-state={}", tofu.state_dir.join("demo.tfstate").display());
         for cmd in cmds.iter() {
-            assert_eq!(cmd.program, Path::new("tofu"));
+            assert_eq!(cmd.program, Path::new("/opt/tofu-a"));
             assert_eq!(cmd.args[0], "-chdir=/work/stack/stack");
             assert_eq!(cmd.env["TF_VAR_instance"], "epic-a");
         }
