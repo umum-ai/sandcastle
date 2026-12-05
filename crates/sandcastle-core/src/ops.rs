@@ -329,7 +329,7 @@ impl Ops {
         }
     }
 
-    /// Creates or updates the staging `name` (see [`Ops::admit_up`]) under
+    /// Creates or updates the staging `name` (as `admit_up` does) under
     /// a receipt: the same request id with the same command answers the
     /// first answer again, whatever happened since.
     pub async fn create(
@@ -353,8 +353,8 @@ impl Ops {
         }
     }
 
-    /// Destroys the staging `name` (see [`Ops::admit_down`]) under a
-    /// receipt, as [`Ops::create`] does.
+    /// Destroys the staging `name` (as `admit_down` does) under a
+    /// receipt, as `create` does.
     pub async fn destroy(&self, sender: &Sender<'_>, name: &str) -> Result<DestroyHandle, OpError> {
         let command = Command {
             op: Op::Down,
