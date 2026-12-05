@@ -96,6 +96,11 @@ impl GitHub for HttpGitHub {
 /// (`{owner}-{repo}-{sha7}/`). An entry that would land outside is refused.
 fn unpack(tar_gz: &[u8], dest: &Path) -> anyhow::Result<()> {
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tar_gz));
+    // Files get the time of the fetch, not the header's (a commit's time,
+    // or none): BuildKit's incremental context sync skips a file whose size
+    // and mtime match its cached copy, and would build an older content.
+    // The mode, and so the exec bit, is still applied.
+    archive.set_preserve_mtime(false);
     for entry in archive.entries()? {
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
@@ -124,4 +129,30 @@ fn unpack(tar_gz: &[u8], dest: &Path) -> anyhow::Result<()> {
         entry.unpack(&target)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Write, os::unix::fs::PermissionsExt, time::SystemTime};
+
+    use super::unpack;
+
+    #[test]
+    fn a_file_unpacks_with_the_time_of_the_fetch_and_keeps_its_exec_bit() {
+        let before = SystemTime::now() - std::time::Duration::from_secs(1);
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o755);
+        header.set_mtime(0);
+        tar.append_data(&mut header, "o-r-1234567/run.sh", &b"hi\n"[..])
+            .unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        gz.write_all(&tar.into_inner().unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        unpack(&gz.finish().unwrap(), dir.path()).unwrap();
+        let meta = std::fs::metadata(dir.path().join("run.sh")).unwrap();
+        assert!(meta.modified().unwrap() >= before, "{:?}", meta.modified());
+        assert_eq!(meta.permissions().mode() & 0o111, 0o111);
+    }
 }

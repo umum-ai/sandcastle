@@ -5,7 +5,10 @@
 
 mod common;
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use common::{BASE, CONFIG, Harness, Tree, block, sha};
 use sandcastle_core::{
@@ -683,6 +686,31 @@ async fn a_local_build_that_died_with_its_execution_is_built_again_once() {
     // each attempt had a context of its own
     assert_ne!(hellos[0].request.context, hellos[1].request.context);
     answers(&h, "aa", "feature").await;
+}
+
+/// BuildKit reuses its synced copy of an earlier context whose path ends in
+/// the same component, skipping files of the same size and mtime: every
+/// build, of two stagings and of a recovery start, has a last component of
+/// its own.
+#[tokio::test]
+async fn every_build_context_ends_in_a_path_component_of_its_own() {
+    let h = Harness::new();
+    h.create("aa", json!({"hello": "feature"})).await.unwrap();
+    h.crash_at("mid-build", "aa", 1).await;
+    pass(&h).await;
+    let result = h.run("aa", 1).await;
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    h.ready("bb", json!({"hello": "main"})).await;
+    let builds = h.builder.builds.lock().unwrap().clone();
+    let hellos = builds
+        .iter()
+        .filter(|b| b.greeting.starts_with("hello from"));
+    assert_eq!(hellos.count(), 3, "{builds:?}");
+    let last: BTreeSet<_> = builds
+        .iter()
+        .map(|b| b.request.context.file_name().unwrap().to_owned())
+        .collect();
+    assert_eq!(last.len(), builds.len(), "{builds:?}");
 }
 
 /// Criterion 17 of milestone 7, in process: X is created with a fresh slow

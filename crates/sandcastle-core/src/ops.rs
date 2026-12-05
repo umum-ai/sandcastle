@@ -1689,7 +1689,14 @@ impl Run<'_> {
                 .services
                 .get(svc)
                 .ok_or_else(|| anyhow::anyhow!("service {svc} is no longer in the config"))?;
-            let context = self.work.join("src").join(svc);
+            // The context's last path component is unique to this run and
+            // attempt: BuildKit reuses its synced copy of an earlier context
+            // with the same last component and skips the files whose size and
+            // mtime match, so `src/hello` of two runs built the older one's file.
+            let context = self
+                .work
+                .join("src")
+                .join(format!("{svc}-{}", builds::attempt_id()?));
             self.fetch(&service.repo, &pinned.sha, &context).await?;
             let build = &service.build;
             let request = BuildRequest {
