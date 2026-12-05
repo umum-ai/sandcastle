@@ -1253,7 +1253,7 @@ fn stack_down_removes_the_registry_through_the_saved_docker() {
 [[ "$1 $2" != "context show" ]] || { echo "$ctx"; exit; }
 echo "$ctx $*" >>"$DOCKER_LOG"
 [[ "$ctx" == stand ]] || exit 0
-case "$1 $2" in "ps -aq") echo registry-id ;; "volume ls") echo sandcastle-registry-t ;; esac"#,
+case "$1 $2" in "ps -aq") printf '%s\n' registry-id gate-id collector-id ;; "volume ls") echo sandcastle-registry-t ;; esac"#,
     );
     // reachable, and holding nothing of the instance
     fake(&caller, r#"echo "caller $*" >>"$DOCKER_LOG""#);
@@ -1301,7 +1301,9 @@ case "$1 $2" in "ps -aq") echo registry-id ;; "volume ls") echo sandcastle-regis
         [
             "stand info".to_owned(),
             format!("stand ps -aq --filter {label}"),
-            "stand rm -fv registry-id".to_owned(),
+            // the registry, the registry gate and a collector, all labelled
+            // with the instance
+            "stand rm -fv registry-id gate-id collector-id".to_owned(),
             format!("stand images -q --filter {label}"),
             format!("stand volume ls -q --filter {label}"),
             "stand volume rm -f sandcastle-registry-t".to_owned(),

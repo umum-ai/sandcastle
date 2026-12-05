@@ -278,14 +278,36 @@ infrastructure roots.
     - the loop again ran Cargo directly, not `./scripts/ci.sh` (its
       per-test watchdog unexercised there; green when run after).
 
+13. **Isolated stagings** (part 2 of 2; built, QA of the epic pending). The
+    registry's stored bytes of a removed incarnation are freed: a push
+    records its manifest's digest apart from its blobs; a removal owes every
+    digest of its blob record to the instance's reclamation record before
+    the record goes; a step after the sweep in every reconciler pass (`serve`
+    and `sandcastle reconcile`) claims the owed digests as its batch, asks
+    the `Registry` which are eligible (data stored, no `link` in any
+    repository's `_layers` or `_manifests`) and, when some are, holds the
+    registry through one conditional Store record (holder, batch, what was
+    eligible with its bytes, a counter raised before the stop), frees them
+    and retires only its batch. On the local adapter the collector's script
+    runs in a container of the registry's own image and volumes: read-only
+    to check while the registry runs; to delete, under the instance's
+    registry gate, the registry stopped, then started and probed; never
+    `registry garbage-collect`. A run that failed or whose holder died is
+    resumed through its end by the first pass that sees it, reporting what
+    was eligible at its start. Its lines (start, freed blobs and bytes, end,
+    a named failure) are written as they happen. Executions dispatch no
+    registry call while a hold exists and repeat whole a call a reclamation
+    cut; the wait counts in no deadline. `stack-up` prints the blob command
+    and the byte count of the blob data, and starts a stopped registry only
+    holding the gate. Learned:
+    - a digest whose links cannot be read stays owed and is named on every
+      pass until it can; a copy of an artifact in another repository keeps
+      its data, as the link rule wants.
+
 ## Ahead
 
-Forecast on 2026-12-05: about ten milestones (13 to 22), more if some split.
+Forecast on 2026-12-05: about nine milestones (14 to 22), more if some split.
 
-13. Isolated stagings (part 2): the registry's stored bytes of a removed
-    staging reclaimed, never a byte a live, pending, concurrently pushed or
-    foreign artifact needs; the stand shows whether a blob's bytes are
-    stored.
 14. Authentication: the OAuth 2.1 server (PKCE browser flow, token exchange),
     protected resource metadata, re-check against `allow` (mandatory for MCP
     and REST); the optional password on output links, disabled by default.

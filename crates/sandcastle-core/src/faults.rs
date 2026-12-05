@@ -21,7 +21,10 @@
 //! `remove-after-claim` (a claim's attempt tag or pushed artifact removed,
 //! its entry not deleted) and `remove-after-blob` (a recorded blob deleted
 //! from its repository, the blob record not deleted). A `mid-` point stops the run once
-//! its tool has started and waits (its first poll is pending).
+//! its tool has started and waits (its first poll is pending). The
+//! acceptance tests' registry double stops a reclamation's collection at
+//! `reclaim-after-stop`, `reclaim-after-collect` and `reclaim-before-start`
+//! through the same points.
 
 /// Stops at the point if a test armed it: the code after it never runs.
 macro_rules! fault {

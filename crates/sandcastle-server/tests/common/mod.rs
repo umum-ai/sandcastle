@@ -831,6 +831,14 @@ pub struct FakeRegistry {
     pub fail_scan: Mutex<bool>,
     pub fail_free: Mutex<bool>,
     pub faults: Mutex<Faults>,
+    /// The next collection waits for this once it holds the gate, before
+    /// it stops anything.
+    pub free_pause: Mutex<Option<oneshot::Receiver<()>>>,
+    /// Signalled when a paused collection starts waiting.
+    pub free_paused: Arc<Notify>,
+    /// Every stop so far: a stop cuts the requests in flight, so a trapped
+    /// presence check that a stop overtook fails as a reset connection.
+    pub stops: Mutex<u64>,
 }
 
 /// A trapped call's wait for its answer, if it is trapped.
@@ -908,7 +916,18 @@ impl FakeRegistry {
             fail_scan: Default::default(),
             fail_free: Default::default(),
             faults: Default::default(),
+            free_pause: Default::default(),
+            free_paused: Default::default(),
+            stops: Default::default(),
         }
+    }
+
+    /// Pauses the next collection once it holds the gate: sending on the
+    /// returned channel lets it go on.
+    pub fn pause_free(&self) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        *self.free_pause.lock().unwrap() = Some(wait);
+        release
     }
 
     /// Pauses the next collector before it reads anything: sending on the
@@ -1267,6 +1286,7 @@ impl Registry for FakeRegistry {
     async fn contains(&self, inc: &str, digest: &str) -> anyhow::Result<bool> {
         let at = format!("checking {} in", self.reference(inc, digest));
         self.refused(at.clone())?;
+        let stops = *self.stops.lock().unwrap();
         match self.wait(Call::Contains) {
             Err(()) => anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error"),
             Ok(Some(wait)) => {
@@ -1274,6 +1294,9 @@ impl Registry for FakeRegistry {
                 wait.await;
             }
             Ok(None) => {}
+        }
+        if *self.stops.lock().unwrap() != stops {
+            anyhow::bail!("{at} the registry {REGISTRY}: connection reset by peer");
         }
         Ok(self.holds(inc, digest))
     }
@@ -1302,10 +1325,16 @@ impl Registry for FakeRegistry {
             Some("reclaim") => self.saw("gate kept"),
             Some(other) => anyhow::bail!("the registry gate is held by {other}"),
         }
+        let pause = self.free_pause.lock().unwrap().take();
+        if let Some(pause) = pause {
+            self.free_paused.notify_one();
+            let _ = pause.await;
+        }
         if std::mem::take(&mut *self.fail_free.lock().unwrap()) {
             anyhow::bail!("docker stop (the registry): Cannot connect to the Docker daemon");
         }
         *self.stopped.lock().unwrap() = true;
+        *self.stops.lock().unwrap() += 1;
         self.saw("stop");
         faults.at("reclaim-after-stop").await;
         // A collector an earlier run left ends first.
