@@ -757,7 +757,7 @@ pub fn files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
 pub struct FakeRegistry {
     pub instance: String,
     pub clock: Arc<ManualClock>,
-    pub artifacts: Arc<Mutex<BTreeMap<String, BTreeMap<String, Vec<u8>>>>>,
+    pub artifacts: Arc<Mutex<BTreeMap<String, Files>>>,
     pub tags: Arc<Mutex<BTreeMap<String, String>>>,
     pub down: Mutex<bool>,
     pub push_error: Mutex<Option<PushError>>,
@@ -771,6 +771,9 @@ pub struct FakeRegistry {
     /// Signalled when a delayed or paused call starts waiting.
     pub trapped: Arc<Notify>,
 }
+
+/// An artifact's files: path → contents.
+pub type Files = BTreeMap<String, Vec<u8>>;
 
 #[derive(Clone, Copy)]
 pub enum PushError {

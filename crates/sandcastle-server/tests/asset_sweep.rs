@@ -95,7 +95,7 @@ async fn page(h: &Harness, name: &str) -> String {
     h.targets.get(&result.urls["site"]).await.unwrap().body
 }
 
-/// The registry's log, without what came before `from`.
+/// The registry's log: its pushes and its deletes, in order.
 fn log(h: &Harness) -> Vec<String> {
     h.registry.log.lock().unwrap().clone()
 }
@@ -160,7 +160,10 @@ async fn a_recreate_hitting_the_asset_within_its_grace_keeps_it_and_a_later_repl
     assert_eq!(replayed.status, Status::Ready, "{:?}", replayed.error);
     assert!(h.store.get(&key).unwrap().unwrap().generation > before);
     assert_eq!(record(&h, &digest).unwrap().holds, holds(&[("aa", seq)]));
-    assert_eq!(h.registry.pulls.lock().unwrap()[pulls..], [digest.clone()]);
+    assert_eq!(
+        &h.registry.pulls.lock().unwrap()[pulls..],
+        std::slice::from_ref(&digest)
+    );
     assert!(page(&h, "aa").await.starts_with("<h1>aa</h1>"));
 }
 
@@ -301,7 +304,7 @@ async fn a_holder_meeting_deleting_waits_then_pushes_again_after_the_delete_and_
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
     assert!(result.builds["site"].built);
     let deleted = format!("deleted {}", reference(&h, &digest));
-    assert_eq!(h.registry.deletes(), [deleted.clone()]);
+    assert_eq!(h.registry.deletes(), std::slice::from_ref(&deleted));
     let log = log(&h);
     let at = log.iter().position(|l| *l == deleted).unwrap();
     assert_eq!(log[at + 1..], [format!("pushed {digest}")]);
@@ -368,10 +371,8 @@ async fn a_recovered_attempt_paused_between_its_find_and_its_hold_while_its_dige
     release.send(()).unwrap();
     let result = run.await.unwrap().unwrap();
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
-    let assets = h.builder.builds.lock().unwrap();
-    let assets = assets
-        .iter()
-        .filter(|b| b.staging == "aa" && b.request.target.is_some());
+    let builds = h.builder.builds.lock().unwrap().clone();
+    let assets = builds.iter().filter(|b| b.request.target.is_some());
     assert_eq!(assets.count(), 3);
     let pushed = format!("pushed {digest}");
     let deleted = format!("deleted {}", reference(&h, &digest));
@@ -423,7 +424,7 @@ async fn a_live_remover_is_never_taken_over_and_a_liveness_probe_that_cannot_tel
     let result = h.driven(run).await.unwrap().unwrap();
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
     let deleted = format!("deleted {}", reference(&h, &digest));
-    assert_eq!(h.registry.deletes(), [deleted.clone()]);
+    assert_eq!(h.registry.deletes(), std::slice::from_ref(&deleted));
     let log = log(&h);
     let at = log.iter().position(|l| *l == deleted).unwrap();
     assert_eq!(log[at + 1..], [format!("pushed {digest}")]);

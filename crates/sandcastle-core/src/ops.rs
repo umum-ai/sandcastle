@@ -399,6 +399,7 @@ pub struct Ops {
 }
 
 impl Ops {
+    #[allow(clippy::too_many_arguments)] // one per provider, as `Converge`'s fields
     pub fn new(
         config: Arc<Config>,
         store: Arc<dyn Store>,
