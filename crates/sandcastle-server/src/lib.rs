@@ -14,7 +14,7 @@ mod rest;
 use std::sync::Arc;
 
 use axum::{
-    Json, Router,
+    Router,
     extract::{Path, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
@@ -62,6 +62,7 @@ pub async fn reconcile(ops: &Ops) -> Vec<String> {
 /// Basic, any user name); the router keeps only its SHA-256.
 pub fn router(ops: Arc<Ops>, key: &[u8], link_password: Option<&str>) -> Router {
     let auth = auth::Auth::new(ops.clone(), key);
+    let v1 = rest::router(ops.clone(), auth.clone());
     let tools = Tools::new(ops.clone(), &ops.config.public_url);
     let mcp: StreamableHttpService<Tools, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(tools.clone()),
@@ -89,8 +90,9 @@ pub fn router(ops: Arc<Ops>, key: &[u8], link_password: Option<&str>) -> Router 
             get(auth::authorization_server),
         )
         .with_state(auth.clone())
-        .route("/v1/health", get(health))
-        .nest("/v1", rest::router(ops.clone(), auth))
+        .nest("/v1", v1.clone())
+        // a nest leaves `/v1/` out: its router answers it, unknown, behind the check
+        .route_service("/v1/", v1.into_service())
         .route(
             "/logs/{name}/{seq}/{id}",
             get(output).with_state(Output {
@@ -154,8 +156,4 @@ async fn output(
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
-}
-
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"status": "ok"}))
 }

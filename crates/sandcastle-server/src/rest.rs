@@ -97,9 +97,10 @@ impl Rest {
     }
 }
 
-/// The routes under `/v1` (but `/v1/health`), behind the bearer check.
+/// The routes under `/v1`: `/health`, and every other path behind the
+/// bearer check (the fallback of unknown paths too).
 pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
-    Router::new()
+    let guarded = Router::new()
         .route("/stagings", get(list).post(create))
         .route("/stagings/{name}", get(read).delete(destroy))
         .route("/stagings/{name}/wait", get(wait))
@@ -107,8 +108,15 @@ pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
         .fallback(unknown_route)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(Rest { ops })
-        .layer(middleware::from_fn_with_state(auth, auth::require_token_v1))
+        .layer(middleware::from_fn_with_state(auth, auth::require_token_v1));
+    Router::new()
+        .route("/health", get(health).fallback(method_not_allowed))
+        .merge(guarded)
         .layer(middleware::from_fn(no_body_on_head))
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({"status": "ok"}))
 }
 
 /// HTTP forbids a body on an answer to HEAD: its status and headers alone.
