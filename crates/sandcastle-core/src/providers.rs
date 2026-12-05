@@ -147,7 +147,9 @@ pub trait Registry: Send + Sync {
     /// Deletes the artifact `digest` from the instance's repository (and no
     /// other), by digest: the registry drops it with every tag naming it.
     /// One already absent counts as deleted. A refusal, or no answer, is an
-    /// error naming the digest and the registry.
+    /// error naming the digest and the registry (the core bounds the wait
+    /// for an answer on its clock, `sweep::REGISTRY_ANSWER`, here and in
+    /// `contains`).
     async fn delete(&self, digest: &str) -> Result<()>;
     /// Whether the instance's repository holds the artifact `digest`. A
     /// registry that does not answer is an error naming the digest and the

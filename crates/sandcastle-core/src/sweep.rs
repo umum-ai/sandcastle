@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     builds::{self, Entry},
     bundles,
+    clock::Clock,
     faults::{Faults, fault},
     providers::{Executor, Images, Registry},
     staging::{BuildRef, JOURNALS, Journal, Status},
@@ -38,6 +39,20 @@ use crate::{
 pub const IMAGES: &str = "sweep/images/";
 pub const BUNDLES: &str = "sweep/bundles/";
 pub const ASSETS: &str = "sweep/assets/";
+
+/// The longest a registry request of an asset's removal or of a hold's
+/// presence check may go unanswered, on the injected clock (less than the
+/// stand's `limits.expiry_interval`, 30s).
+pub const REGISTRY_ANSWER: Duration = Duration::from_secs(20);
+
+/// `call`'s answer, or `None` when it gave none within [`REGISTRY_ANSWER`].
+pub async fn answered<T>(clock: &dyn Clock, call: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        answer = call => Some(answer),
+        () = clock.sleep(REGISTRY_ANSWER) => None,
+    }
+}
 
 /// `id` as one key part: ASCII letters, digits and `-` stay, every other
 /// byte becomes `_` and two hex digits (`sha256:ab` is `sha256_3aab`).
@@ -89,8 +104,13 @@ pub struct Deleting {
     /// The process of the pass (`serve`, `sandcastle reconcile`), as the
     /// `Executor` tells whether it lives.
     pub by: String,
-    /// When it set (or took up) the record *deleting*.
+    /// When it set (or took up) the record *deleting*, or sent its last
+    /// registry delete since: a takeover waits one interval past it.
     pub at: Duration,
+    /// When the last delete of its that got no answer was sent: it may still
+    /// land, so no delete finishes the removal until one interval past it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unanswered: Option<Duration>,
 }
 
 /// What a removal saw before its mark, which every pass that resumes it
@@ -122,10 +142,20 @@ pub fn read(store: &dyn Store, key: &str) -> Result<Option<(u64, Record)>, Store
 
 /// Writes `record` at `generation`; `false` when another write came first.
 fn put(store: &dyn Store, key: &str, record: &Record, generation: u64) -> Result<bool, StoreError> {
+    Ok(put_at(store, key, record, generation)?.is_some())
+}
+
+/// [`put`], with the generation written.
+fn put_at(
+    store: &dyn Store,
+    key: &str,
+    record: &Record,
+    generation: u64,
+) -> Result<Option<u64>, StoreError> {
     let value = serde_json::to_vec(record).expect("a sweep record serializes");
     match store.put(key, &value, generation) {
-        Ok(_) => Ok(true),
-        Err(StoreError::Conflict(_)) => Ok(false),
+        Ok(written) => Ok(Some(written)),
+        Err(StoreError::Conflict(_)) => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -391,6 +421,8 @@ pub struct Sweeper<'a> {
     /// The process of this pass, the remover it names.
     pub me: &'a str,
     pub faults: &'a Faults,
+    /// Times each step of an asset's removal and bounds its registry delete.
+    pub clock: &'a dyn Clock,
     pub now: Duration,
     /// Twice `limits.ttl`.
     pub grace: Duration,
@@ -523,7 +555,12 @@ impl Sweeper<'_> {
             if record.removing.as_ref().is_none_or(|r| r.at != removal.at) {
                 return Ok(());
             }
-            match &record.deleting {
+            let me = || Deleting {
+                by: self.me.into(),
+                at: self.clock.now(),
+                unanswered: None,
+            };
+            match record.deleting.clone() {
                 // A hold landed since the mark: the removal loses.
                 None if !record.holds.is_empty() => {
                     record.removing = None;
@@ -532,20 +569,47 @@ impl Sweeper<'_> {
                     }
                 }
                 None => {
-                    record.deleting = Some(Deleting {
-                        by: self.me.into(),
-                        at: self.now,
-                    });
+                    record.deleting = Some(me());
                     if put(store, key, &record, generation)? {
                         fault!(self.faults, "sweep-after-deleting");
                     }
                 }
                 Some(d) if d.by == self.me => {
+                    // Each request is timed from its dispatch: a takeover
+                    // waits one interval past the last one sent.
+                    let sent = self.clock.now();
+                    record.deleting = Some(Deleting {
+                        at: sent,
+                        ..d.clone()
+                    });
+                    let Some(generation) = put_at(store, key, &record, generation)? else {
+                        continue;
+                    };
                     let reference = self.registry.reference(&digest);
-                    if let Err(e) = self.registry.delete(&digest).await {
-                        anyhow::bail!("{e:#}; it stays deleting for a later pass");
+                    match answered(self.clock, self.registry.delete(&digest)).await {
+                        Some(Ok(())) => {}
+                        Some(Err(e)) => {
+                            anyhow::bail!("{e:#}; it stays deleting for a later pass")
+                        }
+                        None => {
+                            let deleting = record.deleting.as_mut().expect("deleting");
+                            deleting.unanswered = Some(sent);
+                            put(store, key, &record, generation)?;
+                            anyhow::bail!(
+                                "deleting {reference}: the registry gave no answer within {}s; \
+                                 it stays deleting for a later pass",
+                                REGISTRY_ANSWER.as_secs()
+                            );
+                        }
                     }
                     fault!(self.faults, "sweep-after-registry-delete");
+                    let since = |u: Duration| self.clock.now().saturating_sub(u);
+                    if d.unanswered.is_some_and(|u| since(u) <= self.interval) {
+                        anyhow::bail!(
+                            "deleting {reference}: an earlier delete may still land; \
+                             it stays deleting for a later pass"
+                        );
+                    }
                     if delete(store, key, generation)? {
                         fault!(self.faults, "sweep-after-record-delete");
                         let holder = holder(&removal.last);
@@ -555,16 +619,14 @@ impl Sweeper<'_> {
                 }
                 // Another remover's: taken up only once it is confirmed dead
                 // (a probe that cannot tell counts as alive) and a request
-                // it sent has long been answered.
+                // it sent has long been answered (every one it sent is at
+                // most `at`, so none is left unanswered after the takeover).
                 Some(d) => {
-                    let due = self.now.saturating_sub(d.at) > self.interval;
+                    let due = self.clock.now().saturating_sub(d.at) > self.interval;
                     if !due || !matches!(self.executor.alive(&d.by).await, Ok(false)) {
                         return Ok(());
                     }
-                    record.deleting = Some(Deleting {
-                        by: self.me.into(),
-                        at: self.now,
-                    });
+                    record.deleting = Some(me());
                     put(store, key, &record, generation)?;
                 }
             }

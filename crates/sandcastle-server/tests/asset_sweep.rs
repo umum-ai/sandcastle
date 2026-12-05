@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use common::{Call, FakeDocker, Harness, INTERVAL, REGISTRY, TTL, Trap, assets_config, block};
 use sandcastle_core::{
+    ops::Ops,
     providers::Registry,
     staging::{Journal, Status},
     store::Store,
@@ -34,13 +35,18 @@ async fn pass(h: &Harness) -> Vec<String> {
 
 /// A pass of its own Ops (a process of its own), as a task: its process id.
 fn spawn_pass(h: &Harness) -> (String, tokio::task::JoinHandle<Vec<String>>) {
-    let ops = h.new_ops();
-    let me = ops.me.clone();
-    (
-        me,
-        tokio::spawn(async move { sandcastle_server::reconcile(&ops).await }),
-    )
+    let ops = Arc::new(h.new_ops());
+    (ops.me.clone(), spawn_pass_of(&ops))
 }
+
+/// A pass of `ops`, as a task.
+fn spawn_pass_of(ops: &Arc<Ops>) -> tokio::task::JoinHandle<Vec<String>> {
+    let ops = ops.clone();
+    tokio::spawn(async move { sandcastle_server::reconcile(&ops).await })
+}
+
+/// How long the core waits for a registry's answer, in seconds.
+const ANSWER: u64 = sweep::REGISTRY_ANSWER.as_secs();
 
 fn reference(h: &Harness, digest: &str) -> String {
     format!("{REGISTRY}/sandcastle/{}-i/assets@{digest}", h.instance)
@@ -290,10 +296,11 @@ async fn a_holder_meeting_deleting_waits_then_pushes_again_after_the_delete_and_
 
     h.create("aa", json!({})).await.unwrap();
     let (_, run) = h.spawn_run("aa", 3);
-    // it built and pushed, and waits on the clock to take its hold
-    h.clock.until_sleeping(1).await;
-    h.advance(10);
-    h.clock.until_sleeping(1).await;
+    // it built and pushed, and waits on the clock to take its hold (beside
+    // the remover's deadline for an answer)
+    h.clock.until_sleeping(2).await;
+    h.advance(5);
+    h.clock.until_sleeping(2).await;
     assert!(!run.is_finished());
     assert_eq!(h.registry.pushes.lock().unwrap().len(), 2);
 
@@ -391,11 +398,22 @@ async fn a_live_remover_is_never_taken_over_and_a_liveness_probe_that_cannot_tel
     let h = harness(STAGED);
     let digest = due(&h).await;
     let release = h.registry.pause(Call::Delete);
-    let (remover, removal) = spawn_pass(&h);
+    let a = Arc::new(h.new_ops());
+    let removal = spawn_pass_of(&a);
     h.registry.trapped.notified().await;
     h.create("aa", json!({})).await.unwrap();
     let (_, run) = h.spawn_run("aa", 3);
-    h.clock.until_sleeping(1).await;
+    h.clock.until_sleeping(2).await;
+
+    // its delete unanswered, A's pass ends; A lives and the removal stays its own
+    h.advance(ANSWER);
+    let lines = removal.await.unwrap();
+    assert!(naming(&lines, &digest).is_empty(), "{lines:?}");
+    let deleting = record(&h, &digest).unwrap().deleting.unwrap();
+    assert_eq!(
+        (&deleting.by, deleting.unanswered),
+        (&a.me, Some(deleting.at))
+    );
 
     // far past the interval (within the recreated staging's TTL), another
     // Ops's passes: one whose probe cannot tell, one that finds it alive
@@ -403,31 +421,81 @@ async fn a_live_remover_is_never_taken_over_and_a_liveness_probe_that_cannot_tel
     let other = h.new_ops();
     for fails in [true, false] {
         if fails {
-            h.executor
-                .alive_fails
-                .lock()
-                .unwrap()
-                .insert(remover.clone());
+            h.executor.alive_fails.lock().unwrap().insert(a.me.clone());
         }
         h.clock.until_sleeping(1).await;
         let lines = sandcastle_server::reconcile(&other).await;
         assert!(naming(&lines, &digest).is_empty(), "{lines:?}");
         assert!(h.registry.deletes().is_empty());
-        assert_eq!(record(&h, &digest).unwrap().deleting.unwrap().by, remover);
+        assert_eq!(record(&h, &digest).unwrap().deleting.unwrap().by, a.me);
         assert!(!run.is_finished());
     }
     assert!(h.executor.alive_fails.lock().unwrap().is_empty());
 
+    // A's delete lands; A's next pass finds the digest absent and finishes
     release.send(()).unwrap();
-    let lines = removal.await.unwrap();
+    while h.registry.deletes().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let lines = sandcastle_server::reconcile(&a).await;
     assert_eq!(naming(&lines, &digest), [line(&h, &digest, "aa", 1)]);
     let result = h.driven(run).await.unwrap().unwrap();
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
-    let deleted = format!("deleted {}", reference(&h, &digest));
-    assert_eq!(h.registry.deletes(), std::slice::from_ref(&deleted));
+    let at = reference(&h, &digest);
+    let (deleted, absent) = (format!("deleted {at}"), format!("absent {at}"));
+    assert_eq!(h.registry.deletes(), [&deleted, &absent].map(String::clone));
     let log = log(&h);
     let at = log.iter().position(|l| *l == deleted).unwrap();
-    assert_eq!(log[at + 1..], [format!("pushed {digest}")]);
+    assert_eq!(log[at + 1..], [absent, format!("pushed {digest}")]);
+    assert!(page(&h, "aa").await.starts_with("<h1>aa</h1>"));
+}
+
+#[tokio::test]
+async fn an_unanswered_delete_keeps_its_removal_unfinished_until_one_interval_past_it() {
+    let h = harness(STAGED);
+    let digest = due(&h).await;
+    let release = h.registry.pause(Call::Delete);
+    let a = Arc::new(h.new_ops());
+    let removal = spawn_pass_of(&a);
+    h.registry.trapped.notified().await;
+    h.create("aa", json!({})).await.unwrap();
+    let (_, run) = h.spawn_run("aa", 3);
+    h.clock.until_sleeping(2).await;
+    let sent = record(&h, &digest).unwrap().deleting.unwrap().at.as_secs();
+    advance_to(&h, sent + ANSWER);
+    assert!(naming(&removal.await.unwrap(), &digest).is_empty());
+    let unanswered = record(&h, &digest).unwrap().deleting.unwrap().unanswered;
+    assert_eq!(unanswered, Some(Duration::from_secs(sent)));
+
+    // within one interval of it, A's next delete is answered, yet the
+    // removal stays deleting and the holder waits: the first may still land
+    h.advance(5);
+    let lines = sandcastle_server::reconcile(&a).await;
+    assert!(naming(&lines, &digest).is_empty(), "{lines:?}");
+    h.advance(1);
+    h.clock.until_sleeping(1).await;
+    assert!(record(&h, &digest).unwrap().deleting.is_some());
+    assert!(!run.is_finished());
+    let at = reference(&h, &digest);
+    let (deleted, absent) = (format!("deleted {at}"), format!("absent {at}"));
+    assert_eq!(h.registry.deletes(), std::slice::from_ref(&deleted));
+
+    // it lands; past one interval of it, A finishes the removal
+    release.send(()).unwrap();
+    while h.registry.deletes().len() < 2 {
+        tokio::task::yield_now().await;
+    }
+    advance_to(&h, sent + INTERVAL + 1);
+    h.clock.until_sleeping(1).await;
+    let lines = sandcastle_server::reconcile(&a).await;
+    assert_eq!(naming(&lines, &digest), [line(&h, &digest, "aa", 1)]);
+    let result = h.driven(run).await.unwrap().unwrap();
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    let log = log(&h);
+    let at = log.iter().position(|l| *l == deleted).unwrap();
+    let tail = [&absent, &absent, &format!("pushed {digest}")].map(String::clone);
+    assert_eq!(log[at + 1..], tail);
+    assert!(h.registry.holds(&digest));
     assert!(page(&h, "aa").await.starts_with("<h1>aa</h1>"));
 }
 
@@ -517,6 +585,59 @@ async fn a_delete_answered_after_its_remover_died_lands_before_a_holder_pushes_a
         [&pushed, &pushed, &deleted, &absent, &pushed].map(String::clone)
     );
     assert!(h.registry.holds(&digest));
+}
+
+#[tokio::test]
+async fn a_retried_delete_is_timed_from_its_own_dispatch_so_its_remover_dying_after_it_waits_one_interval()
+ {
+    let h = harness(STAGED);
+    let digest = due(&h).await;
+    h.registry.trap(Call::Delete, Trap::Fail);
+    let a = Arc::new(h.new_ops());
+    let lines = sandcastle_server::reconcile(&a).await;
+    assert!(naming(&lines, &digest).is_empty(), "{lines:?}");
+    h.create("aa", json!({})).await.unwrap();
+    let (_, run) = h.spawn_run("aa", 3);
+    h.clock.until_sleeping(1).await;
+
+    // past one interval of the first, A retries; the retry is in flight
+    // when A dies
+    h.advance(INTERVAL + 5);
+    h.registry
+        .trap(Call::Delete, Trap::Delay(Duration::from_secs(20)));
+    let removal = spawn_pass_of(&a);
+    h.registry.trapped.notified().await;
+    removal.abort();
+    h.executor.kill(&a.me);
+    let sent = record(&h, &digest).unwrap().deleting.unwrap().at.as_secs();
+    assert_eq!(sent, h.now().as_secs());
+    h.clock.until_sleeping(2).await;
+    h.advance(1);
+    h.clock.until_sleeping(2).await;
+    let lines = pass(&h).await;
+    assert!(naming(&lines, &digest).is_empty(), "{lines:?}");
+    assert_eq!(record(&h, &digest).unwrap().deleting.unwrap().by, a.me);
+    assert!(!run.is_finished());
+
+    // the retry lands; past one interval of it the removal is taken up
+    advance_to(&h, sent + 20);
+    while h.registry.deletes().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    advance_to(&h, sent + INTERVAL + 1);
+    h.clock.until_sleeping(1).await;
+    let lines = pass(&h).await;
+    assert_eq!(naming(&lines, &digest), [line(&h, &digest, "aa", 1)]);
+    let result = h.driven(run).await.unwrap().unwrap();
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    let (pushed, at) = (format!("pushed {digest}"), reference(&h, &digest));
+    let (deleted, absent) = (format!("deleted {at}"), format!("absent {at}"));
+    assert_eq!(
+        log(&h),
+        [&pushed, &pushed, &deleted, &absent, &pushed].map(String::clone)
+    );
+    assert!(h.registry.holds(&digest));
+    assert!(page(&h, "aa").await.starts_with("<h1>aa</h1>"));
 }
 
 #[tokio::test]
@@ -695,6 +816,30 @@ async fn with_the_registry_down_a_hits_presence_check_fails_its_build_naming_the
         error.message
     );
     // nothing built, the entry stays a hit
+    assert_eq!(h.builder.builds.lock().unwrap().len(), builds);
+    assert_eq!(h.registry.pushes.lock().unwrap().len(), 1);
+    assert_eq!(entries_naming(&h, &digest).len(), 1);
+}
+
+#[tokio::test]
+async fn a_presence_check_the_registry_never_answers_fails_its_build_naming_the_reference() {
+    let h = harness(FIXED);
+    let ready = h.ready("aa", json!({})).await;
+    let digest = ready.builds["site"].digest.clone();
+    let builds = h.builder.builds.lock().unwrap().len();
+    let _silent = h.registry.pause(Call::Contains);
+    h.create("bb", json!({})).await.unwrap();
+    let (_, run) = h.spawn_run("bb", 1);
+    h.registry.trapped.notified().await;
+    h.clock.until_sleeping(1).await;
+    h.advance(ANSWER);
+    let result = h.driven(run).await.unwrap().unwrap();
+    assert_eq!(result.status, Status::Failed);
+    let error = result.error.unwrap();
+    assert_eq!(error.step, "build");
+    let expected = format!("checking {}: ", reference(&h, &digest));
+    assert!(error.message.contains(&expected), "{}", error.message);
+    assert!(error.message.contains("no answer"), "{}", error.message);
     assert_eq!(h.builder.builds.lock().unwrap().len(), builds);
     assert_eq!(h.registry.pushes.lock().unwrap().len(), 1);
     assert_eq!(entries_naming(&h, &digest).len(), 1);

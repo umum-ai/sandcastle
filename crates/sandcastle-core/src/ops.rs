@@ -1275,6 +1275,7 @@ impl Ops {
             executor: &*self.executor,
             me: &self.me,
             faults: &self.faults,
+            clock: &*self.clock,
             now: self.clock.now(),
             grace: limits.ttl * 2,
             interval: limits.expiry_interval,
@@ -2167,7 +2168,14 @@ impl Run<'_> {
                 Held::Deleting => c.clock.sleep(POLL).await,
             }
         }
-        c.registry.contains(digest).await
+        let check = sweep::answered(&*c.clock, c.registry.contains(digest)).await;
+        check.unwrap_or_else(|| {
+            anyhow::bail!(
+                "checking {}: the registry gave no answer within {}s",
+                c.registry.reference(digest),
+                sweep::REGISTRY_ANSWER.as_secs()
+            )
+        })
     }
 
     /// Writes the hit of `key` over the claim at `generation`, once this
