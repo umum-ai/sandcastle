@@ -23,19 +23,50 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
 - Callers of `/mcp` (later REST) authenticate with Sandcastle's own access
   tokens only (PRD §11.2): signed JWTs of one hour on the injected clock,
   whose issuer and audience are the instance's public URL (a key of the
-  config). A caller gets one by exchanging a GitHub token at `POST
+  config). A caller gets one in one of two ways, each issuing only to an
+  account in `allow`. Headless: by exchanging a GitHub token at `POST
   /oauth/token` (RFC 8693 token exchange): the instance asks the configured
-  GitHub which account the token names and issues only to an account in
-  `allow`; the GitHub token serves only that question and is never stored,
-  logged or echoed. `allow` is checked again on every call, so removing an
-  account refuses its unexpired tokens. A missing or refused token gets 401
-  with a `WWW-Authenticate: Bearer` challenge pointing at the Protected
-  Resource Metadata (RFC 9728); the Authorization Server Metadata (RFC 8414)
-  names the token endpoint and the grant. The signing key is made at the
-  first start of `serve` and kept in the adapter's secret area (local: a file
-  of the data directory readable only by its owner), so tokens outlive a
-  restart. `/v1/health`, the metadata and the links to full output need no
-  token. The static tokens of the config are gone.
+  GitHub which account the token names; the GitHub token serves only that
+  question and is never stored, logged or echoed. In a browser: by the OAuth
+  2.1 authorization code flow with PKCE (S256 only) of a public client
+  pre-registered in the config (`clients`: id, name, exact redirect URIs;
+  any other client id, a URL included, is unknown). `GET /authorize` shows
+  Sandcastle's own error page, never a redirect, for an unknown client or
+  an unregistered redirect URI; other errors of the request go to the
+  redirect URI as OAuth errors with the client's `state`; a valid request
+  gets Sandcastle's consent page (the client's name and its redirect URI's
+  host; framing refused), bound to the browser by an `HttpOnly`,
+  `SameSite=Lax` cookie (`Secure` with an `https` URL). Approval sends the
+  browser to the GitHub App's user authorization (`github.web`,
+  `github.client_id`) with a PKCE and a state of Sandcastle's own; the
+  callback `/oauth/callback` exchanges GitHub's code with the App's client
+  secret (a secret of the adapter's secret area, never in the config or
+  `serve`'s environment), asks GitHub's `/user` for the account and drops
+  every GitHub code and token. An allowed account goes back to the client
+  with a single-use code of five minutes on the injected clock, bound to
+  the client, redirect URI, challenge and account; a decline (at Sandcastle
+  or at GitHub) or an account out of `allow` gets `access_denied`, a GitHub
+  failure `temporarily_unavailable`, never a code. Pending authorizations
+  (ten minutes, used once by the consent and once by the callback) and
+  codes live in `serve`'s memory: a restart loses them. `POST /oauth/token`
+  with `grant_type=authorization_code` redeems a code on its first
+  presentation, whatever its outcome (so concurrent ones give one token),
+  and answers `invalid_grant` for any mismatch, a verifier that is wrong or
+  not of RFC 7636's form, an expired or used code. `scope` and `resource`
+  are ignored: a token's audience is always the instance. `allow` is
+  checked again at issue and on every call, so removing an account refuses
+  its unexpired tokens. A missing or refused token gets 401 with a
+  `WWW-Authenticate: Bearer` challenge pointing at the Protected Resource
+  Metadata (RFC 9728); the Authorization Server Metadata (RFC 8414) names
+  the authorization and token endpoints, response type `code`, PKCE `S256`,
+  the grants `authorization_code` and the token exchange and client auth
+  `none`, and no registration endpoint. The signing key is made at the
+  first start of `serve` and kept in the adapter's secret area (local: a
+  file of the data directory readable only by its owner, as the App's
+  client secret is), so tokens outlive a restart. `/v1/health`, the
+  metadata and the links to full output need no token. The static tokens
+  of the config are gone. Not yet: clients by Client ID Metadata Document
+  and refresh tokens.
 - Nothing is shared between stagings. A staging's incarnation is its name from
   a create to the destroy that ends it, named by the name and the seq of that
   create (the journal keeps seqs through a destroy, so a name created again is
@@ -340,8 +371,24 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   storage still holds its bytes; its header says how to see the size of
   that storage's blob data in bytes. It prints the instance URL (the
   tokens' audience), a ready Sandcastle token of the allowed demo account,
-  the fake GitHub's tokens of an allowed and a not-allowed demo account, and
-  a ready command that exchanges a GitHub token for a fresh Sandcastle token.
+  the fake GitHub's tokens of an allowed and a not-allowed demo account, a
+  ready command that exchanges a GitHub token for a fresh Sandcastle token,
+  and for the browser flow a ready authorization URL of the pre-registered
+  `demo-client` (a fixed state, the challenge of a verifier made once per
+  stand, which it prints too) and a ready command that redeems a code of it
+  for a token. The fake GitHub is also the stand's GitHub App: its user
+  authorization page (pick `demo-agent`, `demo-outsider` or cancel), its
+  token endpoint (client id and secret, PKCE verifier, `redirect_uri`;
+  GitHub's 200 with `error` for a refusal; user tokens `ghu_…`, codes
+  `fakecode_…`) and the demo client's redirect page, which shows the code
+  and state, or the error. `stack-up` makes the App's client secret once
+  per stand in the secret area of `serve`'s data directory, where `serve`
+  and the fake GitHub read it at every start; nothing prints it. The
+  config pre-registers a second client, `demo-other-client`, with the same
+  redirect URI, to check that a code is bound to its client. Its header
+  says how to take an account out of `allow` and back across a restart of
+  `serve` by `stack-up`, and where to search for leaked GitHub tokens,
+  codes or the secret.
   Whether the stand is alive or `serve` is back up is judged without the
   printed token (it expires, and its account may be out of `allow`): a
   refused token never makes `stack-up` tear the stand down.
