@@ -73,6 +73,11 @@ pub fn probe_excerpt(head: &str, body: &str) -> String {
         return whole.to_owned();
     }
     let mark = "\n[… body shortened]";
+    // shortcut: a head too long for a body and its mark is cut alone; only a
+    // URL of near 4 KiB gets here.
+    if head.len() + 1 + mark.len() > EXCERPT_BYTES {
+        return head[..head.floor_char_boundary(EXCERPT_BYTES)].to_owned();
+    }
     let lines = EXCERPT_LINES.saturating_sub(head.lines().count() + 1);
     let bytes = EXCERPT_BYTES.saturating_sub(head.len() + 1 + mark.len());
     let end = body
@@ -124,6 +129,18 @@ mod tests {
         assert!(e.lines().count() <= EXCERPT_LINES && e.len() <= EXCERPT_BYTES);
         let e = probe_excerpt(head, &"y".repeat(10_000));
         assert!(e.starts_with(head) && e.len() <= EXCERPT_BYTES);
+        // a URL that leaves no room for the body and its mark
+        for len in [4000, 4062, 4080] {
+            let head = format!("GET http://h/{}\nstatus 503", "u".repeat(len));
+            let e = probe_excerpt(&head, &"unavailable\n".repeat(50));
+            assert!(e.len() <= EXCERPT_BYTES, "{len}: {}", e.len());
+            if head.len() <= EXCERPT_BYTES {
+                assert!(e.starts_with(&head), "{len}");
+            }
+            if len == 4000 {
+                assert!(e.ends_with("\n[… body shortened]"), "{e}");
+            }
+        }
     }
 
     #[test]
