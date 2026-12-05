@@ -26,5 +26,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   `limits.ttl` 2m, `limits.expiry_interval` 30s and `limits.stagings` 3
   (`SANDCASTLE_TTL`, `SANDCASTLE_EXPIRY_INTERVAL`, `SANDCASTLE_STAGINGS`); the
   script's own defaults are 72h, 5m and 6.
+  When the stand exists and only `serve` died, `stack-up` starts `serve`
+  again on the same address with the same config and token, keeping the data
+  and the running stagings.
 - The `ci` script of `t3.json` runs fmt, clippy with warnings denied and the
   tests, within the budget of time; the GitHub workflow runs the same.

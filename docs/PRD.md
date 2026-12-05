@@ -107,6 +107,20 @@ PR's branch > the default branch. Without a basis only overrides and default
 branches apply. Refs resolve to commit SHAs once, at admission. Fork PRs are
 refused; ambiguity is an error.
 
+**Request ids**: a request id is `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`; any
+other is refused with `invalid_request_id`. Without one the server makes one,
+and every create or destroy answers the request id it was recorded under
+(given or made). The same request id sent again by the same actor with the same
+command (operation, name, overrides) answers what the first one answered (the
+handle, or the refusal at admission), whatever happened to the staging since:
+nothing new is admitted. The same request id with another command or from
+another actor is refused with `request_id_reused` and changes nothing. A
+request id names one command for good: receipts are one namespace.
+
+**A superseded seq**: `wait` on a seq that a newer command superseded answers
+at once, as a normal result (not an error), with the status `superseded` and
+the seq whose admission superseded it (the next admitted seq of the name).
+
 **Names**: lowercase `[a-z][a-z0-9-]*`, 2–29 characters. Without a name, the
 basis gives one (`<repo>-<number>`). A name with a basis is bound to that basis;
 another basis cannot address it.
