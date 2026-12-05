@@ -22,10 +22,23 @@
 #   page, $SANDCASTLE_GITHUB_URL/demo/callback, showing the code and the
 #   state, or the error), SANDCASTLE_CODE_VERIFIER (that URL's PKCE
 #   verifier, made once per stand),
-#   SANDCASTLE_REDEEM (the path of a script, run as copied with a code of
-#   demo-client: redeems it at /oauth/token with demo-client's id, redirect
-#   URI and verifier and prints the access_token alone; on an OAuth error it
-#   prints no token and exits non-zero),
+#   SANDCASTLE_DOCUMENT_CLIENT (the client id of the document client: the
+#   URL of its Client ID Metadata Document, served by the fake GitHub,
+#   $SANDCASTLE_GITHUB_URL/clients/demo.json, named "Sandcastle demo
+#   document client", its redirect URI the same demo page),
+#   SANDCASTLE_DOCUMENT_AUTHORIZE_URL (in single quotes, as
+#   SANDCASTLE_AUTHORIZE_URL: the same request for the document client),
+#   SANDCASTLE_REDEEM (the path of a script, run as copied with a code and
+#   the id of the client it was issued to, demo-client when left out, e.g.
+#   "$SANDCASTLE_REDEEM" <code> "$SANDCASTLE_DOCUMENT_CLIENT": redeems it at
+#   /oauth/token with that id, the demo page's redirect URI and the verifier
+#   and prints two lines, access_token=<token> and refresh_token=<token>; on
+#   an OAuth error it prints no token, says the error's code, e.g.
+#   invalid_grant, on stderr and exits non-zero),
+#   SANDCASTLE_REFRESH (the path of a script, run as copied with a refresh
+#   token and its client's id, demo-client when left out: refreshes at
+#   /oauth/token and prints the new pair as SANDCASTLE_REDEEM does, and
+#   fails as it does),
 #   SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
 #   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS,
 #   SANDCASTLE_RECONCILE (the path of a script: one reconciler pass of this
@@ -56,6 +69,19 @@
 #   "$SANDCASTLE_DATA_DIR/bin/tools" docker run --rm \
 #     --volumes-from "$SANDCASTLE_REGISTRY_CONTAINER:ro" --entrypoint du \
 #     registry:3.0.0 -sb /var/lib/registry/docker/registry/v2/blobs
+# config.yaml allows plain http client ids (allow_http_client_ids), for the
+# fake GitHub's documents. Beside the document client's, the fake GitHub
+# serves one wrong document per refusal, each refused at /authorize with
+# Sandcastle's error page and no redirect when given as client_id (with the
+# same redirect URI, state and challenge as SANDCASTLE_DOCUMENT_AUTHORIZE_URL):
+#   $SANDCASTLE_GITHUB_URL/clients/wrong-client-id.json   (another client_id)
+#   $SANDCASTLE_GITHUB_URL/clients/unlisted-redirect.json (the demo page not listed)
+#   $SANDCASTLE_GITHUB_URL/clients/not-json.json          (not JSON)
+#   $SANDCASTLE_GITHUB_URL/clients/too-large.json         (valid, over 64 KiB)
+#   $SANDCASTLE_GITHUB_URL/clients/with-secret.json       (a client_secret)
+#   $SANDCASTLE_GITHUB_URL/clients/secret-auth.json       (auth method client_secret_basic)
+# and http://127.0.0.1:1/clients/demo.json is a document URL that cannot be
+# reached (nothing listens there).
 # config.yaml pre-registers a second client, demo-other-client, with the
 # same redirect URI: only to check that a code is bound to its client (a code
 # of demo-client presented with client_id=demo-other-client is refused).
@@ -73,7 +99,9 @@
 # $SANDCASTLE_DATA_DIR/data/github-app-client-secret (to search for, not a
 # leak itself; config.yaml names only the App's client id). Where to search
 # for a leaked GitHub user token (prefix ghu_), upstream code (prefix
-# fakecode_) or that secret: serve's log ($SANDCASTLE_DATA_DIR/logs/serve.log),
+# fakecode_), a Sandcastle code or refresh token seen in the walk (grep -F
+# for its value; the Store keeps a refresh token only as the SHA-256 in the
+# name of its record under refresh/) or that secret: serve's log ($SANDCASTLE_DATA_DIR/logs/serve.log),
 # the Store ($SANDCASTLE_DATA_DIR/data/store) and stack-up's output, e.g.
 #   grep -rE 'ghu_|fakecode_' "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/data/store"
 #   grep -rF -f "$SANDCASTLE_DATA_DIR/data/github-app-client-secret" "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/data/store"

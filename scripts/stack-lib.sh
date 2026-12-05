@@ -73,6 +73,12 @@ DEMO_CLIENT=demo-client
 OTHER_CLIENT=demo-other-client
 DEMO_STATE=demo-state
 redirect_uri() { echo "$1/demo/callback"; } # github-url
+# The stand's document client: its id is the URL of its Client ID Metadata
+# Document, which the fake GitHub serves (its redirect URI the demo page,
+# too); config.yaml allows plain http client ids for it. Beside it the fake
+# serves one wrong document per refusal (WRONG_DOCUMENTS of
+# crates/sandcastle-local/src/fake_github.rs; stack-up's header lists them).
+document_client() { echo "$1/clients/demo.json"; } # github-url
 
 # Makes the App's client secret once per stand (random, readable only by its
 # owner); a later call keeps it. Nothing prints it.
@@ -88,10 +94,11 @@ random_verifier() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 challenge() { # verifier
   printf "$(printf %s "$1" | sha256sum | sed 's/ .*//; s/../\\x&/g')" | base64 | tr '+/' '-_' | tr -d '=\n'
 }
-# The demo client's ready authorization URL at serve's port.
-authorize_url() { # serve-port github-url verifier
+# The ready authorization URL of a demo client (default demo-client) at
+# serve's port.
+authorize_url() { # serve-port github-url verifier [client-id]
   printf '%s/authorize?response_type=code&client_id=%s&redirect_uri=%s&state=%s&code_challenge=%s&code_challenge_method=S256' \
-    "$(instance_url "$1")" "$DEMO_CLIENT" "$(urlencode "$(redirect_uri "$2")")" "$DEMO_STATE" "$(challenge "$3")"
+    "$(instance_url "$1")" "$(urlencode "${4:-$DEMO_CLIENT}")" "$(urlencode "$(redirect_uri "$2")")" "$DEMO_STATE" "$(challenge "$3")"
 }
 
 # The config.yaml of this instance (stdout): the demo project (hello and web
@@ -108,6 +115,7 @@ iac: {binary: tofu, version: 1.13.11}
 public_url: $(q "$(instance_url "$1")")
 allow: [demo-agent]
 github: {url: $(q "$2"), web: $(q "$2"), client_id: $(q "$APP_CLIENT_ID")}
+allow_http_client_ids: true
 clients:
   - {id: $DEMO_CLIENT, name: "Sandcastle demo client", redirect_uris: [$(q "$(redirect_uri "$2")")]}
   - {id: $OTHER_CLIENT, name: "Sandcastle second demo client", redirect_uris: [$(q "$(redirect_uri "$2")")]}
@@ -208,8 +216,10 @@ tool_env() {
 # - registry-blob: registry_blob of its one argument (a digest);
 # - exchange: exchange of its one argument (a GitHub token) at the stand's
 #   serve, printing a fresh Sandcastle token alone;
-# - redeem: redeem of its one argument (a code of the demo client) at the
-#   stand's serve, printing the Sandcastle token alone.
+# - redeem: redeem of its arguments (a code and the client's id, by default
+#   demo-client) at the stand's serve, printing the access and refresh token;
+# - refresh: refresh of its arguments (a refresh token and the client's id,
+#   by default demo-client), printing the new access and refresh token.
 # Each is printed as a path that needs no quoting, so that it also runs as
 # `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
 # directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
@@ -229,12 +239,12 @@ stack_scripts() {
   printf '#!/usr/bin/env bash\nexec env %s "$@"\n' "$(tool_env)" >"$STACK_DIR/bin/tools"
   printf '#!/usr/bin/env bash\nexec %q reconcile --config %q\n' "$RUN" "$STACK_DIR/config.yaml" \
     >"$STACK_DIR/reconcile"
-  for action in github-stop github-start registry-get registry-blob exchange redeem; do
+  for action in github-stop github-start registry-get registry-blob exchange redeem refresh; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
   done
-  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem}
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -246,7 +256,7 @@ stack_scripts() {
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
-STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem"
+STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh"
 
 # The values stack-up prints once the instance is ready (stdout, one
 # shell-quoted KEY=value per line, `eval`-able): the values in effect, and the
@@ -266,6 +276,8 @@ stack_env() { # serve-port github-url token registry
     SANDCASTLE_EXCHANGE "$(script_path exchange)" \
     SANDCASTLE_CODE_VERIFIER "$verifier" \
     SANDCASTLE_REDEEM "$(script_path redeem)" \
+    SANDCASTLE_REFRESH "$(script_path refresh)" \
+    SANDCASTLE_DOCUMENT_CLIENT "$(document_client "$2")" \
     SANDCASTLE_GITHUB_URL "$2" \
     SANDCASTLE_DATA_DIR "$STACK_DIR" \
     SANDCASTLE_TTL "$TTL" \
@@ -280,6 +292,7 @@ stack_env() { # serve-port github-url token registry
     SANDCASTLE_REGISTRY_BLOB "$(script_path registry-blob)"
   # in single quotes, so the URL reads as it is between them (it has none)
   printf "SANDCASTLE_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier")"
+  printf "SANDCASTLE_DOCUMENT_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier" "$(document_client "$2")")"
 }
 # HTTP over bash's /dev/tcp: no client to install, and a token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,
@@ -331,22 +344,35 @@ exchange() { # github-token
   fi
   token_request exchange "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token&subject_token=$(urlencode "$1")"
 }
-# Redeems the code <code> of the demo client (its id, the redirect URI of
-# the demo page and the verifier of the printed authorization URL) at the
-# stand's POST /oauth/token and prints the Sandcastle access_token alone; on
-# an OAuth error, or no answer, prints no token, says why on stderr and
+# Redeems the code <code> of a demo client (its id, by default demo-client;
+# the redirect URI of the demo page and the verifier of the printed
+# authorization URLs) at the stand's POST /oauth/token and prints two lines,
+# access_token=<token> and refresh_token=<token>; on an OAuth error, or no
+# answer, prints no token, says why (the error's code first) on stderr and
 # fails. Bash builtins only, as exchange.
-redeem() { # code
-  if (($# != 1)) || [[ -z "$1" ]]; then
-    echo "redeem: give one code, as the demo page shows it" >&2
+redeem() { # code [client-id]
+  if (($# < 1 || $# > 2)) || [[ -z "$1" ]]; then
+    echo "redeem: give a code, as the demo page shows it, and the client's id (default $DEMO_CLIENT)" >&2
     return 2
   fi
-  token_request redeem "grant_type=authorization_code&code=$(urlencode "$1")&client_id=$DEMO_CLIENT&redirect_uri=$(urlencode "$(redirect_uri "$SANDCASTLE_GITHUB_URL")")&code_verifier=$(urlencode "$SANDCASTLE_CODE_VERIFIER")"
+  token_request redeem "grant_type=authorization_code&code=$(urlencode "$1")&client_id=$(urlencode "${2:-$DEMO_CLIENT}")&redirect_uri=$(urlencode "$(redirect_uri "$SANDCASTLE_GITHUB_URL")")&code_verifier=$(urlencode "$SANDCASTLE_CODE_VERIFIER")" pair
+}
+# Refreshes with the refresh token <token> of a demo client (its id, by
+# default demo-client) at the stand's POST /oauth/token and prints the new
+# pair as redeem does; fails as redeem does.
+refresh() { # refresh-token [client-id]
+  if (($# < 1 || $# > 2)) || [[ -z "$1" ]]; then
+    echo "refresh: give a refresh token and the client's id (default $DEMO_CLIENT)" >&2
+    return 2
+  fi
+  token_request refresh "grant_type=refresh_token&refresh_token=$(urlencode "$1")&client_id=$(urlencode "${2:-$DEMO_CLIENT}")" pair
 }
 # POSTs the form <body> to the stand's /oauth/token and prints the
-# access_token of a 200 alone; else says why, as <name>, and fails.
-token_request() { # name body
-  local name="$1" body="$2" at="${SANDCASTLE_URL#http://}" code line json="" re='"access_token":"([^"]+)"'
+# access_token of a 200 alone, or with `pair` the lines access_token=<token>
+# and refresh_token=<token>; else says why, as <name>, and fails.
+token_request() { # name body [pair]
+  local name="$1" body="$2" pair="${3:-}" at="${SANDCASTLE_URL#http://}" code line json="" re='"access_token":"([^"]+)"' access
+  local re_refresh='"refresh_token":"([^"]+)"' re_error='"error":"([^"]+)"'
   at="${at%%/*}"
   { exec 3<>"/dev/tcp/${at%:*}/${at##*:}"; } 2>/dev/null || {
     echo "$name: $SANDCASTLE_URL does not answer" >&2
@@ -359,10 +385,20 @@ token_request() { # name body
   IFS= read -r -d '' -t 10 json <&3 || true # the body, to the end of the connection
   exec 3<&-
   if [[ "$code" == 200 && "$json" =~ $re ]]; then
-    echo "${BASH_REMATCH[1]}"
-    return 0
+    access="${BASH_REMATCH[1]}"
+    if [[ -z "$pair" ]]; then
+      echo "$access"
+      return 0
+    elif [[ "$json" =~ $re_refresh ]]; then
+      printf 'access_token=%s\nrefresh_token=%s\n' "$access" "${BASH_REMATCH[1]}"
+      return 0
+    fi
   fi
-  echo "$name: ${code:-no answer} from $SANDCASTLE_URL/oauth/token: $json" >&2
+  if [[ "$json" =~ $re_error ]]; then
+    echo "$name: ${BASH_REMATCH[1]} (${code:-no answer} from $SANDCASTLE_URL/oauth/token): $json" >&2
+  else
+    echo "$name: ${code:-no answer} from $SANDCASTLE_URL/oauth/token: $json" >&2
+  fi
   return 1
 }
 # Percent-encodes a form value byte by byte.

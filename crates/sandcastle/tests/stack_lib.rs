@@ -1465,12 +1465,15 @@ esac
 /// and for the code [`CODE`].
 const ISSUED: &str = "sandcastle-token-from-the-double";
 const CODE: &str = "the-code-of-the-double";
+/// The refresh token the double issues, and the one it refreshes.
+const REFRESHED: &str = "refresh-token-from-the-double";
+const REFRESH: &str = "the-refresh-token-of-the-double";
 
 /// One HTTP double in the roles of serve and the fake GitHub: 200 on `GET
 /// /v1/health` and `GET /repos/demo/hello`, 401 with the challenge on `POST
 /// /mcp`, and at `POST /oauth/token` the RFC 8693 answer for the fake
-/// GitHub's demo-agent token as subject_token or the code [`CODE`], and an
-/// OAuth 400 for any other.
+/// GitHub's demo-agent token as subject_token, a pair for the code [`CODE`]
+/// or the refresh token [`REFRESH`], and an OAuth 400 for any other.
 /// Serves until the test ends, recording each request line and body.
 fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use std::io::{BufRead, BufReader, Read, Write};
@@ -1516,13 +1519,21 @@ fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
                     ("200 OK", "", token)
                 }
                 "POST /oauth/token HTTP/1.1"
-                    if body.split('&').any(|f| f == format!("code={CODE}")) =>
+                    if body.split('&').any(|f| {
+                        f == format!("code={CODE}") || f == format!("refresh_token={REFRESH}")
+                    }) =>
                 {
                     let token = format!(
-                        r#"{{"access_token":"{ISSUED}","token_type":"Bearer","expires_in":3600}}"#
+                        r#"{{"access_token":"{ISSUED}","expires_in":3600,"refresh_token":"{REFRESHED}","token_type":"Bearer"}}"#
                     );
                     ("200 OK", "", token)
                 }
+                "POST /oauth/token HTTP/1.1" if body.contains("grant_type=refresh_token") => (
+                    "400 Bad Request",
+                    "",
+                    r#"{"error":"invalid_grant","error_description":"no such refresh token"}"#
+                        .into(),
+                ),
                 "POST /oauth/token HTTP/1.1" if body.contains("grant_type=authorization_code") => (
                     "400 Bad Request",
                     "",
@@ -1703,12 +1714,14 @@ fn evaluated(s: &Stand, key: &str) -> String {
 
 /// SANDCASTLE_AUTHORIZE_URL is the demo client's request with a fixed
 /// state and the challenge of the printed verifier, its redirect URI the
-/// fake GitHub's demo page; SANDCASTLE_REDEEM, copied as printed and run in
-/// an empty environment, redeems the code it is given with the demo client's
-/// id, redirect URI and verifier and prints the access_token alone, or fails
-/// printing none.
+/// fake GitHub's demo page, and SANDCASTLE_DOCUMENT_AUTHORIZE_URL the same
+/// for the document client, whose id is the URL of its document at the fake
+/// GitHub; SANDCASTLE_REDEEM, copied as printed and run in an empty
+/// environment, redeems the code it is given with the client's id (by
+/// default demo-client), the redirect URI and the verifier and prints the
+/// access and refresh token, or fails printing none.
 #[test]
-fn the_printed_authorization_url_and_redeem_command_are_the_demo_clients() {
+fn the_printed_authorization_urls_and_redeem_command_are_the_demo_clients() {
     use std::collections::BTreeMap;
     let (port, seen) = stand_double();
     let s = Stand::with(port, "http://127.0.0.1:1");
@@ -1721,68 +1734,138 @@ fn the_printed_authorization_url_and_redeem_command_are_the_demo_clients() {
         evaluated(&Stand::new(), "SANDCASTLE_CODE_VERIFIER"),
         verifier
     );
-    let printed_url = printed(&s, "SANDCASTLE_AUTHORIZE_URL");
-    let url = url::Url::parse(printed_url.trim_matches('\'')).unwrap();
-    assert_eq!(evaluated(&s, "SANDCASTLE_AUTHORIZE_URL"), url.as_str());
+    let document = evaluated(&s, "SANDCASTLE_DOCUMENT_CLIENT");
     assert_eq!(
-        url.as_str().split('?').next().unwrap(),
-        format!("http://127.0.0.1:{port}/authorize")
+        document,
+        format!(
+            "http://127.0.0.1:1{}",
+            sandcastle_local::fake_github::DEMO_DOCUMENT
+        )
     );
-    let params: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
     let challenge = sandcastle_core::pkce::s256(&verifier);
-    let expected = [
-        ("client_id", "demo-client"),
-        ("code_challenge", &challenge),
-        ("code_challenge_method", "S256"),
-        ("redirect_uri", "http://127.0.0.1:1/demo/callback"),
-        ("response_type", "code"),
-        ("state", "demo-state"),
-    ];
-    let expected: BTreeMap<String, String> = expected
-        .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect();
-    assert_eq!(params, expected);
+    for (key, client) in [
+        ("SANDCASTLE_AUTHORIZE_URL", "demo-client"),
+        ("SANDCASTLE_DOCUMENT_AUTHORIZE_URL", document.as_str()),
+    ] {
+        let printed_url = printed(&s, key);
+        let url = url::Url::parse(printed_url.trim_matches('\'')).unwrap();
+        assert_eq!(evaluated(&s, key), url.as_str());
+        assert_eq!(
+            url.as_str().split('?').next().unwrap(),
+            format!("http://127.0.0.1:{port}/authorize")
+        );
+        let params: BTreeMap<String, String> = url.query_pairs().into_owned().collect();
+        let expected = [
+            ("client_id", client),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+            ("redirect_uri", "http://127.0.0.1:1/demo/callback"),
+            ("response_type", "code"),
+            ("state", "demo-state"),
+        ];
+        let expected: BTreeMap<String, String> = expected
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert_eq!(params, expected, "{key}");
+    }
 
     let command = printed(&s, "SANDCASTLE_REDEEM");
-    let run = |code: &str| {
+    let run = |args: &str| {
         Command::new("sh")
-            .args(["-c", &format!("{command} {code}")])
+            .args(["-c", &format!("{command} {args}")])
             .current_dir("/")
             .env_clear()
             .output()
             .unwrap()
     };
-    let out = run(CODE);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{stderr}");
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!("{ISSUED}\n")
-    );
-    let sent = seen.lock().unwrap().last().unwrap().clone();
-    let (line, form) = sent.split_once(" HTTP/1.1 ").unwrap();
-    assert_eq!(line, "POST /oauth/token");
-    let mut fields: Vec<&str> = form.split('&').collect();
-    fields.sort();
-    assert_eq!(
-        fields,
-        [
-            "client_id=demo-client".to_owned(),
-            format!("code={CODE}"),
-            format!("code_verifier={verifier}"),
-            "grant_type=authorization_code".into(),
-            "redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2Fdemo%2Fcallback".into(),
-        ]
-    );
+    for (args, client) in [
+        (CODE.to_owned(), "demo-client"),
+        (
+            format!("{CODE} {document}"),
+            "http%3A%2F%2F127.0.0.1%3A1%2Fclients%2Fdemo.json",
+        ),
+    ] {
+        let out = run(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("access_token={ISSUED}\nrefresh_token={REFRESHED}\n")
+        );
+        let sent = seen.lock().unwrap().last().unwrap().clone();
+        let (line, form) = sent.split_once(" HTTP/1.1 ").unwrap();
+        assert_eq!(line, "POST /oauth/token");
+        let mut fields: Vec<&str> = form.split('&').collect();
+        fields.sort();
+        assert_eq!(
+            fields,
+            [
+                format!("client_id={client}"),
+                format!("code={CODE}"),
+                format!("code_verifier={verifier}"),
+                "grant_type=authorization_code".into(),
+                "redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2Fdemo%2Fcallback".into(),
+            ]
+        );
+    }
     let out = run("not-a-code-of-the-double");
     assert!(!out.status.success());
     assert_eq!(out.stdout, b"");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("400") && stderr.contains("invalid_grant"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("redeem: invalid_grant (400"), "{stderr}");
+}
+
+/// SANDCASTLE_REFRESH, copied as printed and run in an empty environment,
+/// refreshes with the token and the client's id it is given (by default
+/// demo-client) and prints the new pair; on an OAuth error it prints the
+/// error's code and no token, and fails.
+#[test]
+fn the_printed_refresh_command_prints_the_new_pair_or_the_error() {
+    let (port, seen) = stand_double();
+    let s = Stand::with(port, "http://127.0.0.1:1");
+    let command = printed(&s, "SANDCASTLE_REFRESH");
+    let run = |args: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{command} {args}")])
+            .current_dir("/")
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    for (args, client) in [
+        (REFRESH.to_owned(), "demo-client"),
+        (
+            format!("{REFRESH} http://127.0.0.1:1/clients/demo.json"),
+            "http%3A%2F%2F127.0.0.1%3A1%2Fclients%2Fdemo.json",
+        ),
+    ] {
+        let out = run(&args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!("access_token={ISSUED}\nrefresh_token={REFRESHED}\n")
+        );
+        let sent = seen.lock().unwrap().last().unwrap().clone();
+        let (_, form) = sent.split_once(" HTTP/1.1 ").unwrap();
+        let mut fields: Vec<&str> = form.split('&').collect();
+        fields.sort();
+        assert_eq!(
+            fields,
+            [
+                format!("client_id={client}"),
+                "grant_type=refresh_token".into(),
+                format!("refresh_token={REFRESH}"),
+            ]
+        );
+    }
+    let out = run("a-used-refresh-token");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("refresh: invalid_grant (400"), "{stderr}");
+    assert_eq!(run("").status.code(), Some(2));
 }
 
 /// The config names the App's client id and GitHub's web base, both the fake
@@ -1803,6 +1886,8 @@ fn the_config_names_the_app_and_the_two_demo_clients() {
         clients,
         [("demo-client", &page[..]), ("demo-other-client", &page[..])]
     );
+    // the document client's id is a plain http URL of the fake GitHub
+    assert!(c.allow_http_client_ids);
 }
 
 /// The App's client secret is made once, readable only by its owner, in the
@@ -1888,6 +1973,11 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         "SANDCASTLE_AUTHORIZE_URL",
         "SANDCASTLE_CODE_VERIFIER",
         "SANDCASTLE_REDEEM",
+        "SANDCASTLE_REFRESH",
+        "SANDCASTLE_DOCUMENT_CLIENT",
+        "SANDCASTLE_DOCUMENT_AUTHORIZE_URL",
+        "http://127.0.0.1:1/clients/demo.json",
+        "refresh/",
         "demo-client",
         "demo-other-client",
         "/demo/callback",
@@ -1898,6 +1988,10 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         TOKEN_PREFIX,
     ] {
         assert!(text.contains(needed), "{needed} in the header");
+    }
+    for (path, _) in sandcastle_local::fake_github::WRONG_DOCUMENTS {
+        let url = format!("$SANDCASTLE_GITHUB_URL{path}");
+        assert!(text.contains(&url), "{url} in the header");
     }
     let seds: Vec<&str> = header
         .iter()
