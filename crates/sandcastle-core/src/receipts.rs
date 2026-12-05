@@ -56,7 +56,7 @@ pub enum Answer {
 pub struct Receipt {
     /// The account the command was authenticated as.
     pub actor: String,
-    /// `mcp` (later `api`, `cli`, `comment`).
+    /// `mcp`, `api` (REST) or `cli` (REST marked by the CLI); later `comment`.
     pub surface: String,
     pub command: Command,
     /// RFC3339 UTC, from the injected clock.

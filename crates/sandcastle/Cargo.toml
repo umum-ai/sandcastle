@@ -16,9 +16,20 @@ clap.workspace = true
 tokio.workspace = true
 sandcastle-github.workspace = true
 sandcastle-iac.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+sha2.workspace = true
+url.workspace = true
 
 [dev-dependencies]
+# The acceptance harness of sandcastle-server (tests/common), shared by path:
+# what it uses, and the fault-injection points it arms.
+sandcastle-core = { workspace = true, features = ["fault-injection"] }
+async-trait.workspace = true
+http-body-util.workspace = true
+jsonwebtoken.workspace = true
 libc.workspace = true
-serde_json.workspace = true
 tempfile.workspace = true
-url.workspace = true
+tower.workspace = true

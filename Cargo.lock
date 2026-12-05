@@ -1811,17 +1811,25 @@ name = "sandcastle"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "clap",
+ "http-body-util",
+ "jsonwebtoken",
  "libc",
+ "reqwest",
  "sandcastle-core",
  "sandcastle-github",
  "sandcastle-iac",
  "sandcastle-local",
  "sandcastle-server",
+ "serde",
  "serde_json",
+ "serde_yaml",
+ "sha2",
  "tempfile",
  "tokio",
+ "tower",
  "url",
 ]
 

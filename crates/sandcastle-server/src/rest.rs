@@ -11,7 +11,9 @@
 //! - `GET /v1/stagings/{name}/wait?seq=N[&timeout_seconds=T]` → result block
 //! - `GET /v1/stagings/{name}/logs?seq=N` → events log
 //!
-//! `Idempotency-Key` on create and destroy is the command's request id.
+//! `Idempotency-Key` on create and destroy is the command's request id; a
+//! command marked by the CLI (`Sandcastle-Surface: cli`) records the surface
+//! `cli`, any other `api`.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -36,10 +38,7 @@ use sandcastle_core::{
 };
 use serde::Deserialize;
 
-use crate::{Account, Stagings, auth, links};
-
-/// The surface REST commands are recorded under.
-const SURFACE: &str = "api";
+use crate::{Account, SURFACE_HEADER, Stagings, auth, links};
 
 /// The HTTP status of an error code: the one table of `docs/system/overview.md`.
 /// A code not in it answers 500.
@@ -194,6 +193,7 @@ fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, Refusal> {
 }
 
 /// The command's sender: the account the bearer check put on the request,
+/// the surface `cli` when the CLI marked it ([`SURFACE_HEADER`]), else `api`,
 /// the `Idempotency-Key` as its request id (one header, visible ASCII).
 fn sender<'a>(
     account: &'a Option<Extension<Account>>,
@@ -218,9 +218,10 @@ fn sender<'a>(
             ));
         }
     };
+    let cli = headers.get(SURFACE_HEADER).is_some_and(|v| v == "cli");
     Ok(Sender {
         actor,
-        surface: SURFACE,
+        surface: if cli { "cli" } else { "api" },
         request_id,
     })
 }

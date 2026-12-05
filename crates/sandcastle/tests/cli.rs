@@ -1,0 +1,789 @@
+//! The CLI's commands (PRD §6.4) as code, in the test's process, against the
+//! real router served on a loopback listener of the test, over the real core
+//! with the doubles of sandcastle-server's harness (one copy, shared by
+//! path): each command answers what its REST route answers, as YAML; a
+//! refusal is `<code>: <message>` on standard error; `login` by token
+//! exchange and by the browser flow keeps tokens per instance URL; an
+//! expired access token is renewed with the rotated refresh token; no
+//! credential leaves for anything but the checked instance.
+
+#[path = "../../sandcastle-server/tests/common/mod.rs"]
+mod common;
+
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use axum::Router;
+use common::{CONFIG, Harness, KEY, browser::Browser, query_of};
+use sandcastle::cli::{Context, TOKEN_DIR, run};
+use serde_json::{Value, json};
+
+const ALLOWED: &str = "gho_demo_agent_secret";
+const OUTSIDER: &str = "gho_outsider_secret";
+/// A signing key of a second instance.
+const OTHER_KEY: &[u8] = b"a second instance's signing key!";
+
+/// A stream the CLI writes and the test reads, signalling each write.
+#[derive(Clone)]
+struct Pipe {
+    text: Arc<Mutex<Vec<u8>>>,
+    wrote: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
+impl Pipe {
+    fn new() -> (Self, tokio::sync::mpsc::UnboundedReceiver<()>) {
+        let (wrote, rx) = tokio::sync::mpsc::unbounded_channel();
+        let text = Arc::default();
+        (Self { text, wrote }, rx)
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.text.lock().unwrap().clone()).unwrap()
+    }
+}
+
+impl Write for Pipe {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.text.lock().unwrap().extend_from_slice(buf);
+        let _ = self.wrote.send(());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What a run of the CLI ended with.
+#[derive(Debug)]
+struct Out {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Out {
+    /// Asserts success: standard output as JSON.
+    fn yaml(&self) -> Value {
+        assert_eq!(self.code, 0, "{self:?}");
+        assert_eq!(self.stderr, "", "{self:?}");
+        serde_yaml::from_str(&self.stdout).unwrap_or_else(|e| panic!("{e}: {self:?}"))
+    }
+
+    /// Asserts the refusal `{code, message}` REST answered, exactly, on
+    /// standard error.
+    fn refused(&self, rest: &(u16, Value)) {
+        let (code, message) = (rest.1["code"].as_str(), rest.1["message"].as_str());
+        let (code, message) = (code.unwrap(), message.unwrap());
+        assert_eq!(self.code, 1, "{self:?}");
+        assert_eq!(self.stdout, "", "{self:?}");
+        assert_eq!(self.stderr, format!("{code}: {message}\n"));
+    }
+
+    /// Asserts a failure saying `needle` on standard error.
+    fn says(&self, needle: &str) {
+        assert_eq!(self.code, 1, "{self:?}");
+        assert!(self.stderr.contains(needle), "{needle} in {self:?}");
+    }
+}
+
+/// Binds a loopback port: the listener and its URL.
+async fn listen() -> (tokio::net::TcpListener, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    (listener, url)
+}
+
+fn serve(listener: tokio::net::TcpListener, router: Router) {
+    tokio::spawn(axum::serve(listener, router).into_future());
+}
+
+/// A reqwest client that follows no redirect and uses no proxy.
+fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .unwrap()
+}
+
+/// An instance of the harness served at `url` (its config's `public_url`).
+fn instance(h: &Harness, url: &str, key: &[u8]) -> Router {
+    h.router_with(&CONFIG.replace("http://sandcastle.test:8080/", url), key)
+}
+
+/// The harness, its router served on a loopback listener, and a token
+/// directory of the test's own.
+struct Stand {
+    h: Harness,
+    url: String,
+    router: Router,
+    tokens: tempfile::TempDir,
+}
+
+impl Stand {
+    async fn new() -> Self {
+        let h = Harness::new();
+        let (listener, url) = listen().await;
+        let router = instance(&h, &url, KEY);
+        serve(listener, router.clone());
+        Self {
+            h,
+            url,
+            router,
+            tokens: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// The CLI's environment: the instance and the token directory.
+    fn vars(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("SANDCASTLE_URL".into(), self.url.clone()),
+            (TOKEN_DIR.into(), self.tokens.path().display().to_string()),
+        ])
+    }
+
+    async fn cli(&self, args: &[&str]) -> Out {
+        self.cli_with(&[], "", args).await
+    }
+
+    /// The CLI with `env` over [`Stand::vars`] (an empty value unsets).
+    async fn cli_with(&self, env: &[(&str, &str)], stdin: &str, args: &[&str]) -> Out {
+        let mut vars = self.vars();
+        for (name, value) in env {
+            vars.insert(name.to_string(), value.to_string());
+        }
+        cli(&self.h, vars, stdin, args).await
+    }
+
+    /// `login --github-token` of demo-agent.
+    async fn login(&self) {
+        let out = self
+            .cli_with(&[], &format!("{ALLOWED}\n"), &["login", "--github-token"])
+            .await;
+        assert_eq!(out.code, 0, "{out:?}");
+    }
+
+    /// A Sandcastle token of demo-agent, by exchange.
+    async fn token(&self) -> String {
+        let form = [
+            (
+                "grant_type",
+                "urn:ietf:params:oauth:grant-type:token-exchange",
+            ),
+            ("subject_token", ALLOWED),
+            (
+                "subject_token_type",
+                "urn:ietf:params:oauth:token-type:access_token",
+            ),
+        ];
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(form)
+            .finish();
+        let answer = http()
+            .post(format!("{}/oauth/token", self.url))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        let body: Value = answer.json().await.unwrap();
+        body["access_token"].as_str().unwrap().to_owned()
+    }
+
+    /// A REST call of demo-agent (or with `token`): status and JSON.
+    async fn rest(
+        &self,
+        token: Option<&str>,
+        method: &str,
+        path: &str,
+        key: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value) {
+        let token = match token {
+            Some(token) => token.to_owned(),
+            None => self.token().await,
+        };
+        let method = reqwest::Method::from_bytes(method.as_bytes()).unwrap();
+        let mut request = http()
+            .request(method, format!("{}/v1{path}", self.url))
+            .bearer_auth(token);
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
+        if let Some(body) = body {
+            request = request.body(body.to_string());
+        }
+        let answer = request.send().await.unwrap();
+        let status = answer.status().as_u16();
+        (status, answer.json().await.unwrap())
+    }
+
+    async fn get(&self, path: &str) -> Value {
+        let (status, body) = self.rest(None, "GET", path, None, None).await;
+        assert_eq!(status, 200, "{body}");
+        body
+    }
+
+    /// The files of the token directory.
+    fn stored(&self) -> Vec<PathBuf> {
+        stored(self.tokens.path())
+    }
+
+    /// The one stored token file's JSON.
+    fn file(&self) -> Value {
+        let files = self.stored();
+        assert_eq!(files.len(), 1, "{files:?}");
+        serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap()
+    }
+
+    fn write_file(&self, value: &Value) {
+        let files = self.stored();
+        std::fs::write(&files[0], value.to_string()).unwrap();
+    }
+}
+
+/// The files of a token directory (none when it does not exist).
+fn stored(dir: &Path) -> Vec<PathBuf> {
+    match std::fs::read_dir(dir) {
+        Ok(entries) => entries.map(|e| e.unwrap().path()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Runs the CLI with `vars`, `stdin` and the harness's clock.
+async fn cli(h: &Harness, vars: BTreeMap<String, String>, stdin: &str, args: &[&str]) -> Out {
+    let ((out, _), (err, _)) = (Pipe::new(), Pipe::new());
+    let cx = Context {
+        vars,
+        stdin: Box::new(std::io::Cursor::new(stdin.as_bytes().to_vec())),
+        stdout: Box::new(out.clone()),
+        stderr: Box::new(err.clone()),
+        clock: h.clock.clone(),
+    };
+    let code = run(args.to_vec(), cx).await;
+    Out {
+        code,
+        stdout: out.text(),
+        stderr: err.text(),
+    }
+}
+
+#[tokio::test]
+async fn login_by_github_token_keeps_one_owner_only_token_per_instance_url_under_its_prefix() {
+    let h = Harness::new();
+    let (listener, origin) = listen().await;
+    let (a, b) = (format!("{origin}/a"), format!("{origin}/b"));
+    let both = Router::new()
+        .nest("/a", instance(&h, &a, KEY))
+        .nest("/b", instance(&h, &b, OTHER_KEY));
+    serve(listener, both);
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("tokens");
+    let vars = || BTreeMap::from([(TOKEN_DIR.to_string(), dir.display().to_string())]);
+    for url in [&a, &b] {
+        let out = cli(
+            &h,
+            vars(),
+            &format!("{ALLOWED}\n"),
+            &["login", "--github-token", "--url", url],
+        )
+        .await;
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (0, format!("logged in to {url}\n").as_str()),
+            "{out:?}"
+        );
+        assert_eq!(out.stderr, "");
+    }
+    assert_eq!(
+        std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let files = stored(&dir);
+    assert_eq!(files.len(), 2, "{files:?}");
+    let mut tokens = BTreeMap::new();
+    for file in &files {
+        assert_eq!(
+            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(!text.contains(ALLOWED), "{text}");
+        let stored: Value = serde_json::from_str(&text).unwrap();
+        assert!(stored.get("refresh_token").is_none(), "{stored}");
+        tokens.insert(stored["url"].as_str().unwrap().to_owned(), stored);
+    }
+    assert_eq!(tokens.keys().collect::<Vec<_>>(), [&a, &b]);
+    // each prefix is its own instance: one's token is refused at the other
+    let refused = http()
+        .get(format!("{b}/v1/stagings"))
+        .bearer_auth(tokens[&a]["access_token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 401);
+    for url in [&a, &b] {
+        let out = cli(&h, vars(), "", &["list", "--url", url]).await;
+        assert_eq!(out.yaml(), json!({"stagings": []}));
+    }
+    assert!(
+        h.said().iter().all(|l| !l.contains(ALLOWED)),
+        "{:?}",
+        h.said()
+    );
+}
+
+#[tokio::test]
+async fn login_by_github_token_outside_allow_ends_with_the_oauth_error_and_stores_nothing() {
+    let s = Stand::new().await;
+    let out = s
+        .cli_with(&[], OUTSIDER, &["login", "--github-token"])
+        .await;
+    assert_eq!(out.code, 1, "{out:?}");
+    assert_eq!(
+        out.stderr,
+        "invalid_request: the subject_token names no account allowed on this instance\n"
+    );
+    assert_eq!(out.stdout, "");
+    let out = s.cli_with(&[], " \n", &["login", "--github-token"]).await;
+    out.says("no GitHub token on standard input");
+    assert!(s.stored().is_empty());
+    for line in s.h.said() {
+        assert!(!line.contains(OUTSIDER), "{line}");
+    }
+}
+
+/// How the person answers the browser login.
+enum How {
+    Approve(&'static str),
+    Decline,
+    GitHubFails,
+}
+
+/// A browser `login`: the person follows the printed URL through the
+/// consent page (which names the CLI) and GitHub, and the browser is sent
+/// to the CLI's loopback listener. The run, and every code and token the
+/// person's side saw.
+async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>) {
+    let ((out, mut wrote), (err, _)) = (Pipe::new(), Pipe::new());
+    let cx = Context {
+        vars: s.vars(),
+        stdin: Box::new(std::io::empty()),
+        stdout: Box::new(out.clone()),
+        stderr: Box::new(err.clone()),
+        clock: s.h.clock.clone(),
+    };
+    let login = tokio::spawn(run(["login"], cx));
+    let prefix = format!("{}/authorize?", s.url);
+    let url = loop {
+        wrote.recv().await.unwrap();
+        let text = out.text();
+        if let Some(line) = text.lines().find(|l| l.starts_with(&prefix)) {
+            break line.to_owned();
+        }
+    };
+    let params = query_of(&url);
+    assert_eq!(params["client_id"], "sandcastle-cli");
+    let redirect = &params["redirect_uri"];
+    assert!(redirect.starts_with("http://127.0.0.1:") && redirect.ends_with("/callback"));
+    let path = |url: &str| url.strip_prefix(&s.url).unwrap().to_owned();
+    let mut b = Browser::new(&s.router);
+    let page = b.get(&path(&url)).await;
+    assert_eq!(page.status, 200, "{page:?}");
+    assert!(
+        page.body.contains("<strong>Sandcastle CLI</strong>"),
+        "{}",
+        page.body
+    );
+    let to_cli = match how {
+        How::Decline => b.decide(&page, "decline").await.location.unwrap(),
+        How::Approve(_) | How::GitHubFails => {
+            let github = b.decide(&page, "approve").await.location.unwrap();
+            let login = if let How::Approve(login) = how {
+                login
+            } else {
+                "demo-agent"
+            };
+            let back = s.h.github.approve(&github, login);
+            if matches!(how, How::GitHubFails) {
+                *s.h.github.down.lock().unwrap() = Some("connection refused".into());
+            }
+            b.get(&path(&back)).await.location.unwrap()
+        }
+    };
+    assert!(to_cli.starts_with(&format!("{redirect}?")), "{to_cli}");
+    let shown = http().get(&to_cli).send().await.unwrap();
+    assert_eq!(shown.status(), 200);
+    let code = login.await.unwrap();
+    let mut secrets: Vec<String> = s.h.github.issued.lock().unwrap().clone();
+    secrets.extend(query_of(&to_cli).get("code").cloned());
+    let out = Out {
+        code,
+        stdout: out.text(),
+        stderr: err.text(),
+    };
+    (out, secrets)
+}
+
+/// Asserts that none of `secrets` is in the run's output or the server's lines.
+fn no_leak(s: &Stand, out: &Out, secrets: &[String]) {
+    assert!(!secrets.is_empty());
+    for secret in secrets {
+        assert!(!out.stdout.contains(secret.as_str()), "{secret} in {out:?}");
+        assert!(!out.stderr.contains(secret.as_str()), "{secret} in {out:?}");
+        for line in s.h.said() {
+            assert!(!line.contains(secret.as_str()), "{secret} in {line}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_browser_login_stores_the_access_and_refresh_tokens_and_the_commands_work() {
+    let s = Stand::new().await;
+    let (out, mut secrets) = browser_login(&s, How::Approve("demo-agent")).await;
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(
+        out.stdout.ends_with(&format!("logged in to {}\n", s.url)),
+        "{out:?}"
+    );
+    let file = s.file();
+    assert_eq!(file["url"], s.url.as_str());
+    assert_eq!(file["expires_at"], s.h.now().as_secs() + 3600);
+    secrets.push(file["refresh_token"].as_str().unwrap().to_owned());
+    no_leak(&s, &out, &secrets);
+    assert_eq!(s.cli(&["list"]).await.yaml(), json!({"stagings": []}));
+}
+
+#[tokio::test]
+async fn a_browser_login_refused_ends_with_the_oauth_error_and_stores_nothing() {
+    for (how, said) in [
+        (
+            How::Approve("outsider"),
+            "access_denied: the GitHub account is not allowed on this instance\n",
+        ),
+        (
+            How::Decline,
+            "access_denied: the authorization was declined\n",
+        ),
+        (
+            How::GitHubFails,
+            "temporarily_unavailable: GitHub did not tell the account\n",
+        ),
+    ] {
+        let s = Stand::new().await;
+        let (out, secrets) = browser_login(&s, how).await;
+        assert_eq!((out.code, out.stderr.as_str()), (1, said), "{out:?}");
+        assert!(s.stored().is_empty());
+        if !secrets.is_empty() {
+            no_leak(&s, &out, &secrets);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_expired_access_token_is_renewed_with_the_rotated_refresh_token() {
+    let s = Stand::new().await;
+    let (out, _) = browser_login(&s, How::Approve("demo-agent")).await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let mut refresh = s.file()["refresh_token"].clone();
+    for _ in 0..2 {
+        s.h.advance(3600);
+        assert_eq!(s.cli(&["list"]).await.yaml(), json!({"stagings": []}));
+        let file = s.file();
+        assert_ne!(file["refresh_token"], refresh);
+        assert_eq!(file["expires_at"], s.h.now().as_secs() + 3600);
+        refresh = file["refresh_token"].clone();
+    }
+    // a refresh token the instance refuses
+    s.h.advance(3600);
+    let mut file = s.file();
+    file["refresh_token"] = json!("not-a-refresh-token");
+    s.write_file(&file);
+    let out = s.cli(&["list"]).await;
+    out.says("could not be renewed (invalid_grant: ");
+    out.says(&format!("run `sandcastle login --url {}` again", s.url));
+    // none at all, as after a login by token exchange
+    file.as_object_mut().unwrap().remove("refresh_token");
+    s.write_file(&file);
+    let out = s.cli(&["list"]).await;
+    out.says(&format!(
+        "the stored token for {} has expired: run `sandcastle login --url {}` again",
+        s.url, s.url
+    ));
+}
+
+#[tokio::test]
+async fn the_commands_print_what_rest_answers_as_yaml() {
+    let s = Stand::new().await;
+    s.login().await;
+    let create = s
+        .cli(&[
+            "create",
+            "demo",
+            "web=feature",
+            "--request-id",
+            "create-demo-1",
+        ])
+        .await;
+    let handle = create.yaml();
+    assert_eq!(
+        (&handle["name"], &handle["seq"]),
+        (&json!("demo"), &json!(1))
+    );
+    assert_eq!(s.h.receipt("create-demo-1")["surface"], "cli");
+    let body = json!({"name": "demo", "overrides": {"web": "feature"}});
+    let replayed = s
+        .rest(None, "POST", "/stagings", Some("create-demo-1"), Some(body))
+        .await;
+    assert_eq!(replayed, (200, handle));
+    s.h.run("demo", 1).await;
+
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(status, s.get("/stagings/demo").await);
+    assert_eq!(status["status"], "ready");
+    let wait = s.cli(&["wait", "demo"]).await.yaml();
+    assert_eq!(
+        wait,
+        s.get("/stagings/demo/wait?seq=1&timeout_seconds=0").await
+    );
+    let logs = s.cli(&["logs", "demo"]).await.yaml();
+    assert_eq!(logs, s.get("/stagings/demo/logs?seq=1").await);
+    assert!(
+        logs.to_string()
+            .contains(&format!("{}/logs/demo/1/", s.url)),
+        "{logs}"
+    );
+    let list = s.cli(&["list"]).await.yaml();
+    assert_eq!(list, s.get("/stagings").await);
+    assert_eq!(list["stagings"][0]["status"], "ready");
+
+    let destroy = s
+        .cli(&["destroy", "demo", "--request-id", "destroy-demo-1"])
+        .await;
+    let handle = destroy.yaml();
+    assert_eq!(handle["seq"], 2);
+    let replayed = s
+        .rest(
+            None,
+            "DELETE",
+            "/stagings/demo",
+            Some("destroy-demo-1"),
+            None,
+        )
+        .await;
+    assert_eq!(replayed, (200, handle));
+    s.h.run("demo", 2).await;
+
+    // without --seq the latest (2), with it the seq named (1)
+    let destroyed = s.cli(&["wait", "demo"]).await.yaml();
+    assert_eq!(destroyed["status"], "destroyed");
+    assert_eq!(
+        destroyed,
+        s.get("/stagings/demo/wait?seq=2&timeout_seconds=0").await
+    );
+    // seq 1 ended before seq 2: the instance refuses to wait for it
+    let ended = s.rest(
+        None,
+        "GET",
+        "/stagings/demo/wait?seq=1&timeout_seconds=0",
+        None,
+        None,
+    );
+    s.cli(&["wait", "demo", "--seq", "1"])
+        .await
+        .refused(&ended.await);
+    let latest = s.cli(&["logs", "demo"]).await.yaml();
+    assert_eq!(latest, s.get("/stagings/demo/logs?seq=2").await);
+    let earlier = s.cli(&["logs", "demo", "--seq", "1"]).await.yaml();
+    assert_eq!(earlier, logs);
+    assert_ne!(earlier, latest);
+}
+
+#[tokio::test]
+async fn wait_exits_non_zero_at_the_timeout_on_failed_and_on_superseded() {
+    let s = Stand::new().await;
+    s.login().await;
+    s.cli(&["create", "demo"]).await.yaml();
+    // the clock moves only while the instance's wait sleeps on it
+    let out =
+        s.h.driven(s.cli(&["wait", "demo", "--timeout", "30s"]))
+            .await;
+    assert_eq!(out.code, 1, "{out:?}");
+    let block: Value = serde_yaml::from_str(&out.stdout).unwrap();
+    assert_eq!(
+        (&block["seq"], &block["status"]),
+        (&json!(1), &json!("converging"))
+    );
+
+    s.cli(&["create", "demo", "web=feature"]).await.yaml();
+    let out = s.cli(&["wait", "demo", "--seq", "1"]).await;
+    assert_eq!(out.code, 1, "{out:?}");
+    let block: Value = serde_yaml::from_str(&out.stdout).unwrap();
+    assert_eq!(
+        block,
+        s.get("/stagings/demo/wait?seq=1&timeout_seconds=0").await
+    );
+    assert_eq!(
+        (&block["status"], &block["superseded_by"]),
+        (&json!("superseded"), &json!(2))
+    );
+
+    *s.h.builder.fail.lock().unwrap() = Some("ERROR: failed to solve".into());
+    s.cli(&["create", "bad"]).await.yaml();
+    s.h.run("bad", 1).await;
+    let out = s.cli(&["wait", "bad"]).await;
+    assert_eq!(out.code, 1, "{out:?}");
+    let block: Value = serde_yaml::from_str(&out.stdout).unwrap();
+    assert_eq!(
+        block,
+        s.get("/stagings/bad/wait?seq=1&timeout_seconds=0").await
+    );
+    assert_eq!(block["status"], "failed");
+    assert!(block["error"]["message"].is_string(), "{block}");
+}
+
+#[tokio::test]
+async fn each_refusal_prints_its_rest_code_and_message_on_standard_error() {
+    let s = Stand::new().await;
+    s.login().await;
+    let create = |body: Value| s.rest(None, "POST", "/stagings", None, Some(body));
+    s.cli(&["create", "Bad"])
+        .await
+        .refused(&create(json!({"name": "Bad"})).await);
+    let unknown = create(json!({"name": "demo", "overrides": {"nope": "main"}})).await;
+    s.cli(&["create", "demo", "nope=main"])
+        .await
+        .refused(&unknown);
+
+    let first = s.cli(&["create", "demo", "--request-id", "k-1"]).await;
+    let again = s.cli(&["create", "demo", "--request-id", "k-1"]).await;
+    assert_eq!(again.yaml(), first.yaml());
+    assert_eq!(s.get("/stagings/demo").await["seq"], 1);
+    let reused = s
+        .rest(None, "DELETE", "/stagings/demo", Some("k-1"), None)
+        .await;
+    s.cli(&["destroy", "demo", "--request-id", "k-1"])
+        .await
+        .refused(&reused);
+
+    for name in ["second", "third"] {
+        s.cli(&["create", name]).await.yaml();
+    }
+    s.cli(&["create", "fourth"])
+        .await
+        .refused(&create(json!({"name": "fourth"})).await);
+    let missing = s.rest(None, "GET", "/stagings/nosuch", None, None).await;
+    s.cli(&["status", "nosuch"]).await.refused(&missing);
+    let bogus = s.rest(Some("bogus"), "GET", "/stagings", None, None).await;
+    s.cli_with(&[("SANDCASTLE_TOKEN", "bogus")], "", &["list"])
+        .await
+        .refused(&bogus);
+    for (rest, code) in [
+        (&unknown, "unknown_service"),
+        (&reused, "request_id_reused"),
+        (&missing, "not_found"),
+        (&bogus, "unauthorized"),
+    ] {
+        assert_eq!(rest.1["code"], code);
+    }
+}
+
+#[tokio::test]
+async fn sandcastle_token_overrides_the_stored_one_and_the_instance_is_the_flag_then_the_variable()
+{
+    let s = Stand::new().await;
+    let out = s.cli(&["list"]).await;
+    out.says(&format!(
+        "no token for {}: run `sandcastle login --url {}`",
+        s.url, s.url
+    ));
+    let token = s.token().await;
+    let out = s
+        .cli_with(&[("SANDCASTLE_TOKEN", &token)], "", &["list"])
+        .await;
+    assert_eq!(out.yaml(), json!({"stagings": []}));
+    s.login().await;
+    let bogus = s.rest(Some("bogus"), "GET", "/stagings", None, None).await;
+    // a stored token is there, and the variable's is the one sent
+    s.cli_with(&[("SANDCASTLE_TOKEN", "bogus")], "", &["list"])
+        .await
+        .refused(&bogus);
+
+    let unreachable = [("SANDCASTLE_URL", "http://127.0.0.1:1")];
+    let out = s
+        .cli_with(&unreachable, "", &["list", "--url", &s.url])
+        .await;
+    assert_eq!(out.yaml(), json!({"stagings": []}));
+    let out = s
+        .cli_with(
+            &[unreachable[0], ("SANDCASTLE_TOKEN", &token)],
+            "",
+            &["list"],
+        )
+        .await;
+    out.says("cannot reach the instance at http://127.0.0.1:1: ");
+    let out = s.cli_with(&[("SANDCASTLE_URL", "")], "", &["list"]).await;
+    out.says("no instance: give --url <instance URL> or set SANDCASTLE_URL");
+}
+
+#[tokio::test]
+async fn no_credential_goes_to_a_plain_http_host_off_loopback_or_through_a_redirect() {
+    let s = Stand::new().await;
+    let token = s.token().await;
+    for args in [&["list"][..], &["login", "--github-token"]] {
+        let off = [
+            ("SANDCASTLE_URL", "http://sandcastle.test:8080"),
+            ("SANDCASTLE_TOKEN", &token),
+        ];
+        let out = s.cli_with(&off, ALLOWED, args).await;
+        out.says("refusing the instance URL http://sandcastle.test:8080: plain http carries tokens only to a loopback address");
+    }
+
+    // an instance that redirects everything to another host, which records what reaches it
+    let reached = Arc::new(Mutex::new(Vec::new()));
+    let (elsewhere, other) = listen().await;
+    let record = reached.clone();
+    serve(
+        elsewhere,
+        Router::new().fallback(move |request: axum::extract::Request| {
+            record.lock().unwrap().push(request.uri().to_string());
+            async { "taken" }
+        }),
+    );
+    let (listener, redirecting) = listen().await;
+    let to = format!("{other}/stolen");
+    serve(
+        listener,
+        Router::new().fallback(move || {
+            let to = to.clone();
+            async move { axum::response::Redirect::temporary(&to) }
+        }),
+    );
+    let at = [
+        ("SANDCASTLE_URL", redirecting.as_str()),
+        ("SANDCASTLE_TOKEN", token.as_str()),
+    ];
+    for args in [
+        &["list"][..],
+        &["status", "demo"],
+        &["login", "--github-token"],
+    ] {
+        let out = s.cli_with(&at, ALLOWED, args).await;
+        out.says(&format!(
+            "answered 307 Temporary Redirect, redirecting to {other}/stolen: not followed"
+        ));
+        assert!(!out.stderr.contains(&token) && !out.stderr.contains(ALLOWED));
+    }
+    assert!(
+        reached.lock().unwrap().is_empty(),
+        "{:?}",
+        reached.lock().unwrap()
+    );
+    assert!(s.stored().is_empty());
+}

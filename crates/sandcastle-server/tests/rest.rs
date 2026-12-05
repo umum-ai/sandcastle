@@ -786,3 +786,59 @@ async fn the_link_password_guards_full_output_and_shows_nowhere() {
         }
     }
 }
+
+/// The CLI's mark makes a command's receipt record the surface `cli`; the
+/// same call without it, or with another value, stays `api`. It changes
+/// nothing else: the bearer check still comes first.
+#[tokio::test]
+async fn a_command_marked_by_the_cli_records_the_surface_cli() {
+    let h = Harness::new();
+    let mark = |value| ("sandcastle-surface", HeaderValue::from_static(value));
+    let body = json!({"name": "demo"}).to_string();
+    let marked = send_as(
+        &h.router,
+        Some(&TOKEN),
+        "POST",
+        "/v1/stagings",
+        &[mark("cli")],
+        &body,
+    )
+    .await;
+    let id = ok(marked)["request_id"].as_str().unwrap().to_owned();
+    assert_eq!(h.receipt(&id)["surface"], "cli");
+    let down = send_as(
+        &h.router,
+        Some(&TOKEN),
+        "DELETE",
+        "/v1/stagings/demo",
+        &[mark("cli")],
+        "",
+    )
+    .await;
+    let id = ok(down)["request_id"].as_str().unwrap().to_owned();
+    assert_eq!(h.receipt(&id)["surface"], "cli");
+    let body = json!({"name": "other"}).to_string();
+    for headers in [vec![], vec![mark("mcp")]] {
+        let plain = send_as(
+            &h.router,
+            Some(&TOKEN),
+            "POST",
+            "/v1/stagings",
+            &headers,
+            &body,
+        )
+        .await;
+        let id = ok(plain)["request_id"].as_str().unwrap().to_owned();
+        assert_eq!(h.receipt(&id)["surface"], "api");
+    }
+    let refused = send_as(
+        &h.router,
+        None,
+        "POST",
+        "/v1/stagings",
+        &[mark("cli")],
+        &body,
+    )
+    .await;
+    refused.error(401, "unauthorized");
+}

@@ -2550,7 +2550,8 @@ impl Harness {
     }
 
     /// The router of a `serve` on the same Store, GitHub, Executor and clock
-    /// with the config `config` (`{instance}` replaced) and the key `key`.
+    /// with the config `config` (`{instance}` replaced) and the key `key`;
+    /// its lines go to `said` too.
     pub fn router_with(&self, config: &str, key: &[u8]) -> Router {
         let config = Config::from_yaml(&config.replace("{instance}", &self.instance)).unwrap();
         let ops = Ops::new(
@@ -2564,7 +2565,9 @@ impl Harness {
             self.clock.clone(),
             self.executor.process(),
         );
-        let ops = ops.with_documents(self.documents.clone());
+        let ops = ops
+            .with_documents(self.documents.clone())
+            .saying(saying(&self.said));
         sandcastle_server::router(Arc::new(ops), key, None)
     }
 

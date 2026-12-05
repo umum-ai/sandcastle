@@ -37,6 +37,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(flatten)]
+    Client(sandcastle::cli::Command),
     /// Serve `/v1/health`, REST under `/v1`, the MCP server at `/mcp`, the
     /// token endpoint at `/oauth/token` and the browser flow at `/authorize`,
     /// reached at the config's `public_url` (the GitHub App's client secret
@@ -189,6 +191,10 @@ impl Local {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let (router, listen) = match Cli::parse().command {
+        Command::Client(command) => {
+            let code = sandcastle::cli::execute(command, sandcastle::cli::Context::process()).await;
+            std::process::exit(code);
+        }
         Command::Serve { config, listen } => {
             let config = std::path::absolute(&config)?;
             let mut local = Local::load(&config)?;

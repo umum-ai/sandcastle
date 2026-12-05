@@ -530,3 +530,88 @@ async fn no_github_code_user_token_or_client_secret_is_answered_said_or_stored()
         assert!(!seen.iter().any(|s| s.contains(secret)), "{secret}");
     }
 }
+
+/// The CLI's built-in client: known with nothing in the config, on its
+/// loopback callback at any port (RFC 8252 §7.3), named on the consent page;
+/// its code is bound to the exact redirect URI it was given.
+#[tokio::test]
+async fn the_clis_client_id_takes_its_loopback_callback_on_any_port_without_config() {
+    use sandcastle_server::CLI_CLIENT_ID;
+    let h = Harness::new();
+    assert!(!h.config.clients.iter().any(|c| c.id == CLI_CLIENT_ID));
+    for redirect in [
+        "http://127.0.0.1:49152/callback",
+        "http://127.0.0.1:8/callback",
+        "http://[::1]:65535/callback",
+    ] {
+        let page = Browser::new(&h.router)
+            .get(&authorize(CLI_CLIENT_ID, redirect, &[], &[]))
+            .await;
+        assert_eq!(page.status, 200, "{redirect}: {page:?}");
+        assert!(
+            page.body.contains("<strong>Sandcastle CLI</strong>"),
+            "{}",
+            page.body
+        );
+    }
+    let redirect = "http://127.0.0.1:50123/callback";
+    let mut b = Browser::new(&h.router);
+    let page = b.get(&authorize(CLI_CLIENT_ID, redirect, &[], &[])).await;
+    let github = b.decide(&page, "approve").await.location.unwrap();
+    let back = b.get(&h.github.approve(&github, "demo-agent")).await;
+    let location = back.location.unwrap();
+    assert!(
+        location.starts_with(&format!("{redirect}?code=")),
+        "{location}"
+    );
+    let code = query_of(&location)["code"].clone();
+    let fields = |redirect_uri| {
+        vec![
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("client_id", CLI_CLIENT_ID),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", VERIFIER),
+        ]
+    };
+    // another port at the redeem is another redirect URI: the code is used up
+    let (status, body) = post_token(&h.router, &fields("http://127.0.0.1:50124/callback")).await;
+    assert_eq!((status, &body["error"]), (400, &json!("invalid_grant")));
+    let mut b = Browser::new(&h.router);
+    let page = b.get(&authorize(CLI_CLIENT_ID, redirect, &[], &[])).await;
+    let github = b.decide(&page, "approve").await.location.unwrap();
+    let back = b.get(&h.github.approve(&github, "demo-agent")).await;
+    let code = query_of(&back.location.unwrap())["code"].clone();
+    let fields = [
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("client_id", CLI_CLIENT_ID),
+        ("redirect_uri", redirect),
+        ("code_verifier", VERIFIER),
+    ];
+    let (status, body) = post_token(&h.router, &fields).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["refresh_token"].is_string());
+}
+
+#[tokio::test]
+async fn the_clis_client_id_is_refused_any_other_redirect_with_the_error_page() {
+    use sandcastle_server::CLI_CLIENT_ID;
+    let h = Harness::new();
+    for redirect in [
+        "http://127.0.0.1:49152/other",
+        "http://127.0.0.1:49152/callback?x=1",
+        "http://127.0.0.1:49152/callback#x",
+        "http://127.0.0.1/callback",
+        "http://localhost:49152/callback",
+        "http://client.test:49152/callback",
+        "https://127.0.0.1:49152/callback",
+        "http://10.0.0.1:49152/callback",
+    ] {
+        let page = Browser::new(&h.router)
+            .get(&authorize(CLI_CLIENT_ID, redirect, &[], &[]))
+            .await;
+        page.error_page();
+        assert!(page.body.contains("loopback callback"), "{}", page.body);
+    }
+}

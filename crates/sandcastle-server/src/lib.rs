@@ -36,6 +36,18 @@ pub use mcp::{
     CreateStaging, DestroyStaging, GetStaging, GetStagingLogs, Stagings, Tools, WaitStaging,
 };
 
+/// The client id every instance knows as the Sandcastle CLI's, with nothing
+/// in its config: `/authorize` accepts for it only a loopback redirect URI
+/// `http://127.0.0.1:<port>` or `http://[::1]:<port>` followed by
+/// [`CLI_CALLBACK_PATH`], on any port (RFC 8252 §7.3, §8.4).
+pub const CLI_CLIENT_ID: &str = "sandcastle-cli";
+/// The path of the CLI's loopback callback.
+pub const CLI_CALLBACK_PATH: &str = "/callback";
+/// The header by which the CLI marks its REST requests, with the value
+/// `cli`: a command so marked records the surface `cli` in its receipt. It
+/// is attribution, not authority.
+pub const SURFACE_HEADER: &str = "sandcastle-surface";
+
 /// The GitHub account a request was authenticated as; handlers read it from
 /// the request extensions.
 #[derive(Debug, Clone)]

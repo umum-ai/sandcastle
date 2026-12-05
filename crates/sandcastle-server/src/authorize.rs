@@ -27,7 +27,10 @@ use axum::{
 use sandcastle_core::{config::Client, pkce, providers::DOCUMENT_LIMIT, refresh};
 use serde_json::{Value, json};
 
-use crate::auth::{Auth, issued, oauth_error};
+use crate::{
+    CLI_CALLBACK_PATH, CLI_CLIENT_ID,
+    auth::{Auth, issued, oauth_error},
+};
 
 /// How long a pending authorization and a code live, in seconds.
 const PENDING_LIFETIME: u64 = 600;
@@ -109,7 +112,8 @@ impl Auth {
     /// follows the name in parentheses), when it may use `redirect_uri`;
     /// else the error page's message. An `http://` or `https://` id is the
     /// URL of the client's metadata document, even where `clients` lists
-    /// the same string; any other id is looked up in `clients`.
+    /// the same string; the CLI's id is built in; any other id is looked up
+    /// in `clients`.
     async fn resolve(
         &self,
         id: &str,
@@ -117,6 +121,15 @@ impl Auth {
     ) -> Result<(String, String), String> {
         if id.starts_with("https://") || id.starts_with("http://") {
             return self.document(id, redirect_uri).await;
+        }
+        if id == CLI_CLIENT_ID {
+            redirect_uri
+                .filter(|r| cli_callback(r))
+                .ok_or("the Sandcastle CLI's redirect URI is its loopback callback: http://127.0.0.1:<port>/callback or http://[::1]:<port>/callback")?;
+            return Ok((
+                "Sandcastle CLI".into(),
+                "the command-line client built into Sandcastle".into(),
+            ));
         }
         let client = self
             .client(id)
@@ -255,6 +268,23 @@ fn checked(
         );
     }
     Ok(text("client_name").map(str::to_owned))
+}
+
+/// Whether `uri` is one of the CLI's two loopback callbacks on some port
+/// (RFC 8252 §7.3, §8.4): exactly `http://127.0.0.1:<port>/callback` or
+/// `http://[::1]:<port>/callback`, the port in decimal without a leading
+/// zero; no other host, scheme, path, query or fragment.
+fn cli_callback(uri: &str) -> bool {
+    ["http://127.0.0.1:", "http://[::1]:"].iter().any(|host| {
+        let port = uri
+            .strip_prefix(host)
+            .and_then(|rest| rest.strip_suffix(CLI_CALLBACK_PATH));
+        port.is_some_and(|port| {
+            !port.starts_with('0')
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        })
+    })
 }
 
 /// Escapes text for HTML, in content and in attribute values.
@@ -706,4 +736,38 @@ fn unstored(auth: &Auth, client: &str, e: &sandcastle_core::store::StoreError) -
         "temporarily_unavailable",
         "the refresh token could not be recorded or read",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cli_callback;
+
+    #[test]
+    fn the_cli_callback_is_a_loopback_address_any_port_and_its_path_alone() {
+        for good in [
+            "http://127.0.0.1:1/callback",
+            "http://127.0.0.1:65535/callback",
+            "http://[::1]:8080/callback",
+        ] {
+            assert!(cli_callback(good), "{good}");
+        }
+        for bad in [
+            "http://127.0.0.1/callback",
+            "http://127.0.0.1:/callback",
+            "http://127.0.0.1:080/callback",
+            "http://127.0.0.1:65536/callback",
+            "http://127.0.0.1:+80/callback",
+            "http://127.0.0.1:80/callback?x=1",
+            "http://127.0.0.1:80/callback#x",
+            "http://127.0.0.1:80/callback/",
+            "http://127.0.0.1:80/other",
+            "http://127.0.0.2:80/callback",
+            "http://localhost:80/callback",
+            "https://127.0.0.1:80/callback",
+            "http://user@127.0.0.1:80/callback",
+            "http://evil.test/x?http://127.0.0.1:80/callback",
+        ] {
+            assert!(!cli_callback(bad), "{bad}");
+        }
+    }
 }
