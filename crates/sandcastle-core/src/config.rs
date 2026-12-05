@@ -145,9 +145,9 @@ pub struct Build {
 }
 
 /// What a build produces (PRD §9.3): an image, or an asset bundle (the
-/// files of the `target` stage, pushed to the instance's registry as an OCI
-/// artifact). The kind is part of the build key.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+/// files of the `target` stage, pushed to its staging incarnation's
+/// repository of the instance's registry as an OCI artifact). The kind is part of the build key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Output {
     #[default]

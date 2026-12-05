@@ -17,7 +17,10 @@
 //! asset bundle, `sweep-after-mark`, `sweep-after-entries` (its `builds/`
 //! entries deleted), `sweep-after-deleting` (the record set *deleting*),
 //! `sweep-after-registry-delete` and `sweep-after-record-delete` (its line
-//! not written yet). A `mid-` point stops the run once
+//! not written yet); in the removal of a destroyed incarnation,
+//! `remove-after-claim` (a claim's attempt tag or pushed artifact removed,
+//! its entry not deleted) and `remove-after-blob` (a recorded blob deleted
+//! from its repository, the blob record not deleted). A `mid-` point stops the run once
 //! its tool has started and waits (its first poll is pending).
 
 /// Stops at the point if a test armed it: the code after it never runs.

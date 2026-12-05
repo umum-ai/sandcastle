@@ -71,8 +71,9 @@ pub trait StateBackend: Send + Sync {
     async fn release(&self, name: &str, generation: u64) -> Result<bool>;
 }
 
-/// One build of an image or an asset bundle (PRD §9.3). It carries nothing
-/// of a staging: the same inputs build the same artifact for any of them.
+/// One build of an image or an asset bundle (PRD §9.3). Its inputs carry
+/// nothing of a staging; what it makes belongs to the incarnation that
+/// claimed its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRequest {
     /// The fetched source tree, a directory of this attempt alone.
@@ -131,32 +132,46 @@ pub trait Builder: Send + Sync {
 }
 
 /// The instance's OCI registry (PRD §8 `Registry`), which holds the asset
-/// bundles: each an artifact of one repository of its own, addressed by
-/// its manifest's digest.
+/// bundles: each an artifact addressed by its manifest's digest, in the
+/// repository of its staging incarnation (`inc`, `staging::incarnation`),
+/// under the instance's. Nothing reaches another incarnation's repository.
 #[async_trait]
 pub trait Registry: Send + Sync {
     /// Pushes the files under `dir` as one artifact tagged `tag` (the
-    /// attempt that built it); returns its digest, `sha256:<hex>`. A failure
-    /// names the digest and the registry.
-    async fn push(&self, dir: &Path, tag: &str) -> Result<String>;
-    /// The digest of the artifact tagged `tag`; `None` when none is.
-    async fn find(&self, tag: &str) -> Result<Option<String>>;
-    /// Writes the files of the artifact `digest` into the empty directory
-    /// `dest`. A failure names the digest and the registry.
-    async fn pull(&self, digest: &str, dest: &Path) -> Result<()>;
-    /// Deletes the artifact `digest` from the instance's repository (and no
-    /// other), by digest: the registry drops it with every tag naming it.
-    /// One already absent counts as deleted. A refusal, or no answer, is an
-    /// error naming the digest and the registry (the core bounds the wait
-    /// for an answer on its clock, `sweep::REGISTRY_ANSWER`, here and in
-    /// `contains`).
-    async fn delete(&self, digest: &str) -> Result<()>;
-    /// Whether the instance's repository holds the artifact `digest`. A
+    /// attempt that built it) into the repository of `inc`; returns its
+    /// digest, `sha256:<hex>`. Before its first upload it gives `blobs` the
+    /// digest of every blob it will upload, and uploads nothing when that
+    /// fails. A failure names the digest and the registry.
+    async fn push(
+        &self,
+        inc: &str,
+        dir: &Path,
+        tag: &str,
+        blobs: &(dyn Fn(&[String]) -> Result<()> + Send + Sync),
+    ) -> Result<String>;
+    /// The digest of the artifact tagged `tag` in the repository of `inc`;
+    /// `None` when none is.
+    async fn find(&self, inc: &str, tag: &str) -> Result<Option<String>>;
+    /// Writes the files of the artifact `digest` of `inc` into the empty
+    /// directory `dest`. A failure names the digest and the registry.
+    async fn pull(&self, inc: &str, digest: &str, dest: &Path) -> Result<()>;
+    /// Deletes the manifest `digest` from the repository of `inc` (and no
+    /// other), by digest: the registry drops it with every tag naming it and
+    /// keeps its blobs. One already absent counts as deleted. A refusal, or
+    /// no answer, is an error naming the digest and the registry (the core
+    /// bounds the wait for an answer on its clock, `sweep::REGISTRY_ANSWER`,
+    /// here, in `delete_blob` and in `contains`).
+    async fn delete(&self, inc: &str, digest: &str) -> Result<()>;
+    /// Deletes the blob `digest` from the repository of `inc` (and no
+    /// other: another repository's blob of the same digest stays). One the
+    /// repository does not know counts as deleted.
+    async fn delete_blob(&self, inc: &str, digest: &str) -> Result<()>;
+    /// Whether the repository of `inc` holds the artifact `digest`. A
     /// registry that does not answer is an error naming the digest and the
     /// registry, never `false`.
-    async fn contains(&self, digest: &str) -> Result<bool>;
+    async fn contains(&self, inc: &str, digest: &str) -> Result<bool>;
     /// The artifact's full reference, `<registry>/<repository>@<digest>`.
-    fn reference(&self, digest: &str) -> String;
+    fn reference(&self, inc: &str, digest: &str) -> String;
 }
 
 /// An image of this instance, as the image store lists it.

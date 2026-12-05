@@ -1,7 +1,8 @@
-//! Bundles, `bundles/<digest>` (PRD §9.4): what one apply ran, whole, so
-//! that destroy, expiry and the replay of a dead apply run from the Store
-//! alone and fetch nothing from GitHub. The digest hashes the whole content:
-//! identical content is one record, written once.
+//! Bundles, `bundles/<incarnation>/<digest>` (PRD §9.4): what one apply
+//! ran, whole, so that destroy, expiry and the replay of a dead apply run
+//! from the Store alone and fetch nothing from GitHub. The digest hashes the
+//! whole content: identical content is one record per incarnation, written
+//! once.
 
 use std::{collections::BTreeMap, path::Path};
 
@@ -15,8 +16,9 @@ use crate::{
 
 pub const BUNDLES: &str = "bundles/";
 
-pub fn bundle_key(digest: &str) -> String {
-    format!("{BUNDLES}{digest}")
+/// The bundle `digest` of the incarnation `inc` (`staging::incarnation`).
+pub fn bundle_key(inc: &str, digest: &str) -> String {
+    format!("{BUNDLES}{inc}/{digest}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,9 +132,14 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<File>) -> anyhow::Result<()> {
 /// of that digest is the same content. With `renew` an existing record is
 /// written again, so that a removal at the generation it read loses.
 /// Returns the digest.
-pub fn store(store: &dyn Store, bundle: &Bundle, renew: bool) -> Result<String, StoreError> {
+pub fn store(
+    store: &dyn Store,
+    inc: &str,
+    bundle: &Bundle,
+    renew: bool,
+) -> Result<String, StoreError> {
     let digest = bundle.digest();
-    let key = bundle_key(&digest);
+    let key = bundle_key(inc, &digest);
     loop {
         let at = match store.get(&key)? {
             Some(_) if !renew => return Ok(digest),
@@ -147,8 +154,8 @@ pub fn store(store: &dyn Store, bundle: &Bundle, renew: bool) -> Result<String, 
     }
 }
 
-pub fn read(store: &dyn Store, digest: &str) -> anyhow::Result<Bundle> {
-    let key = bundle_key(digest);
+pub fn read(store: &dyn Store, inc: &str, digest: &str) -> anyhow::Result<Bundle> {
+    let key = bundle_key(inc, digest);
     let record = store
         .get(&key)?
         .ok_or_else(|| anyhow::anyhow!("the bundle {key} is not in the Store"))?;

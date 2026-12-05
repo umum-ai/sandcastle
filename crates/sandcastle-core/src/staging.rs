@@ -174,9 +174,28 @@ pub struct Journal {
     /// `down` has none): the evidence that a receipt was admitted when its
     /// own update never landed.
     pub receipts: BTreeMap<u64, String>,
-    /// The newest seq whose destroy succeeded (0: none), kept across the
-    /// creates after it: a sweep hold of an earlier seq no longer counts.
-    pub destroyed: u64,
+    /// The seq of the create that began the staging's incarnation (a name
+    /// from a create to the destroy that ends it): what its builds made and
+    /// its bundles are of that incarnation alone ([`incarnation`]).
+    pub created: u64,
+    /// The newest seq of the incarnation that ended `ready` (0: none): a
+    /// sweep hold of an earlier seq no longer counts.
+    pub ready: u64,
+}
+
+impl Journal {
+    /// The staging's incarnation, as [`incarnation`] names it.
+    pub fn incarnation(&self) -> String {
+        incarnation(&self.result.name, self.created)
+    }
+}
+
+/// The incarnation of `name` created at `seq`, as one Store key part and
+/// one registry repository component: `<name>-<seq>`, unambiguous since the
+/// seq, after the last `-`, has digits only (a name ending in `-` gives
+/// `a--3`, still a valid repository component).
+pub fn incarnation(name: &str, seq: u64) -> String {
+    format!("{name}-{seq}")
 }
 
 /// Who holds a staging's lease, and which start of which seq it is.

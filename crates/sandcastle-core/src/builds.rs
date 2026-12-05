@@ -1,5 +1,6 @@
-//! The build index, `builds/<key>` (PRD §7.2, §9.3): an image's or an asset
-//! bundle's key hashes its build inputs, never the commit SHA. An entry is
+//! The build index, `builds/<incarnation>/<key>` (PRD §7.2, §9.3): an
+//! image's or an asset bundle's key hashes its build inputs, never the
+//! commit SHA, and a hit comes only from the same staging incarnation. An entry is
 //! the claim of a miss until its build ends, then the artifact it built, or
 //! the failure that leaves the key free for the next claim.
 
@@ -15,8 +16,11 @@ use crate::{
     store::{Store, StoreError},
 };
 
-pub fn builds_key(key: &str) -> String {
-    format!("builds/{key}")
+pub const BUILDS: &str = "builds/";
+
+/// The entry of the build key `key` in the incarnation `inc`.
+pub fn builds_key(inc: &str, key: &str) -> String {
+    format!("{BUILDS}{inc}/{key}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +33,9 @@ pub enum Entry {
         execution: String,
         attempt: String,
         from: BuildRef,
+        /// An image's attempt is found by the builder, an asset bundle's in
+        /// the registry.
+        output: Output,
     },
     /// A hit: written only after a successful build (of an asset bundle:
     /// and its push).
@@ -43,9 +50,9 @@ pub enum Entry {
     Failed { attempt: String, from: BuildRef },
 }
 
-pub fn read(store: &dyn Store, key: &str) -> Result<Option<(u64, Entry)>, StoreError> {
-    let k = builds_key(key);
-    let Some(record) = store.get(&k)? else {
+/// The entry at the Store key `k` ([`builds_key`]).
+pub fn read(store: &dyn Store, k: &str) -> Result<Option<(u64, Entry)>, StoreError> {
+    let Some(record) = store.get(k)? else {
         return Ok(None);
     };
     let entry =
@@ -53,16 +60,17 @@ pub fn read(store: &dyn Store, key: &str) -> Result<Option<(u64, Entry)>, StoreE
     Ok(Some((record.generation, entry)))
 }
 
-/// Writes `entry` if the record is still at `generation` (0: absent); the
-/// new generation, or `None` when another write came first.
+/// Writes `entry` at the Store key `k` if the record is still at
+/// `generation` (0: absent); the new generation, or `None` when another
+/// write came first.
 pub fn write(
     store: &dyn Store,
-    key: &str,
+    k: &str,
     entry: &Entry,
     generation: u64,
 ) -> Result<Option<u64>, StoreError> {
     let value = serde_json::to_vec(entry).expect("a build entry serializes");
-    match store.put(&builds_key(key), &value, generation) {
+    match store.put(k, &value, generation) {
         Ok(generation) => Ok(Some(generation)),
         Err(StoreError::Conflict(_)) => Ok(None),
         Err(e) => Err(e),

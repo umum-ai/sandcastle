@@ -1,23 +1,36 @@
 //! The sweeper (`docs/system/overview.md`): the last part of every
-//! reconciler pass. It removes an image Sandcastle issued tags for (those
-//! tags, the `builds/<key>` entries naming its ID) and a `bundles/<digest>`
-//! once it has been unreferenced for more than twice `limits.ttl`.
+//! reconciler pass. Everything it handles is of one staging incarnation
+//! (`staging::incarnation`): its sweep records are under `sweep/<inc>/`, its
+//! build entries under `builds/<inc>/`, its bundles under `bundles/<inc>/`,
+//! its asset artifacts in its own registry repository.
 //!
-//! Each artifact has a sweep record, `sweep/images/<id>` or
-//! `sweep/bundles/<digest>` (encoded to a valid key): the holds of the
-//! stagings it was given to, the tags Sandcastle issued for it, the last
-//! holder, the time it was first seen unreferenced and the mark of a removal
-//! in progress. Every path that gives an artifact to a journal takes a hold
-//! first ([`hold`]), so a removal, marked conditional on the generation it
-//! checked references against, loses to any hold taken before its mark; a
-//! hold that meets the mark takes the artifact as absent and makes it anew.
+//! Of a live incarnation it removes an image Sandcastle issued tags for
+//! (those tags, the `builds/` entries naming its ID), a bundle and an asset
+//! artifact (its manifest only: its blobs stay linked until the incarnation
+//! is removed) once unreferenced for more than twice `limits.ttl`. A
+//! destroyed incarnation's are removed at once, with its build entries in
+//! every state and every blob it pushed ([`Sweeper::remove`]).
 //!
-//! An asset bundle (`sweep/assets/<digest>`) is removed by digest from the
-//! registry, which deletes unconditionally and with every tag: its removal
-//! goes past a point of no return (*deleting*, naming its remover) that no
-//! hold passes. A holder that meets it waits until the record is gone, and
-//! every asset hold is followed by a check that the digest is in the
-//! registry ([`Held`]).
+//! Each artifact has a sweep record, `sweep/<inc>/images/<id>`,
+//! `sweep/<inc>/bundles/<digest>` or `sweep/<inc>/assets/<digest>` (encoded
+//! to a valid key): the holds of the seqs it was given to, the tags
+//! Sandcastle issued for it, the last holder, the time it was first seen
+//! unreferenced and the mark of a removal in progress. Every path that gives
+//! an artifact to a journal takes a hold first ([`hold`]), so a removal,
+//! marked conditional on the generation it checked references against,
+//! loses to any hold taken before its mark; a hold that meets the mark takes
+//! the artifact as absent and makes it anew. A hold counts until a later seq
+//! of its incarnation ended `ready`, or the incarnation is destroyed.
+//!
+//! An asset artifact is removed by digest from the registry, which deletes
+//! unconditionally and with every tag: its removal goes past a point of no
+//! return (*deleting*, naming its remover) that no hold passes. A holder
+//! that meets it waits until the record is gone, and every asset hold is
+//! followed by a check that the digest is in the registry ([`Held`]).
+//!
+//! `sweep/<inc>/blobs` records every blob digest a push of the incarnation
+//! was about to upload ([`add_blobs`]), kept until the incarnation is
+//! removed: then each is deleted from its repository, the record last.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,15 +43,14 @@ use crate::{
     builds::{self, Entry},
     bundles,
     clock::Clock,
+    config::Output,
     faults::{Faults, fault},
-    providers::{Executor, Images, Registry},
+    providers::{Attempt, Builder, Executor, Images, Registry},
     staging::{BuildRef, JOURNALS, Journal, Status},
     store::{Store, StoreError},
 };
 
-pub const IMAGES: &str = "sweep/images/";
-pub const BUNDLES: &str = "sweep/bundles/";
-pub const ASSETS: &str = "sweep/assets/";
+pub const SWEEP: &str = "sweep/";
 
 /// The longest a registry request of an asset's removal or of a hold's
 /// presence check may go unanswered, on the injected clock (less than the
@@ -65,16 +77,61 @@ fn encode(id: &str) -> String {
         .collect()
 }
 
-pub fn image_key(id: &str) -> String {
-    format!("{IMAGES}{}", encode(id))
+/// The prefix of the records of `kind` (`images`, `bundles`, `assets`) of
+/// the incarnation `inc`.
+fn records(inc: &str, kind: &str) -> String {
+    format!("{SWEEP}{inc}/{kind}/")
 }
 
-pub fn bundle_key(digest: &str) -> String {
-    format!("{BUNDLES}{}", encode(digest))
+pub fn image_key(inc: &str, id: &str) -> String {
+    format!("{}{}", records(inc, "images"), encode(id))
 }
 
-pub fn asset_key(digest: &str) -> String {
-    format!("{ASSETS}{}", encode(digest))
+pub fn bundle_key(inc: &str, digest: &str) -> String {
+    format!("{}{}", records(inc, "bundles"), encode(digest))
+}
+
+pub fn asset_key(inc: &str, digest: &str) -> String {
+    format!("{}{}", records(inc, "assets"), encode(digest))
+}
+
+/// The record of every blob digest the incarnation `inc` pushed.
+pub fn blobs_key(inc: &str) -> String {
+    format!("{SWEEP}{inc}/blobs")
+}
+
+/// The blobs a push of the incarnation was about to upload, every one since
+/// its create: what its removal deletes from its repository.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blobs {
+    pub digests: BTreeSet<String>,
+}
+
+pub fn read_blobs(store: &dyn Store, inc: &str) -> Result<Option<(u64, Blobs)>, StoreError> {
+    let key = blobs_key(inc);
+    let Some(record) = store.get(&key)? else {
+        return Ok(None);
+    };
+    let blobs =
+        serde_json::from_slice(&record.value).map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
+    Ok(Some((record.generation, blobs)))
+}
+
+/// Adds `digests` to the blob record of `inc`, before a push uploads them.
+pub fn add_blobs(store: &dyn Store, inc: &str, digests: &[String]) -> Result<(), StoreError> {
+    loop {
+        let (generation, mut blobs) = read_blobs(store, inc)?.unwrap_or_default();
+        if digests.iter().all(|d| blobs.digests.contains(d)) {
+            return Ok(());
+        }
+        blobs.digests.extend(digests.iter().cloned());
+        let value = serde_json::to_vec(&blobs).expect("a blob record serializes");
+        match store.put(&blobs_key(inc), &value, generation) {
+            Ok(_) => return Ok(()),
+            Err(StoreError::Conflict(_)) => continue,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,7 +139,7 @@ pub struct Record {
     /// The image ID or the bundle digest.
     pub artifact: String,
     /// Each staging that took a hold, with the newest seq that took it: a
-    /// hold counts until its staging is destroyed at a later seq.
+    /// hold counts until a later seq of the incarnation ended `ready`.
     pub holds: BTreeMap<String, u64>,
     /// The tags Sandcastle issued for the image: the only ones removed.
     pub tags: BTreeSet<String>,
@@ -240,68 +297,96 @@ pub fn hold(
     }
 }
 
-/// What the journals reference, read once per pass: the seq of each
-/// staging's last destroy, and what the stagings not destroyed reference.
-struct References {
-    destroyed: BTreeMap<String, u64>,
+/// What a live incarnation references, read once per pass from its
+/// journal.
+#[derive(Default)]
+struct Live {
+    /// The newest seq of it that ended `ready`: a hold of an earlier seq no
+    /// longer counts.
+    ready: u64,
     bundles: BTreeSet<String>,
     images: BTreeSet<String>,
     assets: BTreeSet<String>,
 }
 
-impl References {
-    fn read(store: &dyn Store) -> Result<Self, StoreError> {
-        let mut refs = Self {
-            destroyed: BTreeMap::new(),
-            bundles: BTreeSet::new(),
-            images: BTreeSet::new(),
-            assets: BTreeSet::new(),
-        };
+impl Live {
+    /// Every staging not destroyed: its incarnation and what it references
+    /// (the bundles its journal lists, and what they name).
+    fn read(store: &dyn Store) -> Result<BTreeMap<String, Self>, StoreError> {
+        let mut live = BTreeMap::new();
         for key in store.list(JOURNALS)? {
             let Some(record) = store.get(&key)? else {
                 continue;
             };
             let journal: Journal = serde_json::from_slice(&record.value)
                 .map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
-            let r = &journal.result;
-            refs.destroyed.insert(r.name.clone(), journal.destroyed);
-            if r.status == Status::Destroyed {
+            if journal.result.status == Status::Destroyed {
                 continue;
             }
+            let inc = journal.incarnation();
+            let mut refs = Self {
+                ready: journal.ready,
+                ..Self::default()
+            };
             let pending = journal.pending.iter().map(|p| &p.bundle);
             for digest in journal.bundles.iter().chain(&journal.good).chain(pending) {
                 if refs.bundles.insert(digest.clone())
-                    && let Ok(bundle) = bundles::read(store, digest)
+                    && let Ok(bundle) = bundles::read(store, &inc, digest)
                 {
                     refs.images.extend(bundle.inputs.images.into_values());
                     refs.assets.extend(bundle.inputs.assets.into_values());
                 }
             }
+            live.insert(inc, refs);
         }
-        Ok(refs)
+        Ok(live)
     }
 
-    /// A hold counts until its staging is destroyed at a later seq, also
-    /// once the name is created again.
-    fn counts(&self, name: &str, seq: u64) -> bool {
-        seq > self.destroyed.get(name).copied().unwrap_or(0)
-    }
-
+    /// Named by the journal (`by_journal`), or held by a seq no later seq
+    /// that ended `ready` supersedes.
     fn referenced(&self, record: &Record, by_journal: &BTreeSet<String>) -> bool {
-        by_journal.contains(&record.artifact)
-            || record.holds.iter().any(|(n, s)| self.counts(n, *s))
+        by_journal.contains(&record.artifact) || record.holds.values().any(|s| *s >= self.ready)
+    }
+}
+
+/// The incarnation one part of a sweep works on: what it references while
+/// it lives; destroyed, everything of it goes at once.
+struct Of<'a> {
+    inc: &'a str,
+    live: Option<&'a Live>,
+}
+
+impl Of<'_> {
+    fn verb(&self) -> &'static str {
+        if self.live.is_some() { "swept" } else { "removed" }
+    }
+
+    /// Whose a line says it was: its last holder, or the destroyed
+    /// incarnation.
+    fn whose(&self, last: &Option<BuildRef>) -> String {
+        if self.live.is_some() {
+            return holder(last);
+        }
+        match self.inc.rsplit_once('-') {
+            Some((name, seq)) => format!("of staging {name} created at seq {seq}"),
+            None => format!("of {}", self.inc),
+        }
+    }
+
+    fn refs(&self, pick: fn(&Live) -> &BTreeSet<String>) -> Option<(&Live, &BTreeSet<String>)> {
+        self.live.map(|l| (l, pick(l)))
     }
 }
 
 /// Whether the record `key` is to be removed now (unreferenced for more
-/// than `grace`), or is being removed (by a pass that may not have
-/// finished); else it records what it found: the time it was first found
-/// unreferenced, or that it is referenced again.
+/// than `grace`, or of a destroyed incarnation: `live` is `None`), or is
+/// being removed (by a pass that may not have finished); else it records
+/// what it found: the time it was first found unreferenced, or that it is
+/// referenced again.
 fn judge(
     store: &dyn Store,
     key: &str,
-    refs: &References,
-    by_journal: &BTreeSet<String>,
+    live: Option<(&Live, &BTreeSet<String>)>,
     now: Duration,
     grace: Duration,
 ) -> Result<Option<(u64, Record)>, StoreError> {
@@ -311,7 +396,10 @@ fn judge(
     if record.removing.is_some() {
         return Ok(Some((generation, record)));
     }
-    if refs.referenced(&record, by_journal) {
+    let Some((live, by_journal)) = live else {
+        return Ok(Some((generation, record)));
+    };
+    if live.referenced(&record, by_journal) {
         if record.since.take().is_some() {
             put(store, key, &record, generation)?;
         }
@@ -371,11 +459,12 @@ fn remove_keys(
     store: &dyn Store,
     removal: &Removal,
     line: impl Fn(&str) -> String,
+    whose: impl Fn(&Option<BuildRef>) -> String,
     done: &mut Vec<String>,
 ) -> Result<(), StoreError> {
     for (key, at) in &removal.keys {
         if delete(store, key, *at)? {
-            done.push(format!("{}; {}", line(key), holder(&removal.last)));
+            done.push(format!("{}; {}", line(key), whose(&removal.last)));
         }
     }
     Ok(())
@@ -416,6 +505,8 @@ pub struct Sweeper<'a> {
     pub store: &'a dyn Store,
     pub images: &'a dyn Images,
     pub registry: &'a dyn Registry,
+    /// Tells whether a claim's attempt still runs, and the tag it issues.
+    pub builder: &'a dyn Builder,
     /// Tells whether the remover of an asset *deleting* lives.
     pub executor: &'a dyn Executor,
     /// The process of this pass, the remover it names.
@@ -431,52 +522,51 @@ pub struct Sweeper<'a> {
     pub interval: Duration,
 }
 
-/// One sweep: every bundle, image and asset due is removed, one line each
-/// (and one per image's `builds/` entry), naming what and its last holder.
-/// An artifact that fails is reported on stderr and left to a later pass.
+/// One sweep, incarnation by incarnation: every bundle, image and asset
+/// due is removed, one line each (and one per image's `builds/` entry),
+/// naming what and its last holder; of a destroyed incarnation, everything,
+/// each line naming the incarnation. What fails is reported on stderr and
+/// left to a later pass.
 pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<(), StoreError> {
-    let (store, now, grace) = (s.store, s.now, s.grace);
-    let refs = References::read(store)?;
-    for key in store.list(BUNDLES)? {
-        if let Err(e) = sweep_bundle(store, &key, &refs, now, grace, done) {
-            eprintln!("sweeping {key}: {e}");
-        }
-    }
-    let mut entries = None;
-    let mut sweep = ImageSweep {
-        store,
+    let live = Live::read(s.store)?;
+    let mut images = ImageSweep {
+        store: s.store,
         images: s.images,
         listed: None,
-        entries: &mut entries,
     };
-    for key in store.list(IMAGES)? {
-        if let Err(e) = sweep.image(&key, &refs, now, grace, done).await {
-            eprintln!("sweeping {key}: {e:#}");
-        }
-    }
-    // After the bundles: an asset a stored bundle names is not marked.
-    let assets = store.list(ASSETS)?;
-    if assets.is_empty() {
-        return Ok(());
-    }
-    let stored = stored_assets(store);
-    for key in assets {
-        if let Err(e) = s
-            .asset(&key, &refs, stored.as_ref(), &mut entries, done)
-            .await
-        {
-            eprintln!("sweeping {key}: {e:#}");
+    for inc in incarnations(s.store)? {
+        let of = Of {
+            inc: &inc,
+            live: live.get(&inc),
+        };
+        if let Err(e) = s.incarnation(&of, &mut images, done).await {
+            eprintln!("sweeping {inc}: {e:#}");
         }
     }
     Ok(())
 }
 
-/// The assets every stored bundle names; `None` when one cannot be read.
-fn stored_assets(store: &dyn Store) -> Option<BTreeSet<String>> {
+/// Every incarnation the Store holds something of: sweep records, build
+/// entries or bundles.
+fn incarnations(store: &dyn Store) -> Result<BTreeSet<String>, StoreError> {
+    let mut found = BTreeSet::new();
+    for prefix in [SWEEP, builds::BUILDS, bundles::BUNDLES] {
+        for key in store.list(prefix)? {
+            if let Some((inc, _)) = key[prefix.len()..].split_once('/') {
+                found.insert(inc.to_owned());
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The assets every stored bundle of `inc` names; `None` when one cannot
+/// be read.
+fn stored_assets(store: &dyn Store, inc: &str) -> Option<BTreeSet<String>> {
     let mut assets = BTreeSet::new();
-    for key in store.list(bundles::BUNDLES).ok()? {
-        let bundle = bundles::read(store, &key[bundles::BUNDLES.len()..]);
-        match bundle {
+    let prefix = format!("{}{inc}/", bundles::BUNDLES);
+    for key in store.list(&prefix).ok()? {
+        match bundles::read(store, inc, &key[prefix.len()..]) {
             Ok(bundle) => assets.extend(bundle.inputs.assets.into_values()),
             Err(e) => {
                 eprintln!("sweeping assets: {key}: {e:#}; no asset is marked");
@@ -487,20 +577,21 @@ fn stored_assets(store: &dyn Store) -> Option<BTreeSet<String>> {
     Some(assets)
 }
 
-/// The `builds/` entries naming each image ID or asset digest, with their
-/// generations: read once a pass, before any mark of it.
+/// The `builds/` entries of one incarnation naming each image ID or asset
+/// digest, with their generations: read once a pass, before any mark of
+/// it.
 type Entries = BTreeMap<String, BTreeMap<String, u64>>;
 
 fn entries_of(
     store: &dyn Store,
     entries: &mut Option<Entries>,
+    inc: &str,
     digest: &str,
 ) -> Result<BTreeMap<String, u64>, StoreError> {
     if entries.is_none() {
         let mut read: Entries = BTreeMap::new();
-        for key in store.list("builds/")? {
-            let k = &key["builds/".len()..];
-            if let Some((generation, Entry::Built { digest, .. })) = builds::read(store, k)? {
+        for key in store.list(&format!("{}{inc}/", builds::BUILDS))? {
+            if let Some((generation, Entry::Built { digest, .. })) = builds::read(store, &key)? {
                 read.entry(digest).or_default().insert(key, generation);
             }
         }
@@ -511,22 +602,183 @@ fn entries_of(
 }
 
 impl Sweeper<'_> {
+    /// The sweep of one incarnation: its bundles, its images, then its
+    /// assets (an asset a stored bundle names is not marked); destroyed,
+    /// then what is left of it ([`Sweeper::remove`]).
+    async fn incarnation(
+        &self,
+        of: &Of<'_>,
+        images: &mut ImageSweep<'_>,
+        done: &mut Vec<String>,
+    ) -> anyhow::Result<()> {
+        let (store, inc) = (self.store, of.inc);
+        for key in store.list(&records(inc, "bundles"))? {
+            if let Err(e) = sweep_bundle(store, &key, of, self.now, self.grace, done) {
+                eprintln!("sweeping {key}: {e}");
+            }
+        }
+        let mut entries = None;
+        for key in store.list(&records(inc, "images"))? {
+            let image = images.image(&key, of, &mut entries, self.now, self.grace, done);
+            if let Err(e) = image.await {
+                eprintln!("sweeping {key}: {e:#}");
+            }
+        }
+        let assets = store.list(&records(inc, "assets"))?;
+        if !assets.is_empty() {
+            let stored = stored_assets(store, inc);
+            for key in assets {
+                let asset = self.asset(&key, of, stored.as_ref(), &mut entries, done);
+                if let Err(e) = asset.await {
+                    eprintln!("sweeping {key}: {e:#}");
+                }
+            }
+        }
+        if of.live.is_none() {
+            self.remove(of, done).await?;
+        }
+        Ok(())
+    }
+
+    /// What is left of a destroyed incarnation once its records went: a
+    /// bundle with no record, its `builds/` entries in every state (a
+    /// claim's attempt tag, or the artifact its attempt pushed, removed
+    /// first; a claim whose attempt the builder reports running stays until
+    /// a later pass sees it end), then, once no manifest of it can be left
+    /// in its repository, every blob it pushed, by digest, and its blob
+    /// record last. Each delete of a key is conditional on the generation
+    /// read: of passes that overlap, the one that wins writes the line.
+    async fn remove(&self, of: &Of<'_>, done: &mut Vec<String>) -> anyhow::Result<()> {
+        let (store, inc) = (self.store, of.inc);
+        let whose = of.whose(&None);
+        let prefix = format!("{}{inc}/", bundles::BUNDLES);
+        for key in store.list(&prefix)? {
+            if let Some(b) = store.get(&key)?
+                && delete(store, &key, b.generation)?
+            {
+                done.push(format!("removed bundle {}; {whose}", &key[prefix.len()..]));
+            }
+        }
+        let mut manifests = false;
+        for key in store.list(&format!("{}{inc}/", builds::BUILDS))? {
+            let Some((generation, entry)) = builds::read(store, &key)? else {
+                continue;
+            };
+            let asset = matches!(
+                entry,
+                Entry::Claimed {
+                    output: Output::Assets,
+                    ..
+                }
+            );
+            match self.entry(inc, &key, entry).await {
+                Ok(Some(what)) => {
+                    fault!(self.faults, "remove-after-claim");
+                    if delete(store, &key, generation)? {
+                        done.push(format!("removed {what}; {whose}"));
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    manifests |= asset;
+                    eprintln!("removing {key}: {e:#}; a later pass tries again");
+                }
+            }
+        }
+        if manifests || !store.list(&records(inc, "assets"))?.is_empty() {
+            return Ok(());
+        }
+        let Some((generation, blobs)) = read_blobs(store, inc)? else {
+            return Ok(());
+        };
+        for digest in &blobs.digests {
+            let reference = self.registry.reference(inc, digest);
+            match answered(self.clock, self.registry.delete_blob(inc, digest)).await {
+                Some(Ok(())) => {}
+                Some(Err(e)) => anyhow::bail!("{e:#}; a later pass tries again"),
+                None => anyhow::bail!(
+                    "deleting the blob {reference}: the registry gave no answer within {}s; \
+                     a later pass tries again",
+                    REGISTRY_ANSWER.as_secs()
+                ),
+            }
+            fault!(self.faults, "remove-after-blob");
+        }
+        if delete(store, &blobs_key(inc), generation)? {
+            for digest in &blobs.digests {
+                let reference = self.registry.reference(inc, digest);
+                done.push(format!("removed blob {reference}; {whose}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// What goes with the entry `key` of a destroyed incarnation, removed
+    /// before it: a claim's attempt tag, or the artifact its attempt pushed.
+    /// What the line names; `None` while its attempt still runs.
+    async fn entry(&self, inc: &str, key: &str, entry: Entry) -> anyhow::Result<Option<String>> {
+        Ok(Some(match entry {
+            Entry::Built { digest, .. } => format!("{key} ({digest})"),
+            Entry::Failed { attempt, .. } => format!("{key} (failed attempt {attempt})"),
+            Entry::Claimed {
+                attempt,
+                output: Output::Image,
+                ..
+            } => {
+                if self.builder.find(&attempt).await? == Attempt::Running {
+                    return Ok(None);
+                }
+                let tag = self.builder.tag(&attempt);
+                if self.images.untag(&tag).await? {
+                    format!("{key} (claim of attempt {attempt}; untagged {tag})")
+                } else {
+                    format!("{key} (claim of attempt {attempt})")
+                }
+            }
+            Entry::Claimed {
+                attempt,
+                output: Output::Assets,
+                ..
+            } => {
+                let registry = self.registry;
+                let no_answer = || {
+                    anyhow::anyhow!(
+                        "the registry gave no answer within {}s",
+                        REGISTRY_ANSWER.as_secs()
+                    )
+                };
+                let found = answered(self.clock, registry.find(inc, &attempt)).await;
+                match found.ok_or_else(no_answer)?? {
+                    Some(digest) => {
+                        let deleted = answered(self.clock, registry.delete(inc, &digest)).await;
+                        deleted.ok_or_else(no_answer)??;
+                        let reference = registry.reference(inc, &digest);
+                        format!("{key} (claim of attempt {attempt}; deleted {reference})")
+                    }
+                    None => format!("{key} (claim of attempt {attempt})"),
+                }
+            }
+        }))
+    }
+
     /// An asset due is removed in this order, each step resumable by a later
     /// pass: the mark; its entries deleted at the generations read; the
     /// record set *deleting*, naming this pass's process, while no hold
     /// landed since the mark (else the mark is dropped and the asset stays);
-    /// the registry delete by digest; the record deleted at its generation,
-    /// by which the pass that wins writes the line.
+    /// the registry delete by digest, of its manifest only; the record
+    /// deleted at its generation, by which the pass that wins writes the
+    /// line.
     async fn asset(
         &self,
         key: &str,
-        refs: &References,
+        of: &Of<'_>,
         stored: Option<&BTreeSet<String>>,
         entries: &mut Option<Entries>,
         done: &mut Vec<String>,
     ) -> anyhow::Result<()> {
-        let store = self.store;
-        let judged = judge(store, key, refs, &refs.assets, self.now, self.grace)?;
+        let (store, inc) = (self.store, of.inc);
+        let refs = of.refs(|l| &l.assets);
+        let judged = judge(store, key, refs, self.now, self.grace)?;
         let Some((generation, mut record)) = judged else {
             return Ok(());
         };
@@ -534,7 +786,7 @@ impl Sweeper<'_> {
         if record.removing.is_none() && !stored.is_some_and(|s| !s.contains(&digest)) {
             return Ok(());
         }
-        let found = entries_of(store, entries, &digest)?;
+        let found = entries_of(store, entries, inc, &digest)?;
         if !mark(store, key, generation, &mut record, BTreeSet::new(), || {
             Ok(found)
         })? {
@@ -585,8 +837,8 @@ impl Sweeper<'_> {
                     let Some(generation) = put_at(store, key, &record, generation)? else {
                         continue;
                     };
-                    let reference = self.registry.reference(&digest);
-                    match answered(self.clock, self.registry.delete(&digest)).await {
+                    let reference = self.registry.reference(inc, &digest);
+                    match answered(self.clock, self.registry.delete(inc, &digest)).await {
                         Some(Ok(())) => {}
                         Some(Err(e)) => {
                             anyhow::bail!("{e:#}; it stays deleting for a later pass")
@@ -612,8 +864,8 @@ impl Sweeper<'_> {
                     }
                     if delete(store, key, generation)? {
                         fault!(self.faults, "sweep-after-record-delete");
-                        let holder = holder(&removal.last);
-                        done.push(format!("swept asset {reference}; {holder}"));
+                        let (verb, whose) = (of.verb(), of.whose(&removal.last));
+                        done.push(format!("{verb} asset {reference}; {whose}"));
                     }
                     return Ok(());
                 }
@@ -637,15 +889,16 @@ impl Sweeper<'_> {
 fn sweep_bundle(
     store: &dyn Store,
     key: &str,
-    refs: &References,
+    of: &Of<'_>,
     now: Duration,
     grace: Duration,
     done: &mut Vec<String>,
 ) -> Result<(), StoreError> {
-    let Some((generation, mut record)) = judge(store, key, refs, &refs.bundles, now, grace)? else {
+    let refs = of.refs(|l| &l.bundles);
+    let Some((generation, mut record)) = judge(store, key, refs, now, grace)? else {
         return Ok(());
     };
-    let bundle = bundles::bundle_key(&record.artifact);
+    let bundle = bundles::bundle_key(of.inc, &record.artifact);
     let read = || {
         Ok(store
             .get(&bundle)?
@@ -657,19 +910,18 @@ fn sweep_bundle(
         return Ok(());
     }
     let removal = record.removing.as_ref().expect("marked");
-    let line = |_: &str| format!("swept bundle {}", record.artifact);
-    remove_keys(store, removal, line, done)?;
+    let line = |_: &str| format!("{} bundle {}", of.verb(), record.artifact);
+    remove_keys(store, removal, line, |l| of.whose(l), done)?;
     finish(store, key, removal.at)?;
     Ok(())
 }
 
-/// The image part of one sweep, with what it reads at most once a pass.
+/// The image part of a sweep, with what it reads at most once a pass.
 struct ImageSweep<'a> {
     store: &'a dyn Store,
     images: &'a dyn Images,
     /// This instance's images: ID → tags, listed again after an untag.
     listed: Option<BTreeMap<String, Vec<String>>>,
-    entries: &'a mut Option<Entries>,
 }
 
 impl ImageSweep<'_> {
@@ -684,26 +936,28 @@ impl ImageSweep<'_> {
     async fn image(
         &mut self,
         key: &str,
-        refs: &References,
+        of: &Of<'_>,
+        entries: &mut Option<Entries>,
         now: Duration,
         grace: Duration,
         done: &mut Vec<String>,
     ) -> anyhow::Result<()> {
         let store = self.store;
-        let Some((generation, mut record)) = judge(store, key, refs, &refs.images, now, grace)?
-        else {
+        let refs = of.refs(|l| &l.images);
+        let Some((generation, mut record)) = judge(store, key, refs, now, grace)? else {
             return Ok(());
         };
         let id = record.artifact.clone();
         // Only an image of this instance that carries tags Sandcastle
-        // issued for it, and only those tags.
+        // issued for it, and only those tags; of a destroyed incarnation,
+        // the record and its entries go also with no such tag left.
         let on = self.listed(&id).await?.cloned().unwrap_or_default();
         let issued: BTreeSet<_> = on.into_iter().filter(|t| record.tags.contains(t)).collect();
-        if record.removing.is_none() && issued.is_empty() {
+        if record.removing.is_none() && issued.is_empty() && of.live.is_some() {
             return Ok(());
         }
-        let entries = entries_of(store, self.entries, &id)?;
-        if !mark(store, key, generation, &mut record, issued, || Ok(entries))? {
+        let found = entries_of(store, entries, of.inc, &id)?;
+        if !mark(store, key, generation, &mut record, issued, || Ok(found))? {
             return Ok(());
         }
         let at = record.removing.as_ref().expect("marked").at;
@@ -725,25 +979,25 @@ impl ImageSweep<'_> {
             }
         }
         let removal = record.removing.as_ref().expect("marked");
-        let line = |entry: &str| format!("swept {entry} (image {id})");
-        remove_keys(store, removal, line, done)?;
+        let line = |entry: &str| format!("{} {entry} (image {id})", of.verb());
+        remove_keys(store, removal, line, |l| of.whose(l), done)?;
         let Some(removal) = finish(store, key, at)? else {
             return Ok(());
         };
+        if removal.tags.is_empty() {
+            return Ok(());
+        }
         let untagged: Vec<_> = removal.tags.iter().map(String::as_str).collect();
-        let holder = holder(&removal.last);
+        let (verb, whose) = (of.verb(), of.whose(&removal.last));
         let kept: Vec<_> = (self.listed(&id).await?.into_iter().flatten())
             .filter(|t| !removal.tags.contains(*t))
             .map(String::as_str)
             .collect();
         done.push(if kept.is_empty() {
-            format!(
-                "swept image {id} (untagged {}); {holder}",
-                untagged.join(", ")
-            )
+            format!("{verb} image {id} (untagged {}); {whose}", untagged.join(", "))
         } else {
             format!(
-                "untagged image {id} ({}); it stays, still tagged {}; {holder}",
+                "untagged image {id} ({}); it stays, still tagged {}; {whose}",
                 untagged.join(", "),
                 kept.join(", ")
             )
@@ -758,9 +1012,10 @@ mod tests {
 
     #[test]
     fn keys_are_valid_for_every_store() {
-        let key = image_key("sha256:0aF-");
-        assert_eq!(key, "sweep/images/sha256_3a0aF-");
+        let key = image_key("demo-1", "sha256:0aF-");
+        assert_eq!(key, "sweep/demo-1/images/sha256_3a0aF-");
         assert!(crate::store::valid_key(&key));
-        assert!(crate::store::valid_key(&bundle_key("ab.c/d")));
+        assert!(crate::store::valid_key(&bundle_key("a--3", "ab.c/d")));
+        assert!(crate::store::valid_key(&blobs_key("demo-1")));
     }
 }
