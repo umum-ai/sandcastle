@@ -351,6 +351,8 @@ impl Ops {
                 break (journal.result.seq, launch);
             }
         };
+        // shortcut: an execution already running (another process) may log its
+        // first step of this seq before these events; order them by `at` if it shows.
         let step = || "resolve".to_owned();
         events::append(
             &*self.store,
