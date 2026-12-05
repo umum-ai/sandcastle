@@ -423,44 +423,60 @@ async fn a_holder_killed_before_the_start_is_taken_over() {
     killed_holder("reclaim-before-start").await;
 }
 
-/// A holder killed once the registry accepts pushes again, before it
-/// reported: a push by hand links a digest it deleted anew in another
-/// repository; the taker keeps that data and still reports what the holder
-/// freed, from the record it wrote before the start.
-#[tokio::test]
-async fn a_holder_killed_after_the_start_is_taken_over_reporting_what_it_freed_though_pushed_again()
-{
+/// Holders killed one after another at `points`, the last once the registry
+/// accepts pushes again, before it reported: a push by hand links a digest
+/// they deleted anew in another repository; the last taker keeps that data
+/// and still reports what was freed, from the records written before each
+/// start (a taker records what an earlier collection deleted too).
+async fn killed_then_pushed_again(points: &[&str]) {
     let h = harness(NAMED);
     let aa = h.ready("aa", json!({})).await;
     let bb = h.ready("bb", json!({})).await;
     let (a, b) = (Own::of(&h, "aa-1", &aa), Own::of(&h, "bb-1", &bb));
     let own = a.own(&h);
     h.destroyed("aa").await;
-    let holder = h.new_ops();
-    let reached = h.faults.arm("reclaim-after-start");
-    tokio::select! {
-        _ = reached => {}
-        _ = sandcastle_server::reconcile(&holder) => panic!("the run ended before its start"),
+    let mut said = vec![started(&own)];
+    for point in points {
+        let holder = h.new_ops();
+        let reached = h.faults.arm(point);
+        tokio::select! {
+            _ = reached => {}
+            _ = sandcastle_server::reconcile(&holder) => panic!("the run ended before {point}"),
+        }
+        h.executor.kill(&holder.me);
+        said.push(format!(
+            "reclamation of the registry's stored bytes resumed, left by {}: 2 digests, {} bytes",
+            holder.me,
+            own.values().sum::<u64>()
+        ));
     }
-    h.executor.kill(&holder.me);
     assert!(!h.registry.stores(&a.layer));
     h.registry.link("qa/again", std::slice::from_ref(&a.layer));
 
     let taker = h.new_ops();
     let resumed = tokio::spawn(async move { sandcastle_server::reconcile(&taker).await });
     h.driven(resumed).await.unwrap();
-    let resumed = format!(
-        "reclamation of the registry's stored bytes resumed, left by {}: 2 digests, {} bytes",
-        holder.me,
-        own.values().sum::<u64>()
-    );
-    assert_eq!(h.said(), [started(&own), resumed, freed(&own), END.into()]);
+    said.extend([freed(&own), END.into()]);
+    assert_eq!(h.said(), said);
     assert!(h.registry.stores(&a.layer));
     assert!(!h.registry.stores(&a.manifest));
     assert!(h.registry.stores(&b.config));
     assert!(!*h.registry.stopped.lock().unwrap());
     assert!(h.registry.gate.lock().unwrap().is_none());
     assert!(owed(&h).is_empty());
+}
+
+#[tokio::test]
+async fn a_holder_killed_after_the_start_is_taken_over_reporting_what_it_freed_though_pushed_again()
+{
+    killed_then_pushed_again(&["reclaim-after-start"]).await;
+}
+
+/// The first holder dies after its collection deleted the data, before its
+/// record; its taker finds the digests absent and dies after the start.
+#[tokio::test]
+async fn a_second_taker_still_reports_what_the_first_holder_freed_before_its_record() {
+    killed_then_pushed_again(&["reclaim-after-collect", "reclaim-after-start"]).await;
 }
 
 #[tokio::test]

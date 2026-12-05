@@ -195,7 +195,8 @@ pub trait Registry: Send + Sync {
 pub type Recorder<'a> = dyn for<'b> Fn(&'b [String], &'b str) -> Result<()> + Send + Sync + 'a;
 
 /// What [`Registry::free`] gives before the registry accepts writes again:
-/// the scan of its collection (its `unlinked`, the data it deleted).
+/// the scan of its collection (its `unlinked`, the data it deleted; a
+/// digest in none of its lists is absent, deleted by an earlier collection).
 pub type Collected<'a> = dyn Fn(&Scan) -> Result<()> + Send + Sync + 'a;
 
 /// What the registry's storage holds of some digests, as

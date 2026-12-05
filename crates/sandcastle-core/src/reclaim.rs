@@ -20,8 +20,9 @@
 //! stays owed), and writes its end line. A run that failed, or whose holder
 //! the `Executor` tells dead, is unfinished: the first pass that sees it
 //! takes it over and resumes it through its end, freeing again and reporting
-//! what was eligible at its start and is either recorded freed or not
-//! linked now (a push after the start may link a freed digest anew).
+//! what was eligible at its start and some collection of the run recorded
+//! freed, with the registry still stopped (a push after a restart may link a
+//! freed digest anew).
 //!
 //! An execution's registry calls go through a [`Guard`]: none is dispatched
 //! while a hold exists, and one that fails while a hold exists, or after the
@@ -213,8 +214,12 @@ impl Reclaimer<'_> {
         }
     }
 
-    /// Adds what a collection deleted to the hold's `freed`, while the hold
-    /// is still this pass's.
+    /// Adds to the hold's `freed`, while the hold is still this pass's,
+    /// every digest eligible at the run's start that a collection finds
+    /// neither linked nor unresolved: unlinked (it deleted it) or absent
+    /// (a collection of this run deleted it before, maybe one killed before
+    /// its record). Called with the registry stopped since that collection,
+    /// so nothing can have linked it meanwhile.
     fn collected(&self, scan: &Scan) -> Result<(), StoreError> {
         loop {
             let (generation, mut reclaim) = read(self.store)?;
@@ -224,7 +229,13 @@ impl Reclaimer<'_> {
                     self.me
                 )));
             };
-            hold.freed.extend(scan.unlinked.keys().cloned());
+            let gone: Vec<String> = hold
+                .eligible
+                .keys()
+                .filter(|d| !scan.linked.contains(*d) && !scan.unresolved.contains_key(*d))
+                .cloned()
+                .collect();
+            hold.freed.extend(gone);
             if put(self.store, &reclaim, generation)? {
                 return Ok(());
             }
@@ -258,10 +269,8 @@ impl Reclaimer<'_> {
                 return Ok(());
             }
         };
-        // What a collection of the run recorded deleting was freed; what was
-        // eligible at the start and is linked by none now was too, by a
-        // collection that ended before its record, the registry still
-        // stopped (no push can have linked it since).
+        // What a collection of the run recorded, before any restart of the
+        // registry, was freed; a scan after a restart may show it linked anew.
         let recorded = read(self.store)?
             .1
             .hold
@@ -271,10 +280,7 @@ impl Reclaimer<'_> {
         let freed: BTreeMap<String, u64> = hold
             .eligible
             .iter()
-            .filter(|(d, _)| {
-                recorded.contains(*d)
-                    || !scan.linked.contains(*d) && !scan.unresolved.contains_key(*d)
-            })
+            .filter(|(d, _)| recorded.contains(*d))
             .map(|(d, b)| (d.clone(), *b))
             .collect();
         (self.say)(&format!(
