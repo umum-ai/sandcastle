@@ -54,8 +54,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   unreferenced for more than twice `limits.ttl`: an image (by ID) with the
   tags Sandcastle issued for it, the `builds/<key>` entries naming that ID,
   a `bundles/<digest>`. Asset artifacts and their `builds/<key>` entries are
-  not swept yet (roadmap 10b): the sweeper leaves them alone. Only a staging that is not destroyed references
-  anything: the bundles its journal lists (pending, last good, earlier ones
+  not swept yet (roadmap 10b): the sweeper leaves them alone, and they have
+  no sweep record, hold or mark until then; everything below about records
+  and holds is about images and bundles. Only a staging that is not
+  destroyed references anything: the bundles its journal lists (pending, last good, earlier ones
   whose state still holds resources), the images those bundles name, and
   every artifact it holds. Every path that gives an artifact to a journal (a
   hit on an entry, a waiter on a claim, the index after a build of its own, a
