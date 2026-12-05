@@ -9,7 +9,7 @@ mod common;
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use common::{FakeDocker, Harness, PushError, REGISTRY, TTL, assets_config, block};
+use common::{BASE, FakeDocker, Harness, PushError, REGISTRY, TTL, assets_config, block};
 use sandcastle_core::{
     builds::Entry,
     bundles::Bundle,
@@ -198,6 +198,20 @@ async fn an_asset_miss_builds_and_pushes_once_and_its_events_name_its_reference(
     assert_eq!(asset.len(), 1);
     assert_eq!(asset[0]["image"]["built"], true);
     assert_eq!(asset[0]["image"]["reference"], at.as_str());
+    // its link is absolute with the server base, like the image events' links
+    let logs = format!("{BASE}/logs/aa/1/");
+    assert!(
+        asset[0]["image"]["link"]
+            .as_str()
+            .unwrap()
+            .starts_with(&logs),
+        "{asset:?}"
+    );
+    let images = of_kind(&h, "aa", 1, "image").await;
+    assert!(!images.is_empty());
+    for image in images {
+        assert!(image["image"]["link"].as_str().unwrap().starts_with(&logs));
+    }
     // the build's output under its link
     let (status, _, body) = h.open(&self::site(&h, "aa").await.link).await;
     assert_eq!(status, 200);

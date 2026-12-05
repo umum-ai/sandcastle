@@ -998,3 +998,66 @@ echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOC
     assert!(up.contains(r#"SERVE_PORT="$(serve_start 127.0.0.1:0)""#));
     assert!(!up.contains("start serve"), "{up}");
 }
+
+/// With the built-in `default` context in effect (no DOCKER_HOST, no
+/// DOCKER_CONTEXT, no `contexts/` under DOCKER_CONFIG), the stand pins its
+/// endpoint as DOCKER_HOST, never DOCKER_CONTEXT=default, which tofu's docker
+/// provider cannot look up; after `docker context use other`, serve,
+/// reconcile and bin/tools still reach that endpoint.
+#[test]
+fn the_default_context_is_pinned_by_its_endpoint() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let fake = s.state.path().join("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    // as docker does: DOCKER_HOST, else DOCKER_CONTEXT, else the config's
+    // current context, else `default`
+    std::fs::write(
+        fake.join("docker"),
+        r#"#!/usr/bin/env bash
+ctx="${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOCKER_CONFIG/config.json" 2>/dev/null)}"
+case "$1 $2" in
+  "context show") echo "${ctx:-default}" ;;
+  "context inspect") [[ $3 == default ]] && echo unix:///var/run/docker.sock ;;
+  *) echo "${DOCKER_HOST:-context ${ctx:-default}}" ;;
+esac
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(fake.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let conf = s.state.path().join("docker-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    let shell = format!(
+        r#"unset DOCKER_HOST DOCKER_CONTEXT; export PATH={}:"$PATH" DOCKER_CONFIG={}"#,
+        fake.display(),
+        conf.display()
+    );
+    let (code, _, err) = s.lib(&format!("{shell}; stack_scripts"));
+    assert_eq!(code, 0, "{err}");
+    for script in ["bin/run", "bin/tools"] {
+        let text = std::fs::read_to_string(s.dir().join(script)).unwrap();
+        assert!(!text.contains("DOCKER_CONTEXT="), "{script}: {text}");
+        assert!(
+            text.contains(" DOCKER_HOST=unix:///var/run/docker.sock"),
+            "{script}: {text}"
+        );
+    }
+    // `docker context use other` after the stand was made
+    std::fs::write(conf.join("config.json"), r#"{"currentContext":"other"}"#).unwrap();
+    s.bin(concat!(
+        r#"docker where >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
+        r#"echo "listening on 127.0.0.1:4242"; exec sleep 60"#
+    ));
+
+    let (code, port, err) = s.up(&format!("{shell}; serve_start 127.0.0.1:0"));
+    assert_eq!((code, port.as_str()), (0, "4242"), "{err}");
+    let (code, _, err) = s.up(&format!(r#"{shell}; "$SANDCASTLE_RECONCILE""#));
+    assert_eq!(code, 0, "{err}");
+    let (code, tools, err) = s.lib(&format!(r#"{shell}; "$STACK_DIR/bin/tools" docker where"#));
+    assert_eq!(code, 0, "{err}");
+    let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
+    let endpoint = "unix:///var/run/docker.sock";
+    assert_eq!(ran("serve").unwrap().trim(), endpoint);
+    assert_eq!(ran("reconcile").unwrap().trim(), endpoint);
+    assert_eq!(tools, endpoint);
+}

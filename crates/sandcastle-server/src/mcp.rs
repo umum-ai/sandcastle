@@ -198,7 +198,9 @@ impl Tools {
             match &mut event.what {
                 What::Ended { links, .. } => self.links(links),
                 What::Failed(error) => self.links(&mut error.links),
-                What::Image { image, .. } => image.link.insert_str(0, &self.base),
+                What::Image { image, .. } | What::Asset { image, .. } => {
+                    image.link.insert_str(0, &self.base)
+                }
                 _ => {}
             }
         }
