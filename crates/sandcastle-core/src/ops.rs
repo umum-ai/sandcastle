@@ -347,6 +347,30 @@ fn go_on(
     }
 }
 
+/// Turns the seq of `name` waiting for approval back to converging, for a
+/// launch to claim, when its components are all trusted now (see [`go_on`]):
+/// its seq, or `None`. Approve calls it for every staging after recording
+/// trust, and so does every reconciler pass, so an approval that died midway
+/// leaves no staging waiting on trusted content.
+fn go_on_trusted(
+    store: &dyn Store,
+    clock: &dyn Clock,
+    name: &str,
+) -> Result<Option<u64>, StoreError> {
+    let Some((_, journal)) = read(store, name)? else {
+        return Ok(None);
+    };
+    let Some(waits) = journal
+        .result
+        .approval
+        .filter(|_| journal.result.status == Status::AwaitingApproval)
+    else {
+        return Ok(None);
+    };
+    let seq = journal.result.seq;
+    Ok(go_on(store, clock, name, seq, &waits.id, None)?.map(|_| seq))
+}
+
 /// Ends the log of each seq from `from` up to, not including, `to` with its
 /// supersession by the seq after it.
 fn supersede(
@@ -607,18 +631,7 @@ impl Ops {
         let mut restarted = Vec::new();
         for key in store.list(JOURNALS)? {
             let name = &key[JOURNALS.len()..];
-            let Some((_, journal)) = read(store, name)? else {
-                continue;
-            };
-            let Some(waits) = journal
-                .result
-                .approval
-                .filter(|_| journal.result.status == Status::AwaitingApproval)
-            else {
-                continue;
-            };
-            let seq = journal.result.seq;
-            if go_on(store, &*self.clock, name, seq, &waits.id, None)?.is_some() {
+            if let Some(seq) = go_on_trusted(store, &*self.clock, name)? {
                 if let Err(e) = self.ensure(name, &by).await {
                     eprintln!("{name}: {e}");
                 }
@@ -1519,6 +1532,9 @@ impl Ops {
     async fn recover(&self, by: &str, done: &mut Vec<String>) -> Result<(), OpError> {
         for key in self.store.list(JOURNALS)? {
             let name = &key[JOURNALS.len()..];
+            if let Some(seq) = go_on_trusted(&*self.store, &*self.clock, name)? {
+                done.push(format!("{name} seq {seq}: its content is trusted now"));
+            }
             match self.ensure(name, by).await {
                 Ok(line) => done.extend(line.map(|l| format!("{name} {l}"))),
                 Err(e) => eprintln!("{name}: {e}"),

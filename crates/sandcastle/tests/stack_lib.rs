@@ -2095,8 +2095,8 @@ fn the_printed_stack_change_switches_demo_infras_default_branch() {
 
 /// The ref SANDCASTLE_STACK_CHANGE switches to by default has `main`'s
 /// stack directory with one file changed, by a comment only: the same
-/// files, the lock file (where there is one) the same, and the changed file
-/// is `main`'s with comment lines added.
+/// files, the provider lock file among them and byte for byte the same, and
+/// the changed file is `main`'s with comment lines added.
 #[test]
 fn the_changed_stack_differs_from_mains_in_one_file_by_a_comment() {
     let infra = Path::new(ROOT).join("demo/repos/demo/infra");
@@ -2117,6 +2117,11 @@ fn the_changed_stack_differs_from_mains_in_one_file_by_a_comment() {
     let (main, changed) = (files("main"), files("stack-comment"));
     let names = |f: &[(String, String)]| f.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
     assert_eq!(names(&main), names(&changed));
+    let lock = |f: &[(String, String)]| {
+        let lock = f.iter().find(|(n, _)| n == ".terraform.lock.hcl");
+        lock.expect("the provider lock file").1.clone()
+    };
+    assert_eq!(lock(&main), lock(&changed));
     let differ: Vec<_> = main
         .iter()
         .zip(&changed)

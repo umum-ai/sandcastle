@@ -120,8 +120,11 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 - A local build dies with its execution; recovery rebuilds it.
 - A bundle records the IaC binary's name and version, not its checksum:
   milestone 23 (§9.2).
-- Trust (§11.1) covers the stack's own directory only (20): the bundle
-  holds that directory alone (no local module outside it: 21), services
+- Trust (§11.1) covers the stack's own directory only (20), but the bundle
+  still holds the stack repository's whole tree at the resolved commit, so
+  a local module outside that directory (`../modules/…`) is applied
+  untrusted; only approved files entering a bundle, and local modules as
+  components, is 21. Services
   have no `module` (21), the config is a local file of `serve`, not the
   control repository's `config/current` (22). Without a basis the stack
   follows its default branch, and no surface names the stack's ref: on the
@@ -142,7 +145,9 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   a restart by an approval is a new execution launched as `approval <id>
   by <login>`, counted as start 1 of its seq; `wait` exits 1 on
   `awaiting_approval`; the approvers' variable is read once at `serve`'s
-  start.
+  start; every reconciler pass also restarts a staging waiting on content
+  now all trusted (an approval whose `serve` died between its trust
+  records and its restarts), naming the pass as its launcher.
 - A milestone that changes what every create goes through (trust does) makes
   every existing test and stand walk that creates a staging meet it: plan
   that churn into the milestone, it is not free.

@@ -43,7 +43,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   the recorded bundles), and so does the replay of a dead apply's pending
   bundle. `list` entries carry the block's `approval`. A waiting seq ends
   a `wait` at once; it is live (it holds its slot of `limits.stagings` and
-  is listed), is not restarted by the reconciler, expires by its TTL, can
+  is listed), is not restarted by the reconciler while its content is
+  untrusted, expires by its TTL, can
   be destroyed, and a newer command supersedes it as it does a converging
   seq (`wait` on it then answers `superseded`), the newer seq checked
   again. An approval (REST and the CLI only, below) records trust of every
@@ -53,7 +54,11 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   new `wait` on that seq follows it to its end. An execution that wrote
   its wait reads trust once more after that write and goes on itself
   (`trusted`) when its components are trusted by then; the journal's
-  compare-and-swap lets one of the two restarts win.
+  compare-and-swap lets one of the two restarts win. Every reconciler pass
+  does the approval's restart too, for each staging waiting on components
+  now all trusted, so an approval whose `serve` died after its trust
+  records leaves none waiting (`sandcastle reconcile` prints `<name> seq
+  <seq>: its content is trusted now`).
 - Callers of `/mcp` and of REST under `/v1` authenticate with Sandcastle's own access
   tokens only (PRD §11.2): signed JWTs of one hour on the injected clock,
   whose issuer and audience are the instance's public URL (a key of the
@@ -417,7 +422,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   `stack-up` left does not block reclamation for ever.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
-  demand, same config): it resumes receipts, queues expiry and starts a new
+  demand, same config): it resumes receipts, restarts a seq waiting for
+  approval on content now trusted, queues expiry and starts a new
   execution for a staging whose desired seq is not reached and whose lease
   holder is dead (the `Executor` tells, also for an execution an earlier
   `serve` launched). A start is counted when it is launched; when the third

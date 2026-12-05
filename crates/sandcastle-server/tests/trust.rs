@@ -316,6 +316,35 @@ async fn an_execution_whose_wait_lands_after_an_approval_goes_on_by_itself() {
     assert_eq!(h.run("aa", 1).await.status, Status::Ready);
 }
 
+/// An approval whose `serve` dies after it recorded trust and claimed the
+/// first restart: the next reconciler pass restarts every staging waiting on
+/// content now trusted, on its own seq, and leaves one waiting on other
+/// content waiting.
+#[tokio::test]
+async fn a_pass_after_an_approval_that_died_midway_restarts_every_staging_it_trusted() {
+    let mut h = Harness::new();
+    h.change_stack("infra-new");
+    let id = approval(&waiting(&h, "aa").await).id;
+    assert_eq!(approval(&waiting(&h, "bb").await).id, id);
+    h.change_stack("infra-other");
+    let other = approval(&waiting(&h, "cc").await).id;
+    assert_ne!(other, id);
+    let reached = h.faults.arm("after-claim");
+    tokio::select! {
+        biased;
+        _ = reached => {}
+        r = h.approve_as(APPROVER, &id) => panic!("{r:?}"),
+    }
+    h.restart();
+    h.ops.reconcile("sandcastle reconcile").await;
+    for name in ["aa", "bb"] {
+        let result = h.run(name, 1).await;
+        assert_eq!((result.seq, result.status), (1, Status::Ready), "{name}");
+    }
+    assert_eq!(approval(&block(h.get("cc").await.unwrap())).id, other);
+    assert_eq!(receipts(&h), 3);
+}
+
 #[tokio::test]
 async fn trust_stays_for_later_stagings_and_a_new_serve() {
     let mut h = Harness::new();
