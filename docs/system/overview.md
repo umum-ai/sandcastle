@@ -241,8 +241,42 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   record by digest in its repository (an answer that the blob is unknown
   counts as done), so the registry answers not found for each there;
   another incarnation's artifact with the same blob keeps it in its own
-  repository. The record goes last. The bytes stay in the registry's
-  storage until milestone 12b reclaims them.
+  repository. The record goes last; before it goes, its digests (the
+  blobs and the incarnation's manifests) are added to the instance's
+  *owed* reclamation in the Store.
+- Reclaiming the stored bytes: a step of every reconciler pass (`serve`'s
+  and `sandcastle reconcile`'s), after the sweep and the removals. It runs
+  only when something is owed or a reclamation was left unfinished; a pass
+  with neither touches neither the registry nor its container and writes no
+  line. At most one reclamation of an instance runs at a time: it is held by
+  a Store record written conditionally, naming its holder; a dead holder (the
+  `Executor` tells) is taken over, and the taker repeats the reclamation
+  from its start (every step is repeatable) through the end of its
+  exclusion. The `Registry` port frees the stored bytes of the owed digests
+  that no repository links and no manifest references, and reports the
+  blobs and bytes freed; it never deletes a manifest, a tag or a link, and
+  keeps every byte another repository still links (a live, pending or
+  foreign artifact, a blob uploaded without a manifest, a push in flight).
+  On Artifact Registry deleting a version frees its bytes, so there the
+  step frees nothing more. On the local adapter `registry:3.0.0` frees bytes
+  only offline, and its `garbage-collect` is registry-wide and collects every
+  blob no manifest references, so the adapter does not use it: it stops the
+  stand's registry container, a collector container on its volume deletes
+  the data of each owed blob that no link in any repository names, and the
+  registry is started again (which also empties its in-memory blob
+  descriptor cache, so a later push of the same content uploads it again).
+  The exclusion is the stopped container, which outlives a killed caller and
+  its collector: a taker first lets any collector of the instance end, then
+  completes and starts the registry. Owed digests leave the record only
+  once freed or found still needed. Lines on the pass's channel: the start,
+  the blobs and bytes freed, the end; a failure is named and the owed digests
+  stay for a later pass. A registry call of an execution (push, find by tag,
+  presence check, pull) that meets the registry held by a reclamation, or
+  fails because one began during it, waits for its end on the clock and is
+  repeated whole; it never fails its step or its staging for that. A call
+  failing with no reclamation behind it fails as before.
+  `stack-up`, re-run when only `serve` died, never starts a registry
+  container a reclamation stopped: the next pass does.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new
@@ -261,7 +295,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   (`SANDCASTLE_TTL`, `SANDCASTLE_EXPIRY_INTERVAL`, `SANDCASTLE_STAGINGS`); the
   script's own defaults are 72h, 5m and 6.
   `stack-up` also starts the stand's registry container for its `EPIC_ID`
-  and prints its address; `stack-down` removes it. When the stand exists and
+  and prints its address, a ready command that fetches an artifact by full
+  reference and one that, given a blob digest, tells whether the registry's
+  storage still holds its bytes; its header says how to see the size of
+  that storage. `stack-down` removes the registry and any collector. When the stand exists and
   only `serve` died, `stack-up` starts `serve` again on the same address with
   the same config and token, keeping the data, the registry's content, the
   running stagings and the earlier lines of `serve`'s log.
