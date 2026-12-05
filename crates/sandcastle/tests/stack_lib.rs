@@ -490,19 +490,45 @@ fn stack_up_restarts_serve_only_when_its_leader_is_gone_and_the_fake_github_runs
     assert_eq!(plan(&s, false), "rebuild", "the fake GitHub is gone too");
 }
 
+/// The restarted serve gets the stand's saved tool environment, not the
+/// restarting shell's: it and the printed reconcile command, run from
+/// another directory with yet another Docker endpoint, reach the same one.
 #[test]
-fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_records_it() {
+fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and_records_it() {
     let mut s = Stand::new();
-    s.spawn("github", "exec sleep 60");
-    s.bin(r#"printf '%s\n' "$@" >"$0.args"; echo "listening on ${*: -1}"; exec sleep 60"#);
-    let (code, _, err) = s.up("ready() { alive serve; }; restart_serve");
+    let (code, _, err) = s.lib(
+        r#"DOCKER_HOST=unix:///saved.sock stack_env 4242 http://127.0.0.1:1 tok >"$STACK_DIR/stack.env""#,
+    );
     assert_eq!(code, 0, "{err}");
-    let args = std::fs::read_to_string(s.dir().join("bin/sandcastle.args")).unwrap();
+    s.spawn("github", "exec sleep 60");
+    s.bin(concat!(
+        r#"printf '%s\n' "${DOCKER_HOST-unset}" "$@" >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
+        r#"echo "listening on ${*: -1}"; exec sleep 60"#
+    ));
+    let (code, _, err) = s.up(
+        "export DOCKER_HOST=unix:///restarting.sock; ready() { alive serve; }; restart_serve",
+    );
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) =
+        s.up(r#"cd /; export DOCKER_HOST=unix:///caller.sock; eval "$SANDCASTLE_RECONCILE""#);
+    assert_eq!(code, 0, "{err}");
+    let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
     let config = s.dir().join("config.yaml");
     let config = config.to_str().unwrap();
     assert_eq!(
-        args.lines().collect::<Vec<_>>(),
-        ["serve", "--config", config, "--listen", "127.0.0.1:4242"]
+        ran("serve").unwrap().lines().collect::<Vec<_>>(),
+        [
+            "unix:///saved.sock",
+            "serve",
+            "--config",
+            config,
+            "--listen",
+            "127.0.0.1:4242"
+        ]
+    );
+    assert_eq!(
+        ran("reconcile").unwrap().lines().collect::<Vec<_>>(),
+        ["unix:///saved.sock", "reconcile", "--config", config]
     );
     // stack-down finds the new serve among the groups it stops
     assert!(s.alive("serve"));

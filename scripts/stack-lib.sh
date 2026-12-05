@@ -222,13 +222,19 @@ stand_plan() {
 # Starts serve again on the stand's address with its config.yaml (the same
 # token and limits) and returns once it answers; data/, the fake GitHub and
 # the running executions stay. A failure leaves the stand as it is.
+# serve runs with the tool environment the stand saved in its printed
+# reconcile command (`env … <BIN>`), not this shell's: the restarted serve and
+# a manual reconcile reach the same daemon and tools.
 restart_serve() {
   local port
+  local -a saved
   port="$(port_of "$SANDCASTLE_HEALTH_URL")"
   echo "stack-up: serve of $EPIC_ID is gone; starting it again on port $port" >&2
   TEARDOWN=""
   deadline=$((SECONDS + 60))
-  start serve "127.0.0.1:$port" "$BIN" serve --config "$STACK_DIR/config.yaml" >/dev/null
+  eval "saved=($SANDCASTLE_RECONCILE)"
+  # without its last three words (reconcile --config <cfg>): `env … <BIN>`
+  start serve "127.0.0.1:$port" "${saved[@]:0:${#saved[@]}-3}" serve --config "$STACK_DIR/config.yaml" >/dev/null
   until ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$port" "$SANDCASTLE_TOKEN"; do
     alive serve || fail "serve exited"
     ((SECONDS < deadline)) || fail "serve did not answer in 60s"

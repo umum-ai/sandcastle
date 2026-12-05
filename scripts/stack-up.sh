@@ -18,8 +18,9 @@
 # SANDCASTLE_STAGINGS sets limits.stagings (a positive number; unset: 6).
 # The `stack-up` entry of t3.json runs it with 2m, 30s and 3.
 # Running it again for a live instance prints the same values; when only its
-# serve died, it starts serve again on the same address with the same config
-# and token, keeping the data, the fake GitHub and the running executions.
+# serve died, it starts serve again on the same address with the same config,
+# token and tool environment (the saved reconcile command's), keeping the data,
+# the fake GitHub and the running executions.
 set -euo pipefail
 umask 077 # the token is in config.yaml and stack.env
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
