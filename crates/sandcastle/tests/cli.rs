@@ -518,6 +518,21 @@ async fn an_expired_access_token_is_renewed_with_the_rotated_refresh_token() {
     ));
 }
 
+/// A token of the exchange has no refresh token: it is used up to the last
+/// second the instance accepts it, then the CLI says to log in.
+#[tokio::test]
+async fn a_token_of_the_exchange_works_until_its_expiry() {
+    let s = Stand::new().await;
+    s.login().await;
+    s.h.advance(3599);
+    assert_eq!(s.cli(&["list"]).await.yaml(), json!({"stagings": []}));
+    s.h.advance(1);
+    s.cli(&["list"]).await.says(&format!(
+        "the stored token for {} has expired: run `sandcastle login --url {}` again",
+        s.url, s.url
+    ));
+}
+
 #[tokio::test]
 async fn the_commands_print_what_rest_answers_as_yaml() {
     let s = Stand::new().await;

@@ -43,7 +43,7 @@ use url::Url;
 /// The variable that points the CLI at another token directory.
 pub const TOKEN_DIR: &str = "SANDCASTLE_TOKEN_DIR";
 /// A stored access token this close to its expiry, in seconds, is renewed
-/// before it is used.
+/// before it is used, when a refresh token is stored with it.
 const MARGIN: u64 = 60;
 
 /// What a run of the CLI is given: its environment, standard streams and
@@ -538,7 +538,9 @@ impl At {
             )));
         };
         let now = cx.clock.now().as_secs();
-        if now + MARGIN < stored.expires_at {
+        // renewed a little early when it can be; else used up to its expiry
+        let margin = stored.refresh_token.as_ref().map_or(0, |_| MARGIN);
+        if now + margin < stored.expires_at {
             return Ok(stored.access_token);
         }
         let Some(refresh) = &stored.refresh_token else {
