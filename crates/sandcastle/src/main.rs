@@ -15,7 +15,7 @@ use sandcastle_core::{
     providers::GitHub,
     store::Store,
 };
-use sandcastle_github::HttpGitHub;
+use sandcastle_github::{HttpDocuments, HttpGitHub};
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
     adapters::{
@@ -200,7 +200,8 @@ async fn main() -> anyhow::Result<()> {
                 let http = HttpGitHub::new(&github.url).with_app(web, client_id, &app_secret);
                 local.github = Arc::new(http);
             }
-            let ops = Arc::new(local.ops(config)?);
+            let documents = Arc::new(HttpDocuments::default());
+            let ops = Arc::new(local.ops(config)?.with_documents(documents));
             tokio::spawn({
                 let ops = ops.clone();
                 async move { ops.background().await }

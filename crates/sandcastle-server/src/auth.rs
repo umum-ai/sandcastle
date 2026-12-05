@@ -1,5 +1,6 @@
 //! Sandcastle's own access tokens (PRD §11.2): the RFC 8693 token exchange
-//! and the authorization code grant (of the browser flow, `authorize.rs`) at
+//! and the authorization code and refresh token grants (of the browser
+//! flow, `authorize.rs`) at
 //! `POST /oauth/token`, the bearer check in front of `/mcp` with its RFC 9728
 //! challenge, and the discovery documents (RFC 9728 Protected Resource
 //! Metadata, RFC 8414 Authorization Server Metadata).
@@ -33,6 +34,7 @@ use crate::{Account, authorize::Flow};
 
 pub const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 pub const AUTHORIZATION_CODE: &str = "authorization_code";
+pub const REFRESH_TOKEN: &str = "refresh_token";
 pub const ACCESS_TOKEN: &str = "urn:ietf:params:oauth:token-type:access_token";
 /// How long a token lives, in seconds.
 pub const LIFETIME: u64 = 3600;
@@ -153,10 +155,10 @@ pub async fn token(
     let Ok(Form(fields)) = form else {
         return bad("the request is not a form (application/x-www-form-urlencoded)");
     };
-    // RFC 8707 lets a client send several `resource`s; the code grant ignores them.
+    // RFC 8707 lets a client send several `resource`s; the code and refresh grants ignore them.
     let code_grant = fields
         .iter()
-        .any(|(n, v)| n == "grant_type" && v == AUTHORIZATION_CODE);
+        .any(|(n, v)| n == "grant_type" && (v == AUTHORIZATION_CODE || v == REFRESH_TOKEN));
     // RFC 6749 §3.2: a parameter sent twice is an invalid request, never last-wins.
     let mut form = HashMap::new();
     for (name, value) in fields {
@@ -170,11 +172,12 @@ pub async fn token(
     match form.get("grant_type").map(String::as_str) {
         Some(TOKEN_EXCHANGE) => exchange(&auth, &form).await,
         Some(AUTHORIZATION_CODE) => crate::authorize::redeem(&auth, &form),
+        Some(REFRESH_TOKEN) => crate::authorize::rotate(&auth, &form),
         None => bad("grant_type is missing"),
         Some(_) => oauth_error(
             StatusCode::BAD_REQUEST,
             "unsupported_grant_type",
-            "the grants are authorization_code and urn:ietf:params:oauth:grant-type:token-exchange",
+            "the grants are authorization_code, refresh_token and urn:ietf:params:oauth:grant-type:token-exchange",
         ),
     }
 }
@@ -235,16 +238,18 @@ pub async fn protected_resource(State(auth): State<Auth>) -> Json<serde_json::Va
 }
 
 /// RFC 8414: the authorization endpoint of the browser flow (code with PKCE
-/// S256 only, for public clients) and the token endpoint with its two
-/// grants. No registration endpoint: clients are pre-registered.
+/// S256 only, for public clients) and the token endpoint with its three
+/// grants. No registration endpoint: clients are pre-registered or identified
+/// by the URL of their metadata document.
 pub async fn authorization_server(State(auth): State<Auth>) -> Json<serde_json::Value> {
     Json(json!({
         "issuer": auth.url(),
         "authorization_endpoint": format!("{}/authorize", auth.url()),
         "token_endpoint": format!("{}/oauth/token", auth.url()),
-        "grant_types_supported": [AUTHORIZATION_CODE, TOKEN_EXCHANGE],
+        "grant_types_supported": [AUTHORIZATION_CODE, REFRESH_TOKEN, TOKEN_EXCHANGE],
         "response_types_supported": ["code"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
+        "client_id_metadata_document_supported": true,
     }))
 }

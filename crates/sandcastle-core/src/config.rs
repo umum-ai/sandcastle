@@ -19,9 +19,14 @@ pub struct Config {
     pub allow: Vec<String>,
     pub github: GitHub,
     /// The OAuth clients pre-registered for the authorization code flow
-    /// (PRD §11.2): any other client id is unknown.
+    /// (PRD §11.2), looked up by any client id that is not an `http://` or
+    /// `https://` URL (those are the URLs of metadata documents).
     #[serde(default)]
     pub clients: Vec<Client>,
+    /// Whether a client id may be a plain `http://` URL of its metadata
+    /// document (the stand's); else only `https://` ones are fetched.
+    #[serde(default)]
+    pub allow_http_client_ids: bool,
     #[serde(default)]
     pub repos: Vec<String>,
     /// Passed to the IaC run as its environment (`TF_VAR_…`).

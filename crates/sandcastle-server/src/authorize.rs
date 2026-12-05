@@ -1,11 +1,14 @@
-//! The browser flow of PRD §11.2 for pre-registered public clients: OAuth 2.1
+//! The browser flow of PRD §11.2 for public clients, pre-registered or
+//! identified by the URL of their Client ID Metadata Document: OAuth 2.1
 //! authorization code with PKCE (S256) at `/authorize`, Sandcastle's own
 //! consent page, the GitHub App's user authorization as the upstream leg
 //! (with PKCE and a state of its own) and its callback at
-//! `/oauth/callback`, and the redemption of the code at `/oauth/token`.
+//! `/oauth/callback`, the redemption of the code at `/oauth/token` and the
+//! rotation of its refresh tokens there.
 //!
 //! A pending authorization (10 minutes) and a code (5 minutes, on the
-//! injected clock) live in memory. A pending authorization is bound to the
+//! injected clock) live in memory; refresh tokens live in the Store
+//! (`sandcastle_core::refresh`). A pending authorization is bound to the
 //! browser that opened it by a cookie and is used once: by the consent, then
 //! by the callback. Every GitHub code and token is dropped where it was
 //! used: never stored, logged or echoed.
@@ -21,8 +24,8 @@ use axum::{
     },
     response::{Html, IntoResponse, Response},
 };
-use sandcastle_core::{config::Client, pkce};
-use serde_json::json;
+use sandcastle_core::{config::Client, pkce, providers::DOCUMENT_LIMIT, refresh};
+use serde_json::{Value, json};
 
 use crate::auth::{Auth, issued, oauth_error};
 
@@ -31,6 +34,9 @@ const PENDING_LIFETIME: u64 = 600;
 const CODE_LIFETIME: u64 = 300;
 /// The cookie that binds a pending authorization to its browser.
 const COOKIE_NAME: &str = "sandcastle_browser";
+/// How long the fetch of a client's metadata document may take, body
+/// included, on the injected clock.
+pub const DOCUMENT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The pending authorizations, by their id (before the consent) or by the
 /// upstream state (after it), and the codes not redeemed yet.
@@ -99,6 +105,77 @@ impl Auth {
         self.ops.config.clients.iter().find(|c| c.id == id)
     }
 
+    /// The client `id` as the consent page shows it (its name, and what
+    /// follows the name in parentheses), when it may use `redirect_uri`;
+    /// else the error page's message. An `http://` or `https://` id is the
+    /// URL of the client's metadata document, even where `clients` lists
+    /// the same string; any other id is looked up in `clients`.
+    async fn resolve(
+        &self,
+        id: &str,
+        redirect_uri: Option<&str>,
+    ) -> Result<(String, String), String> {
+        if id.starts_with("https://") || id.starts_with("http://") {
+            return self.document(id, redirect_uri).await;
+        }
+        let client = self
+            .client(id)
+            .ok_or("the client is not known to this Sandcastle")?;
+        redirect_uri
+            .filter(|r| client.redirect_uris.iter().any(|u| u == r))
+            .ok_or("the redirect URI is not one the client registered")?;
+        Ok((client.name.clone(), client.id.clone()))
+    }
+
+    /// The client whose metadata document is at `url`, fetched within
+    /// [`DOCUMENT_DEADLINE`] and checked: shown by its `client_name` (else
+    /// its URL) and the host of its URL.
+    async fn document(
+        &self,
+        url: &str,
+        redirect_uri: Option<&str>,
+    ) -> Result<(String, String), String> {
+        let refuse = |why: String| {
+            self.say(&format!("client metadata document {url}: {why}"));
+            Err(why)
+        };
+        if url.starts_with("http://") && !self.ops.config.allow_http_client_ids {
+            return refuse("this Sandcastle accepts only https:// client ids".into());
+        }
+        let Some(host) = url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+        else {
+            return refuse("the client id is not a valid URL".into());
+        };
+        let fetched = tokio::select! {
+            biased;
+            body = self.ops.documents.fetch(url) => Some(body),
+            () = self.ops.clock.sleep(DOCUMENT_DEADLINE) => None,
+        };
+        let body = match fetched {
+            Some(Ok(body)) => body,
+            Some(Err(e)) => {
+                return refuse(format!(
+                    "the client's metadata document could not be fetched: {e:#}"
+                ));
+            }
+            None => {
+                return refuse(format!(
+                    "the client's metadata document did not arrive within {}s",
+                    DOCUMENT_DEADLINE.as_secs()
+                ));
+            }
+        };
+        match checked(&body, url, redirect_uri) {
+            Ok(name) => Ok((
+                name.unwrap_or_else(|| url.into()),
+                format!("described at {host}"),
+            )),
+            Err(why) => refuse(why.into()),
+        }
+    }
+
     fn callback(&self) -> String {
         format!("{}/oauth/callback", self.url())
     }
@@ -140,6 +217,44 @@ impl Params {
         self.get(name)
             .filter(|v| !v.is_empty() && !self.repeated.contains(name))
     }
+}
+
+/// The `client_name` of the metadata document `body` when it is the
+/// document of the public client `url` and lists `redirect_uri`; else why
+/// it cannot be used.
+fn checked(
+    body: &[u8],
+    url: &str,
+    redirect_uri: Option<&str>,
+) -> Result<Option<String>, &'static str> {
+    if body.len() > DOCUMENT_LIMIT {
+        return Err("the client's metadata document is too large");
+    }
+    let Ok(Value::Object(doc)) = serde_json::from_slice::<Value>(body) else {
+        return Err("the client's metadata document is not a JSON object");
+    };
+    let text = |name| doc.get(name).and_then(Value::as_str);
+    if text("client_id") != Some(url) {
+        return Err("the client's metadata document names another client_id");
+    }
+    let uris = doc.get("redirect_uris").and_then(Value::as_array);
+    let listed = uris.is_some_and(|uris| {
+        redirect_uri.is_some_and(|r| uris.iter().any(|u| u.as_str() == Some(r)))
+    });
+    if !listed {
+        return Err("the redirect URI is not one the client's metadata document lists");
+    }
+    if doc.contains_key("client_secret") {
+        return Err(
+            "the client's metadata document has a client_secret: it is not a public client",
+        );
+    }
+    if text("token_endpoint_auth_method") != Some("none") {
+        return Err(
+            "the client's metadata document's token_endpoint_auth_method is not none: it is not a public client",
+        );
+    }
+    Ok(text("client_name").map(str::to_owned))
 }
 
 /// Escapes text for HTML, in content and in attribute values.
@@ -252,15 +367,15 @@ pub async fn authorize(
             .filter(|(n, _)| n != "resource")
             .collect(),
     );
-    let Some(client) = params.once("client_id").and_then(|id| auth.client(id)) else {
+    let Some(client) = params.once("client_id") else {
         return error_page("the client is not known to this Sandcastle");
     };
-    let Some(redirect_uri) = params
-        .once("redirect_uri")
-        .filter(|r| client.redirect_uris.iter().any(|u| u == r))
-    else {
-        return error_page("the redirect URI is not one the client registered");
+    let redirect = params.once("redirect_uri");
+    let (name, about) = match auth.resolve(client, redirect).await {
+        Ok(shown) => shown,
+        Err(why) => return error_page(&why),
     };
+    let redirect_uri = redirect.expect("a client is resolved only with its redirect URI");
     let Some(host) = url::Url::parse(redirect_uri)
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
@@ -310,7 +425,7 @@ pub async fn authorize(
             id.clone(),
             Pending {
                 browser: cookie.clone(),
-                client: client.id.clone(),
+                client: client.into(),
                 redirect_uri: redirect_uri.into(),
                 state: state.map(str::to_owned),
                 challenge: challenge.into(),
@@ -320,12 +435,12 @@ pub async fn authorize(
         );
     }
     let body = format!(
-        "<p>The application <strong>{name}</strong> ({id_text}) asks for a Sandcastle access token for your GitHub account.</p>\
+        "<p>The application <strong>{name}</strong> ({about}) asks for a Sandcastle access token for your GitHub account.</p>\
          <p>If you approve, GitHub tells Sandcastle who you are, and you are sent back to <strong>{host}</strong> with a code for that token.</p>\
          <form method=\"post\" action=\"{action}\"><input type=\"hidden\" name=\"id\" value=\"{id}\">\
          <button name=\"decision\" value=\"approve\">Approve</button> <button name=\"decision\" value=\"decline\">Decline</button></form>",
-        name = escape(&client.name),
-        id_text = escape(&client.id),
+        name = escape(&name),
+        about = escape(&about),
         host = escape(&host),
         // the advertised endpoint, so an instance under a path prefix gets the decision
         action = escape(&format!("{}/authorize", auth.url())),
@@ -541,5 +656,54 @@ pub fn redeem(auth: &Auth, form: &HashMap<String, String>) -> Response {
     if !auth.allowed(&grant.account) {
         return refuse("the account is no longer allowed on this instance");
     }
-    issued(auth, &grant.account, json!({}))
+    with_refresh(auth, &grant.client, &grant.account)
+}
+
+/// `grant_type=refresh_token`: a live refresh token of the presenting
+/// client, whose account `allow` still holds, is used up for a new access
+/// token and a new refresh token. A refused one is not used up.
+pub fn rotate(auth: &Auth, form: &HashMap<String, String>) -> Response {
+    let get = |name| form.get(name).map(String::as_str).filter(|v| !v.is_empty());
+    let (Some(token), Some(client)) = (get("refresh_token"), get("client_id")) else {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "refresh_token and client_id are required",
+        );
+    };
+    let taken = refresh::take(&*auth.ops.store, auth.now(), token, client, |a| {
+        auth.allowed(a)
+    });
+    match taken {
+        Ok(Ok(account)) => {
+            auth.say(&format!(
+                "refresh of client {client}: a new pair for {account}"
+            ));
+            with_refresh(auth, client, &account)
+        }
+        Ok(Err(why)) => oauth_error(StatusCode::BAD_REQUEST, "invalid_grant", why),
+        Err(e) => unstored(auth, client, &e),
+    }
+}
+
+/// The answer that issues an access token and a refresh token of `client`
+/// for `account`.
+fn with_refresh(auth: &Auth, client: &str, account: &str) -> Response {
+    match refresh::issue(&*auth.ops.store, auth.now(), client, account) {
+        Ok(token) => issued(auth, account, json!({"refresh_token": token})),
+        Err(e) => unstored(auth, client, &e),
+    }
+}
+
+/// The answer when the Store fails a refresh token's record (whose key is a
+/// hash: the error names no token).
+fn unstored(auth: &Auth, client: &str, e: &sandcastle_core::store::StoreError) -> Response {
+    auth.say(&format!(
+        "refresh token of client {client}: the Store failed: {e}"
+    ));
+    oauth_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "temporarily_unavailable",
+        "the refresh token could not be recorded or read",
+    )
 }

@@ -22,8 +22,9 @@ use crate::{
     logs,
     process::ToolFailed,
     providers::{
-        ApplyRequest, Attempt, BuildRequest, Builder, Executor, GitHub, IacRunner, Images, Jobs,
-        Probe, Prober, Registry, Remnants, StackInputs, StackOutput, StateBackend,
+        ApplyRequest, Attempt, BuildRequest, Builder, Documents, Executor, GitHub, IacRunner,
+        Images, Jobs, NoDocuments, Probe, Prober, Registry, Remnants, StackInputs, StackOutput,
+        StateBackend,
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     reclaim,
@@ -393,6 +394,8 @@ pub struct Ops {
     pub builder: Arc<dyn Builder>,
     /// The instance's registry, whose asset bundles the sweeper deletes.
     pub registry: Arc<dyn Registry>,
+    /// Fetches the metadata documents of clients identified by URL.
+    pub documents: Arc<dyn Documents>,
     pub clock: Arc<dyn Clock>,
     pub faults: Faults,
     /// This process's id, by which the `Executor` tells whether it lives: the
@@ -429,6 +432,7 @@ impl Ops {
             images,
             builder,
             registry,
+            documents: Arc::new(NoDocuments),
             clock,
             faults: Faults::default(),
             me,
@@ -449,6 +453,11 @@ impl Ops {
     /// The same, stopping at the fault-injection points `faults` arms.
     pub fn with_faults(self, faults: Faults) -> Self {
         Self { faults, ..self }
+    }
+
+    /// The same, fetching client metadata documents with `documents`.
+    pub fn with_documents(self, documents: Arc<dyn Documents>) -> Self {
+        Self { documents, ..self }
     }
 
     /// The same, a reclamation's lines written by `say`.

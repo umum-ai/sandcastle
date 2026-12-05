@@ -90,8 +90,9 @@ async fn a_missing_or_garbage_token_gets_the_challenge_and_discovery_needs_no_be
     assert_eq!(server["token_endpoint"], format!("{BASE}/oauth/token"));
     assert_eq!(
         server["grant_types_supported"],
-        json!(["authorization_code", EXCHANGE])
+        json!(["authorization_code", "refresh_token", EXCHANGE])
     );
+    assert_eq!(server["client_id_metadata_document_supported"], true);
     // health and the output links stay open: a link that names nothing is 404, not 401
     assert_eq!(get_json(&h.router, "/v1/health").await.0, 200);
     let (status, _) = get_json(&h.router, "/logs/demo/1/nothing").await;
@@ -105,6 +106,8 @@ async fn an_exchanged_token_names_the_instance_and_drives_the_tools() {
     assert_eq!(status, 200, "{body}");
     let body: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(body["issued_token_type"], ACCESS);
+    // the exchange issues no refresh token
+    assert!(body.get("refresh_token").is_none(), "{body}");
     assert_eq!(body["token_type"], "Bearer");
     assert_eq!(body["expires_in"], 3600);
     let token = body["access_token"].as_str().unwrap();

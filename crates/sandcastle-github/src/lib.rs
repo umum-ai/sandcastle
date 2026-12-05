@@ -5,6 +5,8 @@
 //! of the local stack, over plain HTTP; only `user` sends a token, and only
 //! `exchange_code` the App's client secret.
 
+mod documents;
+
 use std::path::{Component, Path};
 
 use anyhow::{Context, bail};
@@ -12,6 +14,8 @@ use async_trait::async_trait;
 use reqwest::StatusCode;
 use sandcastle_core::providers::GitHub;
 use serde_json::Value;
+
+pub use documents::HttpDocuments;
 
 pub struct HttpGitHub {
     base: String,

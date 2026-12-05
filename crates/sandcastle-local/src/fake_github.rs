@@ -31,6 +31,10 @@
 //!   application/json`, else form-encoded
 //! - `GET /demo/callback`: the stand's demo redirect page, showing the code
 //!   and state, or the error and its description, it was sent
+//! - `GET /clients/{name}`: Client ID Metadata Documents of the stand's
+//!   demo clients, each naming URLs at the host the request was sent to
+//!   (`Host`): [`DEMO_DOCUMENT`], a public client whose redirect URI is the
+//!   demo page, and [`WRONG_DOCUMENTS`], each unusable in one way
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
@@ -254,6 +258,70 @@ struct Grant {
     challenge: Option<String>,
 }
 
+/// The path of the demo client's metadata document (its client id is its
+/// URL), and its `client_name`.
+pub const DEMO_DOCUMENT: &str = "/clients/demo.json";
+pub const DEMO_DOCUMENT_NAME: &str = "Sandcastle demo document client";
+/// The paths of the documents that Sandcastle must refuse, each with what
+/// is wrong with it.
+pub const WRONG_DOCUMENTS: [(&str, &str); 6] = [
+    (
+        "/clients/wrong-client-id.json",
+        "its client_id is another URL",
+    ),
+    (
+        "/clients/unlisted-redirect.json",
+        "its redirect_uris do not list the demo page",
+    ),
+    ("/clients/not-json.json", "it is not JSON"),
+    (
+        "/clients/too-large.json",
+        "valid, but larger than Sandcastle's limit of 64 KiB",
+    ),
+    (
+        "/clients/with-secret.json",
+        "not a public client: a client_secret",
+    ),
+    (
+        "/clients/secret-auth.json",
+        "not a public client: token_endpoint_auth_method client_secret_basic",
+    ),
+];
+
+/// The metadata document at `path` of the fake reached at `host`.
+fn document(host: &str, path: &str) -> Option<Response> {
+    let base = format!("http://{host}");
+    let mut doc = json!({
+        "client_id": format!("{base}{path}"),
+        "client_name": DEMO_DOCUMENT_NAME,
+        "redirect_uris": [format!("{base}/demo/callback")],
+        "token_endpoint_auth_method": "none",
+    });
+    match path {
+        DEMO_DOCUMENT => {}
+        "/clients/wrong-client-id.json" => {
+            doc["client_id"] = json!(format!("{base}{DEMO_DOCUMENT}"))
+        }
+        "/clients/unlisted-redirect.json" => {
+            doc["redirect_uris"] = json!([format!("{base}/elsewhere/callback")]);
+        }
+        "/clients/not-json.json" => return Some("client_name: not JSON\n".into_response()),
+        "/clients/too-large.json" => doc["padding"] = json!("x".repeat(70 * 1024)),
+        "/clients/with-secret.json" => doc["client_secret"] = json!("a-secret-of-the-document"),
+        "/clients/secret-auth.json" => {
+            doc["token_endpoint_auth_method"] = json!("client_secret_basic")
+        }
+        _ => return None,
+    }
+    Some(Json(doc).into_response())
+}
+
+async fn client_document(headers: header::HeaderMap, UrlPath(name): UrlPath<String>) -> Response {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    document(host.unwrap_or("127.0.0.1"), &format!("/clients/{name}"))
+        .unwrap_or_else(|| not_found("Not Found"))
+}
+
 pub fn router(repos: Repos) -> Router {
     router_with_app(repos, None)
 }
@@ -273,6 +341,7 @@ pub fn router_with_app(repos: Repos, app: Option<App>) -> Router {
         )
         .route("/user", get(user))
         .route("/demo/callback", get(demo_callback))
+        .route("/clients/{name}", get(client_document))
         .with_state(oauth);
     Router::new()
         .route("/repos/{owner}/{repo}", get(repository))
@@ -724,6 +793,101 @@ mod tests {
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{auth:?}");
             assert_eq!(body["message"], "Bad credentials");
         }
+    }
+
+    #[tokio::test]
+    async fn serves_the_demo_clients_document_and_each_wrong_one_at_the_host_it_is_reached_at() {
+        let fetch = |path: &str| {
+            let request = axum::http::Request::get(path)
+                .header(header::HOST, "gh.test:81")
+                .body(Body::empty())
+                .unwrap();
+            async move {
+                let response = router(demo()).oneshot(request).await.unwrap();
+                let status = response.status();
+                let body = response.into_body().collect().await.unwrap().to_bytes();
+                (status, body.to_vec())
+            }
+        };
+        let doc = |body: &[u8]| serde_json::from_slice::<serde_json::Value>(body).unwrap();
+        let (status, body) = fetch(DEMO_DOCUMENT).await;
+        assert_eq!(status, StatusCode::OK);
+        let demo = json!({
+            "client_id": "http://gh.test:81/clients/demo.json",
+            "client_name": DEMO_DOCUMENT_NAME,
+            "redirect_uris": ["http://gh.test:81/demo/callback"],
+            "token_endpoint_auth_method": "none",
+        });
+        assert_eq!(doc(&body), demo);
+        let mut served = Vec::new();
+        for (path, _) in WRONG_DOCUMENTS {
+            let (status, body) = fetch(path).await;
+            assert_eq!(status, StatusCode::OK, "{path}");
+            served.push(body);
+        }
+        let [wrong_id, unlisted, not_json, large, secret, auth] = &served[..] else {
+            unreachable!()
+        };
+        let with = |field: &str, value: serde_json::Value, url: &str| {
+            let mut d = demo.clone();
+            d["client_id"] = json!(format!("http://gh.test:81{url}"));
+            d[field] = value;
+            d
+        };
+        assert_eq!(
+            doc(wrong_id),
+            with(
+                "client_id",
+                json!("http://gh.test:81/clients/demo.json"),
+                ""
+            )
+        );
+        assert_eq!(
+            doc(unlisted),
+            with(
+                "redirect_uris",
+                json!(["http://gh.test:81/elsewhere/callback"]),
+                WRONG_DOCUMENTS[1].0
+            )
+        );
+        assert!(serde_json::from_slice::<serde_json::Value>(not_json).is_err());
+        assert!(large.len() > 64 * 1024, "{}", large.len());
+        let mut large = doc(large);
+        large.as_object_mut().unwrap().remove("padding").unwrap();
+        assert_eq!(
+            large,
+            with(
+                "client_name",
+                json!(DEMO_DOCUMENT_NAME),
+                WRONG_DOCUMENTS[3].0
+            )
+        );
+        let mut secret = doc(secret);
+        assert_eq!(secret["token_endpoint_auth_method"], "none");
+        assert!(
+            secret
+                .as_object_mut()
+                .unwrap()
+                .remove("client_secret")
+                .is_some()
+        );
+        assert_eq!(
+            secret,
+            with(
+                "client_name",
+                json!(DEMO_DOCUMENT_NAME),
+                WRONG_DOCUMENTS[4].0
+            )
+        );
+        assert_eq!(
+            doc(auth),
+            with(
+                "token_endpoint_auth_method",
+                json!("client_secret_basic"),
+                WRONG_DOCUMENTS[5].0
+            )
+        );
+        assert_eq!(fetch("/clients/none.json").await.0, StatusCode::NOT_FOUND);
     }
 
     /// The fake with an App, and a request to it: status, location, body.
