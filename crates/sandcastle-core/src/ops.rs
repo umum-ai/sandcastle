@@ -1060,21 +1060,31 @@ impl Ops {
         let e = match self.executor.start(name, seq, &claim.key).await {
             Ok(id) => {
                 fault!(self.faults, "after-launch");
-                let mut held = false;
-                update(store, name, |j| {
-                    held = false;
-                    if let Some(lease) = j.lease.as_mut().filter(|l| l.key == claim.key) {
-                        lease.holder.get_or_insert_with(|| id.clone());
-                        held = true;
+                let launched = format!("launched start {}", claim.start);
+                let record = || -> Result<(), OpError> {
+                    let mut held = false;
+                    update(store, name, |j| {
+                        held = false;
+                        if let Some(lease) = j.lease.as_mut().filter(|l| l.key == claim.key) {
+                            lease.holder.get_or_insert_with(|| id.clone());
+                            held = true;
+                        }
+                    })?;
+                    // Also when the execution recorded itself first: it may
+                    // have died before logging its start.
+                    if held {
+                        let at = rfc3339(self.clock.now());
+                        events::started(store, name, seq, claim.start, &claim.by, &at)?;
                     }
-                })?;
-                // Also when the execution recorded itself first: it may have
-                // died before logging its start.
-                if held {
-                    let at = rfc3339(self.clock.now());
-                    events::started(store, name, seq, claim.start, &claim.by, &at)?;
+                    Ok(())
+                };
+                // The start runs whatever its records do: a failed write is
+                // reported and the pass still says it launched the start
+                // (the execution records itself and logs its start too).
+                if let Err(e) = record() {
+                    eprintln!("{name} seq {seq}: {launched}, but recording it failed: {e}");
                 }
-                return Ok(Some(format!("launched start {}", claim.start)));
+                return Ok(Some(launched));
             }
             Err(e) => e,
         };

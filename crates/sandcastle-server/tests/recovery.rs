@@ -799,6 +799,31 @@ async fn the_reconcile_command_prints_and_logs_the_start_it_launched() {
     assert!(printed[0].starts_with("nothing to do"), "{printed:?}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_reconcile_command_reports_its_launch_when_logging_the_start_fails() {
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    let dead = h.crash_at("mid-build", "demo", 1).await;
+    // the command's write of start 2 to the events log fails
+    let discard = h.store.hold(|key, value| {
+        key == "events/demo/1" && String::from_utf8_lossy(value).contains("\"start\":2")
+    });
+    let ops = h.new_ops();
+    let pass = tokio::spawn(async move { sandcastle_server::reconcile(&ops).await });
+    h.store.entered.notified().await;
+    drop(discard);
+    assert_eq!(
+        pass.await.unwrap(),
+        [format!(
+            "demo seq 1: holder {dead} of start 1 is dead; launched start 2"
+        )]
+    );
+    assert_eq!(starts(&h), 2);
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+    // the execution logged its start itself
+    assert_eq!(launchers(&h, "demo", 1).await[1], "sandcastle reconcile");
+}
+
 #[tokio::test]
 async fn a_start_launched_by_serve_s_pass_names_serve() {
     let h = Harness::new();
