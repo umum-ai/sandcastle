@@ -153,7 +153,9 @@ async fn main() -> anyhow::Result<()> {
         Command::Reconcile { config } => {
             let config = std::path::absolute(&config)?;
             let ops = Local::load(&config)?.ops(config)?;
-            sandcastle_server::reconcile(&ops).await;
+            for line in sandcastle_server::reconcile(&ops).await {
+                println!("{line}");
+            }
             return Ok(());
         }
         Command::Converge {

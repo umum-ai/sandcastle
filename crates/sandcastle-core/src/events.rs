@@ -52,8 +52,10 @@ pub enum What {
     Superseded { by: u64 },
     /// An execution was launched for this seq, or a live one moved on to it:
     /// its start number among the seq's starts (the third that dies ends the
-    /// seq `failed`).
-    ExecutionStarted { start: u32 },
+    /// seq `failed`); `by` launched it (see [`Lease::by`]).
+    ///
+    /// [`Lease::by`]: crate::staging::Lease::by
+    ExecutionStarted { start: u32, by: String },
     /// The recovery found the execution of start `start` dead while it held
     /// the staging's lease; `holder` is its id.
     DeadHolder { start: u32, holder: String },
@@ -180,9 +182,11 @@ pub fn started(
     name: &str,
     seq: u64,
     start: u32,
+    by: &str,
     at: &str,
 ) -> Result<(), StoreError> {
-    once(store, name, seq, What::ExecutionStarted { start }, at)
+    let by = by.to_owned();
+    once(store, name, seq, What::ExecutionStarted { start, by }, at)
 }
 
 /// Logs `what` in the log of a seq unless the log has it already: a writer

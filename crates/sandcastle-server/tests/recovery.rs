@@ -356,7 +356,7 @@ async fn two_passes_overlapping_on_one_store_launch_one_replacement() {
     let release = h.executor.hold("demo", 1);
     let tick = {
         let ops = h.ops.clone();
-        tokio::spawn(async move { ops.reconcile().await })
+        tokio::spawn(async move { ops.reconcile("serve").await })
     };
     h.executor.held.notified().await;
     sandcastle_server::reconcile(&h.new_ops()).await;
@@ -572,8 +572,7 @@ async fn a_lease_left_on_a_terminal_staging_is_cleared() {
     let h = Harness::new();
     h.ready("demo", json!({})).await;
     let mut record: Value = journal(&h, "demo");
-    record["lease"] =
-        json!({"holder": "exec-9", "launcher": "serve-9", "key": "k", "seq": 1, "start": 1});
+    record["lease"] = json!({"holder": "exec-9", "launcher": "serve-9", "by": "serve", "key": "k", "seq": 1, "start": 1});
     let generation = h.store.dump()["journal/demo"].generation;
     let value = serde_json::to_vec(&record).unwrap();
     sandcastle_core::store::Store::put(&*h.store, "journal/demo", &value, generation).unwrap();
@@ -764,6 +763,52 @@ async fn a_destroy_after_a_dead_execution_ends_destroyed_and_leaves_nothing() {
     assert!(h.iac.locks.lock().unwrap().is_empty());
     pass(&h).await;
     assert_eq!(slots(&h), Vec::<String>::new());
+}
+
+/// Who launched each start of a seq, by its `execution_started` events.
+async fn launchers(h: &Harness, name: &str, seq: u64) -> Vec<String> {
+    let logs = h.logs(name, seq).await.unwrap();
+    let events = logs["events"].as_array().unwrap().iter();
+    events
+        .filter(|e| e["event"] == "execution_started")
+        .map(|e| e["by"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_reconcile_command_prints_and_logs_the_start_it_launched() {
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    let dead = h.crash_at("mid-build", "demo", 1).await;
+    // its own Ops on the same Store, as the command loads them
+    let printed = sandcastle_server::reconcile(&h.new_ops()).await;
+    assert_eq!(
+        printed,
+        [format!(
+            "demo seq 1: holder {dead} of start 1 is dead; launched start 2"
+        )]
+    );
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+    let by = launchers(&h, "demo", 1).await;
+    assert_eq!(by.len(), 2, "{by:?}");
+    assert!(by[0].starts_with("mcp request "), "{by:?}");
+    assert_eq!(by[1], "sandcastle reconcile");
+    // a pass with nothing to do says so
+    let printed = sandcastle_server::reconcile(&h.new_ops()).await;
+    assert_eq!(printed.len(), 1);
+    assert!(printed[0].starts_with("nothing to do"), "{printed:?}");
+}
+
+#[tokio::test]
+async fn a_start_launched_by_serve_s_pass_names_serve() {
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    h.crash_at("mid-build", "demo", 1).await;
+    let _serve = h.serve_background();
+    h.clock.until_sleeping(1).await;
+    assert_eq!(starts(&h), 2);
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+    assert_eq!(launchers(&h, "demo", 1).await[1], "serve");
 }
 
 #[tokio::test]

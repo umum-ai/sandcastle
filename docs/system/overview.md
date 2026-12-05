@@ -33,7 +33,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   execution for a staging whose desired seq is not reached and whose lease
   holder is dead (the `Executor` tells, also for an execution an earlier
   `serve` launched). A start is counted when it is launched; when the third
-  start of one seq dies, the seq ends `failed`.
+  start of one seq dies, the seq ends `failed`. Each start's
+  `execution_started` event names who launched it (`serve`, `sandcastle
+  reconcile`, the request that admitted its seq); `sandcastle reconcile`
+  prints one line per thing its pass did, or that there was nothing to do.
 - The local instance is started by `scripts/stack-up.sh` and stopped by
   `scripts/stack-down.sh` (the `stack-up` / `stack-down` scripts of `t3.json`):
   `serve` on the local adapter, a fake GitHub serving a demo project, all of it

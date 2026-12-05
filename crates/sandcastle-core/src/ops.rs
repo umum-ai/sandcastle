@@ -503,7 +503,9 @@ impl Ops {
             }
         }
         let mark = self.admitting.mark(&id).await;
-        Ok((id.clone(), self.settle(&id, mark).await?))
+        let by = format!("{} request {id}", sender.surface);
+        let (answer, _) = self.settle(&id, mark, &by).await?;
+        Ok((id, answer))
     }
 
     /// The answer of receipt `id`, under its mark: the stored one, or the
@@ -517,14 +519,20 @@ impl Ops {
     /// answer stands. Another process's receipt is settled only once that
     /// admitter is dead, after taking it over: while it lives it alone
     /// decides (`admission_in_progress`). A staging left converging gets an
-    /// execution if no live one holds its lease.
-    async fn settle(&self, id: &str, _mark: Mark<'_>) -> Result<Answer, OpError> {
+    /// execution if no live one holds its lease, launched as `by`; what that
+    /// did is returned beside the answer ([`Ops::ensure`]).
+    async fn settle(
+        &self,
+        id: &str,
+        _mark: Mark<'_>,
+        by: &str,
+    ) -> Result<(Answer, Option<String>), OpError> {
         let store = &*self.store;
         let (generation, mut receipt) = loop {
             let (generation, mut receipt) = receipts::read(store, id)?
                 .ok_or_else(|| err("internal", format!("no receipt {id}")))?;
             if let Some(answer) = receipt.answer {
-                return Ok(answer);
+                return Ok((answer, None));
             }
             if receipt.admitter == self.me {
                 break (generation, receipt);
@@ -573,9 +581,10 @@ impl Ops {
             ..
         } = answer
         {
-            self.ensure(&name).await?;
+            let done = self.ensure(&name, by).await?;
+            return Ok((answer, done.map(|d| format!("{name} {d}"))));
         }
-        Ok(answer)
+        Ok((answer, None))
     }
 
     /// Admits the command of receipt `id`: its answer.
@@ -593,21 +602,32 @@ impl Ops {
 
     /// Settles every receipt still `received` that no admitter holds: the
     /// pass at the start of `serve` and on each tick.
-    async fn resume(&self) -> Result<(), OpError> {
+    async fn resume(&self, by: &str) -> Result<Vec<String>, OpError> {
+        let mut done = Vec::new();
         // shortcut: reads every receipt on each pass; index the received
         // ones once an instance keeps many thousands of receipts.
         for key in self.store.list(RECEIPTS)? {
             let id = &key[RECEIPTS.len()..];
             let pending =
                 receipts::read(&*self.store, id)?.is_some_and(|(_, r)| r.answer.is_none());
-            if let Some(mark) = pending.then(|| self.admitting.try_mark(id)).flatten()
-                && let Err(e) = self.settle(id, mark).await
-                && e.code != "admission_in_progress"
-            {
-                eprintln!("receipt {id}: {e}");
+            let Some(mark) = pending.then(|| self.admitting.try_mark(id)).flatten() else {
+                continue;
+            };
+            match self.settle(id, mark, by).await {
+                Ok((answer, launched)) => {
+                    done.push(match answer {
+                        Answer::Handle { name, seq, .. } => {
+                            format!("request {id}: admitted as {name} seq {seq}")
+                        }
+                        Answer::Refusal { code, .. } => format!("request {id}: refused ({code})"),
+                    });
+                    done.extend(launched);
+                }
+                Err(e) if e.code == "admission_in_progress" => {}
+                Err(e) => eprintln!("receipt {id}: {e}"),
             }
         }
-        Ok(())
+        Ok(done)
     }
 
     /// Resolves every ref to a SHA once and records the staging at its next
@@ -837,7 +857,7 @@ impl Ops {
 
     /// Returns the reservations no admitted seq and no resumable receipt
     /// holds, so that their capacity serves another name.
-    fn sweep(&self) -> Result<(), OpError> {
+    fn sweep(&self) -> Result<Vec<String>, OpError> {
         loop {
             let (generation, slots) = self.slots()?;
             let mut live = BTreeMap::new();
@@ -847,11 +867,14 @@ impl Ops {
                 }
             }
             if live.len() == slots.len() {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let value = serde_json::to_vec(&live).expect("a map of names serializes");
             match self.store.put(LIVE, &value, generation) {
-                Ok(_) => return Ok(()),
+                Ok(_) => {
+                    let freed = slots.into_keys().filter(|n| !live.contains_key(n));
+                    return Ok(freed.collect());
+                }
                 Err(StoreError::Conflict(_)) => continue,
                 Err(e) => return Err(e.into()),
             }
@@ -873,25 +896,32 @@ impl Ops {
     /// older seq; when the last start of a seq is dead the seq ends
     /// `failed`. A lease left on a terminal staging is cleared. A failed
     /// launch ends its seq at `start`; when newer commands came meanwhile it
-    /// hands over to the newest.
-    async fn ensure(&self, name: &str) -> Result<(), OpError> {
+    /// hands over to the newest. A start it launches names `by` as its
+    /// launcher. Returns what it did, as a line of `sandcastle reconcile`'s
+    /// output (`seq 1: holder … of start 1 is dead; launched start 2`), or
+    /// `None` when there was nothing to do.
+    async fn ensure(&self, name: &str, by: &str) -> Result<Option<String>, OpError> {
         let store = &*self.store;
         loop {
             let Some((generation, mut journal)) = read(store, name)? else {
-                return Ok(());
+                return Ok(None);
             };
             let seq = journal.result.seq;
             // The lease that ended, and whether its execution used its start.
             let ended = match journal.lease.clone() {
                 None => None,
                 Some(lease) => match self.find(&lease).await? {
-                    Found::Live => return Ok(()),
+                    Found::Live => return Ok(None),
                     Found::Unrecorded(id) => {
-                        journal.lease.as_mut().expect("read").holder = Some(id);
+                        journal.lease.as_mut().expect("read").holder = Some(id.clone());
                         if put(store, name, &journal, generation)? {
                             let at = rfc3339(self.clock.now());
-                            events::started(store, name, lease.seq, lease.start, &at)?;
-                            return Ok(());
+                            let (s, start) = (lease.seq, lease.start);
+                            events::started(store, name, s, start, &lease.by, &at)?;
+                            return Ok(Some(format!(
+                                "seq {s}: recorded the live execution {id} of start {start}, \
+                                 which its dead launcher had not"
+                            )));
                         }
                         continue;
                     }
@@ -901,11 +931,15 @@ impl Ops {
             };
             if journal.result.status.is_terminal() {
                 if ended.is_none() {
-                    return Ok(());
+                    return Ok(None);
                 }
                 journal.lease = None;
                 match put(store, name, &journal, generation)? {
-                    true => return Ok(()),
+                    true => {
+                        return Ok(Some(format!(
+                            "seq {seq} has ended: cleared the lease its execution left"
+                        )));
+                    }
                     false => continue,
                 }
             }
@@ -915,7 +949,7 @@ impl Ops {
             // its lease is replaced: a pass that dies here leaves the lease,
             // the evidence, to the next one, which logs what is missing.
             if let Some((lease, Some(holder))) = &ended {
-                events::started(store, name, lease.seq, lease.start, &at)?;
+                events::started(store, name, lease.seq, lease.start, &lease.by, &at)?;
                 let what = What::DeadHolder {
                     start: lease.start,
                     holder: holder.clone(),
@@ -925,6 +959,19 @@ impl Ops {
             let start = match &ended {
                 Some((lease, dead)) if lease.seq == seq => lease.start + u32::from(dead.is_some()),
                 _ => 1,
+            };
+            let found = match &ended {
+                None => "no execution holds it".to_owned(),
+                Some((lease, holder)) => {
+                    let of = match lease.seq == seq {
+                        true => format!("start {}", lease.start),
+                        false => format!("start {} of seq {}", lease.start, lease.seq),
+                    };
+                    match holder {
+                        Some(holder) => format!("holder {holder} of {of} is dead"),
+                        None => format!("{of} was never launched"),
+                    }
+                }
             };
             if start > MAX_STARTS {
                 let failed = Err(StagingError {
@@ -939,13 +986,16 @@ impl Ops {
                 end(&mut journal, &failed);
                 if put(store, name, &journal, generation)? {
                     events::append(store, name, seq, &closing(&failed, &at))?;
-                    return Ok(());
+                    return Ok(Some(format!(
+                        "seq {seq}: {found}; it was the last start, the seq ends failed"
+                    )));
                 }
                 continue;
             }
             let claim = Lease {
                 holder: None,
                 launcher: self.me.clone(),
+                by: by.into(),
                 key: format!("{name}.{seq}.{start}.{}", receipts::new_request_id()?),
                 seq,
                 start,
@@ -960,9 +1010,8 @@ impl Ops {
                 supersede(store, &*self.clock, name, lease.seq, seq)?;
             }
             fault!(self.faults, "after-claim");
-            match self.launch(name, &claim).await? {
-                true => return Ok(()),
-                false => continue,
+            if let Some(launched) = self.launch(name, &claim).await? {
+                return Ok(Some(format!("seq {seq}: {found}; {launched}")));
             }
         }
     }
@@ -999,11 +1048,11 @@ impl Ops {
     /// the execution took the lease first) and logs its start, unless one
     /// logged it already ([`events::started`]). Its attempt is a `start` step in the events log only
     /// when it fails: a started execution logs its own steps. A failed
-    /// launch ends its seq at `start` while that seq is the latest and
-    /// returns `true`; with a newer seq it releases the claim and returns
-    /// `false`, for the caller to launch for the newest. A claim replaced
-    /// meanwhile changes nothing.
-    async fn launch(&self, name: &str, claim: &Lease) -> Result<bool, OpError> {
+    /// launch ends its seq at `start` while that seq is the latest; with a
+    /// newer seq it releases the claim and returns `None`, for the caller to
+    /// launch for the newest. A claim replaced meanwhile changes nothing.
+    /// Otherwise it returns what became of the launch.
+    async fn launch(&self, name: &str, claim: &Lease) -> Result<Option<String>, OpError> {
         let store = &*self.store;
         let seq = claim.seq;
         let mine = |j: &Journal| j.lease.as_ref().is_some_and(|l| l.key == claim.key);
@@ -1023,12 +1072,13 @@ impl Ops {
                 // died before logging its start.
                 if held {
                     let at = rfc3339(self.clock.now());
-                    events::started(store, name, seq, claim.start, &at)?;
+                    events::started(store, name, seq, claim.start, &claim.by, &at)?;
                 }
-                return Ok(true);
+                return Ok(Some(format!("launched start {}", claim.start)));
             }
             Err(e) => e,
         };
+        let failed_launch = Some(format!("the launch of start {} failed: {e:#}", claim.start));
         let ended = self.clock.now();
         let step = || "start".to_owned();
         events::append(
@@ -1063,10 +1113,10 @@ impl Ops {
         let at = rfc3339(ended);
         loop {
             let Some((generation, mut journal)) = read(store, name)? else {
-                return Ok(true);
+                return Ok(failed_launch);
             };
             if !mine(&journal) {
-                return Ok(true);
+                return Ok(failed_launch);
             }
             journal.lease = None;
             let newest = journal.result.seq;
@@ -1079,11 +1129,11 @@ impl Ops {
             let events = closing(&failed, &at);
             if newest == seq {
                 events::append(store, name, seq, &events)?;
-                return Ok(true);
+                return Ok(failed_launch);
             }
             events::append(store, name, seq, &events[..1])?;
             supersede(store, &*self.clock, name, seq, newest)?;
-            return Ok(false);
+            return Ok(None);
         }
     }
 
@@ -1147,7 +1197,7 @@ impl Ops {
     /// its start and then every `limits.expiry_interval` on the clock.
     pub async fn background(&self) {
         loop {
-            self.reconcile().await;
+            self.reconcile("serve").await;
             self.clock.sleep(self.config.limits.expiry_interval).await;
         }
     }
@@ -1158,30 +1208,45 @@ impl Ops {
     /// next start of that seq, or `failed` after the last), a lease left on
     /// a terminal staging is cleared and the reservations nothing holds are
     /// returned; one automatic `down` is queued per create past its
-    /// `expires_at`. A part that fails is reported and the pass goes on.
-    pub async fn reconcile(&self) {
-        if let Err(e) = self.resume().await {
-            eprintln!("receipts: {e}");
+    /// `expires_at`. A part that fails is reported on stderr and the pass
+    /// goes on. The starts it launches name `by` (`serve`, `sandcastle
+    /// reconcile`) as their launcher; it returns one line per thing it did,
+    /// none when it found nothing to do.
+    pub async fn reconcile(&self, by: &str) -> Vec<String> {
+        let mut done = Vec::new();
+        match self.resume(by).await {
+            Ok(lines) => done.extend(lines),
+            Err(e) => eprintln!("receipts: {e}"),
         }
-        if let Err(e) = self.recover().await {
-            eprintln!("recovery: {e}");
+        match self.recover(by).await {
+            Ok(lines) => done.extend(lines),
+            Err(e) => eprintln!("recovery: {e}"),
         }
-        if let Err(e) = self.expire().await {
-            eprintln!("expiry check: {e}");
+        match self.expire(by).await {
+            Ok(lines) => done.extend(lines),
+            Err(e) => eprintln!("expiry check: {e}"),
         }
+        done
     }
 
-    async fn recover(&self) -> Result<(), OpError> {
+    async fn recover(&self, by: &str) -> Result<Vec<String>, OpError> {
+        let mut done = Vec::new();
         for key in self.store.list(JOURNALS)? {
             let name = &key[JOURNALS.len()..];
-            if let Err(e) = self.ensure(name).await {
-                eprintln!("{name}: {e}");
+            match self.ensure(name, by).await {
+                Ok(line) => done.extend(line.map(|l| format!("{name} {l}"))),
+                Err(e) => eprintln!("{name}: {e}"),
             }
         }
-        self.sweep()
+        let freed = self.sweep()?;
+        if !freed.is_empty() {
+            done.push(format!("returned the reservations of {}", freed.join(", ")));
+        }
+        Ok(done)
     }
 
-    async fn expire(&self) -> Result<(), OpError> {
+    async fn expire(&self, by: &str) -> Result<Vec<String>, OpError> {
+        let mut done = Vec::new();
         let now = self.clock.now();
         let mut due = Vec::new();
         for key in self.store.list(JOURNALS)? {
@@ -1199,7 +1264,10 @@ impl Ops {
                 journal.expired = true;
                 journal.next(Op::Down);
                 if put(&*self.store, &name, &journal, generation)? {
-                    self.ensure(&name).await?;
+                    let seq = journal.result.seq;
+                    done.push(format!("{name}: expired; queued its destroy as seq {seq}"));
+                    let launched = self.ensure(&name, by).await?;
+                    done.extend(launched.map(|l| format!("{name} {l}")));
                     break;
                 }
                 let Some(again) = read(&*self.store, &name)? else {
@@ -1208,7 +1276,7 @@ impl Ops {
                 (generation, journal) = again;
             }
         }
-        Ok(())
+        Ok(done)
     }
 
     async fn default_branch(&self, repo: &str) -> Result<String, OpError> {
@@ -1405,7 +1473,7 @@ impl Converge {
             let Some(lease) = journal.lease.as_mut() else {
                 anyhow::bail!("staging {name}: no execution of seq {launched} was launched");
             };
-            let (seq, start) = (lease.seq, lease.start);
+            let (seq, start, by) = (lease.seq, lease.start, lease.by.clone());
             match &lease.holder {
                 Some(holder) if holder == me => {}
                 Some(holder) => {
@@ -1419,7 +1487,7 @@ impl Converge {
                 }
             }
             // Its launcher recorded it and may have died before logging it.
-            events::started(store, name, seq, start, &rfc3339(self.clock.now()))?;
+            events::started(store, name, seq, start, &by, &rfc3339(self.clock.now()))?;
             break journal;
         };
         fault!(self.faults, "after-lease");
@@ -1501,9 +1569,13 @@ impl Converge {
             if lease.seq == seq {
                 return Ok(true);
             }
-            (lease.seq, lease.start) = (seq, 1);
+            let by = format!(
+                "the execution {} of seq {}, moving on",
+                self.execution, lease.seq
+            );
+            (lease.seq, lease.start, lease.by) = (seq, 1, by.clone());
             if put(store, name, &journal, generation)? {
-                events::started(store, name, seq, 1, &rfc3339(self.clock.now()))?;
+                events::started(store, name, seq, 1, &by, &rfc3339(self.clock.now()))?;
                 return Ok(true);
             }
         }

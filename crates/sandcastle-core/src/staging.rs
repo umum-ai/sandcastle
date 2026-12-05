@@ -180,6 +180,10 @@ pub struct Lease {
     /// and launches its execution: a claim without a holder is in flight
     /// while it lives.
     pub launcher: String,
+    /// Who launched it, as its `execution_started` event names it:
+    /// `serve`'s or `sandcastle reconcile`'s pass, the request that admitted
+    /// its seq (`mcp request <id>`), or a live execution moving on to it.
+    pub by: String,
     /// The key the execution is launched with: the `Executor` finds it by
     /// this key when its launcher died before recording its id.
     pub key: String,

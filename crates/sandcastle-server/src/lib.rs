@@ -32,9 +32,15 @@ pub use mcp::{
 pub struct Account(pub String);
 
 /// `sandcastle reconcile`: one reconciler pass, in the caller's process and
-/// on its Ops, then return. What it starts outlives it.
-pub async fn reconcile(ops: &Ops) {
-    ops.reconcile().await;
+/// on its Ops, launching as `sandcastle reconcile`, then return the lines it
+/// prints: one per thing it did, or one saying there was nothing to do.
+/// What it starts outlives it.
+pub async fn reconcile(ops: &Ops) -> Vec<String> {
+    let mut done = ops.reconcile("sandcastle reconcile").await;
+    if done.is_empty() {
+        done.push("nothing to do: no receipt to settle, no staging to recover or expire".into());
+    }
+    done
 }
 
 /// The axum router of `serve`; `base` is the URL it is reached at (no
