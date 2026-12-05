@@ -480,7 +480,9 @@ changes. Without it the server makes the id, which the handle answers. A
 REST command's receipt records the surface `api`.
 
 On the stand (`eval "$(EPIC_ID=… ./scripts/stack-up.sh)"`; a fresh token:
-`SANDCASTLE_TOKEN="$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"`):
+`SANDCASTLE_TOKEN="$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"`).
+The answers shown are those of a fresh stand, where `demo` was never
+created: the fixed keys replay their first answer, and the seqs go on.
 
 ```sh
 auth="Authorization: Bearer $SANDCASTLE_TOKEN"
@@ -513,7 +515,7 @@ shape. Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `invalid_timeout` | 400 | `timeout_seconds` over 900 |
 | `invalid_body` | 400 | the create's body is not the JSON object above |
 | `invalid_query` | 400 | a query field missing, malformed or unknown |
-| `invalid_path` | 400 | a path segment that is not UTF-8 once decoded |
+| `invalid_path` | 400 | the name's segment, decoded, is not UTF-8 or not of `[A-Za-z0-9._-]` (or starts with `.`) |
 | `unauthorized` | 401 | no valid Sandcastle token (with the Bearer challenge) |
 | `not_found` | 404 | no such staging, or no such seq of it |
 | `unknown_route` | 404 | no such path under `/v1` |
