@@ -98,7 +98,7 @@ until REGISTRY="$(registry_address "$REGISTRY_PORT")"; do
 done
 
 stack_config "$TOKEN" "$GITHUB_URL" "$PUBLISH_HOST" "$REGISTRY" >"$STACK_DIR/config.yaml"
-SERVE_PORT="$(start serve 127.0.0.1:0 "$BIN" serve --config "$STACK_DIR/config.yaml")"
+SERVE_PORT="$(serve_start 127.0.0.1:0)"
 
 until ready "$GITHUB_PORT" "$SERVE_PORT" "$TOKEN"; do
   while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"

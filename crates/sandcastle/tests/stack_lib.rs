@@ -947,3 +947,54 @@ case "$1 $2" in "ps -aq") echo registry-id ;; "volume ls") echo sandcastle-regis
     );
     assert!(!s.dir().exists());
 }
+
+/// A fresh serve starts as a restarted one does (serve_start, through
+/// bin/run): after `docker context use other`, its docker commands and the
+/// printed reconcile command still reach the context the stand was made in.
+#[test]
+fn a_fresh_serve_and_reconcile_keep_the_docker_context_of_the_stand() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let fake = s.state.path().join("fake");
+    std::fs::create_dir_all(&fake).unwrap();
+    // as docker does, DOCKER_CONTEXT or else the config's current context
+    std::fs::write(
+        fake.join("docker"),
+        r#"#!/usr/bin/env bash
+echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOCKER_CONFIG/config.json")}"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(fake.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let conf = s.state.path().join("docker-conf");
+    std::fs::create_dir_all(&conf).unwrap();
+    let current = |ctx: &str| {
+        let json = format!(r#"{{"currentContext":"{ctx}"}}"#);
+        std::fs::write(conf.join("config.json"), json).unwrap()
+    };
+    let shell = format!(
+        r#"unset DOCKER_HOST DOCKER_CONTEXT; export PATH={}:"$PATH" DOCKER_CONFIG={}"#,
+        fake.display(),
+        conf.display()
+    );
+    current("stand");
+    let (code, _, err) = s.lib(&format!("{shell}; stack_scripts"));
+    assert_eq!(code, 0, "{err}");
+    current("other");
+    s.bin(concat!(
+        r#"docker context show >"$0.$1"; [[ $1 == serve ]] || exit 0; "#,
+        r#"echo "listening on 127.0.0.1:4242"; exec sleep 60"#
+    ));
+
+    let (code, port, err) = s.up(&format!("{shell}; serve_start 127.0.0.1:0"));
+    assert_eq!((code, port.as_str()), (0, "4242"), "{err}");
+    let (code, _, err) = s.up(&format!(r#"{shell}; "$SANDCASTLE_RECONCILE""#));
+    assert_eq!(code, 0, "{err}");
+    let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
+    assert_eq!(ran("serve").unwrap(), "stand\n");
+    assert_eq!(ran("reconcile").unwrap(), "stand\n");
+    // stack-up starts serve no other way
+    let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
+    assert!(up.contains(r#"SERVE_PORT="$(serve_start 127.0.0.1:0)""#));
+    assert!(!up.contains("start serve"), "{up}");
+}

@@ -390,10 +390,18 @@ restore() {
   alive serve || restart_serve
 }
 
+# Starts serve on <address> with config.yaml and prints its port, fresh or
+# restarted alike through bin/run: with the tool environment the stand saved,
+# so serve, its executions and a manual reconcile reach the same daemon and
+# tools whatever the starting shell or Docker's current context says.
+serve_start() { # address
+  start serve "$1" "$RUN" serve --config "$STACK_DIR/config.yaml"
+}
+
 # Starts serve again on the stand's address with its config.yaml (the same
 # token and limits) and returns once it answers; data/, the fake GitHub and
 # the running executions stay. A failure leaves the stand as it is.
-# serve runs with the tool environment the stand saved in bin/run, not this
+# serve runs with the tool environment the stand saved in bin/run (serve_start), not this
 # shell's: the restarted serve and a manual reconcile reach the same daemon
 # and tools.
 restart_serve() {
@@ -402,7 +410,7 @@ restart_serve() {
   echo "stack-up: serve of $EPIC_ID is gone; starting it again on port $port" >&2
   TEARDOWN=""
   deadline=$((SECONDS + 60))
-  start serve "127.0.0.1:$port" "$RUN" serve --config "$STACK_DIR/config.yaml" >/dev/null
+  serve_start "127.0.0.1:$port" >/dev/null
   until ready "$(port_of "$SANDCASTLE_GITHUB_URL")" "$port" "$SANDCASTLE_TOKEN"; do
     alive serve || fail "serve exited"
     ((SECONDS < deadline)) || fail "serve did not answer in 60s"
