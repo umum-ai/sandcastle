@@ -264,7 +264,8 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
   its attempt id) until the build succeeds, then the artifact digest, the build
   link and the build that made it (name, seq). A failed or abandoned claim does
   not block the key.
-- `bundles/<digest>` — what re-apply and destroy need (§9.4).
+- `bundles/<incarnation>/<digest>` — what re-apply and destroy need (§9.4),
+  per staging incarnation (a name from its create to its destroy).
 - `trust/<component-digest>`, `config/current` — in a separate, app-only area.
 
 ### 7.3 Converge
@@ -375,8 +376,8 @@ works through the same runner; it is supported, not maintained.
   build argument, so identical contents build once per staging.
 - Asset bundles: a Dockerfile stage exported with `--output type=local` and pushed
   as an OCI artifact (an empty config, one gzipped tar of the files, artifact
-  type `application/vnd.sandcastle.assets.v1`) to the instance's repository,
-  in the staging incarnation's repository, tagged with its attempt id; the index entry holds its digest, and a lost
+  type `application/vnd.sandcastle.assets.v1`) to the staging incarnation's
+  repository (under the instance's), tagged with its attempt id; the index entry holds its digest, and a lost
   submit is recovered by the tag in the registry. A push that fails is asked
   of the registry by that tag at once (a registry commits the manifest and
   its tag before it answers): found, the push counts as done; absent, the key

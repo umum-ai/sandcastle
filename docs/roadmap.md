@@ -284,7 +284,9 @@ infrastructure roots.
     fork), the watermark against redelivered old commands, webhook redelivery.
 18. MCP skills extension and the `use-sandcastle` / `adopt-sandcastle` skills.
 19. Google Cloud adapter, `bootstrap/gcp` and the example stack; contract tests
-    against the project `fixmate-r0`.
+    against the project `fixmate-r0`. To settle: a remote build (Cloud Build)
+    that outlives its execution and ends after its staging was removed must
+    not leave an image or artifact of it.
 20. Long-lived infrastructure roots (§14).
 21. Release pipeline (binaries, multi-arch image), documentation complete, the
     first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.

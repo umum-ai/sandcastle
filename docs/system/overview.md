@@ -62,7 +62,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   bundle records the digest, never the path, so destroy and replay pull again
   and fetch nothing from GitHub. A failed push or pull fails its step naming
   the digest and the registry.
-- Every apply first writes its bundle to the Store as `bundles/<digest>`
+- Every apply first writes its bundle to the Store under its incarnation
+  (`bundles/<incarnation>/<digest>`, the incarnation encoded as every Store
+  accepts), and replay and destroy look it up there
   (PRD §9.4): the stack's files exactly as applied, the inputs (name, refs,
   images by digest or ID, assets), the IaC environment of the apply and the
   IaC binary's name and version;
@@ -81,8 +83,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   sweep record, hold, mark and removal is of one incarnation; only a holder
   of that incarnation meets it. It removes: an image (by ID) with the
   tags Sandcastle issued for it, the `builds/<key>` entries naming that ID,
-  a `bundles/` entry, an asset artifact (by digest, deleted from its
-  incarnation's registry repository with its blobs) with the `builds/<key>` entries naming
+  a `bundles/` entry, an asset artifact (its manifest by digest, deleted
+  from its incarnation's registry repository; its blobs stay linked there
+  until the incarnation is removed) with the `builds/<key>` entries naming
   that digest. Only a staging that is not
   destroyed references anything: the bundles its journal lists (pending, last good, earlier ones
   whose state still holds resources), the images and assets those bundles
@@ -132,7 +135,7 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   contents pushes the same digest. Only a digest with an asset sweep record
   is a candidate, and only in its incarnation's repository; nothing in the
   registry is listed or deleted otherwise. Assets are swept after bundles
-  in a pass, and an asset that a `bundles/<digest>` still in the Store
+  in a pass, and an asset that a `bundles/` entry still in the Store
   names is not marked (a pass that cannot read every stored bundle marks no
   asset). Its removal runs in this order, each step resumable: the mark
   (the digest, the entries naming it at the generations read, the last
@@ -194,7 +197,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   or TTL expiry), everything of that incarnation's build is removed: the
   image tags issued for its builds (indexed or not: a claim's attempt tag
   too, kept on its entry until the attempt's outcome and removal are
-  settled, since a push or build can land before its hold), its asset
+  settled, since a push or build can land before its hold: an attempt the
+  `Builder` reports running keeps its entry until a later pass sees it end
+  and removes its tag; a local build ends with its execution), its asset
   artifacts (manifest, tags and blobs in its repository), its `builds/`
   entries in every state, its sweep records and its `bundles/`, without the
   sweeper's wait. It runs in the reconciler passes (the first one after the
@@ -208,15 +213,20 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   bundles are needed again. Events and logs stay. Each removal is one line
   naming what was removed and the incarnation (name and seq), on the same
   channel as the sweeper's.
-- The registry's stored bytes: a manifest delete leaves its blobs. When an
-  incarnation is removed, the blobs of each of its artifacts are deleted by
-  digest in its repository too (the digests to delete are recorded before
-  the manifest goes, so a crash between the two is finished), so the
-  registry answers not found for them there; another incarnation's artifact
-  with the same blob keeps it in its own repository. The sweeper of a live
-  incarnation deletes only the manifest: its other artifacts may share a
-  blob (every asset has the same empty config). The bytes stay in the
-  registry's storage until milestone 12b reclaims them.
+- The registry's stored bytes: a manifest delete leaves its blobs. An
+  incarnation's registry repository is Sandcastle's own: what is in it,
+  Sandcastle pushed. Before the first upload of a push, the digests of the
+  blobs it will upload are added to a record of the incarnation in the
+  Store, which keeps every blob digest the incarnation ever pushed (through
+  live sweeps and interrupted pushes) until the incarnation is removed.
+  The sweeper of a live incarnation deletes only a manifest: its other
+  artifacts may share a blob (every asset has the same empty config).
+  Removing an incarnation deletes, after its manifests, every blob of that
+  record by digest in its repository (an answer that the blob is unknown
+  counts as done), so the registry answers not found for each there;
+  another incarnation's artifact with the same blob keeps it in its own
+  repository. The record goes last. The bytes stay in the registry's
+  storage until milestone 12b reclaims them.
 - The reconciler is a pass of `serve`'s background loop (every
   `limits.expiry_interval`) and of `sandcastle reconcile` (one pass on
   demand, same config): it resumes receipts, queues expiry and starts a new
