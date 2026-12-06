@@ -92,15 +92,17 @@ APP_SECRET_FILE="$STACK_DIR/data/github-app-client-secret"
 # (BOT_LOGIN), files of the same secret area (app_secret makes them), read by
 # serve and the fake GitHub alike; the fake GitHub delivers each comment's
 # issue_comment event to serve's WEBHOOK_PATH. Comments are on the issues
-# ISSUES of ISSUE_REPO (ISSUES and ISSUE_REPO of fake_github.rs), each with
-# its page (issue_page).
+# ISSUES or the pull requests PULLS of ISSUE_REPO (ISSUES, PULLS and
+# ISSUE_REPO of fake_github.rs), each with its page (issue_page, pull_page).
 WEBHOOK_SECRET_FILE="$STACK_DIR/data/github-webhook-secret"
 BOT_TOKEN_FILE="$STACK_DIR/data/github-bot-token"
 BOT_LOGIN='sandcastle-stand[bot]'
 WEBHOOK_PATH=/github/webhook
 ISSUE_REPO=demo/hello
 ISSUES="1 2"
+PULLS="3 4 5 6"
 issue_page() { echo "$1/$ISSUE_REPO/issues/$2"; } # github-url number
+pull_page() { echo "$1/$ISSUE_REPO/pull/$2"; } # github-url number
 # The stand's pre-registered OAuth clients, both with the redirect URI of the
 # fake GitHub's demo page (redirect_uri): the demo client of the printed
 # authorization URL, and a second one, only to check that a code is bound to
@@ -558,6 +560,7 @@ stack_env() { # serve-port github-url token registry [approver-token]
     SANDCASTLE_WEBHOOK_URL "$(instance_url "$1")$WEBHOOK_PATH" \
     SANDCASTLE_ISSUE_PAGE "$(issue_page "$2" 1)" \
     SANDCASTLE_OTHER_ISSUE_PAGE "$(issue_page "$2" 2)" \
+    SANDCASTLE_PR_PAGE "$(pull_page "$2" 3)" \
     SANDCASTLE_COMMENT "$(script_path comment)"
   # in single quotes, so the URL reads as it is between them (it has none)
   printf "SANDCASTLE_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier")"
@@ -684,8 +687,8 @@ account_token() { # account
     *) return 1 ;;
   esac
 }
-# Posts <body> as <account>'s comment on the demo issue <number> of
-# ISSUE_REPO through the fake GitHub's API (as GitHub's POST
+# Posts <body> as <account>'s comment on the demo issue or pull request
+# <number> of ISSUE_REPO through the fake GitHub's API (as GitHub's POST
 # /repos/{owner}/{repo}/issues/{number}/comments), or with `edit
 # <comment-id>` replaces that comment's body (its author only; PATCH
 # /repos/{owner}/{repo}/issues/comments/{comment_id}), and prints the
@@ -698,7 +701,7 @@ comment() { # account <number>|edit <comment-id> body
   elif [[ $# == 3 && "$2" =~ ^[0-9]+$ ]]; then
     path="/repos/$ISSUE_REPO/issues/$2/comments" body="$3"
   else
-    echo "comment: give an account, an issue number ($ISSUES) and a body, or an account, edit, a comment id and a body" >&2
+    echo "comment: give an account, an issue or pull request number ($ISSUES $PULLS) and a body, or an account, edit, a comment id and a body" >&2
     return 2
   fi
   token="$(account_token "$1")" || {

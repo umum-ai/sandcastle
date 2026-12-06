@@ -72,7 +72,9 @@
 //!   (`Host`): [`DEMO_DOCUMENT`], a public client whose redirect URI is the
 //!   demo page, and [`WRONG_DOCUMENTS`], each unusable in one way
 //!
-//! - the issues [`ISSUES`] of [`ISSUE_REPO`] and their comments, in memory:
+//! - the issues [`ISSUES`] and the pull requests [`PULLS`] of [`ISSUE_REPO`]
+//!   (a PR is an issue to the comments API, as on GitHub) and their
+//!   comments, in memory:
 //!   `POST /repos/{owner}/{repo}/issues/{number}/comments` (`{"body"}`) →
 //!   201 and the comment `{id, node_id, url, html_url, issue_url, body,
 //!   user: {login, id, type}, created_at, updated_at}`, authored by the
@@ -82,7 +84,9 @@
 //!   /repos/{owner}/{repo}/issues/comments/{comment_id}` (`{"body"}`) edits
 //!   one, its author only; `GET /{owner}/{repo}/issues/{number}` is the
 //!   issue's page, its comments and a form that posts one as a chosen demo
-//!   account or a demo bot ([`BOTS`], `type: Bot`); the list takes GitHub's
+//!   account or a demo bot ([`BOTS`], `type: Bot`), and `GET
+//!   /{owner}/{repo}/pull/{number}` the same for a PR, showing its head
+//!   branch and state; the list takes GitHub's
 //!   `per_page` (default 30, at most 100) and `page` (from 1)
 //! - `GET /repos/{owner}/{repo}/collaborators/{username}/permission` →
 //!   `{permission, role_name, user}` of [`ISSUE_REPO`]'s collaborators
@@ -103,7 +107,10 @@
 //!   `X-GitHub-Event`, `X-GitHub-Delivery`, and `X-Hub-Signature-256` over
 //!   the exact bytes sent ([`sandcastle_core::webhook`]); the payload has
 //!   `action`, `issue`, `comment`, `repository`, `sender` and
-//!   `installation`; a failed delivery is logged, not retried
+//!   `installation`; a failed delivery is logged, not retried; the `issue`
+//!   of a PR's comment has `pull_request` (`url`, `html_url`, `diff_url`,
+//!   `patch_url`, `merged_at`), its `title` and `state` are the PR's, and an
+//!   issue's has no `pull_request`
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
@@ -785,6 +792,10 @@ pub fn router_with_app(
             "/{owner}/{repo}/issues/{number}",
             get(issue_page).post(issue_post),
         )
+        .route(
+            "/{owner}/{repo}/pull/{number}",
+            get(issue_page).post(issue_post),
+        )
         .with_state(comments);
     let oauth = Arc::new(Oauth {
         app,
@@ -1325,6 +1336,8 @@ pub const ISSUES: [(u64, &str); 2] = [
     (1, "Try Sandcastle from a comment"),
     (2, "Another issue to comment on"),
 ];
+/// When the merged PR was merged.
+const MERGED_AT: &str = "2026-01-01T00:00:00Z";
 /// Sandcastle's bot account: the bot of the stand's GitHub App, author
 /// (`type: Bot`) of every comment written with its installation's token.
 pub const BOT_LOGIN: &str = "sandcastle-stand[bot]";
@@ -1416,7 +1429,7 @@ fn comment_json(base: &str, c: &Comment) -> serde_json::Value {
         "id": c.id,
         "node_id": format!("IC_{}", c.id),
         "url": format!("{base}/repos/{ISSUE_REPO}/issues/comments/{}", c.id),
-        "html_url": format!("{base}/{ISSUE_REPO}/issues/{}#issuecomment-{}", c.number, c.id),
+        "html_url": format!("{base}{}#issuecomment-{}", page_path(c.number), c.id),
         "issue_url": format!("{base}/repos/{ISSUE_REPO}/issues/{}", c.number),
         "body": c.body,
         "user": account(&c.login),
@@ -1425,11 +1438,28 @@ fn comment_json(base: &str, c: &Comment) -> serde_json::Value {
     })
 }
 
-/// The title of a known issue of `owner/repo`.
+/// The pull request of [`ISSUE_REPO`] numbered `number`.
+fn pull(number: u64) -> Option<&'static Pull> {
+    PULLS.iter().find(|p| p.number == number)
+}
+
+/// The path of the page of the issue or PR `number` of [`ISSUE_REPO`].
+fn page_path(number: u64) -> String {
+    let kind = if pull(number).is_some() {
+        "pull"
+    } else {
+        "issues"
+    };
+    format!("/{ISSUE_REPO}/{kind}/{number}")
+}
+
+/// The title of a known issue or PR of `owner/repo`.
 fn issue_title(owner: &str, repo: &str, number: &str) -> Option<(u64, &'static str)> {
     let number: u64 = number.parse().ok()?;
-    let (_, title) = ISSUES.iter().find(|(n, _)| *n == number)?;
-    (format!("{owner}/{repo}") == ISSUE_REPO).then_some((number, *title))
+    let issues = ISSUES.iter().copied();
+    let pulls = PULLS.iter().map(|p| (p.number, p.title));
+    let (_, title) = issues.chain(pulls).find(|(n, _)| *n == number)?;
+    (format!("{owner}/{repo}") == ISSUE_REPO).then_some((number, title))
 }
 
 impl Comments {
@@ -1490,17 +1520,19 @@ impl Comments {
         let count = self.comments.lock().unwrap();
         let count = count.iter().filter(|c| c.number == comment.number).count();
         let (owner, name) = ISSUE_REPO.split_once('/').unwrap_or_default();
+        let pull = pull(comment.number);
         let title = ISSUES.iter().find(|(n, _)| *n == comment.number);
+        let title = pull.map(|p| p.title).or(title.map(|(_, t)| *t));
         let mut payload = json!({
             "action": action,
             "issue": {
                 "id": comment.number,
                 "node_id": format!("I_{}", comment.number),
                 "number": comment.number,
-                "title": title.map(|(_, t)| *t).unwrap_or_default(),
-                "state": "open",
+                "title": title.unwrap_or_default(),
+                "state": pull.map_or("open", |p| p.state),
                 "url": format!("{base}/repos/{ISSUE_REPO}/issues/{}", comment.number),
-                "html_url": format!("{base}/{ISSUE_REPO}/issues/{}", comment.number),
+                "html_url": format!("{base}{}", page_path(comment.number)),
                 "user": account(ISSUE_AUTHOR),
                 "comments": count,
             },
@@ -1518,6 +1550,16 @@ impl Comments {
             "sender": account(sender),
             "installation": {"id": 1, "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uMQ=="},
         });
+        if let Some(pull) = pull {
+            let n = pull.number;
+            payload["issue"]["pull_request"] = json!({
+                "url": format!("{base}/repos/{ISSUE_REPO}/pulls/{n}"),
+                "html_url": format!("{base}/{ISSUE_REPO}/pull/{n}"),
+                "diff_url": format!("{base}/{ISSUE_REPO}/pull/{n}.diff"),
+                "patch_url": format!("{base}/{ISSUE_REPO}/pull/{n}.patch"),
+                "merged_at": pull.merged.then_some(MERGED_AT),
+            });
+        }
         if let Some(from) = from {
             payload["changes"] = json!({"body": {"from": from}});
         }
@@ -1779,8 +1821,8 @@ async fn edit_comment(
     Json(comment_json(&base, &edited.0)).into_response()
 }
 
-/// `GET /{owner}/{repo}/issues/{number}`: the issue's page, its comments
-/// and a form to post one as a demo account.
+/// `GET /{owner}/{repo}/issues/{number}` and `…/pull/{number}`: the page of
+/// the issue or PR, its comments and a form to post one as a demo account.
 async fn issue_page(
     State(comments): State<Arc<Comments>>,
     UrlPath((owner, repo, number)): RepoRef,
@@ -1813,11 +1855,15 @@ async fn issue_page(
         ("allowed", "true")
     };
     let switch = format!(
-        "<p id=\"writes\">Sandcastle's comment writes: {state}</p><form method=\"post\" action=\"/_stand/comment-writes\"><input type=\"hidden\" name=\"refused\" value=\"{flipped}\"><input type=\"hidden\" name=\"back\" value=\"/{ISSUE_REPO}/issues/{number}\"><button>{}</button></form>",
+        "<p id=\"writes\">Sandcastle's comment writes: {state}</p><form method=\"post\" action=\"/_stand/comment-writes\"><input type=\"hidden\" name=\"refused\" value=\"{flipped}\"><input type=\"hidden\" name=\"back\" value=\"{}\"><button>{}</button></form>",
+        page_path(number),
         if refused { "Allow" } else { "Refuse" }
     );
+    let head = pull(number).map_or(String::new(), |p| {
+        format!("<p id=\"pull\">head {}, {}</p>", escape(p.head), p.state)
+    });
     let body = format!(
-        "{switch}<p>{ISSUE_REPO}#{number}</p><ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><button>Comment</button></form>"
+        "{switch}<p>{ISSUE_REPO}#{number}</p>{head}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><button>Comment</button></form>"
     );
     page(StatusCode::OK, &escape(title), &body)
 }
@@ -1851,8 +1897,11 @@ async fn issue_post(
         );
     }
     comments.create(&base(&headers), number, login, body);
-    let back = format!("/{ISSUE_REPO}/issues/{number}");
-    (StatusCode::SEE_OTHER, [(header::LOCATION, back)]).into_response()
+    (
+        StatusCode::SEE_OTHER,
+        [(header::LOCATION, page_path(number))],
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -2924,5 +2973,183 @@ mod tests {
             create(&router, BOT_TOKEN, "back").await.0,
             StatusCode::CREATED
         );
+    }
+
+    /// The comments of the PR `number` (or issue), created with the demo
+    /// account's token.
+    async fn comment_on(
+        router: &Router,
+        number: u64,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let path = format!("/repos/demo/hello/issues/{number}/comments");
+        let json = json!({ "body": body }).to_string();
+        let (status, _, answer) = call(router, api("POST", &path, USERS[0].1), &json).await;
+        (status, serde_json::from_str(&answer).unwrap_or_default())
+    }
+
+    async fn delivered(router: &Router, comment: &serde_json::Value) -> serde_json::Value {
+        let path = format!("/_stand/deliveries/{}", comment["id"]);
+        let (status, body) = get_from(router.clone(), &path).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_pull_requests_number_takes_comments_as_an_issues_and_another_is_404() {
+        let router = installed();
+        let (status, comment) = comment_on(&router, 3, "on the PR").await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert!(comment["html_url"].as_str().unwrap().ends_with(&format!(
+            "/demo/hello/pull/3#issuecomment-{}",
+            comment["id"]
+        )));
+        let (_, _, listed) = call(
+            &router,
+            api("GET", "/repos/demo/hello/issues/3/comments", USERS[0].1),
+            "",
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_str::<Vec<serde_json::Value>>(&listed).unwrap(),
+            [comment]
+        );
+        // not the issue 1's
+        assert!(listed_on(&router, 1).await.is_empty());
+        assert_eq!(comment_on(&router, 7, "x").await.0, StatusCode::NOT_FOUND);
+        let path = "/repos/demo/hello/issues/7/comments";
+        let (status, ..) = call(&router, api("GET", path, USERS[0].1), "").await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+
+    async fn listed_on(router: &Router, number: u64) -> Vec<serde_json::Value> {
+        let path = format!("/repos/demo/hello/issues/{number}/comments");
+        let (_, _, body) = call(router, api("GET", &path, USERS[0].1), "").await;
+        serde_json::from_str(&body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_delivery_of_a_pr_comment_marks_the_issue_as_a_pull_request_and_an_issues_does_not()
+    {
+        let router = installed();
+        let (_, on_pr) = comment_on(&router, 3, "on the PR").await;
+        let issue = &delivered(&router, &on_pr).await["issue"];
+        assert_eq!(issue["number"], 3);
+        assert_eq!(issue["title"], "A new greeting");
+        assert_eq!(issue["state"], "open");
+        assert!(
+            issue["html_url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/demo/hello/pull/3")
+        );
+        let pull = &issue["pull_request"];
+        assert!(
+            pull["url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/repos/demo/hello/pulls/3")
+        );
+        assert!(
+            pull["html_url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/demo/hello/pull/3")
+        );
+        assert!(
+            pull["diff_url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/demo/hello/pull/3.diff")
+        );
+        assert!(
+            pull["patch_url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/demo/hello/pull/3.patch")
+        );
+        assert!(pull["merged_at"].is_null());
+
+        let (_, on_merged) = comment_on(&router, 6, "on the merged PR").await;
+        let issue = &delivered(&router, &on_merged).await["issue"];
+        assert_eq!(
+            (&issue["state"], &issue["number"]),
+            (&json!("closed"), &json!(6))
+        );
+        assert_eq!(issue["pull_request"]["merged_at"], MERGED_AT);
+        let (_, on_closed) = comment_on(&router, 4, "on the closed PR").await;
+        let issue = &delivered(&router, &on_closed).await["issue"];
+        assert_eq!(issue["state"], "closed");
+        assert!(issue["pull_request"]["merged_at"].is_null());
+
+        let (_, on_issue) = comment_on(&router, 1, "on the issue").await;
+        let issue = &delivered(&router, &on_issue).await["issue"];
+        assert_eq!(issue["number"], 1);
+        assert!(issue.get("pull_request").is_none(), "{issue}");
+        assert!(
+            issue["html_url"]
+                .as_str()
+                .unwrap()
+                .ends_with("/demo/hello/issues/1")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pull_requests_page_shows_its_head_and_comments_and_its_form_posts_and_goes_back() {
+        let router = installed();
+        let (_, reply) = comment_on(&router, 3, "a reply of Sandcastle").await;
+        let (status, page) = get_from(router.clone(), "/demo/hello/pull/3").await;
+        let page = String::from_utf8(page).unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert!(page.contains("A new greeting"), "{page}");
+        assert!(page.contains("head pr-greeting, open"), "{page}");
+        assert!(page.contains("a reply of Sandcastle"), "{page}");
+        assert!(
+            page.contains(&format!("issuecomment-{}", reply["id"])),
+            "{page}"
+        );
+        assert!(page.contains("<option value=\"demo-bot[bot]\">"), "{page}");
+        assert!(
+            page.contains("name=\"back\" value=\"/demo/hello/pull/3\""),
+            "{page}"
+        );
+
+        let form = "login=demo-agent&body=sandcastle+list";
+        let (status, location, _) = call(&router, post("/demo/hello/pull/3"), form).await;
+        assert_eq!(
+            (status, location.as_str()),
+            (StatusCode::SEE_OTHER, "/demo/hello/pull/3")
+        );
+        let last = listed_on(&router, 3).await.pop().unwrap();
+        assert_eq!(
+            (&last["body"], &last["user"]["login"]),
+            (&json!("sandcastle list"), &json!("demo-agent"))
+        );
+        assert!(listed_on(&router, 1).await.is_empty());
+        let (status, ..) = call(&router, post("/demo/hello/pull/7"), form).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            get_from(router, "/demo/hello/pull/7").await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn the_webs_pr_greeting_branch_changes_the_greeting_alone() {
+        let demo = demo();
+        let main = demo.tree("demo/web", "main").unwrap();
+        let branch = demo.tree("demo/web", "pr-greeting").unwrap();
+        assert_ne!(
+            demo.resolve("demo/web", "pr-greeting"),
+            demo.resolve("demo/web", "main")
+        );
+        assert_eq!(branch["greeting.txt"], b"web from pr-greeting\n");
+        let mut same = branch.clone();
+        same.insert("greeting.txt".into(), main["greeting.txt"].clone());
+        assert_eq!(
+            same, main,
+            "only greeting.txt differs, so deploy/ is main's"
+        );
+        assert!(main.keys().any(|p| p.starts_with("deploy/")));
     }
 }

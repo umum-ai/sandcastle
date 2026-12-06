@@ -151,11 +151,15 @@
 #   SANDCASTLE_ISSUE_PAGE, SANDCASTLE_OTHER_ISSUE_PAGE (the pages of the two
 #   demo issues, demo/hello#1 and demo/hello#2,
 #   $SANDCASTLE_GITHUB_URL/demo/hello/issues/<number>: their comments, and a
-#   form posting one as the demo account chosen),
+#   form posting one as the demo account chosen), SANDCASTLE_PR_PAGE (the
+#   same for the pull request demo/hello#3, head pr-greeting,
+#   $SANDCASTLE_GITHUB_URL/demo/hello/pull/3; #4, #5 and #6 have theirs at
+#   their numbers),
 #   SANDCASTLE_COMMENT (the path of a script, run as copied with an account
 #   (demo-agent, demo-outsider, demo-approver, demo-reader or
-#   sandcastle-stand[bot]), an issue number (1 or 2) and a body: posts that
-#   comment on the issue through the fake GitHub's API and prints its JSON,
+#   sandcastle-stand[bot]), an issue or pull request number (1 to 6) and a
+#   body: posts that comment on the issue or PR through the fake GitHub's
+#   API and prints its JSON,
 #   its id among it; with edit and a comment id in place of the number,
 #   replaces the body of that comment, its author's only), e.g.
 #     "$SANDCASTLE_COMMENT" demo-agent 1 'sandcastle list'

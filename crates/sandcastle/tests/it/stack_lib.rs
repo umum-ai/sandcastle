@@ -2915,6 +2915,10 @@ fn stack_env_prints_the_issue_pages_the_webhook_the_bot_and_the_comment_command(
         "http://127.0.0.1:4343/demo/hello/issues/2"
     );
     assert_eq!(
+        evaluated(&s, "SANDCASTLE_PR_PAGE"),
+        "http://127.0.0.1:4343/demo/hello/pull/3"
+    );
+    assert_eq!(
         evaluated(&s, "SANDCASTLE_WEBHOOK_URL"),
         format!("http://127.0.0.1:4242{}", sandcastle_server::WEBHOOK_PATH)
     );
@@ -3079,12 +3083,31 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
     assert_eq!(posted["user"]["login"], "demo-agent");
     assert_eq!(next().await["issue"]["number"], 1);
 
-    // refusals: another's comment, an account the stand has not, an issue it has not
+    // a pull request's number takes a comment too, delivered as GitHub does
+    let (code, out, err) = comment("demo-agent 3 'sandcastle list'").await;
+    assert_eq!(code, Some(0), "{err}");
+    let on_pr: Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        on_pr["html_url"].as_str().unwrap().contains("/pull/3#"),
+        "{on_pr}"
+    );
+    let event = next().await;
+    assert_eq!(event["issue"]["number"], 3);
+    assert_eq!(
+        event["issue"]["pull_request"]["html_url"],
+        format!("{github_url}/demo/hello/pull/3")
+    );
+    assert!(
+        event["issue"]["pull_request"]["merged_at"].is_null(),
+        "{event}"
+    );
+
+    // refusals: another's comment, an account the stand has not, a number of neither
     let (code, _, err) = comment(&format!("demo-reader edit {id} 'sandcastle list'")).await;
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("403"), "{err}");
     assert_eq!(comment("someone 1 'sandcastle list'").await.0, Some(2));
-    let (code, _, err) = comment("demo-agent 3 'sandcastle list'").await;
+    let (code, _, err) = comment("demo-agent 7 'sandcastle list'").await;
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("404"), "{err}");
 
