@@ -141,8 +141,12 @@ impl Bundle {
             .iter()
             .filter_map(|f| f.path.strip_prefix(&prefix))
             .collect();
+        // a reached directory left empty by the selection is an entry too
+        let empty = self.empty.iter().filter_map(|d| d.strip_prefix(&prefix));
         let entries: BTreeSet<&str> = below
             .iter()
+            .copied()
+            .chain(empty)
             .map(|rest| rest.split('/').next().unwrap_or(rest))
             .collect();
         let last = below
@@ -618,6 +622,35 @@ mod tests {
         assert!(dir.join("a").join(&remote).is_dir());
         assert!(root.join("../svc/web/../empty").is_dir());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Sandcastle's override file takes no name a reached directory left
+    /// empty holds.
+    #[test]
+    fn the_override_file_avoids_an_empty_directory_of_its_name() {
+        let bundle = Bundle {
+            files: vec![file("stack/main.tf")],
+            path: "stack".into(),
+            modules: BTreeMap::new(),
+            overrides: BTreeMap::new(),
+            empty: vec!["stack/sandcastle_override.tf.json".into()],
+            inputs: StackInputs {
+                name: "demo".into(),
+                images: BTreeMap::new(),
+                assets: BTreeMap::new(),
+                refs: BTreeMap::new(),
+            },
+            env: BTreeMap::new(),
+            iac: IacBinary {
+                binary: "terraform".into(),
+                version: "1.17.3".into(),
+                checksum: "0".repeat(64),
+            },
+        };
+        assert_eq!(
+            bundle.override_name("stack"),
+            "sandcastle_override_sandcastle_override.tf.json"
+        );
     }
 
     fn read_at(root: &Path, p: &str) -> String {
