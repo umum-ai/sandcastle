@@ -2,8 +2,9 @@
 //! API (default branch, ref → SHA, the tree at a SHA), and the account a
 //! caller's GitHub token names, and the GitHub App's user authorization (the
 //! upstream leg of the browser flow). This milestone talks to the fake GitHub
-//! of the local stack, over plain HTTP; only `user` sends a token, and only
-//! `exchange_code` the App's client secret.
+//! of the local stack, over plain HTTP; only `user` and `comment` (an issue
+//! comment, with the bot's token) send a token, and only `exchange_code` the
+//! App's client secret.
 
 mod documents;
 
@@ -88,6 +89,38 @@ impl HttpGitHub {
             bail!("GET {repo}: {status} {}", String::from_utf8_lossy(&body));
         }
         Ok(serde_json::from_slice(&body)?)
+    }
+}
+
+impl HttpGitHub {
+    /// Posts the issue comment `body` on `repo`'s issue `number` with
+    /// `token` (the bot's, for replies); returns the new comment's id. The
+    /// errors name the URL and the status, never the token.
+    pub async fn comment(
+        &self,
+        token: &str,
+        repo: &str,
+        number: u64,
+        body: &str,
+    ) -> anyhow::Result<u64> {
+        let url = format!("{}/repos/{repo}/issues/{number}/comments", self.base);
+        let response = self
+            .client
+            .post(&url)
+            .bearer_auth(token)
+            .header("accept", "application/vnd.github+json")
+            .header("user-agent", "sandcastle")
+            .header("content-type", "application/json")
+            .body(serde_json::json!({ "body": body }).to_string())
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("POST {url}: {status}");
+        }
+        let value: Value = serde_json::from_slice(&response.bytes().await?)?;
+        value["id"].as_u64().context("a comment without id")
     }
 }
 

@@ -429,3 +429,62 @@ async fn the_pending_configs_link_shows_its_bytes_at_its_commit_after_the_branch
         assert!(page.contains(text.trim_end()), "{link}: {page}");
     }
 }
+
+/// A reply comment: posted with the installation's token it is authored by
+/// the bot, and its delivery, signed over its bytes with the secret, reads as
+/// an `issue_comment` `created` by an author of type `Bot`.
+#[tokio::test]
+async fn a_comment_written_with_the_bots_token_is_the_bots_and_delivered_signed() {
+    use axum::{body::Bytes, http::HeaderMap, routing::post};
+    use sandcastle_core::webhook::{
+        EVENT_HEADER, ISSUE_COMMENT, IssueComment, SIGNATURE_HEADER, verifies,
+    };
+    use sandcastle_local::fake_github::{BOT_LOGIN, ISSUE_REPO, Installation, router_with_app};
+
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let hook = axum::Router::new().route(
+        "/github/webhook",
+        post(move |headers: HeaderMap, body: Bytes| async move {
+            sent.send((headers, body)).unwrap();
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let webhook_url = format!("http://{}/github/webhook", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, hook).await.unwrap() });
+
+    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+    let installation = Installation {
+        webhook_url,
+        webhook_secret: "the secret".into(),
+        token: "the bot's token".into(),
+    };
+    let app = router_with_app(Repos::load(&repos).unwrap(), None, Some(installation));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let github = HttpGitHub::new(&base);
+
+    let id = github
+        .comment("the bot's token", ISSUE_REPO, 1, "the reply")
+        .await
+        .unwrap();
+    let (headers, body) = received.recv().await.unwrap();
+    assert_eq!(headers[EVENT_HEADER], ISSUE_COMMENT);
+    let signed = headers[SIGNATURE_HEADER].to_str().unwrap();
+    assert!(verifies(b"the secret", &body, signed));
+    let event: IssueComment = serde_json::from_slice(&body).unwrap();
+    assert_eq!(event.action, "created");
+    assert_eq!(event.repository.full_name, ISSUE_REPO);
+    assert_eq!((event.issue.number, &event.issue.pull_request), (1, &None));
+    assert_eq!(
+        (event.comment.id, event.comment.body.as_str()),
+        (id, "the reply")
+    );
+    assert_eq!(event.comment.user.login, BOT_LOGIN);
+    assert_eq!(event.comment.user.kind, "Bot");
+    assert_eq!(event.sender, event.comment.user);
+
+    // any other token writes nothing
+    let refused = github.comment("not a token", ISSUE_REPO, 1, "x").await;
+    assert!(refused.unwrap_err().to_string().contains("401"));
+}

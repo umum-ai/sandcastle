@@ -38,6 +38,50 @@ pub fn verifies(secret: &[u8], body: &[u8], header: &str) -> bool {
     bytes.is_some_and(|bytes| mac(secret, body).verify_slice(&bytes).is_ok())
 }
 
+/// The value of [`EVENT_HEADER`] of a comment's delivery.
+pub const ISSUE_COMMENT: &str = "issue_comment";
+
+/// The part of an `issue_comment` delivery's body that commands by comment
+/// read (GitHub's webhook payload; every other field is ignored).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct IssueComment {
+    /// `created`, `edited` or `deleted`.
+    pub action: String,
+    pub issue: Issue,
+    pub comment: Comment,
+    pub repository: Repository,
+    pub sender: Account,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Issue {
+    pub number: u64,
+    /// Set only when the issue is a pull request.
+    #[serde(default)]
+    pub pull_request: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Comment {
+    pub id: u64,
+    pub body: String,
+    pub user: Account,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Repository {
+    /// `owner/repo`.
+    pub full_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Account {
+    pub login: String,
+    /// `User`, `Bot` or `Organization`.
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
