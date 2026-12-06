@@ -163,9 +163,9 @@ run from their recorded bundles.
 
 ## The gate
 
-The `ci` script of `t3.json` (`./scripts/ci.sh`) runs fmt, clippy with
-warnings denied and the tests, within the budget of time; the GitHub workflow
-runs the same.
+The `ci` script of `t3.json` (`./scripts/ci.sh`) checks that every member
+takes the workspace's lints, then runs fmt, clippy with warnings denied and the
+tests, within the budget of time; the GitHub workflow runs the same.
 
 ### The lints
 
@@ -185,11 +185,31 @@ reports the same lints, as warnings.
   versions, syn 2 and 3, base64, getrandom, digest among them, which no code
   of the workspace can unify).
 
-A member takes them with `[lints] workspace = true`: `sandcastle-core`,
-`sandcastle-local`, `sandcastle-github`, `sandcastle-iac` and the `xtask` do,
-their `src/` and `tests/` alike. `sandcastle-server` and `sandcastle` do not
-yet, and get clippy's default lints only: their manifests carry an empty
-`[lints]` table, which tells cargo that they do not inherit (without it,
-cargo warns of `missing_lints_inheritance` on every build). In the members that take them, a
-warning is fixed in the code; an `allow` or `expect` stays only where no code
-could satisfy its lint, with a `reason` that says why.
+Every member takes them with `[lints] workspace = true`, the `xtask`
+included, its `src/` and `tests/` alike: a warning is fixed in the code; an
+`allow` or `expect` stays only where no code could satisfy its lint, with a
+`reason` that says why. Where one file is compiled into two test binaries
+(the server's harness, `tests/it/common/mod.rs`, which the CLI's tests include
+by `#[path]`), what only the server's tests use sits in files beside it that
+only the server's binary declares (`common/server.rs` and the files it names),
+and an enum variant or a field the other binary never touches carries an
+`allow(dead_code)` saying which binary uses it.
+
+### The check of the members and the log
+
+Before any other check, `xtask ci` asks cargo for the members
+(`cargo metadata --no-deps`, so the `xtask` too) and reads each manifest
+as TOML (`xtask/src/members.rs`): a member passes only when the effective
+value of `lints.workspace` is the boolean `true`, whether a `[lints]` table,
+a dotted key or an inline table sets it. A manifest without it, with an empty
+`[lints]` table, with `workspace = false` or with the key under another table
+(`[package.metadata]`) fails the run before fmt, clippy or a test starts, one
+line per member, ``ci: member `<name>` (<manifest>) <why>``.
+
+The run's last line is its evidence: `ci: commit <sha>, exit <status>`, the
+`HEAD` the run checked (`with uncommitted changes` when the tree differs from
+it, `unknown` outside git) and the status the gate exits with. The xtask writes
+it, or `ci.sh` when it stops before the xtask runs (the xtask's build failed or
+reached the budget). Once the tests ran, the line before it counts them:
+`ci: <passed> passed, <failed> failed in <seconds>s` (the doc tests of the
+workspace count as one).
