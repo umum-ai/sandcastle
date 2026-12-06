@@ -187,7 +187,10 @@ mod tests {
             .spawn()
             .unwrap();
         let id = identity(child.id()).unwrap();
-        assert_eq!(launched(&key).unwrap(), Some(id));
+        // spawn may return before the child's exec: until then its command
+        // line is this test's, so it is looked for again, never slept on
+        let found = (0..100_000).find_map(|_| launched(&key).unwrap());
+        assert_eq!(found, Some(id));
         assert_eq!(launched("demo.1.1.other").unwrap(), None);
         drop(child.stdin.take());
         child.wait().unwrap();
