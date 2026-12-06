@@ -894,25 +894,39 @@ async fn a_pr_ref_deploys_its_head_updates_to_its_moved_head_and_a_fork_or_no_pr
     assert_eq!(s.cli(&["wait", "demo"]).await.yaml(), status);
     let list = s.cli(&["list"]).await.yaml();
     assert_eq!(list["stagings"][0]["composition"], status["composition"]);
+    let fetched = ("demo/hello".to_owned(), first);
+    assert!(s.h.github.fetches.lock().unwrap().contains(&fetched));
     assert!(
         s.h.builder
             .greetings()
             .contains(&"hello from pr-3\n".to_owned())
     );
 
-    // refused: nothing created, the staging's seq and composition kept
+    // refused: nothing created, the staging's seq and composition kept,
+    // nothing started; its request id again answers the same refusal
+    let starts = s.h.executor.starts();
     let create = |name: &str, pr: &str| {
         let body = json!({"name": name, "overrides": {"hello": pr}});
         s.rest(None, "POST", "/stagings", None, Some(body))
     };
-    for (pr, code) in [("#5", "fork_pr"), ("#99", "unresolved_ref")] {
+    // 1 is the number of an issue of demo/hello: no PR
+    for (pr, code) in [
+        ("#5", "fork_pr"),
+        ("#99", "unresolved_ref"),
+        ("#1", "unresolved_ref"),
+    ] {
         for name in ["fresh", "demo"] {
             let rest = create(name, pr).await;
             assert_eq!((rest.0, rest.1["code"].as_str()), (422, Some(code)));
             let arg = format!("hello={pr}");
-            s.cli(&["create", name, &arg]).await.refused(&rest);
+            let key = format!("{name}-{}", &pr[1..]);
+            for _ in 0..2 {
+                let args = ["create", name, &arg, "--request-id", &key];
+                s.cli(&args).await.refused(&rest);
+            }
         }
     }
+    assert_eq!(s.h.executor.starts(), starts);
     assert!(
         s.cli(&["status", "fresh"])
             .await

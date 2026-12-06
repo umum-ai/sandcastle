@@ -142,9 +142,9 @@ pub struct FakeGitHub {
     branches: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     /// The default branch of a repository, where it is not `main`.
     defaults: Mutex<BTreeMap<String, String>>,
-    /// Each repository's pull requests: number → head SHA and whether the
-    /// head lives in a fork.
-    pulls: Mutex<BTreeMap<(String, u64), (String, bool)>>,
+    /// Each repository's pull requests: number → head SHA, whether the
+    /// head lives in a fork, and its state (`open`, `closed`, `merged`).
+    pulls: Mutex<BTreeMap<(String, u64), (String, bool, &'static str)>>,
     /// Every commit set: its repository and SHA.
     commits: Mutex<Vec<(String, String)>>,
     /// Each commit's tree: path → contents and exec bit.
@@ -431,11 +431,17 @@ impl FakeGitHub {
     }
 
     /// Opens pull request `number` of `repo`, or moves its head, to the
-    /// commit `sha` (a fork's head need be no commit of `repo`); its state
-    /// is not kept, as a PR resolves whatever it is.
+    /// commit `sha` (a fork's head need be no commit of `repo`).
     pub fn set_pull(&self, repo: &str, number: u64, sha: &str, fork: bool) {
         let mut pulls = self.pulls.lock().unwrap();
-        pulls.insert((repo.into(), number), (sha.into(), fork));
+        pulls.insert((repo.into(), number), (sha.into(), fork, "open"));
+    }
+
+    /// Ends pull request `number` of `repo` as `state` (`closed` or
+    /// `merged`), its head where it last was.
+    pub fn end_pull(&self, repo: &str, number: u64, state: &'static str) {
+        let mut pulls = self.pulls.lock().unwrap();
+        pulls.get_mut(&(repo.into(), number)).unwrap().2 = state;
     }
 
     /// The tree of the commit `sha`.
@@ -694,8 +700,8 @@ impl GitHub for FakeGitHub {
         Ok(default.unwrap_or_else(|| "main".into()))
     }
 
-    /// The head of a PR set; none, as GitHub's 404, for any other number
-    /// (an issue's too).
+    /// The head of a PR set, whatever its state, as GitHub answers it;
+    /// none, as GitHub's 404, for any other number (an issue's too).
     async fn pull_request(&self, repo: &str, number: u64) -> anyhow::Result<Option<PullHead>> {
         self.count(repo);
         self.resolves
@@ -708,7 +714,7 @@ impl GitHub for FakeGitHub {
         }
         let pulls = self.pulls.lock().unwrap();
         let pull = pulls.get(&(repo.to_owned(), number)).cloned();
-        Ok(pull.map(|(sha, fork)| PullHead { sha, fork }))
+        Ok(pull.map(|(sha, fork, _state)| PullHead { sha, fork }))
     }
 
     async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {

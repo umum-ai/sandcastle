@@ -36,12 +36,21 @@ fn pinned(requested: &str, sha: &str) -> Pinned {
     }
 }
 
-/// Asserts the head `sha` of branch `head` was fetched and its greeting built.
-fn built(h: &Harness, sha: &str, head: &str) {
+/// How many fetches and builds were made so far: a mark for [`built`].
+fn mark(h: &Harness) -> (usize, usize) {
+    let fetches = h.github.fetches.lock().unwrap().len();
+    (fetches, h.builder.greetings().len())
+}
+
+/// Asserts that since `mark` the head `sha` of branch `head` was fetched
+/// and its greeting built: the run's own, as stagings share nothing.
+fn built(h: &Harness, (fetches, greetings): (usize, usize), sha: &str, head: &str) {
     let fetched = (HELLO.to_owned(), sha.to_owned());
-    assert!(h.github.fetches.lock().unwrap().contains(&fetched));
+    let since = h.github.fetches.lock().unwrap()[fetches..].to_vec();
+    assert!(since.contains(&fetched), "{fetched:?} in {since:?}");
     let greeting = format!("hello from {head}\n");
-    assert!(h.builder.greetings().contains(&greeting), "{greeting}");
+    let since = h.builder.greetings()[greetings..].to_vec();
+    assert!(since.contains(&greeting), "{greeting:?} in {since:?}");
 }
 
 /// A REST call as demo-agent, with `key` as its `Idempotency-Key`: the
@@ -103,37 +112,39 @@ async fn a_pr_ref_deploys_the_prs_head_over_mcp_rest_and_by_comment() {
     let want = pinned("#3", &head);
 
     // MCP: get and wait
+    let since = mark(&h);
     let handle = h.create("mm", json!({"hello": "#3"})).await.unwrap();
     assert_eq!(handle["seq"], 1);
     let ran = h.run("mm", 1).await;
     assert_eq!(ran.status, Status::Ready, "{:?}", ran.error);
     assert_eq!(hello(&block(h.get("mm").await.unwrap())), want);
     assert_eq!(hello(&block(h.wait("mm", 1, 0).await.unwrap())), want);
-    built(&h, &head, "pr-3");
+    built(&h, since, &head, "pr-3");
     h.destroyed("mm").await;
 
     // REST: get and wait
+    let since = mark(&h);
     let create = json!({"name": "rr", "overrides": {"hello": "#3"}});
     let (status, handle) = rest(&h, "POST", "/stagings", Some("rr-1"), create).await;
     assert_eq!((status, &handle["seq"]), (200, &json!(1)), "{handle}");
-    let before = h.builder.greetings().len();
     assert_eq!(h.run("rr", 1).await.status, Status::Ready);
     let (_, got) = rest(&h, "GET", "/stagings/rr", None, Value::Null).await;
     assert_eq!(got["composition"]["hello"], json!(want));
     let wait = "/stagings/rr/wait?seq=1&timeout_seconds=0";
     let (_, waited) = rest(&h, "GET", wait, None, Value::Null).await;
     assert_eq!(waited["composition"]["hello"], json!(want));
-    // its own build: nothing is shared between stagings
-    assert!(h.builder.greetings()[before..].contains(&"hello from pr-3\n".to_owned()));
+    built(&h, since, &head, "pr-3");
     h.destroyed("rr").await;
 
     // by comment: the reply and `sandcastle status`
+    let since = mark(&h);
     comment(&h, 3001, 1, "sandcastle create cc hello=#3").await;
     assert_eq!(
         h.receipt("3001")["command"]["overrides"],
         json!({"hello": "#3"})
     );
     assert_eq!(h.run("cc", 1).await.status, Status::Ready);
+    built(&h, since, &head, "pr-3");
     h.ops.publish().await;
     let shown = yaml(&reply(&h, 1, 3001));
     assert_eq!(shown["status"], "ready");
@@ -188,12 +199,13 @@ async fn an_update_with_the_same_pr_deploys_its_moved_head_as_the_next_seq() {
     // a push to the PR's head: the same #3 under a new request id
     let moved = open_pr(&h, 3, "pr-3-pushed");
     assert_ne!(moved, first);
+    let since = mark(&h);
     let updated = h.create_with("pr-2", "aa", json!({"hello": "#3"})).await;
     assert_eq!(updated.unwrap()["seq"], 2);
     let ran = h.run("aa", 2).await;
     assert_eq!(ran.status, Status::Ready, "{:?}", ran.error);
     assert_eq!(hello(&ran), pinned("#3", &moved));
-    built(&h, &moved, "pr-3-pushed");
+    built(&h, since, &moved, "pr-3-pushed");
     // the first request id still answers its own seq
     let again = h.create_with("pr-1", "aa", json!({"hello": "#3"})).await;
     assert_eq!(again.unwrap()["seq"], 1);
@@ -207,6 +219,7 @@ async fn a_default_branch_named_like_a_pr_is_a_branch_and_an_override_of_it_the_
     h.github.set_default_branch(HELLO, "#3");
     let pr = open_pr(&h, 3, "pr-3");
     assert_ne!(branch, pr);
+    let since = mark(&h);
 
     h.ready("dflt", json!({})).await;
     let got = block(h.get("dflt").await.unwrap());
@@ -214,21 +227,27 @@ async fn a_default_branch_named_like_a_pr_is_a_branch_and_an_override_of_it_the_
     h.ready("over", json!({"hello": "#3"})).await;
     let got = block(h.get("over").await.unwrap());
     assert_eq!(hello(&got), pinned("#3", &pr));
-    built(&h, &pr, "pr-3");
+    built(&h, since, &pr, "pr-3");
 }
 
 #[tokio::test]
 async fn a_pr_resolves_to_its_last_head_whatever_became_of_it() {
     // GitHub answers a closed or merged PR as an open one: its last head
     let h = Harness::new();
-    open_pr(&h, 4, "pr-4");
-    let last = open_pr(&h, 4, "pr-4-last");
-    h.ready("cl", json!({"hello": "#4"})).await;
-    assert_eq!(
-        hello(&block(h.get("cl").await.unwrap())),
-        pinned("#4", &last)
-    );
-    built(&h, &last, "pr-4-last");
+    for (n, state) in [(4, "closed"), (6, "merged")] {
+        let last = open_pr(&h, n, &format!("pr-{n}-last"));
+        h.github.end_pull(HELLO, n, state);
+        let since = mark(&h);
+        let name = format!("pr{n}");
+        h.ready(&name, json!({"hello": format!("#{n}")})).await;
+        assert_eq!(
+            hello(&block(h.get(&name).await.unwrap())),
+            pinned(&format!("#{n}"), &last),
+            "{state}"
+        );
+        built(&h, since, &last, &format!("pr-{n}-last"));
+        h.destroyed(&name).await;
+    }
 }
 
 /// What a refusal must leave as it was: the Store but its receipts and
@@ -306,6 +325,15 @@ async fn a_fork_pr_and_a_number_of_no_pr_are_refused_on_each_surface_changing_no
                 "{answer}"
             );
             assert!(!answer.contains("```yaml"), "{answer}");
+            // the same comment delivered again: taken already, the same one reply
+            let again = comment_event(
+                id,
+                HELLO,
+                2,
+                &format!("sandcastle create {name} hello={pr}"),
+            );
+            assert_eq!(deliver_to(h.router.clone(), &again).await, 204);
+            assert_eq!(reply(&h, 2, id).body, answer);
 
             same(&h);
             match name {
