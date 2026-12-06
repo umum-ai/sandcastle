@@ -664,6 +664,24 @@ async fn the_commands_print_what_rest_answers_as_yaml() {
 }
 
 #[tokio::test]
+async fn status_and_wait_show_the_basis_of_a_staging_created_by_comment_and_null_without_one() {
+    let s = Stand::new().await;
+    s.login().await;
+    let event = common::comment_event(1, "demo/hello", 1, "sandcastle create");
+    assert_eq!(common::deliver_to(s.router.clone(), &event).await, 202);
+    s.h.run("hello-1", 1).await;
+    let status = s.cli(&["status", "hello-1"]).await.yaml();
+    assert_eq!(status["basis"], "demo/hello#1");
+    assert_eq!(status, s.get("/stagings/hello-1").await);
+    let wait = s.cli(&["wait", "hello-1"]).await.yaml();
+    assert_eq!(wait, status);
+
+    s.cli(&["create", "plain"]).await.yaml();
+    let status = s.cli(&["status", "plain"]).await.yaml();
+    assert_eq!(status["basis"], Value::Null);
+}
+
+#[tokio::test]
 async fn wait_exits_non_zero_at_the_timeout_on_failed_and_on_superseded() {
     let s = Stand::new().await;
     s.login().await;

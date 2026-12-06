@@ -28,8 +28,8 @@ MCP's (`sandcastle-server`'s `links.rs`).
 |---|---|---|
 | `POST /v1/stagings`, body `{"name": …, "overrides": {svc: ref}}` (`overrides` optional) | `create_staging` | handle `{name, seq, request_id}` |
 | `DELETE /v1/stagings/{name}` | `destroy_staging` | handle `{name, seq, status, request_id}` |
-| `GET /v1/stagings/{name}` | `get_staging` | `sandcastle-result/v1` block of the latest seq (`attention` set while it is `needs_attention`) |
-| `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal (`awaiting_approval` and `needs_attention` among them: at once), current at the timeout, or `superseded` at once |
+| `GET /v1/stagings/{name}` | `get_staging` | `sandcastle-result/v1` block of the latest seq (`attention` set while it is `needs_attention`; `basis`, the issue `owner/repo#N` a comment created the staging's incarnation from, or null: [GitHub](github.md#binding)) |
+| `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal (`awaiting_approval` and `needs_attention` among them: at once), current at the timeout, or `superseded` at once (`basis` null, as every field but its identifiers and `superseded_by`) |
 | `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
 | `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, attention, expires_at}]}` |
 | `GET /v1/config` (any authenticated caller) | none: never over MCP | `{current: {id, commit} \| null, pending: {id, commit, link, problems: [..]} \| null}`: the current config (null while nothing is approved) and the pending one (null when the control repository's file is the current config's); `link` opens the file at `commit` on GitHub's web (`github.web`, else `github.url`), `problems` are what `sandcastle validate` reports on it as a config (none: it can be approved) |
@@ -75,7 +75,10 @@ command answers the first answer again (the handle or the refusal) and admits
 nothing; with another command, `request_id_reused`, and nothing changes.
 Without it the server makes the id, which the handle answers. A REST command's
 receipt records the surface `api`, or `cli` when the request carries the CLI's
-mark `Sandcastle-Surface: cli` ([the CLI](cli.md)).
+mark `Sandcastle-Surface: cli` ([the CLI](cli.md)); a command by comment's,
+`comment`, under the comment's id, in the same namespace. A REST create or
+destroy carries no basis: it may update or destroy a staging bound to an
+issue, which keeps its basis.
 
 ## Errors
 
@@ -106,6 +109,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `no_config` | 409 | a staging operation (create, destroy, get, list, wait, logs; over MCP too) while no config is approved: `no config is approved yet: …` |
 | `approver_required` | 409 | a create (an update) or a destroy, over MCP too, of a staging in `needs_attention` from an account that is no approver: the message says an approver must act and names the cause as the journal recorded it when the seq stopped: the lock's id and holder with the `unlock` command, saying that an approver's update or destroy reads the lock again (it may since be gone); or each container outside the state by name and id; nothing changes |
 | `not_waiting_on_lock` | 409 | `unlock` of a staging whose latest seq is not in `needs_attention` for a lock (a ready one, or one needing attention for containers outside its state, say); nothing changes |
+| `bound_elsewhere` | 409 | a create or destroy by comment from an issue other than the one the live staging is bound to; the message names that basis, nothing changes ([GitHub](github.md#binding)); answered in the reply, never over REST or MCP, whose commands carry no basis |
 | `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |
 | `stale_lock` | 409 | `unlock` while the record now on the state is gone, or has another id or generation (a replacement with the same id included; the backend is read at each call); nothing changes |
 | `unresolved_ref` | 422 | a ref names no branch or commit |

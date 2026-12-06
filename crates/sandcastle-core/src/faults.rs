@@ -29,7 +29,8 @@
 //! `reclaim-after-start` through the same points. In a config's approval,
 //! `config-approval-after-read` (the pending config read and judged, the
 //! promotion not written). In an `unlock`, `after-unlock` (its journal
-//! write made, nothing launched). A test may hold a run at a point
+//! write made, nothing launched). In a `create` or `destroy` by comment,
+//! `after-reply-record` (its reply recorded, its receipt not written). A test may hold a run at a point
 //! ([`Faults::hold`]) and release it, instead of stopping it.
 
 /// Stops at the point if a test armed it: the code after it never runs.

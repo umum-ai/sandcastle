@@ -36,7 +36,8 @@ authorization, answer and refusals:
   ([rest](rest.md#calls)).
 - Output: the answer's JSON as YAML, its fields in the order the instance
   sends them (the result block in the form of PRD §6.6 with the fields it
-  has: no basis or digest), on standard output. A
+  has: `basis`, the issue a comment created the staging from or null, and
+  no digest), on standard output. A
   refusal prints `<code>: <message>` (REST's code and message, any code of
   [REST's table](rest.md#errors), or the OAuth error and its description for `login` and
   a renewal) on standard error and exits 1; so does anything else that
