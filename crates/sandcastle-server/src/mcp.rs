@@ -205,9 +205,27 @@ impl Tools {
     }
 }
 
+// `list_tools` is ours, not `tool_handler`'s: its expansion is an `async fn`
+// that never awaits, which the workspace lints refuse; a ready future is not.
 #[tool_handler]
-#[allow(
-    clippy::unused_async_trait_impl,
-    reason = "the `tool_handler` expansion has an `async fn list_tools` that never awaits; no code of ours reaches it"
-)]
-impl ServerHandler for Tools {}
+impl ServerHandler for Tools {
+    fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> impl Future<Output = Result<rmcp::model::ListToolsResult, rmcp::ErrorData>>
+    + rmcp::service::MaybeSendFuture
+    + '_ {
+        let supports_cache_hints = context
+            .protocol_version()
+            .is_some_and(|version| version >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        std::future::ready(Ok(rmcp::model::ListToolsResult {
+            result_type: Some(rmcp::model::ResultType::COMPLETE),
+            tools: Self::tool_router().list_all(),
+            meta: None,
+            next_cursor: None,
+            ttl_ms: supports_cache_hints.then_some(0),
+            cache_scope: supports_cache_hints.then_some(rmcp::model::CacheScope::Public),
+        }))
+    }
+}
