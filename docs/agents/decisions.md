@@ -49,3 +49,9 @@ a retired number is not reused, and its line names what replaced it.
    with every group it can (`pedantic` included) and fails on a warning, and
    an `allow` stays only where no code could satisfy the lint, with its
    reason. This comes first, before any other milestone.
+15. 2026-12-07: GitHub's CI is no gate: for now the local `./scripts/ci.sh`
+   is enough, and that may change later. A GitHub run that fails where the
+   local one passes is an anomaly the agents learn of and look into, and it
+   blocks nothing: decision 13 asked for that repair, not for a second system
+   of tests. QA reports what a milestone built; it is no regression run by
+   hand.

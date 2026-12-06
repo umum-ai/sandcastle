@@ -19,8 +19,12 @@ session needs.
   does not.
 - No test's result depends on what an earlier run, a cache or another commit
   left in `target/` (complete, partial or stale) (decision 13).
-- What only the assembled product shows is walked on the stand (`stack-up`),
-  never in `ci`.
+- What only the assembled product shows is an end-to-end test that runs on
+  the stand (`stack-up`), never in `ci`.
+- QA reports what a milestone built, on the stand; it is no regression run.
+  What earlier milestones built is held by `ci`, and is not walked again.
+- GitHub's `ci` runs the same gate and is no second one (decision 15): a run
+  red there where `./scripts/ci.sh` is green is an anomaly to repair.
 - A test of recovery stops an execution at a named fault-injection point and
   starts the next one itself. The points exist only in test builds; the
   binary `stack-up` builds has none.

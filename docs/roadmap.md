@@ -31,6 +31,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - [12: trust choices of 20 confirmed; the architect decides what is open](agents/decisions.md#L37)
 - [13: GitHub's CI failing where local runs pass is to be fixed](agents/decisions.md#L41)
 - [14: a file of at most 500 lines, every clippy warning on; first](agents/decisions.md#L43)
+- [15: GitHub's CI is no gate, a red run there an anomaly; QA no regression run](agents/decisions.md#L52)
 
 ## Done
 
@@ -73,8 +74,8 @@ numbers: a line of this roadmap that a decision bounds names its number.
 ## What still holds
 
 - Only `root`. The full CI is `./scripts/ci.sh` (722 tests, about 12 s of tests; budget 300 s); build loops tend to run raw Cargo instead: every task says so.
-- Decision 14 at `c42fcd7`: 42 files over 500 lines (39 in Rust, about 43,000 lines, half in `src/`); clippy `pedantic` about 870 warnings, `nursery` about 280, `cargo` 26. Splitting moves code and changes no behaviour: QA's walk of such a milestone is the full regression walk, fresh stand.
-- A milestone passes only with GitHub's `ci` of its commit green, cold and with its cache restored (decision 13). A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
+- Decision 14 at `c42fcd7`: 42 files over 500 lines (39 in Rust, about 43,000 lines, half in `src/`); clippy `pedantic` about 870 warnings, `nursery` about 280, `cargo` 26. Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see.
+- GitHub's `ci` is no gate (decision 15): a run red where `./scripts/ci.sh` is green is an anomaly, read from the checks of the program's pull request and repaired like any defect. A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
 - The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until 41.
 - QA's headless Chromium often cannot start (host libraries): pages are checked over HTTP, their look unseen.
 - The stand runs `SANDCASTLE_TTL=2m`, expiry pass 30 s, 3 stagings; the TTL runs during approval waits; a task that needs QA to see expiry says so.
@@ -102,14 +103,13 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - The fake GitHub's PRs of `demo/hello` (3 open, 4 closed, 5 a fork's, 6 merged) and pushes to 3 live in its memory: a restart forgets the pushes.
 - A PR whose head branch was deleted is unseen: `#N` of it, and a basis PR without its branch (its repository's default branch, PRD §6.1 order); with real GitHub (41), whose `refs/pull/N/head` keeps the head.
 - `#0` and `#03` are branches, answered as any unknown branch.
-- Seen by no QA yet: separate stack- and module-change approval walks, REST's 5xx answers, an expired token on REST, a browser's prompt for the link password, a materialised service-module link.
 
 ## Ahead
 
 Forecast on 2026-12-07 (after 35): about ten milestones (36 to 45), more if some split.
 
 36. Decision 14, part 1 (in several epics: the lints crate by crate, core, local, github, iac and the xtask first, then the server and the CLI with the `dead_code` allow and the gate's check of every member; then the split of `src/` by responsibility in pieces that fit, the length gate with the last piece): clippy with every group that can be on and `-D warnings`, the warnings fixed, the two `allow`s gone; every file of `src/` (crates and xtask) at most 500 lines, the gate checking `src/`.
-37. Decision 14, part 2: every test file, document and script at most 500 lines, the gate checking every file with only the decision's exceptions (may split in two).
+37. Decision 14, part 2: every test file, document and script at most 500 lines, the gate checking every file with only the decision's exceptions (may split in two). `demo/README.md` becomes the stand's description: a walk that holds what no acceptance test holds becomes an end-to-end test on the stand, the others go.
 38. A basis given over MCP, REST and the CLI (name from the basis), `basis` in `list`; open PRs linked to the basis in the composition. Open: what links a PR to a basis.
 39. Mirroring a staging's status to a comment on its basis; `down` when the basis closes.
 40. `approve`, `approve-config` and `unlock` by comment, a pending config announced by comment, diff links against approved content.
