@@ -331,7 +331,7 @@ async fn expiry_destroys_offline_from_the_bundle() {
 /// The bundle's executable is gone and its release now builds another: the
 /// destroy ends at the step `iac`, naming the bundle and both checksums, and
 /// no IaC command runs; a kept executable whose bytes changed is not run as
-/// it is either.
+/// it is either, and stays as it is while nothing verified replaces it.
 #[tokio::test]
 async fn a_destroy_whose_bundle_executable_cannot_be_recovered_fails_at_iac_running_nothing() {
     let h = harness();
@@ -364,7 +364,8 @@ async fn a_destroy_whose_bundle_executable_cannot_be_recovered_fails_at_iac_runn
         (Status::Failed, "iac")
     );
     assert!(error.message.contains("404 Not Found"), "{}", error.message);
-    assert!(!path.exists());
+    // never unlinked: only a verified download is renamed over it
+    assert_eq!(std::fs::read(&path).unwrap(), exe(A, "tampered"));
 
     // no executable ran, and nothing was destroyed
     assert_eq!(*h.iac.invoked.lock().unwrap(), Vec::<String>::new());
