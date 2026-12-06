@@ -59,6 +59,10 @@ pub enum What {
     /// The recovery found the execution of start `start` dead while it held
     /// the staging's lease; `holder` is its id.
     DeadHolder { start: u32, holder: String },
+    /// The recovery found start `start` lost: its launch began, and its
+    /// launcher died before anyone recorded an execution of it, none of
+    /// which lives. It is counted as a dead holder's start is.
+    LostStart { start: u32 },
     /// The record of the state lock that a dead execution of this staging
     /// held, or that an approver's `unlock` released, was deleted at the
     /// generation read.

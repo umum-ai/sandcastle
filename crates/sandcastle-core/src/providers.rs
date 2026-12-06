@@ -59,15 +59,33 @@ pub trait Executor: Send + Sync {
     /// Launches one execution of `name` for `seq` with the launch key `key`;
     /// returns its id once it is launched. An id names that execution alone:
     /// never a later one that reuses its resources (a process id, say).
+    ///
+    /// The launch begins when the executor durably marks `key` as begun,
+    /// before anything that may run the execution (the spawn). A launcher
+    /// that dies before the mark leaves a launch that never began (its start
+    /// is claimed again, uncounted); after it, the start is used, even if no
+    /// execution was ever spawned ([`Launch::Lost`]).
     async fn start(&self, name: &str, seq: u64, key: &str) -> Result<String>;
     /// Whether the execution (or the process of `serve` or `sandcastle
     /// reconcile`) `id` still lives, also one an earlier `serve` launched; one
     /// that ended or was killed does not.
     async fn alive(&self, id: &str) -> Result<bool>;
-    /// The id of the execution launched with `key`, alive or dead, if one
-    /// was launched: a launch whose launcher died before recording it is
-    /// found, and counted, by its key.
-    async fn launched(&self, key: &str) -> Result<Option<String>>;
+    /// What became of the launch `key`, asked once its launcher is dead: the
+    /// execution it launched, alive or dead, also one its launcher died
+    /// before recording; else whether the launch began.
+    async fn launched(&self, key: &str) -> Result<Launch>;
+}
+
+/// What became of a launch, by its key ([`Executor::launched`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Launch {
+    /// It never began: nothing marks it, and its start is not used.
+    NotBegun,
+    /// It began and no execution of it is known: none was spawned, or one
+    /// died before anyone recorded its id. Its start is used.
+    Lost,
+    /// The execution with this id, alive or dead.
+    Execution(String),
 }
 
 /// The record of the lock on a staging's IaC state, as its backend keeps

@@ -708,6 +708,79 @@ async fn wait_exits_non_zero_at_the_timeout_on_failed_and_on_superseded() {
 }
 
 #[tokio::test]
+async fn a_seq_whose_three_starts_were_lost_shows_failed_as_rest_does_and_an_update_runs_it_again()
+{
+    // each start's launcher and execution die before either records it
+    let mut h = Harness::new();
+    h.stop_after_launch(h.create("demo", json!({}))).await;
+    h.lose_launch("demo");
+    for _ in 0..2 {
+        h.stop_after_launch(sandcastle_server::reconcile(&h.ops))
+            .await;
+        h.lose_launch("demo");
+    }
+    sandcastle_server::reconcile(&h.ops).await;
+    let s = Stand::with(h).await;
+    s.login().await;
+
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(status, s.get("/stagings/demo").await);
+    assert_eq!(
+        (&status["seq"], &status["status"]),
+        (&json!(1), &json!("failed"))
+    );
+    assert_eq!(status["error"]["step"], "start");
+    let message = status["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("the execution of seq 1 crashed again and again: starts 1 to 3"),
+        "{message}"
+    );
+    let out = s.cli(&["wait", "demo"]).await;
+    assert_eq!(out.code, 1, "{out:?}");
+    let wait: Value = serde_yaml::from_str(&out.stdout).unwrap();
+    assert_eq!(
+        wait,
+        s.get("/stagings/demo/wait?seq=1&timeout_seconds=0").await
+    );
+    assert_eq!(wait["error"], status["error"]);
+    let list = s.cli(&["list"]).await.yaml();
+    assert_eq!(list, s.get("/stagings").await);
+    let listed = &list["stagings"][0];
+    assert_eq!(
+        (&listed["seq"], &listed["status"]),
+        (&json!(1), &json!("failed"))
+    );
+    let logs = s.cli(&["logs", "demo"]).await.yaml();
+    assert_eq!(logs, s.get("/stagings/demo/logs?seq=1").await);
+    let starts: Vec<String> = logs["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e["event"].as_str().unwrap() {
+            "execution_started" => Some(format!("start {}", e["start"])),
+            "lost_start" => Some(format!("lost {}", e["start"])),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            "start 1", "lost 1", "start 2", "lost 2", "start 3", "lost 3"
+        ]
+    );
+
+    let update = s.cli(&["create", "demo", "web=feature"]).await.yaml();
+    assert_eq!(update["seq"], 2);
+    let result = s.h.run("demo", 2).await;
+    assert_eq!(
+        result.status,
+        sandcastle_core::staging::Status::Ready,
+        "{:?}",
+        result.error
+    );
+}
+
+#[tokio::test]
 async fn each_refusal_prints_its_rest_code_and_message_on_standard_error() {
     let s = Stand::new().await;
     s.login().await;

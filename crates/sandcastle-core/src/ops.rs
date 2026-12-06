@@ -26,8 +26,8 @@ use crate::{
     process::ToolFailed,
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Documents, Executor, GitHub, IacRunner,
-        Images, Jobs, NoDocuments, Probe, Prober, Registry, Remnants, StackInputs, StackOutput,
-        StateBackend, StateLock, Took,
+        Images, Jobs, Launch as Launched, NoDocuments, Probe, Prober, Registry, Remnants,
+        StackInputs, StackOutput, StateBackend, StateLock, Took,
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     reclaim,
@@ -508,7 +508,20 @@ enum Found {
     /// The execution with this id died (also one that died before anyone
     /// recorded it): its start is used.
     Dead(String),
+    /// Its launch began and no execution of it is known (none was spawned,
+    /// or one died before anyone recorded its id): its start is used.
+    Lost,
     /// Never launched (its launcher died first): its start is not used.
+    Unlaunched,
+}
+
+/// How the lease of an ended execution ended: whether its start is used.
+enum Ended {
+    /// Its execution, with this id, died.
+    Dead(String),
+    /// Its launch began and nothing recorded an execution of it.
+    Lost,
+    /// Its launch never began: the same start is launched again.
     Unlaunched,
 }
 
@@ -1405,8 +1418,10 @@ impl Ops {
     /// without a holder is in flight while its launcher lives; once that
     /// one is dead, an execution found by its key is recorded while it
     /// lives and replaced as a dead holder once dead (its start logged
-    /// then, if no one did), and with none the start was never launched and
-    /// is claimed again. A dead holder is
+    /// then, if no one did). With none, a launch the executor marked as
+    /// begun is a lost start, counted and logged as a dead holder is; one
+    /// never begun is claimed again as the same start. A dead holder or a
+    /// lost start is
     /// replaced by the next start of the seq, the first when it counted an
     /// older seq; when the last start of a seq is dead the seq ends
     /// `failed`. A lease left on a terminal staging is cleared. A failed
@@ -1440,8 +1455,9 @@ impl Ops {
                         }
                         continue;
                     }
-                    Found::Dead(holder) => Some((lease, Some(holder))),
-                    Found::Unlaunched => Some((lease, None)),
+                    Found::Dead(holder) => Some((lease, Ended::Dead(holder))),
+                    Found::Lost => Some((lease, Ended::Lost)),
+                    Found::Unlaunched => Some((lease, Ended::Unlaunched)),
                 },
             };
             if journal.result.status.is_terminal() {
@@ -1463,16 +1479,26 @@ impl Ops {
             // before logging it) and its death are logged in its seq before
             // its lease is replaced: a pass that dies here leaves the lease,
             // the evidence, to the next one, which logs what is missing.
-            if let Some((lease, Some(holder))) = &ended {
-                events::started(store, name, lease.seq, lease.start, &lease.by, &at)?;
-                let what = What::DeadHolder {
-                    start: lease.start,
-                    holder: holder.clone(),
+            // A lost start is logged the same way: its start, then its end.
+            if let Some((lease, how)) = &ended {
+                let start = lease.start;
+                let what = match how {
+                    Ended::Dead(holder) => Some(What::DeadHolder {
+                        start,
+                        holder: holder.clone(),
+                    }),
+                    Ended::Lost => Some(What::LostStart { start }),
+                    Ended::Unlaunched => None,
                 };
-                events::once(store, name, lease.seq, what, &at)?;
+                if let Some(what) = what {
+                    events::started(store, name, lease.seq, start, &lease.by, &at)?;
+                    events::once(store, name, lease.seq, what, &at)?;
+                }
             }
             let start = match &ended {
-                Some((lease, dead)) if lease.seq == seq => lease.start + u32::from(dead.is_some()),
+                Some((lease, how)) if lease.seq == seq => {
+                    lease.start + u32::from(!matches!(how, Ended::Unlaunched))
+                }
                 _ => 1,
             };
             let found = match &ended {
@@ -1483,8 +1509,9 @@ impl Ops {
                         false => format!("start {} of seq {}", lease.start, lease.seq),
                     };
                     match holder {
-                        Some(holder) => format!("holder {holder} of {of} is dead"),
-                        None => format!("{of} was never launched"),
+                        Ended::Dead(holder) => format!("holder {holder} of {of} is dead"),
+                        Ended::Lost => format!("{of} was lost before anyone recorded it"),
+                        Ended::Unlaunched => format!("{of} was never launched"),
                     }
                 }
             };
@@ -1553,9 +1580,10 @@ impl Ops {
             )
         })?;
         Ok(match found {
-            None => Found::Unlaunched,
-            Some(id) if self.lives(&id).await? => Found::Unrecorded(id),
-            Some(id) => Found::Dead(id),
+            Launched::NotBegun => Found::Unlaunched,
+            Launched::Lost => Found::Lost,
+            Launched::Execution(id) if self.lives(&id).await? => Found::Unrecorded(id),
+            Launched::Execution(id) => Found::Dead(id),
         })
     }
 

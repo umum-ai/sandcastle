@@ -27,7 +27,7 @@ async fn pass(h: &Harness) {
 }
 
 /// The recovery's events of a seq's log, over MCP: `start <n>`, `dead <n>
-/// <holder>`, `released <lock> <generation> <holder>`.
+/// <holder>`, `lost <n>`, `released <lock> <generation> <holder>`.
 async fn recovery(h: &Harness, name: &str, seq: u64) -> Vec<String> {
     let logs = h.logs(name, seq).await.unwrap();
     logs["events"]
@@ -37,6 +37,7 @@ async fn recovery(h: &Harness, name: &str, seq: u64) -> Vec<String> {
         .filter_map(|e| match e["event"].as_str().unwrap() {
             "execution_started" => Some(format!("start {}", e["start"])),
             "dead_holder" => Some(format!("dead {} {}", e["start"], e["holder"])),
+            "lost_start" => Some(format!("lost {}", e["start"])),
             "lock_released" => Some(format!(
                 "released {} {} {}",
                 e["lock"], e["generation"], e["holder"]
@@ -430,6 +431,7 @@ async fn a_claim_whose_launcher_died_before_the_launch_is_launched_as_the_same_s
     h.restart();
     pass(&h).await;
     assert_eq!(starts(&h), 1);
+    assert_eq!(journal(&h, "demo")["lease"]["start"], 1);
     assert_eq!(recovery(&h, "demo", 1).await, ["start 1"]);
     assert_eq!(h.run("demo", 1).await.status, Status::Ready);
 }
@@ -444,8 +446,11 @@ async fn an_execution_its_dead_launcher_never_recorded_is_found_by_its_key_and_c
         _ = reached => {}
         r = h.create("demo", json!({})) => panic!("{r:?}"),
     }
+    let key = journal(&h, "demo")["lease"]["key"].clone();
     assert_eq!(journal(&h, "demo")["lease"]["holder"], Value::Null);
     h.restart();
+    // nor did the launch record it: the child is found by its key alone
+    h.executor.lose(key.as_str().unwrap());
     pass(&h).await;
     pass(&h).await;
     // alive: recorded, not doubled
@@ -459,6 +464,104 @@ async fn an_execution_its_dead_launcher_never_recorded_is_found_by_its_key_and_c
         ["start 1", "dead 1 \"exec-1\"", "start 2"]
     );
     assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+}
+
+#[tokio::test]
+async fn a_start_lost_with_its_launcher_is_counted_and_logged_and_the_next_start_launched() {
+    let mut h = Harness::new();
+    h.stop_after_launch(h.create("demo", json!({}))).await;
+    h.lose_launch("demo");
+    pass(&h).await;
+    assert_eq!(starts(&h), 2);
+    assert_eq!(journal(&h, "demo")["lease"]["start"], 2);
+    assert_eq!(
+        recovery(&h, "demo", 1).await,
+        ["start 1", "lost 1", "start 2"]
+    );
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+}
+
+/// Asserts that seq `seq` of `name` ended `failed` at `start` as a seq whose
+/// starts all died, on `get`, `wait`, `list` and `logs` (`log`, its recovery
+/// events).
+async fn failed_again_and_again(h: &Harness, name: &str, seq: u64, log: &[&str]) {
+    let get = block(h.get(name).await.unwrap());
+    let wait = block(h.wait(name, seq, 0).await.unwrap());
+    for result in [get, wait] {
+        assert_eq!((result.seq, result.status), (seq, Status::Failed));
+        let error = result.error.unwrap();
+        assert_eq!(error.step, "start");
+        assert_eq!(
+            error.message,
+            format!(
+                "the execution of seq {seq} crashed again and again: starts 1 to 3 all died \
+                 before it ended; a new command (an update or a destroy) runs it again"
+            )
+        );
+    }
+    let list = h.list().await.unwrap();
+    let listed = &list["stagings"][0];
+    assert_eq!(
+        (&listed["name"], &listed["seq"], &listed["status"]),
+        (&json!(name), &json!(seq), &json!("failed")),
+        "{list}"
+    );
+    assert_eq!(recovery(h, name, seq).await, log);
+    // no fourth start, also on later passes
+    let before = starts(h);
+    pass(h).await;
+    assert_eq!(starts(h), before);
+}
+
+#[tokio::test]
+async fn three_lost_starts_fail_the_seq_at_start_and_an_update_runs_it_again() {
+    let mut h = Harness::new();
+    h.stop_after_launch(h.create("demo", json!({}))).await;
+    h.lose_launch("demo");
+    for _ in 0..2 {
+        h.stop_after_launch(pass(&h)).await;
+        h.lose_launch("demo");
+    }
+    pass(&h).await;
+    assert_eq!(starts(&h), 3);
+    let log = [
+        "start 1", "lost 1", "start 2", "lost 2", "start 3", "lost 3",
+    ];
+    failed_again_and_again(&h, "demo", 1, &log).await;
+
+    let handle = h.create("demo", json!({"web": "feature"})).await.unwrap();
+    assert_eq!(handle["seq"], 2);
+    let result = h.run("demo", 2).await;
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    assert_eq!(recovery(&h, "demo", 2).await, ["start 1"]);
+}
+
+#[tokio::test]
+async fn lost_starts_and_dead_holders_count_together_and_a_destroy_runs_after_them() {
+    let mut h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    h.crash_at("after-lease", "demo", 1).await;
+    h.stop_after_launch(pass(&h)).await;
+    h.lose_launch("demo");
+    pass(&h).await;
+    h.crash_at("after-lease", "demo", 1).await;
+    pass(&h).await;
+    assert_eq!(starts(&h), 3);
+    let log = [
+        "start 1",
+        "dead 1 \"exec-1\"",
+        "start 2",
+        "lost 2",
+        "start 3",
+        "dead 3 \"exec-3\"",
+    ];
+    failed_again_and_again(&h, "demo", 1, &log).await;
+
+    let handle = h.destroy("demo").await.unwrap();
+    assert_eq!(handle["seq"], 2);
+    h.run("demo", 2).await;
+    let result = block(h.wait("demo", 2, 0).await.unwrap());
+    assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
 }
 
 /// Stops `create` of `name` once its execution is launched and before the

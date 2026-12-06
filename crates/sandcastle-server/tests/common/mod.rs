@@ -29,8 +29,8 @@ use sandcastle_core::{
     process::{Cmd, ToolFailed},
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Collected, Documents, Executor, GitHub,
-        IacRunner, Image, Images, JobRun, Jobs, Labelled, Logged, Probe, ProbeResponse, Prober,
-        Recorder, Registry, Remnants, Scan, StackOutput, StateBackend, StateLock, Took,
+        IacRunner, Image, Images, JobRun, Jobs, Labelled, Launch, Logged, Probe, ProbeResponse,
+        Prober, Recorder, Registry, Remnants, Scan, StackOutput, StateBackend, StateLock, Took,
     },
     staging::{Component, Outside, ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
@@ -685,7 +685,11 @@ pub type Hold = ((String, u64), oneshot::Receiver<Result<(), String>>);
 
 /// Records each start and gives it the id `exec-<n>`; an execution lives
 /// from its launch until the test ends or kills it (the harness ends it when
-/// its run returns), and is found by its launch key, alive or dead. The
+/// its run returns). Like `LocalExecutor`, a start marks its key as begun,
+/// spawns its child (found by its key while it lives) and records the
+/// child's id by its key (found alive or dead); a test that kills a launcher
+/// between those takes the record back ([`FakeExecutor::lose`]) and kills
+/// the child, each on its own. The
 /// processes of `serve` (`serve-<n>`) live in the same table. A start can be held: the start of `hold`'s name and seq
 /// is launched, signals `held` and returns only once the test sends on its
 /// channel (an `Err` kills it and fails the start).
@@ -694,7 +698,11 @@ pub struct FakeExecutor {
     pub starts: Mutex<Vec<(String, u64)>>,
     pub ids: Mutex<Vec<String>>,
     pub alive: Mutex<BTreeSet<String>>,
-    /// The execution launched with each key.
+    /// The keys whose launch began (the mark).
+    pub begun: Mutex<BTreeSet<String>>,
+    /// The child spawned with each key, found by it while it lives (its argv).
+    pub spawned: Mutex<BTreeMap<String, String>>,
+    /// The execution's id recorded by each key.
     pub keys: Mutex<BTreeMap<String, String>>,
     pub processes: Mutex<u32>,
     pub fail: Mutex<Option<String>>,
@@ -731,6 +739,12 @@ impl FakeExecutor {
         id
     }
 
+    /// The record of the launch `key` is lost, as when its launcher dies
+    /// before writing it: the mark and the child stay as they are.
+    pub fn lose(&self, key: &str) {
+        self.keys.lock().unwrap().remove(key);
+    }
+
     /// The execution ends or is killed: it lives no more.
     pub fn kill(&self, id: &str) {
         self.alive.lock().unwrap().remove(id);
@@ -760,6 +774,7 @@ impl FakeExecutor {
 #[async_trait]
 impl Executor for FakeExecutor {
     async fn start(&self, name: &str, seq: u64, key: &str) -> anyhow::Result<String> {
+        self.begun.lock().unwrap().insert(key.into());
         if let Some(message) = self.fail.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
@@ -770,6 +785,7 @@ impl Executor for FakeExecutor {
             ids.last().unwrap().clone()
         };
         self.alive.lock().unwrap().insert(id.clone());
+        self.spawned.lock().unwrap().insert(key.into(), id.clone());
         self.keys.lock().unwrap().insert(key.into(), id.clone());
         self.starts.lock().unwrap().push((name.into(), seq));
         let held = {
@@ -813,8 +829,16 @@ impl Executor for FakeExecutor {
         Ok(self.lives(id))
     }
 
-    async fn launched(&self, key: &str) -> anyhow::Result<Option<String>> {
-        Ok(self.keys.lock().unwrap().get(key).cloned())
+    async fn launched(&self, key: &str) -> anyhow::Result<Launch> {
+        if let Some(id) = self.keys.lock().unwrap().get(key) {
+            return Ok(Launch::Execution(id.clone()));
+        }
+        let child = self.spawned.lock().unwrap().get(key).cloned();
+        Ok(match child.filter(|id| self.lives(id)) {
+            Some(id) => Launch::Execution(id),
+            None if self.begun.lock().unwrap().contains(key) => Launch::Lost,
+            None => Launch::NotBegun,
+        })
     }
 }
 
@@ -3342,6 +3366,32 @@ impl Harness {
         }
         self.executor.kill(&id);
         id
+    }
+
+    /// Runs `launch` (a command's admission or a reconciler pass) until it
+    /// has launched an execution and before it records it, and stops it
+    /// there for good (`after-launch`).
+    pub async fn stop_after_launch<F: std::future::Future>(&self, launch: F) {
+        let reached = self.faults.arm("after-launch");
+        tokio::select! {
+            biased;
+            _ = reached => {}
+            _ = launch => panic!("the launch was recorded before after-launch"),
+        }
+    }
+
+    /// After [`Harness::stop_after_launch`]: its launcher (this `serve`) and
+    /// the execution it launched of `name` die before either records it, as
+    /// when `serve` is killed between the spawn and the rename of the launch
+    /// record: the launch's mark stays, its record and its child are gone.
+    pub fn lose_launch(&mut self, name: &str) {
+        let journal = &self.store.dump()[&format!("journal/{name}")];
+        let journal: Value = serde_json::from_slice(&journal.value).unwrap();
+        assert_eq!(journal["lease"]["holder"], Value::Null, "{journal}");
+        self.restart();
+        self.executor
+            .lose(journal["lease"]["key"].as_str().unwrap());
+        self.executor.kill(&self.executor.last(name));
     }
 
     /// The execution of the latest start of `name`, run as a task of its

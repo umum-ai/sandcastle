@@ -9,7 +9,7 @@ use sandcastle_core::{
     process::{Cmd, Launcher},
     providers::{
         Attempt, BuildRequest, Builder, Executor, Fetch, Image, Images, JobRun, Jobs, Labelled,
-        Logged, ProbeResponse, Prober, Remnants,
+        Launch, Logged, ProbeResponse, Prober, Remnants,
     },
 };
 
@@ -18,10 +18,14 @@ use crate::process;
 /// Starts `sandcastle converge` as a child process of `serve` (or of
 /// `sandcastle reconcile`), which it outlives; an execution's id is its
 /// process id with its start time ([`process::identity`]). Each launch is
-/// recorded under `<logs>/launches/<key>` with that id, so a launch is found
-/// by its key also once its execution is dead; its key is in its argv
-/// (`--launch`) too, where [`process::launched`] finds a live one launched
-/// just before its record was written.
+/// recorded under `<logs>/launches/<key>`: first, before the spawn, as an
+/// empty file synced to disk (the mark: the launch has begun, see
+/// [`Executor::start`]); after the spawn, the id is written to `<key>.tmp`
+/// and renamed over the mark. So a launch is found by its key also once its
+/// execution is dead; its key is in its argv (`--launch`) too, where
+/// [`process::launched`] finds a live one whose id is not on disk yet. A
+/// launcher killed anywhere between the mark and the rename, its child dead
+/// or never spawned, leaves the mark: the launch is lost and its start used.
 pub struct LocalExecutor {
     pub launcher: Arc<dyn Launcher>,
     /// The running binary (`std::env::current_exe()`): stack-down finds
@@ -52,15 +56,16 @@ impl LocalExecutor {
 #[async_trait]
 impl Executor for LocalExecutor {
     async fn start(&self, name: &str, seq: u64, key: &str) -> anyhow::Result<String> {
+        let launches = self.logs.join("launches");
+        std::fs::create_dir_all(&launches)?;
+        std::fs::File::create(launches.join(key))?.sync_all()?;
         let log = self.logs.join(format!("{name}-{seq}.log"));
         let id = self
             .launcher
             .spawn(&self.command(name, seq, key), &log)
             .await?;
-        let launches = self.logs.join("launches");
-        std::fs::create_dir_all(&launches)?;
         // Published whole by a rename: a launcher killed mid-write leaves
-        // only the `.tmp`, never a record without its id.
+        // the mark and a `.tmp`, never a record with part of an id.
         let tmp = launches.join(format!("{key}.tmp"));
         std::fs::write(&tmp, &id)?;
         std::fs::rename(&tmp, launches.join(key))?;
@@ -71,17 +76,19 @@ impl Executor for LocalExecutor {
         process::alive(id)
     }
 
-    async fn launched(&self, key: &str) -> anyhow::Result<Option<String>> {
-        // shortcut: a launcher killed between the spawn and this record,
-        // its execution dead too before anyone recorded it, leaves no trace:
-        // that start is not counted. A double fault in a window of a write.
-        match std::fs::read_to_string(self.logs.join("launches").join(key)) {
-            // A record that holds no execution id is none.
-            Ok(id) if process::alive(&id).is_ok() => Ok(Some(id)),
-            Ok(_) => process::launched(key),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => process::launched(key),
-            Err(e) => Err(e.into()),
-        }
+    async fn launched(&self, key: &str) -> anyhow::Result<Launch> {
+        let marked = match std::fs::read_to_string(self.logs.join("launches").join(key)) {
+            Ok(id) if process::alive(&id).is_ok() => return Ok(Launch::Execution(id)),
+            // The mark, its id not written over it yet.
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e.into()),
+        };
+        Ok(match process::launched(key)? {
+            Some(id) => Launch::Execution(id),
+            None if marked => Launch::Lost,
+            None => Launch::NotBegun,
+        })
     }
 }
 
@@ -755,15 +762,7 @@ mod tests {
         assert!(executor.alive(&id).await.unwrap());
         // the launch is recorded: found by its key, also once it is dead
         let found = executor.launched("demo.1.1.k").await.unwrap();
-        assert_eq!(found.as_ref(), Some(&id));
-        assert_eq!(executor.launched("demo.1.1.other").await.unwrap(), None);
-        // a publication cut short leaves its `.tmp` (or, written in place, an
-        // empty record): no malformed id, the launch is not found
-        let launches = logs.path().join("launches");
-        std::fs::write(launches.join("demo.1.2.k.tmp"), "").unwrap();
-        assert_eq!(executor.launched("demo.1.2.k").await.unwrap(), None);
-        std::fs::write(launches.join("demo.1.2.k"), "").unwrap();
-        assert_eq!(executor.launched("demo.1.2.k").await.unwrap(), None);
+        assert_eq!(found, Launch::Execution(id));
         let ways = ways.0.lock().unwrap();
         let ran: Vec<_> = ways.iter().map(|(w, p)| (*w, p.as_str())).collect();
         assert_eq!(
@@ -1226,5 +1225,106 @@ mod tests {
                 "demo.1.1.k"
             ]
         );
+    }
+
+    /// A launcher killed on entry to its spawn: it sees what a pass would
+    /// find of the launch then (the mark already on disk), and the spawn
+    /// never happens (it fails).
+    struct KilledAtSpawn {
+        logs: PathBuf,
+        seen: std::sync::Mutex<Option<Launch>>,
+    }
+
+    #[async_trait]
+    impl Launcher for KilledAtSpawn {
+        async fn run(&self, _: &Cmd) -> anyhow::Result<Output> {
+            unreachable!()
+        }
+        async fn spawn(&self, cmd: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
+            let key = cmd.args.last().unwrap();
+            let found = executor(Arc::new(Never), &self.logs).launched(key).await?;
+            *self.seen.lock().unwrap() = Some(found);
+            anyhow::bail!("the launcher was killed before the spawn")
+        }
+    }
+
+    fn executor(launcher: Arc<dyn Launcher>, logs: &std::path::Path) -> LocalExecutor {
+        LocalExecutor {
+            launcher,
+            exe: "/state/epic-a/bin/sandcastle".into(),
+            settings: "/state/epic-a/settings.yaml".into(),
+            logs: logs.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_launch_is_marked_before_its_spawn_and_costs_its_start_from_then_on() {
+        let logs = tempfile::tempdir().unwrap();
+        // nothing in `launches` for the key: killed before the mark
+        let never = executor(Arc::new(Never), logs.path());
+        assert_eq!(
+            never.launched("demo.1.1.k").await.unwrap(),
+            Launch::NotBegun
+        );
+        let killed = Arc::new(KilledAtSpawn {
+            logs: logs.path().into(),
+            seen: Default::default(),
+        });
+        let e = executor(killed.clone(), logs.path())
+            .start("demo", 1, "demo.1.1.k")
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("killed"), "{e}");
+        // the mark was on disk when the spawn began; with the spawn failed
+        // after it, the start is still used
+        assert_eq!(*killed.seen.lock().unwrap(), Some(Launch::Lost));
+        assert_eq!(never.launched("demo.1.1.k").await.unwrap(), Launch::Lost);
+        assert_eq!(
+            never.launched("demo.1.1.other").await.unwrap(),
+            Launch::NotBegun
+        );
+    }
+
+    #[tokio::test]
+    async fn a_launch_cut_short_after_its_spawn_is_its_live_child_or_lost() {
+        let logs = tempfile::tempdir().unwrap();
+        let launches = logs.path().join("launches");
+        std::fs::create_dir_all(&launches).unwrap();
+        let executor = executor(Arc::new(Never), logs.path());
+        // the windows after the spawn: the mark alone (killed before the
+        // id record), the mark and its `.tmp` (killed before the rename)
+        for tmp in [false, true] {
+            for child in ["live", "killed", "absent"] {
+                let key = format!("demo.1.{tmp}-{child}.{}", std::process::id());
+                std::fs::write(launches.join(&key), "").unwrap();
+                let mut spawned = (child != "absent").then(|| {
+                    std::process::Command::new("sh")
+                        .args(["-c", "read _", "sh", "--launch", &key])
+                        .stdin(std::process::Stdio::piped())
+                        .spawn()
+                        .unwrap()
+                });
+                let id = spawned.as_ref().map(|c| process::identity(c.id()).unwrap());
+                if tmp {
+                    let id = id.clone().unwrap_or_else(|| "4194304@1".into());
+                    std::fs::write(launches.join(format!("{key}.tmp")), id).unwrap();
+                }
+                if child == "killed" {
+                    let c = spawned.as_mut().unwrap();
+                    c.kill().unwrap();
+                    c.wait().unwrap();
+                }
+                let expected = match child {
+                    "live" => Launch::Execution(id.unwrap()),
+                    _ => Launch::Lost,
+                };
+                let found = executor.launched(&key).await.unwrap();
+                assert_eq!(found, expected, "{key}");
+                if let Some(mut c) = spawned.filter(|_| child == "live") {
+                    drop(c.stdin.take());
+                    c.wait().unwrap();
+                }
+            }
+        }
     }
 }
