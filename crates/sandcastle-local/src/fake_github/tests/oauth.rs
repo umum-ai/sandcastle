@@ -1,5 +1,7 @@
 //! The user authorization, `/user` and the clients' documents.
 
+use std::collections::HashMap;
+
 use super::*;
 
 #[tokio::test]

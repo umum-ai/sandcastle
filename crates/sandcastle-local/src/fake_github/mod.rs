@@ -130,7 +130,7 @@
 //! no index and no layer cache holds yet (demo/README.md).
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     fmt::Write as _,
     fs,
     path::{Path, PathBuf},
@@ -142,11 +142,24 @@ use axum::{
     Json, Router,
     extract::{Form, Path as UrlPath, Query, State},
     http::{StatusCode, header},
-    response::{Html, IntoResponse, Response},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use serde_json::json;
 use sha1::{Digest, Sha1};
+
+mod oauth;
+mod page;
+mod request;
+
+pub use oauth::{App, CODE_PREFIX, TOKEN_PREFIX};
+pub use page::escape;
+
+use oauth::{
+    Oauth, access_token, authorize_decision, authorize_page, demo_callback, random_hex, user,
+};
+use page::page;
+use request::{Params, Repo, RepoRef, base, not_found, presented};
 
 pub const DEFAULT_BRANCH: &str = "main";
 
@@ -645,37 +658,6 @@ fn commit_sha(full_name: &str, branch: &str, files: &BTreeMap<String, File>) -> 
     })
 }
 
-/// The GitHub App whose user authorization the fake serves: its client id
-/// and client secret.
-#[derive(Debug, Clone)]
-pub struct App {
-    pub client_id: String,
-    pub client_secret: String,
-}
-
-/// The prefix of the codes the user authorization issues, so a search can
-/// find one that leaked (GitHub's own codes have none).
-pub const CODE_PREFIX: &str = "fakecode_";
-/// The prefix of the user tokens it issues, GitHub's for a GitHub App's user
-/// token.
-pub const TOKEN_PREFIX: &str = "ghu_";
-
-/// The user authorization's state: the codes not redeemed yet and the user
-/// tokens issued, in memory.
-#[derive(Default)]
-struct Oauth {
-    app: Option<App>,
-    codes: Mutex<HashMap<String, Grant>>,
-    tokens: Mutex<HashMap<String, String>>,
-}
-
-/// What a code was issued for.
-struct Grant {
-    login: String,
-    redirect_uri: String,
-    challenge: Option<String>,
-}
-
 /// The path of the demo client's metadata document (its client id is its
 /// URL), and its `client_name`.
 pub const DEMO_DOCUMENT: &str = "/clients/demo.json";
@@ -865,287 +847,6 @@ pub fn router_with_app(
         .with_state(Arc::new(repos))
         .merge(oauth)
         .merge(comments)
-}
-
-async fn user(State(oauth): State<Arc<Oauth>>, headers: header::HeaderMap) -> Response {
-    let presented = presented(&headers);
-    let issued = oauth.tokens.lock().unwrap().get(presented).cloned();
-    let login = issued.or_else(|| {
-        let fixed = USERS.iter().find(|(_, token)| *token == presented);
-        fixed.map(|(login, _)| login.to_string())
-    });
-    match login.and_then(|login| Some((USERS.iter().position(|(l, _)| *l == login)? + 1, login))) {
-        Some((id, login)) => {
-            Json(json!({"login": login, "id": id, "type": "User"})).into_response()
-        }
-        None => (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"message": "Bad credentials"})),
-        )
-            .into_response(),
-    }
-}
-
-/// Escapes text for HTML, in content and in attribute values.
-#[must_use]
-pub fn escape(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&#39;"),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-fn page(status: StatusCode, title: &str, body: &str) -> Response {
-    let html = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body><h1>{title}</h1>{body}</body></html>"
-    );
-    (status, [(header::CACHE_CONTROL, "no-store")], Html(html)).into_response()
-}
-
-type Params = HashMap<String, String>;
-
-/// The App the request names, or the page GitHub shows for another.
-fn app_of<'a>(oauth: &'a Oauth, params: &Params) -> Result<&'a App, Response> {
-    oauth
-        .app
-        .as_ref()
-        .filter(|app| params.get("client_id") == Some(&app.client_id))
-        .ok_or_else(|| {
-            page(
-                StatusCode::NOT_FOUND,
-                "Not Found",
-                "<p>No such application.</p>",
-            )
-        })
-}
-
-/// The user authorization page: a demo account to sign in as, or cancel.
-async fn authorize_page(State(oauth): State<Arc<Oauth>>, Query(params): Query<Params>) -> Response {
-    let app = match app_of(&oauth, &params) {
-        Ok(app) => app,
-        Err(page) => return page,
-    };
-    // shortcut: any redirect_uri is taken, where GitHub takes only the App's
-    // callback URLs; check it once the fake knows the App's callback.
-    if params.get("redirect_uri").is_none_or(String::is_empty) {
-        return page(
-            StatusCode::BAD_REQUEST,
-            "Bad request",
-            "<p>redirect_uri is missing.</p>",
-        );
-    }
-    if params.contains_key("code_challenge")
-        && params.get("code_challenge_method").map(String::as_str) != Some("S256")
-    {
-        return page(
-            StatusCode::BAD_REQUEST,
-            "Bad request",
-            "<p>code_challenge_method must be S256.</p>",
-        );
-    }
-    let hidden = ["client_id", "redirect_uri", "state", "code_challenge"]
-        .iter()
-        .filter_map(|name| params.get(*name).map(|value| (name, value)))
-        .fold(String::new(), |mut out, (name, value)| {
-            let _ = write!(
-                out,
-                "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
-                escape(value)
-            );
-            out
-        });
-    let accounts = USERS.iter().fold(String::new(), |mut out, (login, _)| {
-        let _ = write!(
-            out,
-            "<button name=\"login\" value=\"{login}\">Sign in as {login}</button> "
-        );
-        out
-    });
-    let body = format!(
-        "<p>The GitHub App {} asks to know your account.</p><form method=\"post\" action=\"/login/oauth/authorize\">{hidden}{accounts}<button name=\"cancel\" value=\"1\">Cancel</button></form>",
-        escape(&app.client_id)
-    );
-    page(StatusCode::OK, "Authorize the GitHub App", &body)
-}
-
-/// The person's choice: back to `redirect_uri` with a code and the state, or
-/// with `access_denied`.
-async fn authorize_decision(
-    State(oauth): State<Arc<Oauth>>,
-    Form(params): Form<Params>,
-) -> Response {
-    if let Err(page) = app_of(&oauth, &params) {
-        return page;
-    }
-    let Some(redirect_uri) = params.get("redirect_uri") else {
-        return page(
-            StatusCode::BAD_REQUEST,
-            "Bad request",
-            "<p>redirect_uri is missing.</p>",
-        );
-    };
-    let Ok(mut back) = reqwest::Url::parse(redirect_uri) else {
-        return page(
-            StatusCode::BAD_REQUEST,
-            "Bad request",
-            "<p>redirect_uri is no URL.</p>",
-        );
-    };
-    let login = params
-        .get("login")
-        .filter(|l| USERS.iter().any(|(u, _)| u == *l));
-    match login {
-        Some(login) if !params.contains_key("cancel") => {
-            let code = format!("{CODE_PREFIX}{}", random_hex(20));
-            let grant = Grant {
-                login: login.clone(),
-                redirect_uri: redirect_uri.clone(),
-                challenge: params.get("code_challenge").cloned(),
-            };
-            oauth.codes.lock().unwrap().insert(code.clone(), grant);
-            back.query_pairs_mut().append_pair("code", &code);
-        }
-        _ => {
-            back.query_pairs_mut()
-                .append_pair("error", "access_denied")
-                .append_pair("error_description", "The user has denied your application access.")
-                .append_pair(
-                    "error_uri",
-                    "https://docs.github.com/apps/managing-oauth-apps/troubleshooting-authorization-request-errors/#access-denied",
-                );
-        }
-    }
-    if let Some(state) = params.get("state") {
-        back.query_pairs_mut().append_pair("state", state);
-    }
-    (StatusCode::FOUND, [(header::LOCATION, back.to_string())]).into_response()
-}
-
-/// `n` random hexadecimal digits.
-fn random_hex(n: usize) -> String {
-    let mut bytes = vec![0u8; n.div_ceil(2)];
-    getrandom::fill(&mut bytes).expect("the system's random source");
-    let hex = bytes.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    });
-    hex[..n].into()
-}
-
-/// Redeems a code once for a user token, checking the App's credentials,
-/// the `redirect_uri` the code was sent to and the PKCE verifier.
-async fn access_token(
-    State(oauth): State<Arc<Oauth>>,
-    headers: header::HeaderMap,
-    Form(params): Form<Params>,
-) -> Response {
-    let json = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("json"));
-    let answer = |fields: &[(&str, &str)]| {
-        if json {
-            let map: serde_json::Map<String, serde_json::Value> = fields
-                .iter()
-                .map(|(k, v)| (k.to_string(), json!(v)))
-                .collect();
-            Json(map).into_response()
-        } else {
-            let mut form = reqwest::Url::parse("http://x/").unwrap();
-            form.query_pairs_mut().extend_pairs(fields);
-            let body = form.query().unwrap_or_default().to_owned();
-            (
-                [(header::CONTENT_TYPE, "application/x-www-form-urlencoded")],
-                body,
-            )
-                .into_response()
-        }
-    };
-    let refuse = |error: &str, description: &str| {
-        answer(&[("error", error), ("error_description", description)])
-    };
-    let app_ok = oauth.app.as_ref().is_some_and(|app| {
-        params.get("client_id") == Some(&app.client_id)
-            && params.get("client_secret") == Some(&app.client_secret)
-    });
-    if !app_ok {
-        return refuse(
-            "incorrect_client_credentials",
-            "The client_id and/or client_secret passed are incorrect.",
-        );
-    }
-    // A code is redeemed once, whatever the outcome of its presentation.
-    let code = params.get("code").map(String::as_str).unwrap_or_default();
-    let Some(grant) = oauth.codes.lock().unwrap().remove(code) else {
-        return refuse(
-            "bad_verification_code",
-            "The code passed is incorrect or expired.",
-        );
-    };
-    if params
-        .get("redirect_uri")
-        .is_some_and(|r| *r != grant.redirect_uri)
-    {
-        return refuse(
-            "redirect_uri_mismatch",
-            "The redirect_uri MUST match the registered callback URL for this application.",
-        );
-    }
-    if let Some(challenge) = &grant.challenge {
-        let verifier = params.get("code_verifier").map(String::as_str);
-        if verifier.map(sandcastle_core::pkce::s256).as_ref() != Some(challenge) {
-            return refuse(
-                "bad_verification_code",
-                "The code passed is incorrect or expired.",
-            );
-        }
-    }
-    let token = format!("{TOKEN_PREFIX}{}", random_hex(36));
-    oauth
-        .tokens
-        .lock()
-        .unwrap()
-        .insert(token.clone(), grant.login);
-    answer(&[
-        ("access_token", &token),
-        ("token_type", "bearer"),
-        ("scope", ""),
-    ])
-}
-
-/// The stand's demo redirect page: what the authorization sent back.
-async fn demo_callback(Query(params): Query<Params>) -> Response {
-    let shown = |name: &str| escape(params.get(name).map_or("", String::as_str));
-    let body = if params.contains_key("error") {
-        format!(
-            "<p>error: <code id=\"error\">{}</code></p><p>error_description: <span id=\"error_description\">{}</span></p><p>state: <code id=\"state\">{}</code></p>",
-            shown("error"),
-            shown("error_description"),
-            shown("state")
-        )
-    } else {
-        format!(
-            "<p>code: <code id=\"code\">{}</code></p><p>state: <code id=\"state\">{}</code></p>",
-            shown("code"),
-            shown("state")
-        )
-    };
-    page(StatusCode::OK, "Sandcastle demo client", &body)
-}
-
-type Repo = UrlPath<(String, String)>;
-type RepoRef = UrlPath<(String, String, String)>;
-
-fn not_found(message: &str) -> Response {
-    (StatusCode::NOT_FOUND, Json(json!({"message": message}))).into_response()
 }
 
 fn no_commit(reference: &str) -> Response {
@@ -1427,24 +1128,6 @@ fn now() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     sandcastle_core::staging::rfc3339(std::time::Duration::from_secs(since.as_secs()))
-}
-
-/// The token of `Authorization: Bearer <token>` (or `token <token>`).
-fn presented(headers: &header::HeaderMap) -> &str {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| {
-            v.strip_prefix("Bearer ")
-                .or_else(|| v.strip_prefix("token "))
-        })
-        .unwrap_or_default()
-}
-
-/// The base URL of the fake as the request reached it (`Host`).
-fn base(headers: &header::HeaderMap) -> String {
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
-    format!("http://{}", host.unwrap_or("127.0.0.1"))
 }
 
 /// A demo account or the bot as GitHub shows a user.
