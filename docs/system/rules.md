@@ -17,6 +17,10 @@ session needs.
   clock.
 - A double does what the documentation of the real tool says, and nothing it
   does not.
+- No test's result depends on what an earlier run, a cache or another commit
+  left in `target/` (complete, partial or stale): what a test writes it
+  writes to a directory of its own process, never reused across runs
+  (decision 13).
 - What only the assembled product shows is walked on the stand (`stack-up`),
   never in `ci`.
 - A test of recovery stops an execution at a named fault-injection point and
@@ -34,7 +38,9 @@ session needs.
 
 - Rust edition 2024, `rust-version = "1.92"`; tools pinned in `mise.toml`.
   Docker and those tools are all a machine needs.
-- `ci` is clean: `cargo fmt --check`, clippy with `-D warnings`, the tests.
+- `ci` (`./scripts/ci.sh`) is clean: `cargo fmt --check`, clippy with
+  `-D warnings`, the tests. Its own result is the gate, not raw `cargo test`
+  or `cargo clippy`.
 - While you work, the tests run as `mise run test:unit -- <filter>` and
   `mise run test:acceptance -- <filter>`: they build what the gate builds.
   Any other selection (`cargo test -p`, other features, another profile) is
