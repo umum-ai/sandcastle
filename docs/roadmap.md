@@ -86,13 +86,14 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
     `awaiting_approval` with its `approval` block on every surface,
     approvers in `SANDCASTLE_APPROVERS`, `approve` over REST and the CLI
     (never MCP), the restart of waiting stagings on the same seq; the
-    stand's approver, `diff_url` page and stack change — built, QA pending.
+    stand's approver, `diff_url` page and stack change — passed QA (25/25),
+    issue #64.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
-  the architect runs it at merge (after 18: 459 tests, full CI in 41 s with a
+  the architect runs it at merge (after 20: 478 tests, full CI in 49 s with a
   warm build, budget 300 s).
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
@@ -109,31 +110,32 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of the overview's one table. A refusal carries no request
-  id. No surface takes a basis yet (25).
+  id. No surface takes a basis yet (26).
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
 - A double crash (launcher and child before either records the child) can
-  reuse a start number and escape the three-start count: milestone 24.
+  reuse a start number and escape the three-start count: milestone 25.
 - A local build dies with its execution; recovery rebuilds it.
 - A bundle records the IaC binary's name and version, not its checksum:
-  milestone 23 (§9.2).
+  milestone 24 (§9.2).
 - Trust (§11.1) covers the stack's own directory only (20), but the bundle
   still holds the stack repository's whole tree at the resolved commit, so
   a local module outside that directory (`../modules/…`) is applied
-  untrusted; only approved files entering a bundle, and local modules as
-  components, is 21. Services
-  have no `module` (21), the config is a local file of `serve`, not the
-  control repository's `config/current` (22). Without a basis the stack
+  untrusted, and a remote module source is fetched by `tofu init` unchecked;
+  the stack's local module closure and only approved files in a bundle is
+  21, remote modules 22. Services have no `module` (22), the config is a
+  local file of `serve`, not the control repository's `config/current`
+  (23). Without a basis the stack
   follows its default branch, and no surface names the stack's ref: on the
   stand only its fake GitHub can change what the stack is
   (`SANDCASTLE_STACK_CHANGE`). No revocation of trust, and a trust record
   is never removed. `diff_url` links the component's content at its
-  commit, not a diff against approved content (25). Approvals only over
-  REST and the CLI (by comment: 25). The trust records share the Store with
-  everything else; the app-only trust area is 27.
+  commit, not a diff against approved content (26). Approvals only over
+  REST and the CLI (by comment: 26). The trust records share the Store with
+  everything else; the app-only trust area is 28.
 - Trust (20), agents' choices, open to the owner: the component's digest is
   SHA-256 over JSON of its role and its files' paths (relative to the
   entry directory) and contents, not their exec bits; the approval id is
@@ -147,7 +149,14 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   `awaiting_approval`; the approvers' variable is read once at `serve`'s
   start; every reconciler pass also restarts a staging waiting on content
   now all trusted (an approval whose `serve` died between its trust
-  records and its restarts), naming the pass as its launcher.
+  records and its restarts), naming the pass as its launcher, before it
+  checks expiry (a staging past its TTL is restarted, then expired); an
+  approval id presented again once nothing waits on it is refused as
+  stale; the stand's lock file pins the Docker provider at 3.9.0.
+- QA (20): `stack-up` prints the approver's variables, not the approver's
+  login and approve command lines (those are in its header and the
+  overview); the stand's two-minute TTL makes an approval walk
+  time-sensitive.
 - A milestone that changes what every create goes through (trust does) makes
   every existing test and stand walk that creates a staging meet it: plan
   that churn into the milestone, it is not free.
@@ -176,7 +185,7 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   The CLI's `https` to an instance is unexercised (tests and the stand use
   plain `http` on loopback). When GitHub fails during the browser login,
   `login` fails as it should but the browser's loopback page gets an empty
-  answer: fix with the config work (22). Agents' choices, open to the
+  answer: fix with the config work (23). Agents' choices, open to the
   owner: loopback is
   an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
   the CLI uses no proxy; a stored token with a refresh token is renewed 60 s
@@ -195,24 +204,25 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 
 ## Ahead
 
-Forecast on 2026-12-06: about nine milestones (21 to 29), more if some split.
+Forecast on 2026-12-06: about ten milestones (21 to 30), more if some split.
 
-21. Local module closures and service modules as components (`module` per
-    service, `../svc/<name>` in the bundle); remote modules only from listed
-    repositories, pinned; only approved files in a bundle.
-22. The config in the control repository (`config/current`),
+21. The stack's local module closure in its component (digest, approval
+    view, escapes refused) and only the approved files in a bundle.
+22. Service modules as components (`module` per service, `../svc/<name>`
+    in the bundle); remote modules only from listed repositories, pinned.
+23. The config in the control repository (`config/current`),
     `approve-config`, offline `validate`; the login page on a GitHub failure.
-23. IaC binaries other than the shipped one, downloaded with checksum
+24. IaC binaries other than the shipped one, downloaded with checksum
     verification (§9.2).
-24. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
-25. GitHub App: comments (approvals by comment too), mirroring, basis
+25. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
+26. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links
     against approved content; real GitHub over TLS.
-26. MCP skills extension and the two skills.
-27. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
+27. MCP skills extension and the two skills.
+28. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
     `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
     remote build ending after its staging's removal must leave nothing
     behind.
-28. Long-lived infrastructure roots (§14).
-29. Release pipeline, documentation complete, the first `v*` release and
+29. Long-lived infrastructure roots (§14).
+30. Release pipeline, documentation complete, the first `v*` release and
     scenario 6. Open: the owner's go-ahead for the tag.
