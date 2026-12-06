@@ -21,8 +21,8 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   the execution and released in its terminal write), which reads the journal
   between steps and converges the newest seq; older ones end superseded.
   Different stagings converge in parallel, at most `limits.stagings` live.
-- Trust of the stack (PRD §11.1, §7.3 step 2). The stack is one
-  component, role `stack`: its entry directory (`stack.path` in
+- Trust of the stack and the services' modules (PRD §11.1, §7.3 step
+  2). The stack is one component, role `stack`: its entry directory (`stack.path` in
   `stack.repo` at the SHA resolved at admission) with its local module
   closure, every directory that a `module` call's local source (`./…`,
   `../…`, resolved against the calling directory) names in the entry
@@ -58,18 +58,50 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   a template sequence `${` or `%{`, in either syntax), or a `module` block
   outside an override file without one (saying so); and any other source
   (registry,
-  git, URL: remote modules are not supported yet). It is trusted when the
-  Store has
-  `trust/<digest>` (the component, the approval and its approver); no
-  shortcut by branch. Trust records outlive a restart of `serve`, and no
+  git, URL: `<file>: <block> has the source "<source>": remote modules
+  (registry, git, URL) are not supported yet; use a local source (./…,
+  ../…).`).
+  A service with `module: <path>` in the config has a component of its
+  own, role `service`: the directory `<path>` of the service's
+  repository at the commit the staging resolved for that service (the
+  default branch, or the override's ref) with its local module closure
+  in that repository, read and refused by the same rules, except that a
+  service's module is never a root module, so no test file of it is read
+  for calls (every file of its directories is still in its files). Its
+  digest is the same SHA-256 with the role `service` and the paths in the
+  service's repository: never the commit, so the same module content at
+  another ref is still trusted. A service's refusal names the service
+  and its repository first (`the service web (demo/web): …`), then the
+  file and the source, or the path: a module path that is absolute,
+  leaves the repository or names no directory of it; and before anything
+  is fetched, a module service whose name is not one normal path
+  component. The stack calls a service's module by the literal source
+  `../svc/<name>` in a file of its entry directory: that call is an edge
+  as written (reaching `service:<name>`), does not reach into the stack
+  repository (its own `svc/<name>/…` is not read, digested or bundled for
+  it), and fails at `trust`, naming the file and the source, when no
+  service of that name exists or that service has no `module`. Any other
+  spelling resolves as before (`./../svc/helper` is the stack
+  repository's own directory); a stack at the repository's root may make
+  that literal call although it leaves the repository, every other
+  source leaving it stays refused. The place `<parent of the stack's
+  path>/svc/<name>` of each module service is that service's alone: a
+  file of the stack's closure at or under it (or at `<parent>/svc`)
+  fails the seq at `trust` naming the file and the place. A component is
+  trusted when the Store has
+  `trust/<digest>` (the component, its role, the approval and its
+  approver); no shortcut by branch. Trust records outlive a restart of `serve`, and no
   sweep, removal or expiry deletes one. An execution of a create or update
-  fetches the stack before anything else (the bundle is made from that
-  fetch) and checks it: untrusted, it builds, applies and probes nothing
+  fetches the stack, then each module service in name order, before
+  anything else (the bundle is made from those fetches) and checks every
+  component: any untrusted, it builds, applies and probes nothing
   and ends the seq at `awaiting_approval`, releasing its lease in the same
   write; the block then carries `approval: {id, components: [{repo, path,
   directories: [{path, diff_url}]}]}` (else `approval: null`; `path` is
   the entry directory, `directories` every directory of the closure, the
-  entry directory included, sorted by path), the id 16 hex of the SHA-256 of
+  entry directory included, sorted by path, each in its own repository
+  at its own commit: the stack first, then the module services by name,
+  each untrusted one listed), the id 16 hex of the SHA-256 of
   the pending manifest (the untrusted components' digests), so stagings
   waiting on the same content share it, and `diff_url`
   `<github.web>/<owner>/<repo>/tree/<sha>/<path>` (each segment
@@ -84,7 +116,7 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   be destroyed, and a newer command supersedes it as it does a converging
   seq (`wait` on it then answers `superseded`), the newer seq checked
   again. An approval (REST and the CLI only, below) records trust of every
-  component of the manifest first, then turns every staging waiting on
+  component of the manifest, each with its role, first, then turns every staging waiting on
   components now all trusted back to converging on the same seq (event
   `trusted`) and launches its execution (`approval <id> by <login>`), so a
   new `wait` on that seq follows it to its end. An execution that wrote
@@ -220,10 +252,19 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
 - Every apply first writes its bundle to the Store under its incarnation
   (`bundles/<incarnation>/<digest>`, the incarnation encoded as every Store
   accepts), and replay and destroy look it up there
-  (PRD §9.4): exactly the files of the stack's approved component, at
-  their paths in the repository, and nothing else of the stack repository
-  (the apply runs in the entry directory of that tree, so a stack reading
-  a file outside its closure fails at the apply), the inputs (name, refs,
+  (PRD §9.4): exactly the files of the approved components and nothing
+  else of any repository: the stack's at their paths in its repository
+  (a stack at the repository's root under a directory `stack` of its
+  own, so that `../svc` stays in the bundle), each module service's at
+  their paths in its repository under `<area>/<name>/`, where `<area>` is
+  the first of `sandcastle-modules`, `sandcastle-modules-2`, … that no
+  stack file occupies, and the services' entry directories by name, from
+  which materialising the bundle makes `<parent of the stack's
+  directory>/svc/<name>` a relative directory link to that entry (OpenTofu
+  follows it, and resolves the module's own calls, `../shared` say, from
+  its target; links a repository holds are refused as before). The apply
+  runs in the stack's directory of that tree, so a stack reading a file
+  outside its closure fails at the apply. Also the inputs (name, refs,
   images by digest or ID, assets), the IaC environment of the apply and the
   IaC binary's name and version;
   identical content is one digest, stored once per incarnation. The journal references its
@@ -536,18 +577,33 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   contents, and names as a repository's default branch the one its file of
   default branches (`$SANDCASTLE_DATA_DIR/default-branches`, read at every
   request) names, else `main`. The demo stack (`stack/` of `demo/infra`)
-  calls the module `modules/notice` outside its directory, which serves a
-  page at the staging's `urls.notice` showing a text the module defines;
-  `README.md` is outside the closure. `SANDCASTLE_STACK_CHANGE` (a script,
-  given a ref of `demo/infra`, `stack-comment` by default, `main` to go
-  back) makes it `demo/infra`'s default branch, so the next create or
-  update resolves the stack to it: `stack-comment` (`main`'s stack with one
-  comment more: other content that tofu applies alike), `module-change`
-  (only the module's text), `outside-change` (only `README.md`: `main`'s
-  digest), `remote-module` (a `git::` module source: failed at `trust`),
-  `escaping-module` (`../../outside`: failed at `trust`) and `read-outside`
-  (an output reading `../README.md`: failed at the apply once approved);
-  `demo/README.md` walks each on MCP, REST and the CLI.
+  calls two modules outside its directory. `modules/notice` serves a page
+  at the staging's `urls.notice` showing a text the module defines;
+  `README.md` is outside the closure. The config gives the service `web`
+  (`demo/web`) `module: deploy`: the stack calls it as `../svc/web`, and it
+  serves a page at `urls.web_module` showing `The web module says: hello
+  from main.`, which the stack probes. On a fresh stand the first create
+  waits on one approval id listing two components, the stack then the
+  service's module (`demo/web`, path `deploy`). `SANDCASTLE_STACK_CHANGE`
+  (a script) takes `[<owner>/<repo>] [<ref>]`, in either order: a
+  repository (it has a `/`; `demo/infra` by default) and a ref
+  (`stack-comment` by default for `demo/infra`, required for any other
+  repository; `main` to go back). It makes the ref that repository's default
+  branch and keeps the other repositories' lines, so the next create or
+  update resolves it to it. `demo/infra`: `stack-comment` (`main`'s stack
+  with one comment more: other content that tofu applies alike),
+  `module-change` (only the module's text), `outside-change` (only
+  `README.md`: `main`'s digest), `remote-module` (a `git::` module source:
+  failed at `trust`), `escaping-module` (`../../outside`: failed at
+  `trust`) and `read-outside` (an output reading `../README.md`: failed at
+  the apply once approved). `demo/web`, as a default branch or an override:
+  `main`; `feature` (only code changed: the same module, so an override
+  `web=feature` is ready with no approval); `broken` (its probe fails);
+  `module-change` (only the module's text, `The web module says: changed by
+  module-change.`: an override waits on an approval listing only the
+  service's component at that ref's commit); `escaping-module` and
+  `remote-module` (failed at `trust`, naming the service). `demo/README.md`
+  walks each on MCP, REST and the CLI.
   Whether the stand is alive or `serve` is back up is judged without the
   printed token (it expires, and its account may be out of `allow`): a
   refused token never makes `stack-up` tear the stand down.
@@ -616,20 +672,23 @@ auth="Authorization: Bearer $SANDCASTLE_TOKEN"
 # create: {"name":"demo","seq":1,"request_id":"create-demo-1"}
 curl -sS -X POST "$SANDCASTLE_REST_URL/stagings" -H "$auth" \
   -H 'Idempotency-Key: create-demo-1' -d '{"name": "demo"}'
-# wait for seq 1: on a fresh stand the stack is untrusted, so at once
+# wait for seq 1: on a fresh stand the stack and web's module are untrusted, so at once
 # {"status":"awaiting_approval",…,"approval":{"id":"<16 hex>","components":
 #  [{"repo":"demo/infra","path":"stack","directories":[
 #    {"path":"modules/notice","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/modules/notice"},
-#    {"path":"stack","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/stack"}]}]},…}
+#    {"path":"stack","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/stack"}]},
+#   {"repo":"demo/web","path":"deploy","directories":[
+#    {"path":"deploy","diff_url":"http://127.0.0.1:<port>/demo/web/tree/<sha>/deploy"}]}]},…}
 curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
 id=…   # the approval's id
 curl -sS "<a diff_url>"                            # that directory's files at that commit
 # demo-agent is no approver: {"code":"not_approver",…} (403); nothing changes
 curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" -H "$auth"
-# the approver: {"id":…,"components":[…],"restarted":[{"name":"demo","seq":1}]}
+# the approver: {"id":…,"components":[…both…],"restarted":[{"name":"demo","seq":1}]}
 curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" \
   -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"
-# the same seq goes on: the result block once ready (status "ready", its urls)
+# the same seq goes on, within the stand's 2-minute TTL: the result block
+# once ready (status "ready", its urls, notice and web_module among them)
 curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
 # the id again, now that it ran: {"code":"unknown_approval",…} (404)
 curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" \
@@ -765,7 +824,10 @@ On the stand (`eval "$(EPIC_ID=… ./scripts/stack-up.sh)"`), each command
 through the printed `SANDCASTLE_CLI`. The printed `SANDCASTLE_TOKEN`
 overrides a stored token wherever it is exported, so the walk unsets it.
 The answers shown are those of a fresh stand, whose stack no approval
-has trusted yet: the first create waits for the approver.
+has trusted yet: the first create waits for the approver, on one id that
+lists two components (the stack, then web's module). Each approval below
+follows its wait at once: a waiting staging expires by the stand's 2-minute
+TTL.
 
 ```sh
 unset SANDCASTLE_TOKEN
@@ -779,17 +841,19 @@ printf %s "$SANDCASTLE_GITHUB_TOKEN_DENIED" | "$cli" login --github-token
 #   invalid_request: the subject_token names no account allowed on this instance  (exit 1)
 "$cli" create demo --request-id cli-demo-1
 #   name: demo / seq: 1 / request_id: cli-demo-1
-"$cli" wait demo                                   # at once: status: awaiting_approval, its approval (exit 1)
+"$cli" wait demo                                   # at once: status: awaiting_approval, its approval:
+#   two components, demo/infra (path stack) then demo/web (path deploy)  (exit 1)
 id="$("$cli" status demo | sed -n 's/^  id: //p')"  # the approval's id
-"$cli" list                                        # demo, awaiting_approval, the same approval
+"$cli" list                                        # demo, awaiting_approval, the same approval (both components)
 "$cli" approve "$id"                               # not_approver: …  (exit 1): demo-agent is no approver
 "$SANDCASTLE_APPROVER_LOGIN"                       # logged in to http://127.0.0.1:<port> (its own token directory)
-"$SANDCASTLE_APPROVER_CLI" approve "$id"           # id, components, restarted: [{name: demo, seq: 1}]
+"$SANDCASTLE_APPROVER_CLI" approve "$id"           # id, both components, restarted: [{name: demo, seq: 1}]
 "$cli" wait demo                                   # the same seq: status: ready, its urls; exit 0
 "$SANDCASTLE_APPROVER_CLI" approve "$id"           # unknown_approval: …  (exit 1): it ran
-"$cli" create other && "$cli" wait other           # the same stack, trusted now: ready; exit 0
+"$cli" create other && "$cli" wait other           # the same stack and module, trusted now: ready; exit 0
 "$cli" destroy other
-# the stack changed: the next update or create waits on a new id; the old one is refused
+# the stack changed (web's module not): the next update or create waits on a new id,
+# listing the stack alone; the old one is refused
 "$SANDCASTLE_STACK_CHANGE"                         # demo/infra's default branch is stack-comment
 "$cli" create demo web=feature && "$cli" wait demo # seq 2, awaiting_approval, another id (exit 1)
 "$SANDCASTLE_APPROVER_CLI" approve "$id"           # unknown_approval: …  (exit 1)
@@ -881,38 +945,82 @@ sed -i 's/"expires_at":[0-9]*/"expires_at":0/; s/,"refresh_token":"[^"]*"//' "$t
 Each case of the trust section, on a fresh stand (`demo/README.md` has the
 whole walk). The block is the same on every surface: the CLI's `status`,
 REST's `GET /v1/stagings/{name}` and MCP's `get_staging`; approvals are
-REST's and the CLI's.
+REST's and the CLI's. A pending approval is approved within the stand's
+2-minute TTL, so each approve follows its wait.
 
 ```sh
 cli="$SANDCASTLE_CLI"; auth="Authorization: Bearer $SANDCASTLE_TOKEN"
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
 digest() { "$cli" logs "$1" --seq "$2" | sed -n 's/^ *bundle: //p'; }  # apply_bundle, destroy_bundle
 "$SANDCASTLE_APPROVER_LOGIN"
-"$cli" create demo && "$cli" wait demo     # awaiting_approval: one component, path stack,
-#   directories [{path: modules/notice, diff_url: …/tree/<sha>/modules/notice}, {path: stack, …}]
+"$cli" create demo && "$cli" wait demo     # awaiting_approval: two components, the stack then web's module:
+#   {repo: demo/infra, path: stack, directories: [{path: modules/notice, diff_url: …/tree/<sha>/modules/notice},
+#                                                 {path: stack, …}]},
+#   {repo: demo/web, path: deploy, directories: [{path: deploy, diff_url: …/demo/web/tree/<sha>/deploy}]}
 curl -sS "$SANDCASTLE_REST_URL/stagings/demo" -H "$auth"   # the same block (MCP: get_staging)
 "$SANDCASTLE_APPROVER_CLI" approve "$(id demo)" && "$cli" wait demo   # seq 1: ready
-"$SANDCASTLE_STACK_CHANGE" module-change   # only the module's text
+"$SANDCASTLE_STACK_CHANGE" module-change   # only the module's text (demo/infra)
 "$cli" create demo && "$cli" wait demo     # seq 2: awaiting_approval, modules/notice at the new commit
 "$SANDCASTLE_APPROVER_CLI" approve "$(id demo)" && "$cli" wait demo   # seq 2: ready
 curl -sS "$("$cli" status demo | sed -n 's/^  notice: //p')"   # … changed by module-change.
 "$SANDCASTLE_STACK_CHANGE" outside-change  # only README.md
 "$cli" create demo && "$cli" wait demo     # seq 3: ready, approval: null
 "$SANDCASTLE_STACK_CHANGE" remote-module   # (escaping-module alike): fails at trust,
-"$cli" create demo && "$cli" wait demo     # naming the file and the source (exit 1)
+"$cli" create demo && "$cli" wait demo     # naming the file and the source (exit 1):
+#   stack/remote.tf: module "remote" has the source "git::https://github.com/demo/modules.git//notice?ref=v1":
+#   remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…).
 "$SANDCASTLE_STACK_CHANGE" read-outside
 "$cli" create other && "$cli" wait other   # awaiting_approval
 "$SANDCASTLE_APPROVER_CLI" approve "$(id other)"; "$cli" wait other   # failed at apply:
 "$cli" logs other                          # no file exists at "../README.md"
+"$cli" destroy other
 # the files of a stored bundle (bundles/<name>-<seq of its create>/<digest>)
 grep -o '"path":"[^"]*","exec"' "$SANDCASTLE_DATA_DIR/data/store/bundles/demo-1/$(digest demo 3)" | cut -d'"' -f4
-#   modules/notice/main.tf, stack/.terraform.lock.hcl, stack/main.tf: nothing else
-# the default branch elsewhere, a destroy runs from the bundle its apply recorded
+#   modules/notice/main.tf, sandcastle-modules/web/deploy/main.tf,
+#   stack/.terraform.lock.hcl, stack/main.tf: nothing else (materialised, svc/web
+#   beside stack/ is a link to sandcastle-modules/web/deploy)
+```
+
+Destroy, expiry and the replay of a dead apply run from the stored bundle
+and fetch nothing from GitHub. Right after the walk above (`demo`'s
+last create is not 2 minutes old), the service's default branch moved
+and the fake GitHub stopped, a destroy ends `destroyed` and its
+`destroy_bundle` digest is the last apply's; so is an expiry's.
+
+```sh
+"$SANDCASTLE_STACK_CHANGE" demo/web module-change   # web's default branch moved
+"$SANDCASTLE_GITHUB_STOP"
 "$cli" destroy demo && "$cli" wait demo    # seq 5: destroyed
-[ "$(digest demo 5)" = "$(digest demo 3)" ] && echo same   # same
-# expiry alike: a staging left past limits.ttl (2m) is destroyed by a pass;
+[ "$(digest demo 5)" = "$(digest demo 3)" ] && echo same   # same: destroy_bundle = the last apply_bundle
+"$SANDCASTLE_GITHUB_START"
+# expiry alike: a staging left past limits.ttl (2m) is destroyed by the next pass (every 30s);
 # `digest <name> <its expiry's seq>` names its last apply's digest
-"$SANDCASTLE_STACK_CHANGE" main
+"$SANDCASTLE_STACK_CHANGE" demo/web main; "$SANDCASTLE_STACK_CHANGE" main
+"$cli" create gone && "$cli" wait gone     # ready: all trusted already
+"$SANDCASTLE_STACK_CHANGE" demo/web module-change
+"$SANDCASTLE_GITHUB_STOP"
+sleep 180; "$cli" wait gone --seq 2        # destroyed, by the expiry
+[ "$(digest gone 2)" = "$(digest gone 1)" ] && echo same   # same
+"$SANDCASTLE_GITHUB_START"
+"$SANDCASTLE_STACK_CHANGE" demo/web main
+```
+
+The service's module, on another staging, the stack at `main`: its
+component is read at the commit of the ref the staging resolved for `web`,
+and its digest never names the commit.
+
+```sh
+"$cli" create svc web=feature && "$cli" wait svc   # only code changed: ready, approval: null
+"$cli" create svc web=module-change && "$cli" wait svc   # seq 2: awaiting_approval, one component:
+#   {repo: demo/web, path: deploy, directories: [{path: deploy, diff_url: …/demo/web/tree/<sha>/deploy}]}
+"$SANDCASTLE_APPROVER_CLI" approve "$(id svc)" && "$cli" wait svc   # seq 2: ready
+curl -sS "$("$cli" status svc | sed -n 's/^  web_module: //p')"   # … changed by module-change.
+"$cli" create svc web=escaping-module && "$cli" wait svc   # failed at trust (exit 1):
+#   the service web (demo/web): deploy/escaping.tf: module "outside" has the source "../../outside", which leaves the repository
+"$cli" create svc web=remote-module && "$cli" wait svc     # failed at trust (exit 1):
+#   the service web (demo/web): deploy/remote.tf: module "remote" has the source "git::https://github.com/demo/modules.git//page?ref=v1":
+#   remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…).
+"$cli" destroy svc
 ```
 
 ## The link password

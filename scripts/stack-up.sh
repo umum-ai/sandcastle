@@ -93,16 +93,28 @@
 #   approval.id shows it:
 #     "$SANDCASTLE_APPROVER_LOGIN"
 #     "$SANDCASTLE_APPROVER_CLI" approve <id>
-#   SANDCASTLE_STACK_CHANGE (the path of a script, run as copied, with a ref
-#   of demo/infra, stack-comment by default: makes it demo/infra's default
-#   branch in the fake GitHub, so the next create or update resolves the
-#   stack to it; stack-comment's stack is main's with one comment more, a
+#   SANDCASTLE_STACK_CHANGE (the path of a script, run as copied, with
+#   [<owner>/<repo>] [<ref>] in either order: a repository, the argument with
+#   a /, demo/infra by default, and a ref, stack-comment by default for
+#   demo/infra and required for any other repository: makes it that
+#   repository's default branch in the fake GitHub, keeping the other
+#   repositories' lines, so the next create or update resolves it to it. For
+#   demo/infra, stack-comment's stack is main's with one comment more, a
 #   change of content that does not change what tofu does; module-change
 #   changes only the module the stack calls (modules/notice), outside-change
 #   only a file outside the stack's closure, remote-module and
 #   escaping-module call a module the stack's trust refuses, read-outside
-#   reads a file outside the closure (demo/README.md); `main` switches
-#   back; it holds through restarts of the fake GitHub)
+#   reads a file outside the closure. For demo/web, whose deploy/ is the
+#   module of the service web (a component of its own, called by the stack as
+#   ../svc/web, its page at urls.web_module): main, feature (only code
+#   changed: no approval), broken (its probe fails), module-change (only the
+#   module's text: an approval of that component alone), escaping-module and
+#   remote-module (failed at trust). `main` switches back, e.g.
+#   "$SANDCASTLE_STACK_CHANGE" demo/web main; it holds through restarts of
+#   the fake GitHub; demo/README.md walks them)
+#   On a fresh stand the first create waits on one approval id listing two
+#   components: the stack (demo/infra, stack) then web's module (demo/web,
+#   deploy); a pending approval is approved within the 2-minute TTL.
 # A component's diff_url, <SANDCASTLE_GITHUB_URL>/<owner>/<repo>/tree/<sha>/<path>,
 # answers with a page listing the files of that directory at that commit,
 # each with its contents.

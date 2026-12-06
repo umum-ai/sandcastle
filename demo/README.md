@@ -27,7 +27,9 @@ Docker provider the stack's lock file (`stack/.terraform.lock.hcl`) pins. The
 stack's component is both directories, its local module closure: its digest
 covers their files and the call, its approval block names both, and the
 bundle an apply stores holds their files only. `README.md` at the
-repository's root is outside the closure.
+repository's root is outside the closure. The stack also calls the module of
+the service `web` (below), `source = "../svc/web"`; it is a component of its
+own.
 
 | ref of `demo/infra` | what it is | the next create or update |
 |---|---|---|
@@ -35,21 +37,48 @@ repository's root is outside the closure.
 | `stack-comment` | `main`'s stack with one comment more | waits on another id; approved, the same apply |
 | `module-change` | only the module's text changes (`modules/notice/main.tf`) | waits, naming `modules/notice` at the new commit; approved, `urls.notice` shows `The notice module says: changed by module-change.` |
 | `outside-change` | only `README.md` changes, outside the closure | `main`'s digest: no wait once `main` is approved (`approval: null`) |
-| `remote-module` | `stack/remote.tf` calls `git::https://github.com/demo/modules.git//notice?ref=v1` | fails at the step `trust`: `stack/remote.tf: module "remote" has the source "git::…": remote modules (registry, git, URL) are not supported yet; …`; nothing is built or applied |
+| `remote-module` | `stack/remote.tf` calls `git::https://github.com/demo/modules.git//notice?ref=v1` | fails at the step `trust`: `stack/remote.tf: module "remote" has the source "git::https://github.com/demo/modules.git//notice?ref=v1": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…).`; nothing is built or applied |
 | `escaping-module` | `stack/escaping.tf` calls `../../outside` | fails at the step `trust`: `stack/escaping.tf: module "escaping" has the source "../../outside", which leaves the repository` |
 | `read-outside` | `stack/readme.tf` outputs `file("../README.md")` | waits (other content); approved, the same seq fails at the step `apply`: `no file exists at "../README.md"` (the bundle does not hold it) |
 
-`"$SANDCASTLE_STACK_CHANGE" <ref>` makes `<ref>` the default branch of
-`demo/infra` in the fake GitHub (`stack-comment` with no argument,
-`"$SANDCASTLE_STACK_CHANGE" main` goes back), so the next create or update
-resolves the stack to it.
+`"$SANDCASTLE_STACK_CHANGE" [<owner>/<repo>] [<ref>]` (either order) makes
+`<ref>` the default branch of that repository in the fake GitHub, so the next
+create or update resolves it to it, and keeps the other repositories' lines.
+The repository is the argument with a `/` (`demo/infra` by default); the ref
+is `stack-comment` by default for `demo/infra` and required for any other
+repository. `"$SANDCASTLE_STACK_CHANGE" main` puts `demo/infra` back,
+`"$SANDCASTLE_STACK_CHANGE" demo/web main` puts `demo/web` back.
 
 No stack content is trusted on a fresh stand: the first create waits at
-`awaiting_approval` until the approver approves its `approval.id`
+`awaiting_approval` until the approver approves its `approval.id`, one id
+that lists two components, the stack (`demo/infra`, path `stack`) then the
+service's module (`demo/web`, path `deploy`)
 (`"$SANDCASTLE_APPROVER_LOGIN"` once, then `"$SANDCASTLE_APPROVER_CLI"
-approve <id>`). Each stack's content is approved once; trust stays across
+approve <id>`). Each component's content is approved once; trust stays across
 restarts of `serve` and `stack-up` (it lives in the Store of the data
-directory), until `stack-down` removes the stand.
+directory), until `stack-down` removes the stand. A pending approval is
+approved within the stand's 2-minute TTL (`limits.ttl`), so every walk below
+approves right after its wait.
+
+## The service module: `demo/web`
+
+The config gives `web` (repository `demo/web`) `module: deploy`. That
+directory (`deploy/main.tf`) serves a page at the staging's `urls.web_module`
+showing `The web module says: hello from main.`; the stack calls it as
+`module "web_module" { source = "../svc/web" … }` and probes its text. The
+module is a component of its own (role `service`), read at the commit the
+staging resolved for `web`: the default branch, or the override's ref. Its
+digest covers its role, paths, contents and edges, never the commit, so the
+same module at another ref is trusted already.
+
+| ref of `demo/web` | what it is | `web=<ref>` on a staging whose stack and module are trusted |
+|---|---|---|
+| `main` | the default branch | ready |
+| `feature` | only code changed (the greeting): the same module | ready, `approval: null` |
+| `broken` | its page never shows its SHA (main's module) | fails at the step `probe` |
+| `module-change` | only the module's text changes (`The web module says: changed by module-change.`) | waits with an approval listing only the service's component (`demo/web`, `deploy`) at that commit; approved, the same seq is ready and `urls.web_module` shows the changed text |
+| `escaping-module` | `deploy/escaping.tf` calls `../../outside` | fails at the step `trust`: `the service web (demo/web): deploy/escaping.tf: module "outside" has the source "../../outside", which leaves the repository` |
+| `remote-module` | `deploy/remote.tf` calls `git::https://github.com/demo/modules.git//page?ref=v1` | fails at the step `trust`: `the service web (demo/web): deploy/remote.tf: module "remote" has the source "git::https://github.com/demo/modules.git//page?ref=v1": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…).` |
 
 ### Each case on MCP, REST and the CLI
 
@@ -65,19 +94,22 @@ cli="$SANDCASTLE_CLI"; auth="Authorization: Bearer $SANDCASTLE_TOKEN"
 block() { curl -sS "$SANDCASTLE_REST_URL/stagings/$1" -H "$auth"; }   # REST
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
 "$SANDCASTLE_APPROVER_LOGIN"
-# main, on a fresh stand: waits; its one component names both directories
+# main, on a fresh stand: waits; two components, the stack (both its directories) then web's module
 "$cli" create demo && "$cli" wait demo     # status: awaiting_approval (exit 1)
 "$cli" status demo
 #   approval: {id: …, components: [{repo: demo/infra, path: stack, directories:
 #     [{path: modules/notice, diff_url: <github>/demo/infra/tree/<sha>/modules/notice},
-#      {path: stack, diff_url: <github>/demo/infra/tree/<sha>/stack}]}]}
+#      {path: stack, diff_url: <github>/demo/infra/tree/<sha>/stack}]},
+#     {repo: demo/web, path: deploy, directories:
+#     [{path: deploy, diff_url: <github>/demo/web/tree/<sha>/deploy}]}]}
 block demo                                 # the same block as JSON (MCP: get_staging)
 curl -sS "<a diff_url>"                    # that directory's files at that commit
 "$SANDCASTLE_APPROVER_CLI" approve "$(id demo)" && "$cli" wait demo   # restarted, the same seq: ready
 curl -sS "$("$cli" status demo | sed -n 's/^  notice: //p')"   # <p>The notice module says: hello from main.</p>
+curl -sS "$("$cli" status demo | sed -n 's/^  web_module: //p')" # <p>The web module says: hello from main.</p>
 # a change inside the module: waits naming modules/notice at the new commit
 "$SANDCASTLE_STACK_CHANGE" module-change
-"$cli" create demo web=feature && "$cli" wait demo   # seq 2: awaiting_approval (exit 1)
+"$cli" create demo web=feature && "$cli" wait demo   # seq 2: awaiting_approval, the stack alone (exit 1)
 "$SANDCASTLE_APPROVER_CLI" approve "$(id demo)" && "$cli" wait demo   # seq 2: ready
 curl -sS "$("$cli" status demo | sed -n 's/^  notice: //p')"   # … changed by module-change.
 # a change outside the closure: no wait
@@ -102,34 +134,74 @@ curl -sS "$("$cli" status demo | sed -n 's/^  notice: //p')"   # … changed by 
 A bundle is `bundles/<name>-<n>/<digest>` in the stand's Store
 (`$SANDCASTLE_DATA_DIR/data/store/`), where `<n>` is the seq of the create
 that began the staging; an apply's `apply_bundle` event names its digest. Its
-files are listed with their paths in the repository: the stack's and the
-module's directories, nothing else.
+files are listed with their paths in the repository: the stack's and its
+module's directories, and each module service's under
+`sandcastle-modules/<name>/`, nothing else. Materialising the bundle makes
+`svc/web`, beside the stack's directory, a directory link to
+`sandcastle-modules/web/deploy` (the link is made from the bundle's own
+`modules` field, not stored as a file).
 
 ```sh
 digest() { "$cli" logs "$1" --seq "$2" | sed -n 's/^ *bundle: //p'; }   # the digests a seq's events name
 d="$(digest demo 2)"                       # seq 2 applied it (apply_bundle)
 grep -o '"path":"[^"]*","exec"' "$SANDCASTLE_DATA_DIR/data/store/bundles/demo-1/$d" | cut -d'"' -f4
-#   modules/notice/main.tf / stack/.terraform.lock.hcl / stack/main.tf
+#   modules/notice/main.tf / sandcastle-modules/web/deploy/main.tf /
+#   stack/.terraform.lock.hcl / stack/main.tf
 ```
 
 Destroy and TTL expiry run from the stored bundle and fetch nothing from
-GitHub, so they work with the stack repository's default branch switched
-elsewhere. Their `destroy_bundle` events name the digest they ran from: the
-one the apply recorded.
+GitHub (run this right after the walk above, while `demo`'s last create is
+younger than the 2-minute TTL), so they work with a default branch switched elsewhere, the stack's or
+a service's, and with the fake GitHub stopped. Their `destroy_bundle` events
+name the digest they ran from: the one the apply recorded.
 
 ```sh
 digest demo 3                              # the last apply's (seq 3, outside-change)
 "$SANDCASTLE_STACK_CHANGE" remote-module   # the default branch elsewhere
 "$cli" destroy demo && "$cli" wait demo    # seq 6: destroyed
 digest demo 6                              # destroy_bundle: the same digest
+# the service's branch moved and GitHub stopped, a destroy still runs from the bundle
+"$SANDCASTLE_STACK_CHANGE" main
+"$cli" create demo && "$cli" wait demo     # ready: all trusted already
+digest demo 7                              # apply_bundle
+"$SANDCASTLE_STACK_CHANGE" demo/web module-change
+"$SANDCASTLE_GITHUB_STOP"
+"$cli" destroy demo && "$cli" wait demo    # seq 8: destroyed
+digest demo 8                              # destroy_bundle: seq 7's digest
+"$SANDCASTLE_GITHUB_START"
+"$SANDCASTLE_STACK_CHANGE" demo/web main
 # expiry: a staging left past limits.ttl (2m on the stand) is destroyed by
 # a reconciler pass (every 30s), the same way
-"$SANDCASTLE_STACK_CHANGE" main
 "$cli" create gone && "$cli" wait gone && digest gone 1
 "$SANDCASTLE_STACK_CHANGE" remote-module
+"$SANDCASTLE_STACK_CHANGE" demo/web module-change
+"$SANDCASTLE_GITHUB_STOP"
 sleep 180; "$cli" wait gone --seq 2        # destroyed, by the expiry
 digest gone 2                              # destroy_bundle: seq 1's digest
+"$SANDCASTLE_GITHUB_START"
 "$SANDCASTLE_STACK_CHANGE" main
+"$SANDCASTLE_STACK_CHANGE" demo/web main
+```
+
+### The service's module on the CLI
+
+The stack at `main`, its module and web's trusted: the refs of `demo/web` as
+overrides, on a staging of their own.
+
+```sh
+# only code changed: the same module, no wait
+"$cli" create svc web=feature && "$cli" wait svc   # seq 1: ready, approval: null
+# only the module's text: waits, listing the service's component alone
+"$cli" create svc web=module-change && "$cli" wait svc   # seq 2: awaiting_approval (exit 1)
+"$cli" status svc
+#   approval: {id: …, components: [{repo: demo/web, path: deploy, directories:
+#     [{path: deploy, diff_url: <github>/demo/web/tree/<sha>/deploy}]}]}
+"$SANDCASTLE_APPROVER_CLI" approve "$(id svc)" && "$cli" wait svc   # the same seq: ready
+curl -sS "$("$cli" status svc | sed -n 's/^  web_module: //p')"     # <p>The web module says: changed by module-change.</p>
+# an escaping and a remote module source: failed at trust, naming the service
+"$cli" create svc web=escaping-module && "$cli" wait svc   # failed, error.step: trust, its message (exit 1)
+"$cli" create svc web=remote-module && "$cli" wait svc     # failed at trust (exit 1)
+"$cli" destroy svc
 ```
 
 ## The asset service: `demo/site`

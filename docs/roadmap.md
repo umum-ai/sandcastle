@@ -176,6 +176,21 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   first call (breadth first) that reached its directory; module
   directories' own test files are not read. The stand's notice module
   serves its page with the stack's busybox image (passed in as a variable).
+- Service modules (22), agents' choices, open to the owner: the stack's
+  edge of `../svc/<name>` reaches `service:<name>` in its digest; a
+  service's component lists its `path` as the module path normalized
+  (`./deploy/` is `deploy`); a module service's name must be one path
+  component without `/` or `\`, `.` or `..`, checked at `trust` (not when
+  the config is read); a file of the stack's closure at
+  `<parent>/svc` itself is refused as well as one at or under
+  `<parent>/svc/<name>`; the trust check fetches each module service's
+  repository on its own (the build fetches it again); the bundle keeps
+  the modules under the first free of `sandcastle-modules`,
+  `sandcastle-modules-2`, … and a stack at the root under `stack/`; the
+  link is relative; the stand's module service is `web` (`deploy/`,
+  `urls.web_module`), its code-only ref `feature`; `stack-change` takes
+  its repository and ref in either order, and moves the line it rewrites
+  to the end of the file.
 - QA (20, 21): `stack-up` prints the approver's variables, not the
   approver's login and approve command lines (those are in its header and
   the overview). The stand's two-minute TTL can expire a staging while it
