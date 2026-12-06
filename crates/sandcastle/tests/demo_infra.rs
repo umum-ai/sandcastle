@@ -23,7 +23,7 @@ use sandcastle_core::{
 };
 use serde_json::json;
 
-use handler::{FAKE, create, refused, stack_change, stand_harness};
+use handler::{FAKE, approve_variant, as_approver, create, refused, stack_change, stand_harness};
 
 fn closure_of(r: &str) -> anyhow::Result<Closure> {
     stand::stack(&stand::config(), &FAKE, r)
@@ -460,4 +460,54 @@ async fn each_other_stand_ref_creates_on_the_handler_and_converge() {
             (r.as_str(), FAKE.sha(repo, &r))
         );
     }
+}
+
+/// The control repository's `no-approver` (the approver out of `allow`),
+/// approved by the approver through `POST /v1/config/{id}` on the real
+/// handler: from the next call the approver still approves what a staging
+/// of demo-agent waits on (the same seq then runs to ready) and still sees
+/// the configs, and is refused every staging operation as an account
+/// outside `allow` is: REST's create with 401 `unauthorized`, MCP's with
+/// its 401 challenge.
+#[tokio::test]
+async fn under_no_approver_the_approver_approves_a_waiting_change_and_creates_nothing() {
+    let h = stand_harness(&stand::yaml());
+    approve_variant(&h, "no-approver").await;
+    let waiting = create(&h, json!({})).await;
+    assert_eq!(waiting.status, Status::AwaitingApproval, "{waiting:?}");
+    let id = waiting.approval.unwrap().id;
+    let (status, body) = h.approve_as(common::APPROVER, &id).await;
+    assert_eq!(status, 200, "{body}");
+    let result = h.run("walk", waiting.seq).await;
+    assert_eq!(result.status, Status::Ready, "{result:?}");
+    let (status, configs) = as_approver(&h, "GET", "/v1/config").await;
+    assert_eq!(
+        (status, &configs["pending"]),
+        (200, &json!(null)),
+        "{configs}"
+    );
+
+    let (status, refused) = as_approver(&h, "POST", "/v1/stagings").await;
+    assert_eq!(status, 401, "{refused}");
+    assert_eq!(refused["code"], "unauthorized", "{refused}");
+    let token = common::token_for(common::KEY, common::APPROVER, common::BASE, 4_000_000_000);
+    let params = json!({"name": "create_staging", "arguments": {"name": "mine"}});
+    let request = common::mcp(Some(&token), "tools/call", params);
+    let (status, body) = h.send(request).await;
+    assert_eq!(status, 401, "{body}");
+    assert!(h.get("mine").await.is_err(), "nothing was created");
+}
+
+/// The control repository's `low-stagings` (`limits.stagings` 1), approved
+/// by the approver on the real handler: with one live staging, the next
+/// create of another name is refused `staging_limit`, naming the limit.
+#[tokio::test]
+async fn under_low_stagings_the_next_create_beyond_the_limit_is_refused() {
+    let h = stand_harness(&stand::yaml());
+    approve_variant(&h, "low-stagings").await;
+    let first = create(&h, json!({})).await;
+    assert_eq!(first.status, Status::AwaitingApproval, "{first:?}");
+    let refused = h.create("second", json!({})).await.unwrap_err();
+    assert!(refused.starts_with("staging_limit: "), "{refused}");
+    assert!(refused.contains("limits.stagings) is 1"), "{refused}");
 }

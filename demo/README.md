@@ -48,8 +48,15 @@ each holding only its file, `main` the stand's; `SANDCASTLE_CONFIG_CHANGE`,
 run as copied with one of `no-agent` (demo-agent out of `allow`),
 `no-approver` (the approver out of `allow`), `low-stagings`
 (`limits.stagings` 1) and `missing-repo` (`demo/site` out of `repos`), or
-with none for `main`, makes that branch the default one. Its header says
-how to switch the config, where the wrong documents are and which document URL cannot be reached
+with none for `main`, makes that branch the default one. Only an approved
+config is in effect, and `serve` starts with none: on a fresh stand,
+`stack-up` approves the first one as an approver does on any instance (the
+approver's CLI logs in by exchange, waits for the config to show as pending,
+then `approve-config <id>`), and only then exchanges demo-agent's token;
+`SANDCASTLE_UNAPPROVED=1` leaves it pending and prints `SANDCASTLE_TOKEN`
+empty ([the config on the stand](#the-config-on-the-stand) walks both). Its
+header says how to switch the config, where the wrong documents are and
+which document URL cannot be reached
 (`http://127.0.0.1:1/clients/demo.json`), and where to search for leaked
 GitHub tokens, codes, refresh tokens or the secret.
 
@@ -84,8 +91,9 @@ Whether the stand is alive or `serve` is back up is judged without the printed
 token (it expires, and its account may be out of `allow`): a refused token
 never makes `stack-up` tear the stand down. `stack-down` removes the registry,
 any collector and the gate. When the stand exists and only `serve` died,
-`stack-up` starts `serve` again on the same address with the same config and
-signing key, keeping the data, the registry's content, the running stagings
+`stack-up` starts `serve` again on the same address with the same settings and
+signing key, keeping the data (the approved config with it: a restart
+approves nothing), the registry's content, the running stagings
 and the earlier lines of `serve`'s log.
 
 ## The demo project
@@ -451,6 +459,136 @@ resolve its refs). Starting it again binds the same address
 resolve to the same SHAs. Running `stack-up` again while the fake GitHub is
 stopped restores it the same way (as it restarts a `serve` that died), and
 prints the same values.
+
+## The config on the stand
+
+The config is the control repository's file, in effect only once approved
+([REST](../docs/rest.md): `GET /v1/config`, `POST /v1/config/{id}`; the CLI's
+`config` and `approve-config`; never over MCP). `"$SANDCASTLE_CONFIG_CHANGE"
+<config>` switches the head; the next reconciler pass (`serve`'s, every 30s on
+the stand, or `"$SANDCASTLE_RECONCILE"` at once) shows it as pending, with
+its id, commit, link and problems; the approver approves it, and it applies
+from the next call, `serve` not restarted. Run on a fresh stand (`stack-up`
+approved `main`; the first create waits for the approver, as in [the walk of
+each case](#each-case-on-mcp-rest-and-the-cli)), within the 2-minute TTL of
+each wait:
+
+```sh
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+unset SANDCASTLE_TOKEN
+cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"
+printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
+"$SANDCASTLE_APPROVER_LOGIN"
+id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }                        # a staging's approval id
+pending() { "$acli" config | sed -n "/^pending:/,\$ s/^  id: '\{0,1\}\([0-9a-f]*\).*/\1/p"; }   # the pending config's id
+pid() { cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id"; }                      # serve's
+"$acli" config                 # current: {commit: <sha>, id: <16 hex>} (stack-up's approval), pending: null
+curl -sS "$SANDCASTLE_REST_URL/config" -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"   # the same as JSON
+# demo-agent out of allow: pending within one pass, the current config still in effect
+"$SANDCASTLE_CONFIG_CHANGE" no-agent
+"$SANDCASTLE_RECONCILE"        # the config <id> of demo/control at <commit> is pending, with 0 problems
+"$acli" config                 # pending: {commit, id, link: <github>/demo/control/blob/<commit>/sandcastle.yaml, problems: []}
+curl -sS "$SANDCASTLE_REST_URL/config" -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"   # {"current":{…},"pending":{…}}
+curl -sS "$("$acli" config | sed -n 's/^  link: //p')"   # the file at that commit: allow: [demo-approver]
+"$cli" create cfg && "$cli" wait cfg      # still allowed: awaiting_approval (exit 1)
+"$acli" approve "$(id cfg)" && "$cli" wait cfg   # ready
+"$cli" approve-config "$(pending)"        # not_approver: … (exit 1): demo-agent is no approver
+p="$(pid)"; nope="$(pending)"
+"$acli" approve-config "$nope"            # commit: <commit>, id: <id>
+"$cli" list                               # unauthorized: … (exit 1): out of allow from this call on
+"$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN"   # invalid_request: … (exit 1)
+[ "$(pid)" = "$p" ] && echo "serve not restarted"
+"$acli" approve-config "$nope"            # stale_config: … (exit 1): it was pending, no longer
+"$acli" approve-config 0123456789abcdef   # unknown_config: … (exit 1): never pending
+# back to the stand's: pending, approved, demo-agent creates again
+"$SANDCASTLE_CONFIG_CHANGE" && "$SANDCASTLE_RECONCILE" && "$acli" approve-config "$(pending)"
+"$cli" create cfg && "$cli" wait cfg      # ready
+# MCP has no config tool: the six staging tools alone
+curl -sS "$SANDCASTLE_MCP_URL" -H "Authorization: Bearer $("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -H 'Mcp-Protocol-Version: 2026-07-28' -H 'Mcp-Method: tools/list' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"walk","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
+# the broken config: pending with its problem, refused naming it, the current one in effect
+"$SANDCASTLE_CONFIG_CHANGE" missing-repo
+"$SANDCASTLE_RECONCILE"        # … is pending, with 1 problem
+"$acli" config                 # pending: problems: ["repos does not list demo/site (the service site's): …"]
+"$acli" approve-config "$(pending)"   # config_problems: the config <id> has problems, and is not approved: repos does not list demo/site … (exit 1)
+"$acli" config                 # current: unchanged
+"$cli" create cfg && "$cli" wait cfg  # ready
+# low-stagings (limits.stagings 1): with cfg live, another name is refused
+"$SANDCASTLE_CONFIG_CHANGE" low-stagings && "$SANDCASTLE_RECONCILE" && "$acli" approve-config "$(pending)"
+"$cli" create cfg2             # staging_limit: 1 stagings are live, the staging limit (limits.stagings) is 1: … (exit 1)
+# no-approver: the approver approves what a staging waits on, and runs no staging operation
+"$SANDCASTLE_CONFIG_CHANGE" no-approver && "$SANDCASTLE_RECONCILE" && "$acli" approve-config "$(pending)"
+"$SANDCASTLE_STACK_CHANGE"     # stack-comment, which nothing approved yet
+"$cli" create cfg && "$cli" wait cfg      # awaiting_approval (exit 1)
+"$acli" approve "$(id cfg)" && "$cli" wait cfg   # the same seq: ready
+"$acli" create mine            # unauthorized: … (exit 1)
+curl -sS -X POST "$SANDCASTLE_REST_URL/stagings" -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN" \
+  -d '{"name": "mine"}'        # {"code":"unauthorized",…} (401)
+"$SANDCASTLE_STACK_CHANGE" main
+"$SANDCASTLE_CONFIG_CHANGE" && "$SANDCASTLE_RECONCILE" && "$acli" approve-config "$(pending)"
+```
+
+A restart of `serve` with a head no one approved: `serve` keeps the approved
+config (in the Store) and shows the head's as pending after the pass at its
+start; nothing is approved by the restart.
+
+```sh
+"$SANDCASTLE_CONFIG_CHANGE" no-agent
+kill "$(pid)"                                     # serve alone
+EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh >/dev/null   # starts serve again
+"$acli" config                 # current: main's id, as before the restart; pending: no-agent's
+"$cli" list                    # main's allow applies: demo-agent's call answers
+"$SANDCASTLE_CONFIG_CHANGE" && "$SANDCASTLE_RECONCILE"   # the pending config <id> is withdrawn: the head of demo/control at <commit> is the current config
+```
+
+A fresh instance with nothing approved (another `EPIC_ID`, or after
+`stack-down`): `SANDCASTLE_UNAPPROVED=1` makes `stack-up` skip the approval;
+`SANDCASTLE_TOKEN` is empty, every staging operation is refused `no_config`
+(409) until the approver approves, while health, the metadata and OAuth
+answer.
+
+```sh
+export SANDCASTLE_UNAPPROVED=1
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+unset SANDCASTLE_UNAPPROVED
+echo "${SANDCASTLE_TOKEN:-empty}"                 # empty
+"$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN" # invalid_request: … (exit 1): no approved config allows demo-agent
+curl -sS "$SANDCASTLE_REST_URL/stagings" -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"
+#   {"code":"no_config","message":"no config is approved yet: …"} (409)
+curl -sS "$SANDCASTLE_HEALTH_URL"                 # answers
+"$SANDCASTLE_APPROVER_LOGIN"
+"$SANDCASTLE_APPROVER_CLI" config                 # current: null, pending: the head's (the pass at serve's start), problems: []
+"$SANDCASTLE_APPROVER_CLI" approve-config "$("$SANDCASTLE_APPROVER_CLI" config | sed -n "/^pending:/,\$ s/^  id: '\{0,1\}\([0-9a-f]*\).*/\1/p")"
+SANDCASTLE_TOKEN="$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"   # now a token
+curl -sS -X POST "$SANDCASTLE_REST_URL/stagings" -H "Authorization: Bearer $SANDCASTLE_TOKEN" \
+  -d '{"name": "demo"}'                           # {"name":"demo","seq":1,…}
+```
+
+`validate` checks a file of the control repository as a config with the
+stack's and the module services' checkouts (only `web` has a module), the
+problems a pending config shows among what it reports
+([`validate` on the stand](#validate-on-the-stand) walks every case). The
+control repository is under the stand's directory, one directory per
+branch; `demo/repos` holds the checkouts the fake GitHub serves (`main`,
+whole). From the repository's root:
+
+```sh
+control="$SANDCASTLE_DATA_DIR/control/demo/control"
+v() { "$SANDCASTLE_BIN" validate --config "$control/$1/sandcastle.yaml" \
+  --checkout demo/infra=demo/repos/demo/infra/main --checkout demo/web=demo/repos/demo/web/main; echo "exit $?"; }
+v main
+#   checked the config <data dir>/control/demo/control/main/sandcastle.yaml
+#   checked the stack demo/infra, directory stack: its closure and the stack contract
+#   checked the service web's module demo/web, directory deploy: its closure
+#   no problems
+#   exit 0
+v missing-repo
+#   - <data dir>/control/demo/control/missing-repo/sandcastle.yaml: repos does not list demo/site (the service site's): it lists every repository Sandcastle may fetch, the stack's and each service's included
+#   1 problem in <data dir>/control/demo/control/missing-repo/sandcastle.yaml and its checkouts
+#   exit 1
+```
 
 ## `validate` on the stand
 

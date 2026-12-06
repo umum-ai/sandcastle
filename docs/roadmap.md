@@ -145,16 +145,14 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   repository the config's `repos` lists, from GitHub only, in the calling
   component (23). A remote source in a test file's `run` block is refused
   (an override cannot redirect it). The config's `repos` binds the stack's
-  and every service's own repository too: a config that leaves one out is
-  refused at the start of `serve`, `reconcile` and `converge`. `sandcastle
+  and every service's own repository too: a config that leaves one out has
+  a problem, and a config with problems is not approved. `sandcastle
   validate` checks a config and checkouts of the stack's and the module
   services' repositories offline (the config, the trust rules, the stack
   contract), every problem in one run (24); remote modules' contents and
   commits, provider locks and anything else needing the network are not
   checked. A service's `module` (22) is a
-  component of its own beside the stack's. The config is a
-  local file of `serve`, not the control repository's `config/current`
-  (25). Without a basis the stack
+  component of its own beside the stack's. Without a basis the stack
   follows its default branch, and no surface names the stack's ref: on the
   stand only its fake GitHub can change what the stack is
   (`SANDCASTLE_STACK_CHANGE`). No revocation of trust, and a trust record
@@ -286,6 +284,18 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   ignored; a service module is checked even when its service's name is
   invalid; the one directory walk (configured paths, local sources, pinned
   modules' paths) refuses symbolic links.
+- The config (25), agents' choices, open to the owner: the pending config
+  is a second record, `config/pending`, beside `config/current`; an
+  approval writes `config/pending` conditionally on the generation it read,
+  then `config/current`, so an approval that dies between the two leaves
+  the config pending again at the next pass (the approver approves again);
+  `no_config` is 409, and while nothing is approved any live token of the
+  instance passes the staging routes' bearer check, to be refused
+  `no_config`; `get`, `list`, `wait` and `logs` count as staging operations
+  refused `no_config`, beside create and destroy; a pending config's
+  problems are `validate`'s checks of the config alone (no checkouts, so
+  neither the code's trust rules nor the stack contract); the tests' GitHub
+  double does not count the control repository's reads in its call count.
 - Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
   curl), a bundle's materialised service-module link (its metadata only),

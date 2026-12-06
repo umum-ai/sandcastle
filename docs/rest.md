@@ -9,11 +9,17 @@ Every route but `/v1/health` needs `Authorization: Bearer <Sandcastle access
 token>` (of either flow; never a GitHub token), and that check comes first:
 without a valid token any path, method or body under `/v1`, known or not, gets
 401 with the same `WWW-Authenticate: Bearer resource_metadata=…` challenge as
-`/mcp` and the error `unauthorized`. A valid token is one of an account in
-`allow`; on the two config routes an approver's passes too, in `allow` or not.
+`/mcp` and the error `unauthorized`. A valid token is a live one of this
+instance for an account in the current config's `allow`, read at each call;
+on `GET /v1/config`, `POST /v1/config/{id}` and `POST /v1/approvals/{id}` an
+approver's passes too, in `allow` or not, and while nothing is approved.
+Being an approver grants no staging operation: those routes still need
+`allow`. While no config is approved, any live token of the instance passes
+the check of the staging routes, which refuse the call `no_config` (only an
+approver can hold one then: [authentication](auth.md#nothing-approved)).
 Links to full output in answers are
-absolute under the config's `public_url`, made by the same code as MCP's
-(`sandcastle-server`'s `links.rs`).
+absolute under the instance settings' `public_url`, made by the same code as
+MCP's (`sandcastle-server`'s `links.rs`).
 
 ## Calls
 
@@ -25,11 +31,15 @@ absolute under the config's `public_url`, made by the same code as MCP's
 | `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal, current at the timeout, or `superseded` at once |
 | `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
 | `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, expires_at}]}` |
-| `GET /v1/config` | none: never over MCP | `{current: {id, commit} \| null, pending: {id, commit, link, problems: [..]} \| null}`: the current config (null while nothing is approved) and the pending one (null when the control repository's file is the current config's); `link` opens the file at `commit` on GitHub's web, `problems` are what `sandcastle validate` reports on it as a config |
-| `POST /v1/config/{id}` (no body; approvers only) | none: never over MCP | the config made current, `{id, commit}` |
+| `GET /v1/config` (any authenticated caller) | none: never over MCP | `{current: {id, commit} \| null, pending: {id, commit, link, problems: [..]} \| null}`: the current config (null while nothing is approved) and the pending one (null when the control repository's file is the current config's); `link` opens the file at `commit` on GitHub's web (`github.web`, else `github.url`), `problems` are what `sandcastle validate` reports on it as a config (none: it can be approved) |
+| `POST /v1/config/{id}` (body ignored; approvers only) | none: never over MCP | the config made current, `{id, commit}`; it applies from the next call |
 | `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, directories: [{path, diff_url}], remote_modules: [{repo, commit, path, diff_url}]}], restarted: [{name, seq}]}` (`remote_modules`, each directory of a remote module the component reaches at its pinned commit, absent when there is none) |
 
-Who may approve, and what an approval does: [trust](trust.md#approvals).
+Who may approve, and what an approval does: [trust](trust.md#approvals); a
+config's approval: [trust](trust.md#config-approval). A staging operation
+(create, destroy, get, list, wait, logs) while no config is approved is
+refused `no_config`; `/v1/health`, the metadata and the OAuth endpoints
+answer, and so do the three routes above.
 
 ## Requests and idempotency
 
@@ -55,26 +65,26 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | Code | Status | When |
 |---|---|---|
 | `invalid_name` | 400 | the name is not `[a-z][a-z0-9-]*` of 2–29 characters |
-| `unknown_service` | 400 | an override names a service the config lacks |
+| `unknown_service` | 400 | an override names a service the current config lacks |
 | `invalid_request_id` | 400 | the `Idempotency-Key` is malformed, not UTF-8 or repeated |
 | `invalid_timeout` | 400 | `timeout_seconds` over 900 |
 | `invalid_body` | 400 | the create's body is not the JSON object above |
 | `invalid_query` | 400 | a query field missing, malformed or unknown |
 | `invalid_path` | 400 | the name's segment, decoded, is not UTF-8 or not of `[A-Za-z0-9._-]` (or starts with `.`) |
 | `unauthorized` | 401 | no valid Sandcastle token (with the Bearer challenge) |
-| `not_approver` | 403 | an approval (of IaC or of a config) from an account that is no approver |
+| `not_approver` | 403 | an approval (of IaC or of a config) from an account that is no approver; nothing changes |
 | `not_found` | 404 | no such staging, or no such seq of it |
 | `unknown_approval` | 404 | no staging waits for approval on this id (unknown or stale) |
-| `unknown_config` | 404 | `approve-config` of an id that was never the pending config |
+| `unknown_config` | 404 | `approve-config` of an id that was never pending |
 | `unknown_route` | 404 | no such path under `/v1` |
 | `method_not_allowed` | 405 | the path has no such method |
 | `staging_limit` | 409 | a new staging while `limits.stagings` are live |
 | `admission_in_progress` | 409 | another process admits this request id now: retry |
-| `stale_config` | 409 | `approve-config` of an id that was pending and no longer is |
-| `no_config` | 409 | a staging operation while no config is approved yet |
+| `stale_config` | 409 | `approve-config` of an id that was pending and no longer is (a pass superseded or withdrew it, or it was approved) |
+| `no_config` | 409 | a staging operation (create, destroy, get, list, wait, logs; over MCP too) while no config is approved: `no config is approved yet: …` |
 | `unresolved_ref` | 422 | a ref names no branch or commit |
 | `request_id_reused` | 422 | the request id was used for another command |
-| `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named |
+| `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named in the message; the current config is unchanged |
 | `internal` | 500 | Sandcastle failed (the Store, the executor) |
 | `github` | 502 | GitHub did not answer a resolve |
 

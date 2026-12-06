@@ -4,14 +4,16 @@
 # recorded in the instance's directory (serve's is its URL, settings.yaml's
 # public_url: the issuer and audience of its tokens). Returns once the fake
 # GitHub serves demo/hello, /v1/health answers and /mcp answers a call without
-# a token with its 401 challenge, within 60s, and prints (stdout, one
+# a token with its 401 challenge, and the first config is approved (below),
+# within 60s, and prints (stdout, one
 # shell-quoted KEY=value per line, `eval`-able; logs go to stderr):
 #   SANDCASTLE_EPIC_ID, SANDCASTLE_URL (the instance URL, the tokens'
 #   audience), SANDCASTLE_MCP_URL, SANDCASTLE_REST_URL (REST's base,
 #   $SANDCASTLE_URL/v1: demo/README.md shows a call of each route),
 #   SANDCASTLE_HEALTH_URL,
 #   SANDCASTLE_TOKEN (a Sandcastle token of demo-agent, got by exchange at
-#   the start; it lasts an hour: SANDCASTLE_EXCHANGE gives a fresh one),
+#   the start, once the first config is approved; it lasts an hour:
+#   SANDCASTLE_EXCHANGE gives a fresh one; empty with SANDCASTLE_UNAPPROVED=1),
 #   SANDCASTLE_GITHUB_TOKEN, SANDCASTLE_GITHUB_TOKEN_DENIED (the fake
 #   GitHub's tokens of demo-agent, allowed, and demo-outsider, not allowed),
 #   SANDCASTLE_EXCHANGE (the path of a script, run as copied with a GitHub
@@ -160,6 +162,30 @@
 # (demo/site out of repos), e.g.
 #   "$SANDCASTLE_CONFIG_CHANGE" no-agent
 #   "$SANDCASTLE_CONFIG_CHANGE"            # back to the stand's
+# Only an approved config is in effect, and serve starts with none: on a
+# fresh stand, once serve answers, stack-up approves the first config as an
+# approver does on any instance, through the CLI: SANDCASTLE_APPROVER_CLI's
+# login by exchange of the approver's GitHub token, `config` until the
+# control repository's config shows as pending (serve's reconciler pass at
+# its start reads it; within the 60s), then `approve-config <id>`; only then
+# does it exchange demo-agent's token. A switched config shows as pending
+# after the next pass (every SANDCASTLE_EXPIRY_INTERVAL, or
+# SANDCASTLE_RECONCILE at once) and applies once approved:
+#   "$SANDCASTLE_APPROVER_CLI" config                # current and pending, with its id
+#   "$SANDCASTLE_APPROVER_CLI" approve-config <id>
+# A later stack-up of a live stand, and a restart of serve, approve nothing:
+# serve keeps the approved config (in the Store) whatever the head holds.
+# SANDCASTLE_UNAPPROVED=1 starts a fresh stand with nothing approved: it
+# skips that approval and prints SANDCASTLE_TOKEN empty (demo-agent's
+# exchange is refused until an approved config allows it; then
+# "$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN" gives one); every staging
+# operation is refused no_config until the approver approves, e.g.
+#   EPIC_ID=… SANDCASTLE_UNAPPROVED=1 ./scripts/stack-up.sh
+# Restarting serve alone (the data, the approved config and the running
+# stagings stay): kill serve, then run stack-up again, which starts it on the
+# same address:
+#   kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"
+#   EPIC_ID="$SANDCASTLE_EPIC_ID" ./scripts/stack-up.sh
 # The GitHub App's client secret is a file of serve's secret area, beside the
 # signing key and outside the Store:
 # $SANDCASTLE_DATA_DIR/data/github-app-client-secret (to search for, not a
@@ -175,8 +201,8 @@
 # of that secret area, $SANDCASTLE_DATA_DIR/data/link-password, absent on a
 # fresh stand (links open without one). serve reads it at its start, and
 # does not start when others than its owner may read it or it is empty.
-# Setting it, then unsetting it, each followed by the restart of serve as
-# for allow above (links in results do not change):
+# Setting it, then unsetting it, each followed by the restart of serve
+# above (links in results do not change):
 #   (umask 077 && printf %s 'a-test-password' >"$SANDCASTLE_DATA_DIR/data/link-password")
 #   rm "$SANDCASTLE_DATA_DIR/data/link-password"
 # Where to search for a leak of it, or of the Basic credential sent with it

@@ -24,13 +24,18 @@ pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 /// The output of `stack-lib.sh`'s `script` for the instance `epic-a`, with
 /// the default limits.
 fn lib(script: &str) -> String {
+    lib_in(Path::new("/state"), script)
+}
+
+/// The same with the state directory `state` (XDG_STATE_HOME).
+fn lib_in(state: &Path, script: &str) -> String {
     let out = Command::new("bash")
         .arg("-c")
         .arg(format!(
             "source scripts/stack-lib.sh; check_limits && {script}"
         ))
         .current_dir(ROOT)
-        .env("XDG_STATE_HOME", "/state")
+        .env("XDG_STATE_HOME", state)
         .env("EPIC_ID", "epic-a")
         .env_remove("SANDCASTLE_TTL")
         .env_remove("SANDCASTLE_EXPIRY_INTERVAL")
@@ -62,10 +67,15 @@ pub fn yaml() -> String {
     YAML.clone()
 }
 
-/// The config `variant` of the stand's control repository, as
-/// `stack_control` writes it.
+/// The config `variant` of the stand's control repository: the file of
+/// that branch in the control repository `control_repo` writes for a stand.
 pub fn variant(variant: &str) -> String {
-    lib(&format!("stack_control host {variant}"))
+    let state = tempfile::tempdir().unwrap();
+    lib_in(state.path(), "control_repo host");
+    let branch = state
+        .path()
+        .join("sandcastle/stacks/epic-a/control/demo/control");
+    std::fs::read_to_string(branch.join(variant).join("sandcastle.yaml")).unwrap()
 }
 
 /// The stand's instance settings as `stack_settings` writes them.

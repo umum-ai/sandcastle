@@ -2772,6 +2772,17 @@ impl Harness {
         Self::with_config(instance, docker, CONFIG)
     }
 
+    /// A fresh instance `test`: the config `config` (`{instance}` replaced)
+    /// is the head of the control repository and nothing is approved (no
+    /// `config/current`, nothing pending yet).
+    pub fn fresh(config: &str) -> Self {
+        let h = Self::with_config("test", Arc::default(), config);
+        let current = sandcastle_core::control::CURRENT;
+        let generation = h.store.get(current).unwrap().unwrap().generation;
+        h.store.delete(current, generation).unwrap();
+        h
+    }
+
     /// The same with the config `config` (`{instance}` replaced).
     pub fn with_config(instance: &str, docker: Arc<FakeDocker>, config: &str) -> Self {
         Self::with_sources(instance, docker, SETTINGS, config)

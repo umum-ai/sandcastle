@@ -30,8 +30,15 @@ pause() { sleep 0.2; }
 TTL="${SANDCASTLE_TTL-72h}"
 EXPIRY_INTERVAL="${SANDCASTLE_EXPIRY_INTERVAL-5m}"
 STAGINGS="${SANDCASTLE_STAGINGS-6}"
+# SANDCASTLE_UNAPPROVED=1: a fresh start approves no config (fresh_env); unset
+# or empty: it approves the first one. Checked with the limits.
+UNAPPROVED="${SANDCASTLE_UNAPPROVED:-}"
 check_limits() {
   local v
+  [[ "$UNAPPROVED" == "" || "$UNAPPROVED" == 1 ]] || {
+    echo "SANDCASTLE_UNAPPROVED must be 1 or unset: '$UNAPPROVED'" >&2
+    return 2
+  }
   [[ "$STAGINGS" =~ ^[1-9][0-9]{0,8}$ ]] || {
     echo "SANDCASTLE_STAGINGS must be a positive whole number such as 3: '$STAGINGS'" >&2
     return 2
@@ -887,21 +894,69 @@ serve_fresh() { # github-url registry
   echo "$port"
 }
 
-# After a fresh start: waits until the stand is ready, gets the tokens to
-# print by the same exchange as SANDCASTLE_EXCHANGE (of demo-agent's and the
-# approver's GitHub tokens), and prints the values of stack.env.
+# After a fresh start: waits until the stand is ready, approves the first
+# config as the approver (approve_first_config), gets the tokens to print by
+# the same exchange as SANDCASTLE_EXCHANGE (of demo-agent's and the
+# approver's GitHub tokens), and prints the values of stack.env. With
+# SANDCASTLE_UNAPPROVED=1 it approves nothing and prints SANDCASTLE_TOKEN
+# empty: demo-agent gets no token while no approved config allows it.
 fresh_env() { # serve-port github-url registry
-  local token approver
+  local token="" approver
   until ready "$(port_of "$2")" "$1"; do
-    while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"
+    alive_all
     ((SECONDS < deadline)) || fail "$EPIC_ID did not become ready in 60s"
     pause
   done
-  token="$(SANDCASTLE_URL="$(instance_url "$1")" exchange "$GITHUB_TOKEN_ALLOWED")" ||
-    fail "the exchange of demo-agent's GitHub token failed"
+  if [[ "$UNAPPROVED" == 1 ]]; then
+    echo "stack-up: SANDCASTLE_UNAPPROVED=1: no config is approved; SANDCASTLE_TOKEN is empty until one allowing demo-agent is (then \"\$SANDCASTLE_EXCHANGE\" \"\$SANDCASTLE_GITHUB_TOKEN\")" >&2
+  else
+    approve_first_config "$1"
+    token="$(SANDCASTLE_URL="$(instance_url "$1")" exchange "$GITHUB_TOKEN_ALLOWED")" ||
+      fail "the exchange of demo-agent's GitHub token failed"
+  fi
   approver="$(SANDCASTLE_URL="$(instance_url "$1")" exchange "$GITHUB_TOKEN_APPROVER")" ||
     fail "the exchange of $APPROVER's GitHub token failed"
   stack_env "$1" "$2" "$token" "$3" "$approver"
+}
+
+# Fails when a process stack-up started (pids) has exited.
+alive_all() {
+  local pid
+  while read -r pid _; do kill -0 "$pid" 2>/dev/null || fail "a process of $EPIC_ID exited"; done <"$STACK_DIR/pids"
+}
+
+# The CLI as the stand's approver at serve's port, as approver-cli runs it
+# (the approver's token directory, no SANDCASTLE_TOKEN), before stack.env,
+# where approver-cli reads the URL, is written.
+approver_cli() { # serve-port command...
+  local url
+  url="$(instance_url "$1")"
+  shift
+  env -u SANDCASTLE_TOKEN SANDCASTLE_URL="$url" SANDCASTLE_TOKEN_DIR="$STACK_DIR/approver-cli-tokens" "$BIN" "$@"
+}
+
+# The id of the pending config in the YAML of the CLI's `config` (stdin),
+# quoted or not, or nothing.
+pending_id() {
+  sed -n "/^pending:/,/^[^ ]/ s/^  id: ['\"]\{0,1\}\([0-9a-f]\{16\}\)['\"]\{0,1\}\$/\1/p"
+}
+
+# A fresh instance approves nothing until an approver does: the approver's
+# CLI logs in by exchange of its GitHub token, waits (until the deadline)
+# for the config of the control repository's head to show as pending (serve's
+# reconciler pass at its start reads it), and approves that id through
+# `approve-config`. Never the Store: what an approver does on any instance.
+approve_first_config() { # serve-port
+  local out id=""
+  printf %s "$GITHUB_TOKEN_APPROVER" | approver_cli "$1" login --github-token >&2 ||
+    fail "the login of $APPROVER's CLI failed"
+  until out="$(approver_cli "$1" config 2>&1)" && id="$(pending_id <<<"$out")" && [[ -n "$id" ]]; do
+    alive_all
+    ((SECONDS < deadline)) || fail "no config of $CONTROL_REPO showed as pending in 60s: $out"
+    pause
+  done
+  approver_cli "$1" approve-config "$id" >&2 || fail "$APPROVER's approval of the config $id failed"
+  echo "stack-up: $APPROVER approved the config $id of $CONTROL_REPO" >&2
 }
 
 # Starts serve again on the stand's address with its settings.yaml (the same

@@ -41,6 +41,15 @@ authorization, answer and refusals:
   `awaiting_approval`, `superseded`). A usage error exits 2. A staging's name `.` or `..`,
   which the URL would drop from the route, is refused as REST refuses a
   segment starting with `.` (`invalid_path`), before a request is sent.
+- `config` works for any account logged in (in `allow`, or an approver) and
+  `approve-config <id>` for approvers, `allow` or not; both work while no
+  config is approved, when every staging command is refused (`no_config: no
+  config is approved yet: …`, exit 1). The id is the pending config's as
+  `config` prints it. A refused `approve-config` prints its code and message
+  on standard error and exits 1, changing nothing: `not_approver`,
+  `config_problems` (each problem named), `stale_config` (pending once, no
+  longer) or `unknown_config` (never pending). An approved config applies
+  from the instance's next call.
 - The instance is `--url`, else `SANDCASTLE_URL`, else the CLI says so. It
   is `https`, or plain `http` to a loopback address only (`127.0.0.0/8`,
   `[::1]`; not the name `localhost`), with no query, fragment or user;
@@ -63,7 +72,7 @@ authorization, answer and refusals:
   and waits; the redirect to `http://127.0.0.1:<port>/callback` with its
   state brings the code, which it redeems with the same redirect URI and
   verifier for an access and a refresh token. An OAuth error (an account
-  not in `allow` or a token GitHub refuses at the exchange, a decline at
+  neither in `allow` nor an approver, or a token GitHub refuses at the exchange, a decline at
   Sandcastle or at GitHub, a GitHub failure) ends `login` with that error
   and stores nothing. No GitHub token, code or refresh token is printed.
 - The built-in client `sandcastle-cli` that `login` runs as, and its

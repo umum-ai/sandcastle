@@ -3,7 +3,7 @@
 How Sandcastle decides that the infrastructure code a staging runs is approved
 (PRD §11.1, §7.3 step 2): the components, their closures and digests, what the
 check refuses, the trust records, the wait for an approval and the approval
-itself.
+itself, the approvers, and the approval of the config beside it.
 
 ## The stack's component
 
@@ -158,9 +158,10 @@ from a create's check in three ways:
 - a refusal whose subject is written in the config (a service's name, the
   stack's directory, a module path) is shown after the config file's name.
 
-Beside the trust rules it checks the config (the stack's and every service's
-repository listed in `repos`, which `serve` also refuses to start without)
-and the stack contract (PRD §9.1), which a create does not check.
+Beside the trust rules it checks the config as [its
+approval](#config-approval) does (the stack's and every service's repository
+listed in `repos`, among the rest) and the stack contract (PRD §9.1), which a
+create does not check.
 
 ## Trust records
 
@@ -218,8 +219,12 @@ seq <seq>: its content is trusted now`).
 
 Approvers are the GitHub logins of `SANDCASTLE_APPROVERS` in `serve`'s
 environment (separated by commas or whitespace; unset: none), never of the
-config. An approver calls with a Sandcastle token as any caller does (`allow`
-checked on every call); an approval of any other account is refused with
+config. An approver calls with a Sandcastle token as any caller does, and
+gets one outside `allow` too ([authentication](auth.md#approvers-and-allow)):
+the approvals, `approve-config` and the view of the configs admit an
+approver's token in `allow` or not, and while no config is approved; a
+staging operation still needs `allow`, being an approver grants none. An
+approval of any other account is refused with
 `not_approver`, and one of an id that no staging waits on for approval
 (unknown, or stale: its stagings moved on or ran) with `unknown_approval`,
 each changing nothing. An accepted approval's answer names the components and
@@ -229,3 +234,41 @@ newer seq waits on another id).
 
 Each case on the stand:
 [demo/README.md](../demo/README.md#the-stack-demoinfra).
+
+## Config approval
+
+The config (PRD §12) is in effect only once approved, as infrastructure code
+is. Each reconciler pass first reads the config file at the head of the
+control repository's default branch through GitHub. When its bytes differ
+from the current config's, it is the pending config, in the Store's
+`config/pending`: its id (the first 16 hex of SHA-256 over the file's bytes,
+as an approval's id is over its manifest), the commit, a link to the file at
+that commit on GitHub's web (`github.web`, else `github.url`) and its
+problems, those `sandcastle validate` reports on it as a config: not UTF-8;
+does not parse (the schema's diagnostic: the file is still pending, under the
+id of its bytes); an `assets` build without a target; `repos` not listing the
+stack's or a service's repository; a module service's name not one path
+component. A pending config with the same id stays as it is; another file
+supersedes it. When the file's bytes are the current config's, a pending
+config is withdrawn and the current config keeps its approved commit. A read
+that fails is reported on stderr and changes nothing.
+
+`approve-config <id>`, over [REST](rest.md#calls) and [the CLI](cli.md)
+only, by an approver makes the pending config current: `config/current`
+holds its id, its commit and its content as approved, and every call,
+command and pass reads it from then on, as does every execution started
+after (one running finishes on the config it started on). It answers `{id,
+commit}`. A config with problems is never made current. Refused, changing
+nothing: an account that is no approver, `not_approver`; the pending config
+while it has problems, `config_problems`, naming each; an id that was
+pending and is no longer (superseded, withdrawn or approved),
+`stale_config`; an id never pending, `unknown_config`. `config/pending`
+keeps every id it ever held, so every process, a restarted one too, tells a
+stale id from an unknown one. The check and the promotion agree on one
+revision of `config/pending`, written conditionally on the generation the
+approval read: a pass that supersedes the pending config in between makes
+the approval judge again and find its id stale.
+
+While nothing is approved, every staging operation is refused `no_config`;
+approvers, who need no `allow`, see the pending config (`GET /v1/config`,
+`sandcastle config`) and approve the first one.

@@ -304,7 +304,8 @@ command can never become the newest.
 
 ### 7.5 Reconciler (every 5 minutes, and on demand)
 
-Redeliver failed GitHub webhook deliveries from the App's delivery log; resume
+Read the control repository's config (§12: a change becomes the pending
+config); redeliver failed GitHub webhook deliveries from the App's delivery log; resume
 receipts stuck in `received`; start an execution for every journal with
 `desired.seq ≠ observed.seq` and no live lease holder (three starts per seq,
 then `failed`); queue `down` for expired TTLs and closed bases (once); publish
@@ -496,8 +497,8 @@ runs only approved code.
 
 ## 12. Configuration
 
-One file in a control repository chosen at install time, active through
-`config/current`:
+One file in a control repository chosen at install time, in effect only once
+approved, through `config/current`:
 
 ```yaml
 version: 1
@@ -524,18 +525,41 @@ services:
 roots: []                                  # §14
 ```
 
+The instance's own settings are a second, local file written at install
+(`--settings` of `serve`, `reconcile` and `converge`), never the control
+repository's. On the local adapter they hold `version`, `cloud` (`adapter`
+and `local`: the instance, its data directory, registry and registry
+container), `public_url`, `github` (the API's `url`, the `web`, the App's
+`client_id`), `clients`, `allow_http_client_ids` and `control` (the control
+repository's `repo` and the config file's `path` in it); the config holds
+`version`, `iac`, `allow`, `limits`, `repos`, `env`, `stack` and `services`.
+The approvers stay in the service's environment (§11.1). Which side the
+example's Google Cloud keys take (`cloud.gcp`, `env_secrets`,
+`build_secrets`, `read_state`, `roots`) is settled with their milestones.
+
+Only an approved config is in effect: `config/current` holds its id (the
+first 16 hex of SHA-256 over the file's bytes), the control repository's
+commit it came from and its content as approved. Each reconciler pass (§7.5)
+first reads the file at the head of the control repository's default branch:
+bytes that differ from the current config's are the pending config, with its
+problems; bytes equal to them withdraw a pending config. `GET /v1/config` and
+`sandcastle config` show both; `approve-config <id>` by an approver makes the
+pending config current, and every call, command, pass and execution started
+from then on reads it, with no restart (an execution running finishes on the
+config it started on). While nothing is approved, staging operations are
+refused (`no_config`).
+
 `repos` binds every repository Sandcastle reads: the stack's, each
-service's (with or without a `module`) and each remote module's; `serve`
-refuses to start on a config that leaves one of the first two out, naming
-each.
+service's (with or without a `module`) and each remote module's; a config
+that leaves one of the first two out has a problem naming each, and a config
+with problems is not approved.
 
 `sandcastle validate` checks offline, given the config file and local
 checkouts of the stack's repository and of each repository of a service with
-a `module`: the config (its schema and the checks `serve` makes at its
-start, `repos` included), the trust rules on the stack's closure and each
-service module's (allowed sources, pins, no escapes; a remote module's
-source is checked, its content is not fetched), and the stack contract
-(§9.1).
+a `module`: the config (what its approval checks: its schema, `repos`
+included), the trust rules on the stack's closure and each service module's
+(allowed sources, pins, no escapes; a remote module's source is checked, its
+content is not fetched), and the stack contract (§9.1).
 
 ## 13. Build, release and engineering
 

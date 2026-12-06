@@ -56,6 +56,16 @@ impl ManualClock {
             .wait_for(|ends| ends.iter().filter(|end| **end > self.now()).count() >= n)
             .await;
     }
+
+    /// Returns once a task sleeps on this clock until no later than `within`
+    /// from now: a test sees which of two intervals a loop waits out.
+    pub async fn until_sleeping_within(&self, within: Duration) {
+        let mut sleepers = self.sleepers.subscribe();
+        let now = self.now();
+        let _ = sleepers
+            .wait_for(|ends| ends.iter().any(|end| *end > now && *end <= now + within))
+            .await;
+    }
 }
 
 struct Sleeper<'a>(&'a watch::Sender<Vec<Duration>>, Duration);

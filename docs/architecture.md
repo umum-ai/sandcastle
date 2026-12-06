@@ -13,8 +13,8 @@ code first needs it.
 
 | Part | Area it owns |
 |---|---|
-| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile`, the fake GitHub of the stand, the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
-| `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
+| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`), the fake GitHub of the stand, the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
+| `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output |
 | `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, and the fetcher of clients' metadata documents |
 | `crates/sandcastle-iac` | running the stack with `tofu` (PRD §9.2) |
@@ -35,8 +35,9 @@ workspace; the binary `sandcastle` depends on all of them.
 
 A caller reaches `serve` over MCP or [REST](rest.md) ([the CLI](cli.md) calls
 REST), with an access token of [authentication](auth.md). The surface calls
-the core operation (PRD §6.1); a create or a destroy writes its receipt, is
-resolved and is admitted.
+the core operation (PRD §6.1), which reads the current config at that moment
+(no staging operation runs while none is approved: `no_config`); a create or
+a destroy writes its receipt, is resolved and is admitted.
 
 `serve` admits commands and records them in the Store; one `converge`
 execution per staging does the work (build, apply, probe) and records the
@@ -46,24 +47,54 @@ execution and released in its terminal write), which reads the journal
 between steps and converges the newest seq; older ones end superseded.
 Different stagings converge in parallel, at most `limits.stagings` live.
 
-An execution of a create or update checks [trust](trust.md) before anything
-else, [builds](builds.md) what is missing, writes its [bundle](bundles.md) and
+An execution reads the current config when it starts and finishes on it,
+also across the seqs it moves on to; a config approved meanwhile applies to
+the executions started after. An execution of a create or update checks
+[trust](trust.md) before anything else, [builds](builds.md) what is missing, writes its [bundle](bundles.md) and
 applies it, then probes. `get`, `wait`, `list` and `logs` read the Store.
 
 ## The reconciler
 
-The reconciler is a pass of `serve`'s background loop (every
-`limits.expiry_interval`) and of `sandcastle reconcile` (one pass on demand,
-same config): it resumes receipts, restarts a seq waiting for approval on
+The reconciler is a pass of `serve`'s background loop and of `sandcastle
+reconcile` (one pass on demand). `serve` runs a pass at its start, then waits
+the current config's `limits.expiry_interval` (its default, 5m, while nothing
+is approved); a config's approval wakes a waiting loop, so the approved
+interval applies at once. A pass first reads the control repository's config
+([below](#the-config)); a read that fails is reported on stderr and changes
+nothing. The rest of the pass runs on the current config (the default limits
+while none is approved): it resumes receipts, restarts a seq waiting for approval on
 content now trusted, queues expiry and starts a new execution for a staging
 whose desired seq is not reached and whose lease holder is dead (the
 `Executor` tells, also for an execution an earlier `serve` launched). A start
 is counted when it is launched; when the third start of one seq dies, the seq
 ends `failed`. Each start's `execution_started` event names who launched it
 (`serve`, `sandcastle reconcile`, the request that admitted its seq);
-`sandcastle reconcile` prints one line per thing its pass did, or that there
-was nothing to do. The [sweeper and the removals](removal.md), then the
+`sandcastle reconcile` prints one line per thing its pass did (a config
+made pending or withdrawn among them), or that there was nothing to do. The [sweeper and the removals](removal.md), then the
 [reclamation](reclaim.md), are steps of every pass.
+
+## The config
+
+`serve`, `reconcile` and `converge` start from the instance settings, a local
+file; the config is the control repository's file they name, in effect only
+once approved (PRD §12, [trust](trust.md#config-approval)). Two Store
+records hold it:
+
+- `config/current`: the approved config, its id, the control repository's
+  commit it came from and its content as approved. Every call, token
+  exchange, browser-flow step, command and pass reads it at that moment
+  (`Ops::current`), so an approval applies from the next one without a
+  restart; nothing else is in effect.
+- `config/pending`: the pending config (its id, commit, link and problems,
+  and its content when it has none) and every id once pending, so every
+  process, a restarted one too, tells a stale id from an unknown one.
+
+A pass reads the file at the head of the control repository's default
+branch: bytes that differ from the current config's become the pending
+config (one with the same id stays as it is), bytes equal to them withdraw
+a pending config. `approve-config` and the pass both write `config/pending`
+conditionally on the generation they read; the approval then writes
+`config/current`.
 
 ## The gate
 
