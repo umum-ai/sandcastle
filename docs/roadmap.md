@@ -206,7 +206,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   not accepted; the bundle keeps the copies under the first free of
   `sandcastle-remote`, `sandcastle-remote-2`, … and Sandcastle's override
   file is `sandcastle_override.tf.json`, or `<last override's
-  stem>_sandcastle_override.tf.json` when one sorts after it; the fake
+  stem>_sandcastle_override.tf.json` when one sorts after it, the same step
+  repeated while an approved directory has that name; the fake
   GitHub derives a ref from the one its file `.base` names (a ref holds only
   the files it changes; the existing refs stay whole); the stand's remote
   module `banner` declares only an output, and `demo/infra`'s
@@ -220,7 +221,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   expired. A bundle's digest differs between stagings of the same content
   (its inputs name the staging). The IaC test double differs from OpenTofu
   for `\` in sources and ignored files: the closure's unit tests hold
-  those. The message for a remote module source ends mid-sentence (22).
+  those.
 - Milestone 23's first attempt (issue #67) was cancelled with nothing merged:
   its round-2 coder died because its prompt passed 120,000 characters (the
   prompt carries no diff: `docs/system/overview.md`, in every prompt, was then

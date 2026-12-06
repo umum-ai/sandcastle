@@ -31,8 +31,9 @@ path counted from the directory's real place in the tree (under
 `sandcastle-modules[-N]/…` for a service's module, never from its
 `svc/<name>` link), named `sandcastle_override.tf.json`, else, when an
 override file of the directory sorts after that name, `<that last override's
-name without its extension>_sandcastle_override.tf.json`: free there and the
-last by name, so it wins over the adopter's override files (OpenTofu merges
+name without its extension>_sandcastle_override.tf.json`, the same step
+taken again while a directory of the bundle there has that name: free there
+and the last by name, so it wins over the adopter's override files (OpenTofu merges
 them in the order of their names) and overwrites none. It is derived only
 from the approved sources and the bundle's layout and is never a file of the
 stored bundle; `init`, apply and destroy read every module from the

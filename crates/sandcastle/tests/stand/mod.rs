@@ -21,7 +21,7 @@ use sandcastle_local::fake_github::Repos;
 
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
-static CONFIG: LazyLock<Config> = LazyLock::new(|| {
+static YAML: LazyLock<String> = LazyLock::new(|| {
     let out = Command::new("bash")
         .arg("-c")
         .arg("source scripts/stack-lib.sh; check_limits && stack_config 4242 http://gh host reg:5000")
@@ -38,12 +38,19 @@ static CONFIG: LazyLock<Config> = LazyLock::new(|| {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    Config::from_yaml(&String::from_utf8(out.stdout).unwrap()).unwrap()
+    String::from_utf8(out.stdout).unwrap()
 });
+
+static CONFIG: LazyLock<Config> = LazyLock::new(|| Config::from_yaml(&YAML).unwrap());
 
 /// The config `stack_config` writes, parsed as `serve` parses it.
 pub fn config() -> Config {
     CONFIG.clone()
+}
+
+/// The config `stack_config` writes, as it writes it.
+pub fn yaml() -> String {
+    YAML.clone()
 }
 
 /// The refs of `repo` (`owner/name`), sorted: the directories of
@@ -150,4 +157,17 @@ pub fn service(
 /// The text of `demo/README.md`.
 pub fn readme() -> String {
     std::fs::read_to_string(Path::new(ROOT).join("demo/README.md")).unwrap()
+}
+
+/// The trust message `demo/README.md` states for the ref `r` in its table
+/// under the heading `section`: the text quoted after "fails at the step
+/// `trust`: ".
+pub fn trust_message(section: &str, r: &str) -> String {
+    let readme = readme();
+    let (_, rest) = readme.split_once(&format!("{section}\n")).expect(section);
+    let rest = rest.split("\n## ").next().unwrap();
+    let row = rest.lines().find(|l| l.starts_with(&format!("| `{r}` |")));
+    let row = row.unwrap_or_else(|| panic!("{section}: no row of {r}"));
+    let (_, message) = row.split_once("fails at the step `trust`: `").expect(row);
+    message.split('`').next().unwrap().to_owned()
 }

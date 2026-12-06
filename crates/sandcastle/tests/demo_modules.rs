@@ -55,13 +55,9 @@ fn each_ref_of_a_service_with_a_module_shows_its_case() {
                 && remote.contains("its ref must be a full commit SHA"),
             "{remote}"
         );
-        // each refusal, prefixed by the service and its repository, is
-        // the message demo/README.md states
-        let readme = stand::readme();
-        for r in REFUSED {
-            let message = format!("the service {name} ({repo}): {}", refused(r));
-            assert!(readme.contains(&format!("`{message}`")), "{message}");
-        }
+        // each refusal's message as a create gets it, prefixed by the
+        // service and its repository: demo_infra's
+        // each_stand_ref_creates_as_demo_readme_states
     }
 }
 
