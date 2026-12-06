@@ -1,11 +1,13 @@
 # The GitHub App
 
 Commands by comment (PRD §6.5, §11.2 for comments, §7.5 for publishing
-replies): a person with write access to a repository runs `sandcastle status
-[name]` or `sandcastle list` from a comment on one of its issues, and
-Sandcastle answers with one reply comment in that issue. `create` and
-`destroy` by comment, and a reply edited in place, come later (milestone
-31, second part). On the stand, GitHub is the fake GitHub
+replies): a person with write access to a repository runs `sandcastle create
+[name] [svc=ref …]`, `sandcastle destroy [name]`, `sandcastle status [name]`
+or `sandcastle list` from a comment on one of its issues, and Sandcastle
+answers with one reply comment in that issue; the reply of a `create` or
+`destroy` is edited in place until it shows its seq's end. Comments on pull
+requests, `#<PR>` refs, `approve`, `approve-config` and `unlock` by comment
+come later (milestones 34 and 35). On the stand, GitHub is the fake GitHub
 ([demo/README.md](../demo/README.md#commands-by-comment)).
 
 ## The webhook and its signature
@@ -55,14 +57,50 @@ line counts; its words after `sandcastle`:
   (`[a-z][a-z0-9-]*`, 2 to 29 characters) the reply asks for a name.
 - `list`: the reply holds what `list` answers (`stagings:` and the live
   stagings).
+- `create [name] [svc=ref …]`: the core's create (PRD §6.1), as over MCP,
+  REST and the CLI: the same limits, trust, approvals, refusals, update and
+  supersession of a live staging. The name, when given, is the first word
+  after `create` without a `=`; without one it is the issue's, as for
+  `status`. Each `svc=ref` overrides a service of the config with a branch
+  or a commit SHA, resolved at admission; the services not overridden
+  follow their default branches.
+- `destroy [name]`: the core's destroy, the name as for `create`.
 - anything else is answered with what is wrong, and nothing is admitted: no
-  command, `status` with more than one name or an invalid one, `list` with
-  an argument, an unknown verb, and `create` and `destroy` (not supported by
-  comment yet: the reply says to use MCP, REST or the CLI).
+  command, `status` or `destroy` with more than one name, an invalid name, a
+  word after the name of a `create` not of the form `svc=ref` (`hello=`,
+  `=main`, `feature`), a service the current config does not have, a service
+  given twice, a `#<PR>` ref (not supported yet: milestone 34), `list` with
+  an argument, an unknown verb.
+
+A `create` or `destroy` is admitted under the comment's id as its request
+id, with the surface `comment` and the issue as its basis (`receipts/<comment
+id>`, its command's `basis` the issue): a refusal at admission (the core's
+codes of [REST's table](rest.md#errors), `bound_elsewhere` among them) is
+its reply's whole answer, and nothing is admitted.
 
 A reply quotes the command (`> sandcastle list`), then the answer as a YAML
 block or the reason in a sentence, and ends with the line `<!--
-sandcastle-reply: <comment id> -->`.
+sandcastle-reply: <comment id> -->`. The YAML block of a `create` or
+`destroy` is its seq's result block as `get` answers it (links absolute),
+`basis` included.
+
+## Binding
+
+A staging created by comment (a create of a new name, or of a destroyed
+one) is bound to its issue for its incarnation: `basis: owner/repo#N` in its
+result block (`get` and `wait` over MCP, REST and the CLI; `status` by
+comment), until a destroy ends it, the `down` of an expiry included; from
+then the name is free for any basis. A staging created over MCP, REST or
+the CLI has `basis: null`, and so has `wait`'s block of a superseded seq.
+
+- A `create` or `destroy` by comment from another issue that names a live
+  bound staging is refused `bound_elsewhere`, its message naming the basis
+  it is bound to, and nothing changes.
+- An update or destroy over MCP, REST or the CLI (which carry no basis) of a
+  bound staging is admitted; the staging keeps its basis.
+- A comment may update or destroy a live staging created without a basis,
+  from any issue: it stays unbound.
+- An update by comment from its own issue keeps the basis.
 
 ## Replies and how they are published
 
@@ -70,9 +108,39 @@ A command is answered 202 once its record is written. Each comment gets at
 most one reply. The record, `replies/<comment id>` in the Store, is written
 before the reply is first attempted, only if absent: the comment's id is
 its request id, beside its surface `comment`, the actor, the basis, the
-command line, `issued_at`, the reply's body (computed at that moment) and,
-once posted, the reply comment's id. The same delivery received again finds
-the record and is answered 204, nothing posted.
+command line, `issued_at`, the reply's body, for a `create` or `destroy`
+its command, and once posted, the reply comment's id. The same delivery
+received again finds the record and is answered 204, nothing admitted or
+posted.
+
+A `create` or `destroy` writes its reply record first, then its receipt
+(the same id), and is admitted; then its body is computed and posted. A
+crash between the record and the receipt leaves a record without a
+receipt, which `serve`'s pass admits (the same delivery again finds the
+record and admits nothing); a crash after the receipt leaves the command to
+the receipts' pass, and the reply's pass reads its answer. Either way the
+command is admitted once, under its comment's id.
+
+The reply of a `create` or `destroy` is posted at admission, showing its
+seq converging (or the refusal), then edited in place, the same comment and
+never a second one, by `serve`'s background pass as its seq moves on: each
+pass computes its body again from the seq's block and edits the comment
+when it changed, with no deadline of its own. A state that passed between
+two passes may not be shown. While the seq waits it shows
+`awaiting_approval` (the approval's id and components) or `needs_attention`
+(`attention`); neither is an end, and an approval or an `unlock` over REST
+or the CLI resumes the seq, whose reply goes on. The reply ends at its
+seq's result as `get` shows it: `ready`; `failed` with its step, excerpt
+and links; `destroyed`; or `superseded` with `superseded_by` when a newer
+seq was admitted while it converged or waited. A reply showing its end, or
+a refusal, is never edited again.
+
+The end belongs to the reply's own seq: when a newer seq replaces the
+journal's block (its admission on any surface, by any process, the `down`
+of an expiry included) and the old seq was admitted by a comment and had
+ended, the journal keeps that seq's block (`kept`) until its reply has
+taken it, so a reply whose seq ended and was followed by another before the
+next pass still shows its own seq's result.
 
 `serve` posts the reply at once with the bot's token (the secret area's
 `github-bot-token`), as the bot account the settings name in `github.bot`
@@ -84,9 +152,17 @@ each reconciler pass of its loop (every `limits.expiry_interval`). Before
 posting an owed reply the pass lists the issue's comments: a comment by
 that bot account (by login; another bot's never counts) ending with the
 reply's marker line is recorded as the reply instead of
-posting another (a post whose answer was lost). In one `serve`, the first
-attempt and the pass never post the same reply at once: each holds the
-reply's mark while it posts.
+posting another (a post whose answer was lost). An edit owed the same way
+(refused, unanswered within 10 s, or `serve` stopped) is made by a later
+pass: before it, the pass reads the issue's comments, and a recorded reply
+comment that already shows the body (an edit GitHub applied whose answer
+was lost) is recorded as shown, not edited again; a recorded comment that
+is not this bot's comment in the issue is never edited. Only the bot's own
+recorded reply comment is ever edited, and the `edited` deliveries its
+edits cause are ignored like every edit. In one `serve`, the first attempt
+and the pass never write the same reply at once: each holds the reply's
+mark while it writes.
 
 Only `serve` publishes: `sandcastle reconcile` and `converge` have no bot
-token and leave owed replies alone. A record is never removed.
+token and leave owed replies alone (a receipt of a comment left `received`
+is still settled by any pass). A record is never removed.

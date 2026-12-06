@@ -71,8 +71,11 @@ A comment on a GitHub issue reaches `serve` as a signed webhook delivery
 author (`allow`, and the collaborator permission it reads from GitHub with
 the bot's token), answers `status` or `list` as `get` and `list` do, and
 writes the record of the command and its reply (`replies/<comment id>`)
-before it posts the reply with the bot's token. No command by comment is
-admitted yet: `create` and `destroy` are answered as not supported.
+before it posts the reply with the bot's token. A `create` or `destroy` is
+admitted after that record, as the same core operation as over MCP and REST
+under the comment's id (its receipt), the issue as its basis; `serve`'s
+background loop, after each reconciler pass, admits a record left without
+its receipt and edits the reply as its seq moves on (`Ops::publish`).
 
 ## The reconciler
 

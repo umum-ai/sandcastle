@@ -502,6 +502,23 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   than 60 000 characters is cut. The fake GitHub refuses the bot's writes
   503 while switched (`/_stand/comment-writes`), its permission API knows
   only `demo/hello`, and its demo bot is `demo-bot[bot]`.
+- Commands by comment (32, create and destroy), agents' choices, open to
+  the owner: a comment's create or destroy is refused at the webhook,
+  nothing admitted and no receipt written, for a word not `svc=ref`, an
+  invalid name, a service the config lacks, a service given twice and a
+  `#<PR>` ref; anything else the core refuses is stored in the comment's
+  receipt and is its reply's answer. The refusal of another issue is the
+  new code `bound_elsewhere` (409 in REST's table, never answered over
+  REST or MCP). A bound staging shows its basis also once destroyed (the
+  binding ends with the destroy all the same). The reply's body is its
+  quoted command and the seq's whole result block as YAML (no summary line);
+  it is computed again by every pass of `serve`'s loop (each
+  `limits.expiry_interval`, 30 s on the stand) and edited only when it
+  changed; before each edit the pass lists the issue's comments (one read
+  per owed edit) to settle an edit whose answer was lost. The journal keeps
+  a commented seq's ended block in `kept` (and marks commented seqs in
+  `commented`) until its reply took it. The receipts' `command` carries
+  `basis`, so the same request id with another basis is another command.
 - Resources outside the state (29), seen by QA, open to the owner: the
   update after an import replaced the notice container (new id), and the
   recovery counts as done once it is ready with nothing outside the state;

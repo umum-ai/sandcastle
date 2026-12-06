@@ -139,8 +139,11 @@ staging in `needs_attention` is refused `approver_required` unless its actor
 is an approver (§10).
 
 **Names**: lowercase `[a-z][a-z0-9-]*`, 2–29 characters. Without a name, the
-basis gives one (`<repo>-<number>`). A name with a basis is bound to that basis;
-another basis cannot address it.
+basis gives one (`<repo>-<number>`). A name with a basis is bound to that basis
+until it is destroyed (an expiry's `down` included); another basis cannot
+address it (`bound_elsewhere`). A command without a basis may still update or
+destroy it, which keeps its basis; a command with a basis may update or destroy
+a staging created without one, which stays unbound.
 
 ### 6.2 REST API
 
@@ -189,7 +192,11 @@ Comments of their own on an issue or PR, starting with `sandcastle`:
 `sandcastle create [name] [svc=ref …]`, `destroy`, `status`, `list`, `approve
 <id>`, `approve-config <id>`, `unlock <name> <lock-id>`, `apply <plan-set-id>`.
 The issue or PR is the basis. Each command gets one reply comment, edited in
-place, ending with the result block. A staging created over MCP or the CLI with a
+place, ending with the result block; a `create` or `destroy` is admitted under
+the comment's id as its request id, and its reply is edited as its seq moves on
+(`awaiting_approval`, `needs_attention`) until it shows the seq's result (`ready`,
+`failed`, `destroyed`, or `superseded` when a newer seq came before it ended),
+never edited again after (docs/github.md). A staging created over MCP or the CLI with a
 basis also mirrors its status to a comment on the basis.
 
 ### 6.6 Result block
