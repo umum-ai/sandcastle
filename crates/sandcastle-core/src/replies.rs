@@ -1,6 +1,7 @@
-//! Replies to commands by comment (PRD §6.5, §7.5): `replies/<request-id>`,
-//! one per command a comment gave, its request id the comment's id. It is
-//! written before its reply is first attempted and, for a `create` or
+//! Replies to commands by comment (PRD §6.5, §7.5): `replies/<request-id>`.
+//!
+//! There is one per command a comment gave, its request id the comment's id.
+//! It is written before its reply is first attempted and, for a `create` or
 //! `destroy`, before the command's receipt (`receipts/<the same id>`): a
 //! record whose receipt is missing (a crash between the two) is admitted by
 //! `serve`'s pass, and the same delivery again finds the record and admits
@@ -41,6 +42,7 @@ pub const REPLIES: &str = "replies/";
 /// How long a call to GitHub may go unanswered, on the injected clock.
 pub const GITHUB_ANSWER: Duration = Duration::from_secs(10);
 
+#[must_use]
 pub fn reply_key(id: &str) -> String {
     format!("{REPLIES}{id}")
 }
@@ -86,6 +88,7 @@ impl Reply {
 }
 
 /// The last line of the reply to the comment `id`.
+#[must_use]
 pub fn marker(id: &str) -> String {
     format!("<!-- sandcastle-reply: {id} -->")
 }
@@ -102,18 +105,18 @@ pub fn yaml<T: Serialize>(answer: Result<T, OpError>) -> String {
             return format!("{} (`{code}`)", message.replace('`', "'"));
         }
     };
-    let text = match text.chars().count() > MAX_REPLY {
-        true => {
-            let cut: String = text.chars().take(MAX_REPLY).collect();
-            format!("{cut}\n# cut here: the whole answer is too long for a comment\n")
-        }
-        false => text,
+    let text = if text.chars().count() > MAX_REPLY {
+        let cut: String = text.chars().take(MAX_REPLY).collect();
+        format!("{cut}\n# cut here: the whole answer is too long for a comment\n")
+    } else {
+        text
     };
     format!("```yaml\n{text}```")
 }
 
 /// A text of the comment shown in a reply: at most 100 characters, no
 /// backticks (it goes in a code span).
+#[must_use]
 pub fn shown(text: &str) -> String {
     let mut shown: String = text.chars().take(100).collect();
     if shown.len() < text.len() {
@@ -122,6 +125,11 @@ pub fn shown(text: &str) -> String {
     shown.replace('`', "'")
 }
 
+/// The reply of the request `id` with its generation; `None` when there is none.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Reply)>, StoreError> {
     let Some(record) = store.get(&reply_key(id))? else {
         return Ok(None);
@@ -161,6 +169,7 @@ struct Progress {
 impl Ops {
     /// The same, reading permissions and writing replies with `comments`
     /// (`serve`'s, with the bot's token).
+    #[must_use]
     pub fn with_comments(mut self, comments: Arc<dyn IssueComments>) -> Self {
         self.comments = Some(comments);
         self
@@ -189,6 +198,11 @@ impl Ops {
     /// Whether `login` may write to `repo`: GitHub's collaborator permission
     /// is `admin` or `write`. Refused `github_unavailable` when it cannot be
     /// read.
+    ///
+    /// # Errors
+    ///
+    /// An `OpError` coded `github_unavailable` when the permission cannot be
+    /// read.
     pub async fn writes(&self, repo: &str, login: &str) -> Result<bool, OpError> {
         let read = async {
             let comments = self.issue_comments()?;
@@ -208,6 +222,11 @@ impl Ops {
     /// it, is a fork's: read before any answer to the comment. Refused
     /// `github_unavailable` when it cannot be read (GitHub fails, does not
     /// answer in [`GITHUB_ANSWER`], or has no such PR).
+    ///
+    /// # Errors
+    ///
+    /// An `OpError` coded `github_unavailable` when the pull request cannot be
+    /// read or does not exist.
     pub async fn fork(&self, repo: &str, number: u64) -> Result<bool, OpError> {
         let what = format!("pull request {repo}#{number}");
         let read = self.bounded(&what, self.github.pull_request(repo, number));
@@ -229,6 +248,10 @@ impl Ops {
     /// body, then posts it; `false` when a record of that id was there
     /// already (the same comment delivered again), which is left to the
     /// pass. What fails here (the admission, the post) is left to the pass.
+    ///
+    /// # Errors
+    ///
+    /// An `OpError` when the Store fails.
     pub async fn reply(&self, reply: Reply) -> Result<bool, OpError> {
         let id = reply.request_id.clone();
         let _mark = self.replying.mark(&id).await;
@@ -401,10 +424,9 @@ impl Ops {
             let all = self.bounded(&what, comments.comments(repo, number)).await?;
             let ours = all.into_iter().find(|c| {
                 c.login == comments.login()
-                    && match reply.comment {
-                        Some(recorded) => c.id == recorded,
-                        None => c.body.ends_with(&marker),
-                    }
+                    && reply
+                        .comment
+                        .map_or_else(|| c.body.ends_with(&marker), |recorded| c.id == recorded)
             });
             match (ours, reply.comment) {
                 (Some(c), Some(_)) => shows = Some(c.body),

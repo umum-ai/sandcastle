@@ -1,8 +1,9 @@
-//! Bundles, `bundles/<incarnation>/<digest>` (PRD §9.4): what one apply
-//! ran, whole, so that destroy, expiry and the replay of a dead apply run
-//! from the Store alone and fetch nothing from GitHub. The digest hashes the
-//! whole content: identical content is one record per incarnation, written
-//! once.
+//! Bundles, `bundles/<incarnation>/<digest>` (PRD §9.4): what one apply ran.
+//!
+//! A bundle holds it whole, so that destroy, expiry and the replay of a dead
+//! apply run from the Store alone and fetch nothing from GitHub. The digest
+//! hashes the whole content: identical content is one record per
+//! incarnation, written once.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,6 +21,7 @@ use crate::{
 pub const BUNDLES: &str = "bundles/";
 
 /// The bundle `digest` of the incarnation `inc` (`staging::incarnation`).
+#[must_use]
 pub fn bundle_key(inc: &str, digest: &str) -> String {
     format!("{BUNDLES}{inc}/{digest}")
 }
@@ -40,7 +42,7 @@ pub struct Bundle {
     /// remote, by the block's name, with the directory of the remote
     /// module's copy among `files`: materialised, each such directory gets
     /// an override file of Sandcastle's own pointing those blocks at their
-    /// copies (OpenTofu downloads nothing). Derived from approved sources
+    /// copies (`OpenTofu` downloads nothing). Derived from approved sources
     /// only, and not a file of the bundle.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overrides: BTreeMap<String, BTreeMap<String, String>>,
@@ -51,7 +53,7 @@ pub struct Bundle {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub empty: Vec<String>,
     pub inputs: StackInputs,
-    /// The environment the IaC run was given.
+    /// The environment the `IaC` run was given.
     pub env: BTreeMap<String, String>,
     pub iac: IacBinary,
 }
@@ -66,7 +68,7 @@ pub struct File {
     pub bytes: Vec<u8>,
 }
 
-/// The IaC executable an apply ran: its name (`tofu`, `terraform`), its
+/// The `IaC` executable an apply ran: its name (`tofu`, `terraform`), its
 /// version and the
 /// SHA-256 of the executable ([`crate::binaries`]). A destroy or a replay
 /// runs only an executable of that checksum.
@@ -83,12 +85,18 @@ impl Bundle {
     }
 
     /// SHA-256 of the whole serialized content, 64 lowercase hex digits.
+    #[must_use]
     pub fn digest(&self) -> String {
         hex::encode(&Sha256::digest(self.serialized()))
     }
 
     /// Writes the files into `dest`, which is emptied first; returns the
     /// root module's directory.
+    ///
+    /// # Errors
+    ///
+    /// When a directory or a file cannot be removed, created or written, or
+    /// its mode cannot be set.
     pub fn materialise(&self, dest: &Path) -> std::io::Result<std::path::PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         if dest.exists() {
@@ -132,7 +140,7 @@ impl Bundle {
 
     /// The name of Sandcastle's override file in the directory `dir`: free
     /// there (no file or directory of the bundle has it) and sorting after
-    /// every override file of it, since OpenTofu merges them in the order of
+    /// every override file of it, since `OpenTofu` merges them in the order of
     /// their names and the last wins.
     fn override_name(&self, dir: &str) -> String {
         let prefix = dir_prefix(dir);
@@ -201,6 +209,18 @@ fn parent(dir: &str) -> &str {
     dir.rsplit_once('/').map_or("", |(p, _)| p)
 }
 
+/// The first of `base`, `base-2`, `base-3`, … that is not `taken`: one of
+/// the first `taken.len() + 1` is free.
+fn free_name(taken: &BTreeSet<String>, base: &str) -> String {
+    (1..=taken.len() + 1)
+        .map(|n| match n {
+            1 => base.to_owned(),
+            n => format!("{base}-{n}"),
+        })
+        .find(|a| !taken.contains(a))
+        .expect("a free name")
+}
+
 fn dir_prefix(dir: &str) -> String {
     if dir.is_empty() {
         String::new()
@@ -209,11 +229,12 @@ fn dir_prefix(dir: &str) -> String {
     }
 }
 
-/// The remote modules of a bundle's components: each repository at a
-/// commit with its files (by path in that repository), and each call of
-/// one, by the component that makes it (`None` the stack, else the
-/// service's name); and every directory each component reached, of its own
-/// repository or a remote one, by the same owner.
+/// The remote modules of a bundle's components.
+///
+/// Each repository at a commit with its files (by path in that repository),
+/// and each call of one, by the component that makes it (`None` the stack,
+/// else the service's name); and every directory each component reached, of
+/// its own repository or a remote one, by the same owner.
 #[derive(Debug, Default)]
 pub struct Remotes {
     pub files: BTreeMap<crate::closure::Pin, BTreeMap<String, File>>,
@@ -232,7 +253,9 @@ pub type Layout = (
 );
 
 /// The files, root module directory, module entries and overrides of a
-/// bundle (PRD §9.4): the stack's closure `stack` of its directory `path`
+/// bundle (PRD §9.4).
+///
+/// The stack's closure `stack` of its directory `path`
 /// at its repository paths (under [`ROOT_STACK`] for a stack at the root),
 /// each module service's closure (its entry directory and files) at its
 /// repository paths under `<area>/<name>/`, where `<area>` is the first of
@@ -242,6 +265,7 @@ pub type Layout = (
 /// `sandcastle-remote`, `sandcastle-remote-2`, … that none of those
 /// occupies. A reached directory at its place there under which no file
 /// lies is one of the bundle's empty directories.
+#[must_use]
 pub fn layout(
     path: &str,
     stack: Vec<File>,
@@ -264,21 +288,9 @@ pub fn layout(
     let first = |p: &str| p.split('/').next().unwrap_or_default().to_owned();
     let mut taken: BTreeSet<_> = files.iter().map(|f| first(&f.path)).collect();
     taken.insert(first(&format!("{}svc", dir_prefix(parent(&root)))));
-    let area = (1..)
-        .map(|n| match n {
-            1 => "sandcastle-modules".to_owned(),
-            n => format!("sandcastle-modules-{n}"),
-        })
-        .find(|a| !taken.contains(a))
-        .expect("a free name");
+    let area = free_name(&taken, "sandcastle-modules");
     taken.insert(area.clone());
-    let remote_area = (1..)
-        .map(|n| match n {
-            1 => "sandcastle-remote".to_owned(),
-            n => format!("sandcastle-remote-{n}"),
-        })
-        .find(|a| !taken.contains(a))
-        .expect("a free name");
+    let remote_area = free_name(&taken, "sandcastle-remote");
     let join = |at: String, dir: &str| {
         let dir = dir.trim_matches('/');
         if dir.is_empty() {
@@ -342,9 +354,13 @@ pub(crate) fn walk(
 ) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let name = entry.file_name();
+        #[expect(
+            clippy::unnecessary_debug_formatting,
+            reason = "the name is not UTF-8, so it has no Display: its Debug form escapes the bytes that are not"
+        )]
         let name = name
             .to_str()
             .ok_or_else(|| anyhow::anyhow!("{owner} holds a path that is not UTF-8: {name:?}"))?;
@@ -366,10 +382,15 @@ pub(crate) fn walk(
     Ok(())
 }
 
-/// Stores `bundle` under its digest, create-if-absent: an existing record
-/// of that digest is the same content. With `renew` an existing record is
-/// written again, so that a removal at the generation it read loses.
-/// Returns the digest.
+/// Stores `bundle` under its digest, create-if-absent.
+///
+/// An existing record of that digest is the same content. With `renew` an
+/// existing record is written again, so that a removal at the generation it
+/// read loses. Returns the digest.
+///
+/// # Errors
+///
+/// When the Store fails to read or write the record.
 pub fn store(
     store: &dyn Store,
     inc: &str,
@@ -386,12 +407,18 @@ pub fn store(
         };
         match store.put(&key, &bundle.serialized(), at) {
             Ok(_) => return Ok(digest),
-            Err(StoreError::Conflict(_)) => continue,
+            Err(StoreError::Conflict(_)) => {}
             Err(e) => return Err(e),
         }
     }
 }
 
+/// Reads the bundle of `digest` under the incarnation `inc`.
+///
+/// # Errors
+///
+/// When the Store fails, the bundle is not in it or the record does not
+/// parse.
 pub fn read(store: &dyn Store, inc: &str, digest: &str) -> anyhow::Result<Bundle> {
     let key = bundle_key(inc, digest);
     let record = store
@@ -401,16 +428,33 @@ pub fn read(store: &dyn Store, inc: &str, digest: &str) -> anyhow::Result<Bundle
 }
 
 pub mod hex {
+    use std::fmt::Write as _;
+
     use serde::{Deserialize, Deserializer, Serializer};
 
+    #[must_use]
     pub fn encode(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        bytes.iter().fold(String::new(), |mut text, b| {
+            // a write into a `String` cannot fail
+            let _ = write!(text, "{b:02x}");
+            text
+        })
     }
 
+    /// Serialises `bytes` as a hex string.
+    ///
+    /// # Errors
+    ///
+    /// When the serializer fails.
     pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&encode(bytes))
     }
 
+    /// Reads a hex string back into bytes.
+    ///
+    /// # Errors
+    ///
+    /// When the text is not hex bytes.
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
         let text = String::deserialize(d)?;
         (0..text.len())

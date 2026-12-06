@@ -47,6 +47,10 @@ pub struct Current {
 
 impl Current {
     /// The config of the approved content; it had no problem when approved.
+    ///
+    /// # Errors
+    ///
+    /// When the content does not parse, which means the record is corrupt.
     pub fn config(&self) -> Result<Config, StoreError> {
         Config::from_yaml(&self.content)
             .map_err(|e| StoreError::Io(format!("{CURRENT} ({}): {e}", self.id)))
@@ -94,6 +98,10 @@ fn put(store: &dyn Store, record: &Record, generation: u64) -> Result<bool, Stor
 
 /// The approved config, with its record's generation; `None` while nothing
 /// is approved.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn current(store: &dyn Store) -> Result<Option<(u64, Current)>, StoreError> {
     let (generation, record) = record(store)?;
     Ok(record.current.map(|c| (generation, c)))
@@ -101,6 +109,10 @@ pub fn current(store: &dyn Store) -> Result<Option<(u64, Current)>, StoreError> 
 
 /// Makes `current` the approved config, whatever was before (how the tests'
 /// harnesses start on a config).
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn make_current(store: &dyn Store, current: &Current) -> Result<(), StoreError> {
     loop {
         let (generation, mut record) = record(store)?;
@@ -112,6 +124,10 @@ pub fn make_current(store: &dyn Store, current: &Current) -> Result<(), StoreErr
 }
 
 /// The views of the configs: the current one and the pending one.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn configs(store: &dyn Store) -> Result<Configs, StoreError> {
     let (_, record) = record(store)?;
     let current = record.current.map(|c| CurrentConfig {
@@ -123,9 +139,12 @@ pub fn configs(store: &dyn Store) -> Result<Configs, StoreError> {
 }
 
 /// Every problem `sandcastle validate` reports on the file's bytes as a
-/// config (without its checkouts): that it is not UTF-8, or does not parse
+/// config (without its checkouts).
+///
+/// They are: that it is not UTF-8, or does not parse
 /// (the schema's diagnostic), else those [`Config::parse`] finds and the
 /// trust check's refusals from the config alone.
+#[must_use]
 pub fn problems(bytes: &[u8]) -> Vec<String> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return vec!["the file is not UTF-8".into()];
@@ -139,13 +158,20 @@ pub fn problems(bytes: &[u8]) -> Vec<String> {
     }
 }
 
-/// A pass's read of the control repository: the config file at the head of
-/// its default branch becomes the pending config when its bytes differ from
-/// the current config's (a pending config with the same id stays as it
+/// A pass's read of the control repository.
+///
+/// The config file at the head of its default branch becomes the pending
+/// config when its bytes differ from the current config's (a pending config with the same id stays as it
 /// is); when they are the current config's, a pending config is withdrawn
 /// and the current config keeps its approved commit. Every successful read
-/// writes the record, changed or not. What changed, as a line; an error (the read failed, or took longer than [`READ_DEADLINE`]
-/// on `clock`) changes nothing.
+/// writes the record, changed or not. What changed, as a line; an error (the
+/// read failed, or took longer than [`READ_DEADLINE`] on `clock`) changes
+/// nothing.
+///
+/// # Errors
+///
+/// When the read of the control repository fails or takes longer than
+/// [`READ_DEADLINE`], or the Store fails.
 pub async fn read(
     store: &dyn Store,
     github: &dyn GitHub,
@@ -179,9 +205,10 @@ pub async fn read(
             None
         } else {
             let problems = problems(&head.bytes);
-            let content = match problems.is_empty() {
-                true => String::from_utf8(head.bytes.clone()).ok(),
-                false => None,
+            let content = if problems.is_empty() {
+                String::from_utf8(head.bytes.clone()).ok()
+            } else {
+                None
             };
             let n = problems.len();
             record.once.insert(id.clone());
@@ -222,10 +249,16 @@ fn refused(code: &str, message: String) -> OpError {
     }
 }
 
-/// Approves the pending config `id` (the caller checked the approver):
-/// promoted only when it is the pending config and has no problems; else
-/// refused with `config_problems` (each named), `stale_config` (once
+/// Approves the pending config `id` (the caller checked the approver).
+///
+/// It is promoted only when it is the pending config and has no problems;
+/// else refused with `config_problems` (each named), `stale_config` (once
 /// pending, no longer) or `unknown_config`, changing nothing.
+///
+/// # Errors
+///
+/// With `config_problems`, `stale_config` or `unknown_config` as above, or
+/// an error of the Store.
 pub async fn approve(store: &dyn Store, faults: &Faults, id: &str) -> Result<Current, OpError> {
     let _ = faults; // its point exists only in test builds
     loop {

@@ -101,12 +101,12 @@ pub struct ResultBlock {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Attention {
     pub cause: Cause,
-    /// With `lock`: the lock on the staging's IaC state that no dead
+    /// With `lock`: the lock on the staging's `IaC` state that no dead
     /// execution of this staging left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<HeldLock>,
     /// With `outside_state`: each container labelled with the staging and
-    /// the instance that its IaC state does not hold.
+    /// the instance that its `IaC` state does not hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resources: Vec<Outside>,
     /// With `outside_state`: what a human does, replacing `<address>` in
@@ -118,19 +118,21 @@ pub struct Attention {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
-    /// The staging's IaC state is locked by another writer: an approver
+    /// The staging's `IaC` state is locked by another writer: an approver
     /// releases it with `unlock <name> <lock.id>` once its holder is done,
     /// or it is removed by hand and an approver sends an update or destroy.
     Lock,
-    /// Containers labelled with the staging are outside its IaC state
+    /// Containers labelled with the staging are outside its `IaC` state
     /// (a crash mid-apply can leave one): each is imported or removed by
     /// hand, and an approver sends an update or destroy.
     OutsideState,
 }
 
-/// A container outside a staging's IaC state: its name, its full container
-/// id, and the command that imports it into the staging's state when run
-/// on the instance's host in a POSIX shell with `<address>` replaced.
+/// A container outside a staging's `IaC` state.
+///
+/// It has its name, its full container id, and the command that imports it
+/// into the staging's state when run on the instance's host in a POSIX shell
+/// with `<address>` replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Outside {
     pub name: String,
@@ -143,6 +145,7 @@ pub const ADDRESS: &str = "<address>";
 
 impl Attention {
     /// The attention of containers outside the staging's state.
+    #[must_use]
     pub fn outside(resources: Vec<Outside>) -> Self {
         Self {
             cause: Cause::OutsideState,
@@ -155,7 +158,7 @@ impl Attention {
     }
 }
 
-/// A lock on a staging's IaC state, as a human sees it: its id (what
+/// A lock on a staging's `IaC` state, as a human sees it: its id (what
 /// `unlock` takes) and its holder (an execution's id, or any text another
 /// writer put there).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -190,19 +193,23 @@ pub struct BuildRef {
     pub seq: u64,
 }
 
-/// What a seq waiting for approval waits on (PRD §6.6 `approval`): the id
-/// of its pending manifest (16 hex of the manifest's digest; stagings
-/// waiting on the same content share it) and its untrusted components.
+/// What a seq waiting for approval waits on (PRD §6.6 `approval`).
+///
+/// It is the id of its pending manifest (16 hex of the manifest's digest;
+/// stagings waiting on the same content share it) and its untrusted
+/// components.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Approval {
     pub id: String,
     pub components: Vec<Component>,
 }
 
-/// An untrusted component: the repository and entry directory of its
-/// content, and each directory of its closure (the entry directory
-/// included, sorted) with a link to it at its commit on the configured
-/// GitHub web address (`<web>/<owner>/<repo>/tree/<sha>/<path>`).
+/// An untrusted component.
+///
+/// It has the repository and entry directory of its content, and each
+/// directory of its closure (the entry directory included, sorted) with a link
+/// to it at its commit on the configured GitHub web address
+/// (`<web>/<owner>/<repo>/tree/<sha>/<path>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Component {
     pub repo: String,
@@ -235,6 +242,7 @@ impl Component {
     /// The component of the entry directory `path` of `repo` (`owner/name`)
     /// at the commit `sha` whose closure is `directories`, each linked on
     /// GitHub's web (`github.web`, else `github.url`).
+    #[must_use]
     pub fn at(
         github: &crate::config::GitHub,
         repo: &str,
@@ -257,6 +265,7 @@ impl Component {
 
     /// The same, listing each directory of the remote modules `remotes`
     /// (a closure's), linked as its own directories are.
+    #[must_use]
     pub fn with_remotes(
         mut self,
         github: &crate::config::GitHub,
@@ -280,22 +289,31 @@ impl Component {
 impl Directory {
     /// The directory `path` of `repo` at the commit `sha`, linked on
     /// GitHub's web (`github.web`, else `github.url`).
+    #[must_use]
     pub fn at(github: &crate::config::GitHub, repo: &str, sha: &str, path: &str) -> Self {
         let web = github.web.as_deref().unwrap_or(&github.url);
         let path = path.trim_matches('/');
         // each segment percent-encoded (a `#` or `?` of a directory's name
         // stays in the path); `.` and empty ones dropped, so the repository's
         // root links to `/tree/<sha>`
-        let segments: String = path
-            .split('/')
-            .filter(|s| !s.is_empty() && *s != ".")
-            .map(|s| format!("/{}", encode_segment(s)))
-            .collect();
+        let segments = encode_path(path);
         Self {
             path: path.to_owned(),
             diff_url: format!("{}/{repo}/tree/{sha}{segments}", web.trim_end_matches('/')),
         }
     }
+}
+
+/// `path`'s segments, each as `/` and the segment encoded; `.` and empty
+/// ones dropped.
+pub(crate) fn encode_path(path: &str) -> String {
+    path.split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .fold(String::new(), |mut out, s| {
+            out.push('/');
+            out.push_str(&encode_segment(s));
+            out
+        })
 }
 
 /// `segment` with every byte but RFC 3986's unreserved ones as `%XX`.
@@ -353,6 +371,7 @@ impl ResultBlock {
     /// The block with its error's and its builds' links, recorded as paths,
     /// under `base` (the instance's `public_url`), as every surface answers
     /// them.
+    #[must_use]
     pub fn under(mut self, base: &str) -> Self {
         if let Some(error) = &mut self.error {
             for link in &mut error.links {
@@ -367,23 +386,27 @@ impl ResultBlock {
 }
 
 impl Status {
+    #[must_use]
     pub fn is_terminal(self) -> bool {
-        self != Status::Converging
+        self != Self::Converging
     }
 
     /// Converging, or waiting on a human: a newer command supersedes it.
-    pub fn waits(self) -> bool {
+    #[must_use]
+    pub const fn waits(self) -> bool {
         matches!(
             self,
-            Status::Converging | Status::AwaitingApproval | Status::NeedsAttention
+            Self::Converging | Self::AwaitingApproval | Self::NeedsAttention
         )
     }
 }
 
 /// The record of one staging in the Store, `journal/<name>` (PRD §7.2, the
-/// part this milestone needs): what is shown, the command of the current
-/// (latest admitted) seq, the stack it is applied from, its expiry, the
-/// execution that runs and the seqs that were superseded.
+/// part this milestone needs).
+///
+/// It holds what is shown, the command of the current (latest admitted) seq,
+/// the stack it is applied from, its expiry, the execution that runs and the
+/// seqs that were superseded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
     pub result: ResultBlock,
@@ -398,7 +421,7 @@ pub struct Journal {
     /// queues one per create.
     pub expired: bool,
     /// The bundles (`bundles/<digest>`, PRD §9.4) whose apply may have
-    /// written the IaC state, oldest first: each apply's bundle is added
+    /// written the `IaC` state, oldest first: each apply's bundle is added
     /// before it runs, and one that succeeds leaves only itself, since the
     /// state then holds only what it manages. A destroy runs from the newest
     /// and falls back to older ones while the state is not empty (an update
@@ -499,6 +522,7 @@ pub struct Untrusted {
 
 impl Journal {
     /// The staging's incarnation, as [`incarnation`] names it.
+    #[must_use]
     pub fn incarnation(&self) -> String {
         incarnation(&self.result.name, self.created)
     }
@@ -515,6 +539,7 @@ impl Journal {
 
     /// Whether a command by comment from `basis` is refused: the staging is
     /// live and bound to another basis.
+    #[must_use]
     pub fn bound_elsewhere(&self, basis: Option<&str>) -> Option<&str> {
         let bound = self.result.basis.as_deref()?;
         let live = self.result.status != Status::Destroyed;
@@ -523,9 +548,11 @@ impl Journal {
 }
 
 /// The incarnation of `name` created at `seq`, as one Store key part and
-/// one registry repository component: `<name>-<seq>`, unambiguous since the
-/// seq, after the last `-`, has digits only (a name ending in `-` gives
-/// `a--3`, still a valid repository component).
+/// one registry repository component: `<name>-<seq>`.
+///
+/// It is unambiguous since the seq, after the last `-`, has digits only (a
+/// name ending in `-` gives `a--3`, still a valid repository component).
+#[must_use]
 pub fn incarnation(name: &str, seq: u64) -> String {
     format!("{name}-{seq}")
 }
@@ -580,12 +607,14 @@ pub struct StackPin {
 
 pub const JOURNALS: &str = "journal/";
 
+#[must_use]
 pub fn journal_key(name: &str) -> String {
     format!("{JOURNALS}{name}")
 }
 
 /// A time since the epoch as RFC3339 UTC, `2026-12-07T10:00:00Z`, with the
 /// fraction of a second (`…:00.5Z`) only when there is one; never rounded.
+#[must_use]
 pub fn rfc3339(t: Duration) -> String {
     let secs = t.as_secs();
     let fraction = match t.subsec_nanos() {
@@ -593,7 +622,7 @@ pub fn rfc3339(t: Duration) -> String {
         n => format!(".{n:09}").trim_end_matches('0').to_owned(),
     };
     // Days to the civil date (H. Hinnant's `civil_from_days`).
-    let z = (secs / 86_400) as i64 + 719_468;
+    let z = (secs / 86_400).cast_signed() + 719_468;
     let (era, doe) = (z.div_euclid(146_097), z.rem_euclid(146_097));
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
@@ -611,6 +640,7 @@ pub fn rfc3339(t: Duration) -> String {
 }
 
 /// PRD §6.1: lowercase `[a-z][a-z0-9-]*`, 2–29 characters.
+#[must_use]
 pub fn valid_name(name: &str) -> bool {
     let b = name.as_bytes();
     (2..=29).contains(&b.len())

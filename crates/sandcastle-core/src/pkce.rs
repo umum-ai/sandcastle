@@ -5,6 +5,11 @@ use sha2::{Digest, Sha256};
 
 /// 32 random bytes, base64url without padding (43 characters): a verifier,
 /// a state, a code or an id no one can guess.
+///
+/// # Panics
+///
+/// When the system's random source fails.
+#[must_use]
 pub fn random() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system's random source");
@@ -12,11 +17,13 @@ pub fn random() -> String {
 }
 
 /// The S256 challenge of `verifier`: base64url(SHA-256(verifier)).
+#[must_use]
 pub fn s256(verifier: &str) -> String {
     base64url(&Sha256::digest(verifier.as_bytes()))
 }
 
 /// A verifier as RFC 7636 §4.1 allows it: 43 to 128 unreserved characters.
+#[must_use]
 pub fn valid_verifier(verifier: &str) -> bool {
     (43..=128).contains(&verifier.len())
         && verifier
@@ -25,6 +32,7 @@ pub fn valid_verifier(verifier: &str) -> bool {
 }
 
 /// An S256 challenge as it can be: 43 base64url characters.
+#[must_use]
 pub fn valid_challenge(challenge: &str) -> bool {
     challenge.len() == 43
         && challenge
@@ -33,6 +41,7 @@ pub fn valid_challenge(challenge: &str) -> bool {
 }
 
 /// Base64url without padding (RFC 4648 §5).
+#[must_use]
 pub fn base64url(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);

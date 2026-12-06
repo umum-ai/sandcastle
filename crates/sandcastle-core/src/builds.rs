@@ -1,8 +1,9 @@
-//! The build index, `builds/<incarnation>/<key>` (PRD §7.2, §9.3): an
-//! image's or an asset bundle's key hashes its build inputs, never the
-//! commit SHA, and a hit comes only from the same staging incarnation. An entry is
-//! the claim of a miss until its build ends, then the artifact it built, or
-//! the failure that leaves the key free for the next claim.
+//! The build index, `builds/<incarnation>/<key>` (PRD §7.2, §9.3).
+//!
+//! An image's or an asset bundle's key hashes its build inputs, never the
+//! commit SHA, and a hit comes only from the same staging incarnation. An
+//! entry is the claim of a miss until its build ends, then the artifact it
+//! built, or the failure that leaves the key free for the next claim.
 
 use std::path::Path;
 
@@ -19,6 +20,7 @@ use crate::{
 pub const BUILDS: &str = "builds/";
 
 /// The entry of the build key `key` in the incarnation `inc`.
+#[must_use]
 pub fn builds_key(inc: &str, key: &str) -> String {
     format!("{BUILDS}{inc}/{key}")
 }
@@ -62,6 +64,10 @@ pub enum Entry {
 }
 
 /// The entry at the Store key `k` ([`builds_key`]).
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn read(store: &dyn Store, k: &str) -> Result<Option<(u64, Entry)>, StoreError> {
     let Some(record) = store.get(k)? else {
         return Ok(None);
@@ -74,6 +80,14 @@ pub fn read(store: &dyn Store, k: &str) -> Result<Option<(u64, Entry)>, StoreErr
 /// Writes `entry` at the Store key `k` if the record is still at
 /// `generation` (0: absent); the new generation, or `None` when another
 /// write came first.
+///
+/// # Panics
+///
+/// When the entry does not serialize, which no build entry fails to do.
+///
+/// # Errors
+///
+/// When the Store fails, other than by a conflicting generation.
 pub fn write(
     store: &dyn Store,
     k: &str,
@@ -89,16 +103,26 @@ pub fn write(
 }
 
 /// A new attempt id: 32 lowercase hex digits.
+///
+/// # Errors
+///
+/// When the system has no random bytes to give.
 pub fn attempt_id() -> Result<String, StoreError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| StoreError::Io(format!("random id: {e}")))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(crate::bundles::hex::encode(&bytes))
 }
 
-/// The key of a build (PRD §9.3): a SHA-256 over the context's tree (each
-/// file's path, contents and exec bit; a link's target), the Dockerfile,
-/// the target, the build arguments, the output kind and the builder's
-/// version. The attempt is not an input.
+/// The key of a build (PRD §9.3).
+///
+/// It is a SHA-256 over the context's tree (each file's path, contents and
+/// exec bit; a link's target), the Dockerfile, the target, the build
+/// arguments, the output kind and the builder's version. The attempt is not an
+/// input.
+///
+/// # Errors
+///
+/// When the context tree or a file in it cannot be read.
 pub fn key(request: &BuildRequest, version: &str) -> std::io::Result<String> {
     let mut hash = Sha256::new();
     let mut field = |bytes: &[u8]| {
@@ -130,7 +154,7 @@ pub fn key(request: &BuildRequest, version: &str) -> std::io::Result<String> {
     });
     field(b"builder");
     field(version.as_bytes());
-    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(crate::bundles::hex::encode(&hash.finalize()))
 }
 
 /// Every file and link under `dir`, sorted by path: its path with `/`, its
@@ -144,7 +168,7 @@ fn tree(
     out: &mut Vec<(Vec<u8>, &'static str, Vec<u8>)>,
 ) -> std::io::Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let path = [prefix, entry.file_name().as_encoded_bytes()].concat();
         let meta = std::fs::symlink_metadata(entry.path())?;
@@ -190,7 +214,7 @@ mod tests {
             context: context.clone(),
             dockerfile: "Dockerfile".into(),
             target: None,
-            args: Default::default(),
+            args: std::collections::BTreeMap::default(),
             output: Output::Image,
             attempt: "a".into(),
         };

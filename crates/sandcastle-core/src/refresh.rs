@@ -1,9 +1,10 @@
 //! The rotating refresh tokens of the browser flow (PRD §11.2), kept in the
-//! Store so that they outlive a restart of `serve`. A token is stored only
-//! as the key of its record, `refresh/<SHA-256 of the token>`: nothing
-//! stored lets anyone present it. Using one up is the delete of its record,
-//! conditional on the generation read, so of two presentations at once one
-//! wins.
+//! Store so that they outlive a restart of `serve`.
+//!
+//! A token is stored only as the key of its record, `refresh/<SHA-256 of the
+//! token>`: nothing stored lets anyone present it. Using one up is the delete
+//! of its record, conditional on the generation read, so of two presentations
+//! at once one wins.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,6 +34,14 @@ fn key(token: &str) -> String {
 }
 
 /// Issues a refresh token of `client` for `account` at `now` (seconds).
+///
+/// # Panics
+///
+/// When the record does not serialize, which no record fails to do.
+///
+/// # Errors
+///
+/// When the Store fails.
 pub fn issue(
     store: &dyn Store,
     now: u64,
@@ -51,11 +60,18 @@ pub fn issue(
 }
 
 /// Uses up `token`, presented by `client` at `now`, for a new token of the
-/// same client and account; or why it is refused: unknown, expired or used,
-/// another client's, or its account no longer `allowed`. A refused
-/// presentation uses nothing up (an expired record is dropped, as it is
-/// refused for ever anyway). The new record is written before the presented
-/// one is used up, so a failing Store leaves the presented token good.
+/// same client and account.
+///
+/// Or why it is refused: unknown, expired or used, another client's, or its
+/// account no longer `allowed`. A refused presentation uses nothing up (an
+/// expired record is dropped, as it is refused for ever anyway). The new
+/// record is written before the presented one is used up, so a failing Store
+/// leaves the presented token good.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse. A refusal is not an
+/// error: it is the inner `Err`.
 pub fn rotate(
     store: &dyn Store,
     now: u64,

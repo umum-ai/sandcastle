@@ -23,6 +23,7 @@ impl Cmd {
         }
     }
 
+    #[must_use]
     pub fn args<I: IntoIterator<Item = S>, S: Into<String>>(mut self, args: I) -> Self {
         self.args.extend(args.into_iter().map(Into::into));
         self
@@ -38,11 +39,13 @@ pub struct Output {
 }
 
 impl Output {
+    #[must_use]
     pub fn success(&self) -> bool {
         self.code == Some(0)
     }
 
     /// The whole output: stdout, then stderr.
+    #[must_use]
     pub fn combined(&self) -> String {
         let sep = if self.stdout.is_empty() || self.stdout.ends_with('\n') {
             ""
@@ -53,6 +56,11 @@ impl Output {
     }
 
     /// The output, or a [`ToolFailed`] naming the command with its whole
+    /// output.
+    ///
+    /// # Errors
+    ///
+    /// When the command did not succeed: a `ToolFailed` naming it, with its
     /// output.
     pub fn check(self, what: &str) -> anyhow::Result<Self> {
         if self.success() {

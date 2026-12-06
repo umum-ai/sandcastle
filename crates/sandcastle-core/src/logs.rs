@@ -14,12 +14,14 @@ pub const LOGS: &str = "logs/";
 
 /// The link `serve` answers for a record, before its base URL; the path
 /// mirrors the Store key.
+#[must_use]
 pub fn link(name: &str, seq: u64, id: &str) -> String {
     format!("/{LOGS}{name}/{seq}/{id}")
 }
 
 /// The Store key of a link's path, when the path is one `link` gives: a
 /// valid name, a seq and an id of 32 lowercase hex digits.
+#[must_use]
 pub fn key_of(name: &str, seq: &str, id: &str) -> Option<String> {
     let id_ok = id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
     let seq: u64 = seq.parse().ok()?;
@@ -27,10 +29,14 @@ pub fn key_of(name: &str, seq: &str, id: &str) -> Option<String> {
 }
 
 /// Keeps `output` (bounded) under a new unguessable id; returns its link.
+///
+/// # Errors
+///
+/// When no random id can be made or the Store fails.
 pub fn keep(store: &dyn Store, name: &str, seq: u64, output: &str) -> Result<String, StoreError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| StoreError::Io(format!("random id: {e}")))?;
-    let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let id = crate::bundles::hex::encode(&bytes);
     let text = bound(output, OUTPUT_LIMIT);
     store.put(&format!("{LOGS}{name}/{seq}/{id}"), text.as_bytes(), 0)?;
     Ok(link(name, seq, &id))
@@ -38,6 +44,7 @@ pub fn keep(store: &dyn Store, name: &str, seq: u64, output: &str) -> Result<Str
 
 /// `text` whole up to `limit` bytes; past it, its first and last `limit / 2`
 /// bytes with a mark where the middle was cut.
+#[must_use]
 pub fn bound(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_owned();
@@ -54,6 +61,7 @@ pub fn bound(text: &str, limit: usize) -> String {
 
 /// The end of a tool's output: its last 40 lines, at most their last 4 KiB,
 /// without leading blank lines.
+#[must_use]
 pub fn excerpt(output: &str) -> String {
     let output = output.trim_end();
     let start = output
@@ -66,6 +74,7 @@ pub fn excerpt(output: &str) -> String {
 
 /// A probe's excerpt: `head` (the URL and what the attempt got) whole, then
 /// as much of the body's start as the bounds leave, marked when shortened.
+#[must_use]
 pub fn probe_excerpt(head: &str, body: &str) -> String {
     let whole = format!("{head}\n{body}");
     let whole = whole.trim_end();
@@ -90,6 +99,8 @@ pub fn probe_excerpt(head: &str, body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     #[test]
@@ -104,7 +115,10 @@ mod tests {
 
     #[test]
     fn an_excerpt_is_the_last_40_lines_and_4_kib() {
-        let lines: String = (1..=100).map(|n| format!("line {n}\n")).collect();
+        let lines = (1..=100).fold(String::new(), |mut lines, n| {
+            let _ = writeln!(lines, "line {n}");
+            lines
+        });
         let e = excerpt(&lines);
         assert!(e.starts_with("line 61\n") && e.ends_with("line 100"), "{e}");
         assert_eq!(e.lines().count(), 40);

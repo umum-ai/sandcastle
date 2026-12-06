@@ -1,8 +1,10 @@
-//! The fault-injection points (PRD §13): named boundaries where a test stops
-//! an execution or an admission, as a crash would, and starts the next one
-//! itself. They exist only with the `fault-injection` feature, which only the
-//! tests enable: without it [`Faults`] is empty and the `fault!` and `during!`
-//! macros expand to nothing at all.
+//! The fault-injection points (PRD §13).
+//!
+//! They are named boundaries where a test stops an execution or an admission,
+//! as a crash would, and starts the next one itself. They exist only with the
+//! `fault-injection` feature, which only the tests enable: without it
+//! [`Faults`] is empty and the `fault!` and `during!` macros expand to nothing
+//! at all.
 //!
 //! Points: `after-reservation` (admission: the slot reserved, the journal not
 //! written), `after-claim` (a launcher: the lease claimed, nothing launched),
@@ -14,7 +16,7 @@
 //! the apply not started), `after-lock` (the record of the state's lock
 //! taken, the apply or the destroy not started), `mid-apply` (the lock held,
 //! the pending bundle written, the attempt running), `mid-destroy` (the
-//! lock held, the IaC destroy running), `mid-migration`,
+//! lock held, the `IaC` destroy running), `mid-migration`,
 //! `mid-probe` and `before-terminal-write`; in a sweeper's removal of an
 //! asset bundle, `sweep-after-mark`, `sweep-after-entries` (its `builds/`
 //! entries deleted), `sweep-after-deleting` (the record set *deleting*),
@@ -84,12 +86,18 @@ mod armed {
 
     impl Faults {
         /// Points none is armed at yet, for a test to arm.
+        #[must_use]
         pub fn new() -> Self {
-            Self(Default::default())
+            Self(std::sync::Arc::default())
         }
 
         /// Arms `point` once: the next run that reaches it stops there for
         /// good, and the receiver is told.
+        ///
+        /// # Panics
+        ///
+        /// When the lock on the armed points is poisoned.
+        #[must_use]
         pub fn arm(&self, point: &str) -> oneshot::Receiver<()> {
             let (reached, wait) = oneshot::channel();
             self.0
@@ -103,6 +111,11 @@ mod armed {
         /// Arms `point` once to hold the next run that reaches it: the
         /// receiver is told it was reached, and the run goes on once the
         /// sender is used or dropped.
+        ///
+        /// # Panics
+        ///
+        /// When the lock on the armed points is poisoned.
+        #[must_use]
         pub fn hold(&self, point: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
             let (reached, wait) = oneshot::channel();
             let (release, held) = oneshot::channel();
@@ -129,6 +142,10 @@ mod armed {
 
         /// Runs `run`; armed, it stops after the first poll that leaves the
         /// run pending (its tool started and waiting).
+        ///
+        /// # Panics
+        ///
+        /// When the lock on the armed points is poisoned.
         pub async fn during<F: Future>(&self, point: &str, run: F) -> F::Output {
             let mut run = pin!(run);
             if self.0.0.lock().unwrap().contains_key(point) {

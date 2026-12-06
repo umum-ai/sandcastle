@@ -78,6 +78,11 @@ pub struct Hold {
     pub failed: Option<String>,
 }
 
+/// The reclamation record with its generation; the default when it is absent.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn read(store: &dyn Store) -> Result<(u64, Reclaim), StoreError> {
     let Some(record) = store.get(KEY)? else {
         return Ok((0, Reclaim::default()));
@@ -99,6 +104,10 @@ fn put(store: &dyn Store, reclaim: &Reclaim, generation: u64) -> Result<bool, St
 }
 
 /// Owes `digests` of the removed incarnation `inc` to the reclamation.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn owe(store: &dyn Store, inc: &str, digests: Vec<String>) -> Result<(), StoreError> {
     let owed: Vec<Owed> = digests.into_iter().map(|d| (inc.to_owned(), d)).collect();
     loop {
@@ -141,6 +150,11 @@ pub struct Reclaimer<'a> {
 impl Reclaimer<'_> {
     /// Resumes an unfinished run, or runs a fresh one when something owed
     /// is eligible; leaves a live holder's run alone.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails or the record does not parse, or the run it resumes
+    /// or starts fails on the Store.
     pub async fn pass(&self) -> Result<(), StoreError> {
         loop {
             let (generation, mut reclaim) = read(self.store)?;
@@ -156,7 +170,7 @@ impl Reclaimer<'_> {
                     Some(failed) => format!("failed ({failed})"),
                     None => format!("left by {}", hold.holder),
                 };
-                hold.holder = self.me.to_owned();
+                self.me.clone_into(&mut hold.holder);
                 let hold = hold.clone();
                 reclaim.counter += 1;
                 if !put(self.store, &reclaim, generation)? {
@@ -323,11 +337,12 @@ impl Reclaimer<'_> {
     }
 }
 
-/// An execution's registry calls: none dispatched while a reclamation holds
-/// the registry (it waits, polling on the clock), and one that fails while
-/// a hold exists, or after the counter moved since its dispatch, waits
-/// likewise and is repeated whole. The wait counts in no deadline of the
-/// call. Any other failure is the call's.
+/// An execution's registry calls.
+///
+/// None is dispatched while a reclamation holds the registry (it waits,
+/// polling on the clock), and one that fails while a hold exists, or after the
+/// counter moved since its dispatch, waits likewise and is repeated whole. The
+/// wait counts in no deadline of the call. Any other failure is the call's.
 pub struct Guard<'a> {
     pub store: &'a dyn Store,
     pub clock: &'a dyn Clock,
@@ -345,6 +360,12 @@ impl Guard<'_> {
         }
     }
 
+    /// Runs `call`, waiting while a reclamation holds the registry and repeating it whole when a hold or the counter moved under it.
+    ///
+    /// # Errors
+    ///
+    /// When the call fails with no hold on the registry and the counter
+    /// unmoved, or the Store fails or the record does not parse.
     pub async fn call<T, F: Future<Output = anyhow::Result<T>>>(
         &self,
         call: impl Fn() -> F,

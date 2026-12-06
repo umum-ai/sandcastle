@@ -26,6 +26,7 @@ pub enum StoreError {
 
 /// The keys every Store accepts: `/`-separated parts, each non-empty, not
 /// starting with `.`, of ASCII letters, digits, `-`, `_` and `.`.
+#[must_use]
 pub fn valid_key(key: &str) -> bool {
     key.split('/').all(|part| {
         !part.is_empty()
@@ -37,6 +38,10 @@ pub fn valid_key(key: &str) -> bool {
 }
 
 /// The error of a key outside [`valid_key`].
+///
+/// # Errors
+///
+/// When `key` is not a [`valid_key`].
 pub fn check_key(key: &str) -> Result<(), StoreError> {
     if valid_key(key) {
         Ok(())
@@ -46,14 +51,33 @@ pub fn check_key(key: &str) -> Result<(), StoreError> {
 }
 
 pub trait Store: Send + Sync {
+    /// The record at `key`; `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails or the key is not valid.
     fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError>;
     /// Writes `value` if the record's generation is `if_generation` (0: only
     /// if absent) and returns the new generation.
+    ///
+    /// # Errors
+    ///
+    /// A `Conflict` when the generation is not `if_generation`; else when the
+    /// Store fails or the key is not valid.
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError>;
     /// Deletes the record if its generation is `if_generation`; a Conflict
     /// when it is absent or at another generation.
+    ///
+    /// # Errors
+    ///
+    /// A `Conflict` when the record is absent or at another generation; else
+    /// when the Store fails or the key is not valid.
     fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError>;
     /// Every key that starts with `prefix`, sorted.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails.
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError>;
     /// Marked changed after each write or delete, where the Store can tell
     /// (the in-memory one); a waiter that has none polls on its clock.
@@ -75,6 +99,10 @@ struct Records {
 
 impl MemStore {
     /// Every key with its record, for tests to see what was written.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the records is poisoned.
     pub fn dump(&self) -> BTreeMap<String, Versioned> {
         self.0.lock().unwrap().live.clone()
     }
@@ -98,6 +126,7 @@ impl Store for MemStore {
         records
             .live
             .insert(key.into(), Versioned { generation, value });
+        drop(records);
         self.1.send_replace(());
         Ok(generation)
     }
@@ -109,6 +138,7 @@ impl Store for MemStore {
             Some(r) if r.generation == if_generation => {
                 records.live.remove(key);
                 records.gone.insert(key.into(), if_generation);
+                drop(records);
                 self.1.send_replace(());
                 Ok(())
             }
@@ -132,6 +162,11 @@ impl Store for MemStore {
 }
 
 /// The contract every Store passes; each adapter's tests run it.
+///
+/// # Panics
+///
+/// When the Store breaks the contract: an assertion fails or the Store returns
+/// an error the contract does not expect.
 pub fn contract(store: &dyn Store) {
     assert_eq!(store.get("journal/a").unwrap(), None);
     assert!(matches!(
@@ -164,7 +199,7 @@ pub fn contract(store: &dyn Store) {
         store.list("").unwrap(),
         ["journal/a", "journal/ab", "other/b"]
     );
-    assert!(store.list("none/").unwrap().is_empty());
+    assert_eq!(store.list("none/").unwrap(), Vec::<String>::new());
     // A delete is conditional on the generation, as a write is.
     assert!(matches!(
         store.delete("journal/a", 1),

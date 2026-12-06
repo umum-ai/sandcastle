@@ -64,6 +64,10 @@ pub trait GitHub: Send + Sync {
     /// The URL of the GitHub App's user authorization page, where a browser
     /// goes with `state`, the PKCE `challenge` (S256) and `redirect_uri`, the
     /// callback GitHub sends it back to with a code and that state.
+    ///
+    /// # Errors
+    ///
+    /// When the GitHub App is not configured or the URL cannot be built.
     fn authorize_url(&self, state: &str, challenge: &str, redirect_uri: &str) -> Result<String>;
     /// Exchanges a code of the user authorization for a user token (GitHub's
     /// `login/oauth/access_token`, with the App's client id and secret, the
@@ -109,7 +113,7 @@ pub enum Launch {
     Execution(String),
 }
 
-/// The record of the lock on a staging's IaC state, as its backend keeps
+/// The record of the lock on a staging's `IaC` state, as its backend keeps
 /// it: Sandcastle's own, taken by an execution around each apply and
 /// destroy, or one another writer left.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,6 +173,7 @@ pub struct BuildRequest {
 impl BuildRequest {
     /// Where an `assets` build exports its files: a directory of this
     /// attempt alone, beside the context.
+    #[must_use]
     pub fn exported(&self) -> PathBuf {
         let dir = self.context.parent().unwrap_or(&self.context);
         dir.join(format!("{}.assets", self.attempt))
@@ -208,9 +213,11 @@ pub trait Builder: Send + Sync {
 }
 
 /// The instance's OCI registry (PRD §8 `Registry`), which holds the asset
-/// bundles: each an artifact addressed by its manifest's digest, in the
-/// repository of its staging incarnation (`inc`, `staging::incarnation`),
-/// under the instance's. Nothing reaches another incarnation's repository.
+/// bundles.
+///
+/// Each is an artifact addressed by its manifest's digest, in the repository
+/// of its staging incarnation (`inc`, `staging::incarnation`), under the
+/// instance's. Nothing reaches another incarnation's repository.
 #[async_trait]
 pub trait Registry: Send + Sync {
     /// Pushes the files under `dir` as one artifact tagged `tag` (the
@@ -270,8 +277,9 @@ pub trait Registry: Send + Sync {
 /// upload, and the digest of the manifest it will put.
 pub type Recorder<'a> = dyn for<'b> Fn(&'b [String], &'b str) -> Result<()> + Send + Sync + 'a;
 
-/// What [`Registry::free`] gives before the registry accepts writes again:
-/// the scan of its collection (its `unlinked`, the data it deleted; a
+/// What [`Registry::free`] gives before the registry accepts writes again.
+///
+/// It is the scan of its collection (its `unlinked`, the data it deleted; a
 /// digest in none of its lists is absent, deleted by an earlier collection).
 pub type Collected<'a> = dyn Fn(&Scan) -> Result<()> + Send + Sync + 'a;
 
@@ -324,7 +332,7 @@ pub struct StackInputs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyRequest {
-    /// The IaC executable to run: the config's at apply, the bundle's at
+    /// The `IaC` executable to run: the config's at apply, the bundle's at
     /// destroy and replay.
     pub binary: String,
     /// Which binary that executable is (`tofu`, `terraform`), as the
@@ -360,7 +368,7 @@ pub struct Probe {
     pub timeout: Duration,
 }
 
-/// Fetches a URL of the IaC release source ([`crate::binaries`]): its bytes,
+/// Fetches a URL of the `IaC` release source ([`crate::binaries`]): its bytes,
 /// or an error saying why none came (a status, a refused connection).
 #[async_trait]
 pub trait Fetch: Send + Sync {
@@ -369,11 +377,11 @@ pub trait Fetch: Send + Sync {
 
 #[async_trait]
 pub trait IacRunner: Send + Sync {
-    /// Applies the stack; the output is the IaC run's, never that of a
+    /// Applies the stack; the output is the `IaC` run's, never that of a
     /// command that prints sensitive values (`tofu output -json`).
     async fn apply(&self, request: &ApplyRequest) -> Result<Logged<StackOutput>>;
     /// Destroys what the stack applied with the same module and inputs;
-    /// returns the IaC run's output.
+    /// returns the `IaC` run's output.
     async fn destroy(&self, request: &ApplyRequest) -> Result<String>;
     /// The resource addresses the staging's state still holds (none when it
     /// has no state), as the executable `binary`, of the binary `iac`
@@ -474,8 +482,10 @@ pub struct IssueComment {
 }
 
 /// GitHub's issue comments and collaborator permissions, as the GitHub App's
-/// bot (its installation's token): what commands by comment read and write.
-/// Only `serve` has one. The core bounds each call on its clock.
+/// bot (its installation's token).
+///
+/// It is what commands by comment read and write. Only `serve` has one. The
+/// core bounds each call on its clock.
 #[async_trait]
 pub trait IssueComments: Send + Sync {
     /// The bot's own login: the author of every comment [`Self::post`]

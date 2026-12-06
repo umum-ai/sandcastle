@@ -1,7 +1,8 @@
-//! The events log of one run of a seq, `events/<name>/<seq>` (PRD §7.2): each
-//! step's start and end with its duration and the links to its tool runs, the
-//! failure with its excerpt and links, and the end of the run; at most
-//! 256 KiB (PRD §6.6).
+//! The events log of one run of a seq, `events/<name>/<seq>` (PRD §7.2).
+//!
+//! It holds each step's start and end with its duration and the links to its
+//! tool runs, the failure with its excerpt and links, and the end of the run;
+//! at most 256 KiB (PRD §6.6).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,7 @@ use crate::{
 /// The most an events log holds, serialized.
 pub const EVENTS_LIMIT: usize = 256 * 1024;
 
+#[must_use]
 pub fn events_key(name: &str, seq: u64) -> String {
     format!("events/{name}/{seq}")
 }
@@ -108,7 +110,7 @@ pub enum What {
     ApplyBundle { bundle: String, replay: bool },
     /// The destroy runs from the bundle `bundle`.
     DestroyBundle { bundle: String },
-    /// The IaC binary was downloaded from `url` (the release source's
+    /// The `IaC` binary was downloaded from `url` (the release source's
     /// archive), whose SHA-256 its release publishes as `checksum`; the
     /// archive matched it ([`crate::binaries`]).
     IacDownloaded {
@@ -117,7 +119,7 @@ pub enum What {
         url: String,
         checksum: String,
     },
-    /// The IaC binary kept in the instance's data was reused: its
+    /// The `IaC` binary kept in the instance's data was reused: its
     /// executable's SHA-256 is `checksum`, as verified before this run.
     IacReused {
         binary: String,
@@ -216,20 +218,34 @@ fn parse(key: &str, value: &[u8]) -> Result<EventLog, StoreError> {
 }
 
 /// The log of a seq; `None` when nothing was written for it yet.
+///
+/// # Errors
+///
+/// When the Store fails or the log does not parse.
 pub fn read(store: &dyn Store, name: &str, seq: u64) -> Result<Option<EventLog>, StoreError> {
     let key = events_key(name, seq);
     store.get(&key)?.map(|r| parse(&key, &r.value)).transpose()
 }
 
 /// Appends to the log of a seq, created if absent, with compare-and-swap.
+///
+/// # Errors
+///
+/// When the Store fails or the log does not parse.
 pub fn append(store: &dyn Store, name: &str, seq: u64, events: &[Event]) -> Result<(), StoreError> {
     write(store, name, seq, |log| log.extend_from_slice(events))
 }
 
 /// Logs the start number `start` of an execution of a seq unless its log
-/// has it already: each one that learns of the start (its launcher, the
-/// execution taking the lease, a pass finding it) logs it, so a writer that
-/// died before its write leaves it to the next, and it is logged once.
+/// has it already.
+///
+/// Each one that learns of the start (its launcher, the execution taking the
+/// lease, a pass finding it) logs it, so a writer that died before its write
+/// leaves it to the next, and it is logged once.
+///
+/// # Errors
+///
+/// When the Store fails or the log does not parse.
 pub fn started(
     store: &dyn Store,
     name: &str,
@@ -239,19 +255,23 @@ pub fn started(
     at: &str,
 ) -> Result<(), StoreError> {
     let by = by.to_owned();
-    once(store, name, seq, What::ExecutionStarted { start, by }, at)
+    once(store, name, seq, &What::ExecutionStarted { start, by }, at)
 }
 
 /// Logs `what` in the log of a seq unless the log has it already: a writer
 /// that may die before its write and be retried logs it once.
+///
+/// # Errors
+///
+/// When the Store fails or the log does not parse.
 pub fn once(
     store: &dyn Store,
     name: &str,
     seq: u64,
-    what: What,
+    what: &What,
     at: &str,
 ) -> Result<(), StoreError> {
-    let logged = |log: &[Event]| log.iter().any(|e| e.what == what);
+    let logged = |log: &[Event]| log.iter().any(|e| e.what == *what);
     if read(store, name, seq)?.is_some_and(|log| logged(&log.events)) {
         return Ok(());
     }
@@ -265,6 +285,10 @@ pub fn once(
 
 /// Puts `events` at the start of the log of a seq: what happened before
 /// anything else of the seq, written after others may have logged.
+///
+/// # Errors
+///
+/// When the Store fails or the log does not parse.
 pub fn prepend(
     store: &dyn Store,
     name: &str,
@@ -296,7 +320,7 @@ fn write(
         }
         match store.put(&key, &value, generation) {
             Ok(_) => return Ok(()),
-            Err(StoreError::Conflict(_)) => continue,
+            Err(StoreError::Conflict(_)) => {}
             Err(e) => return Err(e),
         }
     }
@@ -347,7 +371,7 @@ mod tests {
             panic!("{:?}", log.events[1]);
         };
         let kept = log.events.len() - 1; // all but the mark
-        assert_eq!(dropped as usize + kept, 102);
+        assert_eq!(usize::try_from(dropped).unwrap() + kept, 102);
         assert_eq!(log.events[log.events.len() - 2..], end);
         // the steps kept are the latest
         assert_eq!(log.events[log.events.len() - 3], step(99));

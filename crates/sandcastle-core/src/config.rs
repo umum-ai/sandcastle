@@ -1,15 +1,17 @@
-//! The instance's two sources (PRD §12): its *instance settings*
-//! ([`Settings`]), a local file `serve`, `reconcile` and `converge` start
-//! from, and the adopter's *config* ([`Config`]), one file in the control
-//! repository the settings name, read through [`providers::GitHub`] at the head of its
-//! default branch ([`head`]).
+//! The instance's two sources (PRD §12).
+//!
+//! They are its *instance settings* ([`Settings`]), a local file `serve`,
+//! `reconcile` and `converge` start from, and the adopter's *config*
+//! ([`Config`]), one file in the control repository the settings name, read
+//! through [`providers::GitHub`] at the head of its default branch
+//! ([`head`]).
 //!
 //! The settings hold what the instance needs to run: `cloud` (the adapter,
 //! and for the local one its instance, data directory, registry and
 //! registry container), `public_url`, `github`, `clients`,
 //! `allow_http_client_ids`, `control` (the control repository and the
 //! config file's path in it), `iac_releases` and `terraform_releases`
-//! (where OpenTofu's and Terraform's binaries are downloaded from). The approvers stay in `SANDCASTLE_APPROVERS`.
+//! (where `OpenTofu`'s and Terraform's binaries are downloaded from). The approvers stay in `SANDCASTLE_APPROVERS`.
 //! The config holds `allow`, `limits`, `repos`, `env`, `iac`, `stack` and
 //! `services`.
 
@@ -43,13 +45,13 @@ pub struct Settings {
     pub allow_http_client_ids: bool,
     /// Where the config is: the control repository and the file's path in it.
     pub control: Control,
-    /// The release source OpenTofu is downloaded from
-    /// (`<source>/v<version>/<file>`, as OpenTofu's GitHub releases lay them
+    /// The release source `OpenTofu` is downloaded from
+    /// (`<source>/v<version>/<file>`, as `OpenTofu`'s GitHub releases lay them
     /// out); unset: [`crate::binaries::OFFICIAL`].
     #[serde(default = "official_releases")]
     pub iac_releases: String,
     /// The release source Terraform is downloaded from
-    /// (`<source>/<version>/<file>`, as HashiCorp's releases lay them out);
+    /// (`<source>/<version>/<file>`, as `HashiCorp`'s releases lay them out);
     /// unset: [`crate::binaries::TERRAFORM_OFFICIAL`].
     #[serde(default = "terraform_releases")]
     pub terraform_releases: String,
@@ -73,12 +75,20 @@ pub struct Control {
 
 impl Settings {
     /// The settings of `text`; a refusal does not name the file.
+    ///
+    /// # Errors
+    ///
+    /// When the text does not parse as settings.
     pub fn from_yaml(text: &str) -> Result<Self, serde_yaml::Error> {
         serde_yaml::from_str(text)
     }
 
     /// What `serve` needs of the settings beyond their parse, checked at its
     /// start before it opens anything: `cloud.local`, the local adapter's.
+    ///
+    /// # Errors
+    ///
+    /// When the settings have no `cloud.local`.
     pub fn local(&self) -> anyhow::Result<&LocalCloud> {
         self.cloud
             .local
@@ -97,7 +107,7 @@ pub struct Config {
     pub allow: Vec<String>,
     #[serde(default)]
     pub repos: Vec<String>,
-    /// Passed to the IaC run as its environment (`TF_VAR_…`).
+    /// Passed to the `IaC` run as its environment (`TF_VAR_…`).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     pub stack: Stack,
@@ -108,6 +118,7 @@ pub struct Config {
 
 /// The id of a config: the first 16 hex of the SHA-256 of the file's bytes,
 /// in the manner of trust's approval id.
+#[must_use]
 pub fn config_id(bytes: &[u8]) -> String {
     hex::encode(&Sha256::digest(bytes))[..16].to_owned()
 }
@@ -122,15 +133,23 @@ pub struct Head {
 
 impl Head {
     /// The config id of these bytes ([`config_id`]).
+    #[must_use]
     pub fn id(&self) -> String {
         config_id(&self.bytes)
     }
 }
 
 /// Reads the config file of `control` at the head of the control
-/// repository's default branch through `github`: its default branch, the
-/// commit that branch points at, the file at that commit. An error names
-/// the repository and, when it is missing, the file.
+/// repository's default branch through `github`.
+///
+/// It reads its default branch, the commit that branch points at, the file
+/// at that commit. An error names the repository and, when it is missing,
+/// the file.
+///
+/// # Errors
+///
+/// When GitHub fails, the default branch names no commit or the repository
+/// has no such file at that commit.
 pub async fn head(github: &dyn providers::GitHub, control: &Control) -> anyhow::Result<Head> {
     let repo = &control.repo;
     let branch = github.default_branch(repo).await?;
@@ -154,7 +173,9 @@ pub struct CurrentConfig {
 }
 
 /// The pending config: the control repository's file when it differs from
-/// the current config. Its id, its commit, a link to the file's content at
+/// the current config.
+///
+/// Its id, its commit, a link to the file's content at
 /// that commit on GitHub's web, and every problem `sandcastle validate`
 /// reports on it as a config (none: it can be approved).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -176,13 +197,10 @@ pub struct Configs {
 
 /// The link to the file `path` of `repo` at `commit` on GitHub's web
 /// (`github.web`, else `github.url`), each segment percent-encoded.
+#[must_use]
 pub fn file_link(github: &GitHub, repo: &str, commit: &str, path: &str) -> String {
     let web = github.web.as_deref().unwrap_or(&github.url);
-    let segments: String = path
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .map(|s| format!("/{}", crate::staging::encode_segment(s)))
-        .collect();
+    let segments = crate::staging::encode_path(path);
     format!(
         "{}/{repo}/blob/{commit}{segments}",
         web.trim_end_matches('/')
@@ -190,7 +208,7 @@ pub fn file_link(github: &GitHub, repo: &str, commit: &str, path: &str) -> Strin
 }
 
 /// PRD §12 `limits`; durations are written as `72h`, `2m`, `30s`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Limits {
     /// How long a staging lives after its create: `expires_at = created + ttl`.
     #[serde(default = "default_ttl", deserialize_with = "duration")]
@@ -214,15 +232,15 @@ impl Default for Limits {
     }
 }
 
-fn default_ttl() -> Duration {
-    Duration::from_secs(72 * 3600)
+const fn default_ttl() -> Duration {
+    Duration::from_hours(72)
 }
 
-fn default_expiry_interval() -> Duration {
-    Duration::from_secs(5 * 60)
+const fn default_expiry_interval() -> Duration {
+    Duration::from_mins(5)
 }
 
-fn default_stagings() -> usize {
+const fn default_stagings() -> usize {
     6
 }
 
@@ -267,7 +285,7 @@ pub struct LocalCloud {
     /// Key of this instance (`EPIC_ID`); every container and image it creates is
     /// labelled `sandcastle-instance=<instance>`.
     pub instance: String,
-    /// Directory the local adapter owns: store, sources, IaC state.
+    /// Directory the local adapter owns: store, sources, `IaC` state.
     pub data: String,
     /// `host:port` of the instance's OCI registry (the `Registry` of PRD §8),
     /// spoken to over plain HTTP with no authentication: asset bundles are
@@ -324,6 +342,7 @@ fn scalar<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 /// Whether `version` is of a release's form: `MAJOR.MINOR.PATCH`, optionally
 /// followed by `-` and a pre-release of letters, digits and dots
 /// (`1.12.0`, `1.10.0-rc1`), with no `v` before it.
+#[must_use]
 pub fn release_version(version: &str) -> bool {
     let (core, pre) = match version.split_once('-') {
         Some((core, pre)) => (core, Some(pre)),
@@ -378,7 +397,7 @@ pub struct Stack {
 pub struct Service {
     pub repo: String,
     pub build: Build,
-    /// A directory of the service's repository holding its OpenTofu module,
+    /// A directory of the service's repository holding its `OpenTofu` module,
     /// which the stack calls as `../svc/<name>`: a trust component of its
     /// own (role `service`), read at the commit the staging resolved for
     /// the service.
@@ -400,9 +419,11 @@ pub struct Build {
     pub output: Output,
 }
 
-/// What a build produces (PRD §9.3): an image, or an asset bundle (the
-/// files of the `target` stage, pushed to its staging incarnation's
-/// repository of the instance's registry as an OCI artifact). The kind is part of the build key.
+/// What a build produces (PRD §9.3).
+///
+/// It is an image, or an asset bundle (the files of the `target` stage,
+/// pushed to its staging incarnation's repository of the instance's
+/// registry as an OCI artifact). The kind is part of the build key.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Output {
@@ -411,17 +432,26 @@ pub enum Output {
     Assets,
 }
 
+/// The placeholder in a build argument for the staging's name.
+const NAME: &str = "{name}";
+
 impl Build {
     /// The build arguments for the staging `name`.
+    #[must_use]
     pub fn args_for(&self, name: &str) -> BTreeMap<String, String> {
         self.args
             .iter()
-            .map(|(k, v)| (k.clone(), v.replace("{name}", name)))
+            .map(|(k, v)| (k.clone(), v.replace(NAME, name)))
             .collect()
     }
 }
 
 /// A duration as `90s`, `1m30s`, `500ms` or `1h`.
+///
+/// # Errors
+///
+/// When the text is empty, a number or a unit is missing or unknown (the
+/// units are `ms`, `s`, `m` and `h`), or the duration is too long.
 pub fn parse_duration(text: &str) -> anyhow::Result<Duration> {
     let mut total = Duration::ZERO;
     let mut rest = text;
@@ -459,6 +489,7 @@ fn default_dockerfile() -> String {
 impl Config {
     /// Each service's name, with whether it has a `module` (what the
     /// stack's closure needs to read its `../svc/<name>` calls).
+    #[must_use]
     pub fn modules(&self) -> BTreeMap<String, bool> {
         let services = self.services.iter();
         services
@@ -470,17 +501,26 @@ impl Config {
     /// test harness read the control repository's file: refused on any
     /// problem [`Config::parse`] finds.
     /// A refusal does not name the file; whoever read it adds its path.
+    ///
+    /// # Errors
+    ///
+    /// When the text does not parse or [`Config::parse`] finds a problem.
     pub fn from_yaml(text: &str) -> Result<Self, serde_yaml::Error> {
         let (config, problems) = Self::parse(text)?;
-        match problems.is_empty() {
-            true => Ok(config),
-            false => Err(serde::de::Error::custom(problems.join("; "))),
+        if problems.is_empty() {
+            Ok(config)
+        } else {
+            Err(serde::de::Error::custom(problems.join("; ")))
         }
     }
 
     /// The config of `text` with the problems found beyond its form, each
     /// in the words [`Config::from_yaml`] refuses with (what `sandcastle
     /// validate` reports and goes on past); `Err` when it does not parse.
+    ///
+    /// # Errors
+    ///
+    /// When the text does not parse as a config.
     pub fn parse(text: &str) -> Result<(Self, Vec<String>), serde_yaml::Error> {
         let config: Self = serde_yaml::from_str(text)?;
         let mut problems = Vec::new();
@@ -568,7 +608,7 @@ mod tests {
     #[test]
     fn limits_default_to_72h_5m_and_6_stagings() {
         let config = Config::from_yaml(MINIMAL).unwrap();
-        assert_eq!(config.limits.ttl, Duration::from_secs(72 * 3600));
+        assert_eq!(config.limits.ttl, Duration::from_hours(72));
         assert_eq!(config.limits.expiry_interval, Duration::from_secs(300));
         assert_eq!(config.limits.stagings, 6);
     }

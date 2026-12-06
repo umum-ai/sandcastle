@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt,
+    fmt::{self, Write as _},
     path::{Path, PathBuf},
     pin::pin,
     sync::{Arc, Mutex},
@@ -115,7 +115,7 @@ fn update(
         let value = serde_json::to_vec(&journal).expect("a journal serializes");
         match store.put(&journal_key(name), &value, generation) {
             Ok(_) => return Ok(journal),
-            Err(StoreError::Conflict(_)) => continue,
+            Err(StoreError::Conflict(_)) => {}
             Err(e) => return Err(e),
         }
     }
@@ -307,7 +307,7 @@ fn log_ended(
         Ended::Unlaunched => return Ok(()),
     };
     events::started(store, name, lease.seq, start, &lease.by, at)?;
-    events::once(store, name, lease.seq, what, at)?;
+    events::once(store, name, lease.seq, &what, at)?;
     Ok(())
 }
 
@@ -316,9 +316,10 @@ fn found(ended: Option<&(Lease, Ended)>, seq: u64) -> String {
     match ended {
         None => "no execution holds it".to_owned(),
         Some((lease, holder)) => {
-            let of = match lease.seq == seq {
-                true => format!("start {}", lease.start),
-                false => format!("start {} of seq {}", lease.start, lease.seq),
+            let of = if lease.seq == seq {
+                format!("start {}", lease.start)
+            } else {
+                format!("start {} of seq {}", lease.start, lease.seq)
             };
             match holder {
                 Ended::Dead(holder) => format!("holder {holder} of {of} is dead"),
@@ -383,7 +384,7 @@ fn claim_taken(
     }
 }
 
-fn secs(d: Duration) -> u64 {
+const fn secs(d: Duration) -> u64 {
     d.as_secs()
 }
 
@@ -530,7 +531,7 @@ fn go_on(
     name: &str,
     seq: u64,
     id: &str,
-    lease: Option<Lease>,
+    lease: Option<&Lease>,
 ) -> Result<Option<Journal>, StoreError> {
     loop {
         let Some((generation, mut journal)) = read(store, name)? else {
@@ -547,7 +548,7 @@ fn go_on(
         journal.result.status = Status::Converging;
         journal.result.approval = None;
         journal.untrusted.clear();
-        journal.lease = lease.clone();
+        journal.lease = lease.cloned();
         if put(store, name, &journal, generation)? {
             let what = What::Trusted { id: id.into() };
             events::append(
@@ -788,6 +789,7 @@ pub struct Providers {
 
 impl Ops {
     /// The operations over `providers`, as the process `me`.
+    #[must_use]
     pub fn new(providers: Providers, me: String) -> Self {
         let Providers {
             settings,
@@ -833,22 +835,29 @@ impl Ops {
     }
 
     /// The same, stopping at the fault-injection points `faults` arms.
+    #[must_use]
     pub fn with_faults(self, faults: Faults) -> Self {
         Self { faults, ..self }
     }
 
     /// The same, fetching client metadata documents with `documents`.
+    #[must_use]
     pub fn with_documents(self, documents: Arc<dyn Documents>) -> Self {
         Self { documents, ..self }
     }
 
     /// The same, accepting `approve` from `approvers` (GitHub logins).
+    #[must_use]
     pub fn with_approvers(self, approvers: Vec<String>) -> Self {
         Self { approvers, ..self }
     }
 
     /// The approved config in effect now (`config/current`, read at each
     /// call), `None` while nothing is approved.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails or the record of the approved config does not parse.
     pub fn current(&self) -> Result<Option<Arc<Config>>, OpError> {
         Ok(self.approved()?.map(|(_, config)| config))
     }
@@ -858,14 +867,14 @@ impl Ops {
         let Some((generation, current)) = control::current(&*self.store)? else {
             return Ok(None);
         };
-        let mut cached = self.config.lock().unwrap();
-        if let Some((g, c, config)) = &*cached
+        if let Some((g, c, config)) = &*self.config.lock().unwrap()
             && *g == generation
         {
             return Ok(Some((c.clone(), config.clone())));
         }
+        // parsed outside the lock: an entry is only ever of its generation
         let config = Arc::new(current.config()?);
-        *cached = Some((generation, current.clone(), config.clone()));
+        *self.config.lock().unwrap() = Some((generation, current.clone(), config.clone()));
         Ok(Some((current, config)))
     }
 
@@ -877,6 +886,10 @@ impl Ops {
 
     /// The approved config in effect now; every staging operation is
     /// refused with `no_config` while nothing is approved.
+    ///
+    /// # Errors
+    ///
+    /// With `no_config` while nothing is approved, or when the Store fails.
     pub fn config(&self) -> Result<Arc<Config>, OpError> {
         self.current()?.ok_or_else(no_config)
     }
@@ -895,6 +908,10 @@ impl Ops {
 
     /// The views of the configs, for any authenticated caller (REST and the
     /// CLI, never MCP): the current config and the pending one.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails or the record does not parse.
     pub fn configs(&self) -> Result<Configs, OpError> {
         Ok(control::configs(&*self.store)?)
     }
@@ -907,6 +924,11 @@ impl Ops {
     /// `unknown_config` for any other id ([`control::approve`]). It answers
     /// the config it made current, which applies from the next call, and
     /// wakes a background loop waiting out its interval.
+    ///
+    /// # Errors
+    ///
+    /// With `not_approver`, `config_problems`, `stale_config` or `unknown_config` as
+    /// above, or when the Store fails.
     pub async fn approve_config(&self, actor: &str, id: &str) -> Result<CurrentConfig, OpError> {
         if !self.approver(actor) {
             return Err(err(
@@ -930,6 +952,15 @@ impl Ops {
     /// approval whose components are now all trusted: the same seq goes on,
     /// launched as `approval <id> by <actor>`. An execution that writes its
     /// wait after this scan reads trust again and goes on by itself.
+    ///
+    /// # Errors
+    ///
+    /// With `not_approver` or `unknown_approval` as above, or when the Store fails.
+    ///
+    /// # Panics
+    ///
+    /// When the staging found waiting for approval `id` has no approval recorded
+    /// on its result, which a waiting staging always has.
     pub async fn approve(&self, actor: &str, id: &str) -> Result<Approved, OpError> {
         if !self.approver(actor) {
             return Err(err(
@@ -996,6 +1027,16 @@ impl Ops {
     /// record only while it is still at that generation, and goes on. The
     /// launch is claimed as for any converging seq, launched as `unlock
     /// <lock> by <actor>`; one that dies here is the reconciler's.
+    ///
+    /// # Errors
+    ///
+    /// With `not_approver`, `not_found`, `not_waiting_on_lock`, `wrong_lock` or
+    /// `stale_lock` as above, with `internal` when the state lock cannot be read,
+    /// or when the Store fails.
+    ///
+    /// # Panics
+    ///
+    /// When a status does not serialize to JSON, which it always does.
     pub async fn unlock(&self, actor: &str, name: &str, lock: &str) -> Result<Unlock, OpError> {
         if !self.approver(actor) {
             return Err(err(
@@ -1093,6 +1134,7 @@ impl Ops {
     }
 
     /// The same, a reclamation's lines written by `say`.
+    #[must_use]
     pub fn saying(self, say: Say) -> Self {
         Self { say, ..self }
     }
@@ -1100,6 +1142,10 @@ impl Ops {
     /// Creates or updates the staging `name` (as `admit_up` does) under
     /// a receipt: the same request id with the same command answers the
     /// first answer again, whatever happened since.
+    ///
+    /// # Errors
+    ///
+    /// With the refusal the command is answered with, or when the Store fails.
     pub async fn create(
         &self,
         sender: &Sender<'_>,
@@ -1125,6 +1171,10 @@ impl Ops {
 
     /// Destroys the staging `name` (as `admit_down` does) under a
     /// receipt, as `create` does.
+    ///
+    /// # Errors
+    ///
+    /// With the refusal the command is answered with, or when the Store fails.
     pub async fn destroy(&self, sender: &Sender<'_>, name: &str) -> Result<DestroyHandle, OpError> {
         let command = Command {
             op: Op::Down,
@@ -1236,11 +1286,12 @@ impl Ops {
             receipts::put(store, id, &receipt, generation)?;
         };
         let name = receipt.command.name.clone();
-        let evidence = match valid_name(&name) {
-            true => read(store, &name)?
+        let evidence = if valid_name(&name) {
+            read(store, &name)?
                 .and_then(|(_, j)| j.receipts.into_iter().find(|(_, r)| r == id))
-                .map(|(seq, _)| seq),
-            false => None,
+                .map(|(seq, _)| seq)
+        } else {
+            None
         };
         let (answer, first) = match evidence {
             Some(seq) => {
@@ -1268,12 +1319,13 @@ impl Ops {
             Answer::Refusal { .. } => State::Rejected,
         };
         receipt.answer = Some(answer.clone());
-        let (answer, first) = match receipts::put(store, id, &receipt, generation)? {
-            true => (answer, first),
-            false => receipts::read(store, id)?
+        let (answer, first) = if receipts::put(store, id, &receipt, generation)? {
+            (answer, first)
+        } else {
+            receipts::read(store, id)?
                 .and_then(|(_, r)| r.answer)
                 .map(|answer| (answer, None))
-                .ok_or_else(|| err("internal", format!("receipt {id} changed while settled")))?,
+                .ok_or_else(|| err("internal", format!("receipt {id} changed while settled")))?
         };
         if let Answer::Handle {
             status: Status::Converging,
@@ -1314,25 +1366,25 @@ impl Ops {
     /// Refuses a command from `actor` on a staging that needs attention,
     /// unless `actor` is an approver: only an approver clears it.
     fn clears(&self, journal: &Journal, actor: &str) -> Result<(), OpError> {
-        match journal.result.status == Status::NeedsAttention && !self.approver(actor) {
-            true => Err(journal.needs_approver(actor)),
-            false => Ok(()),
+        if journal.result.status == Status::NeedsAttention && !self.approver(actor) {
+            Err(journal.needs_approver(actor))
+        } else {
+            Ok(())
         }
     }
 
     /// Refuses a command by comment from `basis` on a live staging bound to
     /// another basis (`bound_elsewhere`), naming that basis.
     fn binds(journal: &Journal, basis: Option<&str>) -> Result<(), OpError> {
-        match journal.bound_elsewhere(basis) {
-            Some(bound) => Err(err(
+        journal.bound_elsewhere(basis).map_or(Ok(()), |bound| {
+            Err(err(
                 "bound_elsewhere",
                 format!(
                     "staging {} is bound to {bound} until it is destroyed: only a comment there may create or destroy it",
                     journal.result.name
                 ),
-            )),
-            None => Ok(()),
-        }
+            ))
+        })
     }
 
     /// Settles every receipt still `received` that no admitter holds: the
@@ -1426,40 +1478,7 @@ impl Ops {
             let generation = prior.as_ref().map_or(0, |(g, _)| *g);
             let ended = prior.as_ref().map(|(_, p)| p.result.clone());
             let mut journal = fresh_journal(name, basis, &composition, &stack, expires, &approved);
-            match prior {
-                Some((_, prior)) if prior.result.status != Status::Destroyed => {
-                    // An update: what is deployed stays until this seq replaces it.
-                    journal.result.seq = prior.result.seq;
-                    journal.result.status = prior.result.status;
-                    journal.result.urls = prior.result.urls;
-                    journal.result.basis = prior.result.basis;
-                    journal.bundles = prior.bundles;
-                    journal.good = prior.good;
-                    journal.lease = prior.lease;
-                    journal.pending = prior.pending;
-                    journal.locker = prior.locker;
-                    journal.superseded = prior.superseded;
-                    journal.receipts = prior.receipts;
-                    (journal.commented, journal.kept) = (prior.commented, prior.kept);
-                    journal.answered = prior.answered;
-                    (journal.created, journal.ready) = (prior.created, prior.ready);
-                }
-                prior => {
-                    let seq = prior.as_ref().map_or(0, |(_, p)| p.result.seq) + 1;
-                    self.reserve(name, seq, id)?;
-                    fault!(self.faults, "after-reservation");
-                    if let Some((_, prior)) = prior {
-                        journal.result.seq = prior.result.seq;
-                        journal.lease = prior.lease;
-                        journal.pending = prior.pending;
-                        journal.locker = prior.locker;
-                        journal.superseded = prior.superseded;
-                        journal.receipts = prior.receipts;
-                        (journal.commented, journal.kept) = (prior.commented, prior.kept);
-                        journal.answered = prior.answered;
-                    }
-                }
-            }
+            self.carry(&mut journal, prior, name, id).await?;
             // the prior seq's own block, not the one built here for this seq
             if let Some(ended) = &ended {
                 journal.keep(ended);
@@ -1474,7 +1493,11 @@ impl Ops {
                 journal.created = journal.result.seq;
             }
             journal.receipts.insert(journal.result.seq, id.into());
-            let resolve = secs(created - started);
+            let resolve = secs(
+                created
+                    .checked_sub(started)
+                    .expect("overflow when subtracting durations"),
+            );
             journal.result.phases.insert("resolve".into(), resolve);
             if put(&*self.store, name, &journal, generation)? {
                 if let Some(old) = unclaimed {
@@ -1486,6 +1509,54 @@ impl Ops {
         let seq = block.seq;
         self.log_resolve(name, seq, started, created)?;
         Ok((seq, Some(block)))
+    }
+
+    /// What the journal of the next seq of `name`, admitted by receipt `id`,
+    /// keeps of the `prior` one: an update all of a live staging's state; a
+    /// create (of a new or destroyed name) takes a slot of
+    /// `limits.stagings` and keeps the records of the earlier seqs only.
+    async fn carry(
+        &self,
+        journal: &mut Journal,
+        prior: Option<(u64, Journal)>,
+        name: &str,
+        id: &str,
+    ) -> Result<(), OpError> {
+        match prior {
+            Some((_, prior)) if prior.result.status != Status::Destroyed => {
+                // An update: what is deployed stays until this seq replaces it.
+                journal.result.seq = prior.result.seq;
+                journal.result.status = prior.result.status;
+                journal.result.urls = prior.result.urls;
+                journal.result.basis = prior.result.basis;
+                journal.bundles = prior.bundles;
+                journal.good = prior.good;
+                journal.lease = prior.lease;
+                journal.pending = prior.pending;
+                journal.locker = prior.locker;
+                journal.superseded = prior.superseded;
+                journal.receipts = prior.receipts;
+                (journal.commented, journal.kept) = (prior.commented, prior.kept);
+                journal.answered = prior.answered;
+                (journal.created, journal.ready) = (prior.created, prior.ready);
+            }
+            prior => {
+                let seq = prior.as_ref().map_or(0, |(_, p)| p.result.seq) + 1;
+                self.reserve(name, seq, id)?;
+                fault!(self.faults, "after-reservation");
+                if let Some((_, prior)) = prior {
+                    journal.result.seq = prior.result.seq;
+                    journal.lease = prior.lease;
+                    journal.pending = prior.pending;
+                    journal.locker = prior.locker;
+                    journal.superseded = prior.superseded;
+                    journal.receipts = prior.receipts;
+                    (journal.commented, journal.kept) = (prior.commented, prior.kept);
+                    journal.answered = prior.answered;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Each service's ref resolved to a SHA, `overrides` first, else the
@@ -1516,14 +1587,15 @@ impl Ops {
                     ),
                 },
                 // a default branch is a branch, even one named like `#3`
-                None => match self.same_named(&service.repo, head.as_deref()).await? {
-                    Some(pinned) => pinned,
-                    None => {
+                None => {
+                    if let Some(pinned) = self.same_named(&service.repo, head.as_deref()).await? {
+                        pinned
+                    } else {
                         let branch = self.default_branch(&service.repo).await?;
                         let sha = self.resolve(&service.repo, &branch).await?;
                         (branch, sha)
                     }
-                },
+                }
             };
             composition.insert(svc.clone(), Pinned { requested, sha });
         }
@@ -1566,7 +1638,11 @@ impl Ops {
                     what: What::Ended {
                         step: step(),
                         job: None,
-                        duration_ms: millis(created - started),
+                        duration_ms: millis(
+                            created
+                                .checked_sub(started)
+                                .expect("overflow when subtracting durations"),
+                        ),
                         links: Vec::new(),
                     },
                 },
@@ -1651,7 +1727,7 @@ impl Ops {
             let value = serde_json::to_vec(&live).expect("a map of names serializes");
             match self.store.put(LIVE, &value, generation) {
                 Ok(_) => return Ok(()),
-                Err(StoreError::Conflict(_)) => continue,
+                Err(StoreError::Conflict(_)) => {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -1677,7 +1753,7 @@ impl Ops {
                     let freed = slots.into_keys().filter(|n| !live.contains_key(n));
                     return Ok(freed.collect());
                 }
-                Err(StoreError::Conflict(_)) => continue,
+                Err(StoreError::Conflict(_)) => {}
                 Err(e) => return Err(e.into()),
             }
         }
@@ -1739,14 +1815,12 @@ impl Ops {
                     return Ok(None);
                 }
                 journal.lease = None;
-                match put(store, name, &journal, generation)? {
-                    true => {
-                        return Ok(Some(format!(
-                            "seq {seq} has ended: cleared the lease its execution left"
-                        )));
-                    }
-                    false => continue,
+                if put(store, name, &journal, generation)? {
+                    return Ok(Some(format!(
+                        "seq {seq} has ended: cleared the lease its execution left"
+                    )));
                 }
+                continue;
             }
             let at = rfc3339(self.clock.now());
             // A dead execution's start (whoever recorded it may have died
@@ -1810,14 +1884,16 @@ impl Ops {
     /// What became of the execution of `lease` (see [`Found`]).
     async fn find(&self, lease: &Lease) -> Result<Found, OpError> {
         if let Some(id) = &lease.holder {
-            return Ok(match self.lives(id).await? {
-                true => Found::Live,
-                false => Found::Dead(id.clone()),
+            return Ok(if self.lives(id).await? {
+                Found::Live
+            } else {
+                Found::Dead(id.clone())
             });
         }
-        let in_flight = match lease.launcher == self.me {
-            true => self.launching.contains(&lease.key),
-            false => self.lives(&lease.launcher).await?,
+        let in_flight = if lease.launcher == self.me {
+            self.launching.contains(&lease.key)
+        } else {
+            self.lives(&lease.launcher).await?
         };
         if in_flight {
             return Ok(Found::Live);
@@ -1900,7 +1976,11 @@ impl Ops {
                     what: What::Ended {
                         step: step(),
                         job: None,
-                        duration_ms: millis(ended - started),
+                        duration_ms: millis(
+                            ended
+                                .checked_sub(started)
+                                .expect("overflow when subtracting durations"),
+                        ),
                         links: Vec::new(),
                     },
                 },
@@ -1978,10 +2058,10 @@ impl Ops {
                     return Ok((handle(&journal.result), None));
                 }
                 journal.answered.insert(id.into(), journal.result.clone());
-                match put(&*self.store, name, &journal, generation)? {
-                    true => return Ok((handle(&journal.result), None)),
-                    false => continue,
+                if put(&*self.store, name, &journal, generation)? {
+                    return Ok((handle(&journal.result), None));
                 }
+                continue;
             }
             Self::binds(&journal, basis)?;
             self.clears(&journal, actor)?;
@@ -2003,6 +2083,10 @@ impl Ops {
     }
 
     /// The live stagings: every one not destroyed.
+    ///
+    /// # Errors
+    ///
+    /// With `no_config` while nothing is approved, or when the Store fails.
     pub fn list(&self) -> Result<Vec<Live>, OpError> {
         self.config()?;
         let mut live = Vec::new();
@@ -2175,7 +2259,9 @@ impl Ops {
             while journal.expired_at(now) {
                 journal.expired = true;
                 // its seq's config while nothing is approved (never once one was)
-                let config = self.approved()?.map_or(journal.config.clone(), |(c, _)| c);
+                let config = self
+                    .approved()?
+                    .map_or_else(|| journal.config.clone(), |(c, _)| c);
                 journal.next(Op::Down, config);
                 if put(&*self.store, &name, &journal, generation)? {
                     let seq = journal.result.seq;
@@ -2283,6 +2369,11 @@ impl Ops {
     }
 
     /// The result block of the staging's latest seq.
+    ///
+    /// # Errors
+    ///
+    /// With `no_config` while nothing is approved, `not_found` for no such
+    /// staging, or when the Store fails.
     pub fn get(&self, name: &str) -> Result<ResultBlock, OpError> {
         self.config()?;
         match read(&*self.store, name)? {
@@ -2292,6 +2383,11 @@ impl Ops {
     }
 
     /// The events log of a seq of the staging, as far as its run has got.
+    ///
+    /// # Errors
+    ///
+    /// With `no_config` while nothing is approved, `not_found` for no such staging
+    /// or seq, or when the Store fails.
     pub fn logs(&self, name: &str, seq: u64) -> Result<StagingLogs, OpError> {
         self.config()?;
         let Some((_, journal)) = read(&*self.store, name)? else {
@@ -2314,6 +2410,10 @@ impl Ops {
 
     /// The full output a link's path names (`/logs/<name>/<seq>/<id>`), or
     /// `None` for a path no record has.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails.
     pub fn output(&self, name: &str, seq: &str, id: &str) -> Result<Option<Vec<u8>>, OpError> {
         let Some(key) = logs::key_of(name, seq, id) else {
             return Ok(None);
@@ -2325,6 +2425,12 @@ impl Ops {
     /// `timeout_seconds` pass on the clock. A seq superseded by a newer one
     /// is answered at once with status `superseded`, naming the seq after
     /// it, and nothing else.
+    ///
+    /// # Errors
+    ///
+    /// With `no_config` while nothing is approved, `invalid_timeout` above
+    /// `MAX_WAIT_SECONDS`, `not_found` for no such staging or seq, or when the
+    /// Store fails.
     pub async fn wait(
         &self,
         name: &str,
@@ -2370,7 +2476,7 @@ impl Ops {
                 return Ok(result);
             }
             // a write the Store tells of ends the sleep early
-            let changed = async {
+            let written = async {
                 match &mut changes {
                     Some(changes) => {
                         let _ = changes.changed().await;
@@ -2379,8 +2485,8 @@ impl Ops {
                 }
             };
             tokio::select! {
-                () = self.clock.sleep(POLL.min(deadline - now)) => {}
-                () = changed => {}
+                () = self.clock.sleep(POLL.min(deadline.saturating_sub(now))) => {}
+                () = written => {}
             }
         }
     }
@@ -2389,6 +2495,7 @@ impl Ops {
 /// What `wait` answers for the seq `seq` of `name` that a newer command
 /// superseded: its identifiers, `superseded` and the seq after it, every
 /// other field empty or null.
+#[must_use]
 pub fn superseded(name: &str, seq: u64) -> ResultBlock {
     ResultBlock {
         version: RESULT_VERSION.into(),
@@ -2438,7 +2545,7 @@ pub struct Converge {
     /// Where asset bundles are pushed and pulled from.
     pub registry: Arc<dyn Registry>,
     pub iac: Arc<dyn IacRunner>,
-    /// The IaC binaries: shipped, kept and downloaded.
+    /// The `IaC` binaries: shipped, kept and downloaded.
     pub binaries: Arc<Binaries>,
     pub jobs: Arc<dyn Jobs>,
     pub remnants: Arc<dyn Remnants>,
@@ -2502,7 +2609,7 @@ impl Why {
 
 impl From<StagingError> for Stop {
     fn from(e: StagingError) -> Self {
-        Stop::Failed(e)
+        Self::Failed(e)
     }
 }
 
@@ -2532,6 +2639,11 @@ impl Converge {
     /// read once before any step and kept across its handoffs to newer
     /// seqs: it finishes on them. An apply replayed or a destroy runs from
     /// its recorded bundle.
+    ///
+    /// # Errors
+    ///
+    /// When another execution holds the lease, the runtime settings or the
+    /// journal cannot be read, or the Store fails.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let store = &*self.store;
         let me = self.execution.as_str();
@@ -2606,11 +2718,11 @@ impl Converge {
             let mark = |j: &mut Journal| {
                 if let Some(w) = &waiting {
                     j.result.approval = Some(w.approval.clone());
-                    j.untrusted = w.untrusted.clone();
+                    j.untrusted.clone_from(&w.untrusted);
                 }
                 if attention.is_some() {
-                    j.result.attention = attention.clone();
-                    j.foreign = foreign.clone();
+                    j.result.attention.clone_from(&attention);
+                    j.foreign.clone_from(&foreign);
                 }
             };
             match finish(store, name, seq, me, &outcome, mark)? {
@@ -2622,7 +2734,7 @@ impl Converge {
                     if let Some(w) = &waiting {
                         let id = &w.approval.id;
                         let clock = &*self.clock;
-                        if let Some(resumed) = go_on(store, clock, name, seq, id, Some(lease))? {
+                        if let Some(resumed) = go_on(store, clock, name, seq, id, Some(&lease))? {
                             journal = resumed;
                             continue;
                         }
@@ -2772,7 +2884,7 @@ impl Run<'_> {
         &self.journal.result.name
     }
 
-    fn seq(&self) -> u64 {
+    const fn seq(&self) -> u64 {
         self.journal.result.seq
     }
 
@@ -2900,13 +3012,22 @@ impl Run<'_> {
         let links = std::mem::replace(&mut *self.links.lock().unwrap(), outer);
         let recorded = self
             .record(|j| {
-                j.result.phases.insert(step.into(), secs(now - first));
+                j.result.phases.insert(
+                    step.into(),
+                    secs(
+                        now.checked_sub(first)
+                            .expect("overflow when subtracting durations"),
+                    ),
+                );
             })
-            .and_then(|_| {
+            .and_then(|()| {
                 self.event(What::Ended {
                     step: step.into(),
                     job,
-                    duration_ms: millis(now - started),
+                    duration_ms: millis(
+                        now.checked_sub(started)
+                            .expect("overflow when subtracting durations"),
+                    ),
                     links,
                 })
             });
@@ -2936,21 +3057,20 @@ impl Run<'_> {
         };
         // The binary, before anything of the apply: a create's as the config
         // names it, a replay's as its pending bundle recorded it.
-        let resolved = match &built {
-            Some(_) => self.step("iac", None, self.configured()).await?,
-            None => {
-                let digest = &self
-                    .journal
-                    .pending
-                    .as_ref()
-                    .expect("a replay's pending")
-                    .bundle;
-                let exact = async {
-                    let bundle = bundles::read(&*self.c.store, &self.inc(), digest)?;
-                    self.exact(digest, &bundle).await
-                };
-                self.step("iac", None, exact).await?
-            }
+        let resolved = if built.is_some() {
+            self.step("iac", None, self.configured()).await?
+        } else {
+            let digest = &self
+                .journal
+                .pending
+                .as_ref()
+                .expect("a replay's pending")
+                .bundle;
+            let exact = async {
+                let bundle = bundles::read(&*self.c.store, &self.inc(), digest)?;
+                self.exact(digest, &bundle).await
+            };
+            self.step("iac", None, exact).await?
         };
         self.check()?;
         let lock = self.hold("apply").await?;
@@ -3308,13 +3428,13 @@ impl Run<'_> {
     async fn find(&self, output: Output, attempt: &str) -> anyhow::Result<Attempt> {
         match output {
             Output::Image => self.c.builder.find(attempt).await,
-            Output::Assets => Ok(match self.find_tag(attempt).await? {
-                Some(digest) => Attempt::Finished {
+            Output::Assets => Ok(self
+                .find_tag(attempt)
+                .await?
+                .map_or(Attempt::Absent, |digest| Attempt::Finished {
                     digest,
                     output: None,
-                },
-                None => Attempt::Absent,
-            }),
+                })),
         }
     }
 
@@ -3524,7 +3644,7 @@ impl Run<'_> {
 
     /// The bundle of a new apply (PRD §9.4): the files of the closures as
     /// the trust check read them, laid out by [`bundles::layout`], the
-    /// inputs, the config's IaC environment and the binary resolved for it.
+    /// inputs, the config's `IaC` environment and the binary resolved for it.
     fn bundle(&self, built: Built, closures: Closures, resolved: &Resolved) -> Bundle {
         let journal = &self.journal;
         let refs = journal
@@ -3609,43 +3729,40 @@ impl Run<'_> {
         resolved: Resolved,
     ) -> anyhow::Result<Result<StackOutput, Vec<Outside>>> {
         let (store, name) = (&*self.c.store, self.name());
-        let (digest, bundle, replay) = match built {
-            Some((built, files)) => {
-                let bundle = self.bundle(built, files, &resolved);
-                let (digest, inc) = (bundle.digest(), self.inc());
-                let (record, me) = (sweep::bundle_key(&inc, &digest), self.me());
-                // Held before the journal names it. One absent, or taken by
-                // a removal at the generation read, is held as made and
-                // written anew, which that removal then loses.
-                let key = bundles::bundle_key(&inc, &digest);
-                let held = match store.get(&key)? {
-                    Some(b) => {
-                        let bound = Take::Reuse(&key, b.generation);
-                        sweep::hold(store, &record, &digest, &me, bound)? == Held::Taken
-                    }
-                    None => false,
-                };
-                if !held {
-                    sweep::hold(store, &record, &digest, &me, Take::Made(None))?;
-                    bundles::store(store, &inc, &bundle, true)?;
+        let (digest, bundle, replay) = if let Some((built, files)) = built {
+            let bundle = self.bundle(built, files, &resolved);
+            let (digest, inc) = (bundle.digest(), self.inc());
+            let (record, me) = (sweep::bundle_key(&inc, &digest), self.me());
+            // Held before the journal names it. One absent, or taken by
+            // a removal at the generation read, is held as made and
+            // written anew, which that removal then loses.
+            let key = bundles::bundle_key(&inc, &digest);
+            let held = match store.get(&key)? {
+                Some(b) => {
+                    let bound = Take::Reuse(&key, b.generation);
+                    sweep::hold(store, &record, &digest, &me, bound)? == Held::Taken
                 }
-                (digest, bundle, false)
+                None => false,
+            };
+            if !held {
+                sweep::hold(store, &record, &digest, &me, Take::Made(None))?;
+                bundles::store(store, &inc, &bundle, true)?;
             }
-            None => {
-                let pending = self.journal.pending.as_ref().expect("a replay's pending");
-                let bundle = bundles::read(store, &self.inc(), &pending.bundle)?;
-                // Each asset it pins held, bound to no entry, and found in the
-                // registry: one gone cannot be built again here.
-                for (svc, asset) in &bundle.inputs.assets {
-                    if !self.hold_asset(asset, Take::Made(None)).await? {
-                        let reference = self.c.registry.reference(&self.inc(), asset);
-                        anyhow::bail!(
-                            "the asset bundle of {svc}, {reference}, is no longer in the registry: the replay cannot apply it"
-                        );
-                    }
+            (digest, bundle, false)
+        } else {
+            let pending = self.journal.pending.as_ref().expect("a replay's pending");
+            let bundle = bundles::read(store, &self.inc(), &pending.bundle)?;
+            // Each asset it pins held, bound to no entry, and found in the
+            // registry: one gone cannot be built again here.
+            for (svc, asset) in &bundle.inputs.assets {
+                if !self.hold_asset(asset, Take::Made(None)).await? {
+                    let reference = self.c.registry.reference(&self.inc(), asset);
+                    anyhow::bail!(
+                        "the asset bundle of {svc}, {reference}, is no longer in the registry: the replay cannot apply it"
+                    );
                 }
-                (pending.bundle.clone(), bundle, true)
             }
+            (pending.bundle.clone(), bundle, true)
         };
         let request = self.request(&bundle, &resolved.path).await?;
         // The request's directory, which the import commands name, stays
@@ -3860,10 +3977,11 @@ impl Run<'_> {
                     ),
                     // an answer that arrives at or after the deadline is too late
                     _ if clock.now() < deadline => {
-                        attempts.push_str(&format!(
-                            "{at} GET {}: status {}\n{}\n",
+                        let _ = writeln!(
+                            attempts,
+                            "{at} GET {}: status {}\n{}",
                             probe.url, r.status, r.body
-                        ));
+                        );
                         self.keep(&attempts)?;
                         return Ok(());
                     }
@@ -3874,14 +3992,14 @@ impl Run<'_> {
                 },
                 Some(Err(e)) => (format!("{e:#}"), String::new()),
             };
-            attempts.push_str(&format!("{at} GET {}: {last}\n", probe.url));
+            let _ = writeln!(attempts, "{at} GET {}: {last}", probe.url);
             if !body.is_empty() {
                 attempts.push_str(&body);
                 attempts.push('\n');
             }
             let now = clock.now();
             if now < deadline {
-                clock.sleep(POLL.min(deadline - now)).await;
+                clock.sleep(POLL.min(deadline.saturating_sub(now))).await;
             }
             // at the deadline the last attempt's failure stands: no new attempt could still count
             if clock.now() >= deadline {
@@ -3908,7 +4026,7 @@ impl Run<'_> {
 
     /// Destroys what the staging was applied from, from its bundles in the
     /// Store (the newest first, an older one while the state still holds
-    /// resources), each with its own files, inputs, IaC environment and
+    /// resources), each with its own files, inputs, `IaC` environment and
     /// executable, and nothing from GitHub; then verifies that its state
     /// holds no resource and that no container labelled for it remains. Only
     /// then it removes its working directories and state, and the journal

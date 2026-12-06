@@ -1,6 +1,8 @@
-//! Receipts (PRD §7.2): `receipts/<request-id>`, one per create or destroy,
-//! written before the command is resolved and admitted, holding the answer
-//! that a retry with the same request id gets again (PRD §6.1).
+//! Receipts (PRD §7.2): `receipts/<request-id>`.
+//!
+//! There is one per create or destroy, written before the command is resolved
+//! and admitted, holding the answer that a retry with the same request id gets
+//! again (PRD §6.1).
 
 use std::collections::BTreeMap;
 
@@ -13,6 +15,7 @@ use crate::{
 
 pub const RECEIPTS: &str = "receipts/";
 
+#[must_use]
 pub fn receipt_key(id: &str) -> String {
     format!("{RECEIPTS}{id}")
 }
@@ -78,6 +81,7 @@ pub struct Receipt {
 
 /// PRD §6.1: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`, so it never leaves the
 /// key space of `receipts/`.
+#[must_use]
 pub fn valid_request_id(id: &str) -> bool {
     let b = id.as_bytes();
     (1..=128).contains(&b.len())
@@ -87,12 +91,21 @@ pub fn valid_request_id(id: &str) -> bool {
 }
 
 /// A request id for a command sent without one: 32 random hex digits.
+///
+/// # Errors
+///
+/// When the system has no random bytes to give.
 pub fn new_request_id() -> Result<String, StoreError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| StoreError::Io(format!("random id: {e}")))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(crate::bundles::hex::encode(&bytes))
 }
 
+/// The receipt of the request `id` with its generation; `None` when there is none.
+///
+/// # Errors
+///
+/// When the Store fails or the receipt does not parse.
 pub fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Receipt)>, StoreError> {
     let Some(record) = store.get(&receipt_key(id))? else {
         return Ok(None);
@@ -104,6 +117,14 @@ pub fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Receipt)>, Store
 
 /// Writes `receipt` if the record is still at `generation` (0: only if
 /// absent); `false` when another write came first.
+///
+/// # Panics
+///
+/// When the receipt does not serialize, which no receipt fails to do.
+///
+/// # Errors
+///
+/// When the Store fails, other than by a conflicting generation.
 pub fn put(
     store: &dyn Store,
     id: &str,

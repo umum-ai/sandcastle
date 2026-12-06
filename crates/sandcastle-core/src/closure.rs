@@ -1,6 +1,8 @@
-//! The stack's local module closure (PRD §11.1; `docs/trust.md`,
-//! the stack's component): its entry directory and every directory that a `module`
-//! call's local source names in it and, transitively, in the directories so
+//! The stack's local module closure (PRD §11.1; `docs/trust.md`, the stack's
+//! component).
+//!
+//! It is the entry directory and every directory that a `module` call's
+//! local source names in it and, transitively, in the directories so
 //! reached. The calls are read from the files the config's binary
 //! ([`Reader`]) reads directly in each directory, as its `init` loads them,
 //! and for the entry directory from the test files its `init` reads too. A
@@ -19,14 +21,14 @@ use crate::{
     providers::GitHub,
 };
 
-/// The IaC binary whose reading of a directory a closure follows: the
-/// config's (`iac.binary`), OpenTofu when it names none.
+/// The `IaC` binary whose reading of a directory a closure follows: the
+/// config's (`iac.binary`), `OpenTofu` when it names none.
 ///
-/// - OpenTofu reads `.tf…` and `.tofu…` files, a `.tf…` file skipped beside
+/// - `OpenTofu` reads `.tf…` and `.tofu…` files, a `.tf…` file skipped beside
 ///   the `.tofu…` file of the same name; the closure's files are every
 ///   regular file of its directories, a skipped `.tf` included.
 /// - Terraform reads only `.tf…` files; the closure's files leave out
-///   OpenTofu's own (`.tofu`, `.tofu.json`, `.tofutest.hcl`,
+///   `OpenTofu`'s own (`.tofu`, `.tofu.json`, `.tofutest.hcl`,
 ///   `.tofutest.json`), which Terraform never reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Reader {
@@ -37,24 +39,26 @@ pub enum Reader {
 
 impl Reader {
     /// The binary the config's `iac` names.
+    #[must_use]
     pub fn of(iac: Option<&crate::config::Iac>) -> Self {
         match iac {
-            Some(iac) if iac.binary == "terraform" => Reader::Terraform,
-            _ => Reader::OpenTofu,
+            Some(iac) if iac.binary == "terraform" => Self::Terraform,
+            _ => Self::OpenTofu,
         }
     }
 
     /// Its name in messages.
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
-            Reader::OpenTofu => "OpenTofu",
-            Reader::Terraform => "Terraform",
+            Self::OpenTofu => "OpenTofu",
+            Self::Terraform => "Terraform",
         }
     }
 
     /// Whether it reads a file of the extension `ext` ([`extension`]).
     fn reads(self, ext: &str) -> bool {
-        self == Reader::OpenTofu || !ext.starts_with(".tofu")
+        self == Self::OpenTofu || !ext.starts_with(".tofu")
     }
 
     /// Whether the file at `path` is one of a closure's files under it.
@@ -141,10 +145,11 @@ pub trait Checkout: Send + Sync {
     async fn checkout(&self, repo: &str, sha: &str) -> anyhow::Result<Option<PathBuf>>;
 }
 
-/// The [`Checkout`] through Sandcastle's GitHub client: `sha` counts only
-/// when GitHub resolves it to itself (a branch named with 40 hex digits
-/// never stands in for a commit), and the tree is fetched by it into
-/// `dir/<owner>/<repo>/<sha>`.
+/// The [`Checkout`] through Sandcastle's GitHub client.
+///
+/// `sha` counts only when GitHub resolves it to itself (a branch named with
+/// 40 hex digits never stands in for a commit), and the tree is fetched by
+/// it into `dir/<owner>/<repo>/<sha>`.
 pub struct Fetch<'a> {
     pub github: &'a dyn GitHub,
     pub dir: PathBuf,
@@ -166,10 +171,11 @@ impl Checkout for Fetch<'_> {
     }
 }
 
-/// What a closure may reach beyond its repository: the config's `repos`
-/// (compared exactly as written there) and how they are fetched; with no
-/// `checkout` (offline, `sandcastle validate`) a remote source is checked
-/// and nothing of it is fetched or read.
+/// What a closure may reach beyond its repository.
+///
+/// It is the config's `repos` (compared exactly as written there) and how
+/// they are fetched; with no `checkout` (offline, `sandcastle validate`) a
+/// remote source is checked and nothing of it is fetched or read.
 pub struct Remotes<'a> {
     pub repos: &'a [String],
     pub checkout: Option<&'a dyn Checkout>,
@@ -222,7 +228,7 @@ struct Call {
 
 impl std::fmt::Display for Call {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Call {
+        let Self {
             module,
             file,
             source,
@@ -248,12 +254,18 @@ enum Source {
 
 /// The closure of the stack's directory `entry` of the repository checked
 /// out at `root`, calling no service's module and no remote one.
+///
+/// # Errors
+///
+/// When the closure cannot be approved: see [`stack`].
 pub async fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
     stack(root, entry, &BTreeMap::new(), &NO_REMOTES, Reader::OpenTofu).await
 }
 
 /// The closure of the stack's directory `entry` of the repository checked
-/// out at `root`. `services` names each service of the config, with whether
+/// out at `root`.
+///
+/// `services` names each service of the config, with whether
 /// it has a `module`: a call of a file of the entry directory with the
 /// literal source `../svc/<name>` is that service's module, a component of
 /// its own. It is kept as an edge as written (reaching `service:<name>`)
@@ -263,6 +275,12 @@ pub async fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
 /// file of the closure at it, under it or at `<parent of entry>/svc` is
 /// refused. Remote modules are fetched through `remotes`. The files are
 /// those `reader` reads.
+///
+/// # Errors
+///
+/// When the entry directory is not one of the repository, a file cannot be
+/// read or parsed, a `module` source is refused, or a module service's place
+/// is taken by a file of the closure.
 pub async fn stack(
     root: &Path,
     entry: &str,
@@ -350,9 +368,16 @@ async fn stack_reading(
 }
 
 /// The closure of a service's module, the directory `module` of the
-/// repository checked out at `root`: never a root module, so no test file
-/// is read for calls. A refusal names the module path or the file, never
-/// the service, which its caller adds.
+/// repository checked out at `root`.
+///
+/// It is never a root module, so no test file is read for calls. A refusal
+/// names the module path or the file, never the service, which its caller
+/// adds.
+///
+/// # Errors
+///
+/// When the module path is absolute, leaves the repository or names no
+/// directory of it, or the closure cannot be approved: see [`stack`].
 pub async fn service(
     root: &Path,
     module: &str,
@@ -409,6 +434,7 @@ fn parent(dir: &str) -> &str {
 }
 
 /// Whether `name` is one normal path component, as `../svc/<name>` needs.
+#[must_use]
 pub fn one_component(name: &str) -> bool {
     !(name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\'))
 }
@@ -683,10 +709,10 @@ async fn follow(
 
 /// A file of `place`, named with the repository of a remote module.
 fn named(place: &Place, path: &str) -> String {
-    match &place.pin {
-        None => path.to_owned(),
-        Some(pin) => format!("{path} of {}", pin.repo),
-    }
+    place
+        .pin
+        .as_ref()
+        .map_or_else(|| path.to_owned(), |pin| format!("{path} of {}", pin.repo))
 }
 
 /// The directory of `place`'s repository the local source names, `local` as
@@ -729,10 +755,10 @@ fn read_place(
     let mut read_files = Vec::new();
     for (path, test) in tofu_files(base, &place.dir, tests, reader)? {
         // a module's file is named with the call that reached it
-        let file = match by {
-            Some(call) => format!("{} ({call})", named(place, &path)),
-            None => named(place, &path),
-        };
+        let file = by.map_or_else(
+            || named(place, &path),
+            |call| format!("{} ({call})", named(place, &path)),
+        );
         match read_blocks(base, &path, test) {
             Ok(blocks) => read_files.push((path, file, test, blocks)),
             Err(e) => {
@@ -758,7 +784,7 @@ async fn remote_target(
     source: &str,
     remotes: &Remotes<'_>,
     roots: &mut BTreeMap<Pin, PathBuf>,
-    refuse: impl Fn(String) -> anyhow::Error,
+    refuse: impl Fn(String) -> anyhow::Error + Send + Sync,
 ) -> anyhow::Result<Option<Place>> {
     let (pin, selected) = github_source(source, remotes.repos)
         .map_err(|why| refuse(format!("has the source \"{source}\"{why}")))?;
@@ -962,7 +988,7 @@ fn files_in(root: &Path, dir: &str, keep: impl Fn(&str) -> bool) -> anyhow::Resu
     Ok(names)
 }
 
-/// OpenTofu's file extensions, as its `fileExt` tells them; none is a
+/// `OpenTofu`'s file extensions, as its `fileExt` tells them; none is a
 /// suffix of another.
 const EXTENSIONS: [&str; 8] = [
     ".tf",
@@ -983,18 +1009,18 @@ fn is_test(ext: &str) -> bool {
     ext.contains("test")
 }
 
-/// OpenTofu's and Terraform's `IsIgnoredFile`: hidden files and editors'
+/// `OpenTofu`'s and Terraform's `IsIgnoredFile`: hidden files and editors'
 /// backups.
 pub(crate) fn ignored(name: &str) -> bool {
     name.starts_with('.') || name.ends_with('~') || (name.starts_with('#') && name.ends_with('#'))
 }
 
 /// The files `init` of `reader` reads for `dir`, each with whether it is a
-/// test file, as OpenTofu's and Terraform's `dirFiles` select them: its
+/// test file, as `OpenTofu`'s and Terraform's `dirFiles` select them: its
 /// configuration files and, with `tests`, its test files and those of its
 /// `tests/`; ignored names skipped, only the extensions `reader` reads, and
 /// a `.tf…` file skipped beside the `.tofu…` file of the same name (which
-/// only OpenTofu reads).
+/// only `OpenTofu` reads).
 fn tofu_files(
     root: &Path,
     dir: &str,
@@ -1042,14 +1068,20 @@ pub(crate) fn is_override(file: &str) -> bool {
     base == "override" || base.ends_with("_override")
 }
 
+/// Whether the module file `path` is in the JSON syntax (`.tf.json`,
+/// `.tofu.json`, `.tftest.json`): its extension, as written, is `json`.
+fn is_json(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|e| e == "json")
+}
+
 /// The `module` blocks of a file: top-level ones, and in a test file
 /// those inside its `run` blocks.
 fn read_blocks(root: &Path, file: &str, test: bool) -> anyhow::Result<Vec<Block>> {
-    let text = String::from_utf8(std::fs::read(root.join(file))?)?;
-    if file.ends_with(".json") {
-        json_blocks(&serde_json::from_str(&text)?, test)
+    let content = String::from_utf8(std::fs::read(root.join(file))?)?;
+    if is_json(file) {
+        json_blocks(&serde_json::from_str(&content)?, test)
     } else {
-        hcl_blocks(&text, test)
+        hcl_blocks(&content, test)
     }
 }
 
@@ -1059,12 +1091,15 @@ pub const CONTRACT_VARIABLES: [&str; 4] = ["name", "images", "assets", "refs"];
 pub const CONTRACT_OUTPUT: &str = "sandcastle";
 
 /// The stack contract of the stack's directory `entry` of the checkout at
-/// `root`: what of [`CONTRACT_VARIABLES`] and [`CONTRACT_OUTPUT`] no file of
+/// `root`.
+///
+/// It is what of [`CONTRACT_VARIABLES`] and [`CONTRACT_OUTPUT`] no file of
 /// the directory declares, each naming the directory. The files are those
 /// the closure reads there under `reader` (no test file), an override file
-/// declaring nothing, as in OpenTofu and Terraform. Nothing is read when
+/// declaring nothing, as in `OpenTofu` and Terraform. Nothing is read when
 /// the directory is not one of the repository, and a file that does not
 /// parse declares nothing: the closure refuses both.
+#[must_use]
 pub fn contract(root: &Path, entry: &str, reader: Reader) -> Vec<String> {
     let Ok(entry) = entry_dir(root, entry) else {
         return Vec::new();
@@ -1077,7 +1112,7 @@ pub fn contract(root: &Path, entry: &str, reader: Reader) -> Vec<String> {
         let Ok(text) = std::fs::read_to_string(root.join(&path)) else {
             continue;
         };
-        declared.extend(declarations(&text, path.ends_with(".json")).unwrap_or_default());
+        declared.extend(declarations(&text, is_json(&path)).unwrap_or_default());
     }
     let dir = if entry.is_empty() { "." } else { &entry };
     let wanted = CONTRACT_VARIABLES.iter().map(|v| ("variable", *v));
@@ -1121,7 +1156,7 @@ fn declarations(text: &str, json: bool) -> anyhow::Result<Vec<(String, String)>>
 }
 
 /// The one `source` of a block among `sources`; two are refused, as
-/// OpenTofu refuses a duplicate argument.
+/// `OpenTofu` refuses a duplicate argument.
 fn one_source(name: &str, mut sources: impl Iterator<Item = Source>) -> anyhow::Result<Source> {
     let source = sources.next().unwrap_or(Source::Missing);
     anyhow::ensure!(
@@ -1131,8 +1166,8 @@ fn one_source(name: &str, mut sources: impl Iterator<Item = Source>) -> anyhow::
     Ok(source)
 }
 
-fn hcl_blocks(text: &str, test: bool) -> anyhow::Result<Vec<Block>> {
-    let body = hcl::parse(text)?;
+fn hcl_blocks(content: &str, test: bool) -> anyhow::Result<Vec<Block>> {
+    let body = hcl::parse(content)?;
     let module = |b: &hcl::Block, name: String, label: Option<String>| {
         let sources = b
             .body
@@ -1176,8 +1211,8 @@ fn hcl_blocks(text: &str, test: bool) -> anyhow::Result<Vec<Block>> {
 /// member in order, a repeated name included (a block type given twice
 /// declares the blocks of both), where `serde_json::Value` keeps the last.
 enum Json {
-    Object(Vec<(String, Json)>),
-    Array(Vec<Json>),
+    Object(Vec<(String, Self)>),
+    Array(Vec<Self>),
     String(String),
     Other(serde_json::Value),
 }
@@ -1231,22 +1266,22 @@ impl std::fmt::Display for Json {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let string = |s: &str| serde_json::Value::from(s);
         match self {
-            Json::Object(members) => {
+            Self::Object(members) => {
                 f.write_str("{")?;
                 for (i, (k, v)) in members.iter().enumerate() {
                     write!(f, "{}{}:{v}", if i > 0 { "," } else { "" }, string(k))?;
                 }
                 f.write_str("}")
             }
-            Json::Array(items) => {
+            Self::Array(items) => {
                 f.write_str("[")?;
                 for (i, v) in items.iter().enumerate() {
                     write!(f, "{}{v}", if i > 0 { "," } else { "" })?;
                 }
                 f.write_str("]")
             }
-            Json::String(s) => write!(f, "{}", string(s)),
-            Json::Other(v) => write!(f, "{v}"),
+            Self::String(s) => write!(f, "{}", string(s)),
+            Self::Other(v) => write!(f, "{v}"),
         }
     }
 }
@@ -1688,7 +1723,10 @@ mod tests {
         );
         let declared = "variable \"name\" {}\nvariable \"images\" {}\nvariable \"assets\" {}\nvariable \"refs\" {}\noutput \"sandcastle\" {}\n";
         let root = tree(&[("stack/main.tofu", declared), ("stack/main.tf", "")]);
-        assert!(contract(root.path(), "stack", Reader::OpenTofu).is_empty());
+        assert_eq!(
+            contract(root.path(), "stack", Reader::OpenTofu),
+            Vec::<String>::new()
+        );
         assert_eq!(contract(root.path(), "stack", Reader::Terraform).len(), 5);
     }
 

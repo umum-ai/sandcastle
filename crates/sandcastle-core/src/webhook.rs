@@ -1,7 +1,8 @@
-//! GitHub's webhook signature, as GitHub documents it: the header
-//! `X-Hub-Signature-256` of a delivery is `sha256=` and the lowercase hex
-//! HMAC-SHA256 of the exact bytes of its body under the webhook's secret.
-//! The fake GitHub signs with [`signature`]; `serve` takes a delivery only
+//! GitHub's webhook signature, as GitHub documents it.
+//!
+//! The header `X-Hub-Signature-256` of a delivery is `sha256=` and the
+//! lowercase hex HMAC-SHA256 of the exact bytes of its body under the
+//! webhook's secret. The fake GitHub signs with [`signature`]; `serve` takes a delivery only
 //! when [`verifies`] holds (PRD §11.2).
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -20,6 +21,7 @@ fn mac(secret: &[u8], body: &[u8]) -> Hmac<Sha256> {
 }
 
 /// The value of `X-Hub-Signature-256` for `body` under `secret`.
+#[must_use]
 pub fn signature(secret: &[u8], body: &[u8]) -> String {
     let bytes = mac(secret, body).finalize().into_bytes();
     format!("sha256={}", crate::bundles::hex::encode(&bytes))
@@ -27,6 +29,7 @@ pub fn signature(secret: &[u8], body: &[u8]) -> String {
 
 /// Whether `header` is the signature of `body` under `secret`, compared in
 /// constant time; anything not of the form `sha256=<64 hex>` is not.
+#[must_use]
 pub fn verifies(secret: &[u8], body: &[u8], header: &str) -> bool {
     let Some(hex) = header
         .strip_prefix("sha256=")
@@ -110,7 +113,8 @@ mod tests {
         assert!(!verifies(SECRET, BODY, ""));
         // A byte below 16 written `+f` for `0f` is the same byte to
         // `from_str_radix`, and still not a signature.
-        let (signed, body) = (0..)
+        // a signature has a `0` at an even place within a few bodies
+        let (signed, body) = (0..64)
             .map(|n| format!("Hello, World!{}", " ".repeat(n)))
             .map(|body| (signature(SECRET, body.as_bytes()), body))
             .find(|(signed, _)| (7..71).step_by(2).any(|i| &signed[i..=i] == "0"))

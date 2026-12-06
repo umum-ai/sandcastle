@@ -1,5 +1,6 @@
-//! The sweeper (`docs/removal.md`): the last part of every
-//! reconciler pass. Everything it handles is of one staging incarnation
+//! The sweeper (`docs/removal.md`): the last part of every reconciler pass.
+//!
+//! Everything it handles is of one staging incarnation
 //! (`staging::incarnation`): its sweep records are under `sweep/<inc>/`, its
 //! build entries under `builds/<inc>/`, its bundles under `bundles/<inc>/`,
 //! its asset artifacts in its own registry repository.
@@ -86,25 +87,30 @@ fn records(inc: &str, kind: &str) -> String {
     format!("{SWEEP}{inc}/{kind}/")
 }
 
+#[must_use]
 pub fn image_key(inc: &str, id: &str) -> String {
     format!("{}{}", records(inc, "images"), encode(id))
 }
 
+#[must_use]
 pub fn bundle_key(inc: &str, digest: &str) -> String {
     format!("{}{}", records(inc, "bundles"), encode(digest))
 }
 
+#[must_use]
 pub fn asset_key(inc: &str, digest: &str) -> String {
     format!("{}{}", records(inc, "assets"), encode(digest))
 }
 
 /// The record of every blob digest the incarnation `inc` pushed.
+#[must_use]
 pub fn blobs_key(inc: &str) -> String {
     format!("{SWEEP}{inc}/blobs")
 }
 
-/// The blobs a push of the incarnation was about to upload, every one since
-/// its create: what its removal deletes from its repository; and, apart,
+/// The blobs a push of the incarnation was about to upload.
+///
+/// Every one since its create: what its removal deletes from its repository; and, apart,
 /// the manifests those pushes were about to put (a manifest swept while the
 /// incarnation lived included). Before the record goes, all of them are
 /// owed to the reclamation of the registry's stored bytes ([`reclaim`]).
@@ -115,6 +121,11 @@ pub struct Blobs {
     pub manifests: BTreeSet<String>,
 }
 
+/// The blob record of `inc` with its generation; `None` when it has none.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn read_blobs(store: &dyn Store, inc: &str) -> Result<Option<(u64, Blobs)>, StoreError> {
     let key = blobs_key(inc);
     let Some(record) = store.get(&key)? else {
@@ -127,6 +138,14 @@ pub fn read_blobs(store: &dyn Store, inc: &str) -> Result<Option<(u64, Blobs)>, 
 
 /// Adds `digests` and the `manifest` to the blob record of `inc`, before a
 /// push uploads them.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
+///
+/// # Panics
+///
+/// When a blob record does not serialize, which it always does.
 pub fn add_blobs(
     store: &dyn Store,
     inc: &str,
@@ -143,7 +162,7 @@ pub fn add_blobs(
         let value = serde_json::to_vec(&blobs).expect("a blob record serializes");
         match store.put(&blobs_key(inc), &value, generation) {
             Ok(_) => return Ok(()),
-            Err(StoreError::Conflict(_)) => continue,
+            Err(StoreError::Conflict(_)) => {}
             Err(e) => return Err(e),
         }
     }
@@ -209,6 +228,11 @@ pub struct Removal {
     pub last: Option<BuildRef>,
 }
 
+/// The sweep record `key` with its generation; `None` when it has none.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn read(store: &dyn Store, key: &str) -> Result<Option<(u64, Record)>, StoreError> {
     let Some(record) = store.get(key)? else {
         return Ok(None);
@@ -258,12 +282,17 @@ pub enum Take<'a> {
     Made(Option<&'a str>),
 }
 
-/// Takes the hold of `by` on the record `key` of `artifact`; it clears the
-/// time the artifact was found unreferenced. A reuse is refused when no
+/// Takes the hold of `by` on the record `key` of `artifact`.
+///
+/// It clears the time the artifact was found unreferenced. A reuse is refused when no
 /// record is left, or when a removal took exactly what it read. What is
 /// made anew always gets its hold, and outlives a removal, which removes
 /// only what it saw: its tag is taken off the removal's. No hold lands on a
 /// record *deleting*.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
 pub fn hold(
     store: &dyn Store,
     key: &str,
@@ -378,7 +407,7 @@ struct Of<'a> {
 }
 
 impl Of<'_> {
-    fn verb(&self) -> &'static str {
+    const fn verb(&self) -> &'static str {
         if self.live.is_some() {
             "swept"
         } else {
@@ -388,7 +417,7 @@ impl Of<'_> {
 
     /// Whose a line says it was: its last holder, or the destroyed
     /// incarnation.
-    fn whose(&self, last: &Option<BuildRef>) -> String {
+    fn whose(&self, last: Option<&BuildRef>) -> String {
         if self.live.is_some() {
             return holder(last);
         }
@@ -484,12 +513,12 @@ fn remove_keys(
     store: &dyn Store,
     removal: &Removal,
     line: impl Fn(&str) -> String,
-    whose: impl Fn(&Option<BuildRef>) -> String,
+    whose: impl Fn(Option<&BuildRef>) -> String,
     done: &mut Vec<String>,
 ) -> Result<(), StoreError> {
     for (key, at) in &removal.keys {
         if delete(store, key, *at)? {
-            done.push(format!("{}; {}", line(key), whose(&removal.last)));
+            done.push(format!("{}; {}", line(key), whose(removal.last.as_ref())));
         }
     }
     Ok(())
@@ -524,11 +553,11 @@ fn no_answer() -> anyhow::Error {
     )
 }
 
-fn holder(last: &Option<BuildRef>) -> String {
-    match last {
-        Some(by) => format!("last held by {} seq {}", by.name, by.seq),
-        None => "no holder on record".into(),
-    }
+fn holder(last: Option<&BuildRef>) -> String {
+    last.map_or_else(
+        || "no holder on record".into(),
+        |by| format!("last held by {} seq {}", by.name, by.seq),
+    )
 }
 
 /// What a sweep works with: the providers it removes from, and who and
@@ -554,11 +583,17 @@ pub struct Sweeper<'a> {
     pub interval: Duration,
 }
 
-/// One sweep, incarnation by incarnation: every bundle, image and asset
-/// due is removed, one line each (and one per image's `builds/` entry),
+/// One sweep, incarnation by incarnation.
+///
+/// Every bundle, image and asset due is removed, one line each (and one per image's `builds/` entry),
 /// naming what and its last holder; of a destroyed incarnation, everything,
 /// each line naming the incarnation. What fails is reported on stderr and
 /// left to a later pass.
+///
+/// # Errors
+///
+/// When the Store fails to list the incarnations or the journals, or a
+/// record does not parse.
 pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<(), StoreError> {
     // Listed before the journals are read: an incarnation created after
     // the listing is not in it, and one created before is live in its
@@ -686,7 +721,7 @@ impl Sweeper<'_> {
     /// read: of passes that overlap, the one that wins writes the line.
     async fn remove(&self, of: &Of<'_>, done: &mut Vec<String>) -> anyhow::Result<()> {
         let (store, inc) = (self.store, of.inc);
-        let whose = of.whose(&None);
+        let whose = of.whose(None);
         let prefix = format!("{}{inc}/", bundles::BUNDLES);
         for key in store.list(&prefix)? {
             if let Some(b) = store.get(&key)?
@@ -891,7 +926,7 @@ impl Sweeper<'_> {
             return Ok(None);
         };
         let digest = record.artifact.clone();
-        if record.removing.is_none() && !stored.is_some_and(|s| !s.contains(&digest)) {
+        if record.removing.is_none() && stored.is_none_or(|s| s.contains(&digest)) {
             return Ok(None);
         }
         let found = entries_of(store, entries, of.inc, &digest)?;
@@ -1008,7 +1043,7 @@ impl Sweeper<'_> {
                     }
                     if delete(store, key, generation)? {
                         fault!(self.faults, "sweep-after-record-delete");
-                        let (verb, whose) = (of.verb(), of.whose(&removal.last));
+                        let (verb, whose) = (of.verb(), of.whose(removal.last.as_ref()));
                         done.push(format!("{verb} asset {reference}; {whose}"));
                     }
                     return Ok(());
@@ -1135,7 +1170,7 @@ impl ImageSweep<'_> {
             return Ok(());
         }
         let untagged: Vec<_> = removal.tags.iter().map(String::as_str).collect();
-        let (verb, whose) = (of.verb(), of.whose(&removal.last));
+        let (verb, whose) = (of.verb(), of.whose(removal.last.as_ref()));
         let kept: Vec<_> = (self.listed(&id).await?.into_iter().flatten())
             .filter(|t| !removal.tags.contains(*t))
             .map(String::as_str)

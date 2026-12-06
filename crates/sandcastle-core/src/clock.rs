@@ -55,6 +55,7 @@ struct Sleeping {
 }
 
 impl ManualClock {
+    #[must_use]
     pub fn new(start: Duration) -> Self {
         Self {
             now: watch::Sender::new(start),
@@ -97,8 +98,12 @@ impl ManualClock {
 
     /// Runs `hook` in every later sleep between its registration and its
     /// first read of the time, in the sleeping task.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the hook is poisoned.
     #[cfg(test)]
-    pub fn when_registered(&self, hook: impl Fn(&ManualClock) + Send + Sync + 'static) {
+    pub fn when_registered(&self, hook: impl Fn(&Self) + Send + Sync + 'static) {
         *self.registered.lock().unwrap() = Some(Box::new(hook));
     }
 

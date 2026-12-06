@@ -1,9 +1,9 @@
-//! The IaC binary an execution runs (PRD §9.2, `docs/bundles.md`): the
+//! The `IaC` binary an execution runs (PRD §9.2, `docs/bundles.md`): the
 //! shipped `tofu`, a binary kept in the instance's data, or one downloaded
 //! from the release source, verified, then kept.
 //!
 //! - A download comes from the binary's release source, laid out as its
-//!   publisher lays it out ([`urls`]): OpenTofu's `iac_releases`, HashiCorp's
+//!   publisher lays it out ([`urls`]): `OpenTofu`'s `iac_releases`, `HashiCorp`'s
 //!   `terraform_releases`. It is verified as an archive against the SHA-256
 //!   its release publishes in `<binary>_<version>_SHA256SUMS`; only then is
 //!   the executable taken out of the zip and kept.
@@ -40,10 +40,10 @@ use crate::{
     providers::{Fetch, IacRunner},
 };
 
-/// OpenTofu's official releases: `<source>/v<version>/<file>`.
+/// `OpenTofu`'s official releases: `<source>/v<version>/<file>`.
 pub const OFFICIAL: &str = "https://github.com/opentofu/opentofu/releases/download";
 
-/// HashiCorp's releases of Terraform: `<source>/<version>/<file>`.
+/// `HashiCorp`'s releases of Terraform: `<source>/<version>/<file>`.
 pub const TERRAFORM_OFFICIAL: &str = "https://releases.hashicorp.com/terraform";
 
 /// How long one fetch of the release source may go without its answer.
@@ -52,7 +52,7 @@ pub const FETCH_BOUND: Duration = Duration::from_secs(120);
 pub struct Binaries {
     /// Where kept binaries live (`<data>/iac` on the local adapter).
     pub dir: PathBuf,
-    /// OpenTofu's release source (the instance setting `iac_releases`;
+    /// `OpenTofu`'s release source (the instance setting `iac_releases`;
     /// [`OFFICIAL`] by default).
     pub source: String,
     /// Terraform's release source (the instance setting
@@ -94,6 +94,11 @@ impl Binaries {
     /// `tofu` when there is no `iac` or it names `tofu` at the version the
     /// shipped one reports (never for `terraform`) (asking it is the only command run before the
     /// binary is verified); else a kept one; else downloaded.
+    ///
+    /// # Errors
+    ///
+    /// When a binary must be kept or downloaded and that fails, or the binary
+    /// reports a version that cannot be read.
     pub async fn configured(
         &self,
         iac: Option<&Iac>,
@@ -144,6 +149,11 @@ impl Binaries {
     /// for a bundle of `tofu`, when its bytes hash to the bundle's checksum; else the kept one of
     /// that checksum; else its version downloaded, whose executable must
     /// hash to it.
+    ///
+    /// # Errors
+    ///
+    /// When no kept binary matches the checksum and the download fails, or the
+    /// executable does not hash to the checksum.
     pub async fn exact(&self, digest: &str, iac: &IacBinary) -> anyhow::Result<Resolved> {
         let IacBinary {
             binary,
@@ -263,7 +273,8 @@ fn supported(binary: &str) -> anyhow::Result<()> {
     }
 }
 
-/// `<os>_<arch>` of this host as OpenTofu's and HashiCorp's archives name it.
+/// `<os>_<arch>` of this host as `OpenTofu`'s and `HashiCorp`'s archives name it.
+#[must_use]
 pub fn platform() -> String {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
@@ -278,9 +289,11 @@ pub fn platform() -> String {
 }
 
 /// The archive's URL, its release's `SHA256SUMS` URL and the archive's file
-/// name of `binary` under `source`, as its publisher lays them out:
-/// OpenTofu's under `v<version>/`, HashiCorp's (`terraform`) under
-/// `<version>/`.
+/// name of `binary` under `source`.
+///
+/// They are laid out as its publisher lays them out: `OpenTofu`'s under
+/// `v<version>/`, `HashiCorp`'s (`terraform`) under `<version>/`.
+#[must_use]
 pub fn urls(binary: &str, source: &str, version: &str, platform: &str) -> (String, String, String) {
     let tag = match binary {
         "terraform" => version.to_owned(),
@@ -297,6 +310,7 @@ pub fn urls(binary: &str, source: &str, version: &str, platform: &str) -> (Strin
 
 /// The SHA-256 a `SHA256SUMS` file (`<hex>  <file>` a line, as `sha256sum`
 /// prints it) publishes for `file`.
+#[must_use]
 pub fn published(sums: &str, file: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let (sum, name) = line.split_once(char::is_whitespace)?;
@@ -305,10 +319,16 @@ pub fn published(sums: &str, file: &str) -> Option<String> {
     })
 }
 
+#[must_use]
 pub fn sha256(bytes: &[u8]) -> String {
     hex::encode(&Sha256::digest(bytes))
 }
 
+/// The SHA-256 of the file at `path`, as hex.
+///
+/// # Errors
+///
+/// When the file cannot be read.
 pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(sha256(&std::fs::read(path)?))
 }
@@ -338,9 +358,16 @@ fn keep(dir: &Path, checksum: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-/// The file `name` of a zip archive, read through its central directory (an
-/// archive that writes sizes after the data, as Go's does, has none in the
-/// local header); stored or deflated. The archive was verified before.
+/// The file `name` of a zip archive, read through its central directory.
+///
+/// An archive that writes sizes after the data, as Go's does, has none in the
+/// local header. The file is stored or deflated. The archive was verified
+/// before.
+///
+/// # Errors
+///
+/// When the archive is truncated, holds no file `name`, or compresses it with a
+/// method that is not read.
 pub fn unzip(archive: &[u8], name: &str) -> anyhow::Result<Vec<u8>> {
     let u16_at = |at: usize| {
         archive
@@ -394,6 +421,12 @@ pub fn unzip(archive: &[u8], name: &str) -> anyhow::Result<Vec<u8>> {
 
 /// A zip archive of `files` (deflated, executable), as a release publishes
 /// one: what the stand's tampered source and the tests serve.
+///
+/// # Panics
+///
+/// When writing to memory fails, or the archive or a name is too long for the
+/// zip format.
+#[must_use]
 pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let (mut out, mut central) = (Vec::new(), Vec::new());
     for (name, bytes) in files {
@@ -431,7 +464,8 @@ pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
         central.extend(name.as_bytes());
     }
     let entries = u16::try_from(files.len()).expect("few files").to_le_bytes();
-    let (size, offset) = (central.len() as u32, out.len() as u32);
+    let size = u32::try_from(central.len()).expect("a small archive");
+    let offset = u32::try_from(out.len()).expect("a small archive");
     out.extend(central);
     out.extend(b"PK\x05\x06\0\0\0\0");
     out.extend(entries);
@@ -511,7 +545,7 @@ mod tests {
         }
     }
 
-    /// No IaC command may run: there is no shipped binary to ask.
+    /// No `IaC` command may run: there is no shipped binary to ask.
     struct NoRunner;
 
     #[async_trait]
@@ -555,9 +589,10 @@ mod tests {
         let mut found = Vec::new();
         for entry in entries {
             let path = entry.unwrap().path();
-            match path.is_dir() {
-                true => found.extend(files(&path)),
-                false => found.push(path),
+            if path.is_dir() {
+                found.extend(files(&path));
+            } else {
+                found.push(path);
             }
         }
         found
@@ -604,7 +639,7 @@ mod tests {
         }
     }
 
-    /// Terraform comes from its own source, laid out as HashiCorp's, and
+    /// Terraform comes from its own source, laid out as `HashiCorp`'s, and
     /// the shipped `tofu` is never asked for it, even at its version.
     #[tokio::test]
     async fn terraform_is_downloaded_from_its_source_and_never_the_shipped_tofu() {
@@ -673,7 +708,7 @@ mod tests {
         assert!(unzip(b"not a zip", "tofu").is_err());
         // Go's writer puts the sizes after the data, and none in the local
         // header: flag 3, sizes 0.
-        let mut streamed = archive.clone();
+        let mut streamed = archive;
         let at = streamed
             .windows(4)
             .rposition(|w| w == b"PK\x03\x04")
