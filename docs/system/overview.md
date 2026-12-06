@@ -21,11 +21,26 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   the execution and released in its terminal write), which reads the journal
   between steps and converges the newest seq; older ones end superseded.
   Different stagings converge in parallel, at most `limits.stagings` live.
-- Trust of the stack (PRD §11.1, §7.3 step 2). The stack's entry directory
-  (`stack.path` in `stack.repo` at the SHA resolved at admission) is one
-  component, role `stack`; its digest is SHA-256 over the role and each
-  file's path in that directory and contents (its provider lock file
-  included; nothing outside it). It is trusted when the Store has
+- Trust of the stack (PRD §11.1, §7.3 step 2). The stack is one
+  component, role `stack`: its entry directory (`stack.path` in
+  `stack.repo` at the SHA resolved at admission) with its local module
+  closure, every directory that a `module` call's local source (`./…`,
+  `../…`, resolved against the calling directory) names in the entry
+  directory and, transitively, in the directories so reached. The calls
+  are read from the OpenTofu files directly in each such directory
+  (`*.tf`, `*.tofu` as HCL, `*.tf.json`, `*.tofu.json` as JSON); the
+  component's files are every regular file under each of its directories
+  (the entry directory's provider lock file included). Its digest is
+  SHA-256 over the role, each file's path in the repository and contents,
+  and the edges (calling directory, source as written, directory reached);
+  nothing else of the repository enters it, so a change outside the
+  closure leaves it trusted. The fetch fails the seq at the step `trust`,
+  its message naming the file and the source, for a closure that cannot
+  be approved: a local source that leaves the repository or names no
+  directory of it, an OpenTofu file that does not parse or whose `module`
+  call has no literal string `source`, and any other source (registry,
+  git, URL: remote modules are not supported yet). It is trusted when the
+  Store has
   `trust/<digest>` (the component, the approval and its approver); no
   shortcut by branch. Trust records outlive a restart of `serve`, and no
   sweep, removal or expiry deletes one. An execution of a create or update
@@ -33,7 +48,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   fetch) and checks it: untrusted, it builds, applies and probes nothing
   and ends the seq at `awaiting_approval`, releasing its lease in the same
   write; the block then carries `approval: {id, components: [{repo, path,
-  diff_url}]}` (else `approval: null`), the id 16 hex of the SHA-256 of
+  diff_url, directories: [{path, diff_url}]}]}` (else `approval: null`;
+  `path` and its `diff_url` are the entry directory, `directories` every
+  directory of the closure, the entry directory included, sorted by
+  path), the id 16 hex of the SHA-256 of
   the pending manifest (the untrusted components' digests), so stagings
   waiting on the same content share it, and `diff_url`
   `<github.web>/<owner>/<repo>/tree/<sha>/<path>` (each segment
@@ -184,7 +202,10 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
 - Every apply first writes its bundle to the Store under its incarnation
   (`bundles/<incarnation>/<digest>`, the incarnation encoded as every Store
   accepts), and replay and destroy look it up there
-  (PRD §9.4): the stack's files exactly as applied, the inputs (name, refs,
+  (PRD §9.4): exactly the files of the stack's approved component, at
+  their paths in the repository, and nothing else of the stack repository
+  (the apply runs in the entry directory of that tree, so a stack reading
+  a file outside its closure fails at the apply), the inputs (name, refs,
   images by digest or ID, assets), the IaC environment of the apply and the
   IaC binary's name and version;
   identical content is one digest, stored once per incarnation. The journal references its
