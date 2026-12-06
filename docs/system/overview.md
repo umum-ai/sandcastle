@@ -32,7 +32,7 @@ stagings.
 | [`docs/auth.md`](../auth.md) | access tokens, the token exchange, the browser flow, clients, codes, refresh tokens, the signing key, the link password | a change touches authentication or the links to full output |
 | [`docs/rest.md`](../rest.md) | REST's calls, requests, idempotency and the one table of error codes | a change touches REST or an error code |
 | [`docs/cli.md`](../cli.md) | the CLI's commands, output and exit codes, the instance URL, `login`, the token store | a change touches the CLI |
-| [`docs/github.md`](../github.md) | the GitHub App: the webhook and its signature, commands by comment and who may run them, the basis and binding, reply comments and how they are published | a change touches webhooks, comments or writes to GitHub |
+| [`docs/github.md`](../github.md) | the GitHub App: the webhook and its signature, commands by comment and who may run them, the basis, reply comments and how they are published | a change touches webhooks, comments or writes to GitHub |
 | [`demo/README.md`](../../demo/README.md) | the stand (`stack-up`, `stack-down`, what they print, the fake GitHub, the registry, the approver), the demo project's refs, and every walk on the stand | a change touches the stand or the demo, or you walk the product on it |
 
 [`docs/README.md`](../README.md) points here.
@@ -56,9 +56,7 @@ stagings.
   commit SHA; the build index `builds/` maps it, within one incarnation, to
   what was built, and a **claim** reserves it while one execution builds
   ([builds](../builds.md#build-keys)).
-- **basis**: the issue (`owner/repo#N`) a command by comment came from; a
-  staging created from one is **bound** to it for its incarnation, and
-  commands from another basis cannot create, update or destroy it
+- **basis**: the issue (`owner/repo#N`) a command by comment came from
   ([github](../github.md)).
 - **bundle**: exactly what one apply ran, stored as
   `bundles/<incarnation>/<digest>` before it runs; destroy, expiry and replay
@@ -111,9 +109,9 @@ stagings.
   not be read ([reclaim](../reclaim.md)).
 - **pending config**: the control repository's config when it differs from
   the current one.
-- **receipt**: `receipts/<request-id>`, one per create or destroy and per command by comment, holding the
+- **receipt**: `receipts/<request-id>`, one per create or destroy, holding the
   answer a retry with the same request id gets again; it records the
-  **surface** (`mcp`, `api`, `cli`, `comment`; for a comment the request id is the comment's id).
+  **surface** (`api`, `cli`).
 - **reconciler**: the pass of `serve`'s loop and of `sandcastle reconcile` that
   resumes, restarts, expires, sweeps, removes and reclaims
   ([architecture](../architecture.md#the-reconciler)).
@@ -122,9 +120,7 @@ stagings.
 - **registry gate**: the docker-held object that excludes a collection of the
   local registry from a start of it ([reclaim](../reclaim.md#collection-on-the-local-adapter)).
 - **reply** (reply comment): the one comment Sandcastle writes in the basis
-  for a command by comment, edited in place until it ends with the result
-  block; published again by `serve` until it is, without anyone acting
-  ([github](../github.md)).
+  for a command by comment ([github](../github.md)).
 - **result block**: the `sandcastle-result/v1` answer of a seq, the same on
   every surface (PRD §6.6).
 - **seq**: the number of an admitted command of a staging; the latest admitted
