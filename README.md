@@ -1,15 +1,19 @@
 # sandcastle
 
 Throwaway staging environments for projects that live in several GitHub
-repositories. An agent calling the `create_staging` MCP tool, a CLI call, or a
-comment like `sandcastle create api=#76` on an issue or pull request builds the chosen branches of each repository, applies your OpenTofu
-stack, runs migrations and health probes, and answers in one status comment
-edited in place (or straight back to the agent, failures included).
-`sandcastle destroy`, a TTL or closing the issue washes it away.
+repositories. An agent calling the `create_staging` MCP tool, a REST or CLI
+call, or a comment like `sandcastle create api=my-branch` on an issue builds
+the chosen refs of each repository, applies your OpenTofu or Terraform stack,
+runs migrations and probes, and answers with the result, failures included: to
+the caller, or in one reply comment edited in place. `sandcastle destroy` or a
+TTL washes it away.
 
-Sandcastle is a Rust service and GitHub App you run yourself: this repository publishes the
-image, and each project installs its own instance in its own cloud account (Google Cloud first; the cloud is an adapter). Nothing runs on GitHub Actions minutes.
+Sandcastle is a Rust service and GitHub App you run yourself. It is being
+built: today it runs on the local adapter, against the fake GitHub of this
+repository's stand ([demo/README.md](demo/README.md)).
 
-Status: design. The product requirements are in [docs/PRD.md](docs/PRD.md).
+- What it is, and its terms: [docs/system/overview.md](docs/system/overview.md).
+- What it must become: [docs/PRD.md](docs/PRD.md). What is ahead:
+  [docs/roadmap.md](docs/roadmap.md).
 
 License: [Apache-2.0](LICENSE).

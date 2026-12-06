@@ -1,0 +1,40 @@
+# Owner's decisions
+
+What the owner decided, each recorded once, in the order it was given. An agent
+does not revisit a decision: a change needs the owner's word, and a departure
+found in the code or in another document is a defect, not an option. An answer
+of the owner is recorded here in the change that acts on it; the
+[roadmap](../roadmap.md) links here and retells none. The numbers are stable:
+a retired number is not reused, and its line names what replaced it.
+
+1. 2026-12-04: masking secrets in logs and tool output is a nice-to-have, not
+   required; plan it when it is cheap, not before the features of the goal.
+2. 2026-12-04: once a staging is destroyed, its logs and run history may be
+   wiped. Keeping them (as now) is allowed too.
+3. 2026-12-04: links to full output are capability URLs; an optional simple
+   password check on them, disabled by default, is wanted if easy.
+4. 2026-12-04: the Google Cloud project `fixmate-r0` may be used for
+   experiments and the paid contract tests through `gcloud`.
+5. 2026-12-05: OAuth 2.1 tokens for MCP and REST (§11.2) are mandatory; only
+   the password on links to full output is optional (disabled by default).
+6. 2026-12-05: nothing is shared between stagings: each staging is autonomous
+   and isolated, and reuses builds only of its own (across its updates). This
+   replaces the cross-staging reuse of §9.3 and §6.6 (`from` another staging).
+7. 2026-12-05: a destroyed staging takes with it everything of its build:
+   images, asset artifacts (the registry's stored blobs included), build index
+   entries and bundles. Its events and logs may stay.
+8. 2026-12-05: the builder's layer cache (BuildKit) stays shared: isolation
+   is of a staging's artifacts and resources. Removal on the next reconciler
+   pass after destroy or expiry is soon enough.
+9. 2026-12-05: release tags carry the prefix `v`; every choice the runs
+   reported to the owner up to that day stands.
+10. 2026-12-05: every note to the owner gives a forecast of how many
+   milestones remain (rough; it may change).
+11. 2026-12-05: Sandcastle's tokens need no revocation of a single token and no
+   scopes for now: a token lives its hour, and access ends by removing the
+   account from `allow`, checked on every call. A token exchange by an account
+   not in `allow` gets an OAuth error, not a token.
+12. 2026-12-06: the agents' choices of milestone 20 (trust, in [the roadmap](../roadmap.md)) are
+   confirmed. The program runs on without asking the owner (about ten hours
+   from then): the architect decides what is open and notes each pick over
+   its judgment in its note; questions wait for the owner's return.

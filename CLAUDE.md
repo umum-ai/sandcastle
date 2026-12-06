@@ -1,0 +1,31 @@
+# sandcastle: for agents
+
+Sandcastle builds throwaway staging environments from chosen refs of several
+GitHub repositories. This file is the map of its documents: read what the task
+needs, not everything.
+
+## The documents
+
+Each document has its row here, and no other file lists them: a new document
+gets its row in the change that brings it.
+
+| Document | Read it when |
+|---|---|
+| `docs/system/rules.md` | always: the rules binding every change |
+| `docs/system/overview.md` | always: what Sandcastle is, the repositories, the glossary of its terms |
+| `docs/PRD.md` | a requirement is in question |
+| `docs/agents/decisions.md` | a behaviour, a setting or an interface changes: the owner's decisions, not revisited |
+| `docs/roadmap.md` | planning: the milestones done and ahead, what still holds |
+| `docs/architecture.md` | a change crosses parts, or you need to know where something lives |
+| `docs/trust.md` | a change touches the stack's or a module's code, trust or approvals |
+| `docs/builds.md` | a change touches builds or assets |
+| `docs/bundles.md` | a change touches applies, destroy or replay |
+| `docs/removal.md` | a change touches what a reconciler pass removes |
+| `docs/reclaim.md` | a change touches the registry or its storage |
+| `docs/auth.md` | a change touches authentication or the links to full output |
+| `docs/rest.md` | a change touches REST or an error code |
+| `docs/cli.md` | a change touches the CLI |
+| `docs/github.md` | a change touches webhooks, comments or writes to GitHub |
+| `demo/README.md` | a change touches the stand or the demo, or you walk the product on it |
+
+A big reference is read by section: `grep -n '^##' <file>`, then that section.

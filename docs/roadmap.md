@@ -10,41 +10,12 @@ survives crashes mid-deploy, runs stagings in parallel, trusts only approved
 infrastructure code, has a cloud-agnostic core (Google Cloud first, a local
 adapter for development and tests) and also replaces Digger for long-lived
 infrastructure roots. What is built and how: [architecture](architecture.md), and the
-[map of the documents](system/overview.md#the-documents).
+[map of the documents](../CLAUDE.md#the-documents).
 
 ## Owner's decisions
 
-- 2026-12-04: masking secrets in logs and tool output is a nice-to-have, not
-  required; plan it when it is cheap, not before the features of the goal.
-- 2026-12-04: once a staging is destroyed, its logs and run history may be
-  wiped. Keeping them (as now) is allowed too.
-- 2026-12-04: links to full output are capability URLs; an optional simple
-  password check on them, disabled by default, is wanted if easy.
-- 2026-12-04: the Google Cloud project `fixmate-r0` may be used for
-  experiments and the paid contract tests through `gcloud`.
-- 2026-12-05: OAuth 2.1 tokens for MCP and REST (§11.2) are mandatory; only
-  the password on links to full output is optional (disabled by default).
-- 2026-12-05: nothing is shared between stagings: each staging is autonomous
-  and isolated, and reuses builds only of its own (across its updates). This
-  replaces the cross-staging reuse of §9.3 and §6.6 (`from` another staging).
-- 2026-12-05: a destroyed staging takes with it everything of its build:
-  images, asset artifacts (the registry's stored blobs included), build index
-  entries and bundles. Its events and logs may stay.
-- 2026-12-05: the builder's layer cache (BuildKit) stays shared: isolation
-  is of a staging's artifacts and resources. Removal on the next reconciler
-  pass after destroy or expiry is soon enough.
-- 2026-12-05: release tags carry the prefix `v`; every choice the runs
-  reported to the owner up to that day stands.
-- 2026-12-05: every note to the owner gives a forecast of how many
-  milestones remain (rough; it may change).
-- 2026-12-05: Sandcastle's tokens need no revocation of a single token and no
-  scopes for now: a token lives its hour, and access ends by removing the
-  account from `allow`, checked on every call. A token exchange by an account
-  not in `allow` gets an OAuth error, not a token.
-- 2026-12-06: the agents' choices of milestone 20 (trust, below) are
-  confirmed. The program runs on without asking the owner (about ten hours
-  from then): the architect decides what is open and notes each pick over
-  its judgment in its note; questions wait for the owner's return.
+Recorded once, in [agents/decisions.md](agents/decisions.md), under stable
+numbers: a line of this roadmap that a decision bounds names its number.
 
 ## Done
 

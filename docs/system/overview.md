@@ -1,7 +1,8 @@
 # Overview
 
-What Sandcastle is, the repositories and the area each owns, the documents
-and when to read each, and the glossary of its terms.
+What Sandcastle is, the repositories and the area each owns, and the glossary
+of its terms. The documents, each with when to read it:
+[`CLAUDE.md`](../../CLAUDE.md#the-documents).
 
 Sandcastle builds throwaway staging environments from chosen refs of several
 GitHub repositories: it resolves each ref to a commit SHA, builds the images,
@@ -15,27 +16,6 @@ stagings.
 | Repository | Path | Area |
 |---|---|---|
 | `root` | `.` | sandcastle: the whole product in one Rust workspace — core, cloud adapters (gcp, local), GitHub App, REST, MCP, CLI, bootstrap modules, docs and skills |
-
-## The documents
-
-| Document | What is in it | Read it when |
-|---|---|---|
-| [`docs/system/rules.md`](rules.md) | the rules binding every change: tests, time budgets, toolchain, no compatibility before a release | always |
-| [`docs/PRD.md`](../PRD.md) | what the product must be | a requirement is in question |
-| [`docs/roadmap.md`](../roadmap.md) | the milestones done and ahead, the owner's decisions, the agents' choices, what still holds | planning, or a choice is in question |
-| [`docs/architecture.md`](../architecture.md) | the parts (crates, scripts, the demo), which depends on which, the path of a request, the reconciler, the gate | a change crosses parts, or you need to know where something lives |
-| [`docs/trust.md`](../trust.md) | components, local module closures, remote modules, digests, what fails at `trust`, service modules, trust records, waiting for approval, approvals and approvers | a change touches the stack's or a module's code, trust or approvals |
-| [`docs/builds.md`](../builds.md) | incarnations, build keys and claims, asset bundles in the registry | a change touches builds or assets |
-| [`docs/bundles.md`](../bundles.md) | what a bundle holds, its layout and materialising, running destroy, expiry and replay from it | a change touches applies, destroy or replay |
-| [`docs/removal.md`](../removal.md) | the sweeper, holds and marks, removing images and assets, removal with the staging | a change touches what a reconciler pass removes |
-| [`docs/reclaim.md`](../reclaim.md) | the blobs an incarnation pushed, reclaiming the registry's stored bytes, the registry gate | a change touches the registry or its storage |
-| [`docs/auth.md`](../auth.md) | access tokens, the token exchange, the browser flow, clients, codes, refresh tokens, the signing key, the link password | a change touches authentication or the links to full output |
-| [`docs/rest.md`](../rest.md) | REST's calls, requests, idempotency and the one table of error codes | a change touches REST or an error code |
-| [`docs/cli.md`](../cli.md) | the CLI's commands, output and exit codes, the instance URL, `login`, the token store | a change touches the CLI |
-| [`docs/github.md`](../github.md) | the GitHub App: the webhook and its signature, commands by comment and who may run them, the basis, reply comments and how they are published | a change touches webhooks, comments or writes to GitHub |
-| [`demo/README.md`](../../demo/README.md) | the stand (`stack-up`, `stack-down`, what they print, the fake GitHub, the registry, the approver), the demo project's refs, and every walk on the stand | a change touches the stand or the demo, or you walk the product on it |
-
-[`docs/README.md`](../README.md) points here.
 
 ## Glossary
 
