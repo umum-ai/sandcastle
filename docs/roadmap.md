@@ -107,6 +107,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 24. Offline `sandcastle validate` (config, trust rules, stack contract over
     local checkouts, every problem in one run); `repos` binds the stack's
     and services' repositories — passed QA (17/17), issue #69.
+25. The config in the control repository (`config/current`), pending until
+    an approver's `approve-config` over REST or the CLI, split from the
+    instance's install-time settings — passed QA.
 26. First part: the OpenTofu version the config names (§9.2): the shipped
     `tofu` when the config names none or its version, else downloaded from
     the release source (instance setting `iac_releases`, OpenTofu's GitHub
@@ -147,16 +150,16 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     nothing recorded; one reply per comment, recorded first
     (`replies/<comment id>`, surface `comment`) and posted by `serve`, at
     once or by its pass; the fake's issue pages, demo bot, permissions and
-    the switch of Sandcastle's comment writes. `create` and `destroy` by
-    comment, a reply edited in place: 31's second part.
+    the switch of Sandcastle's comment writes — passed QA (13/13), issue
+    #76. `create` and `destroy` by comment, a reply edited in place: 31's
+    second part, next.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog and budgets go
   unexercised, and a failing test binary hides the ones after it); the
-  architect runs it at merge (after 30: 647 tests, 115 s, green;
-  budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
+  architect runs it at merge (after 31: 670 tests, 52 s, green; budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`; the
@@ -176,8 +179,10 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `until_sleeping` waits until every sleeper has seen the current time
   (`clock::tests::the_clock_moves_again_only_once_its_sleeper_has_seen_the_time`
   replays that order on one thread).
-- QA's browser is headless Chromium; it was once blocked by AppArmor and
-  pages were checked with curl.
+- QA's browser is headless Chromium; it was blocked by AppArmor once and
+  could not start for missing host libraries in 31: pages were checked over
+  HTTP, their look and buttons unseen. Session machines have been replaced
+  mid-run without Git or the locale configured.
 - The stand (`stack-up` of `t3.json`) runs with `SANDCASTLE_TTL=2m
   SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3`; a running stand
   keeps its values. A task that needs QA to see expiry says so.
@@ -190,7 +195,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   second part, MCP, REST and the CLI in 32. No `#<PR>` ref resolves yet
   (32). GitHub is now written to: `serve` posts reply comments with the
   bot's token (31, first part), beside reading contents, users, the OAuth
-  flow and collaborator permissions.
+  flow and collaborator permissions. Only `serve` publishes replies (one
+  `serve` per Store); `sandcastle reconcile` publishing them too (§7.5's
+  on-demand pass), with a claim on a reply across processes: 34.
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
@@ -478,7 +485,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `shlex` (already in the lock file) splits the command in its unit test.
   The stand's notice container is imported without its `upload`, so the
   update after the import may replace it.
-- Commands by comment (31, first part), agents' choices, open to the owner:
+- Commands by comment (31, first part), agents' choices, open to the owner
+  (listed in issue #76's report, unanswered):
   a command is the first word `sandcastle` of the body's first line
   (leading whitespace aside), the rest of the body ignored; its record is
   `replies/<comment id>`, apart from `receipts/` (one per create or
@@ -516,7 +524,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   id, answers with a confusing message: repair with approvals by comment
   (33). Neither config history, rollback, a diff against the current config
   nor a revocation of an approval exists.
-- Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
+- Seen by no QA yet: since 31, the separate stack-change and module-change
+  approval walks (only one approval walked); REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
   curl), a bundle's materialised service-module link (its metadata only),
   a stack calling a service without a module on the stand (no ref for it). Check them when an environment allows.
@@ -525,20 +534,23 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06 (after 30): about eight milestones (31 to 38), more
-if some split. The GitHub App is cut in four.
+Forecast on 2026-12-06 (after 31's first part): about eight milestones (31's
+second part to 38), more if some split. The GitHub App is cut in four.
 
 31. Second part: `create` and `destroy` by comment on an issue of the
     stand's fake GitHub; the issue as basis (name, binding); the reply
-    edited in place until the result block, `superseded` included.
+    edited in place until the result block, `superseded` included. The
+    architect's pick (owner away): a comment may update or destroy a live
+    staging created without a basis, which stays unbound.
 32. `#<PR>` refs and basis resolution (linked PRs, same-named branches),
     fork PRs refused, a basis on MCP, REST and the CLI, mirroring to the
     basis, `down` for a closed basis.
 33. `approve`, `approve-config` and `unlock` by comment, a pending config
     announced by comment, diff links against approved content.
 34. The watermark against redelivered old commands, redelivery of failed
-    deliveries by the reconciler, real GitHub over TLS (App JWT, installation
-    tokens), the login page on a GitHub failure.
+    deliveries and publishing of replies by `sandcastle reconcile`, real
+    GitHub over TLS (App JWT, installation tokens), the login page on a
+    GitHub failure.
 35. MCP skills extension and the two skills.
 36. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
     `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
