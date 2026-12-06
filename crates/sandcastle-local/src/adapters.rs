@@ -18,6 +18,8 @@ use sandcastle_core::{
 
 use crate::process;
 
+/// Starts `sandcastle converge` as a child process that outlives its parent.
+///
 /// Starts `sandcastle converge` as a child process of `serve` (or of
 /// `sandcastle reconcile`), which it outlives; an execution's id is its
 /// process id with its start time ([`process::identity`]). Each launch is
@@ -42,6 +44,7 @@ pub struct LocalExecutor {
 }
 
 impl LocalExecutor {
+    #[must_use]
     pub fn command(&self, name: &str, seq: u64, key: &str) -> Cmd {
         Cmd::new(&self.exe).args([
             "converge".into(),
@@ -126,9 +129,11 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::File::open(dir)?.sync_all()
 }
 
+/// Builds with standalone `buildx` against the local Docker daemon.
+///
 /// Builds with standalone `buildx` against the local Docker daemon and loads
 /// the image there. Parallel executions build on the same (default) builder
-/// at once: BuildKit runs concurrent builds and shares its cache between
+/// at once: `BuildKit` runs concurrent builds and shares its cache between
 /// them. A build is tagged with its attempt alone and labelled with the
 /// instance (which `stack-down` removes images by), never with a staging.
 /// An `assets` build exports its target stage's files into a directory instead.
@@ -146,6 +151,7 @@ pub struct Buildx {
 impl Buildx {
     /// Where `buildx` writes the image ID (`--iidfile`): beside the context,
     /// in the run's own directory.
+    #[must_use]
     pub fn iidfile(request: &BuildRequest) -> std::path::PathBuf {
         let dir = request.context.parent().unwrap_or(&request.context);
         dir.join(format!("{}.iid", request.attempt))
@@ -154,6 +160,7 @@ impl Buildx {
     /// An image is loaded into Docker under the attempt's tag; an asset
     /// bundle's files are exported into [`BuildRequest::exported`] with
     /// `--output type=local`, and no image is made.
+    #[must_use]
     pub fn command(&self, request: &BuildRequest) -> Cmd {
         let output = match request.output {
             Output::Image => vec![
@@ -188,6 +195,7 @@ impl Buildx {
     }
 
     /// `docker image inspect`: the ID of the image under the attempt's tag.
+    #[must_use]
     pub fn find_command(&self, attempt: &str) -> Cmd {
         Cmd::new(&self.docker).args([
             "image".into(),
@@ -198,6 +206,7 @@ impl Buildx {
         ])
     }
 
+    #[must_use]
     pub fn version_command(&self) -> Cmd {
         Cmd::new(&self.binary).args(["version"])
     }
@@ -262,6 +271,8 @@ impl Builder for Buildx {
     }
 }
 
+/// Lists and untags the images of the local Docker daemon labelled with the instance.
+///
 /// The images of the local Docker daemon labelled with the instance, which
 /// the sweeper untags: by tag, never by ID and never forced, so Docker
 /// deletes an image only with its last tag and while no container uses it.
@@ -273,6 +284,7 @@ pub struct DockerImages {
 
 impl DockerImages {
     /// One line per tag (`<none>:<none>` for an image without one).
+    #[must_use]
     pub fn list_command(&self) -> Cmd {
         Cmd::new(&self.binary).args([
             "image".into(),
@@ -285,6 +297,7 @@ impl DockerImages {
         ])
     }
 
+    #[must_use]
     pub fn untag_command(&self, tag: &str) -> Cmd {
         Cmd::new(&self.binary).args(["image", "rm", tag])
     }
@@ -303,16 +316,13 @@ impl Images for DockerImages {
             let Some((id, tag)) = line.trim().split_once(' ') else {
                 continue;
             };
-            let i = match images.iter().position(|i| i.id == id) {
-                Some(i) => i,
-                None => {
-                    images.push(Image {
-                        id: id.into(),
-                        tags: Vec::new(),
-                    });
-                    images.len() - 1
-                }
-            };
+            let i = images.iter().position(|i| i.id == id).unwrap_or_else(|| {
+                images.push(Image {
+                    id: id.into(),
+                    tags: Vec::new(),
+                });
+                images.len() - 1
+            });
             if !tag.contains("<none>") {
                 images[i].tags.push(tag.into());
             }
@@ -330,6 +340,8 @@ impl Images for DockerImages {
     }
 }
 
+/// Lists the labelled containers of the local Docker daemon, running or not.
+///
 /// Lists the containers of the local Docker daemon, running or not, that
 /// carry both `sandcastle=<name>` and `sandcastle-instance=<instance>`, each
 /// by its full id (`--no-trunc`, as `docker inspect` gives it) and name.
@@ -342,6 +354,7 @@ pub struct DockerRemnants {
 }
 
 impl DockerRemnants {
+    #[must_use]
     pub fn command(&self, name: &str) -> Cmd {
         // Docker matches a container only when every `label` filter holds.
         Cmd::new(&self.binary).args([
@@ -383,6 +396,8 @@ impl Remnants for DockerRemnants {
     }
 }
 
+/// Runs a migration job by starting the container the stack created for it.
+///
 /// Runs a migration job: the container the stack created stopped under the
 /// job's name, carrying both labels of the staging, is started and awaited
 /// (`docker start --attach` exits with the container's status and prints
@@ -404,11 +419,13 @@ impl DockerJobs {
         }
     }
 
+    #[must_use]
     pub fn command(&self, job: &str) -> Cmd {
         Cmd::new(&self.binary).args(["start", "--attach", job])
     }
 
     /// Stops the job's container at once: a migration is replay-safe.
+    #[must_use]
     pub fn stop(&self, job: &str) -> Cmd {
         Cmd::new(&self.binary).args(["stop", "--time", "0", job])
     }
@@ -450,6 +467,11 @@ pub use crate::state::LocalState;
 pub struct HttpProber(reqwest::Client);
 
 impl HttpProber {
+    /// A prober on a default HTTP client.
+    ///
+    /// # Errors
+    ///
+    /// When the HTTP client cannot be built.
     pub fn new() -> anyhow::Result<Self> {
         Ok(Self(reqwest::Client::builder().build()?))
     }
@@ -465,13 +487,20 @@ impl Prober for HttpProber {
     }
 }
 
-/// GETs a URL of the IaC release source, following redirects (GitHub's
+/// GETs a URL of the `IaC` release source, following redirects.
+///
+/// GETs a URL of the `IaC` release source, following redirects (GitHub's
 /// release assets redirect to their storage); a status other than success
 /// is an error naming it. No timer of its own: the core bounds each fetch on
 /// the injected clock.
 pub struct HttpFetch(reqwest::Client);
 
 impl HttpFetch {
+    /// A fetch on a default HTTP client.
+    ///
+    /// # Errors
+    ///
+    /// When the HTTP client cannot be built.
     pub fn new() -> anyhow::Result<Self> {
         Ok(Self(reqwest::Client::builder().build()?))
     }
@@ -485,10 +514,13 @@ impl Fetch for HttpFetch {
     }
 }
 
+/// The executable `name` the instance finds in a directory of `PATH`.
+///
 /// The executable `name` the instance finds: the first executable file of
 /// that name in a directory of `PATH`, as a launcher finds it (one without
 /// the execute permission is passed over), made absolute so that it still
 /// runs from the directory a command changes to.
+#[must_use]
 pub fn on_path(name: &str) -> Option<PathBuf> {
     find_in(&std::env::var_os("PATH")?, name)
 }
@@ -513,7 +545,11 @@ fn executable(file: &std::path::Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        fmt::Write as _,
+        sync::Mutex,
+    };
 
     use super::*;
     use sandcastle_core::process::{Output, ToolFailed};
@@ -581,7 +617,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_remnant_check_lists_containers_by_both_labels_with_their_full_ids() {
-        let launcher = Arc::new(Ps(Default::default()));
+        let launcher = Arc::new(Ps(Mutex::default()));
         let remnants = DockerRemnants {
             launcher: launcher.clone(),
             binary: "docker".into(),
@@ -648,6 +684,7 @@ mod tests {
             let before = &cmds[..cmds.len() - 1];
             let starts = before.iter().filter(|c| c.args[0] == "start").count();
             let stops = before.iter().filter(|c| c.args[0] == "stop").count();
+            drop(cmds);
             if cmd.args[0] == "start" && stops < starts {
                 return Ok(Output {
                     code: Some(0),
@@ -667,7 +704,7 @@ mod tests {
     }
 
     fn jobs(code: i32) -> (Arc<Scripted>, DockerJobs) {
-        let launcher = Arc::new(Scripted(Default::default(), code));
+        let launcher = Arc::new(Scripted(Mutex::default(), code));
         let jobs = DockerJobs {
             launcher: launcher.clone(),
             binary: "docker".into(),
@@ -797,8 +834,8 @@ mod tests {
         // the launch is recorded: found by its key, also once it is dead
         let found = executor.launched("demo.1.1.k").await.unwrap();
         assert_eq!(found, Launch::Execution(id));
-        let ways = ways.0.lock().unwrap();
-        let ran: Vec<_> = ways.iter().map(|(w, p)| (*w, p.as_str())).collect();
+        let ran: Vec<_> = ways.0.lock().unwrap().clone();
+        let ran: Vec<_> = ran.iter().map(|(w, p)| (*w, p.as_str())).collect();
         assert_eq!(
             ran,
             [
@@ -838,7 +875,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let request = request(dir.path());
         for code in [0, 1] {
-            let launcher = Arc::new(Scripted(Default::default(), code));
+            let launcher = Arc::new(Scripted(Mutex::default(), code));
             let buildx = Buildx {
                 launcher: launcher.clone(),
                 binary: "buildx".into(),
@@ -891,14 +928,14 @@ mod tests {
                 "version" => ok("github.com/docker/buildx v0.39.1 4a5ba2a\n".into()),
                 "image" => {
                     let tag = cmd.args.last().unwrap();
-                    match self.images.lock().unwrap().get(tag) {
-                        Some(id) => ok(format!("{id}\n")),
-                        None => Output {
+                    self.images.lock().unwrap().get(tag).map_or_else(
+                        || Output {
                             code: Some(1),
                             stdout: "\n".into(),
                             stderr: format!("Error response from daemon: No such image: {tag}\n"),
                         },
-                    }
+                        |id| ok(format!("{id}\n")),
+                    )
                 }
                 other => unreachable!("{other}"),
             })
@@ -1027,7 +1064,7 @@ mod tests {
     #[test]
     fn the_http_clients_build() {
         HttpProber::new().unwrap();
-        crate::registry::OciRegistry::new(Some("127.0.0.1:1".into()), "epic-a");
+        let _ = crate::registry::OciRegistry::new(Some("127.0.0.1:1".into()), "epic-a");
     }
 
     #[tokio::test]
@@ -1076,7 +1113,7 @@ mod tests {
     #[tokio::test]
     async fn a_find_fails_when_docker_does_not_answer() {
         let buildx = Buildx {
-            launcher: Arc::new(Scripted(Default::default(), 1)),
+            launcher: Arc::new(Scripted(Mutex::default(), 1)),
             binary: "buildx".into(),
             docker: "docker".into(),
             instance: "epic-a".into(),
@@ -1119,10 +1156,10 @@ mod tests {
                             continue;
                         }
                         for tag in tags {
-                            out.push_str(&format!("{id} {tag}\n"));
+                            writeln!(out, "{id} {tag}").unwrap();
                         }
                         if tags.is_empty() {
-                            out.push_str(&format!("{id} <none>:<none>\n"));
+                            writeln!(out, "{id} <none>:<none>").unwrap();
                         }
                     }
                     (0, out, String::new())
@@ -1156,6 +1193,7 @@ mod tests {
                 }
                 _ => panic!("not a documented use of the image store: {args:?}"),
             };
+            drop(images);
             Ok(Output {
                 code: Some(code),
                 stdout,
@@ -1196,7 +1234,7 @@ mod tests {
         let ids: Vec<_> = listed.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["sha256:aa", "sha256:bb", "sha256:dd", "sha256:ee"]);
         assert_eq!(listed[0].tags, [issued("1"), issued("mine")]);
-        assert!(listed[2].tags.is_empty());
+        assert_eq!(listed[2].tags, Vec::<String>::new());
 
         // The issued tag goes, the hand tag in the same repository stays.
         assert!(images.untag(&issued("1")).await.unwrap());
@@ -1304,7 +1342,7 @@ mod tests {
         );
         let killed = Arc::new(KilledAtSpawn {
             logs: logs.clone(),
-            seen: Default::default(),
+            seen: Mutex::default(),
         });
         let e = executor(killed.clone(), logs)
             .start("demo", 1, "demo.1.1.k")

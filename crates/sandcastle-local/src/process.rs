@@ -19,11 +19,14 @@ fn command(cmd: &Cmd) -> Command {
     command
 }
 
+/// The child-lifetime policy of every tool a process runs to its end.
+///
 /// The child-lifetime policy of every tool a process runs to its end
 /// (`buildx`, `tofu`, the `docker` client): the kernel kills it with SIGKILL
 /// when the thread that launched it ends, so a killed execution takes its
 /// tools with it, as a lost node would. Tools are launched from the async
 /// runtime's worker threads, which live as long as the process.
+#[must_use]
 pub fn tool(cmd: &Cmd) -> Command {
     let mut command = command(cmd);
     #[cfg(target_os = "linux")]
@@ -118,6 +121,10 @@ fn parse_stat(text: &str) -> Option<(char, u64)> {
 
 /// The id of the execution process `pid`: its pid and start time, so that a
 /// later process reusing the pid is never taken for it.
+///
+/// # Errors
+///
+/// When no process `pid` exists.
 pub fn identity(pid: u32) -> anyhow::Result<String> {
     let (_, start) = stat(pid)?.ok_or_else(|| anyhow::anyhow!("no process {pid}"))?;
     Ok(format!("{pid}@{start}"))
@@ -126,6 +133,10 @@ pub fn identity(pid: u32) -> anyhow::Result<String> {
 /// Whether the execution `id` ([`identity`]) lives: its process exists with
 /// that start time and is neither a zombie (killed, not yet reaped by a live
 /// `serve`) nor dead.
+///
+/// # Errors
+///
+/// When `id` is not an execution id, or its process cannot be read.
 pub fn alive(id: &str) -> anyhow::Result<bool> {
     let (pid, start) = id
         .split_once('@')
@@ -137,16 +148,20 @@ pub fn alive(id: &str) -> anyhow::Result<bool> {
 /// The id ([`identity`]) of the live process launched with `--launch key` in
 /// its argv, if one is: an execution whose launcher died before recording
 /// it. A zombie's argv is empty: it is never found.
+///
+/// # Errors
+///
+/// When `/proc` cannot be listed.
 pub fn launched(key: &str) -> anyhow::Result<Option<String>> {
     for entry in std::fs::read_dir("/proc")? {
         let Some(pid) = entry?.file_name().to_str().and_then(|p| p.parse().ok()) else {
             continue;
         };
         // A process gone meanwhile has no cmdline: it is not the one.
-        let Ok(argv) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
             continue;
         };
-        let mut args = argv.split(|b| *b == 0);
+        let mut args = cmdline.split(|b| *b == 0);
         if args.any(|a| a == b"--launch") && args.next() == Some(key.as_bytes()) {
             return Ok(identity(pid).ok().filter(|id| alive(id).unwrap_or(false)));
         }
@@ -205,7 +220,12 @@ mod tests {
         // SAFETY: waitid(2) on our own child, with a zeroed siginfo to fill.
         let waited = unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT)
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
         };
         assert_eq!(waited, 0);
         let id = spawned(&child).unwrap();
@@ -226,7 +246,7 @@ mod tests {
             libc::waitid(
                 libc::P_PID,
                 child.id(),
-                &mut info,
+                &raw mut info,
                 libc::WEXITED | libc::WNOWAIT,
             )
         };
@@ -259,7 +279,10 @@ mod tests {
         // SAFETY: waitid(2) on our own child, with a zeroed siginfo to fill.
         let info = unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
-            assert_eq!(libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED), 0);
+            assert_eq!(
+                libc::waitid(libc::P_PID, pid, &raw mut info, libc::WEXITED),
+                0
+            );
             info
         };
         // SAFETY: filled by waitid for an exited child.

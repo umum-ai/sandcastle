@@ -1,5 +1,6 @@
-//! The instance's registry gate, as the local adapter's reclamation takes
-//! it: the contract with `stack-up` is `cloud.local.registry_container`'s doc
+//! The instance's registry gate, as the local adapter's reclamation takes it.
+//!
+//! The contract with `stack-up` is `cloud.local.registry_container`'s doc
 //! in sandcastle-core's config.rs (and `registry_gate_take` in
 //! scripts/stack-lib.sh). A created, never started container named
 //! `<registry container>-gate`, labelled with the instance, the gate's kind
@@ -50,11 +51,13 @@ pub enum Gate {
 }
 
 impl RegistryGate {
+    #[must_use]
     pub fn gate(&self) -> String {
         format!("{}-gate", self.container)
     }
 
     /// The collector's name; it carries `sandcastle-instance=<instance>`.
+    #[must_use]
     pub fn collector(&self) -> String {
         format!("{}-collector", self.container)
     }
@@ -65,6 +68,10 @@ impl RegistryGate {
 
     /// The registry container's image (an id): the gate is created from it,
     /// and the collector too, so the adapter never names an image.
+    ///
+    /// # Errors
+    ///
+    /// When `docker inspect` of the registry container fails.
     pub async fn image(&self) -> anyhow::Result<String> {
         let out = self
             .launcher
@@ -77,6 +84,10 @@ impl RegistryGate {
     /// Takes the gate for a reclamation held by `holder` (`pid@start`, as
     /// [`crate::process::identity`] names it). A `stack-up` gate whose
     /// holder is dead is removed by its id and the take tried again.
+    ///
+    /// # Errors
+    ///
+    /// When docker cannot be run, when removing a dead `stack-up` holder fails, or when the gate is neither created nor held after three tries.
     pub async fn take(&self, holder: &str) -> anyhow::Result<Gate> {
         let image = self.image().await?;
         for _ in 0..3 {
@@ -136,6 +147,10 @@ impl RegistryGate {
 
     /// Releases the gate by the id its take gave (or [`Gate::Held`]'s, for
     /// a taker); one already gone counts as released.
+    ///
+    /// # Errors
+    ///
+    /// When `docker rm` fails for a reason other than the gate being gone.
     pub async fn release(&self, id: &str) -> anyhow::Result<()> {
         let out = self.launcher.run(&self.docker(["rm", "-v", id])).await?;
         if out.success() || gone(&out.stderr) {
@@ -179,6 +194,10 @@ impl RegistryGate {
 
     /// Which of `digests` are eligible, read while the registry runs, by
     /// the collector's script in its mode that deletes nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the image cannot be read, the collector's check fails, or its output is malformed.
     pub async fn check(&self, digests: &[String]) -> anyhow::Result<Scan> {
         let image = self.image().await?;
         let run = self.collector_run(&image, "check", digests);
@@ -193,6 +212,10 @@ impl RegistryGate {
     /// Runs the collector's deletion of `digests`, the registry stopped and
     /// the gate held; a collector an earlier run left is waited for and
     /// removed first, never stopped.
+    ///
+    /// # Errors
+    ///
+    /// When the image cannot be read, an earlier collector cannot be waited for, the collector fails, or its output is malformed.
     pub async fn collect(&self, digests: &[String]) -> anyhow::Result<Scan> {
         let image = self.image().await?;
         self.wait_collector().await?;
@@ -205,6 +228,10 @@ impl RegistryGate {
 
     /// Waits until no collector runs (`docker wait` returns when it ends),
     /// then removes the ended one.
+    ///
+    /// # Errors
+    ///
+    /// When `docker wait` or `docker rm` of the collector fails for a reason other than it being gone.
     pub async fn wait_collector(&self) -> anyhow::Result<()> {
         let collector = self.collector();
         let out = self
@@ -225,6 +252,10 @@ impl RegistryGate {
     }
 
     /// `docker stop` or `docker start` of the registry container.
+    ///
+    /// # Errors
+    ///
+    /// When `docker stop` or `docker start` of the registry container fails.
     pub async fn registry(&self, verb: &str) -> anyhow::Result<()> {
         let cmd = self.docker([verb, &self.container]);
         let out = self.launcher.run(&cmd).await?;
@@ -235,6 +266,10 @@ impl RegistryGate {
     /// Whether a collector runs: a taker waits for it to end before going on.
     /// Only a collector docker shows stopped or confirms missing is not
     /// running; any other answer is an error, never taken as ended.
+    ///
+    /// # Errors
+    ///
+    /// When docker's answer is neither a collector that is gone nor a running state it reports.
     pub async fn collector_running(&self) -> anyhow::Result<bool> {
         let out = self
             .launcher
@@ -263,6 +298,10 @@ fn gone(stderr: &str) -> bool {
 }
 
 /// The collector's lines, one per digest.
+///
+/// # Errors
+///
+/// When a line is not one the collector prints: no digest, an unknown kind, or an unreadable byte count.
 pub fn scan(out: &str) -> anyhow::Result<Scan> {
     let mut scan = Scan::default();
     for line in out.lines() {
@@ -323,7 +362,7 @@ mod tests {
 
     fn gate(answers: &[(i32, &str)]) -> (Arc<Script>, RegistryGate) {
         let script = Arc::new(Script(
-            Default::default(),
+            Mutex::default(),
             Mutex::new(answers.iter().map(|(c, t)| (*c, t.to_string())).collect()),
         ));
         let gate = RegistryGate {

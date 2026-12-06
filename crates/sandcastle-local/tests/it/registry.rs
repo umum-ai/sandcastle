@@ -14,6 +14,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     path::Path,
     sync::{Arc, LazyLock, Mutex},
 };
@@ -77,10 +78,12 @@ struct Double {
 type Shared = Arc<Mutex<Double>>;
 
 fn sha256(bytes: &[u8]) -> String {
-    let hex: String = Sha256::digest(bytes)
+    let hex = Sha256::digest(bytes)
         .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+        .fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        });
     format!("sha256:{hex}")
 }
 
@@ -92,6 +95,70 @@ fn error(status: StatusCode, code: &str) -> Response {
 /// Ends the connection's task with no answer, and prints nothing.
 fn no_answer() -> ! {
     std::panic::resume_unwind(Box::new("no answer"))
+}
+
+/// The end of a blob upload (`PUT`): the body stored and linked in `name` under its digest.
+fn finish_upload(
+    d: &mut Double,
+    name: &str,
+    query: &BTreeMap<String, String>,
+    body: &Bytes,
+) -> Response {
+    let Some(digest) = query.get("digest") else {
+        return error(StatusCode::BAD_REQUEST, "DIGEST_INVALID");
+    };
+    if sha256(body) != *digest {
+        return error(StatusCode::BAD_REQUEST, "DIGEST_INVALID");
+    }
+    d.store.insert(digest.clone(), body.to_vec());
+    let repo = d.repos.entry(name.to_owned()).or_default();
+    repo.blobs.insert(digest.clone());
+    let location = format!("/v2/{name}/blobs/{digest}");
+    (StatusCode::CREATED, [(header::LOCATION, location)]).into_response()
+}
+
+/// A request for a blob of `name`: refused unless linked there.
+fn blob(d: &mut Double, name: &str, digest: &str, method: &Method) -> Response {
+    let repo = d.repos.entry(name.to_owned()).or_default();
+    if !repo.blobs.contains(digest) {
+        return error(StatusCode::NOT_FOUND, "BLOB_UNKNOWN");
+    }
+    match *method {
+        Method::DELETE => {
+            repo.blobs.remove(digest);
+            StatusCode::ACCEPTED.into_response()
+        }
+        Method::GET => (StatusCode::OK, d.store[digest].clone()).into_response(),
+        _ => StatusCode::OK.into_response(),
+    }
+}
+
+/// A `GET` or `HEAD` of the manifest `reference` (a digest or a tag) of `repo`.
+fn read_manifest(repo: &Repo, method: &Method, reference: &str) -> Response {
+    let digest = if reference.starts_with("sha256:") {
+        Some(reference.to_owned())
+    } else {
+        repo.tags.get(reference).cloned()
+    };
+    match digest.and_then(|d| repo.manifests.get(&d).map(|m| (d, m.clone()))) {
+        Some((digest, (kind, bytes))) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, kind),
+                (
+                    header::HeaderName::from_static("docker-content-digest"),
+                    digest,
+                ),
+            ],
+            if *method == Method::HEAD {
+                Vec::new()
+            } else {
+                bytes
+            },
+        )
+            .into_response(),
+        None => error(StatusCode::NOT_FOUND, "MANIFEST_UNKNOWN"),
+    }
 }
 
 async fn v2(
@@ -132,31 +199,10 @@ async fn v2(
     if let Some((name, _)) = path.split_once("/blobs/uploads/")
         && method == Method::PUT
     {
-        let Some(digest) = query.get("digest") else {
-            return error(StatusCode::BAD_REQUEST, "DIGEST_INVALID");
-        };
-        if sha256(&body) != *digest {
-            return error(StatusCode::BAD_REQUEST, "DIGEST_INVALID");
-        }
-        d.store.insert(digest.clone(), body.to_vec());
-        let repo = d.repos.entry(name.to_owned()).or_default();
-        repo.blobs.insert(digest.clone());
-        let location = format!("/v2/{name}/blobs/{digest}");
-        return (StatusCode::CREATED, [(header::LOCATION, location)]).into_response();
+        return finish_upload(d, name, &query, &body);
     }
     if let Some((name, digest)) = path.rsplit_once("/blobs/") {
-        let repo = d.repos.entry(name.to_owned()).or_default();
-        if !repo.blobs.contains(digest) {
-            return error(StatusCode::NOT_FOUND, "BLOB_UNKNOWN");
-        }
-        return match method {
-            Method::DELETE => {
-                repo.blobs.remove(digest);
-                StatusCode::ACCEPTED.into_response()
-            }
-            Method::GET => (StatusCode::OK, d.store[digest].clone()).into_response(),
-            _ => StatusCode::OK.into_response(),
-        };
+        return blob(d, name, digest, &method);
     }
     let Some((name, reference)) = path.rsplit_once("/manifests/") else {
         return StatusCode::NOT_FOUND.into_response();
@@ -206,29 +252,7 @@ async fn v2(
         )
             .into_response();
     }
-    let digest = match reference.starts_with("sha256:") {
-        true => Some(reference.to_owned()),
-        false => repo.tags.get(reference).cloned(),
-    };
-    match digest.and_then(|d| repo.manifests.get(&d).map(|m| (d, m.clone()))) {
-        Some((digest, (kind, bytes))) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, kind),
-                (
-                    header::HeaderName::from_static("docker-content-digest"),
-                    digest,
-                ),
-            ],
-            if method == Method::HEAD {
-                Vec::new()
-            } else {
-                bytes
-            },
-        )
-            .into_response(),
-        None => error(StatusCode::NOT_FOUND, "MANIFEST_UNKNOWN"),
-    }
+    read_manifest(repo, &method, reference)
 }
 
 /// The double, serving on a local port: its address and its content.
@@ -289,8 +313,9 @@ const REPO: &str = "sandcastle/epic-a-i/demo-1";
 const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
 const OTHER_ATTEMPT: &str = "fedcba9876543210fedcba9876543210";
 
-fn no_record(_: &[String], _: &str) -> anyhow::Result<()> {
-    Ok(())
+/// A record callback that records nothing.
+fn no_record() -> impl Fn(&[String], &str) -> anyhow::Result<()> {
+    |_, _| Ok(())
 }
 
 /// Pushes `dir` into `inc` under `tag`, adding the blobs the push names to
@@ -405,7 +430,7 @@ async fn hand_push(address: &str, repo: &str, tag: &str, layer: &[u8]) -> (Strin
 /// version check aside); none at all fails.
 fn took(double: &Shared, repo: &str) -> Vec<(String, String)> {
     let requests = std::mem::take(&mut double.lock().unwrap().requests);
-    assert!(!requests.is_empty());
+    assert_ne!(requests, Vec::<(String, String)>::new());
     for (method, path) in &requests {
         assert!(
             path == "/v2/" || path.starts_with(&format!("/v2/{repo}/")),
@@ -422,7 +447,7 @@ async fn an_artifact_pushed_under_its_attempt_tag_is_found_by_it_and_pulled_by_d
     let dir = assets();
 
     let digest = registry
-        .push(INC, dir.path(), ATTEMPT, &no_record)
+        .push(INC, dir.path(), ATTEMPT, &no_record())
         .await
         .unwrap();
     assert!(digest.starts_with("sha256:"), "{digest}");
@@ -471,7 +496,7 @@ async fn every_call_goes_to_the_repository_of_its_incarnation() {
     };
 
     let digest = registry
-        .push(INC, dir.path(), ATTEMPT, &no_record)
+        .push(INC, dir.path(), ATTEMPT, &no_record())
         .await
         .unwrap();
     let requests = took(&double, REPO);
@@ -562,7 +587,9 @@ async fn a_blobs_callback_error_fails_the_push_with_no_request_at_all() {
     assert!(format!("{e:#}").contains("could not be written"), "{e:#}");
     let double = double.lock().unwrap();
     assert!(double.requests.is_empty(), "{:?}", double.requests);
-    assert!(double.repos.is_empty() && double.store.is_empty());
+    let stores_nothing = double.repos.is_empty() && double.store.is_empty();
+    drop(double);
+    assert!(stores_nothing);
 }
 
 #[tokio::test]
@@ -756,7 +783,7 @@ async fn a_manifest_naming_a_blob_not_linked_in_its_repository_is_refused() {
     let (address, double) = registry().await;
     let registry = OciRegistry::new(Some(address.clone()), "epic-a");
     let digest = registry
-        .push(INC, assets().path(), ATTEMPT, &no_record)
+        .push(INC, assets().path(), ATTEMPT, &no_record())
         .await
         .unwrap();
     let manifest = double.lock().unwrap().repos[REPO].manifests[&digest]
@@ -782,7 +809,7 @@ async fn a_push_whose_answer_is_lost_is_found_by_its_tag_with_the_digest_it_name
     let e = format!(
         "{:#}",
         registry
-            .push(INC, dir.path(), ATTEMPT, &no_record)
+            .push(INC, dir.path(), ATTEMPT, &no_record())
             .await
             .unwrap_err()
     );
@@ -818,7 +845,7 @@ async fn a_push_to_a_registry_that_does_not_answer_fails_naming_the_digest_and_t
     let e = format!(
         "{:#}",
         registry
-            .push(INC, dir.path(), "ab12", &no_record)
+            .push(INC, dir.path(), "ab12", &no_record())
             .await
             .unwrap_err()
     );
@@ -827,7 +854,10 @@ async fn a_push_to_a_registry_that_does_not_answer_fails_naming_the_digest_and_t
     // the same files give the same artifact: the digest named is the one a push gives
     let (address, _) = self::registry().await;
     let up = OciRegistry::new(Some(address), "epic-a");
-    let digest = up.push(INC, dir.path(), "ab12", &no_record).await.unwrap();
+    let digest = up
+        .push(INC, dir.path(), "ab12", &no_record())
+        .await
+        .unwrap();
     assert!(e.contains(&digest), "{e}");
 }
 
@@ -838,7 +868,7 @@ async fn without_a_configured_registry_every_call_fails_saying_so() {
     let e = format!(
         "{:#}",
         registry
-            .push(INC, dir.path(), "ab12", &no_record)
+            .push(INC, dir.path(), "ab12", &no_record())
             .await
             .unwrap_err()
     );
@@ -855,7 +885,7 @@ async fn a_delete_sends_one_delete_of_the_manifest_by_digest_in_the_incarnation_
     let (address, double) = registry().await;
     let registry = OciRegistry::new(Some(address), "epic-a");
     let digest = registry
-        .push(INC, assets().path(), ATTEMPT, &no_record)
+        .push(INC, assets().path(), ATTEMPT, &no_record())
         .await
         .unwrap();
     double.lock().unwrap().requests.clear();
@@ -875,7 +905,7 @@ async fn a_deleted_artifact_is_not_found_pulled_or_contained() {
     let (address, _) = registry().await;
     let registry = OciRegistry::new(Some(address), "epic-a");
     let digest = registry
-        .push(INC, assets().path(), ATTEMPT, &no_record)
+        .push(INC, assets().path(), ATTEMPT, &no_record())
         .await
         .unwrap();
     assert!(registry.contains(INC, &digest).await.unwrap());
@@ -892,7 +922,7 @@ async fn deleting_an_absent_artifact_again_is_done() {
     let (address, _) = registry().await;
     let registry = OciRegistry::new(Some(address), "epic-a");
     let digest = registry
-        .push(INC, assets().path(), ATTEMPT, &no_record)
+        .push(INC, assets().path(), ATTEMPT, &no_record())
         .await
         .unwrap();
     registry.delete(INC, &digest).await.unwrap();
@@ -908,7 +938,7 @@ async fn a_refused_delete_fails_naming_the_digest_and_the_registry() {
     let (address, double) = registry().await;
     let registry = OciRegistry::new(Some(address.clone()), "epic-a");
     let digest = registry
-        .push(INC, assets().path(), ATTEMPT, &no_record)
+        .push(INC, assets().path(), ATTEMPT, &no_record())
         .await
         .unwrap();
     double.lock().unwrap().refuse_delete = Some(StatusCode::METHOD_NOT_ALLOWED);
@@ -923,7 +953,7 @@ async fn a_failed_blob_delete_fails_naming_the_digest_and_the_registry() {
     let (address, double) = registry().await;
     let registry = OciRegistry::new(Some(address.clone()), "epic-a");
     registry
-        .push(INC, assets().path(), ATTEMPT, &no_record)
+        .push(INC, assets().path(), ATTEMPT, &no_record())
         .await
         .unwrap();
     let config = sha256(b"{}");

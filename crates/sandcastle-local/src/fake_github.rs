@@ -1,4 +1,6 @@
-//! A fake GitHub for the local stack: the part of the GitHub REST API that
+//! A fake GitHub for the local stack.
+//!
+//! It serves the part of the GitHub REST API that
 //! sandcastle reads, serving repositories from a directory laid out as
 //! `<owner>/<repo>/<branch>/<files…>`. The default branch is `main`, or
 //! the branch a file of default branches names for the repository
@@ -43,8 +45,8 @@
 //!   The branch then resolves to the new commit; every earlier head stays
 //!   served by its SHA. Pushes live in memory: a restart forgets them
 //!
-//! - `GET /tampered-releases/{tag}/{file}`: a release source of IaC
-//!   binaries laid out as OpenTofu's (tag `v<version>`, files `tofu_…`; an
+//! - `GET /tampered-releases/{tag}/{file}`: a release source of `IaC`
+//!   binaries laid out as `OpenTofu`'s (tag `v<version>`, files `tofu_…`; an
 //!   instance's `iac_releases`) and as Terraform's (tag `<version>`, files
 //!   `terraform_…`; its `terraform_releases`) whose archives do not match
 //!   the checksums it publishes ([`tampered`]);
@@ -129,6 +131,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
+    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -147,6 +150,8 @@ use sha1::{Digest, Sha1};
 
 pub const DEFAULT_BRANCH: &str = "main";
 
+/// The demo accounts and their GitHub tokens.
+///
 /// The demo accounts and their GitHub tokens: `demo-agent` is the agent the
 /// stand allows, `demo-outsider` an account it does not, `demo-approver`
 /// the human it allows and names an approver, `demo-reader` an account it
@@ -159,6 +164,8 @@ pub const USERS: [(&str, &str); 4] = [
     ("demo-reader", "gho_fake_demo_reader_0123456789abcde"),
 ];
 
+/// Each demo account's permission on [`ISSUE_REPO`].
+///
 /// Each demo account's permission on [`ISSUE_REPO`], as GitHub's
 /// collaborator permission names it (`admin`, `write`, `read` or `none`):
 /// demo-reader reads only; demo-outsider may write, so only `allow` keeps it
@@ -172,7 +179,7 @@ pub const ISSUE_REPO_PERMISSIONS: [(&str, &str); 4] = [
 
 #[derive(Debug, Default)]
 pub struct Repos {
-    repos: BTreeMap<String, BTreeMap<String, Branch>>,
+    by_name: BTreeMap<String, BTreeMap<String, Branch>>,
     /// The `slow-build-<x>` branches served so far, by repository.
     derived: Mutex<BTreeMap<String, BTreeMap<String, Branch>>>,
     /// The file of default branches, if any.
@@ -198,6 +205,8 @@ pub struct Pull {
     pub fork: Option<&'static str>,
 }
 
+/// The stand's pull requests of [`ISSUE_REPO`].
+///
 /// The stand's pull requests of [`ISSUE_REPO`], numbered apart from its
 /// issues ([`ISSUES`]): 3 open, its head greeting differently from `main`;
 /// 4 closed, with a head of its own; 5 from a fork; 6 merged, with a head of
@@ -259,6 +268,11 @@ const SLOW_BUILD: &str = "slow-build";
 
 impl Repos {
     /// Reads `<dir>/<owner>/<repo>/<branch>/…`.
+    ///
+    /// # Errors
+    ///
+    /// When a directory of the layout cannot be read, a branch's base is unknown or
+    /// loops, or a repository has no `main` branch.
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
         let mut repos = BTreeMap::new();
         for owner in subdirs(dir)? {
@@ -287,7 +301,7 @@ impl Repos {
             }
         }
         Ok(Self {
-            repos,
+            by_name: repos,
             derived: Mutex::default(),
             default_branches: None,
             pushes: Mutex::default(),
@@ -297,9 +311,13 @@ impl Repos {
     /// The repositories of `self` and of `other` together (a stand serves
     /// `demo/repos` and its generated control repository); a repository in
     /// both is refused.
-    pub fn with(mut self, other: Repos) -> anyhow::Result<Self> {
-        for (name, branches) in other.repos {
-            if self.repos.insert(name.clone(), branches).is_some() {
+    ///
+    /// # Errors
+    ///
+    /// When a repository is in both.
+    pub fn with(mut self, other: Self) -> anyhow::Result<Self> {
+        for (name, branches) in other.by_name {
+            if self.by_name.insert(name.clone(), branches).is_some() {
                 bail!("{name} is in more than one directory of repositories");
             }
         }
@@ -310,6 +328,7 @@ impl Repos {
     /// from `file`: lines `<owner>/<repo> <branch>`, the last line of a
     /// repository naming one of its branches winning; `main` for a
     /// repository it does not name, or when the file is missing.
+    #[must_use]
     pub fn with_default_branches(self, file: PathBuf) -> Self {
         Self {
             default_branches: Some(file),
@@ -327,7 +346,7 @@ impl Repos {
         text.lines()
             .filter_map(|line| line.split_once(' '))
             .filter(|(repo, branch)| {
-                *repo == full_name && self.repos[full_name].contains_key(*branch)
+                *repo == full_name && self.by_name[full_name].contains_key(*branch)
             })
             .map(|(_, branch)| branch.to_owned())
             .last()
@@ -355,7 +374,7 @@ impl Repos {
     /// The branch `name`: one of the directory, or a `slow-build-<x>`
     /// derived now or earlier.
     fn branch(&self, full_name: &str, name: &str) -> Option<Branch> {
-        let branches = self.repos.get(full_name)?;
+        let branches = self.by_name.get(full_name)?;
         let key = (full_name.to_owned(), name.to_owned());
         if let Some(head) = self.pushes.lock().unwrap().get(&key).and_then(|p| p.last()) {
             return Some(head.clone());
@@ -363,12 +382,14 @@ impl Repos {
         if let Some(branch) = branches.get(name) {
             return Some(branch.clone());
         }
-        let mut derived = self.derived.lock().unwrap();
-        let derived = derived.entry(full_name.into()).or_default();
+        let mut guard = self.derived.lock().unwrap();
+        let derived = guard.entry(full_name.into()).or_default();
         if !derived.contains_key(name) {
             derived.insert(name.into(), derive(full_name, branches, name)?);
         }
-        derived.get(name).cloned()
+        let found = derived.get(name).cloned();
+        drop(guard);
+        found
     }
 
     /// A branch, or the commit a full SHA or a unique prefix of 7+ names.
@@ -379,25 +400,28 @@ impl Repos {
         if reference.len() < 7 || !reference.bytes().all(|c| c.is_ascii_hexdigit()) {
             return None;
         }
-        let derived = self.derived.lock().unwrap();
-        let derived = derived
+        let derived_guard = self.derived.lock().unwrap();
+        let derived = derived_guard
             .get(full_name)
             .into_iter()
             .flat_map(BTreeMap::values);
         let pushes = self.pushes.lock().unwrap();
-        let pushed = pushes
+        let from_pushes = pushes
             .iter()
             .filter(|((repo, _), _)| repo == full_name)
             .flat_map(|(_, commits)| commits);
-        let mut found = self.repos[full_name]
+        let mut found = self.by_name[full_name]
             .values()
             .chain(derived)
-            .chain(pushed)
+            .chain(from_pushes)
             .filter(|b| b.sha.starts_with(reference));
         let branch = found.next()?;
-        found
+        let unique = found
             .all(|other| other.sha == branch.sha)
-            .then(|| branch.clone())
+            .then(|| branch.clone());
+        drop(pushes);
+        drop(derived_guard);
+        unique
     }
 }
 
@@ -427,6 +451,7 @@ impl Repos {
             sha: sha.clone(),
             files,
         });
+        drop(pushes);
         Some((sha, greeting))
     }
 }
@@ -614,7 +639,10 @@ fn commit_sha(full_name: &str, branch: &str, files: &BTreeMap<String, File>) -> 
         hash.update(format!("{path}\0{mode}\0{}\0", file.contents.len()));
         hash.update(&file.contents);
     }
-    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    hash.finalize().iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 /// The GitHub App whose user authorization the fake serves: its client id
@@ -690,7 +718,7 @@ fn document(host: &str, path: &str) -> Option<Response> {
     match path {
         DEMO_DOCUMENT => {}
         "/clients/wrong-client-id.json" => {
-            doc["client_id"] = json!(format!("{base}{DEMO_DOCUMENT}"))
+            doc["client_id"] = json!(format!("{base}{DEMO_DOCUMENT}"));
         }
         "/clients/unlisted-redirect.json" => {
             doc["redirect_uris"] = json!([format!("{base}/elsewhere/callback")]);
@@ -699,7 +727,7 @@ fn document(host: &str, path: &str) -> Option<Response> {
         "/clients/too-large.json" => doc["padding"] = json!("x".repeat(70 * 1024)),
         "/clients/with-secret.json" => doc["client_secret"] = json!("a-secret-of-the-document"),
         "/clients/secret-auth.json" => {
-            doc["token_endpoint_auth_method"] = json!("client_secret_basic")
+            doc["token_endpoint_auth_method"] = json!("client_secret_basic");
         }
         _ => return None,
     }
@@ -712,15 +740,19 @@ async fn client_document(headers: header::HeaderMap, UrlPath(name): UrlPath<Stri
         .unwrap_or_else(|| not_found("Not Found"))
 }
 
+/// The tampered release source's file `file` of the release tagged `tag`.
+///
 /// The tampered release source's file `file` of the release tagged `tag`,
-/// in the layout of the binary the file names: OpenTofu's (tag
+/// in the layout of the binary the file names: `OpenTofu`'s (tag
 /// `v<version>`, `tofu_<version>_…`) or Terraform's (tag `<version>`,
 /// `terraform_<version>_…`). Its `…_SHA256SUMS` publishes, for each
 /// platform's `…_<os>_<arch>.zip`, the SHA-256 of one archive, and that
 /// archive's URL answers another (its executable altered); the archive
 /// holds an executable named `tofu` or `terraform`. `None` for any other
 /// file, or one under the other layout's tag.
+#[must_use]
 pub fn tampered(tag: &str, file: &str) -> Option<Vec<u8>> {
+    const PLATFORMS: [&str; 4] = ["linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64"];
     use sandcastle_core::binaries::{sha256, zip};
     let (binary, version) = if file.starts_with("terraform_") {
         ("terraform", tag)
@@ -729,7 +761,6 @@ pub fn tampered(tag: &str, file: &str) -> Option<Vec<u8>> {
     };
     let archive =
         |exe: &str| zip(&[(binary, format!("#!/bin/sh\n# {exe} {version}\n").as_bytes())]);
-    const PLATFORMS: [&str; 4] = ["linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64"];
     let name = |platform: &str| format!("{binary}_{version}_{platform}.zip");
     if file == format!("{binary}_{version}_SHA256SUMS") {
         let published = sha256(&archive(binary));
@@ -743,18 +774,16 @@ pub fn tampered(tag: &str, file: &str) -> Option<Vec<u8>> {
 }
 
 async fn tampered_release(UrlPath((tag, file)): UrlPath<(String, String)>) -> Response {
-    match tampered(&tag, &file) {
-        Some(bytes) => bytes.into_response(),
-        None => not_found("Not Found"),
-    }
+    tampered(&tag, &file).map_or_else(|| not_found("Not Found"), IntoResponse::into_response)
 }
 
 pub fn router(repos: Repos) -> Router {
     router_with_app(repos, None, None)
 }
 
-/// The fake GitHub with the user authorization of `app`, and with
-/// `installation` the deliveries of its issues' comments and the bot. Its
+/// The fake GitHub with the user authorization of `app`.
+///
+/// With `installation`, the deliveries of its issues' comments and the bot. Its
 /// comments' routes include the collaborator permission read and the
 /// `/_stand/comment-writes` switch (see the module's documentation).
 pub fn router_with_app(
@@ -767,8 +796,8 @@ pub fn router_with_app(
         .unwrap_or_default();
     let comments = Arc::new(Comments {
         installation,
-        comments: Mutex::default(),
-        next_id: (start.as_millis() as u64).into(),
+        posted: Mutex::default(),
+        next_id: u64::try_from(start.as_millis()).unwrap_or(u64::MAX).into(),
         writes_refused: false.into(),
         deliveries: Mutex::default(),
         http: reqwest::Client::new(),
@@ -858,6 +887,7 @@ async fn user(State(oauth): State<Arc<Oauth>>, headers: header::HeaderMap) -> Re
 }
 
 /// Escapes text for HTML, in content and in attribute values.
+#[must_use]
 pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -921,22 +951,24 @@ async fn authorize_page(State(oauth): State<Arc<Oauth>>, Query(params): Query<Pa
             "<p>code_challenge_method must be S256.</p>",
         );
     }
-    let hidden: String = ["client_id", "redirect_uri", "state", "code_challenge"]
+    let hidden = ["client_id", "redirect_uri", "state", "code_challenge"]
         .iter()
         .filter_map(|name| params.get(*name).map(|value| (name, value)))
-        .map(|(name, value)| {
-            format!(
+        .fold(String::new(), |mut out, (name, value)| {
+            let _ = write!(
+                out,
                 "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
                 escape(value)
-            )
-        })
-        .collect();
-    let accounts: String = USERS
-        .iter()
-        .map(|(login, _)| {
-            format!("<button name=\"login\" value=\"{login}\">Sign in as {login}</button> ")
-        })
-        .collect();
+            );
+            out
+        });
+    let accounts = USERS.iter().fold(String::new(), |mut out, (login, _)| {
+        let _ = write!(
+            out,
+            "<button name=\"login\" value=\"{login}\">Sign in as {login}</button> "
+        );
+        out
+    });
     let body = format!(
         "<p>The GitHub App {} asks to know your account.</p><form method=\"post\" action=\"/login/oauth/authorize\">{hidden}{accounts}<button name=\"cancel\" value=\"1\">Cancel</button></form>",
         escape(&app.client_id)
@@ -1001,7 +1033,10 @@ async fn authorize_decision(
 fn random_hex(n: usize) -> String {
     let mut bytes = vec![0u8; n.div_ceil(2)];
     getrandom::fill(&mut bytes).expect("the system's random source");
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let hex = bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    });
     hex[..n].into()
 }
 
@@ -1088,7 +1123,7 @@ async fn access_token(
 
 /// The stand's demo redirect page: what the authorization sent back.
 async fn demo_callback(Query(params): Query<Params>) -> Response {
-    let shown = |name: &str| escape(params.get(name).map(String::as_str).unwrap_or(""));
+    let shown = |name: &str| escape(params.get(name).map_or("", String::as_str));
     let body = if params.contains_key("error") {
         format!(
             "<p>error: <code id=\"error\">{}</code></p><p>error_description: <span id=\"error_description\">{}</span></p><p>state: <code id=\"state\">{}</code></p>",
@@ -1123,7 +1158,7 @@ fn no_commit(reference: &str) -> Response {
 }
 
 async fn repository(State(repos): State<Arc<Repos>>, UrlPath((owner, repo)): Repo) -> Response {
-    if !repos.repos.contains_key(&format!("{owner}/{repo}")) {
+    if !repos.by_name.contains_key(&format!("{owner}/{repo}")) {
         return not_found("Not Found");
     }
     Json(json!({
@@ -1152,7 +1187,7 @@ async fn tree_root(
 
 fn tree_page(repos: &Repos, owner: &str, repo: &str, reference: &str, path: &str) -> Response {
     let full_name = format!("{owner}/{repo}");
-    if !repos.repos.contains_key(&full_name) {
+    if !repos.by_name.contains_key(&full_name) {
         return not_found("Not Found");
     }
     let Some(b) = repos.find(&full_name, reference) else {
@@ -1162,19 +1197,19 @@ fn tree_page(repos: &Repos, owner: &str, repo: &str, reference: &str, path: &str
         "" => String::new(),
         p => format!("{p}/"),
     };
-    let files: String = b
-        .files
-        .iter()
-        .filter(|(p, _)| p.starts_with(&dir))
-        .map(|(p, f)| {
+    let files = b.files.iter().filter(|(p, _)| p.starts_with(&dir)).fold(
+        String::new(),
+        |mut out, (p, f)| {
             let text = String::from_utf8_lossy(&f.contents);
-            format!(
+            let _ = write!(
+                out,
                 "<h2>{}</h2><pre>{}</pre>",
                 escape(&p[dir.len()..]),
                 escape(&text)
-            )
-        })
-        .collect();
+            );
+            out
+        },
+    );
     if files.is_empty() {
         return not_found("Not Found");
     }
@@ -1203,7 +1238,7 @@ async fn contents(
             .into_response();
     }
     let full_name = format!("{owner}/{repo}");
-    if !repos.repos.contains_key(&full_name) {
+    if !repos.by_name.contains_key(&full_name) {
         return not_found("Not Found");
     }
     let reference = q
@@ -1250,7 +1285,7 @@ async fn blob(
     let full_name = format!("{owner}/{repo}");
     let path = path.trim_matches('/');
     let found = repos
-        .repos
+        .by_name
         .contains_key(&full_name)
         .then(|| repos.find(&full_name, &reference))
         .flatten()
@@ -1268,7 +1303,7 @@ async fn branch(
     UrlPath((owner, repo, name)): RepoRef,
 ) -> Response {
     let full_name = format!("{owner}/{repo}");
-    if !repos.repos.contains_key(&full_name) {
+    if !repos.by_name.contains_key(&full_name) {
         return not_found("Not Found");
     }
     match repos.branch(&full_name, &name) {
@@ -1282,7 +1317,7 @@ async fn commit(
     UrlPath((owner, repo, reference)): RepoRef,
 ) -> Response {
     let full_name = format!("{owner}/{repo}");
-    if !repos.repos.contains_key(&full_name) {
+    if !repos.by_name.contains_key(&full_name) {
         return not_found("Not Found");
     }
     match repos.find(&full_name, &reference) {
@@ -1295,7 +1330,7 @@ async fn tarball(
     State(repos): State<Arc<Repos>>,
     UrlPath((owner, repo, reference)): RepoRef,
 ) -> Response {
-    if !repos.repos.contains_key(&format!("{owner}/{repo}")) {
+    if !repos.by_name.contains_key(&format!("{owner}/{repo}")) {
         return not_found("Not Found");
     }
     let location = format!("/codeload/{owner}/{repo}/legacy.tar.gz/{reference}");
@@ -1348,6 +1383,8 @@ pub const BOTS: [(&str, &str); 1] = [("demo-bot[bot]", "ghs_fake_demo_bot_012345
 /// The demo account that opened the issues.
 const ISSUE_AUTHOR: &str = "demo-approver";
 
+/// The App's installation on the demo repositories.
+///
 /// The App's installation on the demo repositories: the URL it delivers
 /// webhooks to, the secret it signs them with (`X-Hub-Signature-256`), and
 /// the installation's token, with which Sandcastle writes as [`BOT_LOGIN`].
@@ -1362,7 +1399,7 @@ pub struct Installation {
 struct Comments {
     installation: Option<Installation>,
     /// Every comment, in the order created.
-    comments: Mutex<Vec<Comment>>,
+    posted: Mutex<Vec<Comment>>,
     /// The next comment's id. shortcut: comments live as long as the
     /// process; ids start at the start's Unix time in milliseconds, so a
     /// restarted fake never gives an id again (a receipt's request id);
@@ -1397,7 +1434,10 @@ fn presented(headers: &header::HeaderMap) -> &str {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or(v.strip_prefix("token ")))
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("token "))
+        })
         .unwrap_or_default()
 }
 
@@ -1409,13 +1449,14 @@ fn base(headers: &header::HeaderMap) -> String {
 
 /// A demo account or the bot as GitHub shows a user.
 fn account(login: &str) -> serde_json::Value {
-    let id = match USERS.iter().position(|(l, _)| *l == login) {
-        Some(i) => i as u64 + 1,
-        None => match BOTS.iter().position(|(l, _)| *l == login) {
-            Some(i) => 2001 + i as u64,
-            None => BOT_ID,
+    let id = USERS.iter().position(|(l, _)| *l == login).map_or_else(
+        || {
+            BOTS.iter()
+                .position(|(l, _)| *l == login)
+                .map_or(BOT_ID, |i| 2001 + i as u64)
         },
-    };
+        |i| i as u64 + 1,
+    );
     let kind = if login.ends_with("[bot]") {
         "Bot"
     } else {
@@ -1497,7 +1538,7 @@ impl Comments {
             created_at: at.clone(),
             updated_at: at,
         };
-        self.comments.lock().unwrap().push(comment.clone());
+        self.posted.lock().unwrap().push(comment.clone());
         self.deliver(base, "created", &comment, login, None);
         comment
     }
@@ -1517,12 +1558,17 @@ impl Comments {
         let Some(installation) = self.installation.clone() else {
             return;
         };
-        let count = self.comments.lock().unwrap();
-        let count = count.iter().filter(|c| c.number == comment.number).count();
+        let count = self
+            .posted
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.number == comment.number)
+            .count();
         let (owner, name) = ISSUE_REPO.split_once('/').unwrap_or_default();
         let pull = pull(comment.number);
         let title = ISSUES.iter().find(|(n, _)| *n == comment.number);
-        let title = pull.map(|p| p.title).or(title.map(|(_, t)| *t));
+        let title = pull.map(|p| p.title).or_else(|| title.map(|(_, t)| *t));
         let mut payload = json!({
             "action": action,
             "issue": {
@@ -1688,13 +1734,13 @@ async fn delivery(
     UrlPath(comment_id): UrlPath<u64>,
 ) -> Response {
     let deliveries = comments.deliveries.lock().unwrap();
-    match deliveries.get(&comment_id) {
-        Some(body) => ([(header::CONTENT_TYPE, "application/json")], body.clone()).into_response(),
-        None => {
+    deliveries.get(&comment_id).map_or_else(
+        || {
             let message = format!("no delivery of comment {comment_id}");
             (StatusCode::NOT_FOUND, Json(json!({"message": message}))).into_response()
-        }
-    }
+        },
+        |body| ([(header::CONTENT_TYPE, "application/json")], body.clone()).into_response(),
+    )
 }
 
 /// `POST /_stand/comment-writes`: the form `refused=true|false` switches the
@@ -1767,7 +1813,7 @@ async fn list_comments(
         return not_found("Not Found");
     };
     let base = base(&headers);
-    let all = comments.comments.lock().unwrap();
+    let all = comments.posted.lock().unwrap();
     let listed: Vec<_> = all
         .iter()
         .filter(|c| c.number == number)
@@ -1775,6 +1821,7 @@ async fn list_comments(
         .take(per_page)
         .map(|c| comment_json(&base, c))
         .collect();
+    drop(all);
     Json(listed).into_response()
 }
 
@@ -1798,7 +1845,7 @@ async fn edit_comment(
         Err(refusal) => return refusal,
     };
     let edited = {
-        let mut all = comments.comments.lock().unwrap();
+        let mut all = comments.posted.lock().unwrap();
         let found = all
             .iter_mut()
             .find(|c| format!("{owner}/{repo}") == ISSUE_REPO && Some(c.id) == id.parse().ok());
@@ -1814,7 +1861,9 @@ async fn edit_comment(
         }
         let from = std::mem::replace(&mut comment.body, body);
         comment.updated_at = now();
-        (comment.clone(), from)
+        let edited = (comment.clone(), from);
+        drop(all);
+        edited
     };
     let base = base(&headers);
     comments.deliver(&base, "edited", &edited.0, &login, Some(&edited.1));
@@ -1830,24 +1879,28 @@ async fn issue_page(
     let Some((number, title)) = issue_title(&owner, &repo, &number) else {
         return page(StatusCode::NOT_FOUND, "Not Found", "<p>No such issue.</p>");
     };
-    let all = comments.comments.lock().unwrap();
-    let shown: String = all
+    let all = comments.posted.lock().unwrap();
+    let shown = all
         .iter()
         .filter(|c| c.number == number)
-        .map(|c| {
-            format!(
+        .fold(String::new(), |mut out, c| {
+            let _ = write!(
+                out,
                 "<li id=\"issuecomment-{id}\"><b class=\"author\">{}</b> <code class=\"id\">{id}</code><pre class=\"body\">{}</pre></li>",
                 escape(&c.login),
                 escape(&c.body),
                 id = c.id
-            )
-        })
-        .collect();
-    let accounts: String = USERS
+            );
+            out
+        });
+    drop(all);
+    let accounts = USERS
         .iter()
         .chain(&BOTS)
-        .map(|(login, _)| format!("<option value=\"{login}\">{login}</option>"))
-        .collect();
+        .fold(String::new(), |mut out, (login, _)| {
+            let _ = write!(out, "<option value=\"{login}\">{login}</option>");
+            out
+        });
     let refused = comments.refused();
     let (state, flipped) = if refused {
         ("refused", "false")
@@ -2175,23 +2228,27 @@ mod tests {
         );
         assert!(!denied.contains_key("code"));
 
-        // the code, form-encoded as GitHub answers without Accept: JSON
+        redeems_the_code_once(&app, &back["code"]).await;
+    }
+
+    /// The code redeemed form-encoded as GitHub answers without `Accept: JSON`, then refused once redeemed.
+    async fn redeems_the_code_once(app: &Router, code: &str) {
         let redeem = |secret: &str| {
             format!(
                 "client_id=Iv23.x&client_secret={secret}&code={}&redirect_uri=http%3A%2F%2Fc.test%2Fcb%3Fx%3D1&code_verifier={}",
-                back["code"],
+                code,
                 "v".repeat(43)
             )
         };
         let (status, _, refused) =
-            call(&app, post("/login/oauth/access_token"), &redeem("wrong")).await;
+            call(app, post("/login/oauth/access_token"), &redeem("wrong")).await;
         assert_eq!(status, StatusCode::OK);
         assert!(
             refused.starts_with("error=incorrect_client_credentials&"),
             "{refused}"
         );
         let (status, _, answer) = call(
-            &app,
+            app,
             post("/login/oauth/access_token"),
             &redeem("the-secret"),
         )
@@ -2209,12 +2266,12 @@ mod tests {
         );
         let user = axum::http::Request::get("/user")
             .header(header::AUTHORIZATION, format!("Bearer {token}"));
-        let (status, _, user) = call(&app, user, "").await;
+        let (status, _, user) = call(app, user, "").await;
         assert_eq!(status, StatusCode::OK);
         assert!(user.contains("\"login\":\"demo-outsider\""), "{user}");
         // redeemed once
         let (_, _, again) = call(
-            &app,
+            app,
             post("/login/oauth/access_token").header(header::ACCEPT, "application/json"),
             &redeem("the-secret"),
         )
@@ -2268,7 +2325,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
         value["sha"]
             .as_str()
-            .or(value["commit"]["sha"].as_str())
+            .or_else(|| value["commit"]["sha"].as_str())
             .unwrap()
             .to_owned()
     }
@@ -2538,7 +2595,7 @@ mod tests {
         std::fs::write(main.join("run.sh"), "echo hi\n").unwrap();
         std::fs::write(main.join("data.txt"), "x\n").unwrap();
         let mode = |m| {
-            std::fs::set_permissions(main.join("run.sh"), fs::Permissions::from_mode(m)).unwrap()
+            std::fs::set_permissions(main.join("run.sh"), fs::Permissions::from_mode(m)).unwrap();
         };
         mode(0o644);
         let plain = Repos::load(dir.path())
@@ -2831,7 +2888,7 @@ mod tests {
         assert_eq!(page("?per_page=100").await.len(), 35);
         assert_eq!(page("?per_page=500&page=1").await.len(), 35);
         assert_eq!(page("?per_page=10&page=4").await[0]["body"], "comment 31");
-        assert!(page("?page=3").await.is_empty());
+        assert_eq!(page("?page=3").await, Vec::<serde_json::Value>::new());
     }
 
     #[tokio::test]
@@ -3015,7 +3072,7 @@ mod tests {
             [comment]
         );
         // not the issue 1's
-        assert!(listed_on(&router, 1).await.is_empty());
+        assert_eq!(listed_on(&router, 1).await, Vec::<serde_json::Value>::new());
         assert_eq!(comment_on(&router, 7, "x").await.0, StatusCode::NOT_FOUND);
         let path = "/repos/demo/hello/issues/7/comments";
         let (status, ..) = call(&router, api("GET", path, USERS[0].1), "").await;
@@ -3125,7 +3182,7 @@ mod tests {
             (&last["body"], &last["user"]["login"]),
             (&json!("sandcastle list"), &json!("demo-agent"))
         );
-        assert!(listed_on(&router, 1).await.is_empty());
+        assert_eq!(listed_on(&router, 1).await, Vec::<serde_json::Value>::new());
         let (status, ..) = call(&router, post("/demo/hello/pull/7"), form).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(
@@ -3144,7 +3201,7 @@ mod tests {
             demo.resolve("demo/web", "main")
         );
         assert_eq!(branch["greeting.txt"], b"web from pr-greeting\n");
-        let mut same = branch.clone();
+        let mut same = branch;
         same.insert("greeting.txt".into(), main["greeting.txt"].clone());
         assert_eq!(
             same, main,

@@ -6,6 +6,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -24,10 +25,12 @@ use sandcastle_local::{
 use sha2::{Digest, Sha256};
 
 fn digest(seed: &str) -> String {
-    let hex: String = Sha256::digest(seed.as_bytes())
+    let hex = Sha256::digest(seed.as_bytes())
         .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+        .fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        });
     format!("sha256:{hex}")
 }
 
@@ -193,7 +196,7 @@ fn check_names_exactly_what_delete_deletes_and_only_unlinked_owed_data_goes() {
 
     let deleted = s.collect("delete", &owed, None);
     assert_eq!(deleted, checked);
-    let mut after = before.clone();
+    let mut after = before;
     after.retain(|path, _| *path != s.data(&own_layer) && *path != s.data(&own_manifest));
     assert_eq!(s.files(), after);
     // the unlinked digest nobody owes stays
@@ -205,6 +208,7 @@ fn check_names_exactly_what_delete_deletes_and_only_unlinked_owed_data_goes() {
 
 #[test]
 fn a_failed_link_scan_is_unresolved_for_every_digest_and_deletes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
     let s = Storage::new();
     let (owned, foreign) = (digest("owned"), digest("foreign"));
     s.dir("sandcastle/epic-a-i/aa-1", "_layers", &owned, false);
@@ -227,7 +231,6 @@ fn a_failed_link_scan_is_unresolved_for_every_digest_and_deletes_nothing() {
         let script =
             format!("#!/bin/sh\necho \"{tool}: '$1': Input/output error\" >&2\nexit {code}\n");
         std::fs::write(&fails, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&fails, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         for mode in ["check", "delete"] {
@@ -290,7 +293,7 @@ async fn registry(answers: &[(i32, &str)]) -> (Arc<Docker>, OciRegistry) {
         binary: "docker".into(),
         instance: "epic-a".into(),
         container: "sandcastle-registry-epic-a".into(),
-        clock: Arc::new(ManualClock::new(Duration::from_secs(1_800_000_000))),
+        clock: Arc::new(ManualClock::new(Duration::from_hours(500_000))),
     });
     (docker, registry)
 }

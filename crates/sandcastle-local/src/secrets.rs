@@ -35,6 +35,10 @@ pub const LINK_PASSWORD: &str = "link-password";
 /// The secret `name` of the area `data` (its file, without a final newline),
 /// or `None` when there is none. A file others may read is refused. No error
 /// shows the content.
+///
+/// # Errors
+///
+/// When the file cannot be read, may be read by others than its owner, or is empty.
 pub fn secret(data: &Path, name: &str) -> anyhow::Result<Option<String>> {
     use std::os::unix::fs::PermissionsExt;
     let path = data.join(name);
@@ -43,7 +47,7 @@ pub fn secret(data: &Path, name: &str) -> anyhow::Result<Option<String>> {
         meta => meta.with_context(|| format!("reading {}", path.display()))?,
     };
     ensure!(
-        meta.permissions().mode() & 0o077 == 0,
+        meta.permissions().mode().trailing_zeros() >= 6,
         "{} may be read by others than its owner",
         path.display()
     );
@@ -56,6 +60,10 @@ pub fn secret(data: &Path, name: &str) -> anyhow::Result<Option<String>> {
 /// The key that signs the instance's access tokens, from `<data>/signing-key`:
 /// made (random, mode 0600) at the first call, read again at every later one,
 /// so tokens outlive a restart of `serve`.
+///
+/// # Errors
+///
+/// When the key cannot be made, linked in place or read.
 pub fn signing_key(data: &Path) -> anyhow::Result<Vec<u8>> {
     let path = data.join(SIGNING_KEY);
     if !path.exists() {

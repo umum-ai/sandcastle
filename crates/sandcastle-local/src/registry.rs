@@ -1,5 +1,6 @@
-//! The local `Registry` (PRD §8): the stand's OCI registry container, spoken
-//! to with `oci-client` over plain HTTP and without authentication (the
+//! The local `Registry` (PRD §8), the stand's OCI registry container.
+//!
+//! It is spoken to with `oci-client` over plain HTTP and without authentication (the
 //! registry is local to the stand). An asset bundle is one OCI artifact in
 //! the repository of its staging incarnation, under the instance's
 //! (`sandcastle/<instance>-i/<incarnation>`): an empty config, one gzipped
@@ -7,7 +8,7 @@
 //! is tagged with the attempt that built it and addressed by its manifest's
 //! digest.
 
-use std::path::Path;
+use std::{fmt::Write as _, path::Path};
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -47,6 +48,7 @@ pub struct OciRegistry {
 }
 
 impl OciRegistry {
+    #[must_use]
     pub fn new(address: Option<String>, instance: &str) -> Self {
         let client = Client::new(ClientConfig {
             protocol: ClientProtocol::Http,
@@ -128,7 +130,7 @@ fn append_sorted<W: std::io::Write>(
     dir: &Path,
 ) -> std::io::Result<()> {
     let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort_by_key(|e| e.file_name());
+    entries.sort_by_key(std::fs::DirEntry::file_name);
     for entry in entries {
         let path = entry.path();
         let name = path.strip_prefix(root).expect("under the root");
@@ -141,10 +143,12 @@ fn append_sorted<W: std::io::Write>(
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    let hex: String = Sha256::digest(bytes)
+    let hex = Sha256::digest(bytes)
         .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+        .fold(String::new(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        });
     format!("sha256:{hex}")
 }
 

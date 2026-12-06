@@ -20,6 +20,7 @@
 //! changes it, also one that repeats the id.
 
 use std::{
+    fmt::Write as _,
     fs,
     io::Write,
     os::{fd::AsRawFd, unix::fs::MetadataExt},
@@ -37,11 +38,13 @@ pub struct LocalState {
 
 impl LocalState {
     /// The record of the lock of `name`.
+    #[must_use]
     pub fn record(&self, name: &str) -> PathBuf {
         self.state_dir.join(format!("{name}.lock"))
     }
 
     /// The guard file of the record of `name`.
+    #[must_use]
     pub fn guard(&self, name: &str) -> PathBuf {
         self.state_dir.join(format!("{name}.guard"))
     }
@@ -132,7 +135,10 @@ fn draft(path: &Path, holder: &str) -> anyhow::Result<PathBuf> {
 fn random_id() -> anyhow::Result<String> {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("random id: {e}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    }))
 }
 
 #[async_trait]

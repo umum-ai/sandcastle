@@ -1,5 +1,6 @@
-//! The filesystem Store: one file per key under a directory, written by
-//! atomic rename under an exclusive lock file, so that `serve` and every
+//! The filesystem Store: one file per key under a directory.
+//!
+//! A key is written by atomic rename under an exclusive lock file, so that `serve` and every
 //! `converge` process share it safely. A deleted key leaves a tombstone,
 //! `.<name>.gone` beside it, holding its last generation.
 
@@ -20,6 +21,11 @@ fn io(e: impl std::fmt::Display) -> StoreError {
 }
 
 impl FsStore {
+    /// Opens the store under `root`, creating the directory.
+    ///
+    /// # Errors
+    ///
+    /// When the directory cannot be created.
     pub fn open(root: &Path) -> Result<Self, StoreError> {
         fs::create_dir_all(root).map_err(io)?;
         Ok(Self { root: root.into() })
