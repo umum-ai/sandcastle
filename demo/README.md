@@ -89,7 +89,7 @@ The same block answers on each surface: the CLI's `status <name>`
 only.
 
 ```sh
-eval "$(EPIC_ID=… ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 cli="$SANDCASTLE_CLI"; auth="Authorization: Bearer $SANDCASTLE_TOKEN"
 block() { curl -sS "$SANDCASTLE_REST_URL/stagings/$1" -H "$auth"; }   # REST
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }

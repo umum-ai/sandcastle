@@ -662,7 +662,7 @@ changes. Without it the server makes the id, which the handle answers. A
 REST command's receipt records the surface `api`, or `cli` when the
 request carries the CLI's mark `Sandcastle-Surface: cli` (section CLI).
 
-On the stand (`eval "$(EPIC_ID=… ./scripts/stack-up.sh)"`; a fresh token:
+On the stand (`eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"`; a fresh token:
 `SANDCASTLE_TOKEN="$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"`).
 The answers shown are those of a fresh stand, where `demo` was never
 created: the fixed keys replay their first answer, and the seqs go on.
@@ -820,7 +820,7 @@ refusals:
   `sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$SANDCASTLE_TOKEN_DIR"/*.json`
   (sed keeps the file's mode).
 
-On the stand (`eval "$(EPIC_ID=… ./scripts/stack-up.sh)"`), each command
+On the stand (`eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"`), each command
 through the printed `SANDCASTLE_CLI`. The printed `SANDCASTLE_TOKEN`
 overrides a stored token wherever it is exported, so the walk unsets it.
 The answers shown are those of a fresh stand, whose stack no approval
@@ -949,6 +949,7 @@ REST's and the CLI's. A pending approval is approved within the stand's
 2-minute TTL, so each approve follows its wait.
 
 ```sh
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"   # t3.json's limits
 cli="$SANDCASTLE_CLI"; auth="Authorization: Bearer $SANDCASTLE_TOKEN"
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
 digest() { "$cli" logs "$1" --seq "$2" | sed -n 's/^ *bundle: //p'; }  # apply_bundle, destroy_bundle

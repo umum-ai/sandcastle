@@ -196,6 +196,21 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
         assert!(out.status.success(), "{line}: {stderr}");
         String::from_utf8(out.stdout).unwrap()
     };
+    // The documented walks start the stand as the entry does: the expiry
+    // walks wait for a pass on its 2-minute TTL.
+    for doc in ["demo/README.md", "docs/system/overview.md"] {
+        let text = std::fs::read_to_string(format!("{ROOT}/{doc}")).unwrap();
+        let starts: Vec<_> = text
+            .lines()
+            .filter(|l| l.contains("./scripts/stack-up.sh)\""))
+            .collect();
+        assert!(!starts.is_empty(), "{doc} starts no stand");
+        for line in starts {
+            let start = format!("eval \"$(EPIC_ID=… {command})\"");
+            assert!(line.contains(&start), "{doc}: {line}");
+        }
+    }
+
     let config = in_entry("stack_config 8080 http://gh host reg:5000");
     let c = sandcastle_core::config::Config::from_yaml(&config).unwrap();
     assert_eq!(c.limits.ttl, std::time::Duration::from_secs(120));
