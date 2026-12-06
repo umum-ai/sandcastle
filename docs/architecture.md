@@ -77,24 +77,29 @@ made pending or withdrawn among them), or that there was nothing to do. The [swe
 
 `serve`, `reconcile` and `converge` start from the instance settings, a local
 file; the config is the control repository's file they name, in effect only
-once approved (PRD §12, [trust](trust.md#config-approval)). Two Store
-records hold it:
+once approved (PRD §12, [trust](trust.md#config-approval)). One Store
+record, `config/current`, holds it:
 
-- `config/current`: the approved config, its id, the control repository's
-  commit it came from and its content as approved. Every call, token
-  exchange, browser-flow step, command and pass reads it at that moment
+- the approved config, its id, the control repository's commit it came
+  from and its content as approved. Every call, token exchange,
+  browser-flow step, command and pass reads it at that moment
   (`Ops::current`), so an approval applies from the next one without a
-  restart; nothing else is in effect.
-- `config/pending`: the pending config (its id, commit, link and problems,
-  and its content when it has none) and every id once pending, so every
-  process, a restarted one too, tells a stale id from an unknown one.
+  restart; nothing else is in effect;
+- the pending config (its id, commit, link and problems, and its content
+  when it has none) and every id once pending, so every process, a
+  restarted one too, tells a stale id from an unknown one.
 
 A pass reads the file at the head of the control repository's default
 branch: bytes that differ from the current config's become the pending
 config (one with the same id stays as it is), bytes equal to them withdraw
-a pending config. `approve-config` and the pass both write `config/pending`
-conditionally on the generation they read; the approval then writes
-`config/current`.
+a pending config. The pass reads the record before it reads the file and
+writes conditionally on that generation, so a slower read never overwrites
+what a newer one wrote (it reads the file again). A read GitHub has not
+answered within 30 s on the clock has failed: it changes nothing, and the
+rest of the pass goes on. `approve-config` checks the pending config and
+promotes it in one write, conditional on the generation it read.
+An execution reads the config current when it starts and runs its seq to
+its end on it; a newer seq it hands off to reads the config current then.
 
 ## The gate
 

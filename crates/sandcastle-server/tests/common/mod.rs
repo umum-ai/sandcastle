@@ -596,6 +596,8 @@ impl GitHub for FakeGitHub {
     /// repository has no such commit or the tree no such file.
     async fn file(&self, repo: &str, sha: &str, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
         self.count(repo);
+        // held as a slow answer of GitHub, after the commit was resolved
+        self.gates.pass("file", repo).await;
         if let Some(message) = self.down.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
@@ -814,7 +816,7 @@ impl Executor for FakeExecutor {
 }
 
 /// Holds a tool run of a step in flight: `build`, `apply`, `migrate` or `destroy` of a
-/// staging, held at its start until the test releases it, as a long run of
+/// staging (or GitHub's `resolve` or `file` of a repository), held at its start until the test releases it, as a long run of
 /// the real tool would be.
 #[derive(Default)]
 pub struct Gates {

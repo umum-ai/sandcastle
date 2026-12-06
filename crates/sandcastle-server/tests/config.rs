@@ -378,6 +378,59 @@ async fn an_approval_overtaken_by_a_pass_is_refused_stale() {
     assert_eq!(seen["pending"]["id"], config_id(b.as_bytes()).as_str());
 }
 
+/// An approval of A held after it judged A, while another reconciler
+/// publishes B and B is approved, is refused `stale_config` once released:
+/// it never overwrites the newer approval.
+#[tokio::test]
+async fn an_older_approval_never_overwrites_a_newer_one() {
+    let h = Harness::new();
+    let a = changed("stagings: 3", "stagings: 2");
+    let b = changed("stagings: 3", "stagings: 1");
+    push_config(&h.github, &h.settings, &a);
+    pass(&h.ops).await;
+    let (reached, release) = h.faults.hold("config-approval-after-read");
+    let approval = tokio::spawn({
+        let router = h.router.clone();
+        let id = config_id(a.as_bytes());
+        async move { approve(&router, &id).await }
+    });
+    reached.await.unwrap();
+    push_config(&h.github, &h.settings, &b);
+    pass(&h.new_ops()).await;
+    approve(&h.router, &config_id(b.as_bytes())).await.ok();
+    release.send(()).unwrap();
+    approval.await.unwrap().error(409, "stale_config");
+    assert_eq!(current(&h).content, b);
+    assert_eq!(configs(&h.router).await["current"], view(&b));
+}
+
+/// A pass whose read of the file at A's commit is slow while another
+/// reconciler publishes B never puts A back: B stays pending and A is
+/// refused `stale_config`.
+#[tokio::test]
+async fn a_slow_pass_never_puts_back_a_superseded_config() {
+    let h = Harness::new();
+    let a = changed("stagings: 3", "stagings: 2");
+    let b = changed("stagings: 3", "stagings: 1");
+    push_config(&h.github, &h.settings, &a);
+    pass(&h.ops).await;
+    let release = h.github.gates.hold("file", CONTROL_REPO);
+    let slow = tokio::spawn({
+        let ops = Arc::new(h.new_ops());
+        async move { pass(&ops).await }
+    });
+    h.github.gates.entered.notified().await;
+    push_config(&h.github, &h.settings, &b);
+    pass(&h.new_ops()).await;
+    release.send(()).unwrap();
+    slow.await.unwrap();
+    let id_b = config_id(b.as_bytes());
+    assert_eq!(configs(&h.router).await["pending"]["id"], id_b.as_str());
+    let id_a = config_id(a.as_bytes());
+    approve(&h.router, &id_a).await.error(409, "stale_config");
+    assert_eq!(approve(&h.router, &id_b).await.ok()["id"], id_b.as_str());
+}
+
 /// A malformed file is pending under the first 16 hex digits of the SHA-256
 /// of its bytes, with the schema's diagnostic in the view and in the
 /// approval's refusal (`config_problems`); the current config stays in
@@ -405,7 +458,7 @@ async fn a_malformed_config_is_pending_with_its_diagnostic_and_refused() {
     assert_eq!(current(&h).content, text(CONFIG));
     create(&h.router, &TOKEN, "demo", json!({})).await.ok();
 
-    let record = h.store.dump()[control::PENDING].clone();
+    let record = h.store.dump()[control::CURRENT].clone();
     *h.github.down.lock().unwrap() = Some("connection refused".into());
     push_config(
         &h.github,
@@ -413,7 +466,7 @@ async fn a_malformed_config_is_pending_with_its_diagnostic_and_refused() {
         &changed("stagings: 3", "stagings: 1"),
     );
     pass(&h.ops).await;
-    assert_eq!(h.store.dump()[control::PENDING], record);
+    assert_eq!(h.store.dump()[control::CURRENT], record);
     assert_eq!(configs(&h.router).await["pending"], pending);
 }
 
@@ -564,6 +617,73 @@ async fn an_execution_runs_on_the_config_it_read_and_bundles_destroy_after_a_cha
     assert_eq!(tags, ["a", "a"]);
     assert!(h.docker.labelled("demo", "test").is_empty());
     assert!(h.docker.labelled("old", "test").is_empty());
+}
+
+/// An execution held on config A hands off to a newer seq admitted under
+/// B, which names a service only B has: that seq runs on B, builds the new
+/// service and is `ready`.
+#[tokio::test]
+async fn a_newer_seq_runs_on_the_config_it_was_admitted_under() {
+    let h = Harness::new();
+    h.github.set_branch("demo/api", "main", &sha("api-main"));
+    create(&h.router, &TOKEN, "demo", json!({})).await.ok();
+    let (reached, release) = h.faults.hold("after-lease");
+    let (_, run) = h.spawn_run("demo", 1);
+    reached.await.unwrap();
+    let b = text(CONFIG)
+        .replace("demo/site]", "demo/site, demo/api]")
+        .replace(
+            "limits:",
+            "  api: {repo: demo/api, build: {dockerfile: Dockerfile}}\nlimits:",
+        );
+    push_config(&h.github, &h.settings, &b);
+    pass(&h.ops).await;
+    approve(&h.router, &config_id(b.as_bytes())).await.ok();
+    let update = create(&h.router, &TOKEN, "demo", json!({"api": "main"})).await;
+    assert_eq!(update.ok()["seq"], 2);
+    release.send(()).unwrap();
+    let result = run.await.unwrap().unwrap();
+    assert_eq!(
+        (result.seq, result.status),
+        (2, Status::Ready),
+        "{:?}",
+        result.error
+    );
+    let builds = h.builder.builds.lock().unwrap();
+    let context = |b: &common::Built| b.request.context.file_name().unwrap().to_owned();
+    let built: Vec<_> = builds.iter().map(context).collect();
+    assert!(
+        built
+            .iter()
+            .any(|c| c.to_string_lossy().starts_with("api-")),
+        "{built:?}"
+    );
+}
+
+/// A control read GitHub never answers fails at its deadline on the clock:
+/// the rest of the pass queues the expired staging's teardown, which runs
+/// from its bundle, and `config/current` stays in effect.
+#[tokio::test]
+async fn an_unanswered_control_read_fails_at_its_deadline_and_expiry_goes_on() {
+    let h = Harness::new();
+    h.ready("demo", json!({})).await;
+    let before = current(&h);
+    h.advance(TTL + 1);
+    let _held = h.github.gates.hold("file", CONTROL_REPO);
+    let pass = tokio::spawn({
+        let ops = h.ops.clone();
+        async move { pass(&ops).await }
+    });
+    h.github.gates.entered.notified().await;
+    h.clock.until_sleeping(1).await;
+    h.advance(control::READ_DEADLINE.as_secs());
+    pass.await.unwrap();
+    assert_eq!(h.seq("demo").await, 2);
+    h.run("demo", 2).await;
+    let result = block(h.wait("demo", 2, 0).await.unwrap());
+    assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
+    assert!(h.docker.labelled("demo", "test").is_empty());
+    assert_eq!(current(&h), before);
 }
 
 /// A new Ops over the same Store runs on `config/current` while the head

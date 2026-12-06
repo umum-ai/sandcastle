@@ -241,7 +241,7 @@ The config (PRD §12) is in effect only once approved, as infrastructure code
 is. Each reconciler pass first reads the config file at the head of the
 control repository's default branch through GitHub. When its bytes differ
 from the current config's, it is the pending config, in the Store's
-`config/pending`: its id (the first 16 hex of SHA-256 over the file's bytes,
+`config/current` beside the current one: its id (the first 16 hex of SHA-256 over the file's bytes,
 as an approval's id is over its manifest), the commit, a link to the file at
 that commit on GitHub's web (`github.web`, else `github.url`) and its
 problems, those `sandcastle validate` reports on it as a config: not UTF-8;
@@ -251,7 +251,10 @@ stack's or a service's repository; a module service's name not one path
 component. A pending config with the same id stays as it is; another file
 supersedes it. When the file's bytes are the current config's, a pending
 config is withdrawn and the current config keeps its approved commit. A read
-that fails is reported on stderr and changes nothing.
+that fails, or that GitHub has not answered within 30 s, is reported on
+stderr and changes nothing. A pass writes what it read only when the record
+is still at the generation it read before the file; else it reads again,
+so a slow pass never puts back a superseded config.
 
 `approve-config <id>`, over [REST](rest.md#calls) and [the CLI](cli.md)
 only, by an approver makes the pending config current: `config/current`
@@ -262,12 +265,12 @@ commit}`. A config with problems is never made current. Refused, changing
 nothing: an account that is no approver, `not_approver`; the pending config
 while it has problems, `config_problems`, naming each; an id that was
 pending and is no longer (superseded, withdrawn or approved),
-`stale_config`; an id never pending, `unknown_config`. `config/pending`
-keeps every id it ever held, so every process, a restarted one too, tells a
-stale id from an unknown one. The check and the promotion agree on one
-revision of `config/pending`, written conditionally on the generation the
-approval read: a pass that supersedes the pending config in between makes
-the approval judge again and find its id stale.
+`stale_config`; an id never pending, `unknown_config`. The record keeps
+every id once pending, so every process, a restarted one too, tells a stale
+id from an unknown one. The check and the promotion are one write of
+`config/current`, conditional on the generation the approval read: a pass
+or another approval that writes in between makes the approval judge again
+and find its id stale, so an older approval never overwrites a newer one.
 
 While nothing is approved, every staging operation is refused `no_config`;
 approvers, who need no `allow`, see the pending config (`GET /v1/config`,

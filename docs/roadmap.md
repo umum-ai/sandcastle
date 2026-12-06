@@ -285,10 +285,12 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   invalid; the one directory walk (configured paths, local sources, pinned
   modules' paths) refuses symbolic links.
 - The config (25), agents' choices, open to the owner: the pending config
-  is a second record, `config/pending`, beside `config/current`; an
-  approval writes `config/pending` conditionally on the generation it read,
-  then `config/current`, so an approval that dies between the two leaves
-  the config pending again at the next pass (the approver approves again);
+  and the ids once pending share the one record `config/current` with the
+  approved config, so an approval's check and promotion, and a pass's
+  write, are each one conditional write (a pass writes only at the
+  generation it read before the file, so a slower read never wins); the
+  control read times out after 30 s on the clock (`READ_DEADLINE`); a newer
+  seq an execution hands off to runs on the config current then;
   `no_config` is 409, and while nothing is approved any live token of the
   instance passes the staging routes' bearer check, to be refused
   `no_config`; `get`, `list`, `wait` and `logs` count as staging operations

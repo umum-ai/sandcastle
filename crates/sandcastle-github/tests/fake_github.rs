@@ -383,7 +383,7 @@ async fn reads_a_file_at_a_commit_and_links_its_page() {
 /// commit, also after the default branch moved on to another config.
 #[tokio::test]
 async fn the_pending_configs_link_shows_its_bytes_at_its_commit_after_the_branch_moves_on() {
-    use sandcastle_core::{config::Settings, control, store::MemStore};
+    use sandcastle_core::{clock::ManualClock, config::Settings, control, store::MemStore};
     let dir = tempfile::tempdir().unwrap();
     let (first, second) = ("version: 1\nallow: [a]\n", "version: 1\nallow: [b]\n");
     for (branch, text) in [("main", first), ("other", second)] {
@@ -404,8 +404,12 @@ async fn the_pending_configs_link_shows_its_bytes_at_its_commit_after_the_branch
     ))
     .unwrap();
     let (store, github) = (MemStore::default(), HttpGitHub::new(&base));
+    // never moved: the read's deadline does not pass
+    let clock = ManualClock::new(std::time::Duration::ZERO);
     let pending = async || {
-        control::read(&store, &github, &settings).await.unwrap();
+        control::read(&store, &github, &clock, &settings)
+            .await
+            .unwrap();
         control::configs(&store).unwrap().pending.unwrap()
     };
     let shown = pending().await;

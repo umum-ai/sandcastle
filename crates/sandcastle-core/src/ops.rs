@@ -1587,7 +1587,7 @@ impl Ops {
     /// lines its reclamation wrote.
     async fn pass(&self, by: &str) -> (Vec<String>, Vec<String>, usize) {
         let mut done = Vec::new();
-        match control::read(&*self.store, &*self.github, &self.settings).await {
+        match control::read(&*self.store, &*self.github, &*self.clock, &self.settings).await {
             Ok(line) => done.extend(line),
             Err(e) => eprintln!("the control repository's config: {e:#}"),
         }
@@ -1881,14 +1881,18 @@ impl Converge {
     /// the top. The terminal status is written only while its seq is the
     /// latest, in the write that releases the lease.
     ///
-    /// It runs on the config current when it starts (`config/current`),
-    /// to its end: a config approved meanwhile applies to later executions.
+    /// It runs on the config current when it starts (`config/current`), to
+    /// the end of its seq: a config approved meanwhile applies to later
+    /// executions, and to a newer seq it hands off to (admitted under it).
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let store = &*self.store;
         let me = self.execution.as_str();
-        let (_, current) = control::current(store)?
-            .ok_or_else(|| anyhow::anyhow!("staging {name}: no config is approved"))?;
-        let config = Arc::new(current.config()?);
+        let current_config = || -> anyhow::Result<Arc<Config>> {
+            let (_, current) = control::current(store)?
+                .ok_or_else(|| anyhow::anyhow!("staging {name}: no config is approved"))?;
+            Ok(Arc::new(current.config()?))
+        };
+        let mut config = current_config()?;
         let mut journal = loop {
             let Some((generation, mut journal)) = read(store, name)? else {
                 anyhow::bail!("no staging {name}");
@@ -1917,10 +1921,17 @@ impl Converge {
         let lost = || anyhow::anyhow!("staging {name}: another execution holds the lease");
         // The first seq whose log this execution has yet to end.
         let mut from = journal.lease.as_ref().map_or(launched, |l| l.seq);
+        // The seq `config` was read for.
+        let mut config_for = journal.result.seq;
         loop {
             let seq = journal.result.seq;
             supersede(store, &*self.clock, name, from, seq)?;
             from = seq;
+            if seq != config_for {
+                // A newer seq was admitted under the config current now.
+                config = current_config()?;
+                config_for = seq;
+            }
             if !self.enter(name, seq)? {
                 return Err(lost());
             }

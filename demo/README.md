@@ -567,28 +567,11 @@ curl -sS -X POST "$SANDCASTLE_REST_URL/stagings" -H "Authorization: Bearer $SAND
 ```
 
 `validate` checks a file of the control repository as a config with the
-stack's and the module services' checkouts (only `web` has a module), the
-problems a pending config shows among what it reports
-([`validate` on the stand](#validate-on-the-stand) walks every case). The
-control repository is under the stand's directory, one directory per
-branch; `demo/repos` holds the checkouts the fake GitHub serves (`main`,
-whole). From the repository's root:
-
-```sh
-control="$SANDCASTLE_DATA_DIR/control/demo/control"
-v() { "$SANDCASTLE_BIN" validate --config "$control/$1/sandcastle.yaml" \
-  --checkout demo/infra=demo/repos/demo/infra/main --checkout demo/web=demo/repos/demo/web/main; echo "exit $?"; }
-v main
-#   checked the config <data dir>/control/demo/control/main/sandcastle.yaml
-#   checked the stack demo/infra, directory stack: its closure and the stack contract
-#   checked the service web's module demo/web, directory deploy: its closure
-#   no problems
-#   exit 0
-v missing-repo
-#   - <data dir>/control/demo/control/missing-repo/sandcastle.yaml: repos does not list demo/site (the service site's): it lists every repository Sandcastle may fetch, the stack's and each service's included
-#   1 problem in <data dir>/control/demo/control/missing-repo/sandcastle.yaml and its checkouts
-#   exit 1
-```
+stack's and the module services' checkouts (only `web` has a module); the
+problems a pending config shows are among what it reports. [`validate` on
+the stand](#validate-on-the-stand) walks it on the stand's file (`main`,
+which passes) and on the broken one (`missing-repo`, without `demo/site` in
+`repos`).
 
 ## `validate` on the stand
 
