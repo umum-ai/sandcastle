@@ -292,6 +292,7 @@ async fn main() -> anyhow::Result<()> {
                 binaries: Arc::new(Binaries {
                     dir: local.data.join("iac"),
                     source: local.settings.iac_releases.clone(),
+                    terraform_source: local.settings.terraform_releases.clone(),
                     platform: binaries::platform(),
                     shipped: on_path("tofu"),
                     fetch: Arc::new(HttpFetch::new()?),

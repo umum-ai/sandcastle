@@ -13,7 +13,8 @@
 //!
 //! A refusal of the trust check has the text a create gets at `trust` for
 //! the same content; one whose subject is written in the config is shown
-//! after the config file's name.
+//! after the config file's name. The files checked are those the config's
+//! binary (`iac.binary`) reads, as a create under it reads them.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -105,11 +106,13 @@ async fn problems(path: &Path, checkouts: &[String]) -> (Vec<String>, Vec<String
         None
     };
     problems.extend(trust::names(&config).into_iter().map(shown));
+    let reader = closure::Reader::of(config.iac.as_ref());
     let stack = &config.stack;
     let stack_dir = checkout(&stack.repo, "the stack's", &mut problems);
     if let Some(dir) = &stack_dir {
         let modules = config.modules();
-        let found = closure::stack_problems(dir, &stack.path, &modules, &config.repos).await;
+        let found =
+            closure::stack_problems(dir, &stack.path, &modules, &config.repos, reader).await;
         problems.extend(found.into_iter().map(shown));
         checked.push(format!(
             "the stack {}, directory {}: its closure and the stack contract",
@@ -124,7 +127,7 @@ async fn problems(path: &Path, checkouts: &[String]) -> (Vec<String>, Vec<String
         let Some(dir) = checkout(&service.repo, &whose, &mut problems) else {
             continue;
         };
-        let found = closure::service_problems(&dir, module, &config.repos).await;
+        let found = closure::service_problems(&dir, module, &config.repos, reader).await;
         let found = found.into_iter();
         problems.extend(found.map(|e| shown(trust::in_service(name, &service.repo, e))));
         checked.push(format!(
@@ -133,7 +136,7 @@ async fn problems(path: &Path, checkouts: &[String]) -> (Vec<String>, Vec<String
         ));
     }
     if let Some(dir) = &stack_dir {
-        problems.extend(closure::contract(dir, &stack.path));
+        problems.extend(closure::contract(dir, &stack.path, reader));
     }
     (problems, checked)
 }

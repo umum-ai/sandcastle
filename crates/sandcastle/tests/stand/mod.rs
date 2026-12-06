@@ -166,7 +166,14 @@ pub fn stack(c: &Config, fake: &Fake, r: &str) -> anyhow::Result<Closure> {
     };
     let modules = c.modules();
     let root = fake.tree(&c.stack.repo, r);
-    block(closure::stack(&root, &c.stack.path, &modules, &remotes))
+    let reader = closure::Reader::of(c.iac.as_ref());
+    block(closure::stack(
+        &root,
+        &c.stack.path,
+        &modules,
+        &remotes,
+        reader,
+    ))
 }
 
 /// The closure of the module `module` of `repo` at its ref `r`.
@@ -181,7 +188,13 @@ pub fn service(
         repos: &c.repos,
         checkout: Some(fake),
     };
-    block(closure::service(&fake.tree(repo, r), module, &remotes))
+    let reader = closure::Reader::of(c.iac.as_ref());
+    block(closure::service(
+        &fake.tree(repo, r),
+        module,
+        &remotes,
+        reader,
+    ))
 }
 
 /// The text of `demo/README.md`.

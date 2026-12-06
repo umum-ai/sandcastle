@@ -8,8 +8,8 @@
 //! and for the local one its instance, data directory, registry and
 //! registry container), `public_url`, `github`, `clients`,
 //! `allow_http_client_ids`, `control` (the control repository and the
-//! config file's path in it) and `iac_releases` (where IaC binaries are
-//! downloaded from). The approvers stay in `SANDCASTLE_APPROVERS`.
+//! config file's path in it), `iac_releases` and `terraform_releases`
+//! (where OpenTofu's and Terraform's binaries are downloaded from). The approvers stay in `SANDCASTLE_APPROVERS`.
 //! The config holds `allow`, `limits`, `repos`, `env`, `iac`, `stack` and
 //! `services`.
 
@@ -43,15 +43,24 @@ pub struct Settings {
     pub allow_http_client_ids: bool,
     /// Where the config is: the control repository and the file's path in it.
     pub control: Control,
-    /// The release source IaC binaries are downloaded from
+    /// The release source OpenTofu is downloaded from
     /// (`<source>/v<version>/<file>`, as OpenTofu's GitHub releases lay them
     /// out); unset: [`crate::binaries::OFFICIAL`].
     #[serde(default = "official_releases")]
     pub iac_releases: String,
+    /// The release source Terraform is downloaded from
+    /// (`<source>/<version>/<file>`, as HashiCorp's releases lay them out);
+    /// unset: [`crate::binaries::TERRAFORM_OFFICIAL`].
+    #[serde(default = "terraform_releases")]
+    pub terraform_releases: String,
 }
 
 fn official_releases() -> String {
     crate::binaries::OFFICIAL.into()
+}
+
+fn terraform_releases() -> String {
+    crate::binaries::TERRAFORM_OFFICIAL.into()
 }
 
 /// The control repository (`owner/name`) and the path of the config file in

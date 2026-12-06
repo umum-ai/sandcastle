@@ -1,9 +1,10 @@
 //! The stack's local module closure (PRD §11.1; `docs/trust.md`,
 //! the stack's component): its entry directory and every directory that a `module`
 //! call's local source names in it and, transitively, in the directories so
-//! reached. The calls are read from the OpenTofu files directly in each
-//! directory, as `tofu init` loads them, and for the entry directory from
-//! the test files `tofu init` reads too. A closure that cannot be approved
+//! reached. The calls are read from the files the config's binary
+//! ([`Reader`]) reads directly in each directory, as its `init` loads them,
+//! and for the entry directory from the test files its `init` reads too. A
+//! closure that cannot be approved
 //! (a source that is remote, not a plain string, leaves the repository or
 //! names no directory of it; a file that cannot be read) is refused,
 //! naming the file, the source and the call that reached the file.
@@ -17,6 +18,51 @@ use crate::{
     bundles::{self, File},
     providers::GitHub,
 };
+
+/// The IaC binary whose reading of a directory a closure follows: the
+/// config's (`iac.binary`), OpenTofu when it names none.
+///
+/// - OpenTofu reads `.tf…` and `.tofu…` files, a `.tf…` file skipped beside
+///   the `.tofu…` file of the same name; the closure's files are every
+///   regular file of its directories, a skipped `.tf` included.
+/// - Terraform reads only `.tf…` files; the closure's files leave out
+///   OpenTofu's own (`.tofu`, `.tofu.json`, `.tofutest.hcl`,
+///   `.tofutest.json`), which Terraform never reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reader {
+    #[default]
+    OpenTofu,
+    Terraform,
+}
+
+impl Reader {
+    /// The binary the config's `iac` names.
+    pub fn of(iac: Option<&crate::config::Iac>) -> Self {
+        match iac {
+            Some(iac) if iac.binary == "terraform" => Reader::Terraform,
+            _ => Reader::OpenTofu,
+        }
+    }
+
+    /// Its name in messages.
+    pub fn name(self) -> &'static str {
+        match self {
+            Reader::OpenTofu => "OpenTofu",
+            Reader::Terraform => "Terraform",
+        }
+    }
+
+    /// Whether it reads a file of the extension `ext` ([`extension`]).
+    fn reads(self, ext: &str) -> bool {
+        self == Reader::OpenTofu || !ext.starts_with(".tofu")
+    }
+
+    /// Whether the file at `path` is one of a closure's files under it.
+    fn keeps(self, path: &str) -> bool {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        extension(name).is_none_or(|ext| self.reads(ext))
+    }
+}
 
 /// A call `(calling directory, source as written, directory reached)`,
 /// directories relative to the repository's root, `/`-separated (`""` the
@@ -203,7 +249,7 @@ enum Source {
 /// The closure of the stack's directory `entry` of the repository checked
 /// out at `root`, calling no service's module and no remote one.
 pub async fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
-    stack(root, entry, &BTreeMap::new(), &NO_REMOTES).await
+    stack(root, entry, &BTreeMap::new(), &NO_REMOTES, Reader::OpenTofu).await
 }
 
 /// The closure of the stack's directory `entry` of the repository checked
@@ -215,14 +261,16 @@ pub async fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
 /// that name has a module. Each module service's place,
 /// `<parent of entry>/svc/<name>`, is the bundle's link to its module: a
 /// file of the closure at it, under it or at `<parent of entry>/svc` is
-/// refused. Remote modules are fetched through `remotes`.
+/// refused. Remote modules are fetched through `remotes`. The files are
+/// those `reader` reads.
 pub async fn stack(
     root: &Path,
     entry: &str,
     services: &BTreeMap<String, bool>,
     remotes: &Remotes<'_>,
+    reader: Reader,
 ) -> anyhow::Result<Closure> {
-    stack_reading(root, entry, services, remotes, None).await
+    stack_reading(root, entry, services, remotes, reader, None).await
 }
 
 /// Every refusal [`stack`] would make, in the order it reads, offline (no
@@ -232,13 +280,14 @@ pub async fn stack_problems(
     entry: &str,
     services: &BTreeMap<String, bool>,
     repos: &[String],
+    reader: Reader,
 ) -> Vec<anyhow::Error> {
     let remotes = Remotes {
         repos,
         checkout: None,
     };
     let mut all = Vec::new();
-    if let Err(e) = stack_reading(root, entry, services, &remotes, Some(&mut all)).await {
+    if let Err(e) = stack_reading(root, entry, services, &remotes, reader, Some(&mut all)).await {
         all.push(e);
     }
     all
@@ -268,10 +317,19 @@ async fn stack_reading(
     entry: &str,
     services: &BTreeMap<String, bool>,
     remotes: &Remotes<'_>,
+    reader: Reader,
     mut all: Option<&mut Vec<anyhow::Error>>,
 ) -> anyhow::Result<Closure> {
     let entry = entry_dir(root, entry)?;
-    let closure = read(root, &entry, Some(services), remotes, all.as_deref_mut()).await?;
+    let closure = read(
+        root,
+        &entry,
+        Some(services),
+        remotes,
+        reader,
+        all.as_deref_mut(),
+    )
+    .await?;
     if !entry.is_empty() {
         let svc = format!("{}svc", prefix(parent(&entry)));
         for (name, _) in services.iter().filter(|(_, module)| **module) {
@@ -295,18 +353,28 @@ async fn stack_reading(
 /// repository checked out at `root`: never a root module, so no test file
 /// is read for calls. A refusal names the module path or the file, never
 /// the service, which its caller adds.
-pub async fn service(root: &Path, module: &str, remotes: &Remotes<'_>) -> anyhow::Result<Closure> {
-    service_reading(root, module, remotes, None).await
+pub async fn service(
+    root: &Path,
+    module: &str,
+    remotes: &Remotes<'_>,
+    reader: Reader,
+) -> anyhow::Result<Closure> {
+    service_reading(root, module, remotes, reader, None).await
 }
 
 /// Every refusal [`service`] would make, in the order it reads, offline.
-pub async fn service_problems(root: &Path, module: &str, repos: &[String]) -> Vec<anyhow::Error> {
+pub async fn service_problems(
+    root: &Path,
+    module: &str,
+    repos: &[String],
+    reader: Reader,
+) -> Vec<anyhow::Error> {
     let remotes = Remotes {
         repos,
         checkout: None,
     };
     let mut all = Vec::new();
-    if let Err(e) = service_reading(root, module, &remotes, Some(&mut all)).await {
+    if let Err(e) = service_reading(root, module, &remotes, reader, Some(&mut all)).await {
         all.push(e);
     }
     all
@@ -316,6 +384,7 @@ async fn service_reading(
     root: &Path,
     module: &str,
     remotes: &Remotes<'_>,
+    reader: Reader,
     all: Option<&mut Vec<anyhow::Error>>,
 ) -> anyhow::Result<Closure> {
     if module.starts_with('/') {
@@ -331,7 +400,7 @@ async fn service_reading(
             "the module path \"{module}\" names no directory of the repository"
         )),
     })?;
-    read(root, &entry, None, remotes, all).await
+    read(root, &entry, None, remotes, reader, all).await
 }
 
 /// The directory `dir` is in, `""` for the root.
@@ -400,6 +469,7 @@ async fn read(
     entry: &str,
     stack: Option<&BTreeMap<String, bool>>,
     remotes: &Remotes<'_>,
+    reader: Reader,
     mut all: Option<&mut Vec<anyhow::Error>>,
 ) -> anyhow::Result<Closure> {
     // a refusal: kept, and the block, file or directory it is about
@@ -432,7 +502,7 @@ async fn read(
             Some(pin) => format!("{path} of {}", pin.repo),
         };
         let mut read_files = Vec::new();
-        let tofu = match tofu_files(&base, dir, stack.is_some() && place == own) {
+        let tofu = match tofu_files(&base, dir, stack.is_some() && place == own, reader) {
             Ok(tofu) => tofu,
             Err(e) => refused!(e),
         };
@@ -447,14 +517,15 @@ async fn read(
                 Err(e) => {
                     let diagnostic = format!("{e:#}");
                     refused!(anyhow::anyhow!(
-                        "{file} cannot be read as OpenTofu: {}",
+                        "{file} cannot be read as {}: {}",
+                        reader.name(),
                         diagnostic.trim_start()
                     ))
                 }
             };
             read_files.push((path, file, test, blocks));
         }
-        // each block's sources as declared, in the order OpenTofu merges
+        // each block's sources as declared, in the order the binary merges
         // them: (from an override file, its directory if remote)
         let mut declared: BTreeMap<String, Vec<(bool, Option<Place>)>> = BTreeMap::new();
         for (path, file, test, blocks) in read_files {
@@ -509,7 +580,8 @@ async fn read(
                     file: named(&path),
                     source: source.to_owned(),
                 };
-                // OpenTofu reads `\` in a local source as `/`, on every platform
+                // OpenTofu and Terraform read `\` in a local source as `/`, on
+                // every platform
                 let local = source.replace('\\', "/");
                 let is_local = local.starts_with("./") || local.starts_with("../");
                 let target = if is_local {
@@ -527,7 +599,7 @@ async fn read(
                         dir: target,
                     }
                 } else {
-                    // a test file's call is downloaded by `tofu init`: no
+                    // a test file's call is downloaded by `init`: no
                     // override of Sandcastle's can point it at a copy
                     if test || label.is_none() {
                         refused!(refuse(format!(
@@ -589,7 +661,7 @@ async fn read(
                 }
             }
         }
-        // every declared source is in the closure; the one OpenTofu takes
+        // every declared source is in the closure; the one the binary takes
         // (the last override file's by name, else the primary file's) is
         // what the bundle's override points at its copy when it is remote
         for (block, sets) in declared {
@@ -619,6 +691,7 @@ async fn read(
                 if let Err(e) = bundles::walk(&root.join(dir), &prefix(dir), &mut found, owner) {
                     refused!(e)
                 }
+                found.retain(|f| reader.keeps(&f.path));
                 &mut files
             }
             Some(pin) => {
@@ -628,6 +701,7 @@ async fn read(
                 {
                     refused!(e)
                 }
+                found.retain(|f| reader.keeps(&f.path));
                 let (dirs, files) = remote.entry(pin.clone()).or_default();
                 dirs.push(dir.clone());
                 files
@@ -769,17 +843,24 @@ fn is_test(ext: &str) -> bool {
     ext.contains("test")
 }
 
-/// OpenTofu's `IsIgnoredFile`: hidden files and editors' backups.
+/// OpenTofu's and Terraform's `IsIgnoredFile`: hidden files and editors'
+/// backups.
 pub(crate) fn ignored(name: &str) -> bool {
     name.starts_with('.') || name.ends_with('~') || (name.starts_with('#') && name.ends_with('#'))
 }
 
-/// The files `tofu init` reads for `dir`, each with whether it is a test
-/// file, as OpenTofu's `dirFiles` selects them: its configuration files
-/// and, with `tests`, its test files and those of its `tests/`; ignored
-/// names skipped, and a `.tf…` file skipped beside the `.tofu…` file of
-/// the same name.
-fn tofu_files(root: &Path, dir: &str, tests: bool) -> anyhow::Result<Vec<(String, bool)>> {
+/// The files `init` of `reader` reads for `dir`, each with whether it is a
+/// test file, as OpenTofu's and Terraform's `dirFiles` select them: its
+/// configuration files and, with `tests`, its test files and those of its
+/// `tests/`; ignored names skipped, only the extensions `reader` reads, and
+/// a `.tf…` file skipped beside the `.tofu…` file of the same name (which
+/// only OpenTofu reads).
+fn tofu_files(
+    root: &Path,
+    dir: &str,
+    tests: bool,
+    reader: Reader,
+) -> anyhow::Result<Vec<(String, bool)>> {
     let mut dirs = vec![(dir.to_owned(), false)];
     if tests {
         dirs.push((format!("{}tests", prefix(dir)), true));
@@ -789,7 +870,9 @@ fn tofu_files(root: &Path, dir: &str, tests: bool) -> anyhow::Result<Vec<(String
         let names = files_in(root, &dir, |n| {
             !ignored(n)
                 && extension(n).is_some_and(|e| {
-                    if only_tests {
+                    if !reader.reads(e) {
+                        false
+                    } else if only_tests {
                         is_test(e)
                     } else {
                         tests || !is_test(e)
@@ -838,16 +921,16 @@ pub const CONTRACT_OUTPUT: &str = "sandcastle";
 /// The stack contract of the stack's directory `entry` of the checkout at
 /// `root`: what of [`CONTRACT_VARIABLES`] and [`CONTRACT_OUTPUT`] no file of
 /// the directory declares, each naming the directory. The files are those
-/// the closure reads there (no test file), an override file declaring
-/// nothing, as in OpenTofu. Nothing is read when the directory is not one
-/// of the repository, and a file that does not parse declares nothing:
-/// the closure refuses both.
-pub fn contract(root: &Path, entry: &str) -> Vec<String> {
+/// the closure reads there under `reader` (no test file), an override file
+/// declaring nothing, as in OpenTofu and Terraform. Nothing is read when
+/// the directory is not one of the repository, and a file that does not
+/// parse declares nothing: the closure refuses both.
+pub fn contract(root: &Path, entry: &str, reader: Reader) -> Vec<String> {
     let Ok(entry) = entry_dir(root, entry) else {
         return Vec::new();
     };
     let mut declared = BTreeSet::new();
-    for (path, _) in tofu_files(root, &entry, false).unwrap_or_default() {
+    for (path, _) in tofu_files(root, &entry, false, reader).unwrap_or_default() {
         if is_override(&path) {
             continue;
         }
@@ -1139,6 +1222,7 @@ mod tests {
                 "infra/stack",
                 &services,
                 &NO_REMOTES,
+                Reader::OpenTofu,
             ))
         };
         let c = of("../svc/web").unwrap();
@@ -1168,17 +1252,30 @@ mod tests {
         // a stack at the root calls ../svc/<name>; other escapes stay refused
         let root = tree(&[("main.tf", "module \"m\" { source = \"../svc/web\" }")]);
         assert_eq!(
-            block(stack(root.path(), "", &services, &NO_REMOTES))
-                .unwrap()
-                .edges
-                .len(),
+            block(stack(
+                root.path(),
+                "",
+                &services,
+                &NO_REMOTES,
+                Reader::OpenTofu
+            ))
+            .unwrap()
+            .edges
+            .len(),
             1
         );
         let root = tree(&[("main.tf", "module \"m\" { source = \"../svc/web/x\" }")]);
         assert!(
             format!(
                 "{:#}",
-                block(stack(root.path(), "", &services, &NO_REMOTES)).unwrap_err()
+                block(stack(
+                    root.path(),
+                    "",
+                    &services,
+                    &NO_REMOTES,
+                    Reader::OpenTofu
+                ))
+                .unwrap_err()
             )
             .ends_with("which leaves the repository")
         );
@@ -1198,14 +1295,20 @@ mod tests {
             ("deploy/shared/main.tf", ""),
             ("README.md", ""),
         ]);
-        let c = block(service(root.path(), "./deploy/app/", &NO_REMOTES)).unwrap();
+        let c = block(service(
+            root.path(),
+            "./deploy/app/",
+            &NO_REMOTES,
+            Reader::OpenTofu,
+        ))
+        .unwrap();
         assert_eq!(c.entry, "deploy/app");
         assert_eq!(c.directories, ["deploy/app", "deploy/shared"]);
         assert_eq!(c.files.len(), 3);
         let refused = |path: &str| {
             format!(
                 "{:#}",
-                block(service(root.path(), path, &NO_REMOTES)).unwrap_err()
+                block(service(root.path(), path, &NO_REMOTES, Reader::OpenTofu)).unwrap_err()
             )
         };
         assert!(refused("/deploy").contains("\"/deploy\" is absolute"));
@@ -1336,6 +1439,117 @@ mod tests {
         assert_eq!(c.directories, ["read", "stack"]);
         // every regular file under a directory is in the closure's files
         assert!(c.files.iter().any(|f| f.path == "stack/.hidden.tf"));
+    }
+
+    fn read_by(reader: Reader, files: &[(&str, &str)]) -> Closure {
+        let root = tree(files);
+        let services = BTreeMap::new();
+        block(stack(root.path(), "stack", &services, &NO_REMOTES, reader)).unwrap()
+    }
+
+    fn paths(c: &Closure) -> Vec<&str> {
+        c.files.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    /// Terraform reads every `.tf…` file, a shadowed one and its test files
+    /// included, and no `.tofu…` file, which its closure leaves out; the
+    /// same names are ignored.
+    #[test]
+    fn terraform_reads_the_tf_files_and_leaves_out_opentofus() {
+        let call = |to: &str| format!("module \"m\" {{ source = \"{to}\" }}");
+        let run =
+            |to: &str| format!("run \"r\" {{\n  module {{\n    source = \"{to}\"\n  }}\n}}\n");
+        let files = [
+            ("stack/main.tf", call("../tf")),
+            ("stack/main.tofu", call("../tofu")),
+            ("stack/a.tftest.hcl", run("../tftest")),
+            ("stack/tests/b.tofutest.hcl", run("../tofutest")),
+            ("stack/.hidden.tf", call("../hidden")),
+            ("stack/tests/x.tf", call("git::x")),
+            ("tf/main.tf", String::new()),
+            ("tf/sub/extra.tofu.json", "{}".into()),
+            ("tofu/main.tf", String::new()),
+            ("tftest/main.tf", String::new()),
+            ("tofutest/main.tf", String::new()),
+            ("hidden/main.tf", String::new()),
+        ];
+        let files: Vec<_> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        let tf = read_by(Reader::Terraform, &files);
+        assert_eq!(tf.directories, ["stack", "tf", "tftest"]);
+        assert_eq!(
+            paths(&tf),
+            [
+                "stack/.hidden.tf",
+                "stack/a.tftest.hcl",
+                "stack/main.tf",
+                "stack/tests/x.tf",
+                "tf/main.tf",
+                "tftest/main.tf",
+            ]
+        );
+        let tofu = read_by(Reader::OpenTofu, &files);
+        assert_eq!(tofu.directories, ["stack", "tftest", "tofu", "tofutest"]);
+        assert!(paths(&tofu).contains(&"stack/main.tf"));
+        assert!(paths(&tofu).contains(&"stack/tests/b.tofutest.hcl"));
+    }
+
+    /// A `.tf` beside a `.tofu` declaring other things: each binary's
+    /// digest is its own. A directory read the same by both: one digest.
+    /// A directory reached whose only file is `.tofu` stays in Terraform's
+    /// directories with no file.
+    #[test]
+    fn a_digest_differs_per_binary_only_where_their_files_differ() {
+        let digest = |reader, files: &[(&str, &str)]| {
+            crate::trust::digest(crate::trust::STACK, &read_by(reader, files))
+        };
+        let shadowed = [
+            ("stack/main.tf", "variable \"tf\" {}"),
+            ("stack/main.tofu", "variable \"tofu\" {}"),
+        ];
+        assert_ne!(
+            digest(Reader::OpenTofu, &shadowed),
+            digest(Reader::Terraform, &shadowed)
+        );
+        let same = [
+            ("stack/main.tf", "module \"a\" { source = \"../a\" }"),
+            ("a/main.tf.json", "{}"),
+            ("a/notes.md", "not configuration"),
+        ];
+        assert_eq!(
+            digest(Reader::OpenTofu, &same),
+            digest(Reader::Terraform, &same)
+        );
+        let only_tofu = [
+            ("stack/main.tf", "module \"a\" { source = \"../a\" }"),
+            ("a/main.tofu", ""),
+        ];
+        let c = read_by(Reader::Terraform, &only_tofu);
+        assert_eq!(c.directories, ["a", "stack"]);
+        assert_eq!(paths(&c), ["stack/main.tf"]);
+    }
+
+    /// Refusals name the binary that reads the file; the contract is read
+    /// from its files.
+    #[test]
+    fn a_file_terraform_cannot_read_is_named_as_terraforms() {
+        let root = tree(&[("stack/main.tf", "module {"), ("stack/main.tofu", "")]);
+        let services = BTreeMap::new();
+        let read = stack(
+            root.path(),
+            "stack",
+            &services,
+            &NO_REMOTES,
+            Reader::Terraform,
+        );
+        let message = format!("{:#}", block(read).unwrap_err());
+        assert!(
+            message.starts_with("stack/main.tf cannot be read as Terraform: "),
+            "{message}"
+        );
+        let declared = "variable \"name\" {}\nvariable \"images\" {}\nvariable \"assets\" {}\nvariable \"refs\" {}\noutput \"sandcastle\" {}\n";
+        let root = tree(&[("stack/main.tofu", declared), ("stack/main.tf", "")]);
+        assert!(contract(root.path(), "stack", Reader::OpenTofu).is_empty());
+        assert_eq!(contract(root.path(), "stack", Reader::Terraform).len(), 5);
     }
 
     #[test]

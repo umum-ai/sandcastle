@@ -44,6 +44,12 @@ pub struct Bundle {
     /// only, and not a file of the bundle.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overrides: BTreeMap<String, BTreeMap<String, String>>,
+    /// Each directory a component reached that holds no file of `files`
+    /// (Terraform's selection leaves out a module directory's `.tofu`
+    /// files): materialised as an empty directory, so that the call of it
+    /// still finds it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty: Vec<String>,
     pub inputs: StackInputs,
     /// The environment the IaC run was given.
     pub env: BTreeMap<String, String>,
@@ -60,7 +66,8 @@ pub struct File {
     pub bytes: Vec<u8>,
 }
 
-/// The IaC executable an apply ran: its name (`tofu`), its version and the
+/// The IaC executable an apply ran: its name (`tofu`, `terraform`), its
+/// version and the
 /// SHA-256 of the executable ([`crate::binaries`]). A destroy or a replay
 /// runs only an executable of that checksum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +95,9 @@ impl Bundle {
             std::fs::remove_dir_all(dest)?;
         }
         std::fs::create_dir_all(dest)?;
+        for dir in &self.empty {
+            std::fs::create_dir_all(dest.join(dir))?;
+        }
         for file in &self.files {
             let target = dest.join(&file.path);
             if let Some(parent) = target.parent() {
@@ -198,20 +208,23 @@ fn dir_prefix(dir: &str) -> String {
 /// The remote modules of a bundle's components: each repository at a
 /// commit with its files (by path in that repository), and each call of
 /// one, by the component that makes it (`None` the stack, else the
-/// service's name).
+/// service's name); and every directory each component reached, of its own
+/// repository or a remote one, by the same owner.
 #[derive(Debug, Default)]
 pub struct Remotes {
     pub files: BTreeMap<crate::closure::Pin, BTreeMap<String, File>>,
     pub calls: Vec<(Option<String>, crate::closure::RemoteCall)>,
+    pub reached: Vec<(Option<String>, crate::closure::Place)>,
 }
 
-/// A bundle's files, root module directory, module service entries and
-/// overrides ([`Bundle`]).
+/// A bundle's files, root module directory, module service entries,
+/// overrides and empty directories ([`Bundle`]).
 pub type Layout = (
     Vec<File>,
     String,
     BTreeMap<String, String>,
     BTreeMap<String, BTreeMap<String, String>>,
+    Vec<String>,
 );
 
 /// The files, root module directory, module entries and overrides of a
@@ -223,7 +236,8 @@ pub type Layout = (
 /// no link occupies, and each remote module's files as fetched under
 /// `<remote area>/<owner>/<repo>/<commit>/`, the first of
 /// `sandcastle-remote`, `sandcastle-remote-2`, … that none of those
-/// occupies.
+/// occupies. A reached directory at its place there under which no file
+/// lies is one of the bundle's empty directories.
 pub fn layout(
     path: &str,
     stack: Vec<File>,
@@ -286,22 +300,31 @@ pub fn layout(
             ..f
         }));
     }
+    let place = |owner: &Option<String>, p: &crate::closure::Place| match (&p.pin, owner) {
+        (Some(pin), _) => join(pinned(pin), &p.dir),
+        (None, Some(name)) => join(format!("{area}/{name}"), &p.dir),
+        (None, None) if path.is_empty() => join(ROOT_STACK.to_owned(), &p.dir),
+        (None, None) => p.dir.clone(),
+    };
     let mut overrides: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     for (owner, call) in remotes.calls {
-        let place = |p: &crate::closure::Place| match (&p.pin, &owner) {
-            (Some(pin), _) => join(pinned(pin), &p.dir),
-            (None, Some(name)) => join(format!("{area}/{name}"), &p.dir),
-            (None, None) if path.is_empty() => join(ROOT_STACK.to_owned(), &p.dir),
-            (None, None) => p.dir.clone(),
-        };
-        let to = place(&call.to);
+        let to = place(&owner, &call.to);
         overrides
-            .entry(place(&call.from))
+            .entry(place(&owner, &call.from))
             .or_default()
             .insert(call.block, to);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    (files, root, entries, overrides)
+    let empty: BTreeSet<String> = remotes
+        .reached
+        .iter()
+        .map(|(owner, p)| place(owner, p))
+        .filter(|dir| {
+            let under = dir_prefix(dir);
+            !files.iter().any(|f| f.path.starts_with(&under))
+        })
+        .collect();
+    (files, root, entries, overrides, empty.into_iter().collect())
 }
 
 /// Every regular file under `dir`, by `prefix` and its path there; a
@@ -420,6 +443,7 @@ mod tests {
             path: "stack".into(),
             modules: BTreeMap::new(),
             overrides: BTreeMap::new(),
+            empty: Vec::new(),
             inputs: StackInputs {
                 name: "demo".into(),
                 images: BTreeMap::new(),
@@ -470,7 +494,7 @@ mod tests {
             ),
         )]);
         let stack = vec![file("infra/stack/main.tf"), file("sandcastle-modules/x.tf")];
-        let (files, path, entries, _) =
+        let (files, path, entries, ..) =
             layout("infra/stack", stack, modules.clone(), Remotes::default());
         assert_eq!(path, "infra/stack");
         assert_eq!(entries["web"], "sandcastle-modules-2/web/deploy/app");
@@ -489,6 +513,7 @@ mod tests {
             path,
             modules,
             overrides,
+            empty: Vec::new(),
             inputs: StackInputs {
                 name: "demo".into(),
                 images: BTreeMap::new(),
@@ -512,7 +537,7 @@ mod tests {
             read("../svc/web/../shared/main.tf"),
             "deploy/shared/main.tf"
         );
-        let (files, path, entries, _) =
+        let (files, path, entries, ..) =
             layout("", vec![file("main.tf")], modules, Remotes::default());
         assert_eq!(path, ROOT_STACK);
         assert_eq!(entries["web"], "sandcastle-modules/web/deploy/app");
@@ -521,6 +546,77 @@ mod tests {
             .unwrap();
         assert_eq!(read_at(&root, "main.tf"), "main.tf");
         assert_eq!(read_at(&root, "../svc/web/main.tf"), "deploy/app/main.tf");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A reached directory under which no file of the bundle lies is kept,
+    /// at its place in the bundle, and materialised empty.
+    #[test]
+    fn a_reached_directory_with_no_file_is_materialised_empty() {
+        use crate::closure::{Pin, Place};
+        let own = |dir: &str| Place {
+            pin: None,
+            dir: dir.into(),
+        };
+        let pin = Pin {
+            repo: "demo/modules".into(),
+            sha: "a".repeat(40),
+        };
+        let remotes = Remotes {
+            reached: vec![
+                (None, own("")),
+                (None, own("modules/tofu-only")),
+                (Some("web".into()), own("deploy/app")),
+                (Some("web".into()), own("deploy/empty")),
+                (
+                    None,
+                    Place {
+                        pin: Some(pin),
+                        dir: "net".into(),
+                    },
+                ),
+            ],
+            ..Remotes::default()
+        };
+        let modules = BTreeMap::from([(
+            "web".to_owned(),
+            ("deploy/app".to_owned(), vec![file("deploy/app/main.tf")]),
+        )]);
+        let (files, path, modules, overrides, empty) =
+            layout("", vec![file("main.tf")], modules, remotes);
+        let remote = format!("sandcastle-remote/demo/modules/{}/net", "a".repeat(40));
+        assert_eq!(
+            empty,
+            [
+                "sandcastle-modules/web/deploy/empty".to_owned(),
+                remote.clone(),
+                "stack/modules/tofu-only".to_owned(),
+            ]
+        );
+        let bundle = Bundle {
+            files,
+            path,
+            modules,
+            overrides,
+            empty,
+            inputs: StackInputs {
+                name: "demo".into(),
+                images: BTreeMap::new(),
+                assets: BTreeMap::new(),
+                refs: BTreeMap::new(),
+            },
+            env: BTreeMap::new(),
+            iac: IacBinary {
+                binary: "terraform".into(),
+                version: "1.17.3".into(),
+                checksum: "0".repeat(64),
+            },
+        };
+        let dir = tempfile_dir();
+        let root = bundle.materialise(&dir.join("a")).unwrap();
+        assert!(root.join("modules/tofu-only").is_dir());
+        assert!(dir.join("a").join(&remote).is_dir());
+        assert!(root.join("../svc/web/../empty").is_dir());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

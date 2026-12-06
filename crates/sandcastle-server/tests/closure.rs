@@ -325,3 +325,115 @@ async fn a_stack_reading_a_file_outside_its_closure_fails_at_the_apply() {
     let says = "no file exists at \"../docs/notes.md\"";
     assert!(error.excerpt.contains(says), "{error:?}");
 }
+
+/// [`common::CONFIG`] naming Terraform `1.17.3`, published under the
+/// instance's Terraform source.
+fn terraform(h: &Harness) -> String {
+    let source = h.settings.terraform_releases.clone();
+    let exe = common::exe_of("terraform", "1.17.3", "release");
+    h.releases
+        .publish_of("terraform", &source, "1.17.3", &exe, None);
+    common::CONFIG.replace(
+        "stack: {repo",
+        "iac: {binary: terraform, version: 1.17.3}\nstack: {repo",
+    )
+}
+
+/// One checkout read by each binary: `stack/calls.tf` calls `../only-tf`,
+/// which its counterpart `stack/calls.tofu` does not, and the two declare
+/// different things; `app` calls `./leaf` from `main.tofu.json`, and
+/// `stack/both.tf` calls `../tofu-only`, which holds only a `.tofu` file.
+/// OpenTofu's closure is today's; Terraform's reads the `.tf` files, so its
+/// approval (another id, after the binary switch) names `only-tf` and not
+/// `app/leaf`, and its bundle holds no `.tofu` file (`app/leaf`'s files lie
+/// under `app`, as every file under a reached directory does) and keeps
+/// `tofu-only` as an empty directory.
+#[tokio::test]
+async fn the_files_approved_bundled_and_run_are_those_the_configs_binary_reads() {
+    let h = Harness::new();
+    let file = |text: &str| (text.to_owned(), false);
+    let mut fixture = tree("one");
+    let only_tf = "variable \"tf\" {}\nmodule \"only_tf\" {\n  source = \"../only-tf\"\n}\n";
+    fixture.insert("stack/calls.tf".into(), file(only_tf));
+    fixture.insert("stack/calls.tofu".into(), file("variable \"tofu\" {}\n"));
+    fixture.insert(
+        "only-tf/main.tf".into(),
+        file("# called by calls.tf only\n"),
+    );
+    let both = "module \"tofu_only\" {\n  source = \"../tofu-only\"\n}\n";
+    fixture.insert("stack/both.tf".into(), file(both));
+    fixture.insert("tofu-only/main.tofu".into(), file("# OpenTofu's only\n"));
+    let commit = commit(&h, "infra-fixture", fixture);
+    let approved = async |name: &str| {
+        let waiting = converge(&h, name).await;
+        assert_eq!(
+            waiting.status,
+            Status::AwaitingApproval,
+            "{:?}",
+            waiting.error
+        );
+        let approval = waiting.approval.unwrap();
+        let (status, answer) = h.approve_as(APPROVER, &approval.id).await;
+        assert_eq!(status, 200, "{answer}");
+        let result = h.run(name, waiting.seq).await;
+        assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+        let dirs = &answer["components"][0]["directories"];
+        let dirs: Vec<_> = dirs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["path"].clone())
+            .collect();
+        (approval.id, dirs)
+    };
+    let paths = |name: &str, inc: &str| {
+        let (_, stored) = good_bundle(&h, name, inc);
+        let paths: Vec<_> = stored.files.iter().map(|f| f.path.clone()).collect();
+        (paths, stored.empty)
+    };
+
+    let (tofu_id, dirs) = approved("tofu").await;
+    let dirs_of = |paths: &[&str]| paths.iter().map(|p| json!(p)).collect::<Vec<_>>();
+    assert_eq!(dirs, dirs_of(&["app", "app/leaf", "stack", "tofu-only"]));
+    let (files, empty) = paths("tofu", "tofu-1");
+    assert_eq!(
+        files,
+        [
+            "app/leaf/main.tf",
+            "app/main.tofu.json",
+            "stack/.terraform.lock.hcl",
+            "stack/both.tf",
+            "stack/calls.tf",
+            "stack/calls.tofu",
+            "stack/main.tf",
+            "tofu-only/main.tofu",
+        ]
+    );
+    assert!(empty.is_empty());
+
+    h.reconfigure(&terraform(&h));
+    let (terraform_id, dirs) = approved("tf").await;
+    assert_ne!(terraform_id, tofu_id);
+    assert_eq!(dirs, dirs_of(&["app", "only-tf", "stack", "tofu-only"]));
+    let (files, empty) = paths("tf", "tf-1");
+    assert_eq!(
+        files,
+        [
+            "app/leaf/main.tf",
+            "only-tf/main.tf",
+            "stack/.terraform.lock.hcl",
+            "stack/both.tf",
+            "stack/calls.tf",
+            "stack/main.tf",
+        ]
+    );
+    assert_eq!(empty, ["tofu-only"]);
+    let applied = h.iac.applies.lock().unwrap().last().unwrap().clone();
+    assert_eq!(applied.binary, "terraform");
+    assert!(applied.modules["../tofu-only"].is_empty());
+    assert!(applied.modules.contains_key("../only-tf"));
+    assert!(!applied.modules.contains_key("../app/leaf"));
+    assert!(!applied.files.contains_key("calls.tofu"));
+    // one commit, read by both
+    assert_eq!(h.github.branch("demo/infra", "main"), commit);
+}

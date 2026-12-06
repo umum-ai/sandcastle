@@ -1,4 +1,5 @@
-//! Running the stack with tofu (PRD §9.2) on the local backend: one state
+//! Running the stack with tofu or terraform (PRD §9.2), the binary the
+//! request names, on the local backend: one state
 //! file per staging, the §9.1 inputs as variables, the config's `env` as the
 //! environment, and the `sandcastle` output read back; destroy with the same
 //! module and inputs, and the state's resources listed with `state list`.
@@ -21,16 +22,29 @@ pub struct Tofu {
     pub launcher: Arc<dyn Launcher>,
     /// Holds `<name>.tfstate` of each staging.
     pub state_dir: PathBuf,
-    /// Providers are downloaded once per instance. Parallel executions share
-    /// it: OpenTofu (1.10 and later; 1.13 is pinned) locks the plugin cache
-    /// directory with `flock` around `tofu init`, which its CLI configuration
-    /// documents as concurrency safe on a local filesystem. Everything else a
-    /// run writes is the staging's own: its state file and its module
-    /// directory under `work/<name>/<seq>`.
+    /// OpenTofu's providers are downloaded once per instance. Parallel
+    /// OpenTofu executions share it: OpenTofu (1.10 and later; 1.13 is
+    /// pinned) locks the plugin cache directory with `flock` around `tofu
+    /// init`, which its CLI configuration documents as concurrency safe on a
+    /// local filesystem. Terraform documents its cache as not safe for
+    /// concurrent use: each Terraform execution has its own ([`Tofu::cache`]).
+    /// Everything else a run writes is the staging's own: its state file and
+    /// its module directory under `work/<name>/<seq>`.
     pub plugin_cache: PathBuf,
 }
 
 impl Tofu {
+    /// The plugin cache of the request's runs: the shared one for `tofu`;
+    /// for `terraform` the execution's own, `<work>/plugins`.
+    pub fn cache(&self, request: &ApplyRequest) -> PathBuf {
+        match request.iac.as_str() {
+            "terraform" => request.work.join("plugins"),
+            _ => self.plugin_cache.clone(),
+        }
+    }
+
+    /// A command of the request's binary. The cache is set explicitly, over
+    /// any `TF_PLUGIN_CACHE_DIR` of the host or of the config's `env`.
     fn cmd(&self, request: &ApplyRequest, args: &[&str]) -> Cmd {
         let mut cmd = Cmd::new(&request.binary)
             .args([format!("-chdir={}", request.dir.display())])
@@ -39,7 +53,7 @@ impl Tofu {
         cmd.env.insert("TF_IN_AUTOMATION".into(), "1".into());
         cmd.env.insert(
             "TF_PLUGIN_CACHE_DIR".into(),
-            self.plugin_cache.display().to_string(),
+            self.cache(request).display().to_string(),
         );
         cmd
     }
@@ -52,11 +66,15 @@ impl Tofu {
     /// returns the state argument and the output of both.
     async fn run(&self, request: &ApplyRequest, verb: &str) -> anyhow::Result<(String, String)> {
         std::fs::create_dir_all(&self.state_dir)?;
-        std::fs::create_dir_all(&self.plugin_cache)?;
-        let inputs = &request.inputs;
+        std::fs::create_dir_all(self.cache(request))?;
+        let (iac, inputs) = (&request.iac, &request.inputs);
         let state = format!("-state={}", self.state_file(&inputs.name).display());
         let init = self.cmd(request, &["init", "-input=false", "-no-color"]);
-        let init = self.launcher.run(&init).await?.check("tofu init")?;
+        let init = self
+            .launcher
+            .run(&init)
+            .await?
+            .check(&format!("{iac} init"))?;
         let run = self
             .cmd(
                 request,
@@ -77,7 +95,7 @@ impl Tofu {
         let output = format!("{init}{}", ran.combined());
         if !ran.success() {
             return Err(ToolFailed {
-                message: format!("tofu {verb} failed"),
+                message: format!("{iac} {verb} failed"),
                 output,
             }
             .into());
@@ -95,11 +113,11 @@ fn json(map: &BTreeMap<String, String>) -> String {
 impl IacRunner for Tofu {
     async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
         let (state, output) = self.run(request, "apply").await?;
-        // `tofu output -json` prints sensitive values: its output is read
-        // here and never kept, a failure included.
+        // `output -json` prints sensitive values: its output is read here
+        // and never kept, a failure included.
         let read = self.cmd(request, &["output", "-json", "-no-color", &state]);
         let read = self.launcher.run(&read).await.and_then(|o| {
-            anyhow::ensure!(o.success(), "tofu output -json failed");
+            anyhow::ensure!(o.success(), "{} output -json failed", request.iac);
             parse_output(&o.stdout)
         });
         match read {
@@ -116,9 +134,9 @@ impl IacRunner for Tofu {
         self.run(request, "destroy").await.map(|(_, output)| output)
     }
 
-    /// `tofu state list` prints one resource address per line; it reads the
+    /// `state list` prints one resource address per line; it reads the
     /// state file alone, so it runs in the state directory, where no module is.
-    async fn state(&self, name: &str, binary: &str) -> anyhow::Result<Vec<String>> {
+    async fn state(&self, name: &str, binary: &str, iac: &str) -> anyhow::Result<Vec<String>> {
         let file = self.state_file(name);
         if !file.exists() {
             return Ok(Vec::new());
@@ -131,7 +149,11 @@ impl IacRunner for Tofu {
         ]);
         list.env.insert("TF_IN_AUTOMATION".into(), "1".into());
         list.dir = Some(self.state_dir.clone());
-        let out = self.launcher.run(&list).await?.check("tofu state list")?;
+        let out = self
+            .launcher
+            .run(&list)
+            .await?
+            .check(&format!("{iac} state list"))?;
         Ok(out
             .stdout
             .lines()
@@ -141,7 +163,8 @@ impl IacRunner for Tofu {
             .collect())
     }
 
-    /// `tofu version -json` prints `{"terraform_version": "1.13.11", ...}`.
+    /// `version -json` prints `{"terraform_version": "1.13.11", ...}` (as
+    /// tofu names it too).
     async fn version(&self, binary: &str) -> anyhow::Result<String> {
         let mut cmd = Cmd::new(binary).args(["version", "-json"]);
         cmd.env.insert("TF_IN_AUTOMATION".into(), "1".into());
@@ -174,13 +197,13 @@ impl IacRunner for Tofu {
     }
 }
 
-/// Reads the `sandcastle` output (PRD §9.1) from `tofu output -json`, which
+/// Reads the `sandcastle` output (PRD §9.1) from `output -json`, which
 /// prints every root output as `{"<name>": {"sensitive", "type", "value"}}`.
 /// An error names the field and the type it expects, never the value read:
 /// an output may be sensitive, and the error is kept in the history.
 pub fn parse_output(text: &str) -> anyhow::Result<StackOutput> {
     let outputs: Value =
-        serde_json::from_str(text).map_err(|_| anyhow!("tofu output -json printed no JSON"))?;
+        serde_json::from_str(text).map_err(|_| anyhow!("output -json printed no JSON"))?;
     let value = &outputs["sandcastle"]["value"];
     if !value.is_object() {
         bail!("the stack has no `sandcastle` output");
@@ -314,6 +337,8 @@ mod tests {
     fn request() -> ApplyRequest {
         ApplyRequest {
             binary: "/opt/tofu-a".into(),
+            iac: "tofu".into(),
+            work: "/work/demo/1/a1".into(),
             dir: "/work/stack/stack".into(),
             inputs: StackInputs {
                 name: "demo".into(),
@@ -339,7 +364,12 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let tofu = tofu(launcher.clone(), data.path());
         // No state file: nothing is listed and tofu does not run.
-        assert!(tofu.state("demo", "/opt/tofu-a").await.unwrap().is_empty());
+        assert!(
+            tofu.state("demo", "/opt/tofu-a", "tofu")
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert!(launcher.0.lock().unwrap().is_empty());
 
         tofu.destroy(&request()).await.unwrap();
@@ -348,7 +378,7 @@ mod tests {
         std::fs::write(tofu.state_dir.join("demo.tfstate.backup"), "{}").unwrap();
         std::fs::write(tofu.state_dir.join("demo-2.tfstate"), "{}").unwrap();
         assert_eq!(
-            tofu.state("demo", "/opt/tofu-a").await.unwrap(),
+            tofu.state("demo", "/opt/tofu-a", "tofu").await.unwrap(),
             ["docker_container.hello", "docker_container.web"]
         );
 
@@ -471,6 +501,82 @@ mod tests {
         assert_eq!(failed.message, "tofu init failed");
         assert!(failed.output.starts_with("EARLY-STDOUT\n"));
         assert_eq!(launcher.0.lock().unwrap().len(), 1);
+    }
+
+    /// Terraform's cache is not safe for concurrent use: two Terraform
+    /// executions' init, apply and destroy each set the cache under their
+    /// own work directory, which exists before init, over a shared
+    /// `TF_PLUGIN_CACHE_DIR` preset; OpenTofu's set the shared one.
+    #[tokio::test]
+    async fn each_terraform_execution_has_its_own_plugin_cache_and_tofu_shares_one() {
+        let launcher = Arc::new(Recorder::default());
+        let data = tempfile::tempdir().unwrap();
+        let tofu = tofu(launcher.clone(), data.path());
+        let shared = tofu.plugin_cache.display().to_string();
+        let terraform = |execution: &str| {
+            let mut request = request();
+            request.binary = "/opt/terraform".into();
+            request.iac = "terraform".into();
+            request.work = data.path().join("work/demo/1").join(execution);
+            request
+                .env
+                .insert("TF_PLUGIN_CACHE_DIR".into(), shared.clone());
+            request
+        };
+        let (a, b) = (terraform("a1"), terraform("b2"));
+        tofu.apply(&a).await.unwrap();
+        tofu.destroy(&b).await.unwrap();
+        tofu.destroy(&a).await.unwrap();
+        tofu.apply(&request()).await.unwrap();
+        let cmds = launcher.0.lock().unwrap().clone();
+        let caches: Vec<(&str, &str)> = cmds
+            .iter()
+            .map(|c| (c.args[1].as_str(), c.env["TF_PLUGIN_CACHE_DIR"].as_str()))
+            .collect();
+        let own = |r: &ApplyRequest| r.work.join("plugins").display().to_string();
+        let (a, b) = (own(&a), own(&b));
+        assert_eq!(
+            caches,
+            [
+                ("init", a.as_str()),
+                ("apply", a.as_str()),
+                ("output", a.as_str()),
+                ("init", b.as_str()),
+                ("destroy", b.as_str()),
+                ("init", a.as_str()),
+                ("destroy", a.as_str()),
+                ("init", shared.as_str()),
+                ("apply", shared.as_str()),
+                ("output", shared.as_str()),
+            ]
+        );
+        assert!(Path::new(&a).is_dir() && Path::new(&b).is_dir());
+    }
+
+    #[tokio::test]
+    async fn a_terraform_runs_messages_name_terraform() {
+        let launcher = Arc::new(Recorder(Mutex::default(), Some("init"), None));
+        let data = tempfile::tempdir().unwrap();
+        let mut request = request();
+        request.iac = "terraform".into();
+        request.work = data.path().join("work");
+        let e = tofu(launcher, data.path())
+            .apply(&request)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<ToolFailed>().unwrap().message,
+            "terraform init failed"
+        );
+        let launcher = Arc::new(Recorder(Mutex::default(), Some("destroy"), None));
+        let e = tofu(launcher, data.path())
+            .destroy(&request)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e.downcast_ref::<ToolFailed>().unwrap().message,
+            "terraform destroy failed"
+        );
     }
 
     /// A malformed field of a sensitive output: the error names the field

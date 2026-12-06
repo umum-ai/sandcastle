@@ -2085,19 +2085,34 @@ struct Closures {
 
 impl Closures {
     /// Adds the remote modules and calls of the closure of `owner` (`None`
-    /// the stack, else a service).
+    /// the stack, else a service), and every directory it reached.
     fn reach(&mut self, owner: Option<&str>, closure: &closure::Closure) {
         for r in &closure.remotes {
             let pin = closure::Pin {
                 repo: r.repo.clone(),
                 sha: r.sha.clone(),
             };
-            let files = self.remotes.files.entry(pin).or_default();
+            let files = self.remotes.files.entry(pin.clone()).or_default();
             files.extend(r.files.iter().map(|f| (f.path.clone(), f.clone())));
+            let dirs = r.directories.iter().map(|dir| closure::Place {
+                pin: Some(pin.clone()),
+                dir: dir.clone(),
+            });
+            let owner = owner.map(str::to_owned);
+            self.remotes
+                .reached
+                .extend(dirs.map(|place| (owner.clone(), place)));
         }
         let calls = closure.calls.iter().cloned();
         let owner = owner.map(str::to_owned);
         self.remotes.calls.extend(calls.map(|c| (owner.clone(), c)));
+        let own = closure.directories.iter().map(|dir| closure::Place {
+            pin: None,
+            dir: dir.clone(),
+        });
+        self.remotes
+            .reached
+            .extend(own.map(|place| (owner.clone(), place)));
     }
 }
 
@@ -2349,9 +2364,11 @@ impl Run<'_> {
             repos: &config.repos,
             checkout: Some(&fetch),
         };
+        // the files the config's binary reads, which a first apply runs
+        let reader = closure::Reader::of(config.iac.as_ref());
         let read = async {
             self.fetch(&stack.repo, &stack.sha, &root).await?;
-            closure::stack(&root, &stack.path, &config.modules(), &remotes).await
+            closure::stack(&root, &stack.path, &config.modules(), &remotes, reader).await
         };
         let closure = read.await.map_err(fail)?;
         let github = &self.c.settings.github;
@@ -2387,7 +2404,7 @@ impl Run<'_> {
             let root = self.work.join("svc").join(name);
             let read = async {
                 self.fetch(repo, sha, &root).await?;
-                closure::service(&root, module, &remotes).await
+                closure::service(&root, module, &remotes, reader).await
             };
             let closure = read
                 .await
@@ -2893,7 +2910,7 @@ impl Run<'_> {
             refs,
         };
         let env = self.config.env.clone();
-        let (files, path, modules, overrides) = bundles::layout(
+        let (files, path, modules, overrides, empty) = bundles::layout(
             &closures.entry,
             closures.stack,
             closures.modules,
@@ -2904,6 +2921,7 @@ impl Run<'_> {
             path,
             modules,
             overrides,
+            empty,
             inputs,
             env,
             iac: resolved.iac.clone(),
@@ -2940,6 +2958,8 @@ impl Run<'_> {
         }
         Ok(ApplyRequest {
             binary: binary.display().to_string(),
+            iac: bundle.iac.binary.clone(),
+            work: self.work.clone(),
             dir: bundle.materialise(&self.work.join("stack"))?,
             inputs,
             env: bundle.env.clone(),
@@ -3198,11 +3218,12 @@ impl Run<'_> {
         // the state still holds resources. A staging with no bundle never
         // ran an apply (each is referenced before it runs), so it has no
         // state: nothing is resolved or run for it.
-        let mut binary: Option<String> = None;
+        // (the executable, which binary it is)
+        let mut binary: Option<(String, String)> = None;
         let (mut output, mut attempt, mut kept) = (None, None, None);
         for digest in journal.bundles.iter().rev() {
-            if let Some(b) = &binary
-                && iac.state(name, b).await?.is_empty()
+            if let Some((b, which)) = &binary
+                && iac.state(name, b, which).await?.is_empty()
             {
                 break;
             }
@@ -3211,8 +3232,9 @@ impl Run<'_> {
             let resolved = self.step("iac", None, self.exact(digest, &bundle));
             let resolved = resolved.await.map_err(AtStep)?;
             let b = resolved.path.display().to_string();
-            let empty = binary.is_none() && iac.state(name, &b).await?.is_empty();
-            binary = Some(b);
+            let which = bundle.iac.binary.clone();
+            let empty = binary.is_none() && iac.state(name, &b, &which).await?.is_empty();
+            binary = Some((b, which));
             if empty {
                 break;
             }
@@ -3239,7 +3261,7 @@ impl Run<'_> {
         }
         let mut remains = Vec::new();
         let state = match &binary {
-            Some(binary) => iac.state(name, binary).await?,
+            Some((binary, which)) => iac.state(name, binary, which).await?,
             None => Vec::new(),
         };
         if !state.is_empty() {

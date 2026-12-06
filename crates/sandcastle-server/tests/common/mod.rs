@@ -421,7 +421,8 @@ pub fn stack_closure(github: &FakeGitHub, config: &Config, sha: &str) -> Closure
         checkout: Some(&trees),
     };
     let modules = config.modules();
-    let read = closure::stack(dir.path(), &config.stack.path, &modules, &remotes);
+    let reader = closure::Reader::of(config.iac.as_ref());
+    let read = closure::stack(dir.path(), &config.stack.path, &modules, &remotes, reader);
     blocking(read).unwrap()
 }
 
@@ -438,7 +439,8 @@ pub fn service_closure(github: &FakeGitHub, config: &Config, svc: &str, sha: &st
         repos: &config.repos,
         checkout: Some(&trees),
     };
-    blocking(closure::service(dir.path(), module, &remotes)).unwrap()
+    let reader = closure::Reader::of(config.iac.as_ref());
+    blocking(closure::service(dir.path(), module, &remotes, reader)).unwrap()
 }
 
 /// The digest of the stack component of the commit `sha`, as the trust
@@ -1215,15 +1217,21 @@ pub fn relative(from: &Path, to: &Path) -> String {
 }
 
 /// The effective `source` of each `module` block of a directory's
-/// configuration files `found` (by path in it), as OpenTofu merges them: a
-/// `.tf` (`.tf.json`) beside a `.tofu` (`.tofu.json`) of the same name and
-/// hidden files skipped, the primary files' blocks first, then the override
-/// files (`override.*`, `*_override.*`) in the order of their names, a
-/// `source` of a block there replacing the block's, the last winning.
+/// configuration files `found` (by path in it), as the executable `binary`
+/// (`tofu`, `terraform`) merges them: OpenTofu skips a `.tf` (`.tf.json`)
+/// beside a `.tofu` (`.tofu.json`) of the same name, Terraform reads no
+/// `.tofu` file; hidden files skipped, the primary files' blocks first, then
+/// the override files (`override.*`, `*_override.*`) in the order of their
+/// names, a `source` of a block there replacing the block's, the last
+/// winning.
 fn effective_sources(
     found: &BTreeMap<String, Vec<u8>>,
+    binary: &str,
 ) -> anyhow::Result<BTreeMap<String, String>> {
-    let extensions = [".tofu.json", ".tf.json", ".tofu", ".tf"];
+    let extensions: &[&str] = match binary {
+        "terraform" => &[".tf.json", ".tf"],
+        _ => &[".tofu.json", ".tf.json", ".tofu", ".tf"],
+    };
     let configuration = |name: &String| -> Option<(String, String)> {
         let ext = extensions.iter().find(|e| name.ends_with(*e))?;
         let tofu = format!(
@@ -1244,7 +1252,7 @@ fn effective_sources(
         let text = String::from_utf8_lossy(&found[name]);
         let invalid = |e: &dyn std::fmt::Display| {
             tool_failed(
-                "tofu init failed",
+                &format!("{binary} init failed"),
                 format!("Error: Invalid configuration in {name}: {e}\n"),
             )
         };
@@ -2132,6 +2140,9 @@ impl FakeDocker {
 #[derive(Debug, Clone)]
 pub struct Applied {
     pub request: ApplyRequest,
+    /// The binary the executable run is (`tofu`, `terraform`), as its first
+    /// line says.
+    pub binary: String,
     pub module: String,
     pub files: BTreeMap<String, (Vec<u8>, bool)>,
     /// The files of each local module the stack calls, transitively, as
@@ -2169,7 +2180,9 @@ pub struct Applied {
 ///
 /// The executables: each run names the one it runs (`binary`, a path), as a
 /// launcher runs it; an executable is a file whose first line is `tofu
-/// <version>` ([`exe`]), the version it reports, and a path with no such
+/// <version>` ([`exe`]) or `terraform <version>` ([`exe_of`]), the binary it
+/// is (whose files its runs read) and the version it reports, and a path
+/// with no such
 /// file fails to start, as a missing file does. `invoked` records every
 /// executable run, in order (a state listing runs only where a state file
 /// exists, as `tofu state list` is skipped then).
@@ -2196,7 +2209,13 @@ pub struct FakeIac {
 /// The bytes of a fake `tofu` executable that reports `version`; `build`
 /// tells builds of one version apart.
 pub fn exe(version: &str, build: &str) -> Vec<u8> {
-    format!("tofu {version}\n{build}\n").into_bytes()
+    exe_of("tofu", version, build)
+}
+
+/// The bytes of a fake executable of `binary` (`tofu`, `terraform`) that
+/// reports `<binary> <version>`.
+pub fn exe_of(binary: &str, version: &str, build: &str) -> Vec<u8> {
+    format!("{binary} {version}\n{build}\n").into_bytes()
 }
 
 /// The release source of IaC binaries: its answer to each URL fetched (none:
@@ -2216,8 +2235,21 @@ impl FakeReleases {
     /// archive holding `exe`, and the release's SHA256SUMS listing `listed`
     /// for it (`None`: the archive's own SHA-256). The archive's URL.
     pub fn publish(&self, source: &str, version: &str, exe: &[u8], listed: Option<&str>) -> String {
-        let (url, sums, file) = binaries::urls(source, version, "linux_amd64");
-        let archive = binaries::zip(&[("LICENSE", b"MPL-2.0"), ("tofu", exe)]);
+        self.publish_of("tofu", source, version, exe, listed)
+    }
+
+    /// The same for `binary`, laid out as its publisher lays it out
+    /// ([`binaries::urls`]), the archive holding `exe` as `binary`.
+    pub fn publish_of(
+        &self,
+        binary: &str,
+        source: &str,
+        version: &str,
+        exe: &[u8],
+        listed: Option<&str>,
+    ) -> String {
+        let (url, sums, file) = binaries::urls(binary, source, version, "linux_amd64");
+        let archive = binaries::zip(&[("LICENSE", b"MPL-2.0"), (binary, exe)]);
         let sum = listed.map_or_else(|| binaries::sha256(&archive), str::to_owned);
         let mut files = self.files.lock().unwrap();
         files.insert(sums, format!("{sum}  {file}\n").into_bytes());
@@ -2274,10 +2306,11 @@ impl FakeIac {
     }
 
     fn init(&self, applied: &Applied) -> anyhow::Result<()> {
+        let failed = format!("{} init failed", applied.binary);
         let invalid = self.invalid.lock().unwrap().clone();
         if let Some(sha) = invalid.filter(|sha| applied.module.contains(sha.as_str())) {
             return Err(tool_failed(
-                "tofu init failed",
+                &failed,
                 format!(
                     "Initializing the backend...\nError: Invalid block definition in main.tf ({sha})\n"
                 ),
@@ -2285,14 +2318,14 @@ impl FakeIac {
         }
         match self.init.lock().unwrap().clone() {
             Some(message) => Err(tool_failed(
-                "tofu init failed",
+                &failed,
                 format!("Initializing provider plugins...\n{message}\n"),
             )),
             None => Ok(()),
         }
     }
 
-    fn saw(request: &ApplyRequest) -> anyhow::Result<Applied> {
+    fn saw(request: &ApplyRequest, binary: &str) -> anyhow::Result<Applied> {
         use std::os::unix::fs::PermissionsExt;
         let mut files = BTreeMap::new();
         for entry in std::fs::read_dir(&request.dir)? {
@@ -2304,8 +2337,8 @@ impl FakeIac {
             let name = entry.file_name().into_string().unwrap();
             files.insert(name, (std::fs::read(entry.path())?, exec));
         }
-        // `tofu init` loads each module a local source names, relative to
-        // the calling module's directory as links resolve it (tofu
+        // `init` loads each module a local source names, relative to the
+        // calling module's directory as links resolve it (the binary
         // evaluates a module directory's links first); one not there fails
         // it.
         let mut modules = BTreeMap::new();
@@ -2314,7 +2347,7 @@ impl FakeIac {
         while let Some(dir) = todo.pop() {
             let unreadable = |e: &dyn std::fmt::Display| {
                 tool_failed(
-                    "tofu init failed",
+                    &format!("{binary} init failed"),
                     format!(
                         "Error: Unreadable module directory\n\nThe directory {dir} does not exist or cannot be read: {e}\n"
                     ),
@@ -2327,16 +2360,16 @@ impl FakeIac {
                 .map_err(|e| unreadable(&e))?;
             let found = self::files(&real).map_err(|e| unreadable(&e))?;
             let at = relative(&root, &real);
-            for (label, source) in effective_sources(&found)? {
+            for (label, source) in effective_sources(&found, binary)? {
                 if source.starts_with("./") || source.starts_with("../") {
                     let called = lexical(&format!("{at}/{source}"));
                     if !modules.contains_key(&called) && !todo.contains(&called) {
                         todo.push(called);
                     }
                 } else {
-                    // tofu init downloads any other source: the run has no network
+                    // init downloads any other source: the run has no network
                     return Err(tool_failed(
-                        "tofu init failed",
+                        &format!("{binary} init failed"),
                         format!(
                             "Initializing modules...\n\nError: Failed to download module\n\nCould not download module \"{label}\" source code from \"{source}\": dial tcp: lookup github.com: no such host\n"
                         ),
@@ -2357,6 +2390,7 @@ impl FakeIac {
         }
         Ok(Applied {
             request: request.clone(),
+            binary: binary.into(),
             module: std::fs::read_to_string(request.dir.join("main.tf"))?,
             files,
             modules,
@@ -2365,7 +2399,7 @@ impl FakeIac {
     }
 
     /// Each file the root module reads with `file("<path>")`, relative to
-    /// the directory tofu runs in (the request's), as tofu evaluates it:
+    /// the directory the binary runs in (the request's), as it evaluates it:
     /// one that is not there fails the run.
     fn reads(applied: &Applied) -> anyhow::Result<()> {
         for (name, (text, _)) in &applied.files {
@@ -2377,7 +2411,7 @@ impl FakeIac {
             {
                 if !applied.request.dir.join(path).is_file() {
                     return Err(tool_failed(
-                        "tofu apply failed",
+                        &format!("{} apply failed", applied.binary),
                         format!(
                             "Error: Invalid function argument\n\n  on {name}:\n\nInvalid value for \"path\" parameter: no file exists at \"{path}\"; this function works only with files that are distributed as part of the configuration source code, so if this file will be created by a resource in this configuration you must instead obtain this result from an attribute of that resource.\n"
                         ),
@@ -2388,15 +2422,30 @@ impl FakeIac {
         Ok(())
     }
 
+    /// Which binary the request's executable is, as its first line says
+    /// (`tofu` when it says none): what its messages name.
+    fn which(request: &ApplyRequest) -> String {
+        let text = std::fs::read_to_string(&request.binary).unwrap_or_default();
+        let first = text.split(' ').next().unwrap_or_default();
+        match first {
+            "terraform" => "terraform".into(),
+            _ => "tofu".into(),
+        }
+    }
+
     /// Starts the executable `binary`, as a launcher does: recorded, and an
-    /// error when the machine has none of that name. Returns its version.
-    fn invoke(&self, binary: &str) -> anyhow::Result<String> {
+    /// error when the machine has none of that name. Returns which binary it
+    /// is (`tofu`, `terraform`) and its version.
+    fn invoke(&self, binary: &str) -> anyhow::Result<(String, String)> {
         self.invoked.lock().unwrap().push(binary.into());
         let text = std::fs::read_to_string(binary).unwrap_or_default();
-        let version = text.lines().next().and_then(|l| l.strip_prefix("tofu "));
-        version.map(str::to_owned).ok_or_else(|| {
-            anyhow::anyhow!("spawning {binary}: No such file or directory (os error 2)")
-        })
+        let first = text.lines().next().and_then(|l| l.split_once(' '));
+        let found = first.filter(|(which, _)| ["tofu", "terraform"].contains(which));
+        found
+            .map(|(which, version)| (which.to_owned(), version.to_owned()))
+            .ok_or_else(|| {
+                anyhow::anyhow!("spawning {binary}: No such file or directory (os error 2)")
+            })
     }
 
     /// The addresses the state of `name` holds, one per line of its file.
@@ -2421,10 +2470,11 @@ impl FakeIac {
         lock
     }
 
-    fn acquire(&self, name: &str, holder: &str) -> anyhow::Result<()> {
+    fn acquire(&self, request: &ApplyRequest, holder: &str) -> anyhow::Result<()> {
+        let name = &request.inputs.name;
         if let Some(lock) = self.locks.lock().unwrap().get(name) {
             return Err(tool_failed(
-                "tofu apply failed",
+                &format!("{} apply failed", Self::which(request)),
                 format!(
                     "Error: Error acquiring the state lock\n\nLock Info:\n  ID:        {}\n  Who:       {}\n",
                     lock.id, lock.holder
@@ -2446,12 +2496,12 @@ impl FakeIac {
         request: &ApplyRequest,
     ) -> anyhow::Result<Logged<StackOutput>> {
         self.gates.pass("apply", &request.inputs.name).await;
-        self.invoke(&request.binary)?;
-        let saw = Self::saw(request)?;
+        let (binary, _) = self.invoke(&request.binary)?;
+        let saw = Self::saw(request, &binary)?;
         self.applies.lock().unwrap().push(saw.clone());
         self.init(&saw)?;
         Self::reads(&saw)?;
-        self.acquire(&request.inputs.name, holder)?;
+        self.acquire(request, holder)?;
         let applied = self.locked_apply(request).await;
         self.unlock(&request.inputs.name);
         applied
@@ -2478,7 +2528,10 @@ impl FakeIac {
                 log.push_str(&format!(
                     "Error: Unable to create container: Error response from daemon: Conflict. The container name \"/{container}\" is already in use\n"
                 ));
-                return Err(tool_failed("tofu apply failed", log));
+                return Err(tool_failed(
+                    &format!("{} apply failed", Self::which(request)),
+                    log,
+                ));
             }
             // An asset service runs a static server of its uploaded files,
             // which answers its page.
@@ -2499,14 +2552,20 @@ impl FakeIac {
                 log.push_str(&format!(
                     "Error: Unable to create container: No such image: {image}\n"
                 ));
-                return Err(tool_failed("tofu apply failed", log));
+                return Err(tool_failed(
+                    &format!("{} apply failed", Self::which(request)),
+                    log,
+                ));
             };
             add(&mut state, address)?;
             // The apply runs on: an execution killed now is killed mid-apply.
             tokio::task::yield_now().await;
             if let Some(message) = self.fail.lock().unwrap().clone() {
                 log.push_str(&format!("{message}\n"));
-                return Err(tool_failed("tofu apply failed", log));
+                return Err(tool_failed(
+                    &format!("{} apply failed", Self::which(request)),
+                    log,
+                ));
             }
             output.probes.push(Probe {
                 url: format!("{url}/"),
@@ -2532,11 +2591,11 @@ impl FakeIac {
     /// The destroy, run by the execution `holder`.
     async fn destroy_as(&self, holder: &str, request: &ApplyRequest) -> anyhow::Result<String> {
         self.gates.pass("destroy", &request.inputs.name).await;
-        self.invoke(&request.binary)?;
-        let saw = Self::saw(request)?;
+        let (binary, _) = self.invoke(&request.binary)?;
+        let saw = Self::saw(request, &binary)?;
         self.destroys.lock().unwrap().push(saw.clone());
         self.init(&saw)?;
-        self.acquire(&request.inputs.name, holder)?;
+        self.acquire(request, holder)?;
         let destroyed = self.locked_destroy(request).await;
         self.unlock(&request.inputs.name);
         destroyed
@@ -2554,7 +2613,10 @@ impl FakeIac {
         self.write_state(&request.inputs.name, &left)?;
         if let Some(message) = self.destroy_fails.lock().unwrap().clone() {
             log.push_str(&format!("{message}\n"));
-            return Err(tool_failed("tofu destroy failed", log));
+            return Err(tool_failed(
+                &format!("{} destroy failed", Self::which(request)),
+                log,
+            ));
         }
         log.push_str("Destroy complete!\n");
         Ok(log)
@@ -2598,7 +2660,7 @@ impl IacRunner for IacAs {
         self.iac.destroy_as(&self.holder, request).await
     }
 
-    async fn state(&self, name: &str, binary: &str) -> anyhow::Result<Vec<String>> {
+    async fn state(&self, name: &str, binary: &str, _: &str) -> anyhow::Result<Vec<String>> {
         if self.iac.file(name).exists() {
             self.iac.invoke(binary)?;
         }
@@ -2606,7 +2668,7 @@ impl IacRunner for IacAs {
     }
 
     async fn version(&self, binary: &str) -> anyhow::Result<String> {
-        self.iac.invoke(binary)
+        self.iac.invoke(binary).map(|(_, version)| version)
     }
 
     async fn remove_state(&self, name: &str) -> anyhow::Result<()> {
@@ -3056,6 +3118,7 @@ impl Harness {
             binaries: Arc::new(Binaries {
                 dir: self.data.path().join("iac"),
                 source: self.settings.iac_releases.clone(),
+                terraform_source: self.settings.terraform_releases.clone(),
                 platform: "linux_amd64".into(),
                 shipped: Some(self.shipped()),
                 fetch: self.releases.clone(),

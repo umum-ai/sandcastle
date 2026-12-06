@@ -2,9 +2,13 @@
 //! shipped `tofu`, a binary kept in the instance's data, or one downloaded
 //! from the release source, verified, then kept.
 //!
-//! - A download is verified as an archive against the SHA-256 its release
-//!   publishes in `tofu_<version>_SHA256SUMS`; only then is the executable
-//!   taken out of the zip and kept.
+//! - A download comes from the binary's release source, laid out as its
+//!   publisher lays it out ([`urls`]): OpenTofu's `iac_releases`, HashiCorp's
+//!   `terraform_releases`. It is verified as an archive against the SHA-256
+//!   its release publishes in `<binary>_<version>_SHA256SUMS`; only then is
+//!   the executable taken out of the zip and kept.
+//! - The shipped `tofu` stands in only for `tofu`: a Terraform release is
+//!   always kept or downloaded, whatever version the shipped `tofu` reports.
 //! - A binary's checksum (in a bundle, in a reuse event) is the SHA-256 of
 //!   the executable that runs. A kept one lives at
 //!   `<dir>/<binary>/<version>/<checksum>`, written under another name and
@@ -39,15 +43,22 @@ use crate::{
 /// OpenTofu's official releases: `<source>/v<version>/<file>`.
 pub const OFFICIAL: &str = "https://github.com/opentofu/opentofu/releases/download";
 
+/// HashiCorp's releases of Terraform: `<source>/<version>/<file>`.
+pub const TERRAFORM_OFFICIAL: &str = "https://releases.hashicorp.com/terraform";
+
 /// How long one fetch of the release source may go without its answer.
 pub const FETCH_BOUND: Duration = Duration::from_secs(120);
 
 pub struct Binaries {
     /// Where kept binaries live (`<data>/iac` on the local adapter).
     pub dir: PathBuf,
-    /// The release source (an instance setting; [`OFFICIAL`] by default).
+    /// OpenTofu's release source (the instance setting `iac_releases`;
+    /// [`OFFICIAL`] by default).
     pub source: String,
-    /// `<os>_<arch>` as OpenTofu's archives name it ([`platform`]).
+    /// Terraform's release source (the instance setting
+    /// `terraform_releases`; [`TERRAFORM_OFFICIAL`] by default).
+    pub terraform_source: String,
+    /// `<os>_<arch>` as both publishers' archives name it ([`platform`]).
     pub platform: String,
     /// The shipped `tofu`: the one the instance finds; `None` when it finds
     /// none.
@@ -81,7 +92,7 @@ pub struct Resolved {
 impl Binaries {
     /// The binary the config's `iac` names, for a new apply: the shipped
     /// `tofu` when there is no `iac` or it names `tofu` at the version the
-    /// shipped one reports (asking it is the only command run before the
+    /// shipped one reports (never for `terraform`) (asking it is the only command run before the
     /// binary is verified); else a kept one; else downloaded.
     pub async fn configured(
         &self,
@@ -92,7 +103,7 @@ impl Binaries {
             (i.binary.as_str(), Some(i.version.as_str()))
         });
         supported(binary)?;
-        if let Some(shipped) = &self.shipped {
+        if let Some(shipped) = self.shipped.as_ref().filter(|_| binary == "tofu") {
             let at = shipped.display().to_string();
             let reported = runner
                 .version(&at)
@@ -129,8 +140,8 @@ impl Binaries {
         self.download(binary, version, None).await
     }
 
-    /// Exactly the binary a bundle (`digest`) recorded: the shipped `tofu`
-    /// when its bytes hash to the bundle's checksum; else the kept one of
+    /// Exactly the binary a bundle (`digest`) recorded: the shipped `tofu`,
+    /// for a bundle of `tofu`, when its bytes hash to the bundle's checksum; else the kept one of
     /// that checksum; else its version downloaded, whose executable must
     /// hash to it.
     pub async fn exact(&self, digest: &str, iac: &IacBinary) -> anyhow::Result<Resolved> {
@@ -140,7 +151,7 @@ impl Binaries {
             checksum,
         } = iac;
         supported(binary)?;
-        if let Some(shipped) = &self.shipped
+        if let Some(shipped) = self.shipped.as_ref().filter(|_| binary == "tofu")
             && sha256_file(shipped).ok().as_ref() == Some(checksum)
         {
             return Ok(Resolved {
@@ -194,7 +205,11 @@ impl Binaries {
         version: &str,
         bundle: Option<(&str, &str)>,
     ) -> anyhow::Result<Resolved> {
-        let (url, sums_url, file) = urls(&self.source, version, &self.platform);
+        let source = match binary {
+            "terraform" => &self.terraform_source,
+            _ => &self.source,
+        };
+        let (url, sums_url, file) = urls(binary, source, version, &self.platform);
         let sums = self.get(binary, version, &sums_url).await?;
         let published = published(&String::from_utf8_lossy(&sums), &file).with_context(|| {
             format!("{binary} {version}: {sums_url} lists no SHA-256 of {file}")
@@ -243,13 +258,12 @@ impl Binaries {
 
 fn supported(binary: &str) -> anyhow::Result<()> {
     match binary {
-        "tofu" => Ok(()),
-        "terraform" => bail!("Terraform is not supported yet: this instance runs only tofu"),
+        "tofu" | "terraform" => Ok(()),
         other => bail!("{other} is not an IaC binary Sandcastle runs"),
     }
 }
 
-/// `<os>_<arch>` of this host as OpenTofu's archives name it.
+/// `<os>_<arch>` of this host as OpenTofu's and HashiCorp's archives name it.
 pub fn platform() -> String {
     let os = match std::env::consts::OS {
         "macos" => "darwin",
@@ -264,13 +278,19 @@ pub fn platform() -> String {
 }
 
 /// The archive's URL, its release's `SHA256SUMS` URL and the archive's file
-/// name, as OpenTofu publishes them.
-pub fn urls(source: &str, version: &str, platform: &str) -> (String, String, String) {
-    let base = format!("{}/v{version}", source.trim_end_matches('/'));
-    let file = format!("tofu_{version}_{platform}.zip");
+/// name of `binary` under `source`, as its publisher lays them out:
+/// OpenTofu's under `v<version>/`, HashiCorp's (`terraform`) under
+/// `<version>/`.
+pub fn urls(binary: &str, source: &str, version: &str, platform: &str) -> (String, String, String) {
+    let tag = match binary {
+        "terraform" => version.to_owned(),
+        _ => format!("v{version}"),
+    };
+    let base = format!("{}/{tag}", source.trim_end_matches('/'));
+    let file = format!("{binary}_{version}_{platform}.zip");
     (
         format!("{base}/{file}"),
-        format!("{base}/tofu_{version}_SHA256SUMS"),
+        format!("{base}/{binary}_{version}_SHA256SUMS"),
         file,
     )
 }
@@ -436,6 +456,7 @@ mod tests {
     };
 
     const SOURCE: &str = "https://releases.test/download";
+    const TERRAFORM_SOURCE: &str = "https://hashicorp.test/terraform";
     const EXE: &[u8] = b"#!/bin/sh\necho tofu 1.12.0\n";
 
     /// The release source: an answer per URL (none: a 404), each held
@@ -464,7 +485,7 @@ mod tests {
     /// SHA256SUMS lists `listed` for it (`None`: the archive's own).
     fn release(exe: &[u8], listed: Option<&str>) -> Source {
         let archive = zip(&[("LICENSE", b"MPL"), ("tofu", exe)]);
-        let (url, sums, file) = urls(SOURCE, "1.12.0", "linux_amd64");
+        let (url, sums, file) = urls("tofu", SOURCE, "1.12.0", "linux_amd64");
         let sum = listed.map_or_else(|| sha256(&archive), str::to_owned);
         let text = format!(
             "{}  tofu_1.12.0_darwin_arm64.zip\n{sum}  {file}\n",
@@ -482,6 +503,7 @@ mod tests {
         Binaries {
             dir: dir.join("iac"),
             source: SOURCE.into(),
+            terraform_source: TERRAFORM_SOURCE.into(),
             platform: "linux_amd64".into(),
             shipped: None,
             fetch: source,
@@ -500,7 +522,7 @@ mod tests {
         async fn destroy(&self, _: &ApplyRequest) -> anyhow::Result<String> {
             unreachable!()
         }
-        async fn state(&self, _: &str, _: &str) -> anyhow::Result<Vec<String>> {
+        async fn state(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Vec<String>> {
             unreachable!()
         }
         async fn version(&self, _: &str) -> anyhow::Result<String> {
@@ -542,12 +564,17 @@ mod tests {
             ("linux_arm64", "tofu_1.12.0_linux_arm64.zip"),
             ("darwin_arm64", "tofu_1.12.0_darwin_arm64.zip"),
         ] {
-            let (url, sums, name) = urls(OFFICIAL, "1.12.0", platform);
+            let (url, sums, name) = urls("tofu", OFFICIAL, "1.12.0", platform);
             assert_eq!(url, format!("{official}/{file}"));
             assert_eq!(sums, format!("{official}/tofu_1.12.0_SHA256SUMS"));
             assert_eq!(name, file);
         }
-        let (url, ..) = urls("http://127.0.0.1:9/releases/", "1.10.0-rc1", "linux_amd64");
+        let (url, ..) = urls(
+            "tofu",
+            "http://127.0.0.1:9/releases/",
+            "1.10.0-rc1",
+            "linux_amd64",
+        );
         assert_eq!(
             url,
             "http://127.0.0.1:9/releases/v1.10.0-rc1/tofu_1.10.0-rc1_linux_amd64.zip"
@@ -555,6 +582,63 @@ mod tests {
         assert!(
             ["linux_amd64", "linux_arm64", "darwin_arm64", "darwin_amd64"]
                 .contains(&platform().as_str())
+        );
+    }
+
+    #[test]
+    fn terraforms_urls_are_those_of_hashicorps_releases() {
+        let official = "https://releases.hashicorp.com/terraform/1.17.3";
+        for platform in ["linux_amd64", "linux_arm64", "darwin_arm64"] {
+            let (url, sums, name) = urls("terraform", TERRAFORM_OFFICIAL, "1.17.3", platform);
+            let file = format!("terraform_1.17.3_{platform}.zip");
+            assert_eq!(url, format!("{official}/{file}"));
+            assert_eq!(sums, format!("{official}/terraform_1.17.3_SHA256SUMS"));
+            assert_eq!(name, file);
+        }
+    }
+
+    /// Terraform comes from its own source, laid out as HashiCorp's, and
+    /// the shipped `tofu` is never asked for it, even at its version.
+    #[tokio::test]
+    async fn terraform_is_downloaded_from_its_source_and_never_the_shipped_tofu() {
+        const TF: &[u8] = b"#!/bin/sh\necho terraform 1.13.11\n";
+        let data = tempfile::tempdir().unwrap();
+        let archive = zip(&[("LICENSE", b"BUSL"), ("terraform", TF)]);
+        let (url, sums, file) = urls("terraform", TERRAFORM_SOURCE, "1.13.11", "linux_amd64");
+        let text = format!("{}  {file}\n", sha256(&archive));
+        let source = Arc::new(Source {
+            answers: BTreeMap::from([(url.clone(), archive), (sums, text.into_bytes())]),
+            held: watch::Sender::new(false),
+            asked: Mutex::default(),
+            fetches: watch::Sender::new(0),
+        });
+        let shipped = data.path().join("tofu");
+        std::fs::write(&shipped, EXE).unwrap();
+        let binaries = Binaries {
+            shipped: Some(shipped),
+            ..binaries(data.path(), source.clone())
+        };
+        let iac = Iac {
+            binary: "terraform".into(),
+            version: "1.13.11".into(),
+        };
+        // NoRunner: asking the shipped tofu its version would panic
+        let got = binaries.configured(Some(&iac), &NoRunner).await.unwrap();
+        assert!(matches!(&got.got, Got::Downloaded { url: u, .. } if *u == url));
+        assert_eq!(got.iac.binary, "terraform");
+        assert_eq!(
+            got.path,
+            data.path().join("iac/terraform/1.13.11").join(sha256(TF))
+        );
+        let again = binaries.exact("d1", &got.iac).await.unwrap();
+        assert_eq!((again.got, again.path), (Got::Kept, got.path));
+        assert!(
+            source
+                .asked
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|u| u.starts_with(TERRAFORM_SOURCE))
         );
     }
 
@@ -601,7 +685,7 @@ mod tests {
             .configured(Some(&tofu("1.12.0")), &NoRunner)
             .await
             .unwrap();
-        let (url, ..) = urls(SOURCE, "1.12.0", "linux_amd64");
+        let (url, ..) = urls("tofu", SOURCE, "1.12.0", "linux_amd64");
         let published = sha256(&source.answers[&url]);
         assert_eq!(got.got, Got::Downloaded { url, published });
         assert_eq!(got.iac.checksum, sha256(EXE));
@@ -627,7 +711,7 @@ mod tests {
             .configured(Some(&tofu("1.12.0")), &NoRunner)
             .await
             .unwrap_err();
-        let (url, ..) = urls(SOURCE, "1.12.0", "linux_amd64");
+        let (url, ..) = urls("tofu", SOURCE, "1.12.0", "linux_amd64");
         let received = sha256(&mismatched.answers[&url]);
         assert_eq!(
             format!("{e:#}"),
@@ -640,7 +724,7 @@ mod tests {
             .configured(Some(&tofu("9.9.9")), &NoRunner)
             .await
             .unwrap_err();
-        let (_, sums, _) = urls(SOURCE, "9.9.9", "linux_amd64");
+        let (_, sums, _) = urls("tofu", SOURCE, "9.9.9", "linux_amd64");
         assert!(
             format!("{missing:#}").starts_with(&format!("tofu 9.9.9: downloading {sums} failed: ")),
             "{missing:#}"

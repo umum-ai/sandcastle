@@ -271,6 +271,12 @@ pub struct ApplyRequest {
     /// The IaC executable to run: the config's at apply, the bundle's at
     /// destroy and replay.
     pub binary: String,
+    /// Which binary that executable is (`tofu`, `terraform`), as the
+    /// bundle records it: what messages name and how its run is set up.
+    pub iac: String,
+    /// The execution's own work directory: nothing another execution
+    /// writes is under it.
+    pub work: PathBuf,
     /// The stack's root module, materialised from its bundle.
     pub dir: PathBuf,
     pub inputs: StackInputs,
@@ -314,8 +320,9 @@ pub trait IacRunner: Send + Sync {
     /// returns the IaC run's output.
     async fn destroy(&self, request: &ApplyRequest) -> Result<String>;
     /// The resource addresses the staging's state still holds (none when it
-    /// has no state), as the executable `binary` lists them.
-    async fn state(&self, name: &str, binary: &str) -> Result<Vec<String>>;
+    /// has no state), as the executable `binary`, of the binary `iac`
+    /// (`tofu`, `terraform`), lists them.
+    async fn state(&self, name: &str, binary: &str, iac: &str) -> Result<Vec<String>>;
     /// The version the executable `binary` reports; an error when it cannot
     /// run.
     async fn version(&self, binary: &str) -> Result<String>;

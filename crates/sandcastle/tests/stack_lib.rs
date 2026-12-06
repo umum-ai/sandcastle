@@ -2764,7 +2764,8 @@ fn the_tampered_sources_archives_do_not_match_the_checksums_it_serves() {
 
     let sums = String::from_utf8(tampered("1.11.14", "tofu_1.11.14_SHA256SUMS").unwrap()).unwrap();
     for platform in ["linux_amd64", "linux_arm64", "darwin_arm64"] {
-        let (_, _, file) = binaries::urls("http://gh/tampered-releases", "1.11.14", platform);
+        let (_, _, file) =
+            binaries::urls("tofu", "http://gh/tampered-releases", "1.11.14", platform);
         let published = binaries::published(&sums, &file).unwrap();
         let served = tampered("1.11.14", &file).unwrap();
         assert_ne!(binaries::sha256(&served), published, "{platform}");
