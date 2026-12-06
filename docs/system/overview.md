@@ -40,8 +40,8 @@ stagings.
 
 - **access token**: Sandcastle's own signed JWT of one hour, the only
   credential of `/mcp` and `/v1` ([auth](../auth.md#access-tokens)).
-- **`allow`**: the config's list of accounts that may get and use tokens,
-  checked at issue and on every call.
+- **`allow`**: the config's list of accounts that may run staging
+  operations, checked on every call; approvers get tokens without it.
 - **approval**: the act of an approver over REST or the CLI that records trust
   of every component of a pending manifest and restarts the stagings waiting
   on it; its **id** is 16 hex of the SHA-256 of that manifest
@@ -64,14 +64,12 @@ stagings.
 - **component**: a unit of infrastructure code that is trusted as a whole: the
   stack (role `stack`) or a service's module (role `service`), with its
   closure and digest ([trust](../trust.md)).
-- **config**: the adopter's configuration (PRD §12: `allow`, `limits`,
-  `repos`, `env`, `iac`, `stack`, `services`), one file in the control
-  repository, in effect only once approved as `config/current`; its **id** is
-  the first 16 hex of SHA-256 over the file's bytes.
-- **config approval** (`approve-config`): an approver's act over REST or the
-  CLI that makes the pending config current; refused when it has problems.
+- **config**: the adopter's configuration (PRD §12), one file in the
+  control repository, in effect only once approved; it has an **id**.
+- **config approval** (`approve-config`): an approver's act that makes the
+  pending config the current one.
 - **control repository**: the repository, named in the instance settings,
-  whose default branch holds the config file.
+  that holds the config file.
 - **execution**: one run of `sandcastle converge` for a staging, the holder of
   its lease ([architecture](../architecture.md#the-path-of-a-request)).
 - **fake GitHub**: the stand's stand-in for GitHub and the GitHub App, serving
@@ -86,9 +84,7 @@ stagings.
 - **instance**: one installed Sandcastle, known by its public URL, the issuer
   and audience of its tokens.
 - **instance settings**: the instance's own install-time file, local to
-  `serve`: its Store and data, public URL, GitHub and the App, OAuth clients,
-  the control repository and the config's path in it (approvers stay in
-  `SANDCASTLE_APPROVERS`).
+  `serve`, `reconcile` and `converge`.
 - **journal**: a staging's record in the Store of its seqs, its lease and the
   bundles it references ([architecture](../architecture.md#the-path-of-a-request)).
 - **lease**: the journal's record of the one execution a staging has at a
@@ -101,8 +97,8 @@ stagings.
 - **owed**, **eligible**, **unresolved**: digests whose stored bytes wait to be
   reclaimed, those with data stored and no link, and those whose links could
   not be read ([reclaim](../reclaim.md)).
-- **pending config**: the control repository's config file when its content
-  differs from the current config, found by a reconciler pass.
+- **pending config**: the control repository's config when it differs from
+  the current one.
 - **receipt**: `receipts/<request-id>`, one per create or destroy, holding the
   answer a retry with the same request id gets again; it records the
   **surface** (`api`, `cli`).
