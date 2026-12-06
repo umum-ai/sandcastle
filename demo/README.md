@@ -1525,7 +1525,7 @@ token over GitHub's API:
 
 ```sh
 "$SANDCASTLE_COMMENT" demo-agent 1 'sandcastle list'
-bot=ghs_fake_demo_bot_0123456789abcdefgh   # demo-bot[bot]'s token (BOTS of fake_github.rs)
+bot=ghs_fake_demo_bot_0123456789abcdefgh   # demo-bot[bot]'s token (BOTS of `sandcastle_local::fake_github`)
 curl -sS -H "Authorization: Bearer $bot" -H 'Content-Type: application/json' \
   -d '{"body":"sandcastle list"}' "$SANDCASTLE_GITHUB_URL/repos/demo/hello/issues/1/comments"
 ```
