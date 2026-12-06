@@ -8,7 +8,7 @@
 
 use crate::common;
 use crate::handler;
-use crate::stand;
+use crate::stand::{self, Fake};
 
 use std::{
     collections::BTreeMap,
@@ -169,12 +169,13 @@ fn push(h: &common::Harness, repo: &str, seed: &str, files: &BTreeMap<String, St
 }
 
 /// The stand's checkouts of `demo/infra` at `infra` and `demo/web` at `web`.
-fn stand_checkouts(infra: &str, web: &str) -> [(&'static str, PathBuf); 2] {
-    [(INFRA, FAKE.tree(INFRA, infra)), (WEB, FAKE.tree(WEB, web))]
+fn stand_checkouts(fake: &Fake, infra: &str, web: &str) -> [(&'static str, PathBuf); 2] {
+    [(INFRA, fake.tree(INFRA, infra)), (WEB, fake.tree(WEB, web))]
 }
 
 async fn validate_stand(config: &Path, infra: &str, web: &str) -> Validated {
-    let [(a, x), (b, y)] = stand_checkouts(infra, web);
+    let fake = Fake::load();
+    let [(a, x), (b, y)] = stand_checkouts(&fake, infra, web);
     validate(config, &[(a, &x), (b, &y)]).await
 }
 
@@ -268,7 +269,8 @@ async fn a_service_name_and_a_pinned_directory_leaving_its_repository_refuse_as_
         "{message}"
     );
     let infra = checkout(&infra);
-    let web = FAKE.tree(WEB, "main");
+    let fake = Fake::load();
+    let web = fake.tree(WEB, "main");
     let checked = validate(&config, &[(INFRA, infra.path()), (WEB, &web)]).await;
     assert_eq!(checked.problem(), message);
 }
@@ -289,7 +291,8 @@ async fn reads_stay_inside_the_checkout() {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, text).unwrap();
     }
-    let web = FAKE.tree(WEB, "main");
+    let fake = Fake::load();
+    let web = fake.tree(WEB, "main");
 
     let config = config_file(dir.path(), |y| {
         replaced(&y, "path: stack}", "path: ../outside}")
@@ -388,7 +391,8 @@ async fn config_problems_name_the_file_and_the_repository() {
 async fn a_missing_checkout_names_its_repository() {
     let dir = tempfile::tempdir().unwrap();
     let config = config_file(dir.path(), |y| y);
-    let [(_, infra), (_, web)] = stand_checkouts("escaping-module", "main");
+    let fake = Fake::load();
+    let [(_, infra), (_, web)] = stand_checkouts(&fake, "escaping-module", "main");
     let problems = validate(&config, &[(INFRA, &infra)]).await.problems();
     let missing = "no checkout of demo/web, the service web's repository: give --checkout demo/web=<directory>";
     assert_eq!(problems.len(), 2, "{problems:#?}");
@@ -416,7 +420,8 @@ fn contract(dir: &str, kind: &str, name: &str) -> String {
 async fn the_stack_contract_and_the_calls_of_service_modules() {
     let dir = tempfile::tempdir().unwrap();
     let config = config_file(dir.path(), |y| y);
-    let web = FAKE.tree(WEB, "main");
+    let fake = Fake::load();
+    let web = fake.tree(WEB, "main");
     let main = FAKE.files(INFRA, "main");
     let main_tf = String::from_utf8(main["stack/main.tf"].clone()).unwrap();
     let check = async |edits: &[(&str, Option<&str>)]| {
@@ -636,7 +641,8 @@ async fn a_module_call_only_terraform_reads_is_a_problem_only_under_terraform() 
     });
     let opentofu = dir.path().join("opentofu.yaml");
     std::fs::write(&opentofu, stand::yaml()).unwrap();
-    let web = FAKE.tree(WEB, "main");
+    let fake = Fake::load();
+    let web = fake.tree(WEB, "main");
 
     let whole = checkout(&files(INFRA, "tf-module", &[]));
     let without = checkout(&files(

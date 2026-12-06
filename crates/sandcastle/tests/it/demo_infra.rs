@@ -25,7 +25,7 @@ use serde_json::json;
 use handler::{FAKE, approve_variant, as_approver, create, refused, stack_change, stand_harness};
 
 fn closure_of(r: &str) -> anyhow::Result<Closure> {
-    stand::stack(&stand::config(), &FAKE, r)
+    stand::stack(&stand::config(), &stand::Fake::load(), r)
 }
 
 fn digest(r: &str) -> String {
@@ -159,7 +159,8 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
     // the config's binary; main, with no OpenTofu file, gives one digest
     let terraform = Config::from_yaml(&stand::variant("terraform")).unwrap();
     let (tofu, tf) = (&config, &terraform);
-    let of = |c: &sandcastle_core::config::Config, r: &str| stand::stack(c, &FAKE, r).unwrap();
+    let fake = stand::Fake::load();
+    let of = |c: &sandcastle_core::config::Config, r: &str| stand::stack(c, &fake, r).unwrap();
     let paths = |c: &Closure| -> Vec<String> { c.files.iter().map(|f| f.path.clone()).collect() };
     assert_eq!(differ("main", "tf-module").len(), 3);
     let (under_tofu, under_terraform) = (of(tofu, "tf-module"), of(tf, "tf-module"));
@@ -303,9 +304,10 @@ fn providers(dir: &Path) -> (BTreeSet<String>, bool) {
 /// the Docker provider itself.
 #[test]
 fn every_closure_directory_uses_only_providers_the_stacks_lock_file_pins() {
+    let fake = stand::Fake::load();
     for r in REFS {
         let lock =
-            std::fs::read_to_string(FAKE.tree("demo/infra", r).join("stack/.terraform.lock.hcl"))
+            std::fs::read_to_string(fake.tree("demo/infra", r).join("stack/.terraform.lock.hcl"))
                 .unwrap();
         let lock = hcl::parse(&lock).unwrap();
         let locked: BTreeMap<String, String> = lock
@@ -332,14 +334,14 @@ fn every_closure_directory_uses_only_providers_the_stacks_lock_file_pins() {
         // under each binary's selection: a ref refused at trust has no
         // closure, its directories as main's; a remote module's in its
         // repository at the pinned commit
-        let root = FAKE.tree("demo/infra", r);
+        let root = fake.tree("demo/infra", r);
         let mut directories: Vec<PathBuf> = Vec::new();
         for c in stand::configs() {
-            let closure = stand::stack(&c, &FAKE, r)
-                .unwrap_or_else(|_| stand::stack(&c, &FAKE, "main").unwrap());
+            let closure = stand::stack(&c, &fake, r)
+                .unwrap_or_else(|_| stand::stack(&c, &fake, "main").unwrap());
             directories.extend(closure.directories.iter().map(|d| root.join(d)));
             for remote in &closure.remotes {
-                let root = FAKE.tree(&remote.repo, &remote.sha);
+                let root = fake.tree(&remote.repo, &remote.sha);
                 directories.extend(remote.directories.iter().map(|d| root.join(d)));
             }
         }

@@ -15,6 +15,9 @@ use crate::{
 use sandcastle_core::staging::{ResultBlock, Status};
 use serde_json::Value;
 
+/// The fake's refs and files, shared by the tests of a process; a tree on
+/// disk comes from a test's own [`Fake::load`], whose directory goes with
+/// it (a static is never dropped: this one's would outlive the process).
 pub static FAKE: LazyLock<Fake> = LazyLock::new(Fake::load);
 
 /// The tree of the ref `r` of `repo` as the fake serves it, in the form of

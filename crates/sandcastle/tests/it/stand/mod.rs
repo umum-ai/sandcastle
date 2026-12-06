@@ -8,7 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Command,
-    sync::{LazyLock, Mutex},
+    sync::{LazyLock, Mutex, OnceLock},
 };
 
 use sandcastle_core::{
@@ -104,20 +104,35 @@ pub fn refs(repo: &str) -> Vec<String> {
 /// The stand's fake GitHub, loaded from `demo/repos` by its own loader.
 pub struct Fake {
     pub repos: Repos,
-    /// Where [`Fake::tree`] puts its trees.
-    trees: PathBuf,
+    /// Where [`Fake::tree`] puts its trees, when given to [`Fake::load_in`].
+    kept: Option<PathBuf>,
+    /// Otherwise a new directory of its own, made at its first tree and
+    /// removed with the fake.
+    owned: OnceLock<tempfile::TempDir>,
+    /// The trees this fake wrote.
+    written: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Fake {
-    /// The fake, its trees in Cargo's temporary directory.
+    /// The fake, its trees in a new directory of its own: no other test,
+    /// process or earlier run writes or leaves anything there (decision 13).
     pub fn load() -> Self {
-        Self::load_in(Path::new(env!("CARGO_TARGET_TMPDIR")).join("stand-trees"))
+        Self::loaded(None)
     }
 
-    /// The fake, its trees in `trees`.
+    /// The fake, its trees in `trees`, whatever lies there already.
     pub fn load_in(trees: PathBuf) -> Self {
+        Self::loaded(Some(trees))
+    }
+
+    fn loaded(kept: Option<PathBuf>) -> Self {
         let repos = Repos::load(&Path::new(ROOT).join("demo/repos")).unwrap();
-        Self { repos, trees }
+        Self {
+            repos,
+            kept,
+            owned: OnceLock::new(),
+            written: Mutex::default(),
+        }
     }
 
     /// The fake's SHA of the ref `r` of `repo`.
@@ -131,16 +146,18 @@ impl Fake {
     }
 
     /// The tree of the ref `r` of `repo` as the fake serves it, checked
-    /// out in a directory of the fake's trees named by its SHA. This
-    /// process writes it there once, before any test reads it, in place of
-    /// whatever an earlier run left there: a cache restores `target/` with
-    /// directories whose files are gone, so nothing there is read or trusted
-    /// (decision 13).
+    /// out in a directory of the fake's trees named by its SHA. This fake
+    /// writes it there once, before it gives it, in place of whatever lay
+    /// there: a skeleton (directories whose files are gone, as a restored
+    /// cache leaves them) or another tree is never read or trusted.
     pub fn tree(&self, repo: &str, r: &str) -> PathBuf {
-        static WRITTEN: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
-        let dest = self.trees.join(repo).join(self.sha(repo, r));
+        let trees = self.kept.as_deref().unwrap_or_else(|| {
+            let owned = self.owned.get_or_init(|| tempfile::tempdir().unwrap());
+            owned.path()
+        });
+        let dest = trees.join(repo).join(self.sha(repo, r));
         // a test that panicked holding it wrote nothing it recorded
-        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
         if !written.contains(&dest) {
             std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
             let fresh = tempfile::tempdir_in(dest.parent().unwrap()).unwrap();
