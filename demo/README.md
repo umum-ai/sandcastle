@@ -643,7 +643,7 @@ approve tofu-missing
 "$cli" destroy none && "$cli" wait none    # destroyed
 # 9. a source that does not answer: fails at iac after 120 s
 "$SANDCASTLE_IAC_SOURCE" silent
-approve tofu-tampered                      # still current: no change; else as in 7
+approve tofu-tampered                      # a version not kept, as in 7
 "$cli" create mute && "$cli" wait mute     # failed after about 120 s: step iac: tofu 1.11.14: <github>/silent-releases/v1.11.14/tofu_1.11.14_SHA256SUMS did not answer within 120s
 "$cli" destroy mute && "$cli" wait mute
 "$SANDCASTLE_IAC_SOURCE" official

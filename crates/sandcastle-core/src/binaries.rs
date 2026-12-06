@@ -118,8 +118,10 @@ impl Binaries {
         };
         for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if is_checksum(&name) && self.kept(binary, version, &name)?.is_some() {
-                return self.kept(binary, version, &name).map(Option::unwrap);
+            if is_checksum(&name)
+                && let Some(kept) = self.kept(binary, version, &name)?
+            {
+                return Ok(kept);
             }
         }
         self.download(binary, version, None).await
