@@ -2779,10 +2779,24 @@ fn the_printed_iac_source_points_the_settings_at_a_release_source() {
 /// what its SHA256SUMS publishes for each platform's archive is not the
 /// SHA-256 of the archive it serves, so the product's download refuses it;
 /// other files, and a file under the other layout's tag, are not there.
-#[test]
-fn the_tampered_sources_archives_do_not_match_the_checksums_it_serves() {
+/// Its route serves exactly those files.
+#[tokio::test]
+async fn the_tampered_sources_archives_do_not_match_the_checksums_it_serves() {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
     use sandcastle_core::binaries;
-    use sandcastle_local::fake_github::tampered;
+    use sandcastle_local::fake_github::{Repos, router, tampered};
+    use tower::ServiceExt;
+
+    let repos = tempfile::tempdir().unwrap();
+    let app = router(Repos::load(repos.path()).unwrap());
+    let get = async |path: &str| {
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, body.to_vec())
+    };
 
     for (binary, version, tag) in [
         ("tofu", "1.11.14", "v1.11.14"),
@@ -2804,7 +2818,18 @@ fn the_tampered_sources_archives_do_not_match_the_checksums_it_serves() {
             tampered(tag, &format!("{binary}_{version}_windows_amd64.exe")),
             None
         );
+        let (_, _, file) = binaries::urls(binary, source, version, "linux_amd64");
+        for file in [sums, file] {
+            let served = get(&format!("/tampered-releases/{tag}/{file}")).await;
+            assert_eq!(served, (200, tampered(tag, &file).unwrap()), "{file}");
+        }
     }
+    assert_eq!(
+        get("/tampered-releases/v1.17.2/terraform_1.17.2_SHA256SUMS")
+            .await
+            .0,
+        404
+    );
     // the other layout's tag finds nothing
     assert_eq!(tampered("1.11.14", "tofu_1.11.14_SHA256SUMS"), None);
     assert_eq!(tampered("v1.17.2", "terraform_1.17.2_SHA256SUMS"), None);
