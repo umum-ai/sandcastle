@@ -40,3 +40,12 @@ a retired number is not reused, and its line names what replaced it.
    its judgment in its note; questions wait for the owner's return.
 13. 2026-12-06: GitHub's CI fails on several tests that pass locally: the
    tests are unstable, and are to be fixed.
+14. 2026-12-07: a file holds at most 500 lines; a longer one is split by what
+   it holds. Reasonable exceptions are possible where they are justified: a
+   file whose length is not the author's to choose (an OpenAPI specification)
+   and a document a reader needs whole (the PRD). Code written by hand has no
+   exception and no allow list. Documents and skills keep to the same limit.
+   The gate checks it. The linters' warnings are not silenced: clippy runs
+   with every group it can (`pedantic` included) and fails on a warning, and
+   an `allow` stays only where no code could satisfy the lint, with its
+   reason. This comes first, before any other milestone.

@@ -30,6 +30,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - [11: no single-token revocation or scopes; `allow` checked on every call](agents/decisions.md#L33)
 - [12: trust choices of 20 confirmed; the architect decides what is open](agents/decisions.md#L37)
 - [13: GitHub's CI failing where local runs pass is to be fixed](agents/decisions.md#L41)
+- [14: a file of at most 500 lines, every clippy warning on; first](agents/decisions.md#L43)
 
 ## Done
 
@@ -103,6 +104,13 @@ numbers: a line of this roadmap that a decision bounds names its number.
 ## Ahead
 
 Forecast on 2026-12-07 (after 34): about nine milestones (35 to 43), more if some split.
+
+First, before 35 and anything else (decision 14): every file at most 500 lines, split by what it holds, and the
+gate's check of it with only the exceptions the decision allows; clippy with `pedantic` and `-D warnings`, its
+warnings fixed (868 on 2026-12-07 at `c0d8e97`), and the two `allow`s of the code (`dead_code` in the stand
+tests' `common/mod.rs`, `too_many_arguments` on `Ops::new`) gone unless no code can satisfy them. The largest:
+`server/tests/it/common/mod.rs` 3954 lines, `core/src/ops.rs` 3835, `sandcastle/tests/it/stack_lib.rs` 3147,
+`local/src/fake_github.rs` 2897. It may take more than one milestone.
 
 35. Commands by comment on pull requests, the PR as basis; composition from a PR basis by its head branch's name; a fork's PR refuses every command.
 36. A basis given over MCP, REST and the CLI (name from the basis); open PRs linked to the basis in the composition. Open: what links a PR to a basis.
