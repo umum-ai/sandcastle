@@ -26,12 +26,12 @@ MCP's (`sandcastle-server`'s `links.rs`).
 
 | Call | MCP tool | Answer |
 |---|---|---|
-| `POST /v1/stagings`, body `{"name": …, "overrides": {svc: ref}}` (`overrides` optional) | `create_staging` | handle `{name, seq, request_id}` |
+| `POST /v1/stagings`, body `{"name": …, "overrides": {svc: ref}}` (`overrides` optional; a ref is a branch, a commit SHA or `#N`, a [pull request](github.md#pull-request-refs)) | `create_staging` | handle `{name, seq, request_id}` |
 | `DELETE /v1/stagings/{name}` | `destroy_staging` | handle `{name, seq, status, request_id}` |
 | `GET /v1/stagings/{name}` | `get_staging` | `sandcastle-result/v1` block of the latest seq (`attention` set while it is `needs_attention`; `basis`, the issue `owner/repo#N` a comment created the staging's incarnation from, or null: [GitHub](github.md#binding)) |
 | `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal (`awaiting_approval` and `needs_attention` among them: at once), current at the timeout, or `superseded` at once (`basis` null, as every field but its identifiers and `superseded_by`) |
 | `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
-| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, attention, expires_at}]}` |
+| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, attention, expires_at, composition}]}` |
 | `GET /v1/config` (any authenticated caller) | none: never over MCP | `{current: {id, commit} \| null, pending: {id, commit, link, problems: [..]} \| null}`: the current config (null while nothing is approved) and the pending one (null when the control repository's file is the current config's); `link` opens the file at `commit` on GitHub's web (`github.web`, else `github.url`), `problems` are what `sandcastle validate` reports on it as a config (none: it can be approved) |
 | `POST /v1/config/{id}` (body ignored; approvers only) | none: never over MCP | the config made current, `{id, commit}`; it applies from the next call |
 | `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, directories: [{path, diff_url}], remote_modules: [{repo, commit, path, diff_url}]}], restarted: [{name, seq}]}` (`remote_modules`, each directory of a remote module the component reaches at its pinned commit, absent when there is none) |
@@ -112,7 +112,8 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `bound_elsewhere` | 409 | a create or destroy by comment from an issue other than the one the live staging is bound to; the message names that basis, nothing changes ([GitHub](github.md#binding)); answered in the reply, never over REST or MCP, whose commands carry no basis |
 | `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |
 | `stale_lock` | 409 | `unlock` while the record now on the state is gone, or has another id or generation (a replacement with the same id included; the backend is read at each call); nothing changes |
-| `unresolved_ref` | 422 | a ref names no branch or commit |
+| `unresolved_ref` | 422 | a ref names no branch or commit, or an override `#N` no pull request of the service's repository (an issue's number included) |
+| `fork_pr` | 422 | an override `#N` names a pull request whose head lives in a fork: fork PRs are not deployed ([GitHub](github.md#pull-request-refs)); nothing is admitted or changed |
 | `request_id_reused` | 422 | the request id was used for another command |
 | `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named in the message; the current config is unchanged |
 | `internal` | 500 | Sandcastle failed (the Store, the executor) |

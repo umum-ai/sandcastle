@@ -198,8 +198,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of [REST's one table](rest.md#errors). A refusal carries no request
   id. Only a `create` by comment gives a staging a basis (32); MCP,
-  REST and the CLI in 34. No `#<PR>` ref resolves yet
-  (33). GitHub is now written to: `serve` posts reply comments with the
+  REST and the CLI in 34. A `#<PR>` ref (`svc=#N`) resolves at admission
+  to the PR's head on every surface (33). GitHub is now written to: `serve` posts reply comments with the
   bot's token (31, first part), beside reading contents, users, the OAuth
   flow and collaborator permissions. Only `serve` publishes replies (one
   `serve` per Store); `sandcastle reconcile` publishing them too (§7.5's
@@ -512,8 +512,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - Commands by comment (32, create and destroy), agents' choices, open to
   the owner: a comment's create or destroy is refused at the webhook,
   nothing admitted and no receipt written, for a word not `svc=ref`, an
-  invalid name, a service the config lacks, a service given twice and a
-  `#<PR>` ref; anything else the core refuses is stored in the comment's
+  invalid name, a service the config lacks and a service given twice (a
+  `#<PR>` ref no longer, since 33); anything else the core refuses is stored in the comment's
   receipt and is its reply's answer. The refusal of another issue is the
   new code `bound_elsewhere` (409 in REST's table, never answered over
   REST or MCP). A bound staging shows its basis also once destroyed (the
@@ -537,6 +537,17 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   receipt answer admits it again from there, destroying nothing. The walk of demo/README.md signs its repeated
   delivery with `openssl dgst -hmac` and reads replies with `jq`; the
   fake's replay of a stored delivery is `/_stand/deliveries/{comment_id}`.
+- `#<PR>` refs (33), agents' choices, open to the owner: the form `#N`
+  (`#[1-9][0-9]*`) names a PR in an explicit override only; any other
+  override, and every default branch (one named `#3` too), is a branch or a
+  SHA. A PR's head lives in a fork when GitHub's `head.repo` is null or is
+  not `base.repo` (by id, else by full name in any case), refused with the
+  new code `fork_pr` (422); a number of no PR (an issue's too) is the
+  existing `unresolved_ref`. `list`'s entries carry each service's
+  composition (`{requested, sha}`) on every surface. The stand's fake GitHub
+  serves `demo/hello`'s PRs 3 (open), 4 (closed) and 5 (a fork's) and a push
+  to 3's head (`/_stand/repos/demo/hello/pulls/3/push`), kept in its memory
+  only: a restart of the stand forgets the pushes.
 - Replies by comment, seen by QA (32): a reply lags `get` by about 30–45 s
   on the stand (one pass of `serve`'s loop) and may skip a state; the
   stand's TTL runs while a staging waits for approval, so an approval walk

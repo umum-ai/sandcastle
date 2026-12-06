@@ -5,10 +5,44 @@ replies): a person with write access to a repository runs `sandcastle create
 [name] [svc=ref …]`, `sandcastle destroy [name]`, `sandcastle status [name]`
 or `sandcastle list` from a comment on one of its issues, and Sandcastle
 answers with one reply comment in that issue; the reply of a `create` or
-`destroy` is edited in place until it shows its seq's end. Comments on pull
-requests, `#<PR>` refs, `approve`, `approve-config` and `unlock` by comment
-come later (milestones 34 and 35). On the stand, GitHub is the fake GitHub
+`destroy` is edited in place until it shows its seq's end. A ref may name
+a pull request, `svc=#N`, on every surface ([below](#pull-request-refs)).
+Comments on pull requests, `approve`, `approve-config` and `unlock` by
+comment come later (milestones 34 and 36). On the stand, GitHub is the fake GitHub
 ([demo/README.md](../demo/README.md#commands-by-comment)).
+
+## Pull request refs
+
+An explicit override `svc=#N`, `#` and a positive decimal number
+(`#[1-9][0-9]*`), names pull request N of the service's repository, on
+every surface where a ref is given (a create or update over MCP, REST, the
+CLI and by comment). Any other override (`#0`, `#03`, `#x`) is a branch or a
+commit SHA as before; a default branch is always a branch, even one named
+`#3`.
+
+At admission, like any ref, it is resolved once, with GitHub's `GET
+/repos/{owner}/{repo}/pulls/{N}`, to the PR's head commit (`head.sha`),
+whatever the PR's state: an open, closed or merged PR deploys its last
+head. The staging is fetched, built and deployed from that SHA, and its
+composition shows `{requested: "#N", sha}` on every surface (`get`, `wait`,
+`list`, the reply, `status` by comment). An update giving `#N` again
+resolves it again: a head moved by a push deploys the new commit.
+
+Refused at admission, nothing admitted, no staging created or changed and
+no execution started (the receipt keeps the refusal, so the same request id
+answers it again; by comment it is the reply's answer):
+
+- a PR whose head lives in a fork, `fork_pr` (422): `#N of <repo> is a pull
+  request from a fork: fork PRs are not deployed` (PRD §6.1). The head is a
+  fork's when `head.repo` is null (a deleted fork) or is not `base.repo`,
+  compared by repository id, else by full name in any case (a repository
+  configured as `Demo/Hello` is not a fork of `demo/hello`);
+- a number that names no PR of the repository (GitHub answers 404, also for
+  an issue's number), `unresolved_ref`: `#N is no pull request of <repo>`.
+
+On the stand, `demo/hello`'s pull requests `#3`, `#4` (closed) and `#5` (a
+fork's), and a push to `#3`'s head:
+[demo/README.md](../demo/README.md#pull-requests-of-demohello).
 
 ## The webhook and its signature
 
@@ -61,16 +95,18 @@ line counts; its words after `sandcastle`:
   REST and the CLI: the same limits, trust, approvals, refusals, update and
   supersession of a live staging. The name, when given, is the first word
   after `create` without a `=`; without one it is the issue's, as for
-  `status`. Each `svc=ref` overrides a service of the config with a branch
-  or a commit SHA, resolved at admission; the services not overridden
-  follow their default branches.
+  `status`. Each `svc=ref` overrides a service of the config with a branch,
+  a commit SHA or a pull request `#N` ([below](#pull-request-refs)),
+  resolved at admission; the services not overridden follow their default
+  branches.
 - `destroy [name]`: the core's destroy, the name as for `create`.
 - anything else is answered with what is wrong, and nothing is admitted: no
   command, `status` or `destroy` with more than one name, an invalid name, a
   word after the name of a `create` not of the form `svc=ref` (`hello=`,
   `=main`, `feature`), a service the current config does not have, a service
-  given twice, a `#<PR>` ref (not supported yet: milestone 34), `list` with
-  an argument, an unknown verb.
+  given twice, `list` with an argument, an unknown verb. A ref is never
+  refused here: what the core refuses of it (`unresolved_ref`, `fork_pr`)
+  is the reply's answer, as below.
 
 A `create` or `destroy` is admitted under the comment's id as its request
 id, with the surface `comment` and the issue as its basis (`receipts/<comment

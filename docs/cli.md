@@ -7,7 +7,13 @@ offline.
 
 The client commands talk to an instance only over [REST](rest.md) under `/v1`
 and its OAuth endpoints. Each is the REST call of the same operation, with its
-authorization, answer and refusals:
+authorization, answer and refusals. A `ref` of `create` is a branch, a
+commit SHA or `#N`, a pull request of the service's repository at its head
+([GitHub](github.md#pull-request-refs)): `sandcastle create demo hello=#3`
+(the shell takes a word starting with `#` as a comment only at a word's
+start, so `hello=#3` needs no quotes); a fork's PR is refused `fork_pr`, a
+number of no PR `unresolved_ref`. `status` prints the ref as
+`requested: '#3'`, YAML quoting a value that starts with `#`.
 
 | Command | REST call | Prints |
 |---|---|---|
@@ -17,7 +23,7 @@ authorization, answer and refusals:
 | `status <name>` | `GET /v1/stagings/{name}` | the result block of the latest seq |
 | `wait <name> [--seq N] [--timeout D]` | `GET /v1/stagings/{name}/wait` | the result block |
 | `logs <name> [--seq N]` | `GET /v1/stagings/{name}/logs` | `{name, seq, events}`, with the links to full output |
-| `list` | `GET /v1/stagings` | the live stagings |
+| `list` | `GET /v1/stagings` | the live stagings, each with its composition |
 | `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted |
 | `unlock <name> <lock>` | `POST /v1/stagings/{name}/unlock/{lock}` | `{name, seq, lock: {id, holder}}`: the seq that goes on and the lock released (approvers only) |
 | `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none) |

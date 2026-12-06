@@ -198,11 +198,14 @@ the comment's id as its request id, and its reply is edited as its seq moves on
 `failed`, `destroyed`, or `superseded` when a newer seq came before it ended),
 never edited again after (docs/github.md). A staging created over MCP or the CLI with a
 basis also mirrors its status to a comment on the basis.
-Built so far (milestone 32): `create`, `destroy`, `status` and `list` on
-issues, the issue the basis, a staging bound to it until destroyed. Planned:
+Built so far (milestones 32, 33): `create`, `destroy`, `status` and `list` on
+issues, the issue the basis, a staging bound to it until destroyed; a ref
+`#<PR>` (`svc=#N`, an explicit override only) on every surface, resolved at
+admission to the PR's last head commit whatever its state, a fork's PR refused
+`fork_pr` and a number of no PR `unresolved_ref` (docs/github.md). Planned:
 comments on PRs, `approve`, `approve-config`, `unlock` and `apply` by comment,
-`#<PR>` refs and composition from the basis, a basis given over MCP, REST or
-the CLI and the mirroring of its status (docs/roadmap.md).
+composition from the basis, a basis given over MCP, REST or the CLI and the
+mirroring of its status (docs/roadmap.md).
 
 ### 6.6 Result block
 
@@ -247,7 +250,9 @@ state does not hold: its `name`, its full container `id`, and `import`, the
 command that imports it into the staging's state, and `message` says to
 replace `<address>` in each command with the stack's resource address of
 that container. The event `needs_attention` carries the same fields.
-`list`'s entries are `{name, seq, status, approval, attention, expires_at}`.
+`list`'s entries are `{name, seq, status, approval, attention, expires_at,
+composition}`, `composition` as in the block (each service's `{requested,
+sha}`), on every surface.
 
 ## 7. Architecture
 
