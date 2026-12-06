@@ -11,8 +11,10 @@
 //!   renamed there: executions in other processes that keep the same
 //!   version at once rename the same bytes onto the same name, so none runs
 //!   or keeps a partial file and one stays. It runs only while its bytes
-//!   still hash to its name; one that does not is removed, never run, and
-//!   the version downloaded again.
+//!   still hash to its name; one that does not is never run: the version is
+//!   downloaded again and its verified bytes renamed over it (never
+//!   unlinked, which could remove what another execution just renamed
+//!   there).
 //! - Each fetch is bounded on the injected clock: one with no answer within
 //!   [`FETCH_BOUND`] fails as a source that does not answer, and holds
 //!   nothing the next execution waits for.
@@ -155,7 +157,8 @@ impl Binaries {
     }
 
     /// The kept executable `<binary>/<version>/<checksum>` while its bytes
-    /// hash to its name; one that does not is removed.
+    /// hash to its name; one that does not is left for the download to
+    /// replace.
     fn kept(
         &self,
         binary: &str,
@@ -173,12 +176,10 @@ impl Binaries {
                 path,
                 got: Got::Kept,
             })),
-            Ok(_) => match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    Err(e).with_context(|| format!("removing {}", path.display()))
-                }
-                _ => Ok(None),
-            },
+            // Not removed: another execution may have just renamed verified
+            // bytes onto this name, and an unlink would take them from it.
+            // The download renames the verified ones over these.
+            Ok(_) => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -678,6 +679,38 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(configured.got, Got::Downloaded { .. }));
+        assert_eq!(files(data.path()), vec![kept.path]);
+    }
+
+    /// A repairs a damaged kept copy and is held right after its mismatch
+    /// decision (its next step is the fetch) while B repairs it too: the
+    /// damaged copy is never unlinked, only replaced, so A cannot remove
+    /// what B renamed there and B then runs.
+    #[tokio::test]
+    async fn a_repair_never_removes_the_copy_another_execution_just_verified() {
+        let data = tempfile::tempdir().unwrap();
+        let (a_source, b_source) = (Arc::new(release(EXE, None)), Arc::new(release(EXE, None)));
+        let kept = binaries(data.path(), b_source.clone())
+            .configured(Some(&tofu("1.12.0")), &NoRunner)
+            .await
+            .unwrap();
+        std::fs::write(&kept.path, b"damaged").unwrap();
+        a_source.held.send_replace(true);
+        let a = {
+            let (binaries, iac) = (binaries(data.path(), a_source.clone()), kept.iac.clone());
+            tokio::spawn(async move { binaries.exact("d1", &iac).await })
+        };
+        let _ = a_source.fetches.subscribe().wait_for(|n| *n == 1).await;
+        assert_eq!(std::fs::read(&kept.path).unwrap(), b"damaged");
+        let b = binaries(data.path(), b_source)
+            .exact("d1", &kept.iac)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(&b.path).unwrap(), EXE);
+        a_source.held.send_replace(false);
+        let a = a.await.unwrap().unwrap();
+        assert_eq!(std::fs::read(&a.path).unwrap(), EXE);
+        assert_eq!(std::fs::read(&b.path).unwrap(), EXE);
         assert_eq!(files(data.path()), vec![kept.path]);
     }
 

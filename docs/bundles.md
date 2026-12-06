@@ -73,7 +73,9 @@ the executable that runs.
 - **A kept binary**: any other version, kept in the instance's data at
   `<data>/iac/<binary>/<version>/<checksum>` (the file named by the SHA-256 of
   its bytes). It runs only while its bytes hash to its name: one that does not
-  is removed, never run as it is, and its version downloaded again. Reusing
+  is never run as it is; its version is downloaded again and the verified
+  executable renamed over it. It is never unlinked, so an execution that read
+  the damaged bytes cannot remove the copy another one just verified there. Reusing
   one logs `iac_reused` (`binary`, `version`, `checksum`).
 - **A download**: from the instance setting `iac_releases` (by default
   OpenTofu's releases, `https://github.com/opentofu/opentofu/releases/download`),
