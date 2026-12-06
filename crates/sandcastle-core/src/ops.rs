@@ -1122,6 +1122,14 @@ impl Ops {
                 format!("{name:?} is not [a-z][a-z0-9-]*, 2-29 characters"),
             ));
         }
+        // before any ref is resolved, so that a non-approver hears that an
+        // approver must act even while GitHub fails; checked again below,
+        // at the conditional write
+        if let Some((_, prior)) = read(&*self.store, name)?
+            && admitted(&prior, id).is_none()
+        {
+            self.clears(&prior, actor)?;
+        }
         let (approved, config) = self.approved_or_refused()?;
         if let Some(svc) = overrides
             .keys()

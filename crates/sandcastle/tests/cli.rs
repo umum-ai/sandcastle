@@ -1268,3 +1268,33 @@ async fn a_foreign_lock_shows_in_status_wait_and_list_and_unlock_is_the_approver
         .await
         .refused(&none);
 }
+
+/// A destroy that meets a foreign lock: `status`, `wait` and `list` show
+/// `needs_attention` with the lock's id and holder as REST answers them,
+/// and `wait` exits 1.
+#[tokio::test]
+async fn a_destroy_that_meets_a_foreign_lock_shows_in_status_wait_and_list() {
+    let s = Stand::new().await;
+    s.login().await;
+    s.cli(&["create", "demo"]).await.yaml();
+    s.h.run("demo", 1).await;
+    let other = s.h.iac.take("demo", "operator@laptop");
+    assert_eq!(s.cli(&["destroy", "demo"]).await.yaml()["seq"], 2);
+    s.h.run("demo", 2).await;
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(status, s.get("/stagings/demo").await);
+    assert_eq!(
+        (&status["seq"], &status["status"]),
+        (&json!(2), &json!("needs_attention"))
+    );
+    assert_eq!(
+        status["attention"],
+        json!({"cause": "lock", "lock": {"id": other.id, "holder": "operator@laptop"}})
+    );
+    let wait = s.cli(&["wait", "demo"]).await;
+    assert_eq!(wait.code, 1, "{wait:?}");
+    assert_eq!(serde_yaml::from_str::<Value>(&wait.stdout).unwrap(), status);
+    let list = s.cli(&["list"]).await.yaml();
+    assert_eq!(list, s.get("/stagings").await);
+    assert_eq!(list["stagings"][0]["attention"], status["attention"]);
+}

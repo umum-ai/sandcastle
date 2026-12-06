@@ -182,10 +182,7 @@ async fn a_pending_wait_with_a_timeout_returns_the_lock_as_soon_as_the_seq_needs
     assert_eq!(result.status, Status::NeedsAttention);
     assert_eq!(waited.status, Status::NeedsAttention);
     assert_eq!(waited.attention.unwrap().lock.unwrap().id, other.id);
-    assert_eq!(
-        (status, &rested["attention"]),
-        (200, &attention(&other))
-    );
+    assert_eq!((status, &rested["attention"]), (200, &attention(&other)));
     assert_eq!(h.now(), now);
 }
 
@@ -461,7 +458,10 @@ async fn only_an_approver_s_update_or_destroy_clears_a_staging_that_needs_attent
     let unchanged = |h: &Harness| {
         assert_eq!((journal(h, "demo"), h.executor.starts().len()), before);
     };
-    // a non-approver's update and destroy, over MCP and REST
+    // a non-approver's update and destroy, over MCP and REST, hear that an
+    // approver must act even while GitHub, which an update resolves its
+    // refs on, does not answer
+    *h.github.down.lock().unwrap() = Some("connection refused".into());
     let no = h.create("demo", json!({})).await.unwrap_err();
     assert!(no.starts_with("approver_required: "), "{no}");
     assert!(no.contains("an approver must act"), "{no}");
@@ -482,6 +482,7 @@ async fn only_an_approver_s_update_or_destroy_clears_a_staging_that_needs_attent
         (409, Some("approver_required"))
     );
     unchanged(&h);
+    *h.github.down.lock().unwrap() = None;
 
     // the lock removed by hand, the approver's update converges
     h.iac.locks.lock().unwrap().clear();
