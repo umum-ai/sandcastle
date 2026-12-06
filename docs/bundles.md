@@ -8,8 +8,9 @@ a dead apply run from it (PRD §9.4).
 Every apply first writes its bundle to the Store under its incarnation
 (`bundles/<incarnation>/<digest>`, the incarnation encoded as every Store
 accepts), and replay and destroy look it up there (PRD §9.4): exactly the
-files of the approved components and nothing else of any repository: the
-stack's at their paths in its repository (a stack at the repository's root
+files of the approved components, as the config's binary selects them
+([trust](trust.md#the-files-each-binary-reads): under Terraform no `.tofu…`
+file), and nothing else of any repository: the stack's at their paths in its repository (a stack at the repository's root
 under a directory `stack` of its own, so that `../svc` stays in the bundle),
 each module service's at their paths in its repository under `<area>/<name>/`,
 where `<area>` is the first of `sandcastle-modules`, `sandcastle-modules-2`, …
@@ -39,7 +40,10 @@ from the approved sources and the bundle's layout and is never a file of the
 stored bundle; `init`, apply and destroy read every module from the
 materialised bundle and download none (providers are fetched as before). The
 apply runs in the stack's directory of that tree, so a stack reading a file
-outside its closure fails at the apply. Also the inputs (name, refs, images by digest or ID, assets), the
+outside its closure fails at the apply. A directory a component reached
+that holds no file of the bundle (under Terraform, a module directory whose
+only files are `.tofu`) is recorded at its place in the bundle and
+materialised empty, so that the call of it still finds it. Also the inputs (name, refs, images by digest or ID, assets), the
 IaC environment of the apply and the IaC binary's name, version and
 executable checksum ([below](#the-iac-binary)); identical
 content is one digest, stored once per incarnation. The journal references its
@@ -69,31 +73,47 @@ the executable that runs.
   stand, `mise.toml`'s 1.13.11). A create runs it when the config has no `iac`,
   or names `tofu` at the version it reports; asking it its version is the
   only command run before the requested binary is verified. Nothing is
-  downloaded and no event is logged.
-- **A kept binary**: any other version, kept in the instance's data at
+  downloaded and no event is logged. It stands in only for `tofu`: a config
+  naming `terraform`, at whatever version, never runs it nor asks it anything.
+- **A kept binary**: any other version, and any Terraform release, kept in the
+  instance's data at
   `<data>/iac/<binary>/<version>/<checksum>` (the file named by the SHA-256 of
   its bytes). It runs only while its bytes hash to its name: one that does not
   is never run as it is; its version is downloaded again and the verified
   executable renamed over it. It is never unlinked, so an execution that read
   the damaged bytes cannot remove the copy another one just verified there. Reusing
   one logs `iac_reused` (`binary`, `version`, `checksum`).
-- **A download**: from the instance setting `iac_releases` (by default
-  OpenTofu's releases, `https://github.com/opentofu/opentofu/releases/download`),
-  `<source>/v<version>/tofu_<version>_SHA256SUMS` and then
-  `<source>/v<version>/tofu_<version>_<os>_<arch>.zip` for the host's
-  platform (`linux_amd64`, `linux_arm64`, `darwin_arm64`, …). The archive is
+- **A download**: from the binary's release source, laid out as its
+  publisher lays it out, for the host's platform (`linux_amd64`,
+  `linux_arm64`, `darwin_arm64`, …):
+  - `tofu`: the instance setting `iac_releases` (by default OpenTofu's
+    releases, `https://github.com/opentofu/opentofu/releases/download`),
+    `<source>/v<version>/tofu_<version>_SHA256SUMS` and then
+    `<source>/v<version>/tofu_<version>_<os>_<arch>.zip`;
+  - `terraform`: the instance setting `terraform_releases` (by default
+    HashiCorp's releases, `https://releases.hashicorp.com/terraform`),
+    `<source>/<version>/terraform_<version>_SHA256SUMS` and then
+    `<source>/<version>/terraform_<version>_<os>_<arch>.zip`, whose
+    executable is `terraform`.
+
+  The archive is
   verified against the SHA-256 the sums file publishes for it; only then is
   the executable taken out of the zip, written under a name of its own and
   renamed to its kept path, so executions in other processes that need the
   same version at once never run or keep a partial or unverified file, and one
   copy stays. It logs `iac_downloaded` (`binary`, `version`, `url` of the
   archive, `checksum`: the archive's published SHA-256).
-- **A bundle's binary**: exactly its checksum: the shipped `tofu` when its
-  bytes hash to it, else the kept file of that checksum, else its version
-  downloaded and verified, whose executable must hash to the bundle's checksum
-  (a release whose executable is another ends the execution at `iac`, and
-  that executable is neither kept nor run). A kept copy removed, or a shipped
-  `tofu` replaced, is so recovered by a download.
+- **A bundle's binary**: exactly its checksum: for a bundle of `tofu`, the
+  shipped `tofu` when its bytes hash to it; else the kept file of that
+  checksum, else its version downloaded and verified from its binary's
+  source, whose executable must hash to the bundle's checksum (a release
+  whose executable is another ends the execution at `iac`, and that
+  executable is neither kept nor run). A kept copy removed, or a shipped
+  `tofu` replaced, is so recovered by a download. A destroy, an expiry and a
+  replay run the bundle's binary whatever the current config names (a
+  Terraform staging is destroyed by Terraform after the config switched to
+  OpenTofu): its events, its messages (`terraform destroy failed`) and its
+  plugin cache are that binary's.
 
 The step `iac` fails, and no IaC command of the requested binary runs, when:
 
@@ -103,8 +123,21 @@ The step `iac` fails, and no IaC command of the requested binary runs, when:
 - the release does not exist, or the source refuses: the message names the
   binary, the version and the URL (the sums file's, fetched first);
 - a fetch gets no answer within 120 s on the injected clock: the same, "did
-  not answer within 120s"; it holds nothing the next execution waits for;
-- the config names `terraform`: not supported yet, and nothing runs.
+  not answer within 120s"; it holds nothing the next execution waits for.
+
+### The provider plugin cache
+
+Each command of an apply or a destroy (`init`, then `apply` or `destroy`)
+gets `TF_PLUGIN_CACHE_DIR` set explicitly, over any of the host's or of the
+config's `env`:
+
+- **OpenTofu**: the instance's shared `<data>/plugins`. OpenTofu (1.10 and
+  later) locks it around `tofu init`, so parallel executions download each
+  provider once.
+- **Terraform**: a directory of the execution's own, `plugins` under its work
+  directory (`<data>/work/<name>/<seq>/<attempt>/plugins`). Terraform's
+  cache is not safe for concurrent use, so no two executions share one; each
+  downloads its providers again.
 
 The real download over HTTPS is exercised only on the stand
 ([demo/README.md](../demo/README.md#the-iac-binary-on-the-stand)); every test

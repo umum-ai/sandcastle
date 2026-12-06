@@ -365,18 +365,24 @@ in the image (on the local adapter, the `tofu` the instance finds). `binary` is
 `tofu` or `terraform` and `version` a release's (`MAJOR.MINOR.PATCH`, optionally
 `-<pre-release>` of letters, digits and dots, no `v`): anything else is a problem
 of the config, checked offline (whether the release exists is seen only when it
-is used). Other versions are downloaded from the release source (an instance
-setting, OpenTofu's GitHub releases by default) for the host's platform; the
-archive is verified against the SHA-256 its release publishes, and the
-executable is kept in the instance's data and reused while its bytes match.
+is used). The shipped `tofu` stands in only for `tofu`. Other versions, and
+every Terraform release, are downloaded from the binary's release source (an
+instance setting each: OpenTofu's GitHub releases and HashiCorp's releases by
+default) for the host's platform; the archive is verified against the SHA-256
+its release publishes, and the executable is kept in the instance's data and
+reused while its bytes match.
 The execution resolves its binary at the step `iac` (events `iac_downloaded`,
 `iac_reused`); a mismatch, a missing release or a source that does not answer
 fails there, and no IaC command of the requested binary runs. The bundle
 records the binary's name, version and executable checksum; apply, replay,
 destroy and expiry run exactly that executable, downloaded again when the
-instance no longer holds it ([bundles](bundles.md#the-iac-binary)). Terraform
-works through the same runner; it is supported, not maintained (not run yet:
-an execution naming it fails at `iac`).
+instance no longer holds it ([bundles](bundles.md#the-iac-binary)); teardown
+and replay take the binary from the bundle, whatever the current config
+names. The files approved, checked offline, bundled and run are those the
+config's binary reads ([trust](trust.md#the-files-each-binary-reads)).
+Terraform works through the same runner; it is supported, not maintained.
+Each Terraform execution has a provider plugin cache of its own (Terraform's
+is not safe for concurrent use); OpenTofu executions share one.
 
 ### 9.3 Builds
 
@@ -546,9 +552,11 @@ repository's. On the local adapter they hold `version`, `cloud` (`adapter`
 and `local`: the instance, its data directory, registry and registry
 container), `public_url`, `github` (the API's `url`, the `web`, the App's
 `client_id`), `clients`, `allow_http_client_ids`, `control` (the control
-repository's `repo` and the config file's `path` in it) and `iac_releases`
-(the release source IaC binaries are downloaded from, by default
-`https://github.com/opentofu/opentofu/releases/download`); the config holds
+repository's `repo` and the config file's `path` in it), `iac_releases`
+(the release source OpenTofu is downloaded from, by default
+`https://github.com/opentofu/opentofu/releases/download`) and
+`terraform_releases` (Terraform's, by default
+`https://releases.hashicorp.com/terraform`); the config holds
 `version`, `iac`, `allow`, `limits`, `repos`, `env`, `stack` and `services`.
 The approvers stay in the service's environment (§11.1). Which side the
 example's Google Cloud keys take (`cloud.gcp`, `env_secrets`,

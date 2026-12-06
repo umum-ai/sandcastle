@@ -17,7 +17,7 @@ code first needs it.
 | `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output |
 | `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, and the fetcher of clients' metadata documents |
-| `crates/sandcastle-iac` | running the stack with `tofu` (PRD §9.2) |
+| `crates/sandcastle-iac` | running the stack with the bundle's binary, `tofu` or `terraform` (PRD §9.2), and the plugin cache of each run ([bundles](bundles.md#the-provider-plugin-cache)) |
 | `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the fake GitHub |
 | `xtask` | the runner of the gate (`xtask ci`) and its time budgets |
 | `scripts/` | the gate's entry (`ci.sh`) and [the stand](../demo/README.md) (`stack-up.sh`, `stack-down.sh`, `stack-lib.sh`) |

@@ -11,14 +11,14 @@ The stack is one component, role `stack`: its entry directory (`stack.path` in
 `stack.repo` at the SHA resolved at admission) with its local module closure,
 every directory that a `module` call's local source (`./…`, `../…`, resolved
 against the calling directory) names in the entry directory and, transitively,
-in the directories so reached. The calls are read from the OpenTofu files
-directly in each such directory (`*.tf`, `*.tofu` as HCL, `*.tf.json`,
-`*.tofu.json` as JSON) and, for the entry directory, from the test files `tofu
-init` reads (`*.tftest.hcl`, `*.tofutest.hcl` and their `.json` forms, in it
-and in its `tests/`), where a `module` block inside a `run` block is a call
-too: the files OpenTofu reads, no other (a `.tf…` file with the `.tofu…` file
-of the same name, a hidden file or an editor's backup is not read, as OpenTofu
-skips it). A local source's `\` is read as `/`, as OpenTofu reads it. A JSON
+in the directories so reached. The calls are read from the files the config's
+binary reads ([below](#the-files-each-binary-reads)) directly in each such
+directory (`*.tf`, `*.tofu` as HCL, `*.tf.json`, `*.tofu.json` as JSON) and,
+for the entry directory, from the test files its `init` reads
+(`*.tftest.hcl`, `*.tofutest.hcl` and their `.json` forms, in it and in its
+`tests/`), where a `module` block inside a `run` block is a call too: no
+other (a hidden file or an editor's backup is not read, as both binaries skip
+it). A local source's `\` is read as `/`, as both binaries read it. A JSON
 file is read in every form HCL's JSON syntax allows (an object or an array at
 each level, a block type repeated in an object declaring the blocks of each);
 a form the reader does not recognise is refused, never skipped. Each `module`
@@ -26,11 +26,35 @@ block with a `source` is an edge; a block in an override file (`override.*`,
 `*_override.*`, the name without its extension) may lack `source`, inheriting
 it, and one with a `source` is an edge as well (both sources stay in the
 closure). The component's files are every regular file under each of its
-directories (the entry directory's provider lock file included). Its digest is
+directories (the entry directory's provider lock file included), but for
+OpenTofu's own files under Terraform. Its digest is
 SHA-256 over the role, each file's path in the repository and contents, and
 the edges (calling directory, source as written, directory reached); nothing
 else of the repository enters it, so a change outside the closure leaves it
 trusted.
+
+### The files each binary reads
+
+The binary is the config's `iac.binary` (`tofu` when the config has no
+`iac`); the same selection holds for the stack, a service's module and a
+remote module, at a create's step `trust` and in `sandcastle validate`.
+
+| | OpenTofu (`tofu`) | Terraform (`terraform`) |
+|---|---|---|
+| files read for calls | `.tf…` and `.tofu…`; a `.tf…` file is skipped beside the `.tofu…` file of the same name (`main.tofu` shadows `main.tf`) | `.tf`, `.tf.json`, `.tftest.hcl`, `.tftest.json`; every `.tofu…` file is ignored, so a `.tf` is read beside its `.tofu` counterpart |
+| the component's files (digest, bundle) | every regular file of its directories, a shadowed `.tf` included | every regular file of its directories but `.tofu`, `.tofu.json`, `.tofutest.hcl` and `.tofutest.json` ones |
+
+So content whose selected files differ between the binaries has a digest per
+binary: switching the config's binary makes a create wait for an approval of
+what the new binary reads (another approval id), its `directories` those the
+new binary's calls reach (a module only a `.tf` file calls is in Terraform's
+and not in OpenTofu's). Content that both read the same (no `.tofu…` file
+in its directories) has one digest, and stays trusted across the switch. A
+directory reached whose only files are `.tofu` stays in Terraform's
+directories with no file, and the bundle keeps it as an empty directory
+([bundles](bundles.md#what-a-bundle-holds)). The refusals are the same under
+both; a file that does not parse is named as the binary's (`cannot be read as
+Terraform`). The approval's shape does not change.
 
 ## What the check refuses
 
@@ -38,8 +62,8 @@ The fetch fails the seq at the step `trust` for a closure that cannot be
 approved, its message naming the file by its path in the repository, the
 offending source when there is one, and, for a file of a module, the call that
 reached it: a local source that leaves the repository or names no directory of
-it; an OpenTofu file that cannot be read as one (with the parser's
-diagnostic); a `source` that is not a plain string (an expression, or a string
+it; a file of the binary that cannot be read as one (`cannot be read as
+OpenTofu` / `as Terraform`, with the parser's diagnostic); a `source` that is not a plain string (an expression, or a string
 holding a template sequence `${` or `%{`, in either syntax), or a `module`
 block outside an override file without one (saying so). A source that is
 not local is checked as [a remote module](#remote-modules). Before anything
@@ -80,12 +104,12 @@ commit: `: the commit <sha> does not exist in <owner>/<repo>`); the directory
 by the local rules, before any of its files is read (`: its directory "<dir>"
 leaves the repository <owner>/<repo>` / `names no directory of
 <owner>/<repo> at <sha>`). Before those, a source that is not local in a
-`module` block of a test file's `run` block is refused (`tofu init` would
+`module` block of a test file's `run` block is refused (`init` would
 download it, and no override of Sandcastle's reaches it: `: a test file's
 module must be local (./…, ../…)`).
 
 Every source a block declares, in its primary file and in override files, is
-checked and in the closure, local or remote. The one OpenTofu takes, the
+checked and in the closure, local or remote. The one the binary takes, the
 block's effective source, is the last override file's (by file name) that
 sets one, else the primary file's; when it is remote, the bundle points that
 block at its approved copy ([bundles](bundles.md#what-a-bundle-holds)), and
@@ -139,7 +163,8 @@ that service's alone: a file of the stack's closure at or under it (or at
 ## Checking offline: `sandcastle validate`
 
 [`sandcastle validate`](cli.md#validate) runs the same code on local
-checkouts, before anything runs: the check of the services' names, the
+checkouts, before anything runs, reading the files the binary of the config
+it is given reads: the check of the services' names, the
 stack's closure and each service module's, with every refusal above and the
 same text (a service's after `the service <name> (<repo>): `). It differs
 from a create's check in three ways:

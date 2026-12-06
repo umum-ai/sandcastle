@@ -354,22 +354,34 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   with no `iac` fails at `iac`; a destroy resolves each bundle's binary in
   a step `iac` within its step `destroy`, and a staging with no bundle
   resolves none and reads no state (no bundle, no apply ever ran); the
-  shipped binary logs no event; the release source is one setting,
-  `iac_releases`, a URL under which `v<version>/<file>` lies, as on
-  OpenTofu's releases; downloads target Linux amd64 and arm64 and Darwin
-  arm64 (not Darwin amd64); OpenTofu before 1.10 shares the provider cache
-  with no guard of its own; a download event names the archive's checksum,
-  a bundle and `iac_reused` the executable's.
+  shipped binary logs no event; the release source is one setting per
+  binary: `iac_releases`, a URL under which `v<version>/<file>` lies, as on
+  OpenTofu's releases, and `terraform_releases`, under which
+  `<version>/<file>` lies, as on HashiCorp's (27); downloads target Linux
+  amd64 and arm64 and Darwin arm64 (not Darwin amd64); OpenTofu before 1.10
+  shares the provider cache with no guard of its own; a download event
+  names the archive's checksum, a bundle and `iac_reused` the executable's.
+- Terraform (27, built, not yet through QA): downloaded and kept as
+  OpenTofu's are, never stood in for by the shipped `tofu` (a Terraform
+  config at its version downloads Terraform); a bundle's binary names and
+  drives its teardown and replay (events, messages, cache); each Terraform
+  execution has its own provider cache, `<work>/plugins`, set over any
+  inherited `TF_PLUGIN_CACHE_DIR`, while OpenTofu's stay on the shared
+  `<data>/plugins`; the closure's files and calls are those the config's
+  binary reads ([trust](trust.md#the-files-each-binary-reads)): under
+  Terraform the `.tf…` files give the calls and `.tofu…` files are left
+  out of the digest and the bundle, so content both read the same keeps
+  its digest across a switch and other content needs a new approval; a
+  reached directory left with no file is kept empty in the bundle. The
+  stand's lock file pins the Docker provider under both registries with one
+  version and set of hashes (whether HashiCorp's registry serves the same
+  hashes is seen only on the stand).
 - IaC binaries (26), seen by QA: a `tofu` first on `PATH` that is a shim
   (mise's) has the shim's checksum recorded and run on replay, so the
   version it resolves to then is the shim's, not the bundle's; the stand's
   `tofu` is mise's. Piping `approve-config` into a closed pipe panics. The
   config walk of `demo/README.md` expects a fresh stand (its approval
-  already there on a used one). Terraform is not run: a config naming it
-  fails at `iac` (milestone 27). The shared provider cache
-  (`TF_PLUGIN_CACHE_DIR`) is safe only by OpenTofu's locking, and the
-  closure's file selection (a `.tf` file skipped beside its `.tofu` form)
-  is OpenTofu's.
+  already there on a used one.
 - The config (25), seen by QA: approving the current id again, or an empty
   id, answers with a confusing message: repair with approvals by comment
   (29). Neither config history, rollback, a diff against the current config

@@ -112,7 +112,11 @@ each repository of a service that has a `module`; no other is asked for
 (one given for another repository is not read).
 
 It checks, as a config's approval and a create's step `trust` would
-([trust](trust.md#checking-offline-sandcastle-validate)):
+([trust](trust.md#checking-offline-sandcastle-validate)), reading the files
+the config's binary reads ([trust](trust.md#the-files-each-binary-reads)):
+`--config` naming `iac: {binary: terraform, …}` checks the `.tf…` files
+Terraform reads (a `.tf` beside its `.tofu` counterpart included, a `.tofu…`
+file not at all), else OpenTofu's:
 
 - the config: that it parses (when it does not, that is the only problem,
   as nothing else can be checked), each check `Config::from_yaml` makes
@@ -124,9 +128,10 @@ It checks, as a config's approval and a create's step `trust` would
   listed repository and full-commit pin), its content is not fetched;
 - the stack contract (PRD §9.1): the variables `name`, `images`, `assets`,
   `refs` and the output `sandcastle` declared in the files of the stack's
-  entry directory that the closure reads (`.tf`, `.tofu`, `.tf.json`,
-  `.tofu.json`, a `.tofu` file shadowing its `.tf`, HCL or JSON form; an
-  override file declares nothing, as in OpenTofu).
+  entry directory that the closure reads (under OpenTofu `.tf`, `.tofu`,
+  `.tf.json`, `.tofu.json`, a `.tofu` file shadowing its `.tf`; under
+  Terraform `.tf` and `.tf.json`; HCL or JSON form; an override file
+  declares nothing, as in both binaries).
 
 The problems, in this order:
 
@@ -136,7 +141,9 @@ The problems, in this order:
 2. the trust check's, in a create's order: the services' names, then the
    stack's closure, then each service's module by service name; within a
    component, in the order the closure is read (its files by name, a
-   reached module's after its caller's). A missing checkout (`no checkout of
+   reached module's after its caller's). A module call only Terraform reads
+   (in a `.tf` beside a `.tofu` that lacks it) whose directory is missing is
+   a problem under a Terraform config and none under an OpenTofu one. A missing checkout (`no checkout of
    demo/web, the service web's repository: give --checkout
    demo/web=<directory>`, once per repository) or one that is no directory
    takes the place of the component it would hold;
