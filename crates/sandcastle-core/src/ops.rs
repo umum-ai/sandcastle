@@ -149,7 +149,8 @@ impl Journal {
 
     /// Past its `expires_at`, terminal, not destroyed, and its create has not
     /// had its automatic `down` yet. A converging staging waits until it is
-    /// terminal; one waiting for approval expires as it waits.
+    /// terminal; one waiting for approval expires as it waits; one that
+    /// needs attention never does: it waits for an approver.
     fn expired_at(&self, now: Duration) -> bool {
         now >= self.expires
             && !self.expired
