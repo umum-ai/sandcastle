@@ -101,13 +101,16 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     service's ref, called by the stack as `../svc/<name>`, approved and
     bundled; the remote-module message repaired — passed QA (13/13), issue
     #66.
+23. Remote modules from repositories the config's `repos` lists, pinned to
+    a commit, in the calling component's digest, approval and bundle; offline
+    destroy and expiry — passed QA (25/25), issue #67.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
-  the architect runs it at merge (after 22: 513 tests, full CI in 45 s after a build, 14 s warm,
-  budget 300 s).
+  the architect runs it at merge (after 23: 523 tests, 15.5 s warm through `./scripts/ci.sh`,
+  budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`, but no
@@ -123,32 +126,34 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of [REST's one table](rest.md#errors). A refusal carries no request
-  id. No surface takes a basis yet (27).
+  id. No surface takes a basis yet (28).
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
 - A double crash (launcher and child before either records the child) can
-  reuse a start number and escape the three-start count: milestone 26.
+  reuse a start number and escape the three-start count: milestone 27.
 - A local build dies with its execution; recovery rebuilds it.
 - A bundle records the IaC binary's name and version, not its checksum:
-  milestone 25 (§9.2).
+  milestone 26 (§9.2).
 - Trust (§11.1) covers the stack's local module closure, and a bundle holds
   only its files (21), and remote modules pinned to a commit of a
-  repository the config's `repos` lists, in the calling component (23). The
-  config's `repos` checks only remote modules' repositories, not yet the
-  stack's and services' own (24, with `validate`). A service's `module` (22) is a
+  repository the config's `repos` lists, from GitHub only, in the calling
+  component (23). A remote source in a test file's `run` block is refused
+  (an override cannot redirect it). The config's `repos` checks only
+  remote modules' repositories, not yet the stack's and services' own, and
+  nothing checks a config or a stack offline (24). A service's `module` (22) is a
   component of its own beside the stack's. The config is a
   local file of `serve`, not the control repository's `config/current`
-  (24). Without a basis the stack
+  (25). Without a basis the stack
   follows its default branch, and no surface names the stack's ref: on the
   stand only its fake GitHub can change what the stack is
   (`SANDCASTLE_STACK_CHANGE`). No revocation of trust, and a trust record
   is never removed. `diff_url` links the component's content at its
-  commit, not a diff against approved content (27). Approvals only over
-  REST and the CLI (by comment: 27). The trust records share the Store with
-  everything else; the app-only trust area is 29.
+  commit, not a diff against approved content (28). Approvals only over
+  REST and the CLI (by comment: 28). The trust records share the Store with
+  everything else; the app-only trust area is 30.
 - Trust (20), agents' choices, confirmed by the owner (2026-12-06): the component's digest is
   SHA-256 over JSON of its role and its files' paths (relative to the
   entry directory) and contents, not their exec bits; the approval id is
@@ -198,7 +203,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `urls.web_module`), its code-only ref `feature`; `stack-change` takes
   its repository and ref in either order, and moves the line it rewrites
   to the end of the file.
-- Remote modules (23), agents' choices, open to the owner: the approval
+- Remote modules (23), agents' choices, open to the owner (with the refusal
+  in test files' `run` blocks above): the approval
   lists them per component as `remote_modules: [{repo, commit, path,
   diff_url}]`, one entry per directory reached; the digest's JSON gains
   `remotes: [{repo, commit, files}]`; a pin is lowercased; a source of the
@@ -220,15 +226,12 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   stays live and holds its slot of `limits.stagings` until destroyed or
   expired. A bundle's digest differs between stagings of the same content
   (its inputs name the staging). The IaC test double differs from OpenTofu
-  for `\` in sources and ignored files: the closure's unit tests hold
-  those.
+  for `\` in sources and ignored files, and collapses a `module` key
+  repeated in one JSON object: the closure's unit tests hold those.
 - Milestone 23's first attempt (issue #67) was cancelled with nothing merged:
-  its round-2 coder died because its prompt passed 120,000 characters (the
-  prompt carries no diff: `docs/system/overview.md`, in every prompt, was then
-  72,000 characters; it is now the map and the glossary), then a T3 restart
-  ended the run. Its round-1 work, reviewed 8/10, stays on `epic/ddb874a1`.
-  Keep `overview.md` small; stand fixtures differ by a file, not by a copied
-  tree.
+  its coder's prompt passed 120,000 characters, `docs/system/overview.md`
+  (in every prompt) being 72,000 of them. Keep `overview.md` the map and the
+  glossary only; stand fixtures differ by a file, not by a copied tree.
 - A milestone that changes what every create goes through (trust does) makes
   every existing test and stand walk that creates a staging meet it: plan
   that churn into the milestone, it is not free.
@@ -257,7 +260,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   The CLI's `https` to an instance is unexercised (tests and the stand use
   plain `http` on loopback). When GitHub fails during the browser login,
   `login` fails as it should but the browser's loopback page gets an empty
-  answer: fix with the config work (24). Agents' choices, open to the
+  answer: fix with the config work (25). Agents' choices, open to the
   owner: loopback is
   an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
   the CLI uses no proxy; a stored token with a refresh token is renewed 60 s
@@ -277,25 +280,23 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06: about nine milestones (23 to 31), more if some split.
+Forecast on 2026-12-06: about nine milestones (24 to 32), more if some split.
 
-23. Remote modules only from repositories the config lists (`repos`),
-    pinned to a commit, in their component's digest and bundle (planned
-    again, smaller on the stand, after the cancelled first attempt).
-24. The config in the control repository (`config/current`),
-    `approve-config`, offline `validate`, the stack's and services'
-    repositories checked against `repos`; the login page on a GitHub failure.
-25. IaC binaries other than the shipped one, downloaded with checksum
+24. Offline `sandcastle validate` (config, trust rules, stack contract) and
+    the stack's and services' repositories checked against `repos`.
+25. The config in the control repository (`config/current`),
+    `approve-config`; the login page on a GitHub failure.
+26. IaC binaries other than the shipped one, downloaded with checksum
     verification (§9.2).
-26. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
-27. GitHub App: comments (approvals by comment too), mirroring, basis
+27. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
+28. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links
     against approved content; real GitHub over TLS.
-28. MCP skills extension and the two skills.
-29. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
+29. MCP skills extension and the two skills.
+30. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
     `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
     remote build ending after its staging's removal must leave nothing
     behind.
-30. Long-lived infrastructure roots (§14).
-31. Release pipeline, documentation complete, the first `v*` release and
+31. Long-lived infrastructure roots (§14).
+32. Release pipeline, documentation complete, the first `v*` release and
     scenario 6. Open: the owner's go-ahead for the tag.
