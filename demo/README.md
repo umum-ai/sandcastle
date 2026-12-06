@@ -601,12 +601,22 @@ iac() { "$cli" logs "$1" ${2:+--seq "$2"} | grep -A4 'iac_'; }                 #
 bundle_iac() { grep -o '"iac":{[^}]*}' "$SANDCASTLE_DATA_DIR/data/store/bundles/$1/$2"; }
 digest() { "$cli" logs "$1" --seq "$2" | sed -n 's/^ *bundle: //p'; }
 kept() { find "$SANDCASTLE_DATA_DIR/data/iac" -type f | while read -r f; do echo "$f $(sha256sum <"$f" | cut -d' ' -f1)"; done; }
-# 1. the stand's config: shipped tofu, no download
+# after the config's walk only: its staging cfg, so that the stand's three
+# live stagings (limits.stagings) leave room for this walk's
+"$cli" destroy cfg && "$cli" wait cfg      # destroyed
+# 1. the stand's config: shipped tofu, no download, deployed and destroyed
 "$cli" create base && "$cli" wait base     # ready (after the first approval, as in the walk of each case)
 iac base                                   # nothing: no iac_ event
+"$cli" destroy base && "$cli" wait base    # destroyed
+iac base 2                                 # nothing: the destroy downloaded nothing either
 # 2. an earlier release, approved with no restart of serve
-"$cli" create before && "$cli" wait before   # ready under 1.13.11, before the switch (criterion 6)
+"$cli" create before && "$cli" wait before   # ready under 1.13.11, before the switch
 approve tofu-older
+# 6. the staging created under 1.13.11 is destroyed with it, within the TTL
+# (2m on the stand, so right after the switch), the config naming 1.12.13
+"$cli" destroy before && "$cli" wait before && iac before 2   # destroyed; nothing: the shipped tofu
+bundle_iac before-1 "$(digest before 1)"   # "version":"1.13.11"
+digest before 2                            # destroy_bundle: seq 1's digest
 "$cli" create one && "$cli" wait one       # ready
 iac one                                    # iac_downloaded: binary tofu, version 1.12.13,
                                            #   url https://github.com/opentofu/opentofu/releases/download/v1.12.13/tofu_1.12.13_linux_amd64.zip,
@@ -625,9 +635,6 @@ kept                                       # …/1.12.13/<c> <c> again
 f="$(ls "$SANDCASTLE_DATA_DIR"/data/iac/tofu/1.12.13/*)"; chmod u+w "$f"; echo altered >>"$f"
 "$cli" destroy two && "$cli" wait two && iac two 2   # destroyed; iac_downloaded, no iac_reused
 kept                                       # name and SHA-256 agree again
-# 6. the staging created under 1.13.11 is destroyed with it, within the TTL
-"$cli" destroy before && "$cli" wait before && iac before 2   # destroyed; nothing: the shipped tofu
-bundle_iac before-1 "$(digest before 1)"   # "version":"1.13.11"
 # 7. the tampered source, a version not kept: fails at iac, nothing kept, nothing planned
 "$SANDCASTLE_IAC_SOURCE" tampered
 approve tofu-tampered
