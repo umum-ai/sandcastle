@@ -71,6 +71,10 @@ GITHUB_TOKEN_DENIED=gho_fake_demo_outsider_0123456789abc
 # the fake GitHub's, as the two above.
 APPROVER=demo-approver
 GITHUB_TOKEN_APPROVER=gho_fake_demo_approver_0123456789abc
+# The account in allow without write access to the demo repository of the
+# issues (ISSUE_REPO): its commands by comment are refused.
+READER=demo-reader
+GITHUB_TOKEN_READER=gho_fake_demo_reader_0123456789abcde
 APPROVERS_VAR=SANDCASTLE_APPROVERS
 # The fake GitHub's file of default branches (`<owner>/<repo> <branch>` per
 # line, read at every request; none: main), which stack_change writes: it
@@ -83,6 +87,20 @@ DEFAULT_BRANCHES="$STACK_DIR/default-branches"
 # the id only; serve and the fake GitHub read the secret from the file.
 APP_CLIENT_ID=Iv23.sandcastle-stand
 APP_SECRET_FILE="$STACK_DIR/data/github-app-client-secret"
+# The App's installation, the fake GitHub's: the secret it signs webhook
+# deliveries with and the token serve writes comments with as the App's bot
+# (BOT_LOGIN), files of the same secret area (app_secret makes them), read by
+# serve and the fake GitHub alike; the fake GitHub delivers each comment's
+# issue_comment event to serve's WEBHOOK_PATH. Comments are on the issues
+# ISSUES of ISSUE_REPO (ISSUES and ISSUE_REPO of fake_github.rs), each with
+# its page (issue_page).
+WEBHOOK_SECRET_FILE="$STACK_DIR/data/github-webhook-secret"
+BOT_TOKEN_FILE="$STACK_DIR/data/github-bot-token"
+BOT_LOGIN='sandcastle-stand[bot]'
+WEBHOOK_PATH=/github/webhook
+ISSUE_REPO=demo/hello
+ISSUES="1 2"
+issue_page() { echo "$1/$ISSUE_REPO/issues/$2"; } # github-url number
 # The stand's pre-registered OAuth clients, both with the redirect URI of the
 # fake GitHub's demo page (redirect_uri): the demo client of the printed
 # authorization URL, and a second one, only to check that a code is bound to
@@ -98,13 +116,17 @@ redirect_uri() { echo "$1/demo/callback"; } # github-url
 # crates/sandcastle-local/src/fake_github.rs; stack-up's header lists them).
 document_client() { echo "$1/clients/demo.json"; } # github-url
 
-# Makes the App's client secret once per stand (random, readable only by its
-# owner); a later call keeps it. Nothing prints it.
+# Makes the App's client secret, its webhook secret and its installation's
+# token once per stand (each random, readable only by its owner); a later
+# call keeps them. Nothing prints them.
 app_secret() {
-  [[ -s "$APP_SECRET_FILE" ]] && return 0
-  mkdir -p "${APP_SECRET_FILE%/*}"
-  (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$APP_SECRET_FILE.partial") &&
-    mv "$APP_SECRET_FILE.partial" "$APP_SECRET_FILE"
+  local file
+  for file in "$APP_SECRET_FILE" "$WEBHOOK_SECRET_FILE" "$BOT_TOKEN_FILE"; do
+    [[ -s "$file" ]] && continue
+    mkdir -p "${file%/*}"
+    (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$file.partial") &&
+      mv "$file.partial" "$file" || return 1
+  done
 }
 
 # A PKCE verifier (RFC 7636: 64 hex digits) and the S256 challenge of one.
@@ -217,12 +239,12 @@ IAC_TERRAFORM_TAMPERED=1.17.2
 # fake GitHub, the instance and the host its stagings publish on, with the
 # limits above.
 stack_control() { # publish-host [variant]
-  local allow="demo-agent, $APPROVER" repos="demo/infra, demo/hello, demo/web, demo/site, demo/modules" stagings="$STAGINGS"
+  local allow="demo-agent, $APPROVER, $READER" repos="demo/infra, demo/hello, demo/web, demo/site, demo/modules" stagings="$STAGINGS"
   local iac="{binary: tofu, version: 1.13.11}"
   case "${2:-main}" in
     main) ;;
-    no-agent) allow="$APPROVER" ;;
-    no-approver) allow="demo-agent" ;;
+    no-agent) allow="$APPROVER, $READER" ;;
+    no-approver) allow="demo-agent, $READER" ;;
     low-stagings) stagings=1 ;;
     missing-repo) repos="demo/infra, demo/hello, demo/web, demo/modules" ;;
     tofu-older) iac="{binary: tofu, version: $IAC_OLDER}" ;;
@@ -383,7 +405,7 @@ stack_scripts() {
   # only serve gets the approvers (serve_start), whatever the caller exports
   printf '#!/usr/bin/env bash\nexec env -u %s %q reconcile --settings %q\n' "$APPROVERS_VAR" "$RUN" "$STACK_DIR/settings.yaml" \
     >"$STACK_DIR/reconcile"
-  for action in github-stop github-start registry-get registry-blob exchange redeem refresh approver-login stack-change config-change iac-source; do
+  for action in github-stop github-start registry-get registry-blob exchange redeem refresh approver-login stack-change config-change iac-source comment; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
@@ -397,7 +419,7 @@ stack_scripts() {
   # the approver's CLI: nothing the caller exports chooses its account
   printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)"\nexec env -u SANDCASTLE_TOKEN SANDCASTLE_URL="$url" SANDCASTLE_TOKEN_DIR=%q %q "$@"\n' \
     "$STACK_DIR/stack.env" "$STACK_DIR/approver-cli-tokens" "$BIN" >"$STACK_DIR/approver-cli"
-  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR/approver-cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh,approver-login,stack-change,config-change,iac-source}
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR/approver-cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh,approver-login,stack-change,config-change,iac-source,comment}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -409,7 +431,7 @@ stack_scripts() {
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
-STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli approver-cli approver-login stack-change config-change iac-source"
+STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli approver-cli approver-login stack-change config-change iac-source comment"
 
 # Logs the approver's CLI (approver-cli) in by exchanging the approver's
 # GitHub token, given on its standard input.
@@ -529,7 +551,14 @@ stack_env() { # serve-port github-url token registry [approver-token]
     SANDCASTLE_APPROVER_CLI_TOKENS "$STACK_DIR/approver-cli-tokens" \
     SANDCASTLE_STACK_CHANGE "$(script_path stack-change)" \
     SANDCASTLE_CONFIG_CHANGE "$(script_path config-change)" \
-    SANDCASTLE_IAC_SOURCE "$(script_path iac-source)"
+    SANDCASTLE_IAC_SOURCE "$(script_path iac-source)" \
+    SANDCASTLE_READER "$READER" \
+    SANDCASTLE_READER_GITHUB_TOKEN "$GITHUB_TOKEN_READER" \
+    SANDCASTLE_BOT "$BOT_LOGIN" \
+    SANDCASTLE_WEBHOOK_URL "$(instance_url "$1")$WEBHOOK_PATH" \
+    SANDCASTLE_ISSUE_PAGE "$(issue_page "$2" 1)" \
+    SANDCASTLE_OTHER_ISSUE_PAGE "$(issue_page "$2" 2)" \
+    SANDCASTLE_COMMENT "$(script_path comment)"
   # in single quotes, so the URL reads as it is between them (it has none)
   printf "SANDCASTLE_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier")"
   printf "SANDCASTLE_DOCUMENT_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier" "$(document_client "$2")")"
@@ -640,6 +669,75 @@ token_request() { # name body [pair]
     echo "$name: ${code:-no answer} from $SANDCASTLE_URL/oauth/token: $json" >&2
   fi
   return 1
+}
+# The fake GitHub's token of <account>: a demo account's, or the bot's (the
+# installation's, from its file).
+account_token() { # account
+  case "$1" in
+    demo-agent) echo "$GITHUB_TOKEN_ALLOWED" ;;
+    demo-outsider) echo "$GITHUB_TOKEN_DENIED" ;;
+    "$APPROVER") echo "$GITHUB_TOKEN_APPROVER" ;;
+    "$READER") echo "$GITHUB_TOKEN_READER" ;;
+    "$BOT_LOGIN") cat "$BOT_TOKEN_FILE" ;;
+    *) return 1 ;;
+  esac
+}
+# Posts <body> as <account>'s comment on the demo issue <number> of
+# ISSUE_REPO through the fake GitHub's API (as GitHub's POST
+# /repos/{owner}/{repo}/issues/{number}/comments), or with `edit
+# <comment-id>` replaces that comment's body (its author only; PATCH
+# /repos/{owner}/{repo}/issues/comments/{comment_id}), and prints the
+# comment's JSON (its id among it); on a refusal, or no answer, says the
+# status and the answer on stderr and fails. Bash builtins only, as exchange.
+comment() { # account <number>|edit <comment-id> body
+  local LC_ALL=C method=POST path token body at code line json=""
+  if [[ "${2:-}" == edit && $# == 4 ]]; then
+    method=PATCH path="/repos/$ISSUE_REPO/issues/comments/$3" body="$4"
+  elif [[ $# == 3 && "$2" =~ ^[0-9]+$ ]]; then
+    path="/repos/$ISSUE_REPO/issues/$2/comments" body="$3"
+  else
+    echo "comment: give an account, an issue number ($ISSUES) and a body, or an account, edit, a comment id and a body" >&2
+    return 2
+  fi
+  token="$(account_token "$1")" || {
+    echo "comment: $1 is none of demo-agent, demo-outsider, $APPROVER, $READER, $BOT_LOGIN" >&2
+    return 2
+  }
+  body="{\"body\":$(json_string "$body")}"
+  at="${SANDCASTLE_GITHUB_URL#http://}"
+  at="${at%%/*}"
+  { exec 3<>"/dev/tcp/${at%:*}/${at##*:}"; } 2>/dev/null || {
+    echo "comment: $SANDCASTLE_GITHUB_URL does not answer" >&2
+    return 1
+  }
+  printf '%s %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nAccept: application/vnd.github+json\r\nConnection: close\r\nContent-Length: %s\r\n\r\n%s' \
+    "$method" "$path" "$at" "$token" "${#body}" "$body" >&3
+  read -r -t 10 _ code _ <&3 || code=""
+  while IFS= read -r -t 10 line <&3 && [[ -n "${line%$'\r'}" ]]; do :; done
+  IFS= read -r -d '' -t 10 json <&3 || true # the body, to the end of the connection
+  exec 3<&-
+  if [[ "$code" == 20[01] ]]; then
+    echo "$json"
+    return 0
+  fi
+  echo "comment: ${code:-no answer} from $SANDCASTLE_GITHUB_URL$path: $json" >&2
+  return 1
+}
+# A JSON string of <text>, byte by byte (UTF-8 passes as it is).
+json_string() { # text
+  local LC_ALL=C s="$1" out="" c i
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "$c" in
+      '"') out+='\"' ;;
+      '\') out+='\\' ;;
+      $'\n') out+='\n' ;;
+      $'\t') out+='\t' ;;
+      $'\r') out+='\r' ;;
+      *) [[ "$c" > $'\x1f' ]] || printf -v c '\\u%04x' "'$c"; out+="$c" ;;
+    esac
+  done
+  printf '"%s"' "$out"
 }
 # Percent-encodes a form value byte by byte.
 urlencode() { # value
@@ -954,11 +1052,12 @@ free_port() {
   return 1
 }
 
-# A fresh start's serve: on a free port, written into settings.yaml as
+# A fresh start's serve: on <port> (stack-up's, chosen before the fake GitHub
+# that delivers to it) or a free port, written into settings.yaml as
 # public_url (instance_url) and listened on, and prints that port.
-serve_fresh() { # github-url registry
-  local port
-  port="$(free_port)" || fail "found no free port for serve"
+serve_fresh() { # github-url registry [port]
+  local port="${3:-}"
+  [[ -n "$port" ]] || port="$(free_port)" || fail "found no free port for serve"
   stack_settings "$port" "$1" "$2" >"$STACK_DIR/settings.yaml"
   serve_start "127.0.0.1:$port" >/dev/null
   echo "$port"
@@ -1072,10 +1171,14 @@ github_stop() {
 # Starts the fake GitHub on <address>, serving demo/repos and the control
 # repository (CONTROL_DIR) with the stand's
 # App (its client id, and the file of its client secret, which it reads at
-# every start), and prints its port.
-github_launch() { # address
+# every start) and its installation (delivering to serve's WEBHOOK_PATH at
+# <serve-port>, with the files of the webhook secret and the bot's token),
+# and prints its port.
+github_launch() { # address serve-port
   start github "$1" "$BIN" fake-github --repos "$ROOT/demo/repos" --repos "$CONTROL_DIR" \
     --client-id "$APP_CLIENT_ID" --client-secret-file "$APP_SECRET_FILE" \
+    --webhook-url "$(instance_url "$2")$WEBHOOK_PATH" \
+    --webhook-secret-file "$WEBHOOK_SECRET_FILE" --bot-token-file "$BOT_TOKEN_FILE" \
     --default-branches "$DEFAULT_BRANCHES"
 }
 
@@ -1091,6 +1194,6 @@ github_start() {
   fi
   TEARDOWN=""
   deadline=$((SECONDS + 60))
-  github_launch "127.0.0.1:$port" >/dev/null
+  github_launch "127.0.0.1:$port" "$(port_of "$SANDCASTLE_URL")" >/dev/null
   echo "the fake GitHub of $EPIC_ID serves on port $port again" >&2
 }

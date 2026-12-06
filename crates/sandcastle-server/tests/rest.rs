@@ -828,7 +828,7 @@ async fn the_link_password_guards_full_output_and_shows_nowhere() {
         (200, "text/plain; charset=utf-8".into(), output.into())
     );
 
-    let guarded = sandcastle_server::router(h.ops.clone(), KEY, Some(LINK_PASSWORD));
+    let guarded = sandcastle_server::router(h.ops.clone(), KEY, Some(LINK_PASSWORD), None);
     let mut seen = Vec::new();
     let mut open = async |headers: &[(&str, HeaderValue)]| {
         let reply = send_as(&guarded, None, "GET", path, headers, "").await;

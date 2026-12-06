@@ -140,8 +140,10 @@ fn the_config_holds_the_three_services_and_the_limits() {
     use std::time::Duration;
     let c = config(&[]);
     let settings = settings();
-    // serve's URL is the tokens' issuer and audience; demo-agent and the
-    // approver are allowed (the approvers are in serve's environment)
+    // serve's URL is the tokens' issuer and audience; demo-agent, the
+    // approver and demo-reader (no write access to the demo repository of
+    // the issues) are allowed, demo-outsider is not (the approvers are in
+    // serve's environment)
     assert_eq!(settings.public_url, "http://127.0.0.1:4242");
     assert_eq!(
         (
@@ -150,7 +152,7 @@ fn the_config_holds_the_three_services_and_the_limits() {
         ),
         ("demo/control", "sandcastle.yaml")
     );
-    assert_eq!(c.allow, ["demo-agent", "demo-approver"]);
+    assert_eq!(c.allow, ["demo-agent", "demo-approver", "demo-reader"]);
     assert_eq!(
         c.services.keys().collect::<Vec<_>>(),
         ["hello", "site", "web"]
@@ -777,6 +779,12 @@ fn the_printed_github_stop_and_start_restart_the_fake_github_on_its_address_keep
                 .join("data/github-app-client-secret")
                 .to_str()
                 .unwrap(),
+            "--webhook-url",
+            "http://127.0.0.1:4242/github/webhook",
+            "--webhook-secret-file",
+            s.dir().join("data/github-webhook-secret").to_str().unwrap(),
+            "--bot-token-file",
+            s.dir().join("data/github-bot-token").to_str().unwrap(),
             "--default-branches",
             s.dir().join("default-branches").to_str().unwrap(),
             "--listen",
@@ -1725,8 +1733,14 @@ fn the_listen_address_the_public_url_and_the_printed_instance_url_agree() {
 fn the_printed_exchange_command_prints_a_fresh_token_or_fails_printing_none() {
     let (port, seen) = stand_double();
     let s = Stand::with(port, "http://127.0.0.1:1");
-    let [(_, allowed), (_, denied), (approver, approver_token)] =
-        sandcastle_local::fake_github::USERS;
+    let [
+        (_, allowed),
+        (_, denied),
+        (approver, approver_token),
+        (reader, reader_token),
+    ] = sandcastle_local::fake_github::USERS;
+    assert_eq!(printed(&s, "SANDCASTLE_READER"), reader);
+    assert_eq!(printed(&s, "SANDCASTLE_READER_GITHUB_TOKEN"), reader_token);
     assert_eq!(printed(&s, "SANDCASTLE_GITHUB_TOKEN"), allowed);
     assert_eq!(printed(&s, "SANDCASTLE_GITHUB_TOKEN_DENIED"), denied);
     assert_eq!(printed(&s, "SANDCASTLE_APPROVER"), approver);
@@ -1850,7 +1864,7 @@ fn the_fresh_start_approves_the_pending_config_as_the_approver_then_prints_demo_
             format!("approve-config {PENDING}{as_approver}"),
         ]
     );
-    let [(_, allowed), _, (_, approver)] = sandcastle_local::fake_github::USERS;
+    let [(_, allowed), _, (_, approver), _] = sandcastle_local::fake_github::USERS;
     let login = std::fs::read_to_string(s.dir().join("bin/sandcastle.login")).unwrap();
     assert_eq!(login, approver);
     // the environment holds demo-agent's token, issued after the approval
@@ -2419,11 +2433,13 @@ fn the_settings_name_the_app_and_the_two_demo_clients() {
     assert!(c.allow_http_client_ids);
 }
 
-/// The App's client secret is made once, readable only by its owner, in the
-/// secret area of serve's data directory; the fake GitHub is given its file
-/// at a fresh start (before serve), at github-start and at a restore, and the
-/// secret is in no output, not in settings.yaml or stack.env, and not in
-/// serve's environment.
+/// The App's client secret, its webhook secret and its installation's token
+/// (the bot's) are made once each, readable only by their owner, in the
+/// secret area of serve's data directory; the fake GitHub is given their
+/// files at a fresh start (before serve), at github-start and at a restore,
+/// and none is in an output, in settings.yaml or stack.env, or in serve's
+/// environment (serve reads the webhook secret and the token from the
+/// area).
 #[test]
 fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
     use std::os::unix::fs::PermissionsExt;
@@ -2435,23 +2451,36 @@ fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
         outputs.push(format!("{out}\n{err}"));
     };
     run(&s, "app_secret");
-    let file = s.dir().join("data/github-app-client-secret");
-    let secret = std::fs::read_to_string(&file).unwrap();
-    assert!(secret.len() >= 32, "{secret:?}");
-    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    let names = [
+        "github-app-client-secret",
+        "github-webhook-secret",
+        "github-bot-token",
+    ];
+    let secrets = names.map(|name| {
+        let file = s.dir().join("data").join(name);
+        let secret = std::fs::read_to_string(&file).unwrap();
+        assert!(secret.len() >= 32, "{name}: {secret:?}");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{name}");
+        secret
+    });
+    assert!(secrets[0] != secrets[1] && secrets[1] != secrets[2]);
     run(&s, "app_secret");
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), secret);
+    for (name, secret) in names.iter().zip(&secrets) {
+        let file = s.dir().join("data").join(name);
+        assert_eq!(&std::fs::read_to_string(&file).unwrap(), secret);
+    }
+    let secret = secrets.concat();
 
     s.bin(concat!(
         r#"cmd=$1; env >"$0.env.$cmd"; "#,
-        r#"for ((i = 1; i < $#; i++)); do j=$((i + 1)); [[ ${!i} != --client-secret-file ]] || cat "${!j}" >>"$0.given"; done; "#,
+        r#"for ((i = 1; i < $#; i++)); do j=$((i + 1)); [[ ${!i} != --*-file ]] || cat "${!j}" >>"$0.given"; done; "#,
         r#"echo "listening on ${*: -1}"; exec sleep 60"#
     ));
     let given_file = s.dir().join("bin/sandcastle.given");
     let given = || std::fs::read_to_string(&given_file).unwrap();
     // the fresh start: the secret first, then the fake GitHub, then serve
-    run(&s, "github_launch 127.0.0.1:0");
+    run(&s, "github_launch 127.0.0.1:0 4242");
     assert_eq!(given(), secret);
     let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
     let at = |line: &str| up.find(line).unwrap_or_else(|| panic!("{line}"));
@@ -2476,7 +2505,9 @@ fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
     .into_iter()
     .chain(outputs.iter().map(|o| ("an output", o)))
     {
-        assert!(!text.contains(&secret), "{what}");
+        for secret in &secrets {
+            assert!(!text.contains(secret), "{what}");
+        }
     }
     assert!(
         config.contains("client_id: \"Iv23.sandcastle-stand\""),
@@ -2600,7 +2631,7 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
     let (branch, stand, problems) = head().await;
     assert_eq!(branch, "main");
     assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(stand.allow, ["demo-agent", "demo-approver"]);
+    assert_eq!(stand.allow, ["demo-agent", "demo-approver", "demo-reader"]);
     let stagings = stand.limits.stagings;
     assert!(stagings > 1, "the stand's default limit, {stagings}");
 
@@ -2616,17 +2647,27 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
             .code()
     };
     for (variant, allow, stagings, missing) in [
-        ("no-agent", &["demo-approver"][..], stagings, false),
-        ("no-approver", &["demo-agent"][..], stagings, false),
+        (
+            "no-agent",
+            &["demo-approver", "demo-reader"][..],
+            stagings,
+            false,
+        ),
+        (
+            "no-approver",
+            &["demo-agent", "demo-reader"][..],
+            stagings,
+            false,
+        ),
         (
             "low-stagings",
-            &["demo-agent", "demo-approver"][..],
+            &["demo-agent", "demo-approver", "demo-reader"][..],
             1,
             false,
         ),
         (
             "missing-repo",
-            &["demo-agent", "demo-approver"][..],
+            &["demo-agent", "demo-approver", "demo-reader"][..],
             stagings,
             true,
         ),
@@ -2833,4 +2874,208 @@ async fn the_tampered_sources_archives_do_not_match_the_checksums_it_serves() {
     // the other layout's tag finds nothing
     assert_eq!(tampered("1.11.14", "tofu_1.11.14_SHA256SUMS"), None);
     assert_eq!(tampered("v1.17.2", "terraform_1.17.2_SHA256SUMS"), None);
+}
+
+/// stack-up prints where the two demo issues' pages are, serve's webhook
+/// endpoint, Sandcastle's bot account and the comment script; the header
+/// says how to post and edit a comment with it.
+#[test]
+fn stack_env_prints_the_issue_pages_the_webhook_the_bot_and_the_comment_command() {
+    use sandcastle_local::fake_github::{BOT_LOGIN, ISSUE_REPO, ISSUES};
+    let s = Stand::with(4242, "http://127.0.0.1:4343");
+    assert_eq!(ISSUE_REPO, "demo/hello");
+    assert_eq!(ISSUES.map(|(n, _)| n), [1, 2]);
+    assert_eq!(
+        evaluated(&s, "SANDCASTLE_ISSUE_PAGE"),
+        "http://127.0.0.1:4343/demo/hello/issues/1"
+    );
+    assert_eq!(
+        evaluated(&s, "SANDCASTLE_OTHER_ISSUE_PAGE"),
+        "http://127.0.0.1:4343/demo/hello/issues/2"
+    );
+    assert_eq!(
+        evaluated(&s, "SANDCASTLE_WEBHOOK_URL"),
+        format!("http://127.0.0.1:4242{}", sandcastle_server::WEBHOOK_PATH)
+    );
+    assert_eq!(evaluated(&s, "SANDCASTLE_BOT"), BOT_LOGIN);
+    let command = evaluated(&s, "SANDCASTLE_COMMENT");
+    assert!(command.ends_with("/comment"), "{command}");
+    // stack-up picks serve's port before the fake GitHub, which delivers to it
+    s.bin(r#"echo "listening on ${*: -1}"; exec sleep 60"#);
+    let (code, port, err) = s.up("serve_fresh http://gh reg:5000 4545");
+    assert_eq!((code, port.as_str()), (0, "4545"), "{err}");
+    let settings = std::fs::read_to_string(s.dir().join("settings.yaml")).unwrap();
+    assert!(
+        settings.contains("public_url: \"http://127.0.0.1:4545\""),
+        "{settings}"
+    );
+    let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
+    for line in [
+        "#   SANDCASTLE_ISSUE_PAGE, SANDCASTLE_OTHER_ISSUE_PAGE (the pages of the two",
+        "#     \"$SANDCASTLE_COMMENT\" demo-agent 1 'sandcastle list'",
+        "#     \"$SANDCASTLE_COMMENT\" demo-agent edit <comment-id> 'sandcastle status'",
+        "#   SANDCASTLE_WEBHOOK_URL (serve's GitHub webhook endpoint,",
+    ] {
+        assert!(up.contains(line), "{line}");
+    }
+}
+
+/// The printed comment command, run as copied, posts and edits comments on
+/// the demo issues through the fake GitHub as each account, the bot's
+/// included, and the issue's page posts one too; the fake GitHub delivers
+/// each as an `issue_comment` event in GitHub's shape, signed over the
+/// exact bytes sent with the stand's webhook secret, to its webhook URL.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered_signed() {
+    use axum::{body::Bytes, http::HeaderMap, routing::post};
+    use sandcastle_local::fake_github::{Installation, Repos, router_with_app};
+    use serde_json::Value;
+
+    // the receiver, in serve's place
+    let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel::<(HeaderMap, Bytes)>();
+    let receiver = axum::Router::new().route(
+        "/github/webhook",
+        post(move |headers: HeaderMap, body: Bytes| async move {
+            sent.send((headers, body)).unwrap();
+            axum::http::StatusCode::NO_CONTENT
+        }),
+    );
+    let serve = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let serve_port = serve.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(serve, receiver).await.unwrap() });
+    let github = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let github_url = format!("http://{}", github.local_addr().unwrap());
+
+    let s = Stand::with(serve_port, &github_url);
+    assert_eq!(s.lib("app_secret").0, 0);
+    let read = |name: &str| std::fs::read_to_string(s.dir().join("data").join(name)).unwrap();
+    let secret = read("github-webhook-secret");
+    let repos = Repos::load(&std::path::Path::new(ROOT).join("demo/repos")).unwrap();
+    let installation = Installation {
+        webhook_url: evaluated(&s, "SANDCASTLE_WEBHOOK_URL"),
+        webhook_secret: secret.clone(),
+        token: read("github-bot-token"),
+    };
+    let fake = router_with_app(repos, None, Some(installation));
+    tokio::spawn(async move { axum::serve(github, fake).await.unwrap() });
+
+    let command = evaluated(&s, "SANDCASTLE_COMMENT");
+    let comment = async |args: &str| {
+        let line = format!("{command} {args}");
+        let out = tokio::task::spawn_blocking(move || {
+            Command::new("sh")
+                .args(["-c", &line])
+                .current_dir("/")
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        (
+            out.status.code(),
+            stdout,
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let mut next = async || {
+        let (headers, body) = delivered.recv().await.unwrap();
+        let header = |name: &str| headers[name].to_str().unwrap().to_owned();
+        assert_eq!(header("x-github-event"), "issue_comment");
+        assert_eq!(header("content-type"), "application/json");
+        assert_eq!(header("x-github-delivery").len(), 36);
+        let signed = header("x-hub-signature-256");
+        assert!(sandcastle_core::webhook::verifies(
+            secret.as_bytes(),
+            &body,
+            &signed
+        ));
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+
+    let (code, out, err) = comment("demo-agent 1 'sandcastle list \"quoted\"'").await;
+    assert_eq!(code, Some(0), "{err}");
+    let created: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(created["body"], "sandcastle list \"quoted\"");
+    assert_eq!(created["user"]["login"], "demo-agent");
+    assert_eq!(created["user"]["type"], "User");
+    let id = created["id"].as_u64().unwrap();
+    let event = next().await;
+    assert_eq!(event["action"], "created");
+    assert_eq!(event["comment"], created);
+    assert_eq!(event["sender"]["login"], "demo-agent");
+    assert_eq!(event["issue"]["number"], 1);
+    assert!(event["issue"].get("pull_request").is_none(), "{event}");
+    assert_eq!(event["repository"]["full_name"], "demo/hello");
+    assert_eq!(event["repository"]["name"], "hello");
+    assert_eq!(event["repository"]["owner"]["login"], "demo");
+    assert!(event["installation"]["id"].is_u64(), "{event}");
+
+    let (code, out, err) = comment(&format!("demo-agent edit {id} 'sandcastle status'")).await;
+    assert_eq!(code, Some(0), "{err}");
+    let edited: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (edited["id"].as_u64(), edited["body"].as_str()),
+        (Some(id), Some("sandcastle status"))
+    );
+    let event = next().await;
+    assert_eq!(event["action"], "edited");
+    assert_eq!(
+        event["changes"]["body"]["from"],
+        "sandcastle list \"quoted\""
+    );
+    assert_eq!(event["comment"]["body"], "sandcastle status");
+
+    let (code, out, err) = comment("'sandcastle-stand[bot]' 2 'a reply'").await;
+    assert_eq!(code, Some(0), "{err}");
+    let bot: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(bot["user"]["login"], "sandcastle-stand[bot]");
+    assert_eq!(bot["user"]["type"], "Bot");
+    let event = next().await;
+    assert_eq!(event["sender"]["type"], "Bot");
+    assert_eq!(event["issue"]["number"], 2);
+    assert!(bot["id"].as_u64().unwrap() > id);
+
+    // refusals: another's comment, an account the stand has not, an issue it has not
+    let (code, _, err) = comment(&format!("demo-reader edit {id} 'sandcastle list'")).await;
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("403"), "{err}");
+    assert_eq!(comment("someone 1 'sandcastle list'").await.0, Some(2));
+    let (code, _, err) = comment("demo-agent 3 'sandcastle list'").await;
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("404"), "{err}");
+
+    // the issue's page: its comments, and its form posting one as a demo account
+    let page_url = evaluated(&s, "SANDCASTLE_ISSUE_PAGE");
+    let browser = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let posted = browser
+        .post(&page_url)
+        .form(&[("login", "demo-outsider"), ("body", "sandcastle list")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(posted.status(), 303);
+    let event = next().await;
+    assert_eq!(event["action"], "created");
+    assert_eq!(event["comment"]["user"]["login"], "demo-outsider");
+    let page = browser.get(&page_url).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    let page = page.text().await.unwrap();
+    for shown in [
+        "sandcastle status",
+        "demo-outsider",
+        "demo-reader",
+        &id.to_string(),
+    ] {
+        assert!(page.contains(shown), "{shown}: {page}");
+    }
+    assert!(
+        !page.contains("a reply"),
+        "issue 2's comment on issue 1's page"
+    );
 }

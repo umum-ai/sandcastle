@@ -12,6 +12,7 @@ async-trait.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
 hcl-rs.workspace = true
+hmac.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

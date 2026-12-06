@@ -135,6 +135,31 @@
 #   match the checksums it publishes), its silent one (never answers) or
 #   that URL, for both; the next execution reads it, with no restart; see
 #   below)
+#   SANDCASTLE_READER (demo-reader: in allow, without write access to the
+#   demo repository of the issues, so its commands by comment are refused),
+#   SANDCASTLE_READER_GITHUB_TOKEN (its fake GitHub token),
+#   SANDCASTLE_BOT (sandcastle-stand[bot]: Sandcastle's bot account, type
+#   Bot, the author of what serve writes to the fake GitHub with the token
+#   of its secret area, $SANDCASTLE_DATA_DIR/data/github-bot-token),
+#   SANDCASTLE_WEBHOOK_URL (serve's GitHub webhook endpoint,
+#   $SANDCASTLE_URL/github/webhook: the fake GitHub delivers there each
+#   comment created or edited as an issue_comment event, created or edited,
+#   signed with X-Hub-Signature-256 by the secret of
+#   $SANDCASTLE_DATA_DIR/data/github-webhook-secret, which serve and the
+#   fake GitHub read at their start; serve refuses a delivery without that
+#   signature with 401; one delivered while serve is down is lost),
+#   SANDCASTLE_ISSUE_PAGE, SANDCASTLE_OTHER_ISSUE_PAGE (the pages of the two
+#   demo issues, demo/hello#1 and demo/hello#2,
+#   $SANDCASTLE_GITHUB_URL/demo/hello/issues/<number>: their comments, and a
+#   form posting one as the demo account chosen),
+#   SANDCASTLE_COMMENT (the path of a script, run as copied with an account
+#   (demo-agent, demo-outsider, demo-approver, demo-reader or
+#   sandcastle-stand[bot]), an issue number (1 or 2) and a body: posts that
+#   comment on the issue through the fake GitHub's API and prints its JSON,
+#   its id among it; with edit and a comment id in place of the number,
+#   replaces the body of that comment, its author's only), e.g.
+#     "$SANDCASTLE_COMMENT" demo-agent 1 'sandcastle list'
+#     "$SANDCASTLE_COMMENT" demo-agent edit <comment-id> 'sandcastle status'
 #   On a fresh stand the first create waits on one approval id listing two
 #   components: the stack (demo/infra, stack) then web's module (demo/web,
 #   deploy); a pending approval is approved within the 2-minute TTL.
@@ -163,7 +188,8 @@
 # same redirect URI: only to check that a code is bound to its client (a code
 # of demo-client presented with client_id=demo-other-client is refused).
 # The fake GitHub's user authorization page offers demo-agent (allowed),
-# demo-outsider (not) and demo-approver (allowed, the approver), and a cancel.
+# demo-outsider (not), demo-approver (allowed, the approver) and
+# demo-reader (allowed, no write access to demo/hello), and a cancel.
 # The config is the control repository's (demo/control, its file
 # sandcastle.yaml), which the fake GitHub serves from the stand's directory
 # (control/); SANDCASTLE_CONFIG_CHANGE switches it among the stand's (main)
@@ -306,7 +332,9 @@ deadline=$((SECONDS + 60))
 TEARDOWN=1 # a failed start removes what it started
 app_secret || fail "could not make the GitHub App's client secret"
 control_repo "$PUBLISH_HOST" || fail "could not write the control repository of $EPIC_ID"
-GITHUB_PORT="$(github_launch 127.0.0.1:0)"
+# serve's port first: the fake GitHub delivers webhooks to it
+SERVE_PORT="$(free_port)" || fail "found no free port for serve"
+GITHUB_PORT="$(github_launch 127.0.0.1:0 "$SERVE_PORT")"
 GITHUB_URL="http://127.0.0.1:$GITHUB_PORT"
 REGISTRY_PORT="$(registry_up)" || fail "the registry of $EPIC_ID did not start"
 until REGISTRY="$(registry_address "$REGISTRY_PORT")"; do
@@ -314,6 +342,6 @@ until REGISTRY="$(registry_address "$REGISTRY_PORT")"; do
   pause
 done
 
-SERVE_PORT="$(serve_fresh "$GITHUB_URL" "$REGISTRY")"
+SERVE_PORT="$(serve_fresh "$GITHUB_URL" "$REGISTRY" "$SERVE_PORT")"
 fresh_env "$SERVE_PORT" "$GITHUB_URL" "$REGISTRY" >"$STACK_DIR/stack.env"
 cat "$STACK_DIR/stack.env"

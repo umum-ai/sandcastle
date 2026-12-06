@@ -26,7 +26,10 @@ use sandcastle_local::{
     gate::RegistryGate,
     process::{SystemLauncher, identity},
     registry::OciRegistry,
-    secrets::{GITHUB_APP_SECRET, LINK_PASSWORD, secret, signing_key},
+    secrets::{
+        GITHUB_APP_SECRET, GITHUB_BOT_TOKEN, GITHUB_WEBHOOK_SECRET, LINK_PASSWORD, secret,
+        signing_key,
+    },
     store::FsStore,
 };
 
@@ -42,14 +45,14 @@ enum Command {
     #[command(flatten)]
     Client(sandcastle::cli::Command),
     /// Serve `/v1/health`, REST under `/v1`, the MCP server at `/mcp`, the
-    /// token endpoint at `/oauth/token` and the browser flow at `/authorize`,
-    /// reached at the settings' `public_url`, on the approved config
+    /// token endpoint at `/oauth/token`, the browser flow at `/authorize` and
+    /// GitHub's webhooks at `/github/webhook`, reached at the settings' `public_url`, on the approved config
     /// (`config/current` of the Store, read at each use: an approval applies
     /// without a restart; with none, staging operations are refused) and
     /// reading the control repository's config at each reconciler pass, the
-    /// first at its start (the GitHub App's client secret
-    /// and the optional link password are read from the data directory's
-    /// secret area; the approvers from SANDCASTLE_APPROVERS, GitHub logins
+    /// first at its start (the GitHub App's client secret, the webhook
+    /// secret, the bot's token and the optional link password are read from
+    /// the data directory's secret area; the approvers from SANDCASTLE_APPROVERS, GitHub logins
     /// separated by commas or spaces); resume the commands
     /// received and not admitted at its start, and again with the expiry
     /// check every `limits.expiry_interval`.
@@ -88,7 +91,9 @@ enum Command {
     },
     /// Serve a fake GitHub from `<repos>/<owner>/<repo>/<branch>/` (local stack
     /// only), with the user authorization of a GitHub App when given its
-    /// client id and the file of its client secret (read at the start).
+    /// client id and the file of its client secret (read at the start), and
+    /// its installation when given the webhook URL, the file of the webhook
+    /// secret and the file of the bot's token (read at the start).
     #[command(hide = true)]
     FakeGithub {
         /// A directory of repositories; repeated, each holds others.
@@ -100,6 +105,14 @@ enum Command {
         client_id: Option<String>,
         #[arg(long, requires = "client_id")]
         client_secret_file: Option<PathBuf>,
+        /// Where comments' `issue_comment` events are delivered (serve's
+        /// `/github/webhook`).
+        #[arg(long, requires_all = ["webhook_secret_file", "bot_token_file"])]
+        webhook_url: Option<String>,
+        #[arg(long, requires = "webhook_url")]
+        webhook_secret_file: Option<PathBuf>,
+        #[arg(long, requires = "webhook_url")]
+        bot_token_file: Option<PathBuf>,
         /// A file of default branches, `<owner>/<repo> <branch>` per line,
         /// read at every request (else every default branch is `main`).
         #[arg(long)]
@@ -220,6 +233,10 @@ async fn main() -> anyhow::Result<()> {
             let key = signing_key(&local.data)?;
             // Read once here; an unreadable, shared or empty file stops the start.
             let link_password = secret(&local.data, LINK_PASSWORD)?;
+            let webhook_secret = secret(&local.data, GITHUB_WEBHOOK_SECRET)?;
+            // shortcut: held, not used yet; the GitHub writes of commands by
+            // comment (milestone 31) take it.
+            let _bot_token = secret(&local.data, GITHUB_BOT_TOKEN)?;
             let github = &local.settings.github;
             if let (Some(client_id), Some(app_secret)) =
                 (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
@@ -240,7 +257,12 @@ async fn main() -> anyhow::Result<()> {
                 async move { ops.background().await }
             });
             (
-                sandcastle_server::router(ops, &key, link_password.as_deref()),
+                sandcastle_server::router(
+                    ops,
+                    &key,
+                    link_password.as_deref(),
+                    webhook_secret.as_deref(),
+                ),
                 listen,
             )
         }
@@ -323,9 +345,18 @@ async fn main() -> anyhow::Result<()> {
             listen,
             client_id,
             client_secret_file,
+            webhook_url,
+            webhook_secret_file,
+            bot_token_file,
             default_branches,
         } => {
-            use sandcastle_local::fake_github::{App, Repos, router_with_app};
+            use sandcastle_local::fake_github::{App, Installation, Repos, router_with_app};
+            let read = |file: &Path| -> anyhow::Result<String> {
+                let data = file.parent().context("a secret file in a directory")?;
+                let name = file.file_name().context("a secret file")?;
+                secret(data, &name.to_string_lossy())?
+                    .with_context(|| format!("{} does not exist", file.display()))
+            };
             let mut dirs = repos.iter();
             let first = dirs.next().context("a directory of repositories")?;
             let mut repos = Repos::load(first)?;
@@ -336,19 +367,21 @@ async fn main() -> anyhow::Result<()> {
                 repos = repos.with_default_branches(file);
             }
             let app = match (client_id, client_secret_file) {
-                (Some(client_id), Some(file)) => {
-                    let data = file.parent().context("a secret file in a directory")?;
-                    let name = file.file_name().context("a secret file")?;
-                    let client_secret = secret(data, &name.to_string_lossy())?
-                        .with_context(|| format!("{} does not exist", file.display()))?;
-                    Some(App {
-                        client_id,
-                        client_secret,
-                    })
-                }
+                (Some(client_id), Some(file)) => Some(App {
+                    client_id,
+                    client_secret: read(&file)?,
+                }),
                 _ => None,
             };
-            (router_with_app(repos, app), listen)
+            let installation = match (webhook_url, webhook_secret_file, bot_token_file) {
+                (Some(webhook_url), Some(secret), Some(token)) => Some(Installation {
+                    webhook_url,
+                    webhook_secret: read(&secret)?,
+                    token: read(&token)?,
+                }),
+                _ => None,
+            };
+            (router_with_app(repos, app, installation), listen)
         }
     };
     let listener = tokio::net::TcpListener::bind(listen)

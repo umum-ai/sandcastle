@@ -171,7 +171,7 @@ async fn fake_with_app() -> String {
         client_id: CLIENT_ID.into(),
         client_secret: SECRET.into(),
     };
-    let router = router_with_app(Repos::load(&repos).unwrap(), Some(app));
+    let router = router_with_app(Repos::load(&repos).unwrap(), Some(app), None);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

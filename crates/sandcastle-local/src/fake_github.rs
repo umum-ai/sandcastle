@@ -58,6 +58,25 @@
 //!   (`Host`): [`DEMO_DOCUMENT`], a public client whose redirect URI is the
 //!   demo page, and [`WRONG_DOCUMENTS`], each unusable in one way
 //!
+//! - the issues [`ISSUES`] of [`ISSUE_REPO`] and their comments, in memory:
+//!   `POST /repos/{owner}/{repo}/issues/{number}/comments` (`{"body"}`) →
+//!   201 and the comment `{id, node_id, url, html_url, issue_url, body,
+//!   user: {login, id, type}, created_at, updated_at}`, authored by the
+//!   demo account whose token it presents, or by [`BOT_LOGIN`] (`type: Bot`)
+//!   for the installation's token; another token → 401 `Bad credentials`;
+//!   `GET` of the same path lists them, oldest first; `PATCH
+//!   /repos/{owner}/{repo}/issues/comments/{comment_id}` (`{"body"}`) edits
+//!   one, its author only; `GET /{owner}/{repo}/issues/{number}` is the
+//!   issue's page, its comments and a form that posts one as a chosen demo
+//!   account
+//! - with an [`Installation`], each comment created or edited is delivered
+//!   in the background to its webhook URL as GitHub delivers an
+//!   `issue_comment` event (`created`, `edited` with `changes.body.from`):
+//!   `X-GitHub-Event`, `X-GitHub-Delivery`, and `X-Hub-Signature-256` over
+//!   the exact bytes sent ([`sandcastle_core::webhook`]); the payload has
+//!   `action`, `issue`, `comment`, `repository`, `sender` and
+//!   `installation`; a failed delivery is logged, not retried
+//!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
 //! A branch directory holding a file `.base` derives from the branch that
@@ -95,11 +114,14 @@ pub const DEFAULT_BRANCH: &str = "main";
 
 /// The demo accounts and their GitHub tokens: `demo-agent` is the agent the
 /// stand allows, `demo-outsider` an account it does not, `demo-approver`
-/// the human it allows and names an approver (`stack-lib.sh` prints each).
-pub const USERS: [(&str, &str); 3] = [
+/// the human it allows and names an approver, `demo-reader` an account it
+/// allows that has no write access to [`ISSUE_REPO`] (`stack-lib.sh` prints
+/// each).
+pub const USERS: [(&str, &str); 4] = [
     ("demo-agent", "gho_fake_demo_agent_0123456789abcdef"),
     ("demo-outsider", "gho_fake_demo_outsider_0123456789abc"),
     ("demo-approver", "gho_fake_demo_approver_0123456789abc"),
+    ("demo-reader", "gho_fake_demo_reader_0123456789abcde"),
 ];
 
 #[derive(Debug, Default)]
@@ -480,11 +502,39 @@ async fn tampered_release(UrlPath((tag, file)): UrlPath<(String, String)>) -> Re
 }
 
 pub fn router(repos: Repos) -> Router {
-    router_with_app(repos, None)
+    router_with_app(repos, None, None)
 }
 
-/// The fake GitHub with the user authorization of `app`.
-pub fn router_with_app(repos: Repos, app: Option<App>) -> Router {
+/// The fake GitHub with the user authorization of `app`, and with
+/// `installation` the deliveries of its issues' comments and the bot.
+pub fn router_with_app(
+    repos: Repos,
+    app: Option<App>,
+    installation: Option<Installation>,
+) -> Router {
+    let start = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let comments = Arc::new(Comments {
+        installation,
+        comments: Mutex::default(),
+        next_id: (start.as_millis() as u64).into(),
+        http: reqwest::Client::new(),
+    });
+    let comments = Router::new()
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/comments",
+            get(list_comments).post(create_comment),
+        )
+        .route(
+            "/repos/{owner}/{repo}/issues/comments/{comment_id}",
+            axum::routing::patch(edit_comment),
+        )
+        .route(
+            "/{owner}/{repo}/issues/{number}",
+            get(issue_page).post(issue_post),
+        )
+        .with_state(comments);
     let oauth = Arc::new(Oauth {
         app,
         ..Default::default()
@@ -518,14 +568,11 @@ pub fn router_with_app(repos: Repos, app: Option<App>) -> Router {
         .route("/silent-releases/{*rest}", get(std::future::pending::<()>))
         .with_state(Arc::new(repos))
         .merge(oauth)
+        .merge(comments)
 }
 
 async fn user(State(oauth): State<Arc<Oauth>>, headers: header::HeaderMap) -> Response {
-    let presented = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer ").or(v.strip_prefix("token ")))
-        .unwrap_or_default();
+    let presented = presented(&headers);
     let issued = oauth.tokens.lock().unwrap().get(presented).cloned();
     let login = issued.or_else(|| {
         let fixed = USERS.iter().find(|(_, token)| *token == presented);
@@ -1015,6 +1062,382 @@ fn tar_gz(top: &str, files: &BTreeMap<String, File>) -> std::io::Result<Vec<u8>>
     tar.into_inner()?.finish()
 }
 
+/// The demo repository whose issues the stand comments on, and its issues
+/// (number, title), each with a page `/{ISSUE_REPO}/issues/{number}`.
+pub const ISSUE_REPO: &str = "demo/hello";
+pub const ISSUES: [(u64, &str); 2] = [
+    (1, "Try Sandcastle from a comment"),
+    (2, "Another issue to comment on"),
+];
+/// Sandcastle's bot account: the bot of the stand's GitHub App, author
+/// (`type: Bot`) of every comment written with its installation's token.
+pub const BOT_LOGIN: &str = "sandcastle-stand[bot]";
+const BOT_ID: u64 = 1000;
+/// The demo account that opened the issues.
+const ISSUE_AUTHOR: &str = "demo-approver";
+
+/// The App's installation on the demo repositories: the URL it delivers
+/// webhooks to, the secret it signs them with (`X-Hub-Signature-256`), and
+/// the installation's token, with which Sandcastle writes as [`BOT_LOGIN`].
+#[derive(Debug, Clone)]
+pub struct Installation {
+    pub webhook_url: String,
+    pub webhook_secret: String,
+    pub token: String,
+}
+
+/// The issues' comments, in memory, and the deliveries of their events.
+struct Comments {
+    installation: Option<Installation>,
+    /// Every comment, in the order created.
+    comments: Mutex<Vec<Comment>>,
+    /// The next comment's id. shortcut: comments live as long as the
+    /// process; ids start at the start's Unix time in milliseconds, so a
+    /// restarted fake never gives an id again (a receipt's request id);
+    /// keep comments on disk if a walk needs them across a restart.
+    next_id: std::sync::atomic::AtomicU64,
+    http: reqwest::Client,
+}
+
+#[derive(Debug, Clone)]
+struct Comment {
+    id: u64,
+    number: u64,
+    login: String,
+    body: String,
+    created_at: String,
+    updated_at: String,
+}
+
+fn now() -> String {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    sandcastle_core::staging::rfc3339(std::time::Duration::from_secs(since.as_secs()))
+}
+
+/// The token of `Authorization: Bearer <token>` (or `token <token>`).
+fn presented(headers: &header::HeaderMap) -> &str {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or(v.strip_prefix("token ")))
+        .unwrap_or_default()
+}
+
+/// The base URL of the fake as the request reached it (`Host`).
+fn base(headers: &header::HeaderMap) -> String {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    format!("http://{}", host.unwrap_or("127.0.0.1"))
+}
+
+/// A demo account or the bot as GitHub shows a user.
+fn account(login: &str) -> serde_json::Value {
+    let id = match USERS.iter().position(|(l, _)| *l == login) {
+        Some(i) => i as u64 + 1,
+        None => BOT_ID,
+    };
+    let kind = if login.ends_with("[bot]") {
+        "Bot"
+    } else {
+        "User"
+    };
+    json!({"login": login, "id": id, "type": kind})
+}
+
+fn comment_json(base: &str, c: &Comment) -> serde_json::Value {
+    json!({
+        "id": c.id,
+        "node_id": format!("IC_{}", c.id),
+        "url": format!("{base}/repos/{ISSUE_REPO}/issues/comments/{}", c.id),
+        "html_url": format!("{base}/{ISSUE_REPO}/issues/{}#issuecomment-{}", c.number, c.id),
+        "issue_url": format!("{base}/repos/{ISSUE_REPO}/issues/{}", c.number),
+        "body": c.body,
+        "user": account(&c.login),
+        "created_at": c.created_at,
+        "updated_at": c.updated_at,
+    })
+}
+
+/// The title of a known issue of `owner/repo`.
+fn issue_title(owner: &str, repo: &str, number: &str) -> Option<(u64, &'static str)> {
+    let number: u64 = number.parse().ok()?;
+    let (_, title) = ISSUES.iter().find(|(n, _)| *n == number)?;
+    (format!("{owner}/{repo}") == ISSUE_REPO).then_some((number, *title))
+}
+
+impl Comments {
+    /// The author of a comment written with the request's token: a demo
+    /// account's, or the installation's (the bot). shortcut: the user
+    /// tokens the authorization issues (`ghu_`) write no comments.
+    fn author(&self, headers: &header::HeaderMap) -> Option<String> {
+        let token = presented(headers);
+        if self.installation.as_ref().is_some_and(|i| i.token == token) {
+            return Some(BOT_LOGIN.into());
+        }
+        let user = USERS.iter().find(|(_, t)| *t == token);
+        user.map(|(login, _)| login.to_string())
+    }
+
+    fn create(&self, base: &str, number: u64, login: &str, body: &str) -> Comment {
+        let at = now();
+        let comment = Comment {
+            id: self
+                .next_id
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            number,
+            login: login.into(),
+            body: body.into(),
+            created_at: at.clone(),
+            updated_at: at,
+        };
+        self.comments.lock().unwrap().push(comment.clone());
+        self.deliver(base, "created", &comment, login, None);
+        comment
+    }
+
+    /// Delivers the `issue_comment` event `action` of `comment` by `sender`,
+    /// as GitHub does, in the background: its JSON signed over the exact
+    /// bytes sent. Nothing is delivered without an installation; a failed
+    /// delivery is logged, not retried.
+    fn deliver(
+        &self,
+        base: &str,
+        action: &str,
+        comment: &Comment,
+        sender: &str,
+        from: Option<&str>,
+    ) {
+        let Some(installation) = self.installation.clone() else {
+            return;
+        };
+        let count = self.comments.lock().unwrap();
+        let count = count.iter().filter(|c| c.number == comment.number).count();
+        let (owner, name) = ISSUE_REPO.split_once('/').unwrap_or_default();
+        let title = ISSUES.iter().find(|(n, _)| *n == comment.number);
+        let mut payload = json!({
+            "action": action,
+            "issue": {
+                "id": comment.number,
+                "node_id": format!("I_{}", comment.number),
+                "number": comment.number,
+                "title": title.map(|(_, t)| *t).unwrap_or_default(),
+                "state": "open",
+                "url": format!("{base}/repos/{ISSUE_REPO}/issues/{}", comment.number),
+                "html_url": format!("{base}/{ISSUE_REPO}/issues/{}", comment.number),
+                "user": account(ISSUE_AUTHOR),
+                "comments": count,
+            },
+            "comment": comment_json(base, comment),
+            "repository": {
+                "id": 1,
+                "node_id": "R_1",
+                "name": name,
+                "full_name": ISSUE_REPO,
+                "private": false,
+                "owner": {"login": owner, "id": 100, "type": "Organization"},
+                "html_url": format!("{base}/{ISSUE_REPO}"),
+                "url": format!("{base}/repos/{ISSUE_REPO}"),
+            },
+            "sender": account(sender),
+            "installation": {"id": 1, "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uMQ=="},
+        });
+        if let Some(from) = from {
+            payload["changes"] = json!({"body": {"from": from}});
+        }
+        let body = serde_json::to_vec(&payload).expect("JSON");
+        let signed =
+            sandcastle_core::webhook::signature(installation.webhook_secret.as_bytes(), &body);
+        let guid = random_hex(32);
+        let guid = format!(
+            "{}-{}-{}-{}-{}",
+            &guid[..8],
+            &guid[8..12],
+            &guid[12..16],
+            &guid[16..20],
+            &guid[20..]
+        );
+        let (http, id, action) = (self.http.clone(), comment.id, action.to_owned());
+        tokio::spawn(async move {
+            let sent = http
+                .post(&installation.webhook_url)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::USER_AGENT, "GitHub-Hookshot/fake")
+                .header(sandcastle_core::webhook::EVENT_HEADER, "issue_comment")
+                .header(sandcastle_core::webhook::DELIVERY_HEADER, &guid)
+                .header(sandcastle_core::webhook::SIGNATURE_HEADER, signed)
+                .body(body)
+                .send()
+                .await;
+            let outcome = match sent {
+                Ok(answer) => answer.status().to_string(),
+                Err(e) => format!("failed: {e}"),
+            };
+            eprintln!("delivery {guid}: issue_comment {action} of comment {id}: {outcome}");
+        });
+    }
+}
+
+/// The body of a comment request, `{"body": …}`, or GitHub's 422.
+fn comment_body(request: &serde_json::Value) -> Result<String, Response> {
+    match request.get("body").and_then(|b| b.as_str()) {
+        Some(body) => Ok(body.to_owned()),
+        None => Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"message": "Invalid request.\n\n\"body\" wasn't supplied."})),
+        )
+            .into_response()),
+    }
+}
+
+fn bad_credentials() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"message": "Bad credentials"})),
+    )
+        .into_response()
+}
+
+/// `POST /repos/{owner}/{repo}/issues/{number}/comments`.
+async fn create_comment(
+    State(comments): State<Arc<Comments>>,
+    headers: header::HeaderMap,
+    UrlPath((owner, repo, number)): RepoRef,
+    Json(request): Json<serde_json::Value>,
+) -> Response {
+    let Some(login) = comments.author(&headers) else {
+        return bad_credentials();
+    };
+    let Some((number, _)) = issue_title(&owner, &repo, &number) else {
+        return not_found("Not Found");
+    };
+    let body = match comment_body(&request) {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let base = base(&headers);
+    let comment = comments.create(&base, number, &login, &body);
+    (StatusCode::CREATED, Json(comment_json(&base, &comment))).into_response()
+}
+
+/// `GET /repos/{owner}/{repo}/issues/{number}/comments`: all of them,
+/// oldest first.
+async fn list_comments(
+    State(comments): State<Arc<Comments>>,
+    headers: header::HeaderMap,
+    UrlPath((owner, repo, number)): RepoRef,
+) -> Response {
+    let Some((number, _)) = issue_title(&owner, &repo, &number) else {
+        return not_found("Not Found");
+    };
+    let base = base(&headers);
+    let all = comments.comments.lock().unwrap();
+    let listed: Vec<_> = all
+        .iter()
+        .filter(|c| c.number == number)
+        .map(|c| comment_json(&base, c))
+        .collect();
+    Json(listed).into_response()
+}
+
+/// `PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}`. shortcut:
+/// only its author edits a comment (403 for anyone else), where GitHub lets
+/// collaborators with write access edit others' too.
+async fn edit_comment(
+    State(comments): State<Arc<Comments>>,
+    headers: header::HeaderMap,
+    UrlPath((owner, repo, id)): RepoRef,
+    Json(request): Json<serde_json::Value>,
+) -> Response {
+    let Some(login) = comments.author(&headers) else {
+        return bad_credentials();
+    };
+    let body = match comment_body(&request) {
+        Ok(body) => body,
+        Err(refusal) => return refusal,
+    };
+    let edited = {
+        let mut all = comments.comments.lock().unwrap();
+        let found = all
+            .iter_mut()
+            .find(|c| format!("{owner}/{repo}") == ISSUE_REPO && Some(c.id) == id.parse().ok());
+        let Some(comment) = found else {
+            return not_found("Not Found");
+        };
+        if comment.login != login {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"message": "Resource not accessible by personal access token"})),
+            )
+                .into_response();
+        }
+        let from = std::mem::replace(&mut comment.body, body);
+        comment.updated_at = now();
+        (comment.clone(), from)
+    };
+    let base = base(&headers);
+    comments.deliver(&base, "edited", &edited.0, &login, Some(&edited.1));
+    Json(comment_json(&base, &edited.0)).into_response()
+}
+
+/// `GET /{owner}/{repo}/issues/{number}`: the issue's page, its comments
+/// and a form to post one as a demo account.
+async fn issue_page(
+    State(comments): State<Arc<Comments>>,
+    UrlPath((owner, repo, number)): RepoRef,
+) -> Response {
+    let Some((number, title)) = issue_title(&owner, &repo, &number) else {
+        return page(StatusCode::NOT_FOUND, "Not Found", "<p>No such issue.</p>");
+    };
+    let all = comments.comments.lock().unwrap();
+    let shown: String = all
+        .iter()
+        .filter(|c| c.number == number)
+        .map(|c| {
+            format!(
+                "<li id=\"issuecomment-{id}\"><b class=\"author\">{}</b> <code class=\"id\">{id}</code><pre class=\"body\">{}</pre></li>",
+                escape(&c.login),
+                escape(&c.body),
+                id = c.id
+            )
+        })
+        .collect();
+    let accounts: String = USERS
+        .iter()
+        .map(|(login, _)| format!("<option value=\"{login}\">{login}</option>"))
+        .collect();
+    let body = format!(
+        "<p>{ISSUE_REPO}#{number}</p><ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><button>Comment</button></form>"
+    );
+    page(StatusCode::OK, &escape(title), &body)
+}
+
+/// The page's form: a comment as the chosen demo account, then back to the
+/// page.
+async fn issue_post(
+    State(comments): State<Arc<Comments>>,
+    headers: header::HeaderMap,
+    UrlPath((owner, repo, number)): RepoRef,
+    Form(params): Form<Params>,
+) -> Response {
+    let Some((number, _)) = issue_title(&owner, &repo, &number) else {
+        return page(StatusCode::NOT_FOUND, "Not Found", "<p>No such issue.</p>");
+    };
+    let login = params
+        .get("login")
+        .filter(|l| USERS.iter().any(|(u, _)| u == *l));
+    let (Some(login), Some(body)) = (login, params.get("body")) else {
+        return page(
+            StatusCode::BAD_REQUEST,
+            "Bad request",
+            "<p>A demo account and a body are needed.</p>",
+        );
+    };
+    comments.create(&base(&headers), number, login, body);
+    let back = format!("/{ISSUE_REPO}/issues/{number}");
+    (StatusCode::SEE_OTHER, [(header::LOCATION, back)]).into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1189,7 +1612,7 @@ mod tests {
             client_id: "Iv23.x".into(),
             client_secret: "the-secret".into(),
         };
-        router_with_app(demo(), Some(app))
+        router_with_app(demo(), Some(app), None)
     }
 
     async fn call(

@@ -3,13 +3,15 @@
 //! exchange and authorization code), the browser flow at `/authorize` and
 //! `/oauth/callback`, their discovery documents under `/.well-known/`, and the full outputs of
 //! tool runs at their capability links `/logs/<name>/<seq>/<id>` (PRD §11.2,
-//! local adapter), behind the instance's link password when it has one.
+//! local adapter), behind the instance's link password when it has one, and
+//! GitHub's webhook deliveries at [`WEBHOOK_PATH`], behind their signature.
 
 pub mod auth;
 mod authorize;
 mod links;
 mod mcp;
 mod rest;
+mod webhook;
 
 use std::sync::Arc;
 
@@ -35,6 +37,7 @@ use subtle::ConstantTimeEq;
 pub use mcp::{
     CreateStaging, DestroyStaging, GetStaging, GetStagingLogs, Stagings, Tools, WaitStaging,
 };
+pub use webhook::WEBHOOK_PATH;
 
 /// The client id every instance knows as the Sandcastle CLI's, with nothing
 /// in its config: `/authorize` accepts for it only a loopback redirect URI
@@ -71,8 +74,15 @@ pub async fn reconcile(ops: &Ops) -> Vec<String> {
 /// The axum router of `serve`: it is reached at the config's `public_url`,
 /// which prefixes the links it answers, and signs its tokens with `key`.
 /// With `link_password`, a link to full output opens only with it (HTTP
-/// Basic, any user name); the router keeps only its SHA-256.
-pub fn router(ops: Arc<Ops>, key: &[u8], link_password: Option<&str>) -> Router {
+/// Basic, any user name); the router keeps only its SHA-256. GitHub's
+/// deliveries are taken only signed with `webhook_secret` (none: all are
+/// refused).
+pub fn router(
+    ops: Arc<Ops>,
+    key: &[u8],
+    link_password: Option<&str>,
+    webhook_secret: Option<&str>,
+) -> Router {
     let auth = auth::Auth::new(ops.clone(), key);
     let v1 = rest::router(ops.clone(), auth.clone());
     let tools = Tools::new(ops.clone(), &ops.settings.public_url);
@@ -110,6 +120,12 @@ pub fn router(ops: Arc<Ops>, key: &[u8], link_password: Option<&str>) -> Router 
             get(output).with_state(Output {
                 ops,
                 password: link_password.map(|p| Sha256::digest(p).into()),
+            }),
+        )
+        .route(
+            WEBHOOK_PATH,
+            post(webhook::delivery).with_state(webhook::Webhook {
+                secret: webhook_secret.map(Arc::from),
             }),
         )
 }

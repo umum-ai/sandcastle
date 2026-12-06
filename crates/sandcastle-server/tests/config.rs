@@ -766,7 +766,7 @@ async fn a_new_process_runs_on_the_current_config_not_the_head() {
     push_config(&h.github, &h.settings, &head);
     let ops = Arc::new(h.new_ops());
     pass(&ops).await;
-    let router = sandcastle_server::router(ops, KEY, None);
+    let router = sandcastle_server::router(ops, KEY, None, None);
     create(&router, &TOKEN, "one", json!({})).await.ok();
     create(&router, &TOKEN, "two", json!({})).await.ok();
     let seen = configs(&router).await;

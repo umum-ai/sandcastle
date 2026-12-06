@@ -48,6 +48,9 @@ pub const BASE: &str = "http://sandcastle.test:8080";
 /// The harness's signing key.
 pub const KEY: &[u8] = b"the harness's own signing key 32";
 
+/// The webhook secret the harness's `serve` and its GitHub share.
+pub const WEBHOOK_SECRET: &str = "the harness's webhook secret";
+
 /// A token of the instance for `sub` with the audience `aud`, expiring at
 /// `exp` (seconds since the epoch), signed with `key`.
 pub fn token_for(key: &[u8], sub: &str, aud: &str, exp: u64) -> String {
@@ -3233,7 +3236,7 @@ impl Harness {
         });
         Self {
             instance: instance.into(),
-            router: sandcastle_server::router(ops.clone(), KEY, None),
+            router: sandcastle_server::router(ops.clone(), KEY, None, Some(WEBHOOK_SECRET)),
             ops,
             builder,
             registry,
@@ -3438,7 +3441,7 @@ impl Harness {
     pub fn restart(&mut self) {
         self.executor.kill(&self.ops.me);
         self.ops = Arc::new(self.new_ops());
-        self.router = sandcastle_server::router(self.ops.clone(), KEY, None);
+        self.router = sandcastle_server::router(self.ops.clone(), KEY, None, Some(WEBHOOK_SECRET));
     }
 
     /// The router of a `serve` on the same Store, GitHub, Executor and clock
@@ -3477,7 +3480,7 @@ impl Harness {
             .with_documents(self.documents.clone())
             .with_approvers(vec![APPROVER.into()])
             .saying(saying(&self.said));
-        sandcastle_server::router(Arc::new(ops), key, None)
+        sandcastle_server::router(Arc::new(ops), key, None, Some(WEBHOOK_SECRET))
     }
 
     /// Another `serve` (or `sandcastle reconcile`) on the same Store, GitHub,

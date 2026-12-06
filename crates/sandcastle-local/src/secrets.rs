@@ -20,6 +20,14 @@ const KEY_BYTES: usize = 32;
 /// upstream leg sends to GitHub (`stack-up` writes the stand's).
 pub const GITHUB_APP_SECRET: &str = "github-app-client-secret";
 
+/// The file of the secret GitHub signs webhook deliveries with
+/// (`X-Hub-Signature-256`); without it `serve` takes no delivery.
+pub const GITHUB_WEBHOOK_SECRET: &str = "github-webhook-secret";
+
+/// The file of the token `serve` writes to GitHub with, as Sandcastle's bot
+/// account (the stand's fake GitHub takes it as `sandcastle-stand[bot]`).
+pub const GITHUB_BOT_TOKEN: &str = "github-bot-token";
+
 /// The file of the optional password on links to full output (none: links
 /// open without one).
 pub const LINK_PASSWORD: &str = "link-password";
