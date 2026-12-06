@@ -57,7 +57,9 @@ pub const MAX_STARTS: u32 = 3;
 pub struct OpError {
     /// `invalid_name`, `unknown_service`, `unresolved_ref`, `staging_limit`,
     /// `not_found`, `invalid_request_id`, `request_id_reused`,
-    /// `invalid_timeout`, `github` or `internal`.
+    /// `invalid_timeout`, `approver_required`, `not_waiting_on_lock`,
+    /// `wrong_lock`, `stale_lock`, `github` or `internal`, among others (the
+    /// one table is `docs/rest.md`'s).
     pub code: String,
     pub message: String,
 }

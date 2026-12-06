@@ -61,6 +61,29 @@ executable, whatever the approved config names now. A staging with no bundle
 has no state: its destroy and its expiry resolve no binary, download nothing
 and run no IaC command.
 
+## The state lock
+
+An execution holds the staging's state lock around the apply of a bundle and
+around a destroy's whole step (`destroy`, every bundle it visits), and no
+longer (PRD §10): it takes the lock before the apply and releases it after,
+success or failure, and a destroy takes it before its first bundle and
+releases it after its last. The local adapter's lock is a record,
+`<data>/state/<name>.lock`, taken and released under the `flock` of
+`<name>.guard`; tofu's own OS lock on `<name>.tfstate` is separate and stays
+as tofu takes it.
+
+Before it takes the lock the journal names the execution as its `locker`,
+cleared once it released the lock. A lock found is released, at the
+generation read, when its holder is the dead execution the journal names (or
+the execution itself), or when it is the one an approver's `unlock` released
+for this seq. The execution then takes its own lock: an apply replays the
+pending bundle when a dead execution of the seq left one (a replay applies
+that bundle without building again, [above](#running-from-a-bundle)), a
+destroy runs again from its recorded bundles. Any other lock ends the seq
+`needs_attention`, naming its id and holder, with nothing applied or
+destroyed; `lock_released`, `needs_attention` and `unlocked` are logged
+([rest](rest.md#calls)).
+
 ## The IaC binary
 
 An execution resolves the binary at the step `iac`, before anything of the
@@ -144,4 +167,5 @@ The real download over HTTPS is exercised only on the stand
 of `ci` replaces the fetch of a URL with a double.
 
 On the stand:
-[demo/README.md](../demo/README.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from).
+[demo/README.md](../demo/README.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from);
+the lock: [a foreign lock on the stand](../demo/README.md#a-foreign-lock-on-the-stand).

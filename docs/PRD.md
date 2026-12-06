@@ -95,7 +95,7 @@ there is no behaviour available in one and missing in another, except approvals
 | list | — | live stagings |
 | approve | approval id | (approvers only) |
 | approve-config | config id | (approvers only) |
-| unlock | name, lock id | (approvers only) |
+| unlock | name, lock id | the seq that goes on and the lock released (approvers only) |
 | apply-root | plan-set id | (approvers only, §14) |
 
 `ref` is `#<PR>`, a branch or a commit SHA. Not provided on purpose: cancel
@@ -124,6 +124,19 @@ only name, that seq, the status `superseded` and `superseded_by`, the seq whose
 admission superseded it (the next admitted seq of the name); its other fields
 are empty or null. The status is never stored and never answered by `get` or
 `list`.
+
+**A staging that needs attention** (`needs_attention`, §10) is answered by
+`get`, `wait` and `list` with its `attention` (§6.6); `wait` ends on it at
+once, as on `awaiting_approval`. `unlock <name> <lock-id>` (REST and the CLI,
+never MCP, approvers only) answers `{name, seq, lock: {id, holder}}`, the seq
+that goes on. It is refused, changing nothing and launching nothing, with
+`not_approver`; `not_found` (no such staging); `not_waiting_on_lock` (the
+staging's latest seq is not in `needs_attention` for a lock); `wrong_lock` (the
+id is not the one that seq names); `stale_lock` (the record now on the state
+is gone, or has another id or generation, a replacement with the same id
+included: the backend is read at each call). Any other new command on a
+staging in `needs_attention` is refused `approver_required` unless its actor
+is an approver (§10).
 
 **Names**: lowercase `[a-z][a-z0-9-]*`, 2–29 characters. Without a name, the
 basis gives one (`<repo>-<number>`). A name with a basis is bound to that basis;
@@ -203,6 +216,7 @@ builds:                  # per service: the image run (or asset bundle) and the 
                          # from never names another staging (nothing is shared between stagings)
 error: null              # {step, message, excerpt, links} when failed
 approval: null           # {id, components: [{repo, path, diff_url}]} when awaiting_approval
+attention: null          # {cause: lock, lock: {id, holder}} when needs_attention; a later cause adds its own field beside lock
 expires_at: 2026-12-07T10:00:00Z
 ```
 
@@ -211,6 +225,12 @@ expires_at: 2026-12-07T10:00:00Z
 the tool's full output. An events log (`events/<name>/<seq>`) is at most
 256 KiB: past that, step events in the middle are dropped with a mark, and the
 failure and the end of the run are always kept.
+
+`needs_attention` is a seq whose outcome Sandcastle cannot settle by itself;
+nothing was applied or destroyed for it. `attention.cause` says why: `lock`,
+the only cause, names the lock (`id`, `holder`) on the staging's IaC state
+that no dead execution of this staging left (§10). `list`'s entries are
+`{name, seq, status, approval, attention, expires_at}`.
 
 ## 7. Architecture
 
@@ -280,7 +300,8 @@ A command only changes `desired`. An execution:
 3. builds what is missing (§9.3);
    then resolves the IaC binary the config names (step `iac`, §9.2);
 4. writes the bundle, marks it pending, records the apply attempt as running;
-5. applies; marks the attempt ok or failed;
+5. takes the state's lock record (§10), applies, releases it; marks the
+   attempt ok or failed;
 6. runs the migration jobs the stack declares, always (migrations must be
    replay-safe: their own history table and lock);
 7. probes until healthy or the deadline;
@@ -290,8 +311,9 @@ A command only changes `desired`. An execution:
 Between steps it re-reads the journal. A newer command makes it finish the
 current step (never interrupting an apply or a migration), mark the older
 receipt superseded, and restart from step 1. Destroy skips trust and the current
-composition: it uses the recorded bundle, then verifies that the state is empty
-and no resources labelled with the staging name remain.
+composition: it uses the recorded bundle, holding the state's lock record as an
+apply does, then verifies that the state is empty and no resources labelled
+with the staging name remain.
 
 ### 7.4 Admission
 
@@ -312,6 +334,8 @@ receipts stuck in `received`; start an execution for every journal with
 then `failed`); queue `down` for expired TTLs and closed bases (once); publish
 unpublished replies; remove everything a destroyed staging built (at once);
 sweep a live staging's unreferenced artifacts older than twice the TTL.
+A staging in `needs_attention` is never resumed, restarted or expired, even
+when its lock is gone (§10).
 
 ## 8. Cloud adapter
 
@@ -324,7 +348,7 @@ The core depends only on these traits; an adapter implements all of them.
 | `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit, registry cache) | standalone `buildx` against the local Docker daemon |
 | `Registry` | in a repository per staging incarnation: push an artifact tagged with its attempt; find an attempt's digest by its tag; pull by digest into a directory; artifact exists by digest; delete an artifact (manifest and tags; its blobs in that repository when its incarnation is removed); free the stored bytes of given digests no repository still links (nothing more on Artifact Registry, which frees a deleted version's bytes itself) | Artifact Registry | the stand's OCI registry container (`registry:3.0.0`), plain HTTP without authentication, through `oci-client` |
 | `Secrets` | read a named secret | Secret Manager | env file |
-| `StateBackend` | backend config for a state prefix; read lock (id, generation); release lock by generation | `gcs` backend | `local` backend |
+| `StateBackend` | backend config for a state prefix; read lock (id, generation); take the lock; release lock by generation | `gcs` backend | `local` backend, with Sandcastle's lock record beside its state (§10) |
 | `Identity` | short-lived credentials for the IaC run and the builder | metadata server / ADC | none |
 | `Jobs` | run a migration job the stack declared, by name, to its end; exit status, output, log link | decided with the GCP adapter | the container the stack created under that name, stopped (`start = false`, `must_run = false`, both labels), started and awaited |
 
@@ -437,13 +461,68 @@ stated otherwise.
 | `serve` crashes or is redeployed | Executions are separate and unaffected. MCP/API callers retry with the same idempotency key; `wait` resumes from the journal. Failed GitHub deliveries are redelivered by the reconciler; receipts make it idempotent. |
 | The executor dies (OOM, node loss, timeout, image update) | `desired.seq ≠ observed.seq` with a dead lease holder; the reconciler starts a new execution, which converges from the top. |
 | …during a build | A remote builder (Cloud Build) continues the build; the new execution finds it by tag or its artifact in the index. A local build (`buildx`) ends with its execution; the new execution takes the image if the attempt finished, else builds again. |
-| …during apply | The attempt is `running` with a terminal execution. Only the executor's identity can write staging state (enforced by the adapter's IAM), so the lock belongs to a dead execution: released automatically after checking its generation, and the same pending bundle is applied again. A resource created but not yet in state ends in `needs_attention` with the resource and the import command. The executor stops the IaC binary gracefully ten minutes before its own timeout so this stays rare. |
+| …during apply or destroy | The attempt is `running` with a terminal execution, and the journal names that execution as the staging's locker, so a lock held by it is its own: released automatically after checking its generation, and the same pending bundle is applied again (a destroy runs again). A lock held by anyone else ends in `needs_attention` (below). A resource created but not yet in state ends in `needs_attention` with the resource and the import command. The executor stops the IaC binary gracefully ten minutes before its own timeout so this stays rare. |
 | …during migration | The migration job runs on; the new execution waits for it or reruns it. |
 | …during probes or reporting | Repeated; replies re-rendered from the journal. |
 | A failed apply | Does not wedge the staging: the next command applies its own bundle; the failed bundle remains a destroy source until a later apply succeeds. |
 | A new release mid-deploy | The running execution finishes on its image; the next converges from the current state. The journal schema only grows; destroy uses the bundle's binary version. |
 | Repeated crashes | Three starts for one seq → `failed`, reported. A new command retries. |
-| Truly ambiguous outcome | `needs_attention` with what to inspect; cleared by a new command from an approver. `unlock` is the last resort when an unknown writer holds the lock. |
+| Truly ambiguous outcome | `needs_attention` with what to inspect (`attention`, §6.6); cleared by `unlock` or by a new update or destroy from an approver. The reconciler never resumes, restarts or expires it. A lock of an unknown writer is the first such outcome (below). |
+
+**The state lock.** An execution holds the staging's IaC state lock around
+each apply and each destroy step, and no longer. Before it takes the lock the
+journal names the execution as its `locker`, in a destroy as in an apply,
+cleared once it released the lock. A lock found is released, at the generation
+read, when its holder is the dead execution the journal names as locker (or
+the execution itself), or when it is the lock an approver's `unlock` released
+for this seq (same id and generation); then the execution takes its own lock
+and goes on: an apply replays its pending bundle when a dead execution of the
+seq left one, a destroy runs again. A release that finds the generation
+changed releases nothing, and the lock then found counts as another
+writer's. Any other lock, an unknown writer's, ends the seq in
+`needs_attention` naming its id and holder: nothing is applied or destroyed,
+and the journal keeps the lock's id and generation. The seq's events log
+`lock_released`, `needs_attention` and `unlocked`.
+
+**The local adapter's lock** is a record of the staging kept beside its state
+file, in the state directory (`<data>/state/`, `<data>` the instance
+settings' `cloud.local.data`):
+
+- `<name>.lock`, present only while someone holds the lock: one JSON object
+  `{"id": "<16 hex>", "holder": "<holder>"}`. An execution writes a random id
+  and its execution id as holder (`<pid>@<start time>`); another writer may
+  put any text. A file that is not that object fails the apply or destroy as
+  an error naming it.
+- `<name>.guard`, an empty file whose exclusive `flock(2)` (as `flock(1)`
+  takes it) serialises every take, release and read of the record, and a
+  person's edit of it. It is held only for the compare and the write, never
+  across a run, and stays after a destroy.
+- The record's generation derives from the file's identity and times of
+  change (device, inode, size, modification and change times): every write
+  changes it, also one that repeats the id. The record is created only when
+  absent and deleted only while it still has the generation asked for, so a
+  replacement survives, one written by hand with a repeated id included.
+- `<name>.tfstate` stays under tofu's own OS lock (`fcntl`) while tofu runs:
+  a hand-run `tofu` holding it makes the apply fail as a tool error, status
+  `failed`, not `needs_attention`.
+
+**Clearing `needs_attention`.** `unlock <name> <lock-id>` (§6.1) reads the
+backend and, when the record is still the one the seq names, turns that seq
+(an update or a destroy alike) back to `converging` in one conditional write
+of the journal that records the release (id, generation, login) and launches
+it as any converging seq; its run deletes the record only while it has that
+generation, then goes on, and any other record ends it in `needs_attention`
+again, naming that record. A crash in `unlock` either changed nothing or left
+a `converging` seq the reconciler restarts as usual. The other way is a new
+update or destroy from an approver, who is decided by the actor's identity
+(`SANDCASTLE_APPROVERS`) on any surface where that account may run the
+command (for a create or destroy, also in `allow`): it supersedes the seq
+that needed attention and reads the lock again: it goes on when the lock was
+removed by hand, and ends in `needs_attention` again when one is still
+there. The same command from anyone else is refused `approver_required`,
+naming the lock and `unlock`, and changes nothing. A staging in
+`needs_attention` is never expired, and keeps its slot of `limits.stagings`: a
+create can be refused `staging_limit` because of it.
 
 ## 11. Security and trust
 
@@ -463,9 +542,9 @@ stated otherwise.
   approval id (16 hex of the pending manifest digest). `approve <id>` succeeds
   only if the pending manifest is still the one shown; waiting stagings restart
   automatically.
-- Approvals and `approve-config` are accepted only from approvers, only through
-  the GitHub comment or the CLI — never through MCP, so an agent holding a
-  human's token cannot approve by tool call.
+- Approvals, `approve-config` and `unlock` are accepted only from approvers,
+  only through the GitHub comment, REST or the CLI — never through MCP, so an
+  agent holding a human's token cannot approve by tool call.
 - Only approved files are materialized in a bundle.
 - Config changes take effect only after `approve-config <id>`; approvers are set
   at install time in the service's environment, not in the config. Environment

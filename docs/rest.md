@@ -11,8 +11,9 @@ without a valid token any path, method or body under `/v1`, known or not, gets
 401 with the same `WWW-Authenticate: Bearer resource_metadata=…` challenge as
 `/mcp` and the error `unauthorized`. A valid token is a live one of this
 instance for an account in the current config's `allow`, read at each call;
-on `GET /v1/config`, `POST /v1/config/{id}` and `POST /v1/approvals/{id}` an
-approver's passes too, in `allow` or not, and while nothing is approved.
+on `GET /v1/config`, `POST /v1/config/{id}`, `POST /v1/approvals/{id}` and
+`POST /v1/stagings/{name}/unlock/{lock}` an approver's passes too, in `allow`
+or not, and while nothing is approved.
 Being an approver grants no staging operation: those routes still need
 `allow`. While no config is approved, any live token of the instance passes
 the check of the staging routes, which refuse the call `no_config` (only an
@@ -27,19 +28,21 @@ MCP's (`sandcastle-server`'s `links.rs`).
 |---|---|---|
 | `POST /v1/stagings`, body `{"name": …, "overrides": {svc: ref}}` (`overrides` optional) | `create_staging` | handle `{name, seq, request_id}` |
 | `DELETE /v1/stagings/{name}` | `destroy_staging` | handle `{name, seq, status, request_id}` |
-| `GET /v1/stagings/{name}` | `get_staging` | `sandcastle-result/v1` block of the latest seq |
-| `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal, current at the timeout, or `superseded` at once |
+| `GET /v1/stagings/{name}` | `get_staging` | `sandcastle-result/v1` block of the latest seq (`attention` set while it is `needs_attention`) |
+| `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal (`awaiting_approval` and `needs_attention` among them: at once), current at the timeout, or `superseded` at once |
 | `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
-| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, expires_at}]}` |
+| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, attention, expires_at}]}` |
 | `GET /v1/config` (any authenticated caller) | none: never over MCP | `{current: {id, commit} \| null, pending: {id, commit, link, problems: [..]} \| null}`: the current config (null while nothing is approved) and the pending one (null when the control repository's file is the current config's); `link` opens the file at `commit` on GitHub's web (`github.web`, else `github.url`), `problems` are what `sandcastle validate` reports on it as a config (none: it can be approved) |
 | `POST /v1/config/{id}` (body ignored; approvers only) | none: never over MCP | the config made current, `{id, commit}`; it applies from the next call |
 | `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, directories: [{path, diff_url}], remote_modules: [{repo, commit, path, diff_url}]}], restarted: [{name, seq}]}` (`remote_modules`, each directory of a remote module the component reaches at its pinned commit, absent when there is none) |
+| `POST /v1/stagings/{name}/unlock/{lock}` (no body; approvers only) | none: never over MCP | `{name, seq, lock: {id, holder}}`: the staging and the seq that goes on, converging again, and the lock it waited on (`attention.lock`) |
 
 Who may approve, and what an approval does: [trust](trust.md#approvals); a
-config's approval: [trust](trust.md#config-approval). A staging operation
+config's approval: [trust](trust.md#config-approval). What `unlock` checks and
+does, and who else clears a staging in `needs_attention`: PRD §10. A staging operation
 (create, destroy, get, list, wait, logs) while no config is approved is
 refused `no_config`; `/v1/health`, the metadata and the OAuth endpoints
-answer, and so do the three routes above.
+answer, and so do the four routes above.
 
 The steps of a run, as a failure's `step`, the events' `started`/`ended` and
 the result block's `phases` name them: `resolve`, `trust`, `build`, `iac`,
@@ -48,7 +51,12 @@ for each bundle it runs. Besides the steps' events, a run logs among others
 `apply_bundle`, `destroy_bundle`, `asset_pushed`, `asset_pulled`, and the IaC
 binary's `iac_downloaded` (`binary`, `version`, `url`, `checksum`: the
 archive's published SHA-256) or `iac_reused` (`binary`, `version`,
-`checksum`: the executable's) ([bundles](bundles.md#the-iac-binary)).
+`checksum`: the executable's) ([bundles](bundles.md#the-iac-binary)). Around
+the state's lock ([bundles](bundles.md#the-state-lock)) it logs
+`lock_released` (`lock`, `generation`, `holder`: a dead execution's record, or
+the one an approver unlocked, deleted), `needs_attention` (the `attention`
+object: nothing was applied or destroyed) and `unlocked` (`lock`,
+`generation`, `by`: an approver's `unlock`, the seq goes on).
 
 ## Requests and idempotency
 
@@ -81,7 +89,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `invalid_query` | 400 | a query field missing, malformed or unknown |
 | `invalid_path` | 400 | the name's segment, decoded, is not UTF-8 or not of `[A-Za-z0-9._-]` (or starts with `.`) |
 | `unauthorized` | 401 | no valid Sandcastle token (with the Bearer challenge) |
-| `not_approver` | 403 | an approval (of IaC or of a config) from an account that is no approver; nothing changes |
+| `not_approver` | 403 | an approval (of IaC or of a config) or an `unlock` from an account that is no approver; nothing changes |
 | `not_found` | 404 | no such staging, or no such seq of it |
 | `unknown_approval` | 404 | no staging waits for approval on this id (unknown or stale) |
 | `unknown_config` | 404 | `approve-config` of an id that was never pending |
@@ -91,6 +99,10 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `admission_in_progress` | 409 | another process admits this request id now: retry |
 | `stale_config` | 409 | `approve-config` of an id that was pending and no longer is (a pass superseded or withdrew it, or it was approved) |
 | `no_config` | 409 | a staging operation (create, destroy, get, list, wait, logs; over MCP too) while no config is approved: `no config is approved yet: …` |
+| `approver_required` | 409 | a create (an update) or a destroy, over MCP too, of a staging in `needs_attention` from an account that is no approver: the message says an approver must act and names the lock and the `unlock` command; nothing changes |
+| `not_waiting_on_lock` | 409 | `unlock` of a staging whose latest seq is not in `needs_attention` for a lock (a ready one, say); nothing changes |
+| `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |
+| `stale_lock` | 409 | `unlock` while the record now on the state is gone, or has another id or generation (a replacement with the same id included; the backend is read at each call); nothing changes |
 | `unresolved_ref` | 422 | a ref names no branch or commit |
 | `request_id_reused` | 422 | the request id was used for another command |
 | `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named in the message; the current config is unchanged |
@@ -98,4 +110,6 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `github` | 502 | GitHub did not answer a resolve |
 
 A call of each route on the stand:
-[demo/README.md](../demo/README.md#rest-on-the-stand).
+[demo/README.md](../demo/README.md#rest-on-the-stand); `unlock` and the
+refusals around `needs_attention`:
+[a foreign lock on the stand](../demo/README.md#a-foreign-lock-on-the-stand).

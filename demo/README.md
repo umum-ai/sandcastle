@@ -2,7 +2,8 @@
 
 How the stand works (`stack-up`, `stack-down`, what they print, the fake
 GitHub, the registry, the approver), the demo project its fake GitHub serves,
-and the walks of each case on MCP, REST and the CLI, and of `validate`.
+and the walks of each case on MCP, REST and the CLI, of a foreign lock
+on a staging's state, and of `validate`.
 
 ## The stand: `stack-up` and `stack-down`
 
@@ -1191,6 +1192,136 @@ sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$tokens"/*.json
 sed -i 's/"expires_at":[0-9]*/"expires_at":0/; s/,"refresh_token":"[^"]*"//' "$tokens"/*.json
 "$cli" list                                        # the stored token … has expired: run `sandcastle login …` again (exit 1)
 ```
+
+## A foreign lock on the stand
+
+An apply or a destroy holds the staging's state lock, a record the local
+adapter keeps beside the state file, and a lock that no dead execution of the
+staging left ends the seq `needs_attention` ([PRD §10](../docs/PRD.md);
+`unlock`: [REST](../docs/rest.md#calls), [the CLI](../docs/cli.md)). On the
+stand the state directory is `$SANDCASTLE_DATA_DIR/data/state`. For the
+staging `<name>` it holds `<name>.tfstate`, the state; `<name>.lock`, the
+record, one JSON object `{"id": "<16 hex>", "holder": "<holder>"}` that exists
+only while someone holds the lock (Sandcastle's executions write a random id
+and their execution id as holder; anyone may put any text); and `<name>.guard`,
+an empty file whose exclusive `flock` serialises every take, release and read
+of the record, and stays after a destroy. Every hand edit of the record goes
+under that `flock` (`flock(1)`), as the walk does; a record that is not that
+JSON object fails the apply or destroy as an error naming the file.
+
+The walk leaves a foreign lock by hand, so that each update or destroy
+meets it. It runs on a stand whose stack content is trusted (a fresh stand's
+first create waits for the approver: `ready` approves it), as it comes from
+`stack-up` (`limits.ttl` 2m, `limits.stagings` 3), and the answers shown are
+those of a fresh stand, where `demo` was never created: the seqs go on. Steps
+1 to 7 run within the 2-minute TTL of the creates they follow; step 8 waits
+past it on purpose.
+
+```sh
+unset SANDCASTLE_TOKEN
+cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"
+printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
+"$SANDCASTLE_APPROVER_LOGIN"
+state="$SANDCASTLE_DATA_DIR/data/state" lock=0123456789abcdef
+id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
+ready() { "$cli" wait "$1" || { "$acli" approve "$(id "$1")" && "$cli" wait "$1"; }; }
+page() { curl -sS "$("$cli" status "$1" | sed -n "s/^  $2: //p")"; }   # a staging's url, its page
+# the foreign lock: written only while there is none, under the guard's flock
+foreign() { flock "$state/$1.guard" sh -c 'test -e "$1" || printf "{\"id\": \"%s\", \"holder\": \"%s\"}\n" "$2" "$3" > "$1"' sh "$state/$1.lock" "$lock" me@laptop; }
+auth() { printf 'Authorization: Bearer %s' "$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"; }
+mcp() {   # mcp <tool> <arguments JSON>: the answer of the tool, as demo-agent
+  curl -sS "$SANDCASTLE_MCP_URL" -H "$(auth)" -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' -H 'Mcp-Protocol-Version: 2026-07-28' \
+    -H 'Mcp-Method: tools/call' -H "Mcp-Name: $1" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'"$1"'","arguments":'"$2"',"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"walk","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
+}
+
+# 1. a ready staging, its service answering
+"$cli" create demo && ready demo           # seq 1: ready
+page demo web                              # web from main (and its sha)
+
+# 2. the foreign lock, by hand
+foreign demo
+cat "$state/demo.lock"                     # {"id": "0123456789abcdef", "holder": "me@laptop"}
+ls "$state"                                # demo.guard demo.lock demo.tfstate (and other stagings')
+
+# 3. an update that changes a service meets it: nothing is applied
+"$cli" create demo web=feature             # seq 2
+"$cli" wait demo                           # at once: status: needs_attention (exit 1); attention:
+#   cause: lock, lock: {id: 0123456789abcdef, holder: me@laptop}
+"$cli" status demo                         # the same block, attention included
+"$cli" list                                # demo, seq 2, needs_attention, the same attention
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo" -H "$(auth)"
+#   {"status":"needs_attention",…,"attention":{"cause":"lock","lock":{"id":"0123456789abcdef","holder":"me@laptop"}},…}
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=2&timeout_seconds=600" -H "$(auth)"   # at once, the same
+curl -sS "$SANDCASTLE_REST_URL/stagings" -H "$(auth)"     # {"stagings":[{"name":"demo","seq":2,"status":"needs_attention",…,"attention":{…},…}]}
+mcp get_staging '{"name": "demo"}'         # the same block
+mcp wait_staging '{"name": "demo", "seq": 2}'              # at once, the same
+mcp list_stagings '{}'                     # the same entry; MCP has no unlock
+page demo web                              # still web from main: nothing was applied
+
+# 4. only an approver clears it
+"$cli" create demo                         # approver_required: staging demo seq 2 needs attention, and demo-agent is no approver: an approver must act; its IaC state is locked by me@laptop (lock 0123456789abcdef): an approver runs `unlock demo 0123456789abcdef` … (exit 1)
+"$cli" destroy demo                        # approver_required: … (exit 1)
+mcp create_staging '{"name": "demo"}'      # approver_required: … (a tool error)
+curl -sS -X POST "$SANDCASTLE_REST_URL/stagings/demo/unlock/$lock" -H "$(auth)"   # {"code":"not_approver",…} (403)
+"$cli" unlock demo "$lock"                 # not_approver: … (exit 1)
+"$acli" unlock demo ffffffffffffffff       # wrong_lock: staging demo seq 2 waits on the lock 0123456789abcdef (held by me@laptop), not ffffffffffffffff (exit 1)
+"$acli" unlock nosuch "$lock"              # not_found: … (exit 1)
+"$cli" status demo                         # unchanged: seq 2, needs_attention
+
+# 5. the approver's unlock: the same seq runs again, and goes on
+"$acli" unlock demo "$lock"                # name: demo / seq: 2 / lock: {id: 0123456789abcdef, holder: me@laptop}
+"$cli" wait demo                           # status: ready (exit 0)
+page demo web                              # web from feature
+ls "$state"                                # demo.guard demo.tfstate: the record is deleted
+"$cli" logs demo --seq 2                   # …, needs_attention, unlocked (by demo-approver), lock_released, …
+"$acli" unlock demo "$lock"                # not_waiting_on_lock: staging demo seq 2 is ready: it waits on no lock (exit 1)
+curl -sS -X POST "$SANDCASTLE_REST_URL/stagings/demo/unlock/$lock" \
+  -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"   # {"code":"not_waiting_on_lock",…} (409)
+
+# 6. the lock removed by hand instead: the staging stays as it is until an approver acts
+foreign demo
+"$cli" create demo && "$cli" wait demo     # seq 3: needs_attention (exit 1)
+flock "$state/demo.guard" rm "$state/demo.lock"
+"$acli" unlock demo "$lock"                # stale_lock: the lock 0123456789abcdef is no longer on the state of demo: … (exit 1)
+"$SANDCASTLE_RECONCILE"; "$SANDCASTLE_RECONCILE"
+"$cli" status demo                         # still seq 3, needs_attention: no pass resumes or restarts it
+"$cli" create demo                         # approver_required: … (exit 1): the lock is gone, an approver must still act
+"$acli" create demo && "$cli" wait demo    # seq 4: ready, the lock read again and none there
+"$cli" wait demo --seq 3                   # status: superseded, superseded_by: 4 (exit 1)
+page demo web                              # web from main
+
+# 7. a destroy meets a foreign lock too
+foreign demo
+"$cli" destroy demo && "$cli" wait demo    # seq 5: needs_attention (exit 1), attention as above
+page demo web                              # web from main: nothing was destroyed
+"$acli" unlock demo "$lock"
+"$cli" wait demo                           # status: destroyed (exit 0)
+"$cli" create demo && ready demo           # seq 6: ready
+foreign demo
+"$cli" destroy demo && "$cli" wait demo    # seq 7: needs_attention (exit 1)
+flock "$state/demo.guard" rm "$state/demo.lock"
+"$acli" destroy demo && "$cli" wait demo   # seq 8: destroyed (exit 0): the approver's destroy reads the lock again
+ls "$state"                                # demo.guard stays after a destroy
+
+# 8. a staging that needs attention is not expired, and keeps its slot of limits.stagings
+"$cli" create demo && ready demo           # seq 9: ready
+foreign demo
+"$cli" create demo web=feature && "$cli" wait demo   # seq 10: needs_attention (exit 1)
+sleep 180                                  # past the 2-minute TTL and several reconciler passes
+"$cli" status demo                         # still seq 10, needs_attention
+"$cli" create aa && ready aa
+"$cli" create bb && ready bb
+"$cli" create cc                           # staging_limit: 3 stagings are live, the staging limit (limits.stagings) is 3: … (exit 1)
+"$acli" unlock demo "$lock" && "$cli" wait demo   # ready
+for n in demo aa bb; do "$cli" destroy "$n"; done
+```
+
+A `tofu` run by hand that holds tofu's own lock on `<name>.tfstate` (an OS
+lock, `fcntl`, which tofu takes while it runs) is not Sandcastle's record: an
+apply meeting it fails as a tool error, the seq's status is `failed`, not
+`needs_attention`, and `unlock` does not touch it.
 
 ## The link password on the stand
 

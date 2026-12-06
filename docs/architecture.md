@@ -51,7 +51,11 @@ An execution reads the current config when it starts and finishes on it,
 also across the seqs it moves on to; a config approved meanwhile applies to
 the executions started after. An execution of a create or update checks
 [trust](trust.md) before anything else, [builds](builds.md) what is missing, writes its [bundle](bundles.md) and
-applies it, then probes. `get`, `wait`, `list` and `logs` read the Store.
+applies it, then probes. Around each apply and each destroy step the execution
+holds the staging's state lock, a record the adapter keeps beside the state
+([bundles](bundles.md#the-state-lock), PRD §10): a lock of an unknown writer
+ends the seq `needs_attention`, which an approver clears with `unlock` or a
+new update or destroy. `get`, `wait`, `list` and `logs` read the Store.
 
 ## The reconciler
 
@@ -63,9 +67,11 @@ interval applies at once. A pass first reads the control repository's config
 ([below](#the-config)); a read that fails is reported on stderr and changes
 nothing. The rest of the pass runs on the current config (the default limits
 while none is approved): it resumes receipts, restarts a seq waiting for approval on
-content now trusted, queues expiry and starts a new execution for a staging
+content now trusted, queues expiry (never for a staging in `needs_attention`,
+which keeps its slot and waits for an approver) and starts a new execution for a staging
 whose desired seq is not reached and whose lease holder is dead (the
-`Executor` tells, also for an execution an earlier `serve` launched). A start
+`Executor` tells, also for an execution an earlier `serve` launched; it never
+restarts a seq in `needs_attention`, even when its lock is gone). A start
 is counted when it is launched; when the third start of one seq dies, the seq
 ends `failed`. Each start's `execution_started` event names who launched it
 (`serve`, `sandcastle reconcile`, the request that admitted its seq);

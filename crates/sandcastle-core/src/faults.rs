@@ -11,8 +11,10 @@
 //! submitted), `mid-build` (the attempt submitted and running), `mid-push` (an asset
 //! bundle built, its push to the registry running), `after-pending` (the
 //! journal references the pending bundle and the apply attempt of its seq,
-//! the apply not started), `mid-apply` (the lock held, the
-//! pending bundle written, the attempt running), `mid-migration`,
+//! the apply not started), `after-lock` (the record of the state's lock
+//! taken, the apply or the destroy not started), `mid-apply` (the lock held,
+//! the pending bundle written, the attempt running), `mid-destroy` (the
+//! lock held, the IaC destroy running), `mid-migration`,
 //! `mid-probe` and `before-terminal-write`; in a sweeper's removal of an
 //! asset bundle, `sweep-after-mark`, `sweep-after-entries` (its `builds/`
 //! entries deleted), `sweep-after-deleting` (the record set *deleting*),
@@ -26,7 +28,8 @@
 //! `reclaim-after-stop`, `reclaim-after-collect`, `reclaim-before-start` and
 //! `reclaim-after-start` through the same points. In a config's approval,
 //! `config-approval-after-read` (the pending config read and judged, the
-//! promotion not written). A test may hold a run at a point
+//! promotion not written). In an `unlock`, `after-unlock` (its journal
+//! write made, nothing launched). A test may hold a run at a point
 //! ([`Faults::hold`]) and release it, instead of stopping it.
 
 /// Stops at the point if a test armed it: the code after it never runs.

@@ -19,6 +19,7 @@ authorization, answer and refusals:
 | `logs <name> [--seq N]` | `GET /v1/stagings/{name}/logs` | `{name, seq, events}`, with the links to full output |
 | `list` | `GET /v1/stagings` | the live stagings |
 | `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted |
+| `unlock <name> <lock>` | `POST /v1/stagings/{name}/unlock/{lock}` | `{name, seq, lock: {id, holder}}`: the seq that goes on and the lock released (approvers only) |
 | `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none) |
 | `approve-config <id>` | `POST /v1/config/{id}` | the config made current, `{id, commit}` (approvers only) |
 
@@ -41,9 +42,19 @@ authorization, answer and refusals:
   not reached, a redirect, no token, an expired token that cannot be
   renewed. `wait` prints the block and exits 0 only on `ready` or
   `destroyed`, 1 on any other ending (the timeout, `failed`,
-  `awaiting_approval`, `superseded`). A usage error exits 2. A staging's name `.` or `..`,
-  which the URL would drop from the route, is refused as REST refuses a
+  `awaiting_approval`, `needs_attention`, `superseded`). A usage error exits
+  2. A staging's name `.` or `..`, which the URL would drop from the route,
+  is refused as REST refuses a
   segment starting with `.` (`invalid_path`), before a request is sent.
+- `unlock <name> <lock>` takes the lock id as the result block's
+  `attention.lock.id` shows it (`status` and `list` print `attention`, and
+  `wait` ends at once on `needs_attention`), and works for approvers, `allow`
+  or not. A refusal prints its code and message on standard error and exits
+  1, changing nothing: `not_approver`, `not_found`, `not_waiting_on_lock`,
+  `wrong_lock` or `stale_lock` ([REST's table](rest.md#errors)). A `create` or
+  `destroy` of a staging in `needs_attention` from an account that is no
+  approver is refused `approver_required` the same way; what clears it:
+  PRD §10.
 - `config` works for any account logged in (in `allow`, or an approver) and
   `approve-config <id>` for approvers, `allow` or not; both work while no
   config is approved, when every staging command is refused (`no_config: no
@@ -99,7 +110,8 @@ authorization, answer and refusals:
   (sed keeps the file's mode).
 
 Each command on the stand:
-[demo/README.md](../demo/README.md#the-cli-on-the-stand).
+[demo/README.md](../demo/README.md#the-cli-on-the-stand); `unlock`:
+[a foreign lock on the stand](../demo/README.md#a-foreign-lock-on-the-stand).
 
 ## `validate`
 
