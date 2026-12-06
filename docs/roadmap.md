@@ -112,8 +112,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
-  the architect runs it at merge (after 24: 532 tests, 19.2 s warm through `./scripts/ci.sh`,
-  budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
+  the architect runs it at merge (after 25: 564 tests, 61 s through `./scripts/ci.sh` with a
+  partial rebuild, budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`, but no
@@ -308,7 +308,15 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   double does not count the control repository's reads in its call count;
   on the stand, `SANDCASTLE_UNAPPROVED=1` makes `stack-up` approve nothing
   (its `SANDCASTLE_TOKEN` empty), and `serve`'s log does not print the
-  pass's config lines (`sandcastle reconcile` does).
+  pass's config lines (`sandcastle reconcile` does); with no approved
+  config the reconciler runs at the default 300 s interval (its first pass
+  at start reads the control repository at once), so a pending config
+  shows up to one pass late; the local adapter's settings (`cloud.local`)
+  are the instance's.
+- The config (25), seen by QA: approving the current id again, or an empty
+  id, answers with a confusing message: repair with approvals by comment
+  (28). Neither config history, rollback, a diff against the current config
+  nor a revocation of an approval exists.
 - Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
   curl), a bundle's materialised service-module link (its metadata only),
@@ -318,13 +326,11 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06: about eight milestones (25 to 32), more if some split.
+Forecast on 2026-12-06: about seven milestones (26 to 32), more if some split.
 
-25. The config in the control repository, in effect once approved
-    (`config/current`, `approve-config`), split from the instance's own
-    install-time settings.
 26. IaC binaries other than the shipped one, downloaded with checksum
-    verification (§9.2).
+    verification (§9.2), the checksum in the bundle; the intermittent IaC
+    approval test repaired.
 27. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
 28. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links
