@@ -104,12 +104,15 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 23. Remote modules from repositories the config's `repos` lists, pinned to
     a commit, in the calling component's digest, approval and bundle; offline
     destroy and expiry — passed QA (25/25), issue #67.
+24. Offline `sandcastle validate` (config, trust rules, stack contract over
+    local checkouts, every problem in one run); `repos` binds the stack's
+    and services' repositories — passed QA (17/17), issue #69.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
-  the architect runs it at merge (after 23: 523 tests, 15.5 s warm through `./scripts/ci.sh`,
+  the architect runs it at merge (after 24: 532 tests, 19.2 s warm through `./scripts/ci.sh`,
   budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
@@ -146,7 +149,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   refused at the start of `serve`, `reconcile` and `converge`. `sandcastle
   validate` checks a config and checkouts of the stack's and the module
   services' repositories offline (the config, the trust rules, the stack
-  contract), every problem in one run (24). A service's `module` (22) is a
+  contract), every problem in one run (24); remote modules' contents and
+  commits, provider locks and anything else needing the network are not
+  checked. A service's `module` (22) is a
   component of its own beside the stack's. The config is a
   local file of `serve`, not the control repository's `config/current`
   (25). Without a basis the stack
@@ -263,7 +268,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   The CLI's `https` to an instance is unexercised (tests and the stand use
   plain `http` on loopback). When GitHub fails during the browser login,
   `login` fails as it should but the browser's loopback page gets an empty
-  answer: fix with the config work (25). Agents' choices, open to the
+  answer: fix with GitHub (28). Agents' choices, open to the
   owner: loopback is
   an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
   the CLI uses no proxy; a stored token with a refresh token is renewed 60 s
@@ -274,6 +279,13 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   callback path `/callback`; `login` opens no browser and waits for its
   redirect without a time limit; a command without any token says so
   before it reaches the instance.
+- Validate (24), agents' choices, open to the owner: problems are stderr
+  bullets with exit 1, success a stdout summary; config problems first,
+  a missing checkout at its component, contract problems last, the
+  repositories missing from `repos` in one diagnostic; extra checkouts are
+  ignored; a service module is checked even when its service's name is
+  invalid; the one directory walk (configured paths, local sources, pinned
+  modules' paths) refuses symbolic links.
 - Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
   curl), a bundle's materialised service-module link (its metadata only),
@@ -283,18 +295,18 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06: about nine milestones (24 to 32), more if some split.
+Forecast on 2026-12-06: about eight milestones (25 to 32), more if some split.
 
-24. Offline `sandcastle validate` (config, trust rules, stack contract) and
-    the stack's and services' repositories checked against `repos`.
-25. The config in the control repository (`config/current`),
-    `approve-config`; the login page on a GitHub failure.
+25. The config in the control repository, in effect once approved
+    (`config/current`, `approve-config`), split from the instance's own
+    install-time settings.
 26. IaC binaries other than the shipped one, downloaded with checksum
     verification (§9.2).
 27. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
 28. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links
-    against approved content; real GitHub over TLS.
+    against approved content; real GitHub over TLS; the login page on a
+    GitHub failure; a pending config announced and approved by comment.
 29. MCP skills extension and the two skills.
 30. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
     `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
