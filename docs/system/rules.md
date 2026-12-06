@@ -9,8 +9,9 @@ session needs.
   process: the real ways in (the MCP handler, later REST, webhooks, the CLI's
   commands) and the real core, on an in-memory `Store`, with a clock the test
   moves and a double for everything outside the product (`Executor`,
-  `Builder`, `Registry`, `StateBackend`, the IaC runner, GitHub, the targets
-  of probes).
+  `Builder`, `Registry`, `StateBackend`, the IaC runner, the IaC binaries'
+  release sources, GitHub, the targets of probes). No test reaches the
+  network.
 - No test in `ci` starts a process of the product, a container, `buildx` or
   `tofu`, or waits for real time.
   Every TTL, interval, retry and timeout of the product reads the injected

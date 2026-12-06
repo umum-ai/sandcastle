@@ -87,6 +87,10 @@ stagings.
   `serve`, `reconcile` and `converge`.
 - **journal**: a staging's record in the Store of its seqs, its lease and the
   bundles it references ([architecture](../architecture.md#the-path-of-a-request)).
+- **kept binary**: an IaC binary (`tofu` or `terraform` at a version) the
+  instance downloaded from its publisher's releases, verified against the
+  published SHA-256 and kept in the instance's data for later executions
+  ([bundles](../bundles.md)).
 - **lease**: the journal's record of the one execution a staging has at a
   time, taken by the execution and released in its terminal write.
 - **link to full output**: a capability URL `/logs/<name>/<seq>/<id>` of a
@@ -116,6 +120,9 @@ stagings.
 - **service module**: the directory `module: <path>` of a service, a component
   of its own that the stack calls as `../svc/<name>`
   ([trust](../trust.md#a-services-module)).
+- **shipped binary**: the IaC binary an execution runs when the config names
+  no other: on the local adapter the `tofu` the instance finds (1.13.11 on
+  the stand, pinned in `mise.toml`); never downloaded.
 - **stack**: the adopter's OpenTofu code; its entry directory is `stack.path`
   in `stack.repo`.
 - **stand**: the local instance `stack-up` starts with the fake GitHub and the
