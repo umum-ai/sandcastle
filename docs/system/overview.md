@@ -36,7 +36,7 @@ stagings.
   commit SHA; the build index `builds/` maps it, within one incarnation, to
   what was built, and a **claim** reserves it while one execution builds
   ([builds](../builds.md#build-keys)).
-- **basis**: the issue (`owner/repo#N`) a command by comment came from
+- **basis**: the issue or pull request (`owner/repo#N`) a command by comment came from
   ([github](../github.md)).
 - **bundle**: exactly what one apply ran, stored as
   `bundles/<incarnation>/<digest>` before it runs; destroy, expiry and replay
