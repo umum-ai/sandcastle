@@ -2375,7 +2375,7 @@ mod tests {
         assert_eq!(comment["user"]["login"], "demo-agent");
         assert_eq!(comment["user"]["type"], "User");
         let id = comment["id"].as_u64().unwrap();
-        assert_eq!(listed(&router, "").await, [comment.clone()]);
+        assert_eq!(listed(&router, "").await, std::slice::from_ref(&comment));
 
         let edit = |token: &'static str, body: &'static str| {
             let router = router.clone();
