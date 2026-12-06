@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 libc = "0.2"
 serde_json.workspace = true
+# The gate reads each member's manifest for its effective `lints.workspace`.
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]
 tempfile.workspace = true

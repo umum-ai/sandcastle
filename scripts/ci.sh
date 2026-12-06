@@ -2,7 +2,8 @@
 # The `ci` of t3.json and of the GitHub workflow. The run budget (CI_BUDGET_SECONDS, default 300)
 # counts from here. Nothing compiled can watch its own build, so this script builds the xtask under
 # a watchdog that kills the build's process group at the deadline; the xtask then runs the checks
-# under both budgets, counting from the same start (SANDCASTLE_CI_START).
+# under both budgets, counting from the same start (SANDCASTLE_CI_START). The last line of a run
+# names the commit it ran on and its exit status: the xtask's, or this script's when it stops first.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -15,6 +16,11 @@ case $budget in
 esac
 SANDCASTLE_CI_START=$(date +%s)
 export SANDCASTLE_CI_START
+
+commit=$(git rev-parse HEAD 2>/dev/null) || commit=unknown
+if [ "$commit" != unknown ] && [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+	commit="$commit with uncommitted changes"
+fi
 
 set -m # every background job leads its own process group: a kill reaches cargo's rustcs too
 cargo build -q --locked -p xtask &
@@ -43,6 +49,7 @@ if [ "$built" -ne 0 ]; then
 	else
 		echo "ci: building the xtask failed (exit $built)"
 	fi
+	echo "ci: commit $commit, exit 1"
 	exit 1
 fi
 # shortcut: assumes the default target layout or CARGO_TARGET_DIR; read cargo's artifact message

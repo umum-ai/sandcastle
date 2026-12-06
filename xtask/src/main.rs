@@ -9,6 +9,12 @@
 //!
 //! Every check and every test runs as its own process group, tests in parallel, so each one can be
 //! killed alone, with whatever it started (a `cargo` with its `rustc`s).
+//!
+//! Before any check, every member of the workspace must take the workspace's lints ([`members`]).
+//! The run's last line names the commit it ran on and its exit status; the line before it, once
+//! the tests ran, their count.
+
+mod members;
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
@@ -282,13 +288,37 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let clock = RealClock { since, before };
-    match ci(&clock, test_b, ci_b) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+    let commit = commit();
+    let code = match ci(&clock, test_b, ci_b) {
+        Ok(true) => 0,
+        Ok(false) => 1,
         Err(e) => {
             eprintln!("xtask: {e}");
-            ExitCode::FAILURE
+            1
         }
+    };
+    println!("ci: commit {commit}, exit {code}");
+    ExitCode::from(code)
+}
+
+/// The commit the run checks out, `HEAD`, marked when the tree differs from it; `unknown`
+/// outside a git repository.
+fn commit() -> String {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    match (git(&["rev-parse", "HEAD"]), git(&["status", "--porcelain"])) {
+        (Some(sha), Some(changes)) if !changes.is_empty() => {
+            format!("{sha} with uncommitted changes")
+        }
+        (Some(sha), _) => sha,
+        (None, _) => "unknown".into(),
     }
 }
 
@@ -310,6 +340,14 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
                 }
             }
         };
+    }
+    let metadata = stage!(cargo(&members::QUERY), Capture::Stdout);
+    let refused = members::without_lints(&metadata).map_err(io::Error::other)?;
+    if !refused.is_empty() {
+        for member in refused {
+            println!("ci: {member}");
+        }
+        return Ok(false);
     }
     stage!(cargo(&["fmt", "--all", "--check"]), Capture::None);
     stage!(

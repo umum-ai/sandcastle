@@ -1,5 +1,6 @@
 //! `scripts/ci.sh`, the `ci` entry point, with doubles for `cargo` and for `sleep`, the clock of its
-//! watchdog: the test decides when the deadline comes, and nothing waits for real time.
+//! watchdog: the test decides when the deadline comes, and nothing waits for real time. And the
+//! built xtask's `ci` on a workspace of its own, with doubles for `cargo` and `git`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -15,6 +16,26 @@ struct Run {
 impl Run {
     fn stdout(&self) -> String {
         String::from_utf8_lossy(&self.out.stdout).into_owned()
+    }
+}
+
+/// The commit `ci.sh` names in its last line: this repository's `HEAD`, marked when the tree
+/// differs from it.
+fn this_commit() -> String {
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let sha = git(&["rev-parse", "HEAD"]);
+    if git(&["status", "--porcelain"]).is_empty() {
+        sha
+    } else {
+        format!("{sha} with uncommitted changes")
     }
 }
 
@@ -84,7 +105,10 @@ fn an_unfinished_build_of_the_runner_is_stopped_at_the_run_deadline() {
     assert_eq!(run.out.status.code(), Some(1));
     assert_eq!(
         run.stdout(),
-        "ci: stopped at CI_BUDGET_SECONDS=7 (building the xtask)\n"
+        format!(
+            "ci: stopped at CI_BUDGET_SECONDS=7 (building the xtask)\nci: commit {}, exit 1\n",
+            this_commit()
+        )
     );
 }
 
@@ -92,7 +116,13 @@ fn an_unfinished_build_of_the_runner_is_stopped_at_the_run_deadline() {
 fn a_failed_build_of_the_runner_fails_the_run_and_stops_the_watchdog() {
     let run = ci("fail", "exit 101", false);
     assert_eq!(run.out.status.code(), Some(1));
-    assert_eq!(run.stdout(), "ci: building the xtask failed (exit 101)\n");
+    assert_eq!(
+        run.stdout(),
+        format!(
+            "ci: building the xtask failed (exit 101)\nci: commit {}, exit 1\n",
+            this_commit()
+        )
+    );
 }
 
 #[test]
@@ -114,4 +144,76 @@ fn a_budget_that_is_not_a_number_of_seconds_is_refused() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bin = root.join("bin");
+    for path in [&bin, &root.join("good"), &root.join("bad")] {
+        fs::create_dir_all(path).unwrap();
+    }
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"good\", \"bad\"]\n",
+    )
+    .unwrap();
+    let package = |name| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\n");
+    let good = root.join("good/Cargo.toml");
+    let bad = root.join("bad/Cargo.toml");
+    fs::write(&good, package("good") + "\n[lints]\nworkspace = true\n").unwrap();
+    // the text is there, but under another table: not the member's lints
+    fs::write(
+        &bad,
+        package("bad") + "\n[package.metadata]\nlints.workspace = true\n",
+    )
+    .unwrap();
+    // what `cargo metadata --no-deps` answers for this workspace, in the part the runner reads
+    let metadata = serde_json::json!({"packages": [
+        {"name": "good", "manifest_path": good},
+        {"name": "bad", "manifest_path": bad},
+    ]});
+    fs::write(root.join("metadata.json"), metadata.to_string()).unwrap();
+    let log = root.join("log");
+    script(
+        &bin,
+        "cargo",
+        "echo \"cargo $*\" >> \"$LOG\"\n[ \"$1\" = metadata ] && cat \"$METADATA\"\n",
+    );
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    script(
+        &bin,
+        "git",
+        &format!("case \"$1\" in rev-parse) echo {sha} ;; status) ;; *) exit 1 ;; esac\n"),
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("ci")
+        .current_dir(root)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("CARGO", bin.join("cargo"))
+        .env("LOG", &log)
+        .env("METADATA", root.join("metadata.json"))
+        .env_remove("SANDCASTLE_CI_START")
+        .env_remove("CI_BUDGET_SECONDS")
+        .env_remove("TEST_BUDGET_SECONDS")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert_eq!(
+        stdout,
+        format!(
+            "ci: member `bad` ({}) does not set lints.workspace = true\nci: commit {sha}, exit 1\n",
+            bad.display()
+        )
+    );
+    // the members query was the only call: no fmt, clippy or test ran
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "cargo metadata --format-version 1 --no-deps --locked\n"
+    );
 }
