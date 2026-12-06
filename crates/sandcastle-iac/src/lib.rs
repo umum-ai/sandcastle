@@ -29,8 +29,8 @@ pub struct Tofu {
     pub launcher: Arc<dyn Launcher>,
     /// Holds `<name>.tfstate` of each staging.
     pub state_dir: PathBuf,
-    /// OpenTofu's providers are downloaded once per instance. Parallel
-    /// OpenTofu executions share it: OpenTofu (1.10 and later; 1.13 is
+    /// `OpenTofu`'s providers are downloaded once per instance. Parallel
+    /// `OpenTofu` executions share it: `OpenTofu` (1.10 and later; 1.13 is
     /// pinned) locks the plugin cache directory with `flock` around `tofu
     /// init`, which its CLI configuration documents as concurrency safe on a
     /// local filesystem. Terraform documents its cache as not safe for
@@ -43,6 +43,7 @@ pub struct Tofu {
 impl Tofu {
     /// The plugin cache of the request's runs: the shared one for `tofu`;
     /// for `terraform` the execution's own, `<work>/plugins`.
+    #[must_use]
     pub fn cache(&self, request: &ApplyRequest) -> PathBuf {
         match request.iac.as_str() {
             "terraform" => request.work.join("plugins"),
@@ -73,6 +74,7 @@ impl Tofu {
     /// staging's state as the apply of `request` would run, for a POSIX
     /// shell: `init`, then `import`, each run by `env` with the apply's
     /// environment, every word quoted.
+    #[must_use]
     pub fn import_command(&self, request: &ApplyRequest, id: &str) -> String {
         let state = format!("-state={}", self.state_file(&request.inputs.name).display());
         let init = self.cmd(request, &["init", "-input=false"]);
@@ -151,9 +153,14 @@ fn quote(word: &str) -> String {
 }
 
 /// The ids of the managed Docker containers (`docker_container`) a state
-/// of format version 4 holds, in any module: each instance's `id`
-/// attribute. Data sources and other resources do not count. Nothing else
-/// of the state is kept: it holds sensitive values.
+/// of format version 4 holds, in any module.
+///
+/// Each instance's `id` attribute. Data sources and other resources do not
+/// count. Nothing else of the state is kept: it holds sensitive values.
+///
+/// # Errors
+///
+/// When the state is no JSON of format version 4.
 pub fn held_containers(state: &str) -> anyhow::Result<BTreeSet<String>> {
     let state: Value =
         serde_json::from_str(state).map_err(|_| anyhow!("the state file holds no JSON"))?;
@@ -293,9 +300,14 @@ impl IacRunner for Tofu {
     }
 }
 
-/// Reads the `sandcastle` output (PRD §9.1) from `output -json`, which
-/// prints every root output as `{"<name>": {"sensitive", "type", "value"}}`.
-/// An error names the field and the type it expects, never the value read:
+/// Reads the `sandcastle` output (PRD §9.1) from `output -json`.
+///
+/// `output -json` prints every root output as
+/// `{"<name>": {"sensitive", "type", "value"}}`.
+///
+/// # Errors
+///
+/// When the output is missing or malformed. An error names the field and the type it expects, never the value read:
 /// an output may be sensitive, and the error is kept in the history.
 pub fn parse_output(text: &str) -> anyhow::Result<StackOutput> {
     let outputs: Value =
@@ -461,11 +473,9 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let tofu = tofu(launcher.clone(), data.path());
         // No state file: nothing is listed and tofu does not run.
-        assert!(
-            tofu.state("demo", "/opt/tofu-a", "tofu")
-                .await
-                .unwrap()
-                .is_empty()
+        assert_eq!(
+            tofu.state("demo", "/opt/tofu-a", "tofu").await.unwrap(),
+            Vec::<String>::new()
         );
         assert!(launcher.0.lock().unwrap().is_empty());
 
@@ -529,11 +539,11 @@ mod tests {
         // the init and apply runs' output, never that of `output -json`
         assert_eq!(output.output, "tofu init ran\ntofu apply ran\n");
 
-        let cmds = launcher.0.lock().unwrap();
+        let cmds = launcher.0.lock().unwrap().clone();
         let verbs: Vec<&str> = cmds.iter().map(|c| c.args[1].as_str()).collect();
         assert_eq!(verbs, ["init", "apply", "output"]);
         let state = format!("-state={}", tofu.state_dir.join("demo.tfstate").display());
-        for cmd in cmds.iter() {
+        for cmd in &cmds {
             assert_eq!(cmd.program, Path::new("/opt/tofu-a"));
             assert_eq!(cmd.args[0], "-chdir=/work/stack/stack");
             assert_eq!(cmd.env["TF_VAR_instance"], "epic-a");
@@ -603,7 +613,7 @@ mod tests {
     /// Terraform's cache is not safe for concurrent use: two Terraform
     /// executions' init, apply and destroy each set the cache under their
     /// own work directory, which exists before init, over a shared
-    /// `TF_PLUGIN_CACHE_DIR` preset; OpenTofu's set the shared one.
+    /// `TF_PLUGIN_CACHE_DIR` preset; `OpenTofu`'s set the shared one.
     #[tokio::test]
     async fn each_terraform_execution_has_its_own_plugin_cache_and_tofu_shares_one() {
         let launcher = Arc::new(Recorder::default());
@@ -676,7 +686,7 @@ mod tests {
         );
     }
 
-    /// A state of format version 4 as OpenTofu writes it: the notice's
+    /// A state of format version 4 as `OpenTofu` writes it: the notice's
     /// container in a child module, a data source and an image carrying
     /// the stray's id, and a root container.
     fn state(stray: &str) -> String {
