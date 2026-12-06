@@ -1,7 +1,13 @@
 //! The injected clock: every timeout, interval and deadline of the product
 //! reads it, so a test moves time itself instead of waiting for it.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use async_trait::async_trait;
 use tokio::sync::watch;
@@ -31,8 +37,21 @@ impl Clock for SystemClock {
 /// A clock that moves only when the test calls [`ManualClock::advance`].
 pub struct ManualClock {
     now: watch::Sender<Duration>,
-    /// The end of each pending sleep.
-    sleepers: watch::Sender<Vec<Duration>>,
+    /// Each pending sleep: its end, and the time it last read.
+    sleepers: watch::Sender<Vec<Sleeping>>,
+    ids: AtomicU64,
+    /// Run by each sleep between its registration and its first read of the
+    /// time: the place where a pre-empted thread lets the test move the clock.
+    registered: Mutex<Option<Hook>>,
+}
+
+type Hook = Box<dyn Fn(&ManualClock) + Send + Sync>;
+
+#[derive(Debug, Clone, Copy)]
+struct Sleeping {
+    id: u64,
+    end: Duration,
+    seen: Duration,
 }
 
 impl ManualClock {
@@ -40,6 +59,8 @@ impl ManualClock {
         Self {
             now: watch::Sender::new(start),
             sleepers: watch::Sender::new(Vec::new()),
+            ids: AtomicU64::new(0),
+            registered: Mutex::new(None),
         }
     }
 
@@ -47,13 +68,19 @@ impl ManualClock {
         self.now.send_modify(|now| *now += by);
     }
 
-    /// Returns once at least `n` tasks sleep on this clock and have not been
-    /// woken yet, so that a test advances time only after the code under test
-    /// started waiting again.
+    /// Returns once every task sleeping on this clock has seen the time it
+    /// shows, and at least `n` of them have not been woken yet: a test
+    /// advances time only after the code under test started waiting again,
+    /// and never twice before a sleeper reads the time between (a sleeper
+    /// that reads the time only after the clock moved past its end would
+    /// time out without ever having waited).
     pub async fn until_sleeping(&self, n: usize) {
         let mut sleepers = self.sleepers.subscribe();
         let _ = sleepers
-            .wait_for(|ends| ends.iter().filter(|end| **end > self.now()).count() >= n)
+            .wait_for(|all| {
+                let now = self.now();
+                all.iter().all(|s| s.seen == now) && all.iter().filter(|s| s.end > now).count() >= n
+            })
             .await;
     }
 
@@ -63,18 +90,32 @@ impl ManualClock {
         let mut sleepers = self.sleepers.subscribe();
         let now = self.now();
         let _ = sleepers
-            .wait_for(|ends| ends.iter().any(|end| *end > now && *end <= now + within))
+            .wait_for(|all| all.iter().any(|s| s.end > now && s.end <= now + within))
             .await;
+    }
+
+    /// Runs `hook` in every later sleep between its registration and its
+    /// first read of the time, in the sleeping task.
+    pub fn when_registered(&self, hook: impl Fn(&ManualClock) + Send + Sync + 'static) {
+        *self.registered.lock().unwrap() = Some(Box::new(hook));
+    }
+
+    fn saw(&self, id: u64, now: Duration) {
+        self.sleepers.send_modify(|all| {
+            if let Some(s) = all.iter_mut().find(|s| s.id == id) {
+                s.seen = now;
+            }
+        });
     }
 }
 
-struct Sleeper<'a>(&'a watch::Sender<Vec<Duration>>, Duration);
+struct Sleeper<'a>(&'a watch::Sender<Vec<Sleeping>>, u64);
 
 impl Drop for Sleeper<'_> {
     fn drop(&mut self) {
-        self.0.send_modify(|ends| {
-            let at = ends.iter().position(|end| *end == self.1);
-            ends.swap_remove(at.expect("a sleeper is registered"));
+        self.0.send_modify(|all| {
+            let at = all.iter().position(|s| s.id == self.1);
+            all.swap_remove(at.expect("a sleeper is registered"));
         });
     }
 }
@@ -87,16 +128,30 @@ impl Clock for ManualClock {
 
     async fn sleep(&self, duration: Duration) {
         let mut now = self.now.subscribe();
-        let until = *now.borrow() + duration;
-        self.sleepers.send_modify(|ends| ends.push(until));
-        let _sleeper = Sleeper(&self.sleepers, until);
-        let _ = now.wait_for(|now| *now >= until).await;
+        let start = *now.borrow_and_update();
+        let (id, end) = (self.ids.fetch_add(1, Ordering::Relaxed), start + duration);
+        let seen = start;
+        self.sleepers
+            .send_modify(|all| all.push(Sleeping { id, end, seen }));
+        let _sleeper = Sleeper(&self.sleepers, id);
+        if let Some(hook) = &*self.registered.lock().unwrap() {
+            hook(self);
+        }
+        loop {
+            let at = *now.borrow_and_update();
+            self.saw(id, at);
+            if at >= end || now.changed().await.is_err() {
+                return;
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    use std::future::Future;
 
     use super::*;
 
@@ -115,5 +170,32 @@ mod tests {
         sleeping.await.unwrap();
         assert_eq!(clock.now(), Duration::from_secs(10));
         assert!(clock.sleepers.borrow().is_empty());
+    }
+
+    /// The race of a sleeper pre-empted between its registration and its
+    /// first read of the time, on one thread: the hook is the driver of
+    /// `driven` (tests/common) moving the clock a second at a time while
+    /// [`ManualClock::until_sleeping`] holds. Were the clock moved past the
+    /// sleeper's end before it read the time, a timeout raced against an
+    /// answer that is already there would win.
+    #[tokio::test]
+    async fn the_clock_moves_again_only_once_its_sleeper_has_seen_the_time() {
+        let clock = ManualClock::new(Duration::ZERO);
+        clock.when_registered(|clock| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            while std::pin::pin!(clock.until_sleeping(1))
+                .poll(&mut cx)
+                .is_ready()
+            {
+                clock.advance(Duration::from_secs(1));
+            }
+        });
+        let answered = tokio::select! {
+            biased;
+            () = clock.sleep(Duration::from_secs(10)) => false,
+            () = std::future::ready(()) => true,
+        };
+        assert!(answered, "timed out at {:?}", clock.now());
+        assert_eq!(clock.now(), Duration::from_secs(1));
     }
 }
