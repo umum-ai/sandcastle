@@ -41,10 +41,58 @@ reached it: a local source that leaves the repository or names no directory of
 it; an OpenTofu file that cannot be read as one (with the parser's
 diagnostic); a `source` that is not a plain string (an expression, or a string
 holding a template sequence `${` or `%{`, in either syntax), or a `module`
-block outside an override file without one (saying so); and any other source
-(registry, git, URL: `<file>: <block> has the source "<source>": remote
-modules (registry, git, URL) are not supported yet; use a local source (./…,
-../…).`).
+block outside an override file without one (saying so). A source that is
+not local is checked as [a remote module](#remote-modules).
+
+## Remote modules
+
+A source that is not local is accepted only as a GitHub git source,
+`git::https://github.com/<owner>/<repo>[.git][//<dir>]` or the shorthand
+`github.com/<owner>/<repo>[.git][//<dir>]` (no `//<dir>`: the repository's
+root), with a query. Each such call is checked in this order, each failing
+the seq at `trust` with `<file>: <block> has the source "<source>"` (the
+source as written) and why: a source of any other kind (the OpenTofu
+registry, another host, `git::ssh`, an archive URL, S3, …: `: only a local
+source (./…, ../…) or a GitHub git source pinned to a full commit SHA is
+accepted: …`, then the two forms); its repository not in the config's
+`repos`, compared exactly as written there (`: the repository <owner>/<repo>
+is not in repos, so no module is fetched from it`: nothing is asked of GitHub
+about it); a query that is not exactly `ref=<40 hex digits>` (no ref, a
+branch, a tag, a short SHA, another parameter: `: its ref must be a full
+commit SHA (?ref=<40 hex digits> and no other parameter), not a branch, a tag
+or a short SHA`); a commit that does not exist (the pin, lowercased, is
+resolved through Sandcastle's GitHub client and counts only when the answer is
+that same SHA, so a branch named with 40 hex digits never stands in for a
+commit: `: the commit <sha> does not exist in <owner>/<repo>`); the directory
+`//<dir>` leaving the repository or naming no directory of it at that commit,
+by the local rules, before any of its files is read (`: its directory "<dir>"
+leaves the repository <owner>/<repo>` / `names no directory of
+<owner>/<repo> at <sha>`). Before those, a source that is not local in a
+`module` block of a test file's `run` block is refused (`tofu init` would
+download it, and no override of Sandcastle's reaches it: `: a test file's
+module must be local (./…, ../…)`).
+
+Every source a block declares, in its primary file and in override files, is
+checked and in the closure, local or remote. The one OpenTofu takes, the
+block's effective source, is the last override file's (by file name) that
+sets one, else the primary file's; when it is remote, the bundle points that
+block at its approved copy ([bundles](bundles.md#what-a-bundle-holds)), and
+when it is local (an override over a remote primary), the remote module is
+still approved and bundled but nothing loads it.
+
+The repository is fetched at the verified SHA through Sandcastle's GitHub
+client, as the stack and the services are, once per repository and commit in
+a closure; inside it local calls are followed within that repository at that
+commit by the local rules (escapes, missing directories and symbolic links
+refused) and remote calls by these, recursively, so every directory reached,
+of whatever call, is in the closure with its files and edges (a remote
+directory written `<owner>/<repo>@<sha>//<dir>` in an edge). A file of a
+remote module is named `<path> of <owner>/<repo>` with the call that reached
+it, as a local module's file is. A remote module belongs to the component
+that calls it, directly or through other modules: the component's digest
+also covers each remote module's repository, commit and files (path in that
+repository and contents), so another pin or other content is a new approval,
+and a branch of the remote repository that moves changes nothing.
 
 ## A service's module
 
@@ -89,11 +137,14 @@ in name order, before anything else (the bundle is made from those fetches)
 and checks every component: any untrusted, it builds, applies and probes
 nothing and ends the seq at `awaiting_approval`, releasing its lease in the
 same write; the block then carries `approval: {id, components: [{repo, path,
-directories: [{path, diff_url}]}]}` (else `approval: null`; `path` is the
-entry directory, `directories` every directory of the closure, the entry
-directory included, sorted by path, each in its own repository at its own
-commit: the stack first, then the module services by name, each untrusted one
-listed), the id 16 hex of the SHA-256 of the pending manifest (the untrusted
+directories: [{path, diff_url}], remote_modules: [{repo, commit, path,
+diff_url}]}]}` (else `approval: null`; `path` is the entry directory,
+`directories` every directory of the closure in the component's own
+repository, the entry directory included, sorted by path, each in its own
+repository at its own commit: the stack first, then the module services by
+name, each untrusted one listed; `remote_modules`, absent when there is none,
+every directory of a remote module the component reaches, sorted by
+repository, commit and path, its `diff_url` at the pinned commit), the id 16 hex of the SHA-256 of the pending manifest (the untrusted
 components' digests), so stagings waiting on the same content share it, and
 `diff_url` `<github.web>/<owner>/<repo>/tree/<sha>/<path>` (each segment
 percent-encoded). The events log records `awaiting_approval` with the id and

@@ -23,7 +23,7 @@ absolute under the config's `public_url`, made by the same code as MCP's
 | `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal, current at the timeout, or `superseded` at once |
 | `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
 | `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, expires_at}]}` |
-| `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, directories: [{path, diff_url}]}], restarted: [{name, seq}]}` |
+| `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, directories: [{path, diff_url}], remote_modules: [{repo, commit, path, diff_url}]}], restarted: [{name, seq}]}` (`remote_modules`, each directory of a remote module the component reaches at its pinned commit, absent when there is none) |
 
 Who may approve, and what an approval does: [trust](trust.md#approvals).
 

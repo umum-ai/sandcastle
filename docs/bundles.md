@@ -17,9 +17,28 @@ that no stack file occupies, and the services' entry directories by name, from
 which materialising the bundle makes `<parent of the stack's
 directory>/svc/<name>` a relative directory link to that entry (OpenTofu
 follows it, and resolves the module's own calls, `../shared` say, from its
-target; links a repository holds are refused). The apply runs in the stack's
-directory of that tree, so a stack reading a file outside its closure fails at
-the apply. Also the inputs (name, refs, images by digest or ID, assets), the
+target; links a repository holds are refused). Each remote module's files, as
+fetched, go at their paths in its repository under `<remote
+area>/<owner>/<repo>/<commit>/`, the first of `sandcastle-remote`,
+`sandcastle-remote-2`, … that no stack file, link or module area occupies (a
+repository at one commit once, whichever components reach it), and the bundle
+records each block whose effective source is remote ([trust](trust.md#remote-modules)):
+the directory of the bundle making the call, the block's name and the
+directory of the copy. Materialising the bundle then writes, beside the
+`svc/<name>` link, in each such directory an override file of Sandcastle's
+own, `{"module":{"<block>":{"source":"<relative path to the copy>"}}}`, the
+path counted from the directory's real place in the tree (under
+`sandcastle-modules[-N]/…` for a service's module, never from its
+`svc/<name>` link), named `sandcastle_override.tf.json`, else, when an
+override file of the directory sorts after that name, `<that last override's
+name without its extension>_sandcastle_override.tf.json`: free there and the
+last by name, so it wins over the adopter's override files (OpenTofu merges
+them in the order of their names) and overwrites none. It is derived only
+from the approved sources and the bundle's layout and is never a file of the
+stored bundle; `init`, apply and destroy read every module from the
+materialised bundle and download none (providers are fetched as before). The
+apply runs in the stack's directory of that tree, so a stack reading a file
+outside its closure fails at the apply. Also the inputs (name, refs, images by digest or ID, assets), the
 IaC environment of the apply and the IaC binary's name and version; identical
 content is one digest, stored once per incarnation. The journal references its
 bundles by digest (the pending one, the last good one, earlier ones whose

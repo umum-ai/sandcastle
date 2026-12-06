@@ -135,10 +135,10 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - A bundle records the IaC binary's name and version, not its checksum:
   milestone 25 (§9.2).
 - Trust (§11.1) covers the stack's local module closure, and a bundle holds
-  only its files (21); a stack calling a remote module fails at the step
-  `trust` until remote modules come (23). The config's `repos` is read but
-  checks nothing: remote modules (23) and the stack's and services'
-  repositories (24, with `validate`). A service's `module` (22) is a
+  only its files (21), and remote modules pinned to a commit of a
+  repository the config's `repos` lists, in the calling component (23). The
+  config's `repos` checks only remote modules' repositories, not yet the
+  stack's and services' own (24, with `validate`). A service's `module` (22) is a
   component of its own beside the stack's. The config is a
   local file of `serve`, not the control repository's `config/current`
   (24). Without a basis the stack
@@ -198,6 +198,20 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `urls.web_module`), its code-only ref `feature`; `stack-change` takes
   its repository and ref in either order, and moves the line it rewrites
   to the end of the file.
+- Remote modules (23), agents' choices, open to the owner: the approval
+  lists them per component as `remote_modules: [{repo, commit, path,
+  diff_url}]`, one entry per directory reached; the digest's JSON gains
+  `remotes: [{repo, commit, files}]`; a pin is lowercased; a source of the
+  GitHub form with an invalid owner or name (`github.com/demo`) is refused as
+  not accepted; the bundle keeps the copies under the first free of
+  `sandcastle-remote`, `sandcastle-remote-2`, … and Sandcastle's override
+  file is `sandcastle_override.tf.json`, or `<last override's
+  stem>_sandcastle_override.tf.json` when one sorts after it; the fake
+  GitHub derives a ref from the one its file `.base` names (a ref holds only
+  the files it changes; the existing refs stay whole); the stand's remote
+  module `banner` declares only an output, and `demo/infra`'s
+  `modules/notice` calls it and shows its text through an override of its
+  `local.text`.
 - QA (20, 21): `stack-up` prints the approver's variables, not the
   approver's login and approve command lines (those are in its header and
   `demo/README.md`). The stand's two-minute TTL can expire a staging while it

@@ -120,9 +120,24 @@ own.
 | `stack-comment` | `main`'s stack with one comment more | waits on another id; approved, the same apply |
 | `module-change` | only the module's text changes (`modules/notice/main.tf`) | waits, naming `modules/notice` at the new commit; approved, `urls.notice` shows `The notice module says: changed by module-change.` |
 | `outside-change` | only `README.md` changes, outside the closure | `main`'s digest: no wait once `main` is approved (`approval: null`) |
-| `remote-module` | `stack/remote.tf` calls `git::https://github.com/demo/modules.git//notice?ref=v1` | fails at the step `trust`: `stack/remote.tf: module "remote" has the source "git::https://github.com/demo/modules.git//notice?ref=v1": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…).`; nothing is built or applied |
+| `remote-module` | `stack/remote.tf` calls `git::https://github.com/demo/modules.git//notice?ref=v1`, a tag | fails at the step `trust`: `stack/remote.tf: module "remote" has the source "git::https://github.com/demo/modules.git//notice?ref=v1": its ref must be a full commit SHA (?ref=<40 hex digits> and no other parameter), not a branch, a tag or a short SHA`; nothing is built or applied |
 | `escaping-module` | `stack/escaping.tf` calls `../../outside` | fails at the step `trust`: `stack/escaping.tf: module "escaping" has the source "../../outside", which leaves the repository` |
 | `read-outside` | `stack/readme.tf` outputs `file("../README.md")` | waits (other content); approved, the same seq fails at the step `apply`: `no file exists at "../README.md"` (the bundle does not hold it) |
+| `remote-pinned` | `modules/notice/banner.tf` calls `git::https://github.com/demo/modules.git//banner?ref=e8efb9872c480e38a336180aa1ca138f06f706f9` (the fake's commit of `demo/modules`' `main`), and `banner_override.tf` makes the notice page show its text | waits, listing the remote module under the stack's component (`demo/modules`, that commit, `banner`, its link); approved, `urls.notice` shows `The banner module of demo/modules says: hello from main.` |
+| `remote-pin-change` | `remote-pinned` with the pin `509aef8862e5512c1e758c6924acbb33c3d20104` (`demo/modules`' `banner-change`) | waits on another id, listing that commit; approved, `urls.notice` shows `The banner module of demo/modules says: hello from banner-change.` |
+| `remote-unlisted` | `stack/remote.tf` calls `github.com/demo/unlisted//banner?ref=e8efb9872c480e38a336180aa1ca138f06f706f9`, a repository the stand config's `repos` does not list | fails at the step `trust`: `stack/remote.tf: module "banner" has the source "github.com/demo/unlisted//banner?ref=e8efb9872c480e38a336180aa1ca138f06f706f9": the repository demo/unlisted is not in repos, so no module is fetched from it` |
+| `remote-registry` | `stack/remote.tf` calls the OpenTofu registry's `terraform-aws-modules/vpc/aws` | fails at the step `trust`: `stack/remote.tf: module "banner" has the source "terraform-aws-modules/vpc/aws": only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted: git::https://github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA> or github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA>` |
+| `remote-other-host` | `stack/remote.tf` calls `git::https://gitlab.com/demo/modules.git//banner?ref=e8efb9872c480e38a336180aa1ca138f06f706f9` | fails at the step `trust`: `stack/remote.tf: module "banner" has the source "git::https://gitlab.com/demo/modules.git//banner?ref=e8efb9872c480e38a336180aa1ca138f06f706f9": only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted: git::https://github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA> or github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA>` |
+
+The `remote-*` refs other than `remote-module` hold only the files they
+change: each has a file `.base` naming the ref it derives from (`main`, or
+`remote-pinned` for `remote-pin-change`), and the fake GitHub serves it as
+that ref's tree plus its own files, under a SHA of its own. The pins are the
+fake's real SHAs. `demo/modules` (listed in the stand config's `repos`) has
+`main`, whose `banner/main.tf` gives the text, and `banner-change`, the same
+module with the text `… hello from banner-change.`
+(`"$SANDCASTLE_STACK_CHANGE" demo/modules banner-change` is "a commit pushed
+to its branch": the pins do not follow it).
 
 `"$SANDCASTLE_STACK_CHANGE" [<owner>/<repo>] [<ref>]` (either order) makes
 `<ref>` the default branch of that repository in the fake GitHub, so the next
@@ -161,7 +176,7 @@ same module at another ref is trusted already.
 | `broken` | its page never shows its SHA (main's module) | fails at the step `probe` |
 | `module-change` | only the module's text changes (`The web module says: changed by module-change.`) | waits with an approval listing only the service's component (`demo/web`, `deploy`) at that commit; approved, the same seq is ready and `urls.web_module` shows the changed text |
 | `escaping-module` | `deploy/escaping.tf` calls `../../outside` | fails at the step `trust`: `the service web (demo/web): deploy/escaping.tf: module "outside" has the source "../../outside", which leaves the repository` |
-| `remote-module` | `deploy/remote.tf` calls `git::https://github.com/demo/modules.git//page?ref=v1` | fails at the step `trust`: `the service web (demo/web): deploy/remote.tf: module "remote" has the source "git::https://github.com/demo/modules.git//page?ref=v1": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…).` |
+| `remote-module` | `deploy/remote.tf` calls `git::https://github.com/demo/modules.git//page?ref=v1`, a tag | fails at the step `trust`: `the service web (demo/web): deploy/remote.tf: module "remote" has the source "git::https://github.com/demo/modules.git//page?ref=v1": its ref must be a full commit SHA (?ref=<40 hex digits> and no other parameter), not a branch, a tag or a short SHA` |
 
 ### Each case on MCP, REST and the CLI
 
@@ -285,6 +300,71 @@ curl -sS "$("$cli" status svc | sed -n 's/^  web_module: //p')"     # <p>The web
 "$cli" create svc web=escaping-module && "$cli" wait svc   # failed, error.step: trust, its message (exit 1)
 "$cli" create svc web=remote-module && "$cli" wait svc     # failed at trust (exit 1)
 "$cli" destroy svc
+```
+
+### Remote modules: `demo/modules`
+
+The stack at `remote-pinned` calls the module `banner` of `demo/modules`
+pinned to a commit. Sandcastle fetches it at that commit from the fake
+GitHub, and it is part of the stack's component: the approval lists it with
+its repository, commit, directory and a link to it at that commit
+(`remote_modules`), the bundle holds its files under
+`sandcastle-remote/demo/modules/<commit>/`, and materialising the bundle
+writes in `modules/notice` an override file of Sandcastle's own
+(`sandcastle_override.tf.json`, not stored) pointing the call at that copy,
+so OpenTofu downloads no module. Run it on a stand whose `main` and web's
+module are approved (the walks above).
+
+```sh
+# the pinned call: waits, the remote module under the stack's component
+"$SANDCASTLE_STACK_CHANGE" remote-pinned
+"$cli" create rm && "$cli" wait rm         # seq 1: awaiting_approval (exit 1)
+"$cli" status rm
+#   approval: {id: …, components: [{repo: demo/infra, path: stack, directories:
+#     [{path: modules/notice, …}, {path: stack, …}],
+#     remote_modules: [{repo: demo/modules, commit: e8efb9872c480e38a336180aa1ca138f06f706f9, path: banner,
+#       diff_url: <github>/demo/modules/tree/e8efb9872c480e38a336180aa1ca138f06f706f9/banner}]}]}
+block rm                                   # the same as JSON (MCP: get_staging)
+curl -sS "<github>/demo/modules/tree/e8efb9872c480e38a336180aa1ca138f06f706f9/banner"   # banner/main.tf at that commit
+# approved over REST: the same seq goes on, the page shows the remote module's text
+curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$(id rm)" \
+  -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"
+"$cli" wait rm                             # seq 1: ready
+curl -sS "$("$cli" status rm | sed -n 's/^  notice: //p')"   # <p>The banner module of demo/modules says: hello from main.</p>
+# the stored bundle holds the remote module's files, and no override file
+grep -o '"path":"[^"]*","exec"' "$SANDCASTLE_DATA_DIR/data/store/bundles/rm-1/$(digest rm 1)" | cut -d'"' -f4
+#   modules/notice/banner.tf / modules/notice/banner_override.tf / modules/notice/main.tf /
+#   sandcastle-modules/web/deploy/main.tf /
+#   sandcastle-remote/demo/modules/e8efb9872c480e38a336180aa1ca138f06f706f9/banner/main.tf /
+#   stack/.terraform.lock.hcl / stack/main.tf
+# a commit pushed to demo/modules' branch: the pin holds, no approval, the old text
+"$SANDCASTLE_STACK_CHANGE" demo/modules banner-change
+"$cli" create rm2 && "$cli" wait rm2       # ready, approval: null
+curl -sS "$("$cli" status rm2 | sed -n 's/^  notice: //p')"  # … hello from main.
+"$cli" destroy rm2
+# the pin of the changed commit: another id, listing that commit; approved with the CLI
+"$SANDCASTLE_STACK_CHANGE" remote-pin-change
+"$cli" create rm2 && "$cli" wait rm2       # awaiting_approval, commit 509aef8862e5512c1e758c6924acbb33c3d20104 (exit 1)
+"$SANDCASTLE_APPROVER_CLI" approve "$(id rm2)" && "$cli" wait rm2   # ready
+curl -sS "$("$cli" status rm2 | sed -n 's/^  notice: //p')"  # … hello from banner-change.
+"$cli" destroy rm2
+# refused at trust, each with its message in the table above; nothing fetched or built
+for r in remote-unlisted remote-registry remote-other-host remote-module; do
+  "$SANDCASTLE_STACK_CHANGE" "$r"; "$cli" create bad && "$cli" wait bad   # failed, error.step: trust (exit 1)
+done
+"$cli" destroy bad
+# with the fake GitHub stopped, destroy runs from the bundle, the remote module in it
+"$SANDCASTLE_GITHUB_STOP"
+"$cli" destroy rm && "$cli" wait rm        # seq 2: destroyed
+"$SANDCASTLE_GITHUB_START"
+# expiry, the same way: a staging that calls the remote module, left past the TTL
+"$SANDCASTLE_STACK_CHANGE" remote-pinned
+"$cli" create rmx && "$cli" wait rmx       # ready (approved above)
+"$SANDCASTLE_GITHUB_STOP"
+sleep 180; "$cli" wait rmx --seq 2         # destroyed, by the expiry
+"$SANDCASTLE_GITHUB_START"
+"$SANDCASTLE_STACK_CHANGE" main
+"$SANDCASTLE_STACK_CHANGE" demo/modules main
 ```
 
 ## The asset service: `demo/site`
