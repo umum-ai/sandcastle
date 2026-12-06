@@ -2,10 +2,7 @@
 //! reads it, so a test moves time itself instead of waiting for it.
 
 use std::{
-    sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -42,9 +39,12 @@ pub struct ManualClock {
     ids: AtomicU64,
     /// Run by each sleep between its registration and its first read of the
     /// time: the place where a pre-empted thread lets the test move the clock.
-    registered: Mutex<Option<Hook>>,
+    /// The core's unit tests only.
+    #[cfg(test)]
+    registered: std::sync::Mutex<Option<Hook>>,
 }
 
+#[cfg(test)]
 type Hook = Box<dyn Fn(&ManualClock) + Send + Sync>;
 
 #[derive(Debug, Clone, Copy)]
@@ -60,7 +60,8 @@ impl ManualClock {
             now: watch::Sender::new(start),
             sleepers: watch::Sender::new(Vec::new()),
             ids: AtomicU64::new(0),
-            registered: Mutex::new(None),
+            #[cfg(test)]
+            registered: std::sync::Mutex::new(None),
         }
     }
 
@@ -96,6 +97,7 @@ impl ManualClock {
 
     /// Runs `hook` in every later sleep between its registration and its
     /// first read of the time, in the sleeping task.
+    #[cfg(test)]
     pub fn when_registered(&self, hook: impl Fn(&ManualClock) + Send + Sync + 'static) {
         *self.registered.lock().unwrap() = Some(Box::new(hook));
     }
@@ -134,6 +136,7 @@ impl Clock for ManualClock {
         self.sleepers
             .send_modify(|all| all.push(Sleeping { id, end, seen }));
         let _sleeper = Sleeper(&self.sleepers, id);
+        #[cfg(test)]
         if let Some(hook) = &*self.registered.lock().unwrap() {
             hook(self);
         }
