@@ -121,12 +121,9 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 - A local build dies with its execution; recovery rebuilds it.
 - A bundle records the IaC binary's name and version, not its checksum:
   milestone 24 (§9.2).
-- Trust (§11.1) covers the stack's own directory only (20), but the bundle
-  still holds the stack repository's whole tree at the resolved commit, so
-  a local module outside that directory (`../modules/…`) is applied
-  untrusted, and a remote module source is fetched by `tofu init` unchecked;
-  the stack's local module closure and only approved files in a bundle is
-  21, remote modules 22. Services have no `module` (22), the config is a
+- Trust (§11.1) covers the stack's local module closure, and a bundle holds
+  only its files (21); a stack calling a remote module fails at the step
+  `trust` until remote modules come (22). Services have no `module` (22), the config is a
   local file of `serve`, not the control repository's `config/current`
   (23). Without a basis the stack
   follows its default branch, and no surface names the stack's ref: on the
@@ -153,6 +150,19 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   checks expiry (a staging past its TTL is restarted, then expired); an
   approval id presented again once nothing waits on it is refused as
   stale; the stand's lock file pins the Docker provider at 3.9.0.
+- The closure (21), agents' choices, open to the owner: the calls are read
+  with the `hcl-rs` crate (HCL) and `serde_json` (JSON, every object or
+  array form); a `.tf` is shadowed by a `.tofu` and a `.tf.json` by a
+  `.tofu.json` of the same name only, and test files shadow nothing; a
+  `source` holding `${` or `%{` is refused in HCL too, even escaped
+  (`$${`); a local source is one starting `./` or `../`, anything else is
+  remote; a directory reached through a symbolic link is refused as naming
+  no directory of the repository; the digest is SHA-256 over JSON of the
+  role, the files (repository paths, contents as hex) and the sorted,
+  deduplicated edges; a module's file is named in a message with the
+  first call (breadth first) that reached its directory; module
+  directories' own test files are not read. The stand's notice module
+  serves its page with the stack's busybox image (passed in as a variable).
 - QA (20): `stack-up` prints the approver's variables, not the approver's
   login and approve command lines (those are in its header and the
   overview); the stand's two-minute TTL makes an approval walk

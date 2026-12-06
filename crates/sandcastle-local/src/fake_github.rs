@@ -1205,6 +1205,17 @@ mod tests {
             page.contains("<h2>main.tf</h2><pre># The demo stack"),
             "{page}"
         );
+        // and the module it calls, outside its directory
+        let module =
+            sandcastle_core::staging::Directory::at(&github, "demo/infra", &main, "modules/notice");
+        let (status, page) = get(module.diff_url.strip_prefix("http://gh").unwrap()).await;
+        let page = String::from_utf8(page).unwrap();
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(
+            page.contains("<h2>main.tf</h2><pre># The notice module"),
+            "{page}"
+        );
+        assert!(!page.contains("The demo stack"), "{page}");
         // a directory named with reserved characters, and the repository's
         // root (a stack at `.`), are pages of their own files
         let dir = tempfile::tempdir().unwrap();

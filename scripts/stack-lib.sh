@@ -294,12 +294,14 @@ approver_login() {
 # The ref of demo/infra (a directory of demo/repos/demo/infra) the fake
 # GitHub names as its default branch from now on, so the next create or
 # update resolves the stack to it: stack-comment (by default), whose stack
-# is main's with one comment more, or main again.
+# is main's with one comment more; module-change, outside-change,
+# remote-module, escaping-module or read-outside, each one case of the
+# stack's closure (demo/README.md); or main again.
 STACK_REPO=demo/infra
 stack_change() { # [ref]
   local ref="${1:-stack-comment}"
   if (($# > 1)) || [[ ! "$ref" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ || ! -d "$ROOT/demo/repos/$STACK_REPO/$ref" ]]; then
-    echo "stack-change: give a ref of $STACK_REPO under demo/repos/$STACK_REPO (default stack-comment, or main): '$ref'" >&2
+    echo "stack-change: give a ref of $STACK_REPO under demo/repos/$STACK_REPO (default stack-comment; main, module-change, outside-change, remote-module, escaping-module, read-outside): '$ref'" >&2
     return 2
   fi
   # a temporary file of its own beside the file, renamed over it (never into a

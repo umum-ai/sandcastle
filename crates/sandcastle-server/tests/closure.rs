@@ -232,9 +232,10 @@ async fn a_closure_that_cannot_be_approved_fails_at_trust_naming_the_file_and_th
         ),
         (
             with(&[("app/leaf/main.tf", "module {".into())]),
-            vec![format!(
+            vec![
                 "app/leaf/main.tf (reached by module \"leaf\" in app/main.tofu.json, source \"./leaf\") cannot be read as OpenTofu: "
-            )],
+                    .into(),
+            ],
         ),
         (
             with(&[("app/main.tofu.json", "{".into())]),

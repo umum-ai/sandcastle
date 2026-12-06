@@ -532,11 +532,19 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   with a page listing that directory's files at that commit with their
   contents, and names as a repository's default branch the one its file of
   default branches (`$SANDCASTLE_DATA_DIR/default-branches`, read at every
-  request) names, else `main`. `SANDCASTLE_STACK_CHANGE` (a script, given a
-  ref of `demo/infra`, `stack-comment` by default, `main` to go back) makes
-  it `demo/infra`'s default branch: `stack-comment`'s stack is `main`'s with
-  one comment more, so the next create or update resolves the stack to
-  other content that tofu applies alike.
+  request) names, else `main`. The demo stack (`stack/` of `demo/infra`)
+  calls the module `modules/notice` outside its directory, which serves a
+  page at the staging's `urls.notice` showing a text the module defines;
+  `README.md` is outside the closure. `SANDCASTLE_STACK_CHANGE` (a script,
+  given a ref of `demo/infra`, `stack-comment` by default, `main` to go
+  back) makes it `demo/infra`'s default branch, so the next create or
+  update resolves the stack to it: `stack-comment` (`main`'s stack with one
+  comment more: other content that tofu applies alike), `module-change`
+  (only the module's text), `outside-change` (only `README.md`: `main`'s
+  digest), `remote-module` (a `git::` module source: failed at `trust`),
+  `escaping-module` (`../../outside`: failed at `trust`) and `read-outside`
+  (an output reading `../README.md`: failed at the apply once approved);
+  `demo/README.md` walks each on MCP, REST and the CLI.
   Whether the stand is alive or `serve` is back up is judged without the
   printed token (it expires, and its account may be out of `allow`): a
   refused token never makes `stack-up` tear the stand down.
@@ -607,10 +615,12 @@ curl -sS -X POST "$SANDCASTLE_REST_URL/stagings" -H "$auth" \
   -H 'Idempotency-Key: create-demo-1' -d '{"name": "demo"}'
 # wait for seq 1: on a fresh stand the stack is untrusted, so at once
 # {"status":"awaiting_approval",…,"approval":{"id":"<16 hex>","components":
-#  [{"repo":"demo/infra","path":"stack","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/stack"}]},…}
+#  [{"repo":"demo/infra","path":"stack","directories":[
+#    {"path":"modules/notice","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/modules/notice"},
+#    {"path":"stack","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/stack"}]}]},…}
 curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
 id=…   # the approval's id
-curl -sS "<the diff_url>"                          # the stack's files at that commit
+curl -sS "<a diff_url>"                            # that directory's files at that commit
 # demo-agent is no approver: {"code":"not_approver",…} (403); nothing changes
 curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" -H "$auth"
 # the approver: {"id":…,"components":[…],"restarted":[{"name":"demo","seq":1}]}
@@ -861,6 +871,45 @@ sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$tokens"/*.json
 "$cli" list && [ "$(rt)" != "$before" ]             # renewed and rotated (again for a second time)
 sed -i 's/"expires_at":[0-9]*/"expires_at":0/; s/,"refresh_token":"[^"]*"//' "$tokens"/*.json
 "$cli" list                                        # the stored token … has expired: run `sandcastle login …` again (exit 1)
+```
+
+## The stack's closure on the stand
+
+Each case of the trust section, on a fresh stand (`demo/README.md` has the
+whole walk). The block is the same on every surface: the CLI's `status`,
+REST's `GET /v1/stagings/{name}` and MCP's `get_staging`; approvals are
+REST's and the CLI's.
+
+```sh
+cli="$SANDCASTLE_CLI"; auth="Authorization: Bearer $SANDCASTLE_TOKEN"
+id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
+digest() { "$cli" logs "$1" --seq "$2" | sed -n 's/^ *bundle: //p'; }  # apply_bundle, destroy_bundle
+"$SANDCASTLE_APPROVER_LOGIN"
+"$cli" create demo && "$cli" wait demo     # awaiting_approval: one component, path stack,
+#   directories [{path: modules/notice, diff_url: …/tree/<sha>/modules/notice}, {path: stack, …}]
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo" -H "$auth"   # the same block (MCP: get_staging)
+"$SANDCASTLE_APPROVER_CLI" approve "$(id demo)" && "$cli" wait demo   # seq 1: ready
+"$SANDCASTLE_STACK_CHANGE" module-change   # only the module's text
+"$cli" create demo && "$cli" wait demo     # seq 2: awaiting_approval, modules/notice at the new commit
+"$SANDCASTLE_APPROVER_CLI" approve "$(id demo)" && "$cli" wait demo   # seq 2: ready
+curl -sS "$("$cli" status demo | sed -n 's/^  notice: //p')"   # … changed by module-change.
+"$SANDCASTLE_STACK_CHANGE" outside-change  # only README.md
+"$cli" create demo && "$cli" wait demo     # seq 3: ready, approval: null
+"$SANDCASTLE_STACK_CHANGE" remote-module   # (escaping-module alike): fails at trust,
+"$cli" create demo && "$cli" wait demo     # naming the file and the source (exit 1)
+"$SANDCASTLE_STACK_CHANGE" read-outside
+"$cli" create other && "$cli" wait other   # awaiting_approval
+"$SANDCASTLE_APPROVER_CLI" approve "$(id other)"; "$cli" wait other   # failed at apply:
+"$cli" logs other                          # no file exists at "../README.md"
+# the files of a stored bundle (bundles/<name>-<seq of its create>/<digest>)
+grep -o '"path":"[^"]*","exec"' "$SANDCASTLE_DATA_DIR/data/store/bundles/demo-1/$(digest demo 3)" | cut -d'"' -f4
+#   modules/notice/main.tf, stack/.terraform.lock.hcl, stack/main.tf: nothing else
+# the default branch elsewhere, a destroy runs from the bundle its apply recorded
+"$cli" destroy demo && "$cli" wait demo    # seq 5: destroyed
+[ "$(digest demo 5)" = "$(digest demo 3)" ] && echo same   # same
+# expiry alike: a staging left past limits.ttl (2m) is destroyed by a pass;
+# `digest <name> <its expiry's seq>` names its last apply's digest
+"$SANDCASTLE_STACK_CHANGE" main
 ```
 
 ## The link password

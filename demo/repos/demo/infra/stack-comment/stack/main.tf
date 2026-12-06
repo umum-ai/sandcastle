@@ -7,6 +7,8 @@
 # image: sandcastle pulls its files into a local directory, assets.site, which
 # the apply copies into a static web server's container (the stand's Docker
 # daemon may not see the host's directories, so nothing is bind-mounted).
+# notice is a page of the module ../modules/notice, outside this directory: the
+# stack's component is this directory with that module (its local closure).
 terraform {
   required_providers {
     docker = {
@@ -160,12 +162,20 @@ locals {
   site_url = "http://${var.host}:${docker_container.site.ports[0].external}"
 }
 
+module "notice" {
+  source   = "../modules/notice"
+  name     = var.name
+  instance = var.instance
+  host     = var.host
+  image    = docker_image.busybox.image_id
+}
+
 # One probe per service, each requiring that service's own pinned SHA; the
-# site's page, built for this staging, its name. hello gets 60s: its
-# slow-probe ref listens only after about 30s.
+# site's page, built for this staging, its name; the notice page, its module's
+# text. hello gets 60s: its slow-probe ref listens only after about 30s.
 output "sandcastle" {
   value = {
-    urls    = { hello = local.hello_url, web = local.web_url, site = local.site_url }
+    urls    = { hello = local.hello_url, web = local.web_url, site = local.site_url, notice = module.notice.url }
     migrate = [docker_container.hello_migrate.name]
     probes = [
       {
@@ -184,6 +194,12 @@ output "sandcastle" {
         url      = "${local.site_url}/"
         status   = [200]
         contains = "Assets of ${var.name}"
+        timeout  = "30s"
+      },
+      {
+        url      = "${module.notice.url}/"
+        status   = [200]
+        contains = module.notice.text
         timeout  = "30s"
       },
     ]

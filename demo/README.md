@@ -19,14 +19,30 @@ The slow refs otherwise behave like `main`: the staging ends `ready`.
 
 ## The stack: `demo/infra`
 
-| ref of `demo/infra` | what it is |
-|---|---|
-| `main` | the default branch: the stack in `stack/` |
-| `stack-comment` | `main`'s stack with one comment more: other content (another component digest, another approval id), the same apply |
+The stack's entry directory is `stack/`. It calls the module
+`modules/notice` (`source = "../modules/notice"`), outside its directory,
+which serves a page at the staging's `urls.notice` showing the text the
+module defines (`The notice module says: hello from main.`) and declares the
+Docker provider the stack's lock file (`stack/.terraform.lock.hcl`) pins. The
+stack's component is both directories, its local module closure: its digest
+covers their files and the call, its approval block names both, and the
+bundle an apply stores holds their files only. `README.md` at the
+repository's root is outside the closure.
 
-`"$SANDCASTLE_STACK_CHANGE"` makes `stack-comment` the default branch of
-`demo/infra` in the fake GitHub (`"$SANDCASTLE_STACK_CHANGE" main` goes
-back), so the next create or update resolves the stack to it.
+| ref of `demo/infra` | what it is | the next create or update |
+|---|---|---|
+| `main` | the default branch | waits for approval on a fresh stand |
+| `stack-comment` | `main`'s stack with one comment more | waits on another id; approved, the same apply |
+| `module-change` | only the module's text changes (`modules/notice/main.tf`) | waits, naming `modules/notice` at the new commit; approved, `urls.notice` shows `The notice module says: changed by module-change.` |
+| `outside-change` | only `README.md` changes, outside the closure | `main`'s digest: no wait once `main` is approved (`approval: null`) |
+| `remote-module` | `stack/remote.tf` calls `git::https://github.com/demo/modules.git//notice?ref=v1` | fails at the step `trust`: `stack/remote.tf: module "remote" has the source "git::…": remote modules (registry, git, URL) are not supported yet; …`; nothing is built or applied |
+| `escaping-module` | `stack/escaping.tf` calls `../../outside` | fails at the step `trust`: `stack/escaping.tf: module "escaping" has the source "../../outside", which leaves the repository` |
+| `read-outside` | `stack/readme.tf` outputs `file("../README.md")` | waits (other content); approved, the same seq fails at the step `apply`: `no file exists at "../README.md"` (the bundle does not hold it) |
+
+`"$SANDCASTLE_STACK_CHANGE" <ref>` makes `<ref>` the default branch of
+`demo/infra` in the fake GitHub (`stack-comment` with no argument,
+`"$SANDCASTLE_STACK_CHANGE" main` goes back), so the next create or update
+resolves the stack to it.
 
 No stack content is trusted on a fresh stand: the first create waits at
 `awaiting_approval` until the approver approves its `approval.id`
@@ -34,6 +50,87 @@ No stack content is trusted on a fresh stand: the first create waits at
 approve <id>`). Each stack's content is approved once; trust stays across
 restarts of `serve` and `stack-up` (it lives in the Store of the data
 directory), until `stack-down` removes the stand.
+
+### Each case on MCP, REST and the CLI
+
+The same block answers on each surface: the CLI's `status <name>`
+(YAML), REST's `GET "$SANDCASTLE_REST_URL/stagings/<name>"` and MCP's
+`get_staging {"name": "<name>"}` (JSON); `list`, `GET /v1/stagings` and
+`list_stagings` carry its `approval`. Approvals are REST's and the CLI's
+only.
+
+```sh
+eval "$(EPIC_ID=… ./scripts/stack-up.sh)"
+cli="$SANDCASTLE_CLI"; auth="Authorization: Bearer $SANDCASTLE_TOKEN"
+block() { curl -sS "$SANDCASTLE_REST_URL/stagings/$1" -H "$auth"; }   # REST
+id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
+"$SANDCASTLE_APPROVER_LOGIN"
+# main, on a fresh stand: waits; its one component names both directories
+"$cli" create demo && "$cli" wait demo     # status: awaiting_approval (exit 1)
+"$cli" status demo
+#   approval: {id: …, components: [{repo: demo/infra, path: stack, directories:
+#     [{path: modules/notice, diff_url: <github>/demo/infra/tree/<sha>/modules/notice},
+#      {path: stack, diff_url: <github>/demo/infra/tree/<sha>/stack}]}]}
+block demo                                 # the same block as JSON (MCP: get_staging)
+curl -sS "<a diff_url>"                    # that directory's files at that commit
+"$SANDCASTLE_APPROVER_CLI" approve "$(id demo)" && "$cli" wait demo   # restarted, the same seq: ready
+curl -sS "$("$cli" status demo | sed -n 's/^  notice: //p')"   # <p>The notice module says: hello from main.</p>
+# a change inside the module: waits naming modules/notice at the new commit
+"$SANDCASTLE_STACK_CHANGE" module-change
+"$cli" create demo web=feature && "$cli" wait demo   # seq 2: awaiting_approval (exit 1)
+"$SANDCASTLE_APPROVER_CLI" approve "$(id demo)" && "$cli" wait demo   # seq 2: ready
+curl -sS "$("$cli" status demo | sed -n 's/^  notice: //p')"   # … changed by module-change.
+# a change outside the closure: no wait
+"$SANDCASTLE_STACK_CHANGE" outside-change
+"$cli" create demo && "$cli" wait demo     # seq 3: ready, approval: null
+# a remote and an escaping module source: failed at trust, nothing built
+"$SANDCASTLE_STACK_CHANGE" remote-module
+"$cli" create demo && "$cli" wait demo     # seq 4: failed, error.step: trust, its message (exit 1)
+"$SANDCASTLE_STACK_CHANGE" escaping-module
+"$cli" create demo && "$cli" wait demo     # seq 5: failed at trust (exit 1)
+# a read outside the closure (another staging): waits, then fails at the apply
+"$SANDCASTLE_STACK_CHANGE" read-outside
+"$cli" create other && "$cli" wait other   # awaiting_approval (exit 1)
+"$SANDCASTLE_APPROVER_CLI" approve "$(id other)"; "$cli" wait other   # failed, error.step: apply
+"$cli" logs other                          # the apply's full output: no file exists at "../README.md"
+"$cli" destroy other
+"$SANDCASTLE_STACK_CHANGE" main
+```
+
+### The bundle in the Store, and the digest a destroy runs from
+
+A bundle is `bundles/<name>-<n>/<digest>` in the stand's Store
+(`$SANDCASTLE_DATA_DIR/data/store/`), where `<n>` is the seq of the create
+that began the staging; an apply's `apply_bundle` event names its digest. Its
+files are listed with their paths in the repository: the stack's and the
+module's directories, nothing else.
+
+```sh
+digest() { "$cli" logs "$1" --seq "$2" | sed -n 's/^ *bundle: //p'; }   # the digests a seq's events name
+d="$(digest demo 2)"                       # seq 2 applied it (apply_bundle)
+grep -o '"path":"[^"]*","exec"' "$SANDCASTLE_DATA_DIR/data/store/bundles/demo-1/$d" | cut -d'"' -f4
+#   modules/notice/main.tf / stack/.terraform.lock.hcl / stack/main.tf
+```
+
+Destroy and TTL expiry run from the stored bundle and fetch nothing from
+GitHub, so they work with the stack repository's default branch switched
+elsewhere. Their `destroy_bundle` events name the digest they ran from: the
+one the apply recorded.
+
+```sh
+digest demo 3                              # the last apply's (seq 3, outside-change)
+"$SANDCASTLE_STACK_CHANGE" remote-module   # the default branch elsewhere
+"$cli" destroy demo && "$cli" wait demo    # seq 6: destroyed
+digest demo 6                              # destroy_bundle: the same digest
+# expiry: a staging left past limits.ttl (2m on the stand) is destroyed by
+# a reconciler pass (every 30s), the same way
+"$SANDCASTLE_STACK_CHANGE" main
+"$cli" create gone && "$cli" wait gone && digest gone 1
+"$SANDCASTLE_STACK_CHANGE" remote-module
+sleep 180; "$cli" wait gone --seq 2        # destroyed, by the expiry
+digest gone 2                              # destroy_bundle: seq 1's digest
+"$SANDCASTLE_STACK_CHANGE" main
+```
 
 ## The asset service: `demo/site`
 

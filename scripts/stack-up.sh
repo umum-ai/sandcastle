@@ -97,7 +97,11 @@
 #   of demo/infra, stack-comment by default: makes it demo/infra's default
 #   branch in the fake GitHub, so the next create or update resolves the
 #   stack to it; stack-comment's stack is main's with one comment more, a
-#   change of content that does not change what tofu does; `main` switches
+#   change of content that does not change what tofu does; module-change
+#   changes only the module the stack calls (modules/notice), outside-change
+#   only a file outside the stack's closure, remote-module and
+#   escaping-module call a module the stack's trust refuses, read-outside
+#   reads a file outside the closure (demo/README.md); `main` switches
 #   back; it holds through restarts of the fake GitHub)
 # A component's diff_url, <SANDCASTLE_GITHUB_URL>/<owner>/<repo>/tree/<sha>/<path>,
 # answers with a page listing the files of that directory at that commit,

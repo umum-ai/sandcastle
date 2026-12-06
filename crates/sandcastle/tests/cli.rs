@@ -883,6 +883,17 @@ async fn a_waiting_approval_shows_in_status_wait_and_list_and_approve_is_the_app
     let status = s.cli(&["status", "demo"]).await.yaml();
     assert_eq!(status, s.get("/stagings/demo").await);
     assert_eq!(status["status"], "awaiting_approval");
+    // its component: the stack and the module it calls, each linked
+    let component = &status["approval"]["components"][0];
+    let commit = common::sha("infra-new");
+    let link = |dir: &str| format!("http://127.0.0.1:1/demo/infra/tree/{commit}/{dir}");
+    assert_eq!(
+        component["directories"],
+        json!([
+            {"path": "modules/web", "diff_url": link("modules/web")},
+            {"path": "stack", "diff_url": link("stack")},
+        ])
+    );
     let id = status["approval"]["id"].as_str().unwrap().to_owned();
     let wait = s.cli(&["wait", "demo"]).await;
     assert_eq!(wait.code, 1, "{wait:?}");
