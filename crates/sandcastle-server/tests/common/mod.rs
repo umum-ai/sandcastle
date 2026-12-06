@@ -1182,12 +1182,25 @@ fn effective_sources(
             )
         };
         let blocks: Vec<(String, Option<String>)> = if name.ends_with(".json") {
+            // HCL's JSON syntax: the file, `module` and each label's block
+            // are an object or an array of objects
+            let objects = |v: &Value| match v {
+                Value::Array(items) => items.iter().filter_map(Value::as_object).cloned().collect(),
+                Value::Object(o) => vec![o.clone()],
+                _ => Vec::new(),
+            };
             let value: Value = serde_json::from_str(&text).map_err(|e| invalid(&e))?;
-            let modules = value["module"].as_object().cloned().unwrap_or_default();
-            modules
-                .into_iter()
-                .map(|(label, b)| (label, b["source"].as_str().map(str::to_owned)))
-                .collect()
+            let mut blocks = Vec::new();
+            for body in objects(&value) {
+                for labels in body.get("module").map(objects).unwrap_or_default() {
+                    for (label, value) in labels {
+                        for b in objects(&value) {
+                            blocks.push((label.clone(), b["source"].as_str().map(str::to_owned)));
+                        }
+                    }
+                }
+            }
+            blocks
         } else {
             let body = hcl::parse(&text).map_err(|e| invalid(&e))?;
             body.blocks()

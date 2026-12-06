@@ -4,7 +4,10 @@
 //! whole content: identical content is one record per incarnation, written
 //! once.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -116,28 +119,43 @@ impl Bundle {
     }
 
     /// The name of Sandcastle's override file in the directory `dir`: free
-    /// there and sorting after every override file of it, since OpenTofu
-    /// merges them in the order of their names and the last wins.
+    /// there (no file or directory of the bundle has it) and sorting after
+    /// every override file of it, since OpenTofu merges them in the order of
+    /// their names and the last wins.
     fn override_name(&self, dir: &str) -> String {
-        let last = self
+        let prefix = dir_prefix(dir);
+        let below: Vec<&str> = self
             .files
             .iter()
-            .filter_map(|f| f.path.strip_prefix(&dir_prefix(dir)))
+            .filter_map(|f| f.path.strip_prefix(&prefix))
+            .collect();
+        let entries: BTreeSet<&str> = below
+            .iter()
+            .map(|rest| rest.split('/').next().unwrap_or(rest))
+            .collect();
+        let last = below
+            .iter()
             .filter(|name| !name.contains('/') && !crate::closure::ignored(name))
             .filter(|name| {
                 crate::closure::extension(name).is_some_and(|e| !e.contains("test"))
                     && crate::closure::is_override(name)
             })
             .max();
-        let ours = "sandcastle_override.tf.json".to_owned();
-        match last {
-            // `<stem>_…` sorts after `<stem>.<extension>`, the last one
-            Some(last) if *last >= *ours => {
-                let ext = crate::closure::extension(last).unwrap_or_default();
-                format!("{}_{ours}", &last[..last.len() - ext.len()])
-            }
-            _ => ours,
+        let ours = "sandcastle_override.tf.json";
+        // `<stem>_…` sorts after `<stem>.<extension>`
+        let after = |name: &str| {
+            let ext = crate::closure::extension(name).unwrap_or_default();
+            format!("{}_{ours}", &name[..name.len() - ext.len()])
+        };
+        let mut name = match last {
+            Some(last) if *last >= ours => after(last),
+            _ => ours.to_owned(),
+        };
+        // a directory of that name (whose files are approved): after it
+        while entries.contains(name.as_str()) {
+            name = after(&name);
         }
+        name
     }
 }
 
@@ -224,7 +242,7 @@ pub fn layout(
         (path.to_owned(), stack)
     };
     let first = |p: &str| p.split('/').next().unwrap_or_default().to_owned();
-    let mut taken: std::collections::BTreeSet<_> = files.iter().map(|f| first(&f.path)).collect();
+    let mut taken: BTreeSet<_> = files.iter().map(|f| first(&f.path)).collect();
     taken.insert(first(&format!("{}svc", dir_prefix(parent(&root)))));
     let area = (1..)
         .map(|n| match n {

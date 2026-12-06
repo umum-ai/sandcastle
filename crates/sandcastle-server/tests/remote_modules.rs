@@ -296,15 +296,17 @@ async fn a_service_module_and_a_remote_module_call_remote_modules_too() {
         "modules-outer",
         &[("outer/main.tf", &outer_call)],
     );
-    web(
-        &h,
-        "main",
-        "web-remote",
-        &call(
-            "outer",
-            &format!("github.com/demo/modules.git//outer?ref={outer}"),
-        ),
+    // the service's call in HCL's JSON syntax, `module` and its block as
+    // arrays of objects
+    let source = format!("github.com/demo/modules.git//outer?ref={outer}");
+    let web_commit = web(&h, "main", "web-remote", "# web\n");
+    let mut tree = h.github.tree(&web_commit);
+    let json_call = json!({"module": [{"outer": [{"source": source}]}]});
+    tree.insert(
+        "deploy/app/main.tf.json".into(),
+        (json_call.to_string(), false),
     );
+    h.github.set_commit("demo/web", "main", &web_commit, tree);
     let infra = stack(
         &h,
         "infra-calls",
@@ -365,7 +367,6 @@ async fn a_service_module_and_a_remote_module_call_remote_modules_too() {
         .downcast_ref::<ToolFailed>()
         .expect("a tool's failure");
     assert_eq!(failed.message, "tofu init failed");
-    let source = format!("github.com/demo/modules.git//outer?ref={outer}");
     assert!(failed.output.contains(&source), "{}", failed.output);
 }
 
@@ -588,19 +589,32 @@ async fn an_override_files_source_is_the_effective_one_and_the_bundle_follows_it
         applies.last().unwrap().clone()
     };
 
-    // a remote override over a local primary: the copy is effective
+    // a remote override over a local primary: the copy is effective; the
+    // name after the adopter's last override file is a directory of theirs
     let adopters = call("x", &pinned);
+    let occupied = "z_override_sandcastle_override.tf.json/README.md";
     stack(
         &h,
         "infra-remote-override",
         &[
             ("stack/x.tf", &call("x", "../modules/web")),
             ("stack/z_override.tf", &adopters),
+            (&format!("stack/{occupied}"), "a directory's file"),
         ],
     );
     let applied = ready("over").await;
     assert_eq!(applied.files["z_override.tf"].0, adopters.as_bytes());
-    let ours = &applied.files["z_override_sandcastle_override.tf.json"].0;
+    // the directory stays the adopter's, its file approved and bundled
+    let (dir, _) = occupied.split_once('/').unwrap();
+    assert!(
+        !applied.files.contains_key(dir),
+        "{:?}",
+        applied.files.keys()
+    );
+    let bundle = good_bundle(&h, "over", "over-1");
+    let theirs = file(&bundle, &format!("stack/{occupied}"));
+    assert_eq!(theirs, Some("a directory's file"));
+    let ours = &applied.files["z_override_sandcastle_override_sandcastle_override.tf.json"].0;
     let ours: Value = serde_json::from_slice(ours).unwrap();
     assert_eq!(ours, json!({"module": {"x": {"source": copy}}}));
     assert!(
