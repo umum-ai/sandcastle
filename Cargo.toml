@@ -58,3 +58,17 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The lints of every member that opts in with `[lints] workspace = true`
+# (decision 14). The groups sit below the single lints, which override them.
+# `restriction` stays off as a whole: its lints contradict each other and
+# idiomatic Rust (clippy's own advice is never to enable the group).
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# An `allow` or `expect` names why no code could satisfy its lint.
+allow_attributes_without_reason = "warn"
+# syn 2/3, base64 and getrandom come twice through the dependencies; no code of
+# the workspace can unify them.
+multiple_crate_versions = "allow"
