@@ -953,6 +953,7 @@ impl Ops {
             name: name.into(),
             overrides: overrides.clone(),
             basis: sender.basis.map(str::to_owned),
+            pull: false,
         };
         match self.command(sender, command, true).await? {
             (request_id, Answer::Handle { name, seq, .. }, _) => Ok(Handle {
@@ -972,6 +973,7 @@ impl Ops {
             name: name.into(),
             overrides: BTreeMap::new(),
             basis: sender.basis.map(str::to_owned),
+            pull: false,
         };
         match self.command(sender, command, true).await? {
             (request_id, Answer::Handle { name, seq, status }, _) => Ok(DestroyHandle {
@@ -1140,7 +1142,10 @@ impl Ops {
         match command.op {
             Op::Up => {
                 let overrides = &command.overrides;
-                let (seq, block) = self.admit_up(id, actor, &name, overrides, basis).await?;
+                let pull = command.pull;
+                let (seq, block) = self
+                    .admit_up(id, actor, &name, overrides, basis, pull)
+                    .await?;
                 let status = Status::Converging;
                 Ok((Answer::Handle { name, seq, status }, block))
             }
@@ -1219,6 +1224,7 @@ impl Ops {
         name: &str,
         overrides: &BTreeMap<String, String>,
         basis: Option<&str>,
+        pull: bool,
     ) -> Result<(u64, Option<ResultBlock>), OpError> {
         if !valid_name(name) {
             return Err(err(
@@ -1247,10 +1253,11 @@ impl Ops {
         }
         let started = self.clock.now();
         // a pull request as basis: its head branch, sought in each service's
-        // repository below; an issue (or no basis) has none
+        // repository below; an issue (or no basis) has none, and GitHub is
+        // not asked
         let head = match basis {
-            Some(basis) => self.head_branch(basis).await?,
-            None => None,
+            Some(basis) if pull => self.head_branch(basis).await?,
+            _ => None,
         };
         let mut composition = BTreeMap::new();
         for (svc, service) in &config.services {
@@ -2081,16 +2088,18 @@ impl Ops {
         }
     }
 
-    /// The head branch of the basis `owner/repo#N` when it is a pull
-    /// request, whatever its state; `None` for an issue (GitHub has no PR of
-    /// its number). A fork's PR is refused `fork_pr`, as a comment on it is.
+    /// The head branch of the pull request `owner/repo#N`, the basis,
+    /// whatever its state; `None` when GitHub has no PR of its number. A
+    /// fork's PR is refused `fork_pr`, as a comment on it is; a read that
+    /// fails or goes unanswered on the clock is refused `github`.
     async fn head_branch(&self, basis: &str) -> Result<Option<String>, OpError> {
         let parsed = basis.rsplit_once('#');
         let Some((repo, number)) = parsed.and_then(|(r, n)| Some((r, n.parse::<u64>().ok()?)))
         else {
             return Ok(None);
         };
-        match self.github.pull_request(repo, number).await {
+        let read = self.github.pull_request(repo, number);
+        match self.bounded(&format!("pull request {basis}"), read).await {
             Ok(Some(head)) if head.fork => Err(err(
                 "fork_pr",
                 format!("{basis} is a pull request from a fork: fork PRs are not deployed"),
@@ -2103,8 +2112,8 @@ impl Ops {
     /// The branch `branch` of `repo` and its SHA, when `repo` has a branch of
     /// that name (only a branch: a name of hex digits is never taken as a
     /// commit); `None` without a name or when there is no such branch. A
-    /// lookup that fails is refused `github`, never taken for a missing
-    /// branch.
+    /// lookup that fails or goes unanswered on the clock is refused
+    /// `github`, never taken for a missing branch.
     async fn same_named(
         &self,
         repo: &str,
@@ -2113,7 +2122,11 @@ impl Ops {
         let Some(branch) = branch else {
             return Ok(None);
         };
-        match self.github.branch(repo, branch).await {
+        let read = self.github.branch(repo, branch);
+        match self
+            .bounded(&format!("branch {branch} of {repo}"), read)
+            .await
+        {
             Ok(sha) => Ok(sha.map(|sha| (branch.to_owned(), sha))),
             Err(e) => Err(err("github", format!("{repo} branch {branch}: {e:#}"))),
         }

@@ -85,7 +85,7 @@ async fn a_pr_comment_is_admitted_and_replied_in_the_pr_composed_from_its_head_b
     assert_eq!(receipt["surface"], "comment");
     assert_eq!(
         receipt["command"],
-        json!({"op": "up", "name": "hello-3", "overrides": {}, "basis": "demo/hello#3"})
+        json!({"op": "up", "name": "hello-3", "overrides": {}, "basis": "demo/hello#3", "pull": true})
     );
     let shown = yaml(&reply(&h, 3, 3001));
     assert_eq!(shown["basis"], "demo/hello#3");
@@ -136,14 +136,19 @@ async fn a_pr_comment_is_admitted_and_replied_in_the_pr_composed_from_its_head_b
         json!({"hello": pinned("solo", &sha("hello-solo")), "web": main("demo/web")})
     );
 
-    // an issue composes as before: overrides and default branches
+    // an issue composes as before: overrides and default branches, and
+    // GitHub is never asked for a pull request of its number
     assert_eq!(on_issue(&h, 3006, 1, "sandcastle create").await, 202);
     let shown = yaml(&reply(&h, 1, 3006));
     assert_eq!(shown["basis"], "demo/hello#1");
+    assert_eq!(h.receipt("3006")["command"]["pull"], false);
     assert_eq!(
         composition(&shown),
         json!({"hello": main(REPO), "web": main("demo/web")})
     );
+    let asked = h.github.resolves.lock().unwrap().clone();
+    let pr_reads = asked.iter().filter(|(_, r)| r == "#1").count();
+    assert_eq!(pr_reads, 0, "{asked:?}");
 }
 
 #[tokio::test]
@@ -160,6 +165,28 @@ async fn a_failed_lookup_of_a_same_named_branch_refuses_the_command_github() {
     assert!(refused.body.contains("(`github`)"), "{}", refused.body);
     assert!(refused.body.contains("demo/web"), "{}", refused.body);
     assert_eq!(h.receipt("3102")["state"], "rejected");
+    assert_eq!(journal(&h, "hello-3"), journal_before);
+    assert_eq!(h.seq("hello-3").await, 1);
+}
+
+#[tokio::test]
+async fn an_unanswered_lookup_of_a_same_named_branch_refuses_the_command_github() {
+    let h = harness();
+    assert_eq!(on_pr(&h, 3111, 3, "sandcastle create").await, 202);
+    let journal_before = journal(&h, "hello-3");
+    // demo/web's first read in an admission is its branch named like the head
+    let held = h.github.gates.hold("resolve", "demo/web");
+    let (status, ()) = tokio::join!(on_pr(&h, 3112, 3, "sandcastle create"), async {
+        h.github.gates.entered.notified().await;
+        h.clock.until_sleeping(1).await;
+        h.advance(10);
+    });
+    assert_eq!(status, 202);
+    drop(held);
+    let refused = reply(&h, 3, 3112);
+    assert!(refused.body.contains("(`github`)"), "{}", refused.body);
+    assert!(refused.body.contains("did not answer"), "{}", refused.body);
+    assert_eq!(h.receipt("3112")["state"], "rejected");
     assert_eq!(journal(&h, "hello-3"), journal_before);
     assert_eq!(h.seq("hello-3").await, 1);
 }

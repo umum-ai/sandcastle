@@ -231,8 +231,7 @@ async fn a_receipt_is_written_before_admission_and_a_server_made_id_replays() {
     let arguments = json!({"name": "demo", "overrides": {"web": "feature"}, "request_id": "r-1"});
     let create = tokio::spawn(async move { call(router, "create_staging", arguments).await });
     h.store.entered.notified().await;
-    let command =
-        json!({"op": "up", "name": "demo", "overrides": {"web": "feature"}, "basis": null});
+    let command = json!({"op": "up", "name": "demo", "overrides": {"web": "feature"}, "basis": null, "pull": false});
     let received = json!({
         "actor": "demo-agent",
         "surface": "mcp",

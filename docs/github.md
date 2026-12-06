@@ -87,7 +87,8 @@ the instance has no bot token) answers the delivery 502 `{"code":
 delivery lost so is not delivered again.
 
 On a pull request, once these rules pass, the PR is read (`GET
-/repos/{owner}/{repo}/pulls/{N}` with the bot's token) before any answer:
+/repos/{owner}/{repo}/pulls/{N}`, as for [a ref](#pull-request-refs)) before
+any answer:
 
 - a fork's PR (its head is a fork's, as for [a ref](#pull-request-refs))
   runs no command: every command, `status` and `list` included, is
@@ -153,9 +154,11 @@ sandcastle-reply: <comment id> -->`. The YAML block of a `create` or
 ## Composition from a pull request
 
 A `create` by comment on a pull request composes the staging from that PR
-(PRD §6.1, without its step of linked PRs, which milestone 35 adds). At
+(PRD §6.1, without its step of linked PRs, which milestone 36 adds). At
 admission the basis PR is read (`GET /repos/{owner}/{repo}/pulls/{N}`,
-whatever its state: open, closed or merged) for its head branch's name
+whatever its state: open, closed or merged; only for a basis the delivery
+marked as a pull request, which the recorded command keeps, so an issue's
+create never asks GitHub for a PR) for its head branch's name
 (`head.ref`, say `pr-greeting`); then, per service of the config:
 
 1. an explicit override `svc=ref` wins;
@@ -170,7 +173,8 @@ So a service of the PR's own repository deploys the PR's head branch, and
 another service whose repository has a branch of that name deploys it. The
 stack stays on its default branch, even when its repository has a branch
 of that name. Only a branch that does not exist falls through to the
-default branch: a lookup that fails (GitHub errors or does not answer)
+default branch: a lookup that fails (GitHub errors or does not answer within 10 s on the
+clock), as a read of the basis PR that fails,
 refuses the command at admission with `github`, nothing admitted, and the
 reply carries the refusal; a fork's PR is refused `fork_pr` there too
 (a comment on it never gets that far).
@@ -264,10 +268,10 @@ reply's marker line is recorded as the reply instead of
 posting another (a post whose answer was lost), and recorded before the
 pass edits it, so that an edit refused then stays owed on that comment. An edit owed the same way
 (refused, unanswered within 10 s, or `serve` stopped) is made by a later
-pass: before it, the pass reads the issue's comments, and a recorded reply
+pass: before it, the pass reads the issue's (or PR's) comments, and a recorded reply
 comment that already shows the body (an edit GitHub applied whose answer
 was lost) is recorded as shown, not edited again; a recorded comment that
-is not this bot's comment in the issue is never edited. Only the bot's own
+is not this bot's comment in the issue or PR is never edited. Only the bot's own
 recorded reply comment is ever edited, and the `edited` deliveries its
 edits cause are ignored like every edit. In one `serve`, the first attempt
 and the pass never write the same reply at once: each holds the reply's

@@ -204,6 +204,7 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str, pull:
             name,
             overrides,
             basis: Some(basis.to_owned()),
+            pull,
         }),
         Err(asked) => asked,
     };

@@ -107,7 +107,7 @@ async fn a_create_by_comment_is_the_issues_and_its_one_reply_goes_through_approv
     assert_eq!(receipt["state"], "admitted");
     assert_eq!(
         receipt["command"],
-        json!({"op": "up", "name": "hello-1", "overrides": {}, "basis": "demo/hello#1"})
+        json!({"op": "up", "name": "hello-1", "overrides": {}, "basis": "demo/hello#1", "pull": false})
     );
     let posted = reply(&h, 1, 1001);
     assert!(posted.body.starts_with("> sandcastle create\n"));
