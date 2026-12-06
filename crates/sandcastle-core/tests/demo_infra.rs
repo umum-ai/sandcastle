@@ -20,7 +20,8 @@ fn infra(r: &str) -> PathBuf {
 }
 
 fn closure_of(r: &str) -> anyhow::Result<Closure> {
-    closure::of(&infra(r), "stack")
+    // the stack calls the web service's own module: `web` has one
+    closure::stack(&infra(r), "stack", &BTreeMap::from([("web".into(), true)]))
 }
 
 fn digest(r: &str) -> String {
@@ -86,6 +87,13 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
     assert!(!paths.contains(&"README.md"), "{paths:?}");
     assert!(paths.contains(&"stack/.terraform.lock.hcl"), "{paths:?}");
     assert!(paths.contains(&"modules/notice/main.tf"), "{paths:?}");
+    // the web service's module is a call to the service, not a directory
+    assert!(
+        main.edges
+            .contains(&("stack".into(), "../svc/web".into(), "service:web".into())),
+        "{:?}",
+        main.edges
+    );
 
     // stack-comment: a comment of the stack's directory
     assert_eq!(differ("main", "stack-comment"), ["stack/main.tf"]);

@@ -135,7 +135,7 @@ env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$3")}
 stack: {repo: demo/infra, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
-  web: {repo: demo/web, build: {dockerfile: Dockerfile}}
+  web: {repo: demo/web, build: {dockerfile: Dockerfile}, module: deploy}
   site: {repo: demo/site, build: {dockerfile: Dockerfile, target: assets, output: assets, args: {STAGING: "{name}"}}}
 limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $STAGINGS}
 YAML
@@ -236,7 +236,8 @@ tool_env() {
 #   SANDCASTLE_TOKEN;
 # - approver-login: approver-cli's login by exchange of the approver's
 #   GitHub token;
-# - stack-change: stack_change of its argument (a ref of demo/infra).
+# - stack-change: stack_change of its arguments (a repository and a ref of
+#   demo/repos; by default demo/infra's stack-comment).
 # Each is printed as a path that needs no quoting, so that it also runs as
 # `eval "$SANDCASTLE_RECONCILE"` once stack.env is evaluated: where the stand's
 # directory needs quoting (a space in XDG_STATE_HOME, say), that path is a link
@@ -291,29 +292,45 @@ approver_login() {
   printf %s "$GITHUB_TOKEN_APPROVER" | "$STACK_DIR/approver-cli" login --github-token "$@"
 }
 
-# The ref of demo/infra (a directory of demo/repos/demo/infra) the fake
-# GitHub names as its default branch from now on, so the next create or
-# update resolves the stack to it: stack-comment (by default), whose stack
-# is main's with one comment more; module-change, outside-change,
-# remote-module, escaping-module or read-outside, each one case of the
-# stack's closure (demo/README.md); or main again.
+# The ref of a repository of demo/repos (a directory of
+# demo/repos/<owner>/<repo>) the fake GitHub names as that repository's default
+# branch from now on, so the next create or update resolves to it. Arguments,
+# in either order: the repository (one with a `/`, default demo/infra) and the
+# ref; the ref is required for any repository but demo/infra, whose default is
+# stack-comment (its stack is main's with one comment more; module-change,
+# outside-change, remote-module, escaping-module and read-outside are each one
+# case of the stack's closure, and main is the way back; demo/README.md). Only
+# that repository's line of the file is replaced, the others stay.
 STACK_REPO=demo/infra
-stack_change() { # [ref]
-  local ref="${1:-stack-comment}"
-  if (($# > 1)) || [[ ! "$ref" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ || ! -d "$ROOT/demo/repos/$STACK_REPO/$ref" ]]; then
-    echo "stack-change: give a ref of $STACK_REPO under demo/repos/$STACK_REPO (default stack-comment; main, module-change, outside-change, remote-module, escaping-module, read-outside): '$ref'" >&2
+stack_change() { # [<owner>/<repo>] [<ref>]
+  local repo="" ref="" a tmp
+  for a in "$@"; do
+    if [[ "$a" == */* ]]; then
+      [[ -z "$repo" ]] || repo="?"
+      repo="${repo:-$a}"
+    else
+      [[ -z "$ref" ]] || ref="?"
+      ref="${ref:-$a}"
+    fi
+  done
+  repo="${repo:-$STACK_REPO}"
+  [[ "$repo" != "$STACK_REPO" ]] || ref="${ref:-stack-comment}"
+  if (($# > 2)) || [[ ! "$repo" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$ ||
+    ! "$ref" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ || ! -d "$ROOT/demo/repos/$repo/$ref" ]]; then
+    echo "stack-change: give [<owner>/<repo>] [<ref>], a ref that is a directory of demo/repos/<owner>/<repo> (the ref is required but for demo/infra, default stack-comment; demo/infra has main, stack-comment, module-change, outside-change, remote-module, escaping-module, read-outside): '$*'" >&2
     return 2
   fi
   # a temporary file of its own beside the file, renamed over it (never into a
   # directory of that name): success is said only once the file names $ref
-  local tmp
   tmp="$(mktemp "$DEFAULT_BRANCHES.XXXXXX")" || { echo "stack-change: cannot write beside $DEFAULT_BRANCHES" >&2; return 1; }
-  if ! { printf '%s %s\n' "$STACK_REPO" "$ref" >"$tmp" && mv -fT "$tmp" "$DEFAULT_BRANCHES"; }; then
+  if ! { { [[ ! -f "$DEFAULT_BRANCHES" ]] || cat "$DEFAULT_BRANCHES"; } |
+    awk -v r="$repo" -v b="$ref" '$1 == r { next } { print } END { print r " " b }' >"$tmp" &&
+    mv -fT "$tmp" "$DEFAULT_BRANCHES"; }; then
     rm -f "$tmp"
     echo "stack-change: could not replace $DEFAULT_BRANCHES; the default branch is unchanged" >&2
     return 1
   fi
-  echo "stack-change: the default branch of $STACK_REPO is $ref; the next create or update resolves the stack to it" >&2
+  echo "stack-change: the default branch of $repo is $ref; the next create or update resolves to it" >&2
 }
 
 # The values stack-up prints once the instance is ready (stdout, one

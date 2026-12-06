@@ -111,6 +111,17 @@ fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
 }
 
 #[test]
+fn the_config_gives_web_its_module_directory() {
+    let c = config(&[]);
+    let modules: Vec<_> = c
+        .services
+        .iter()
+        .filter_map(|(n, s)| Some((n.as_str(), s.module.as_deref()?)))
+        .collect();
+    assert_eq!(modules, [("web", "deploy")]);
+}
+
+#[test]
 fn the_config_holds_the_three_services_and_the_limits() {
     use std::time::Duration;
     let c = config(&[]);
@@ -2043,7 +2054,7 @@ fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
 /// SANDCASTLE_STACK_CHANGE, copied as printed, names a ref of demo/infra
 /// (stack-comment by default) as its default branch in the fake GitHub's
 /// file of default branches; a ref demo/repos lacks is refused, changing
-/// nothing.
+/// nothing. Another repository takes its own ref, replacing only its own line.
 #[test]
 fn the_printed_stack_change_switches_demo_infras_default_branch() {
     let s = Stand::new();
@@ -2073,6 +2084,37 @@ fn the_printed_stack_change_switches_demo_infras_default_branch() {
     );
     assert_eq!(run("main"), Some(0));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "demo/infra main\n");
+    // another repository's branch keeps the other's line, in either order
+    // and either order of arguments
+    let read = || std::fs::read_to_string(&file).unwrap();
+    assert_eq!(run("demo/infra module-change"), Some(0));
+    assert_eq!(run("feature demo/web"), Some(0));
+    assert_eq!(read(), "demo/infra module-change\ndemo/web feature\n");
+    assert_eq!(run("demo/web broken"), Some(0));
+    assert_eq!(read(), "demo/infra module-change\ndemo/web broken\n");
+    // the changed repository's line goes last
+    assert_eq!(run("demo/infra"), Some(0));
+    assert_eq!(read(), "demo/web broken\ndemo/infra stack-comment\n");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(run("demo/web module-change"), Some(0));
+    assert_eq!(run("remote-module"), Some(0));
+    assert_eq!(read(), "demo/web module-change\ndemo/infra remote-module\n");
+    // refused, changing nothing: a ref the repository lacks (another's),
+    // none for a repository but demo/infra, a second repository or ref
+    for wrong in [
+        "demo/web stack-comment",
+        "demo/hello module-change",
+        "demo/web",
+        "demo/nosuch main",
+        "demo/web main extra",
+        "demo/web demo/infra",
+        "main feature",
+    ] {
+        assert_eq!(run(wrong), Some(2), "{wrong}");
+    }
+    assert_eq!(read(), "demo/web module-change\ndemo/infra remote-module\n");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(run("main"), Some(0));
     // a leftover of a fixed temporary name does not stop it
     std::fs::create_dir(s.dir().join("default-branches.partial")).unwrap();
     assert_eq!(run(""), Some(0));

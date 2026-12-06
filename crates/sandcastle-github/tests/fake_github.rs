@@ -109,6 +109,9 @@ async fn resolves_refs_and_fetches_trees_at_a_sha() {
         ("demo/hello", "broken-apply"),
         ("demo/hello", "broken-migrate"),
         ("demo/web", "broken"),
+        ("demo/web", "module-change"),
+        ("demo/web", "escaping-module"),
+        ("demo/web", "remote-module"),
     ] {
         let sha = github.resolve(repo, branch).await.unwrap();
         let sha = sha.unwrap_or_else(|| panic!("{repo} has no {branch}"));

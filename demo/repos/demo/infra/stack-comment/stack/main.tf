@@ -9,6 +9,8 @@
 # daemon may not see the host's directories, so nothing is bind-mounted).
 # notice is a page of the module ../modules/notice, outside this directory: the
 # stack's component is this directory with that module (its local closure).
+# web_module is a page of the web service's own module, ../svc/web: the
+# directory `deploy` of the service's repository, which sandcastle puts there.
 terraform {
   required_providers {
     docker = {
@@ -170,12 +172,21 @@ module "notice" {
   image    = docker_image.busybox.image_id
 }
 
+module "web_module" {
+  source   = "../svc/web"
+  name     = var.name
+  instance = var.instance
+  host     = var.host
+  image    = docker_image.busybox.image_id
+}
+
 # One probe per service, each requiring that service's own pinned SHA; the
 # site's page, built for this staging, its name; the notice page, its module's
-# text. hello gets 60s: its slow-probe ref listens only after about 30s.
+# text; the web module's page, its module's text. hello gets 60s: its
+# slow-probe ref listens only after about 30s.
 output "sandcastle" {
   value = {
-    urls    = { hello = local.hello_url, web = local.web_url, site = local.site_url, notice = module.notice.url }
+    urls    = { hello = local.hello_url, web = local.web_url, site = local.site_url, notice = module.notice.url, web_module = module.web_module.url }
     migrate = [docker_container.hello_migrate.name]
     probes = [
       {
@@ -200,6 +211,12 @@ output "sandcastle" {
         url      = "${module.notice.url}/"
         status   = [200]
         contains = module.notice.text
+        timeout  = "30s"
+      },
+      {
+        url      = "${module.web_module.url}/"
+        status   = [200]
+        contains = module.web_module.text
         timeout  = "30s"
       },
     ]

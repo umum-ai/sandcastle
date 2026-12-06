@@ -1301,12 +1301,20 @@ mod tests {
         sha("/repos/demo/infra/commits/main").await;
 
         let mut web = Vec::new();
-        for branch in ["main", "feature", "broken"] {
+        let branches = [
+            "main",
+            "feature",
+            "broken",
+            "module-change",
+            "escaping-module",
+            "remote-module",
+        ];
+        for branch in branches {
             web.push(sha(&format!("/repos/demo/web/branches/{branch}")).await);
         }
         web.sort();
         web.dedup();
-        assert_eq!(web.len(), 3, "{web:?}");
+        assert_eq!(web.len(), branches.len(), "{web:?}");
         let mut site = Vec::new();
         for branch in ["main", "second", "broken-build"] {
             site.push(sha(&format!("/repos/demo/site/branches/{branch}")).await);

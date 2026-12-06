@@ -28,6 +28,7 @@ url.workspace = true
 # what it uses, and the fault-injection points it arms.
 sandcastle-core = { workspace = true, features = ["fault-injection"] }
 async-trait.workspace = true
+hcl-rs.workspace = true
 http-body-util.workspace = true
 jsonwebtoken.workspace = true
 libc.workspace = true

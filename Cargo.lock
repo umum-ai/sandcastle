@@ -1883,6 +1883,7 @@ dependencies = [
  "async-trait",
  "axum",
  "clap",
+ "hcl-rs",
  "http-body-util",
  "jsonwebtoken",
  "libc",
