@@ -42,7 +42,7 @@ use serde::Deserialize;
 
 use crate::{Account, SURFACE_HEADER, Stagings, auth, links};
 
-/// The HTTP status of an error code: the one table of `docs/system/overview.md`.
+/// The HTTP status of an error code: the one table of `docs/rest.md`.
 /// A code not in it answers 500.
 pub(crate) fn status(code: &str) -> StatusCode {
     match code {

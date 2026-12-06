@@ -9,7 +9,8 @@ migrates, probes, and reports over MCP, REST, CLI and GitHub comments. It
 survives crashes mid-deploy, runs stagings in parallel, trusts only approved
 infrastructure code, has a cloud-agnostic core (Google Cloud first, a local
 adapter for development and tests) and also replaces Digger for long-lived
-infrastructure roots. What is built and how: [system overview](system/overview.md).
+infrastructure roots. What is built and how: [architecture](architecture.md), and the
+[map of the documents](system/overview.md#the-documents).
 
 ## Owner's decisions
 
@@ -121,7 +122,7 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   (`SANDCASTLE_PUBLISH_HOST` overrides).
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
-  the HTTP status of the overview's one table. A refusal carries no request
+  the HTTP status of [REST's one table](rest.md#errors). A refusal carries no request
   id. No surface takes a basis yet (27).
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
@@ -199,7 +200,7 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   to the end of the file.
 - QA (20, 21): `stack-up` prints the approver's variables, not the
   approver's login and approve command lines (those are in its header and
-  the overview). The stand's two-minute TTL can expire a staging while it
+  `demo/README.md`). The stand's two-minute TTL can expire a staging while it
   waits for approval: an approval walk is time-sensitive. A failed seq
   stays live and holds its slot of `limits.stagings` until destroyed or
   expired. A bundle's digest differs between stagings of the same content

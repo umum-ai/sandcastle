@@ -1,4 +1,87 @@
-# The demo project
+# The stand and its demo project
+
+How the stand works (`stack-up`, `stack-down`, what they print, the fake
+GitHub, the registry, the approver), the demo project its fake GitHub serves,
+and the walks of each case on MCP, REST and the CLI.
+
+## The stand: `stack-up` and `stack-down`
+
+The stand, the local instance, is started by `scripts/stack-up.sh` and stopped
+by `scripts/stack-down.sh` (the `stack-up` / `stack-down` scripts of
+`t3.json`): `serve` on the local adapter, a fake GitHub serving a demo
+project, all of it keyed by `EPIC_ID`. The `stack-up` entry of `t3.json`
+starts it with `limits.ttl` 2m, `limits.expiry_interval` 30s and
+`limits.stagings` 3 (`SANDCASTLE_TTL`, `SANDCASTLE_EXPIRY_INTERVAL`,
+`SANDCASTLE_STAGINGS`); the script's own defaults are 72h, 5m and 6.
+
+It prints the instance URL (the tokens' audience), a ready Sandcastle token of
+the allowed demo account, the fake GitHub's tokens of an allowed and a
+not-allowed demo account, a ready command that exchanges a GitHub token for a
+fresh Sandcastle token, and for the browser flow a ready authorization URL of
+the pre-registered `demo-client` and one of the document client (each a fixed
+state, the challenge of a verifier made once per stand, which it prints too),
+the document client's id, a ready command that redeems a code of either client
+(its id given, `demo-client` by default) and prints the access and the refresh
+token, and a ready command that, given a refresh token and its client, prints
+the new pair, or the OAuth error's code (e.g. `invalid_grant`) and fails; the
+exchange command prints the access token alone.
+
+The fake GitHub serves the document client's Client ID Metadata Document
+(`/clients/demo.json`, its redirect URI the demo page, its URLs at the host
+the request reached), and one wrong document per refusal: another `client_id`,
+the demo page not listed, not JSON, valid but over 64 KiB, a `client_secret`,
+and auth method `client_secret_basic`; the config allows plain `http` client
+ids for them. The fake GitHub is also the stand's GitHub App: its user
+authorization page (pick `demo-agent`, `demo-outsider`, `demo-approver` or
+cancel), its token endpoint (client id and secret, PKCE verifier,
+`redirect_uri`; GitHub's 200 with `error` for a refusal; user tokens `ghu_…`,
+codes `fakecode_…`) and the demo client's redirect page, which shows the code
+and state, or the error. `stack-up` makes the App's client secret once per
+stand in the secret area of `serve`'s data directory, where `serve` and the
+fake GitHub read it at every start; nothing prints it. The config
+pre-registers a second client, `demo-other-client`, with the same redirect
+URI, to check that a code is bound to its client. Its header says how to take
+an account out of `allow` and back across a restart of `serve` by `stack-up`,
+where the wrong documents are and which document URL cannot be reached
+(`http://127.0.0.1:1/clients/demo.json`), and where to search for leaked
+GitHub tokens, codes, refresh tokens or the secret.
+
+It prints the MCP URL and REST's base (`SANDCASTLE_REST_URL`, the instance URL
+with `/v1`) beside the token, and the CLI of the stand: `SANDCASTLE_BIN` (the
+binary it built), `SANDCASTLE_CLI` (a script that runs it with
+`SANDCASTLE_URL` the stand's and `SANDCASTLE_TOKEN_DIR` a throwaway token
+directory of the stand, `SANDCASTLE_CLI_TOKENS`, each unless the caller
+exports another; it sets no `SANDCASTLE_TOKEN`). Its header says how to set
+and unset [the link password](#the-link-password-on-the-stand) and where to
+search for its leak.
+
+The stand's human approver is `demo-approver` (`SANDCASTLE_APPROVER`): in
+`allow` and the one login of `SANDCASTLE_APPROVERS`, which `stack-up` puts in
+`serve`'s environment at every start of it; `demo-agent` is no approver.
+`stack-up` prints the approver's Sandcastle token
+(`SANDCASTLE_APPROVER_TOKEN`, by exchange, beside `SANDCASTLE_TOKEN`), its
+GitHub token (`SANDCASTLE_APPROVER_GITHUB_TOKEN`), `SANDCASTLE_APPROVER_CLI`
+(the stand's CLI as the approver whatever the caller exports: the stand's URL,
+the token directory `SANDCASTLE_APPROVER_CLI_TOKENS`, no `SANDCASTLE_TOKEN`)
+and `SANDCASTLE_APPROVER_LOGIN` (that CLI's `login --github-token` with the
+approver's GitHub token).
+
+The fake GitHub answers a directory's `diff_url`,
+`<github.web>/<owner>/<repo>/tree/<sha>/<path>`, with a page listing that
+directory's files at that commit with their contents, and names as a
+repository's default branch the one its file of default branches
+(`$SANDCASTLE_DATA_DIR/default-branches`, read at every request) names, else
+`main`.
+
+Whether the stand is alive or `serve` is back up is judged without the printed
+token (it expires, and its account may be out of `allow`): a refused token
+never makes `stack-up` tear the stand down. `stack-down` removes the registry,
+any collector and the gate. When the stand exists and only `serve` died,
+`stack-up` starts `serve` again on the same address with the same config and
+signing key, keeping the data, the registry's content, the running stagings
+and the earlier lines of `serve`'s log.
+
+## The demo project
 
 `repos/<owner>/<repo>/<ref>/` is one ref of a repository the stand's fake
 GitHub serves (it reads `repos/` once, when it starts; a ref's SHA is a hash of
@@ -297,6 +380,11 @@ reference an event names:
 # prints the artifact's manifest and exits 0 when the registry has it; 1 naming the status when not
 ```
 
+`stack-up` also prints a ready command that, given a blob digest, tells
+whether the registry's storage still holds its bytes
+(`SANDCASTLE_REGISTRY_BLOB`); its header says how to see the size of that
+storage's blob data in bytes.
+
 Its content lives as long as the stand: through restarts of `serve` and of
 the container. `docker stop "$SANDCASTLE_REGISTRY_CONTAINER"` makes pushes
 and pulls fail; `docker start` (or `stack-up`) starts it again on the same
@@ -348,3 +436,187 @@ Sandcastle's own; content in any other repository (`qa/…`, say) is never
 touched, and a manifest pushed by hand into a staging's repository under a
 digest Sandcastle never recorded is not deleted (a tag pushed by hand onto a
 recorded digest goes with that manifest).
+
+## REST on the stand
+
+A call of each route of [REST](../docs/rest.md).
+
+On the stand (`eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"`; a fresh token:
+`SANDCASTLE_TOKEN="$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"`).
+The answers shown are those of a fresh stand, where `demo` was never
+created: the fixed keys replay their first answer, and the seqs go on.
+
+```sh
+auth="Authorization: Bearer $SANDCASTLE_TOKEN"
+# create: {"name":"demo","seq":1,"request_id":"create-demo-1"}
+curl -sS -X POST "$SANDCASTLE_REST_URL/stagings" -H "$auth" \
+  -H 'Idempotency-Key: create-demo-1' -d '{"name": "demo"}'
+# wait for seq 1: on a fresh stand the stack and web's module are untrusted, so at once
+# {"status":"awaiting_approval",…,"approval":{"id":"<16 hex>","components":
+#  [{"repo":"demo/infra","path":"stack","directories":[
+#    {"path":"modules/notice","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/modules/notice"},
+#    {"path":"stack","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/stack"}]},
+#   {"repo":"demo/web","path":"deploy","directories":[
+#    {"path":"deploy","diff_url":"http://127.0.0.1:<port>/demo/web/tree/<sha>/deploy"}]}]},…}
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
+id=…   # the approval's id
+curl -sS "<a diff_url>"                            # that directory's files at that commit
+# demo-agent is no approver: {"code":"not_approver",…} (403); nothing changes
+curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" -H "$auth"
+# the approver: {"id":…,"components":[…both…],"restarted":[{"name":"demo","seq":1}]}
+curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" \
+  -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"
+# the same seq goes on, within the stand's 2-minute TTL: the result block
+# once ready (status "ready", its urls, notice and web_module among them)
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
+# the id again, now that it ran: {"code":"unknown_approval",…} (404)
+curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" \
+  -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"
+# get: the result block of the latest seq
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo" -H "$auth"
+# logs of seq 1: {"name":"demo","seq":1,"events":[…]}
+curl -sS "$SANDCASTLE_REST_URL/stagings/demo/logs?seq=1" -H "$auth"
+# list: {"stagings":[{"name":"demo","seq":1,"status":"ready",…}]}
+curl -sS "$SANDCASTLE_REST_URL/stagings" -H "$auth"
+# destroy: {"name":"demo","seq":2,"status":"converging","request_id":"destroy-demo-1"}
+curl -sS -X DELETE "$SANDCASTLE_REST_URL/stagings/demo" -H "$auth" \
+  -H 'Idempotency-Key: destroy-demo-1'
+```
+
+## The CLI on the stand
+
+Each command of [the CLI](../docs/cli.md).
+
+On the stand (`eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"`), each command
+through the printed `SANDCASTLE_CLI`. The printed `SANDCASTLE_TOKEN`
+overrides a stored token wherever it is exported, so the walk unsets it.
+The answers shown are those of a fresh stand, whose stack no approval
+has trusted yet: the first create waits for the approver, on one id that
+lists two components (the stack, then web's module). Each approval below
+follows its wait at once: a waiting staging expires by the stand's 2-minute
+TTL.
+
+```sh
+unset SANDCASTLE_TOKEN
+cli="$SANDCASTLE_CLI"; tokens="$SANDCASTLE_CLI_TOKENS"
+# login by token exchange: the GitHub token on standard input
+printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
+#   logged in to http://127.0.0.1:<port>
+ls -l "$tokens"                                    # one file, -rw-------, its "url" the stand's
+grep -c "$SANDCASTLE_GITHUB_TOKEN" "$tokens"/*     # 0: no GitHub token stored
+printf %s "$SANDCASTLE_GITHUB_TOKEN_DENIED" | "$cli" login --github-token
+#   invalid_request: the subject_token names no account allowed on this instance  (exit 1)
+"$cli" create demo --request-id cli-demo-1
+#   name: demo / seq: 1 / request_id: cli-demo-1
+"$cli" wait demo                                   # at once: status: awaiting_approval, its approval:
+#   two components, demo/infra (path stack) then demo/web (path deploy)  (exit 1)
+id="$("$cli" status demo | sed -n 's/^  id: //p')"  # the approval's id
+"$cli" list                                        # demo, awaiting_approval, the same approval (both components)
+"$cli" approve "$id"                               # not_approver: …  (exit 1): demo-agent is no approver
+"$SANDCASTLE_APPROVER_LOGIN"                       # logged in to http://127.0.0.1:<port> (its own token directory)
+"$SANDCASTLE_APPROVER_CLI" approve "$id"           # id, both components, restarted: [{name: demo, seq: 1}]
+"$cli" wait demo                                   # the same seq: status: ready, its urls; exit 0
+"$SANDCASTLE_APPROVER_CLI" approve "$id"           # unknown_approval: …  (exit 1): it ran
+"$cli" create other && "$cli" wait other           # the same stack and module, trusted now: ready; exit 0
+"$cli" destroy other
+# the stack changed (web's module not): the next update or create waits on a new id,
+# listing the stack alone; the old one is refused
+"$SANDCASTLE_STACK_CHANGE"                         # demo/infra's default branch is stack-comment
+"$cli" create demo web=feature && "$cli" wait demo # seq 2, awaiting_approval, another id (exit 1)
+"$SANDCASTLE_APPROVER_CLI" approve "$id"           # unknown_approval: …  (exit 1)
+new="$("$cli" status demo | sed -n 's/^  id: //p')"
+"$SANDCASTLE_APPROVER_CLI" approve "$new" && "$cli" wait demo   # restarted seq 2; ready
+"$SANDCASTLE_STACK_CHANGE" main                    # back to main's stack (trusted already)
+"$cli" status demo                                 # the same block REST's GET answers
+"$cli" logs demo                                   # name, seq: 2, events with their links
+"$cli" list                                        # stagings: [{name: demo, seq: 2, status: ready, …}]
+"$cli" destroy demo --request-id cli-destroy-1
+#   name: demo / seq: 3 / status: converging / request_id: cli-destroy-1
+"$cli" wait demo                                   # status: destroyed; exit 0
+"$cli" logs demo --seq 1                           # seq 1's events (its wait, trusted, its run), not seq 3's
+# the same command again answers the first handle; another command with its id is refused
+"$cli" create demo --request-id cli-demo-1         # name: demo / seq: 1 / request_id: cli-demo-1
+"$cli" destroy demo --request-id cli-demo-1        # request_id_reused: …  (exit 1)
+# a receipt records cli; one of curl (SANDCASTLE_TOKEN from the exchange script) api
+grep -o '"surface":"[a-z]*"' "$SANDCASTLE_DATA_DIR/data/store/receipts/cli-demo-1"   # "surface":"cli"
+# the endings of wait other than ready and destroyed exit 1, printing the block
+# (a fresh slow build, about 30 s: seq 4 is still building when seq 5 comes)
+slow="hello=slow-build-$(date +%H%M%S)"
+"$cli" create demo "$slow" && "$cli" wait demo --timeout 5s     # seq 4, status: converging (exit 1)
+"$cli" create demo "$slow" web=feature
+"$cli" wait demo --seq 4                                        # status: superseded, superseded_by: 5 (exit 1)
+"$cli" create broken hello=broken-build && "$cli" wait broken  # status: failed, its error (exit 1)
+# refusals: <code>: <message> on standard error, exit 1
+"$cli" create Bad                                  # invalid_name: …
+"$cli" create demo nope=main                       # unknown_service: …
+"$cli" status nosuch                               # not_found: …
+SANDCASTLE_TOKEN="$SANDCASTLE_GITHUB_TOKEN_DENIED" "$cli" list  # unauthorized: …
+# past limits.stagings live stagings (3 on the stand): staging_limit: …
+# the instance: the flag, else SANDCASTLE_URL; none, unreachable, or http off loopback
+env -u SANDCASTLE_URL "$SANDCASTLE_BIN" list       # no instance: give --url … (exit 1)
+SANDCASTLE_TOKEN=x "$cli" list --url http://127.0.0.1:1   # cannot reach the instance at … (exit 1)
+"$cli" list --url http://example.com               # refusing the instance URL …; nothing sent (exit 1)
+SANDCASTLE_TOKEN_DIR="$(mktemp -d)" "$cli" list    # no token for …: run `sandcastle login …` (exit 1)
+```
+
+The browser `login`, by curl (a browser does the same by following the
+printed URL): the CLI waits in the background while the person goes
+through Sandcastle's consent page, which names "Sandcastle CLI", and the
+fake GitHub's account page.
+
+```sh
+out="$(mktemp)"; jar="$(mktemp)"
+"$cli" login >"$out" & login=$!
+until url="$(grep '/authorize?' "$out")"; do sleep 1; done
+id="$(curl -sS -c "$jar" "$url" | sed -n 's/.*name="id" value="\([^"]*\)".*/\1/p')"
+github="$(curl -sS -b "$jar" -o /dev/null -w '%{redirect_url}' \
+  -d "id=$id&decision=approve" "$SANDCASTLE_URL/authorize")"
+# (with decision=decline, $github is the CLI's callback with access_denied:
+#  `curl -sS "$github"`, and `login` ends with it; the lines below are skipped)
+back="$(curl -sS -o /dev/null -w '%{redirect_url}' \
+  -d "${github#*\?}&login=demo-agent" "${github%%\?*}")"        # login=demo-outsider, or cancel=1: access_denied
+to_cli="$(curl -sS -b "$jar" -o /dev/null -w '%{redirect_url}' "$back")"
+curl -sS "$to_cli"                                 # the CLI's page: the login goes on in the terminal
+wait "$login"; cat "$out"                          # … logged in to http://127.0.0.1:<port>; exit 0
+"$cli" list                                        # works with the stored token
+```
+
+A GitHub failure: run `"$SANDCASTLE_GITHUB_STOP"` before the `curl` of
+`$back` (and `"$SANDCASTLE_GITHUB_START"` after): `login` ends with
+`temporarily_unavailable: GitHub did not tell the account`, exit 1, and a
+fresh `SANDCASTLE_TOKEN_DIR` stays empty. The built-in client's redirect
+rule, by hand (any S256 challenge of 43 characters):
+
+```sh
+authorize() { curl -sS -o /dev/null -w '%{http_code}\n' "$SANDCASTLE_URL/authorize?response_type=code&client_id=sandcastle-cli&state=s&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&redirect_uri=$1"; }
+authorize 'http%3A%2F%2F127.0.0.1%3A5555%2Fcallback'          # 200: the consent page, any port
+authorize 'http%3A%2F%2F127.0.0.1%3A5555%2Fother'             # 400: Sandcastle's error page
+authorize 'http%3A%2F%2F127.0.0.1%3A5555%2Fcallback%3Fx%3D1'  # 400
+authorize 'http%3A%2F%2Fexample.com%3A5555%2Fcallback'        # 400
+```
+
+Renewal: make the stored access token look expired, and compare the
+refresh token by its hash, without printing it:
+
+```sh
+rt() { sed -n 's/.*"refresh_token":"\([^"]*\)".*/\1/p' "$tokens"/*.json | sha256sum; }
+before="$(rt)"
+sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$tokens"/*.json
+"$cli" list && [ "$(rt)" != "$before" ]             # renewed and rotated (again for a second time)
+sed -i 's/"expires_at":[0-9]*/"expires_at":0/; s/,"refresh_token":"[^"]*"//' "$tokens"/*.json
+"$cli" list                                        # the stored token … has expired: run `sandcastle login …` again (exit 1)
+```
+
+## The link password on the stand
+
+[The link password](../docs/auth.md#the-link-password) is set and unset by
+writing or removing the owner-only file and restarting `serve` through
+`stack-up`:
+
+```sh
+(umask 077 && printf %s 'a-test-password' >"$SANDCASTLE_DATA_DIR/data/link-password")
+kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
+EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
+curl -sS -u "any:$(cat "$SANDCASTLE_DATA_DIR/data/link-password")" "<a link>"  # its output
+rm "$SANDCASTLE_DATA_DIR/data/link-password"                # then the same restart
+```

@@ -1,4 +1,4 @@
-//! Reclaiming the registry's stored bytes (`docs/system/overview.md`): a
+//! Reclaiming the registry's stored bytes (`docs/reclaim.md`): a
 //! step of every reconciler pass, after the sweep and the removals.
 //!
 //! One record of the instance, [`KEY`], every write of it conditional on its

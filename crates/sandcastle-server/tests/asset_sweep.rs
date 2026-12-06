@@ -1,4 +1,4 @@
-//! Sweeping asset bundles (milestone 11; `docs/system/overview.md`, the
+//! Sweeping asset bundles (milestone 11; `docs/removal.md`, the
 //! sweeper): an asset's sweep record, the holds of every path that gives it
 //! to a journal (each followed by a check that the registry holds it), its
 //! pins, and a removal by digest that goes past a point of no return
