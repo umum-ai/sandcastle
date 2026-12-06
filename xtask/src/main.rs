@@ -29,7 +29,16 @@ pub trait Clock {
 
 pub trait Proc {
     /// `Some(success)` once the process has ended.
+    ///
+    /// # Errors
+    ///
+    /// When the process's status cannot be read.
     fn try_wait(&mut self) -> io::Result<Option<bool>>;
+    /// Kills the process and waits for its end.
+    ///
+    /// # Errors
+    ///
+    /// When the process cannot be waited for.
     fn kill(&mut self) -> io::Result<()>;
 }
 
@@ -50,6 +59,10 @@ impl Clock for RealClock {
 
 /// Time already spent when the xtask starts, from `SANDCASTLE_CI_START` (whole seconds since the epoch;
 /// rounding down only moves the deadline earlier). Unset: the xtask was started directly, nothing spent.
+///
+/// # Errors
+///
+/// When the value is not a whole number of seconds.
 pub fn spent_before(start: Option<&str>, now: SystemTime) -> Result<Duration, String> {
     let Some(start) = start else {
         return Ok(Duration::ZERO);
@@ -81,7 +94,7 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        let pid = self.0.id() as i32;
+        let pid = self.0.id().cast_signed();
         let _ = GROUPS
             .iter()
             .find(|slot| slot.compare_exchange(pid, 0, SeqCst, SeqCst).is_ok());
@@ -95,7 +108,7 @@ impl Proc for Group {
     fn kill(&mut self) -> io::Result<()> {
         // the leader is not reaped yet, so its pid still names the group
         // SAFETY: kill(2) with a negative pid signals that process group and touches no memory.
-        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
+        unsafe { libc::kill(-self.0.id().cast_signed(), libc::SIGKILL) };
         self.0.wait().map(drop)
     }
 }
@@ -129,6 +142,10 @@ pub enum Outcome {
 
 /// Polls `p` every `poll` until it ends before the deadline; at `clock.now() >= deadline` it is
 /// killed and has timed out, also when it ended right then: reaching the budget fails.
+///
+/// # Errors
+///
+/// When `p`'s status cannot be read or its kill fails.
 pub fn supervise(
     p: &mut dyn Proc,
     deadline: Duration,
@@ -144,16 +161,21 @@ pub fn supervise(
         if let Some(ok) = p.try_wait()? {
             return Ok(if ok { Outcome::Passed } else { Outcome::Failed });
         }
-        clock.sleep(poll.min(deadline - now)); // never overshoot the deadline
+        clock.sleep(poll.min(deadline.saturating_sub(now))); // never overshoot the deadline
     }
 }
 
 /// A test stops at its own budget or at the run deadline, whichever comes first.
+#[must_use]
 pub fn test_deadline(start: Duration, test_budget: Duration, ci_deadline: Duration) -> Duration {
     (start + test_budget).min(ci_deadline)
 }
 
-/// Whole seconds from an env var value, `default` when unset; zero or garbage is an error.
+/// Whole seconds from an env var value, `default` when unset.
+///
+/// # Errors
+///
+/// When the value is zero or not a whole number.
 pub fn budget(var_value: Option<&str>, default: u64) -> Result<Duration, String> {
     match var_value.map_or(Ok(default), str::parse::<u64>) {
         Ok(s) if s > 0 => Ok(Duration::from_secs(s)),
@@ -193,7 +215,7 @@ fn capture_file(dir: &std::path::Path) -> io::Result<File> {
                 fs::remove_file(&path)?;
                 return Ok(out);
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     }
@@ -206,15 +228,16 @@ fn run(
     deadline: Duration,
     clock: &dyn Clock,
 ) -> io::Result<(Outcome, String)> {
-    let mut file = None;
-    if capture != Capture::None {
+    let file = if capture == Capture::None {
+        None
+    } else {
         let out = capture_file(&std::env::temp_dir())?;
         if capture == Capture::Both {
             cmd.stderr(out.try_clone()?);
         }
         cmd.stdout(out.try_clone()?);
-        file = Some(out);
-    }
+        Some(out)
+    };
     let mut group = Group::spawn(cmd)?;
     let outcome = supervise(&mut group, deadline, clock, Duration::from_millis(20))?;
     drop(group);
@@ -227,7 +250,7 @@ fn run(
 }
 
 fn cargo(args: &[&str]) -> Command {
-    let mut c = Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()));
+    let mut c = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     c.args(args);
     c
 }
@@ -275,28 +298,7 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
         println!("ci: stopped at CI_BUDGET_SECONDS={}", ci_deadline.as_secs());
         Ok(false)
     };
-    // One check under the run deadline: `Ok(captured output)`, or `Err(true)`
-    // when the deadline stopped it and `Err(false)` when it failed.
-    let stage = |cmd: &mut Command, capture| -> io::Result<Result<String, bool>> {
-        let (outcome, out) = run(cmd, capture, ci_deadline, clock)?;
-        Ok(match outcome {
-            Outcome::Passed => Ok(out),
-            Outcome::TimedOut => Err(true),
-            Outcome::Failed => {
-                match capture {
-                    Capture::Both => print!("{out}"),
-                    // `cargo --message-format=json`: the diagnostics are on stdout.
-                    Capture::Stdout => out
-                        .lines()
-                        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-                        .filter_map(|m| m["message"]["rendered"].as_str().map(str::to_owned))
-                        .for_each(|m| print!("{m}")),
-                    Capture::None => {}
-                }
-                Err(false)
-            }
-        })
-    };
+    let stage = |cmd: &mut Command, capture| stage(cmd, capture, ci_deadline, clock);
     macro_rules! stage {
         ($cmd:expr, $cap:expr) => {
             match stage(&mut $cmd, $cap)? {
@@ -384,6 +386,34 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
     Ok(failed == 0)
 }
 
+/// One check under the run deadline: `Ok(captured output)`, or `Err(true)` when the deadline
+/// stopped it and `Err(false)` when it failed.
+fn stage(
+    cmd: &mut Command,
+    capture: Capture,
+    ci_deadline: Duration,
+    clock: &RealClock,
+) -> io::Result<Result<String, bool>> {
+    let (outcome, out) = run(cmd, capture, ci_deadline, clock)?;
+    Ok(match outcome {
+        Outcome::Passed => Ok(out),
+        Outcome::TimedOut => Err(true),
+        Outcome::Failed => {
+            match capture {
+                Capture::Both => print!("{out}"),
+                // `cargo --message-format=json`: the diagnostics are on stdout.
+                Capture::Stdout => out
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .filter_map(|m| m["message"]["rendered"].as_str().map(str::to_owned))
+                    .for_each(|m| print!("{m}")),
+                Capture::None => {}
+            }
+            Err(false)
+        }
+    })
+}
+
 /// Every test in its own process, on as many workers as cores. Returns (passed, failed, run deadline hit).
 fn run_tests(
     tests: Vec<Test>,
@@ -422,7 +452,10 @@ fn run_tests(
             match outcome {
                 Outcome::Passed => {
                     passed.fetch_add(1, SeqCst);
-                    println!("ok   {l} ({:.1}s)", (clock.now() - start).as_secs_f64());
+                    println!(
+                        "ok   {l} ({:.1}s)",
+                        clock.now().saturating_sub(start).as_secs_f64()
+                    );
                     continue;
                 }
                 Outcome::Failed => println!("FAIL {l}\n{out}"),
@@ -443,7 +476,11 @@ fn run_tests(
     };
     let n = thread::available_parallelism().map_or(1, usize::from);
     thread::scope(|s| {
-        let handles: Vec<_> = (0..n).map(|_| s.spawn(worker)).collect();
+        // every worker starts before the first join (a lazy `map` would run them one by one)
+        let mut handles = Vec::with_capacity(n);
+        for _ in 0..n {
+            handles.push(s.spawn(worker));
+        }
         handles.into_iter().try_for_each(|h| {
             h.join()
                 .unwrap_or_else(|_| Err(io::Error::other("worker panicked")))
@@ -520,7 +557,7 @@ mod tests {
         let (o, killed) = go(
             start,
             test_deadline(start, budget, s(300)),
-            Some((start + budget - POLL, true)),
+            Some(((start + budget).saturating_sub(POLL), true)),
         );
         assert_eq!((o, killed), (Outcome::Passed, None));
         // ... and when it never ends, the kill happens at the budget, not a poll later
