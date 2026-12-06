@@ -278,6 +278,7 @@ A command only changes `desired`. An execution:
 1. takes the lease (re-entrant for itself; exits if another live execution holds it);
 2. checks trust (§11.1) — untrusted code stops the run at `awaiting_approval`;
 3. builds what is missing (§9.3);
+   then resolves the IaC binary the config names (step `iac`, §9.2);
 4. writes the bundle, marks it pending, records the apply attempt as running;
 5. applies; marks the attempt ok or failed;
 6. runs the migration jobs the stack declares, always (migrations must be
@@ -360,8 +361,22 @@ provider supports labels (used by teardown verification).
 ### 9.2 IaC runner
 
 `iac: {binary: tofu | terraform, version}`; default `tofu` at the version shipped
-in the image. Other versions are downloaded with checksum verification. Terraform
-works through the same runner; it is supported, not maintained.
+in the image (on the local adapter, the `tofu` the instance finds). `binary` is
+`tofu` or `terraform` and `version` a release's (`MAJOR.MINOR.PATCH`, optionally
+`-<pre-release>` of letters, digits and dots, no `v`): anything else is a problem
+of the config, checked offline (whether the release exists is seen only when it
+is used). Other versions are downloaded from the release source (an instance
+setting, OpenTofu's GitHub releases by default) for the host's platform; the
+archive is verified against the SHA-256 its release publishes, and the
+executable is kept in the instance's data and reused while its bytes match.
+The execution resolves its binary at the step `iac` (events `iac_downloaded`,
+`iac_reused`); a mismatch, a missing release or a source that does not answer
+fails there, and no IaC command of the requested binary runs. The bundle
+records the binary's name, version and executable checksum; apply, replay,
+destroy and expiry run exactly that executable, downloaded again when the
+instance no longer holds it ([bundles](bundles.md#the-iac-binary)). Terraform
+works through the same runner; it is supported, not maintained (not run yet:
+an execution naming it fails at `iac`).
 
 ### 9.3 Builds
 
@@ -530,8 +545,10 @@ The instance's own settings are a second, local file written at install
 repository's. On the local adapter they hold `version`, `cloud` (`adapter`
 and `local`: the instance, its data directory, registry and registry
 container), `public_url`, `github` (the API's `url`, the `web`, the App's
-`client_id`), `clients`, `allow_http_client_ids` and `control` (the control
-repository's `repo` and the config file's `path` in it); the config holds
+`client_id`), `clients`, `allow_http_client_ids`, `control` (the control
+repository's `repo` and the config file's `path` in it) and `iac_releases`
+(the release source IaC binaries are downloaded from, by default
+`https://github.com/opentofu/opentofu/releases/download`); the config holds
 `version`, `iac`, `allow`, `limits`, `repos`, `env`, `stack` and `services`.
 The approvers stay in the service's environment (§11.1). Which side the
 example's Google Cloud keys take (`cloud.gcp`, `env_secrets`,

@@ -40,7 +40,8 @@ stored bundle; `init`, apply and destroy read every module from the
 materialised bundle and download none (providers are fetched as before). The
 apply runs in the stack's directory of that tree, so a stack reading a file
 outside its closure fails at the apply. Also the inputs (name, refs, images by digest or ID, assets), the
-IaC environment of the apply and the IaC binary's name and version; identical
+IaC environment of the apply and the IaC binary's name, version and
+executable checksum ([below](#the-iac-binary)); identical
 content is one digest, stored once per incarnation. The journal references its
 bundles by digest (the pending one, the last good one, earlier ones whose
 state still holds resources).
@@ -48,9 +49,64 @@ state still holds resources).
 ## Running from a bundle
 
 Destroy, expiry and the replay of a dead apply run from the stored bundle with
-the IaC binary and version it names and fetch nothing from GitHub (a replay of
-the seq whose apply died applies that seq's pending bundle without building
-again); a binary or version not available locally fails, naming the version.
+exactly the IaC executable it records and fetch nothing from GitHub (a replay
+of the seq whose apply died applies that seq's pending bundle without building
+again). Every state read for a bundle a destroy visits uses that bundle's
+executable, whatever the approved config names now. A staging with no bundle
+(its create failed before the apply, at `iac` say) never ran an apply, so it
+has no state: its destroy and its expiry resolve no binary, download nothing
+and run no IaC command.
+
+## The IaC binary
+
+An execution resolves the binary at the step `iac`, before anything of the
+apply (a create's after its build; a replay's from its pending bundle; a
+destroy's, within its step `destroy`, for each bundle it visits). The checksum
+recorded for a binary, in the bundle and in a reuse event, is the SHA-256 of
+the executable that runs.
+
+- **The shipped binary**: the `tofu` the instance finds on its `PATH` (on the
+  stand, `mise.toml`'s 1.13.11). A create runs it when the config has no `iac`,
+  or names `tofu` at the version it reports; asking it its version is the
+  only command run before the requested binary is verified. Nothing is
+  downloaded and no event is logged.
+- **A kept binary**: any other version, kept in the instance's data at
+  `<data>/iac/<binary>/<version>/<checksum>` (the file named by the SHA-256 of
+  its bytes). It runs only while its bytes hash to its name: one that does not
+  is removed, never run as it is, and its version downloaded again. Reusing
+  one logs `iac_reused` (`binary`, `version`, `checksum`).
+- **A download**: from the instance setting `iac_releases` (by default
+  OpenTofu's releases, `https://github.com/opentofu/opentofu/releases/download`),
+  `<source>/v<version>/tofu_<version>_SHA256SUMS` and then
+  `<source>/v<version>/tofu_<version>_<os>_<arch>.zip` for the host's
+  platform (`linux_amd64`, `linux_arm64`, `darwin_arm64`, …). The archive is
+  verified against the SHA-256 the sums file publishes for it; only then is
+  the executable taken out of the zip, written under a name of its own and
+  renamed to its kept path, so executions in other processes that need the
+  same version at once never run or keep a partial or unverified file, and one
+  copy stays. It logs `iac_downloaded` (`binary`, `version`, `url` of the
+  archive, `checksum`: the archive's published SHA-256).
+- **A bundle's binary**: exactly its checksum: the shipped `tofu` when its
+  bytes hash to it, else the kept file of that checksum, else its version
+  downloaded and verified, whose executable must hash to the bundle's checksum
+  (a release whose executable is another ends the execution at `iac`, and
+  that executable is neither kept nor run). A kept copy removed, or a shipped
+  `tofu` replaced, is so recovered by a download.
+
+The step `iac` fails, and no IaC command of the requested binary runs, when:
+
+- the archive's bytes do not match the published checksum: the message names
+  the binary, the version, the archive's URL, the published checksum and that
+  of the bytes received, and nothing of the download is kept;
+- the release does not exist, or the source refuses: the message names the
+  binary, the version and the URL (the sums file's, fetched first);
+- a fetch gets no answer within 120 s on the injected clock: the same, "did
+  not answer within 120s"; it holds nothing the next execution waits for;
+- the config names `terraform`: not supported yet, and nothing runs.
+
+The real download over HTTPS is exercised only on the stand
+([demo/README.md](../demo/README.md#the-iac-binary-on-the-stand)); every test
+of `ci` replaces the fetch of a URL with a double.
 
 On the stand:
 [demo/README.md](../demo/README.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from).

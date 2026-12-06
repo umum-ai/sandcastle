@@ -41,6 +41,15 @@ config's approval: [trust](trust.md#config-approval). A staging operation
 refused `no_config`; `/v1/health`, the metadata and the OAuth endpoints
 answer, and so do the three routes above.
 
+The steps of a run, as a failure's `step`, the events' `started`/`ended` and
+the result block's `phases` name them: `resolve`, `trust`, `build`, `iac`,
+`apply`, `migrate`, `probe`; a destroy's `destroy`, with an `iac` within it
+for each bundle it runs. Besides the steps' events, a run logs among others
+`apply_bundle`, `destroy_bundle`, `asset_pushed`, `asset_pulled`, and the IaC
+binary's `iac_downloaded` (`binary`, `version`, `url`, `checksum`: the
+archive's published SHA-256) or `iac_reused` (`binary`, `version`,
+`checksum`: the executable's) ([bundles](bundles.md#the-iac-binary)).
+
 ## Requests and idempotency
 
 A success is 200. The body of a create is JSON whatever its `Content-Type`; an

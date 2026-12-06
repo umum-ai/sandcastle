@@ -107,6 +107,15 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 24. Offline `sandcastle validate` (config, trust rules, stack contract over
     local checkouts, every problem in one run); `repos` binds the stack's
     and services' repositories — passed QA (17/17), issue #69.
+26. First part: the OpenTofu version the config names (§9.2): the shipped
+    `tofu` when the config names none or its version, else downloaded from
+    the release source (instance setting `iac_releases`, OpenTofu's GitHub
+    releases by default), verified against the published SHA-256 and kept
+    by its executable's checksum; the checksum in the bundle and exactly
+    that executable for replay, destroy and expiry; the step `iac`, the
+    events `iac_downloaded` and `iac_reused`; the config's `iac` checked
+    offline; the intermittent IaC approval test repaired — built, QA
+    pending. Terraform is ahead.
 
 ## What still holds
 
@@ -116,9 +125,23 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   partial rebuild, budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
-- reqwest has rustls through feature unification with `oci-client`, but no
-  HTTPS call to a real service (GitHub, a client's metadata document) has
-  been exercised.
+- reqwest has rustls through feature unification with `oci-client`; the
+  first HTTPS call to a real service is the download of an IaC binary from
+  OpenTofu's GitHub releases (`HttpFetch`, a GET following redirects), and
+  it runs only on the stand (`demo/README.md`, "The IaC binary on the
+  stand"): `ci` replaces the fetch with a double. GitHub's API and a
+  client's metadata document over HTTPS are still unexercised.
+- The intermittent failure of
+  `trust::an_execution_whose_wait_lands_after_an_approval_goes_on_by_itself`
+  (about one `ci` in 35, staging `bb` failed at `probe`): the tests' driver
+  (`Harness::driven`) moved the `ManualClock` again as soon as any sleeper
+  ended later than now, so on a pre-empted thread it moved a probe's
+  timeout past its end between the sleep's registration and its first read
+  of the time, and the timeout won over an answer already there. Repaired
+  in `ManualClock`: each sleeper records the time it last read, and
+  `until_sleeping` waits until every sleeper has seen the current time
+  (`clock::tests::the_clock_moves_again_only_once_its_sleeper_has_seen_the_time`
+  replays that order on one thread).
 - QA's browser is headless Chromium; it was once blocked by AppArmor and
   pages were checked with curl.
 - The stand (`stack-up` of `t3.json`) runs with `SANDCASTLE_TTL=2m
@@ -313,6 +336,24 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   at start reads the control repository at once), so a pending config
   shows up to one pass late; the local adapter's settings (`cloud.local`)
   are the instance's.
+- IaC binaries (26), agents' choices, open to the owner: the shipped binary
+  is the first `tofu` on `serve`'s and `converge`'s `PATH`, run by that path;
+  a kept binary is the file `<data>/iac/<binary>/<version>/<checksum>`,
+  written under another name and renamed there, so executions of separate
+  processes need no lock (two downloading at once both download, and one
+  copy stays), and a kept file whose bytes do not hash to its name is
+  removed; the sums file is fetched before the archive, so a missing
+  release names the sums file's URL; each fetch is bounded at 120 s on the
+  clock (`FETCH_BOUND`); the archive is the `.zip`, read by the product's
+  own reader of its central directory (stored or deflated, through
+  `flate2`), no zip crate added; a release whose executable is not a
+  bundle's is neither kept nor run; with no shipped `tofu` found, a config
+  with no `iac` fails at `iac`; a destroy resolves each bundle's binary in
+  a step `iac` within its step `destroy`, and a staging with no bundle
+  resolves none and reads no state (no bundle, no apply ever ran); the
+  shipped binary logs no event; the release source is one setting,
+  `iac_releases`, a URL under which `v<version>/<file>` lies, as on
+  OpenTofu's releases.
 - The config (25), seen by QA: approving the current id again, or an empty
   id, answers with a confusing message: repair with approvals by comment
   (28). Neither config history, rollback, a diff against the current config
@@ -328,9 +369,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 Forecast on 2026-12-06: about seven milestones (26 to 32), more if some split.
 
-26. IaC binaries other than the shipped one, downloaded with checksum
-    verification (§9.2), the checksum in the bundle; the intermittent IaC
-    approval test repaired.
+26. The rest: Terraform from HashiCorp's releases through the same runner,
+    deployed and destroyed on the stand (until then a config naming it
+    fails at `iac`).
 27. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
 28. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links

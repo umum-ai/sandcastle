@@ -171,7 +171,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The events log of one run of a staging, for any seq from 1 to the latest (the seq of a create or a destroy): each step's start and end with its duration and links to its tools' full output, the failure with its excerpt and links, and the end of the run, or its supersession naming the newer seq. A run still converging shows the steps so far."
+        description = "The events log of one run of a staging, for any seq from 1 to the latest (the seq of a create or a destroy): each step's start and end (resolve, trust, build, iac, apply, migrate, probe; destroy, with iac within it) with its duration and links to its tools' full output, the IaC binary's download (iac_downloaded: binary, version, url, the archive's published checksum) or reuse (iac_reused: binary, version, the executable's checksum), the failure with its excerpt and links, and the end of the run, or its supersession naming the newer seq. A run still converging shows the steps so far."
     )]
     async fn get_staging_logs(
         &self,
