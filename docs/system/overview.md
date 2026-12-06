@@ -59,9 +59,7 @@ stagings.
   `bundles/<incarnation>/<digest>` before it runs; destroy, expiry and replay
   run from it ([bundles](../bundles.md)).
 - **closure** (module closure): a component's entry directory and every
-  directory its `module` calls reach, transitively: local calls, and remote
-  modules (a GitHub git source of a repository in the config's `repos`,
-  pinned to a full commit SHA) with the calls inside them
+  directory its local and remote `module` calls reach, transitively
   ([trust](../trust.md#the-stacks-component)).
 - **component**: a unit of infrastructure code that is trusted as a whole: the
   stack (role `stack`) or a service's module (role `service`), with its
