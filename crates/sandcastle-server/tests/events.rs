@@ -56,11 +56,19 @@ fn up(steps: &[&str]) -> Vec<String> {
                 "image web".into(),
                 "ended build".into(),
             ],
-            // the apply and the destroy name the bundle they run
-            "apply" | "destroy" => vec![
-                format!("started {s}"),
-                format!("{s}_bundle"),
-                format!("ended {s}"),
+            // the apply and the destroy name the bundle they run; the
+            // destroy's binary is resolved for that bundle, within it
+            "apply" => vec![
+                "started apply".into(),
+                "apply_bundle".into(),
+                "ended apply".into(),
+            ],
+            "destroy" => vec![
+                "started destroy".into(),
+                "started iac".into(),
+                "ended iac".into(),
+                "destroy_bundle".into(),
+                "ended destroy".into(),
             ],
             s => vec![format!("started {s}"), format!("ended {s}")],
         })
@@ -87,7 +95,7 @@ async fn create_records_the_resolve_step_and_the_run_continues_the_same_log() {
         logs["events"].as_array().unwrap()[..3],
         admitted["events"].as_array().unwrap()[..]
     );
-    let mut expected = up(&["resolve", "build", "apply", "migrate", "probe"]);
+    let mut expected = up(&["resolve", "build", "iac", "apply", "migrate", "probe"]);
     expected.push("finished ready".into());
     assert_eq!(steps(&logs), expected);
     assert_eq!(
@@ -95,6 +103,7 @@ async fn create_records_the_resolve_step_and_the_run_continues_the_same_log() {
         [
             ("resolve".into(), 0),
             ("build".into(), 10_000),
+            ("iac".into(), 0),
             ("apply".into(), 7_000),
             ("migrate".into(), 2_000),
             ("probe".into(), 0),
@@ -108,7 +117,7 @@ async fn create_records_the_resolve_step_and_the_run_continues_the_same_log() {
         .filter(|e| e["event"] == "ended")
         .map(|e| e["links"].as_array().unwrap().len())
         .collect();
-    assert_eq!(links, [0, 2, 1, 1, 2]);
+    assert_eq!(links, [0, 2, 0, 1, 1, 2]);
 }
 
 #[tokio::test]
@@ -118,17 +127,17 @@ async fn a_failed_run_logs_its_failure_with_excerpt_and_links() {
     h.create("demo", json!({})).await.unwrap();
     h.run("demo", 1).await;
     let logs = h.logs("demo", 1).await.unwrap();
-    let mut expected = up(&["resolve", "build", "apply"]);
+    let mut expected = up(&["resolve", "build", "iac", "apply"]);
     expected.extend(["failed apply".into(), "finished failed".into()]);
     assert_eq!(steps(&logs), expected);
-    let failed = &logs["events"][10];
+    let failed = &logs["events"][12];
     let result = block(h.get("demo").await.unwrap());
     let error = result.error.unwrap();
     assert_eq!(failed["message"], error.message);
     assert_eq!(failed["excerpt"], error.excerpt);
     assert_eq!(failed["links"], json!(error.links));
     // the failing run's link is on the step's end too
-    assert_eq!(logs["events"][9]["links"], json!(error.links));
+    assert_eq!(logs["events"][11]["links"], json!(error.links));
 }
 
 #[tokio::test]
@@ -156,7 +165,7 @@ async fn a_run_in_progress_shows_the_steps_so_far() {
     let watch = async {
         h.clock.until_sleeping(1).await;
         let logs = h.logs("demo", 1).await.unwrap();
-        let mut expected = up(&["resolve", "build", "apply", "migrate"]);
+        let mut expected = up(&["resolve", "build", "iac", "apply", "migrate"]);
         expected.push("started probe".into());
         assert_eq!(steps(&logs), expected);
         h.targets.answer(
@@ -182,7 +191,7 @@ async fn a_destroy_run_is_read_after_the_destroy_and_the_up_seq_stays() {
     let mut expected = up(&["destroy"]);
     expected.push("finished destroyed".into());
     assert_eq!(steps(&logs), expected);
-    assert_eq!(logs["events"][3]["links"].as_array().unwrap().len(), 1);
+    assert_eq!(logs["events"][5]["links"].as_array().unwrap().len(), 1);
     let first = h.logs("demo", 1).await.unwrap();
     assert_eq!(steps(&first).last().unwrap(), "finished ready");
 }

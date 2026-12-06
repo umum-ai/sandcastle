@@ -209,6 +209,7 @@ async fn ready_shows_urls_phases_and_composition_through_get_and_wait() {
         [
             ("apply", 7),
             ("build", 10),
+            ("iac", 0),
             ("migrate", 2),
             ("probe", 0),
             ("resolve", 0)

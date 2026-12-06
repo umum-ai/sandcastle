@@ -298,6 +298,13 @@ pub struct Probe {
     pub timeout: Duration,
 }
 
+/// Fetches a URL of the IaC release source ([`crate::binaries`]): its bytes,
+/// or an error saying why none came (a status, a refused connection).
+#[async_trait]
+pub trait Fetch: Send + Sync {
+    async fn get(&self, url: &str) -> Result<Vec<u8>>;
+}
+
 #[async_trait]
 pub trait IacRunner: Send + Sync {
     /// Applies the stack; the output is the IaC run's, never that of a

@@ -589,3 +589,37 @@ async fn every_problem_of_a_mixed_input_in_one_run() {
         ("trust", &problems[1])
     );
 }
+
+/// The config's `iac`, checked offline: another binary, or a version not of
+/// a release's form, is a problem of the config file; a release's version of
+/// `tofu` or `terraform` is none.
+#[tokio::test]
+async fn an_iac_of_another_binary_or_no_releases_version_is_a_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let stands = "iac: {binary: tofu, version: 1.13.11}";
+    for (iac, problem) in [
+        (
+            "{binary: kubectl, version: 1.12.0}",
+            "iac.binary: \"kubectl\"",
+        ),
+        ("{binary: tofu, version: latest}", "iac.version: \"latest\""),
+        (
+            "{binary: tofu, version: v1.12.0}",
+            "iac.version: \"v1.12.0\"",
+        ),
+        ("{binary: tofu, version: 1.12}", "iac.version: \"1.12\""),
+    ] {
+        let config = config_file(dir.path(), |y| replaced(&y, stands, &format!("iac: {iac}")));
+        let found = validate_stand(&config, "main", "main").await.problem();
+        let expected = format!("{}: {problem}", config.display());
+        assert!(found.starts_with(&expected), "{found}");
+    }
+    for iac in [
+        "{binary: tofu, version: 1.12.0}",
+        "{binary: tofu, version: 1.10.0-rc1}",
+        "{binary: terraform, version: 1.14.3}",
+    ] {
+        let config = config_file(dir.path(), |y| replaced(&y, stands, &format!("iac: {iac}")));
+        validate_stand(&config, "main", "main").await.clean();
+    }
+}

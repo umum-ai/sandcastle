@@ -6,40 +6,47 @@
 
 mod common;
 
-use common::{CONFIG, FakeDocker, Harness, TTL, Tree, block, sha, ticks_until};
+use common::{CONFIG, FakeDocker, Harness, TTL, Tree, block, exe, sha, ticks_until};
 use sandcastle_core::{
+    binaries,
     bundles::{self, Bundle},
     staging::Status,
 };
 use serde_json::{Value, json};
 
-/// The config with the IaC executable `binary` and the host `host` in the
-/// IaC environment.
-fn config(binary: &str, host: &str) -> String {
+/// The config with `tofu` at `version` and the host `host` in the IaC
+/// environment.
+fn config(version: &str, host: &str) -> String {
     CONFIG
         .replace("TF_VAR_host: localhost", &format!("TF_VAR_host: {host}"))
         .replace(
             "stack: {repo",
-            &format!("iac: {{binary: {binary}, version: 1.13.11}}\nstack: {{repo"),
+            &format!("iac: {{binary: tofu, version: {version}}}\nstack: {{repo"),
         )
 }
 
-const A: &str = "/opt/tofu-a/tofu";
-const B: &str = "/opt/tofu-b/tofu";
+const A: &str = "1.12.0";
+const B: &str = "1.11.0";
 
-/// Instance `test` running the executable A; B is on the machine too, at
-/// the same version.
+/// Instance `test` running `tofu` A; the release source publishes A and B.
 fn harness() -> Harness {
     let h = Harness::with_config(
         "test",
         std::sync::Arc::<FakeDocker>::default(),
         &config(A, "localhost"),
     );
-    let mut versions = h.iac.versions.lock().unwrap();
-    versions.insert(A.into(), "1.13.11".into());
-    versions.insert(B.into(), "1.13.11".into());
-    drop(versions);
+    for v in [A, B] {
+        h.releases
+            .publish(&h.settings.iac_releases, v, &exe(v, "release"), None);
+    }
     h
+}
+
+/// The kept executable of `version` as its release builds it.
+fn kept(h: &Harness, version: &str) -> String {
+    let checksum = binaries::sha256(&exe(version, "release"));
+    let path = h.data.path().join("iac/tofu").join(version).join(checksum);
+    path.display().to_string()
 }
 
 /// The stack commit `infra-<seed>` on `main`: the root module (naming the
@@ -166,11 +173,12 @@ async fn an_apply_writes_its_bundle_before_it_runs_and_the_journal_and_events_na
     assert_eq!(stored.env["TF_VAR_instance"], "test");
     assert_eq!(
         (stored.iac.binary.as_str(), stored.iac.version.as_str()),
-        (A, "1.13.11")
+        ("tofu", A)
     );
+    assert_eq!(stored.iac.checksum, binaries::sha256(&exe(A, "release")));
     // the IaC ran what the bundle holds
     let applied = h.iac.applies.lock().unwrap()[0].clone();
-    assert_eq!(applied.request.binary, A);
+    assert_eq!(applied.request.binary, kept(&h, A));
     assert_eq!(applied.request.inputs, stored.inputs);
     assert_eq!(applied.request.env, stored.env);
     assert_eq!(
@@ -269,10 +277,10 @@ async fn a_destroy_runs_offline_from_the_bundles_with_their_environment_files_an
         last.files["hook.sh"],
         ("#!/bin/sh\n\0\u{ff}é\n".as_bytes().to_vec(), true)
     );
-    assert!(destroys.iter().all(|d| d.request.binary == A));
+    assert!(destroys.iter().all(|d| d.request.binary == kept(&h, A)));
     let invoked = h.iac.invoked.lock().unwrap().clone();
     assert!(
-        !invoked.is_empty() && invoked.iter().all(|b| b == A),
+        !invoked.is_empty() && invoked.iter().all(|b| *b == kept(&h, A)),
         "{invoked:?}"
     );
     // nothing was asked of GitHub
@@ -312,7 +320,7 @@ async fn expiry_destroys_offline_from_the_bundle() {
     assert_eq!(destroyed.files, applied.files);
     let invoked = h.iac.invoked.lock().unwrap().clone();
     assert!(
-        !invoked.is_empty() && invoked.iter().all(|b| b == A),
+        !invoked.is_empty() && invoked.iter().all(|b| *b == kept(&h, A)),
         "{invoked:?}"
     );
     assert_eq!(*h.github.calls.lock().unwrap(), calls);
@@ -320,39 +328,46 @@ async fn expiry_destroys_offline_from_the_bundle() {
     assert!(!h.iac.state_dir.join("demo.tfstate").exists());
 }
 
+/// The bundle's executable is gone and its release now builds another: the
+/// destroy ends at the step `iac`, naming the bundle and both checksums, and
+/// no IaC command runs; a kept executable whose bytes changed is not run as
+/// it is either.
 #[tokio::test]
-async fn a_destroy_whose_bundle_executable_is_missing_or_at_another_version_fails_naming_it() {
+async fn a_destroy_whose_bundle_executable_cannot_be_recovered_fails_at_iac_running_nothing() {
     let h = harness();
     h.ready("demo", json!({})).await;
     let digest = journal(&h, "demo")["good"].as_str().unwrap().to_owned();
+    let recorded = binaries::sha256(&exe(A, "release"));
     h.reconfigure(&config(B, "localhost"));
-    h.iac.versions.lock().unwrap().remove(A);
+    std::fs::remove_file(kept(&h, A)).unwrap();
+    let source = h.settings.iac_releases.clone();
+    h.releases.publish(&source, A, &exe(A, "rebuilt"), None);
     h.iac.invoked.lock().unwrap().clear();
-    let missing = h.destroyed("demo").await;
-    assert_eq!(missing.status, Status::Failed);
-    let error = missing.error.unwrap();
-    assert_eq!(error.step, "destroy");
-    assert!(error.message.contains(&digest), "{}", error.message);
-    assert!(
-        error.message.contains(&format!("{A} at version 1.13.11")),
-        "{}",
-        error.message
-    );
-
-    h.iac
-        .versions
-        .lock()
-        .unwrap()
-        .insert(A.into(), "1.14.0".into());
     let other = h.destroyed("demo").await;
     assert_eq!(other.status, Status::Failed);
-    let message = other.error.unwrap().message;
-    assert!(message.contains("version 1.13.11"), "{message}");
-    assert!(message.contains("reports version 1.14.0"), "{message}");
+    let error = other.error.unwrap();
+    assert_eq!(error.step, "iac");
+    let rebuilt = binaries::sha256(&exe(A, "rebuilt"));
+    for named in [&digest, &recorded, &rebuilt] {
+        assert!(error.message.contains(named.as_str()), "{}", error.message);
+    }
 
-    // no other executable ran, and nothing was destroyed
-    let invoked = h.iac.invoked.lock().unwrap().clone();
-    assert!(invoked.iter().all(|b| b == A), "{invoked:?}");
+    // kept with other bytes, and the release gone
+    let path = std::path::Path::new(&kept(&h, A)).to_owned();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, exe(A, "tampered")).unwrap();
+    h.releases.files.lock().unwrap().clear();
+    let tampered = h.destroyed("demo").await;
+    let error = tampered.error.unwrap();
+    assert_eq!(
+        (tampered.status, error.step.as_str()),
+        (Status::Failed, "iac")
+    );
+    assert!(error.message.contains("404 Not Found"), "{}", error.message);
+    assert!(!path.exists());
+
+    // no executable ran, and nothing was destroyed
+    assert_eq!(*h.iac.invoked.lock().unwrap(), Vec::<String>::new());
     assert!(h.iac.destroys.lock().unwrap().is_empty());
     assert_eq!(h.docker.labelled("demo", "test").len(), 3);
     assert_eq!(journal(&h, "demo")["bundles"], json!([digest]));
@@ -491,7 +506,9 @@ async fn a_destroy_that_empties_the_state_needs_no_older_bundles_executable() {
     assert_eq!(j["bundles"], json!([first, failed]));
     *h.iac.fail.lock().unwrap() = None;
     let calls = github_down(&h);
-    h.iac.versions.lock().unwrap().remove(A);
+    // A cannot be had again
+    std::fs::remove_file(kept(&h, A)).unwrap();
+    h.releases.files.lock().unwrap().clear();
     h.iac.invoked.lock().unwrap().clear();
 
     let result = h.destroyed("demo").await;
@@ -500,7 +517,7 @@ async fn a_destroy_that_empties_the_state_needs_no_older_bundles_executable() {
     assert_eq!(*h.github.calls.lock().unwrap(), calls);
     let invoked = h.iac.invoked.lock().unwrap().clone();
     assert!(
-        !invoked.is_empty() && invoked.iter().all(|b| b == B),
+        !invoked.is_empty() && invoked.iter().all(|b| *b == kept(&h, B)),
         "{invoked:?}"
     );
     assert!(h.docker.labelled("demo", "test").is_empty());

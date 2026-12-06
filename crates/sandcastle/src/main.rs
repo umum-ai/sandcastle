@@ -7,6 +7,7 @@ use std::{
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use sandcastle_core::{
+    binaries::{self, Binaries},
     clock::SystemClock,
     config::Settings,
     faults::Faults,
@@ -19,7 +20,8 @@ use sandcastle_github::{HttpDocuments, HttpGitHub};
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
     adapters::{
-        Buildx, DockerImages, DockerJobs, DockerRemnants, HttpProber, LocalExecutor, LocalState,
+        Buildx, DockerImages, DockerJobs, DockerRemnants, HttpFetch, HttpProber, LocalExecutor,
+        LocalState, on_path,
     },
     gate::RegistryGate,
     process::{SystemLauncher, identity},
@@ -286,6 +288,14 @@ async fn main() -> anyhow::Result<()> {
                     launcher: local.launcher.clone(),
                     state_dir: local.data.join("state"),
                     plugin_cache: local.data.join("plugins"),
+                }),
+                binaries: Arc::new(Binaries {
+                    dir: local.data.join("iac"),
+                    source: local.settings.iac_releases.clone(),
+                    platform: binaries::platform(),
+                    shipped: on_path("tofu"),
+                    fetch: Arc::new(HttpFetch::new()?),
+                    clock: Arc::new(SystemClock),
                 }),
                 prober: Arc::new(HttpProber::new()?),
                 clock: Arc::new(SystemClock),

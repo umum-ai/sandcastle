@@ -20,6 +20,7 @@ use async_trait::async_trait;
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
 use sandcastle_core::{
+    binaries::{self, Binaries},
     clock::{Clock, ManualClock},
     closure::{self, Closure},
     config::{Config, Output, Settings},
@@ -2166,12 +2167,12 @@ pub struct Applied {
 /// that runs under a service's name but is not in the state fails the apply
 /// with the Docker provider's name conflict, after the services before it.
 ///
-/// The executables: each run names the one it runs (`binary`), as a
-/// launcher runs it; `versions` holds what each executable on the machine
-/// reports (`tofu` 1.13.11 at first), and one not in it fails to start, as
-/// a missing file does. `invoked` records every executable run, in order
-/// (a state listing runs only where a state file exists, as `tofu state
-/// list` is skipped then).
+/// The executables: each run names the one it runs (`binary`, a path), as a
+/// launcher runs it; an executable is a file whose first line is `tofu
+/// <version>` ([`exe`]), the version it reports, and a path with no such
+/// file fails to start, as a missing file does. `invoked` records every
+/// executable run, in order (a state listing runs only where a state file
+/// exists, as `tofu state list` is skipped then).
 pub struct FakeIac {
     clock: Arc<ManualClock>,
     gates: Arc<Gates>,
@@ -2189,8 +2190,63 @@ pub struct FakeIac {
     pub locks: Mutex<BTreeMap<String, StateLock>>,
     generations: Mutex<u64>,
     pub relock: Mutex<bool>,
-    pub versions: Mutex<BTreeMap<String, String>>,
     pub invoked: Mutex<Vec<String>>,
+}
+
+/// The bytes of a fake `tofu` executable that reports `version`; `build`
+/// tells builds of one version apart.
+pub fn exe(version: &str, build: &str) -> Vec<u8> {
+    format!("tofu {version}\n{build}\n").into_bytes()
+}
+
+/// The release source of IaC binaries: its answer to each URL fetched (none:
+/// a 404, as GitHub answers for a release or file that does not exist);
+/// with `refused` every fetch fails as a refused connection, with `hang`
+/// none answers. `asked` records every URL fetched.
+#[derive(Default)]
+pub struct FakeReleases {
+    pub files: Mutex<BTreeMap<String, Vec<u8>>>,
+    pub refused: Mutex<bool>,
+    pub hang: Mutex<bool>,
+    pub asked: Mutex<Vec<String>>,
+}
+
+impl FakeReleases {
+    /// Publishes `tofu` `version` for `linux_amd64` under `source`: an
+    /// archive holding `exe`, and the release's SHA256SUMS listing `listed`
+    /// for it (`None`: the archive's own SHA-256). The archive's URL.
+    pub fn publish(&self, source: &str, version: &str, exe: &[u8], listed: Option<&str>) -> String {
+        let (url, sums, file) = binaries::urls(source, version, "linux_amd64");
+        let archive = binaries::zip(&[("LICENSE", b"MPL-2.0"), ("tofu", exe)]);
+        let sum = listed.map_or_else(|| binaries::sha256(&archive), str::to_owned);
+        let mut files = self.files.lock().unwrap();
+        files.insert(sums, format!("{sum}  {file}\n").into_bytes());
+        files.insert(url.clone(), archive);
+        url
+    }
+
+    /// The SHA-256 of the archive at `url`.
+    pub fn sha256(&self, url: &str) -> String {
+        binaries::sha256(&self.files.lock().unwrap()[url])
+    }
+}
+
+#[async_trait]
+impl sandcastle_core::providers::Fetch for FakeReleases {
+    async fn get(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+        self.asked.lock().unwrap().push(url.into());
+        if *self.hang.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
+        anyhow::ensure!(
+            !*self.refused.lock().unwrap(),
+            "error sending request for url ({url}): client error (Connect): Connection refused (os error 111)"
+        );
+        let file = self.files.lock().unwrap().get(url).cloned();
+        file.ok_or_else(|| {
+            anyhow::anyhow!("HTTP status client error (404 Not Found) for url ({url})")
+        })
+    }
 }
 
 fn tool_failed(message: &str, output: String) -> anyhow::Error {
@@ -2336,8 +2392,9 @@ impl FakeIac {
     /// error when the machine has none of that name. Returns its version.
     fn invoke(&self, binary: &str) -> anyhow::Result<String> {
         self.invoked.lock().unwrap().push(binary.into());
-        let version = self.versions.lock().unwrap().get(binary).cloned();
-        version.ok_or_else(|| {
+        let text = std::fs::read_to_string(binary).unwrap_or_default();
+        let version = text.lines().next().and_then(|l| l.strip_prefix("tofu "));
+        version.map(str::to_owned).ok_or_else(|| {
             anyhow::anyhow!("spawning {binary}: No such file or directory (os error 2)")
         })
     }
@@ -2708,6 +2765,7 @@ pub struct Harness {
     pub builder: Arc<FakeBuilder>,
     pub registry: Arc<FakeRegistry>,
     pub iac: Arc<FakeIac>,
+    pub releases: Arc<FakeReleases>,
     pub jobs: Arc<FakeJobs>,
     pub docker: Arc<FakeDocker>,
     pub images: Arc<FakeImages>,
@@ -2724,7 +2782,8 @@ pub struct Harness {
     pub said: Arc<Mutex<Vec<String>>>,
     pub ops: Arc<Ops>,
     pub router: Router,
-    /// The data directory: `work/` and `state/`.
+    /// The data directory: `work/`, `state/`, `iac/` (kept binaries) and
+    /// `bin/tofu` (the shipped `tofu`, 1.13.11).
     pub data: tempfile::TempDir,
 }
 
@@ -2852,6 +2911,8 @@ impl Harness {
         *registry.faults.lock().unwrap() = faults.clone();
         let said = Arc::new(Mutex::new(Vec::new()));
         let data = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(data.path().join("bin")).unwrap();
+        std::fs::write(data.path().join("bin/tofu"), exe("1.13.11", "shipped")).unwrap();
         let builder = Arc::new(FakeBuilder {
             instance: instance.into(),
             clock: clock.clone(),
@@ -2923,9 +2984,9 @@ impl Harness {
                 locks: Default::default(),
                 generations: Default::default(),
                 relock: Default::default(),
-                versions: Mutex::new(BTreeMap::from([("tofu".into(), "1.13.11".into())])),
                 invoked: Default::default(),
             }),
+            releases: Default::default(),
             targets,
             documents,
             docker,
@@ -2970,6 +3031,11 @@ impl Harness {
         serve_config(&self.github, &*self.store, &self.settings, &config);
     }
 
+    /// The shipped `tofu` the instance finds.
+    pub fn shipped(&self) -> PathBuf {
+        self.data.path().join("bin/tofu")
+    }
+
     pub fn work(&self) -> PathBuf {
         self.data.path().join("work")
     }
@@ -2986,6 +3052,14 @@ impl Harness {
             iac: Arc::new(IacAs {
                 iac: self.iac.clone(),
                 holder: id.into(),
+            }),
+            binaries: Arc::new(Binaries {
+                dir: self.data.path().join("iac"),
+                source: self.settings.iac_releases.clone(),
+                platform: "linux_amd64".into(),
+                shipped: Some(self.shipped()),
+                fetch: self.releases.clone(),
+                clock: self.clock.clone(),
             }),
             jobs: self.jobs.clone(),
             remnants: Arc::new(FakeRemnants {

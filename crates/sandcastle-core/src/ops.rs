@@ -13,8 +13,9 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    binaries::{Binaries, Got, Resolved},
     builds::{self, Entry},
-    bundles::{self, Bundle, IacBinary},
+    bundles::{self, Bundle},
     clock::Clock,
     closure,
     config::{Config, Configs, CurrentConfig, Limits, Output, Settings},
@@ -1854,6 +1855,8 @@ pub struct Converge {
     /// Where asset bundles are pushed and pulled from.
     pub registry: Arc<dyn Registry>,
     pub iac: Arc<dyn IacRunner>,
+    /// The IaC binaries: shipped, kept and downloaded.
+    pub binaries: Arc<Binaries>,
     pub jobs: Arc<dyn Jobs>,
     pub remnants: Arc<dyn Remnants>,
     pub prober: Arc<dyn Prober>,
@@ -1867,6 +1870,12 @@ pub struct Converge {
     pub state: Arc<dyn StateBackend>,
     pub faults: Faults,
 }
+
+/// The failure of a step run within another (`iac` within `destroy`): it
+/// stands as the failure of the run.
+#[derive(Debug, thiserror::Error)]
+#[error("{}", .0.message)]
+struct AtStep(StagingError);
 
 /// Why a run of a seq stopped before its end.
 enum Stop {
@@ -2174,6 +2183,9 @@ impl Run<'_> {
     /// The failure of a step: the failing tool's output kept, its end as the
     /// excerpt; where no tool wrote anything, the diagnostic stands for it.
     fn failure(&self, step: &str, e: &anyhow::Error) -> StagingError {
+        if let Some(AtStep(failure)) = e.downcast_ref() {
+            return failure.clone();
+        }
         let message = format!("{e:#}");
         if let Some(Kept { output, link, .. }) = e.downcast_ref() {
             return StagingError {
@@ -2226,6 +2238,9 @@ impl Run<'_> {
             .unwrap()
             .entry(step.into())
             .or_insert(started);
+        // A step run within another (`iac` within `destroy`) links only its
+        // own tool runs; the outer step's stay its own.
+        let outer = std::mem::take(&mut *self.links.lock().unwrap());
         let begun = self.event(What::Started {
             step: step.into(),
             job: job.clone(),
@@ -2236,7 +2251,7 @@ impl Run<'_> {
         };
         let now = self.c.clock.now();
         let outcome = outcome.map_err(|e| self.failure(step, &e));
-        let links = std::mem::take(&mut *self.links.lock().unwrap());
+        let links = std::mem::replace(&mut *self.links.lock().unwrap(), outer);
         let recorded = self
             .record(|j| {
                 j.result.phases.insert(step.into(), secs(now - first));
@@ -2273,7 +2288,28 @@ impl Run<'_> {
             self.check()?;
             Some((built, files))
         };
-        let output = self.step("apply", None, self.apply(built)).await?;
+        // The binary, before anything of the apply: a create's as the config
+        // names it, a replay's as its pending bundle recorded it.
+        let resolved = match &built {
+            Some(_) => self.step("iac", None, self.configured()).await?,
+            None => {
+                let digest = &self
+                    .journal
+                    .pending
+                    .as_ref()
+                    .expect("a replay's pending")
+                    .bundle;
+                let exact = async {
+                    let bundle = bundles::read(&*self.c.store, &self.inc(), digest)?;
+                    self.exact(digest, &bundle).await
+                };
+                self.step("iac", None, exact).await?
+            }
+        };
+        self.check()?;
+        let output = self
+            .step("apply", None, self.apply(built, resolved))
+            .await?;
         self.check()?;
         for job in &output.migrate {
             self.step("migrate", Some(job), self.migrate(job)).await?;
@@ -2805,20 +2841,45 @@ impl Run<'_> {
         })
     }
 
-    /// The IaC executable the config names.
-    fn configured_binary(&self) -> String {
+    /// The binary the config names, verified, its download or reuse logged.
+    async fn configured(&self) -> anyhow::Result<Resolved> {
         let iac = self.config.iac.as_ref();
-        iac.map_or("tofu", |i| i.binary.as_str()).to_owned()
+        let resolved = self.c.binaries.configured(iac, &*self.c.iac).await?;
+        self.got(&resolved)?;
+        Ok(resolved)
+    }
+
+    /// Exactly the binary the bundle `digest` recorded, verified, its
+    /// download or reuse logged.
+    async fn exact(&self, digest: &str, bundle: &Bundle) -> anyhow::Result<Resolved> {
+        let resolved = self.c.binaries.exact(digest, &bundle.iac).await?;
+        self.got(&resolved)?;
+        Ok(resolved)
+    }
+
+    fn got(&self, resolved: &Resolved) -> Result<(), StoreError> {
+        let iac = resolved.iac.clone();
+        match &resolved.got {
+            Got::Shipped => Ok(()),
+            Got::Kept => self.event(What::IacReused {
+                binary: iac.binary,
+                version: iac.version,
+                checksum: iac.checksum,
+            }),
+            Got::Downloaded { url, published } => self.event(What::IacDownloaded {
+                binary: iac.binary,
+                version: iac.version,
+                url: url.clone(),
+                checksum: published.clone(),
+            }),
+        }
     }
 
     /// The bundle of a new apply (PRD §9.4): the files of the closures as
     /// the trust check read them, laid out by [`bundles::layout`], the
-    /// inputs, the config's IaC environment and executable with the version
-    /// it reports.
-    async fn bundle(&self, built: Built, closures: Closures) -> anyhow::Result<Bundle> {
+    /// inputs, the config's IaC environment and the binary resolved for it.
+    fn bundle(&self, built: Built, closures: Closures, resolved: &Resolved) -> Bundle {
         let journal = &self.journal;
-        let binary = self.configured_binary();
-        let version = self.c.iac.version(&binary).await?;
         let refs = journal
             .result
             .composition
@@ -2838,37 +2899,23 @@ impl Run<'_> {
             closures.modules,
             closures.remotes,
         );
-        Ok(Bundle {
+        Bundle {
             files,
             path,
             modules,
             overrides,
             inputs,
             env,
-            iac: IacBinary { binary, version },
-        })
-    }
-
-    /// The executable `bundle` names, once it reports the bundle's version:
-    /// no other executable or version runs it.
-    async fn binary<'b>(&self, digest: &str, bundle: &'b Bundle) -> anyhow::Result<&'b str> {
-        let IacBinary { binary, version } = &bundle.iac;
-        match self.c.iac.version(binary).await {
-            Ok(v) if v == *version => Ok(binary),
-            Ok(v) => anyhow::bail!(
-                "the bundle {digest} runs {binary} at version {version}, and {binary} reports version {v}; no other version is used"
-            ),
-            Err(e) => anyhow::bail!(
-                "the bundle {digest} runs {binary} at version {version}, which is not available here: {e:#}"
-            ),
+            iac: resolved.iac.clone(),
         }
     }
 
     /// The request that runs `bundle`, its files materialised into this
     /// run's `stack` directory, each asset bundle it names pulled by digest
     /// into a directory of this run (`assets/<svc>`), which the stack gets
-    /// as `assets{svc}`: the bundle names only digests.
-    async fn request(&self, bundle: &Bundle) -> anyhow::Result<ApplyRequest> {
+    /// as `assets{svc}`: the bundle names only digests; `binary` is the
+    /// verified executable of the bundle's binary.
+    async fn request(&self, bundle: &Bundle, binary: &Path) -> anyhow::Result<ApplyRequest> {
         let mut inputs = bundle.inputs.clone();
         for (svc, asset) in &mut inputs.assets {
             let dest = self.work.join("assets").join(svc);
@@ -2892,7 +2939,7 @@ impl Run<'_> {
             *asset = dest.display().to_string();
         }
         Ok(ApplyRequest {
-            binary: bundle.iac.binary.clone(),
+            binary: binary.display().to_string(),
             dir: bundle.materialise(&self.work.join("stack"))?,
             inputs,
             env: bundle.env.clone(),
@@ -2903,11 +2950,15 @@ impl Run<'_> {
     /// fails: the bundle of what was `built` (written to the Store first), or
     /// with none the pending bundle a dead execution of this seq left, which
     /// needs nothing from GitHub.
-    async fn apply(&self, built: Option<(Built, Closures)>) -> anyhow::Result<StackOutput> {
+    async fn apply(
+        &self,
+        built: Option<(Built, Closures)>,
+        resolved: Resolved,
+    ) -> anyhow::Result<StackOutput> {
         let (store, name) = (&*self.c.store, self.name());
         let (digest, bundle, replay) = match built {
             Some((built, files)) => {
-                let bundle = self.bundle(built, files).await?;
+                let bundle = self.bundle(built, files, &resolved);
                 let (digest, inc) = (bundle.digest(), self.inc());
                 let (record, me) = (sweep::bundle_key(&inc, &digest), self.me());
                 // Held before the journal names it. One absent, or taken by
@@ -2930,7 +2981,6 @@ impl Run<'_> {
             None => {
                 let pending = self.journal.pending.as_ref().expect("a replay's pending");
                 let bundle = bundles::read(store, &self.inc(), &pending.bundle)?;
-                self.binary(&pending.bundle, &bundle).await?;
                 // Each asset it pins held, bound to no entry, and found in the
                 // registry: one gone cannot be built again here.
                 for (svc, asset) in &bundle.inputs.assets {
@@ -2944,7 +2994,7 @@ impl Run<'_> {
                 (pending.bundle.clone(), bundle, true)
             }
         };
-        let request = self.request(&bundle).await?;
+        let request = self.request(&bundle, &resolved.path).await?;
         self.event(What::ApplyBundle {
             bundle: digest.clone(),
             replay,
@@ -3145,7 +3195,9 @@ impl Run<'_> {
         // and a destroy would fail the same way.
         // The executable of the last bundle visited: what its destroy left is
         // read with it, so an older bundle's executable is needed only while
-        // the state still holds resources.
+        // the state still holds resources. A staging with no bundle never
+        // ran an apply (each is referenced before it runs), so it has no
+        // state: nothing is resolved or run for it.
         let mut binary: Option<String> = None;
         let (mut output, mut attempt, mut kept) = (None, None, None);
         for digest in journal.bundles.iter().rev() {
@@ -3155,13 +3207,16 @@ impl Run<'_> {
                 break;
             }
             let bundle = bundles::read(store, &self.inc(), digest)?;
-            let b = self.binary(digest, &bundle).await?.to_owned();
+            // A failure to recover the binary is the step `iac`'s.
+            let resolved = self.step("iac", None, self.exact(digest, &bundle));
+            let resolved = resolved.await.map_err(AtStep)?;
+            let b = resolved.path.display().to_string();
             let empty = binary.is_none() && iac.state(name, &b).await?.is_empty();
             binary = Some(b);
             if empty {
                 break;
             }
-            let request = self.request(&bundle).await?;
+            let request = self.request(&bundle, &resolved.path).await?;
             self.event(What::DestroyBundle {
                 bundle: digest.clone(),
             })?;
@@ -3183,8 +3238,10 @@ impl Run<'_> {
                 .transpose()?;
         }
         let mut remains = Vec::new();
-        let binary = binary.unwrap_or_else(|| self.configured_binary());
-        let state = iac.state(name, &binary).await?;
+        let state = match &binary {
+            Some(binary) => iac.state(name, binary).await?,
+            None => Vec::new(),
+        };
         if !state.is_empty() {
             remains.push(format!("in the IaC state: {}", state.join(", ")));
         }

@@ -349,7 +349,7 @@ async fn a_service_module_and_a_remote_module_call_remote_modules_too() {
         ..bundle
     };
     let request = ApplyRequest {
-        binary: "tofu".into(),
+        binary: h.shipped().display().to_string(),
         dir: bare.materialise(dir.path()).unwrap(),
         inputs: bare.inputs.clone(),
         env: bare.env.clone(),

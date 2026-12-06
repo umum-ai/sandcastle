@@ -60,12 +60,14 @@ pub struct File {
     pub bytes: Vec<u8>,
 }
 
-/// The IaC executable an apply ran: its name as configured then, and the
-/// version it reported. A destroy or a replay runs only that one.
+/// The IaC executable an apply ran: its name (`tofu`), its version and the
+/// SHA-256 of the executable ([`crate::binaries`]). A destroy or a replay
+/// runs only an executable of that checksum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IacBinary {
     pub binary: String,
     pub version: String,
+    pub checksum: String,
 }
 
 impl Bundle {
@@ -371,7 +373,7 @@ pub fn read(store: &dyn Store, inc: &str, digest: &str) -> anyhow::Result<Bundle
     Ok(serde_json::from_slice(&record.value).map_err(|e| StoreError::Io(format!("{key}: {e}")))?)
 }
 
-pub(crate) mod hex {
+pub mod hex {
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn encode(bytes: &[u8]) -> String {
@@ -428,6 +430,7 @@ mod tests {
             iac: IacBinary {
                 binary: "tofu".into(),
                 version: "1.13.0".into(),
+                checksum: "0".repeat(64),
             },
         };
         let module = bundle.materialise(&dir.join("out")).unwrap();
@@ -496,6 +499,7 @@ mod tests {
             iac: IacBinary {
                 binary: "tofu".into(),
                 version: "1.13.11".into(),
+                checksum: "0".repeat(64),
             },
         };
         let dir = tempfile_dir();

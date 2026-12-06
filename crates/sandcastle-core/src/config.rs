@@ -7,8 +7,9 @@
 //! The settings hold what the instance needs to run: `cloud` (the adapter,
 //! and for the local one its instance, data directory, registry and
 //! registry container), `public_url`, `github`, `clients`,
-//! `allow_http_client_ids` and `control` (the control repository and the
-//! config file's path in it). The approvers stay in `SANDCASTLE_APPROVERS`.
+//! `allow_http_client_ids`, `control` (the control repository and the
+//! config file's path in it) and `iac_releases` (where IaC binaries are
+//! downloaded from). The approvers stay in `SANDCASTLE_APPROVERS`.
 //! The config holds `allow`, `limits`, `repos`, `env`, `iac`, `stack` and
 //! `services`.
 
@@ -42,6 +43,15 @@ pub struct Settings {
     pub allow_http_client_ids: bool,
     /// Where the config is: the control repository and the file's path in it.
     pub control: Control,
+    /// The release source IaC binaries are downloaded from
+    /// (`<source>/v<version>/<file>`, as OpenTofu's GitHub releases lay them
+    /// out); unset: [`crate::binaries::OFFICIAL`].
+    #[serde(default = "official_releases")]
+    pub iac_releases: String,
+}
+
+fn official_releases() -> String {
+    crate::binaries::OFFICIAL.into()
 }
 
 /// The control repository (`owner/name`) and the path of the config file in
@@ -284,8 +294,40 @@ pub struct LocalCloud {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Iac {
+    /// `tofu` or `terraform`.
     pub binary: String,
+    /// A release's version ([`release_version`]); a YAML number (`1.12`)
+    /// is read as its text, to be named as a problem.
+    #[serde(deserialize_with = "scalar")]
     pub version: String,
+}
+
+fn scalar<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    match serde_yaml::Value::deserialize(d)? {
+        serde_yaml::Value::String(s) => Ok(s),
+        serde_yaml::Value::Number(n) => Ok(n.to_string()),
+        _ => Err(serde::de::Error::custom(
+            "expected a version such as 1.12.0",
+        )),
+    }
+}
+
+/// Whether `version` is of a release's form: `MAJOR.MINOR.PATCH`, optionally
+/// followed by `-` and a pre-release of letters, digits and dots
+/// (`1.12.0`, `1.10.0-rc1`), with no `v` before it.
+pub fn release_version(version: &str) -> bool {
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let numbers: Vec<_> = core.split('.').collect();
+    numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && pre.is_none_or(|p| {
+            !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+        })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -429,6 +471,18 @@ impl Config {
     pub fn parse(text: &str) -> Result<(Self, Vec<String>), serde_yaml::Error> {
         let config: Self = serde_yaml::from_str(text)?;
         let mut problems = Vec::new();
+        if let Some(Iac { binary, version }) = &config.iac {
+            if !matches!(binary.as_str(), "tofu" | "terraform") {
+                problems.push(format!(
+                    "iac.binary: {binary:?} is not an IaC binary Sandcastle runs: tofu or terraform"
+                ));
+            }
+            if !release_version(version) {
+                problems.push(format!(
+                    "iac.version: {version:?} is not a release's version: MAJOR.MINOR.PATCH, optionally -<pre-release> (1.12.0, 1.10.0-rc1), without a v"
+                ));
+            }
+        }
         for (svc, service) in &config.services {
             let build = &service.build;
             if build.output == Output::Assets && build.target.is_none() {
@@ -597,6 +651,40 @@ mod tests {
             "18446744073709551615s1s",
         ] {
             assert!(parse_duration(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn iac_names_tofu_or_terraform_at_a_release_version() {
+        let with = |iac: &str| Config::parse(&format!("{MINIMAL}iac: {iac}\n")).unwrap().1;
+        for good in [
+            "{binary: tofu, version: 1.12.0}",
+            "{binary: tofu, version: 1.10.0-rc1}",
+            "{binary: terraform, version: 1.14.3}",
+        ] {
+            assert_eq!(with(good), Vec::<String>::new(), "{good}");
+        }
+        let problems = with("{binary: kubectl, version: 1.12.0}");
+        assert_eq!(problems.len(), 1);
+        assert!(
+            problems[0].starts_with("iac.binary: \"kubectl\""),
+            "{problems:?}"
+        );
+        for bad in [
+            "latest",
+            "v1.12.0",
+            "1.12",
+            "1.12.0-",
+            "1.12.0-rc_1",
+            "1..0",
+            "1.2.3.4",
+        ] {
+            let problems = with(&format!("{{binary: tofu, version: {bad}}}"));
+            assert_eq!(problems.len(), 1, "{bad}");
+            assert!(
+                problems[0].starts_with(&format!("iac.version: \"{bad}\"")),
+                "{problems:?}"
+            );
         }
     }
 }

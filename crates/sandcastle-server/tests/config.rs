@@ -791,3 +791,87 @@ async fn mcp_has_no_config_tool() {
     assert!(!names.is_empty());
     assert!(names.iter().all(|n| !n.contains("config")), "{names:?}");
 }
+
+/// The config's `iac` is checked offline: a binary other than `tofu` or
+/// `terraform`, or a version not of a release's form, is a problem of the
+/// pending config that its approval is refused for; the accepted forms
+/// approve.
+#[tokio::test]
+async fn an_iac_of_another_binary_or_no_releases_version_is_a_pending_problem() {
+    let h = Harness::new();
+    let iac = |iac: &str| changed("stack: {repo", &format!("iac: {iac}\nstack: {{repo"));
+    for (bad, problem) in [
+        (
+            "{binary: kubectl, version: 1.12.0}",
+            "iac.binary: \"kubectl\"",
+        ),
+        ("{binary: tofu, version: latest}", "iac.version: \"latest\""),
+        (
+            "{binary: tofu, version: v1.12.0}",
+            "iac.version: \"v1.12.0\"",
+        ),
+        ("{binary: tofu, version: 1.12}", "iac.version: \"1.12\""),
+    ] {
+        let text = iac(bad);
+        push_config(&h.github, &h.settings, &text);
+        pass(&h.ops).await;
+        let pending = configs(&h.router).await["pending"].clone();
+        let problems = pending["problems"].as_array().unwrap();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].as_str().unwrap().starts_with(problem),
+            "{problems:?}"
+        );
+        let id = config_id(text.as_bytes());
+        let message = approve(&h.router, &id).await.error(422, "config_problems");
+        assert!(message.contains(problem), "{message}");
+    }
+    for good in [
+        "{binary: tofu, version: 1.12.0}",
+        "{binary: tofu, version: 1.10.0-rc1}",
+        "{binary: terraform, version: 1.14.3}",
+    ] {
+        let text = iac(good);
+        push_config(&h.github, &h.settings, &text);
+        pass(&h.ops).await;
+        assert_eq!(configs(&h.router).await["pending"]["problems"], json!([]));
+        approve(&h.router, &config_id(text.as_bytes())).await.ok();
+    }
+}
+
+/// A config naming another `tofu` version, approved over REST, binds the
+/// next execution of the same `serve` and Converge with no restart: it
+/// downloads that version.
+#[tokio::test]
+async fn an_approved_iac_applies_to_the_next_execution_without_a_restart() {
+    let h = Harness::new();
+    h.ready("before", json!({})).await;
+    let source = h.settings.iac_releases.clone();
+    let url = h
+        .releases
+        .publish(&source, "1.12.0", &common::exe("1.12.0", "release"), None);
+    let text = changed(
+        "stack: {repo",
+        "iac: {binary: tofu, version: 1.12.0}\nstack: {repo",
+    );
+    push_config(&h.github, &h.settings, &text);
+    pass(&h.ops).await;
+    approve(&h.router, &config_id(text.as_bytes())).await.ok();
+    create(&h.router, &TOKEN, "after", json!({})).await.ok();
+    let result = h.run("after", 1).await;
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    let logs = h.logs("after", 1).await.unwrap();
+    let downloaded: Vec<_> = logs["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["event"] == "iac_downloaded")
+        .collect();
+    assert_eq!(downloaded.len(), 1, "{logs}");
+    assert_eq!(
+        (&downloaded[0]["version"], &downloaded[0]["url"]),
+        (&json!("1.12.0"), &json!(url))
+    );
+    let logs = h.logs("before", 1).await.unwrap();
+    assert!(!logs.to_string().contains("iac_downloaded"));
+}

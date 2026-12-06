@@ -103,6 +103,22 @@ pub enum What {
     ApplyBundle { bundle: String, replay: bool },
     /// The destroy runs from the bundle `bundle`.
     DestroyBundle { bundle: String },
+    /// The IaC binary was downloaded from `url` (the release source's
+    /// archive), whose SHA-256 its release publishes as `checksum`; the
+    /// archive matched it ([`crate::binaries`]).
+    IacDownloaded {
+        binary: String,
+        version: String,
+        url: String,
+        checksum: String,
+    },
+    /// The IaC binary kept in the instance's data was reused: its
+    /// executable's SHA-256 is `checksum`, as verified before this run.
+    IacReused {
+        binary: String,
+        version: String,
+        checksum: String,
+    },
     /// The stack content of this seq is untrusted (PRD §11.1): nothing was
     /// built or applied, and the seq waits for an approver to approve the
     /// manifest `id`, its components named.

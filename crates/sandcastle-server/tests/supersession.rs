@@ -140,7 +140,7 @@ async fn a_newer_command_during_an_apply_or_a_migration_is_seen_only_after_that_
         // the newest converged from the top
         assert_eq!(
             started(&h, "demo", 2).await,
-            ["resolve", "build", "apply", "migrate", "probe"]
+            ["resolve", "build", "iac", "apply", "migrate", "probe"]
         );
         let runs = if step == "apply" { 0 } else { 1 };
         assert_eq!(h.jobs.jobs().len(), runs + 1, "{step}");
@@ -361,7 +361,7 @@ async fn a_create_during_a_down_ends_ready_with_a_fresh_expiry_and_expires_once_
         assert_eq!(h.executor.starts().len(), 2);
         superseded(&h, "demo", 2).await;
         // the down ran its destroy whole, and never wrote destroyed
-        assert_eq!(started(&h, "demo", 2).await, ["destroy"]);
+        assert_eq!(started(&h, "demo", 2).await, ["destroy", "iac"]);
         assert_eq!(h.docker.labelled("demo", "test").len(), 3);
 
         // the update's create arms expiry again: exactly one down at its expires_at

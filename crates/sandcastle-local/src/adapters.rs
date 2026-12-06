@@ -8,7 +8,7 @@ use sandcastle_core::{
     config::Output,
     process::{Cmd, Launcher},
     providers::{
-        Attempt, BuildRequest, Builder, Executor, Image, Images, JobRun, Jobs, Logged,
+        Attempt, BuildRequest, Builder, Executor, Fetch, Image, Images, JobRun, Jobs, Logged,
         ProbeResponse, Prober, Remnants, StateBackend, StateLock,
     },
 };
@@ -438,6 +438,35 @@ impl Prober for HttpProber {
         let body = response.text().await?;
         Ok(ProbeResponse { status, body })
     }
+}
+
+/// GETs a URL of the IaC release source, following redirects (GitHub's
+/// release assets redirect to their storage); a status other than success
+/// is an error naming it. No timer of its own: the core bounds each fetch on
+/// the injected clock.
+pub struct HttpFetch(reqwest::Client);
+
+impl HttpFetch {
+    pub fn new() -> anyhow::Result<Self> {
+        Ok(Self(reqwest::Client::builder().build()?))
+    }
+}
+
+#[async_trait]
+impl Fetch for HttpFetch {
+    async fn get(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+        let response = self.0.get(url).send().await?.error_for_status()?;
+        Ok(response.bytes().await?.to_vec())
+    }
+}
+
+/// The executable `name` the instance finds: the first file of that name in
+/// a directory of `PATH`, as a launcher finds it.
+pub fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|file| file.is_file())
 }
 
 #[cfg(test)]
