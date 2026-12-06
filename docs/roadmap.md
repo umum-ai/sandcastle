@@ -121,13 +121,19 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     validation following the binary's files; a private provider cache per
     Terraform execution; deployed, updated, destroyed and expired on the
     stand — passed QA (19/19), issue #72.
+28. Ambiguous outcomes, the foreign lock part: an unknown writer's lock
+    ends the seq in `needs_attention` (`attention.lock`), cleared by an
+    approver's `unlock`, update or destroy; never expired, keeps its slot —
+    passed QA (16/16; the older stand walks only partly re-run), issue #73.
+    Resources outside the state left out: milestone 29; the double-crash
+    gap: milestone 30.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog and budgets go
   unexercised, and a failing test binary hides the ones after it); the
-  architect runs it at merge (after 27: 606 tests, 85 s with a partial
+  architect runs it at merge (after 28: 628 tests, 85 s with a partial
   rebuild, budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
@@ -158,14 +164,20 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of [REST's one table](rest.md#errors). A refusal carries no request
-  id. No surface takes a basis yet (29).
+  id. No surface takes a basis yet (31).
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
-- A double crash (launcher and child before either records the child) can
-  reuse a start number and escape the three-start count: milestone 28.
+- A double crash (launcher and child before either records the child) still
+  counts the start, so a seq whose starts keep dying this way ends `failed`
+  after three: milestone 30. To settle there: the counting boundary against
+  the rule that a start counts when launched (a launcher dying between its
+  intent record and the spawn leaves the same trace); `FakeExecutor`
+  records the key inside `start`, so its acceptance test passes with the
+  defect present: `LocalExecutor` must be exercised with a controlled
+  `Launcher`.
 - A local build dies with its execution; recovery rebuilds it.
 - Trust (§11.1) covers the stack's local module closure, and a bundle holds
   only its files (21), and remote modules pinned to a commit of a
@@ -184,9 +196,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   stand only its fake GitHub can change what the stack is
   (`SANDCASTLE_STACK_CHANGE`). No revocation of trust, and a trust record
   is never removed. `diff_url` links the component's content at its
-  commit, not a diff against approved content (29). Approvals only over
-  REST and the CLI (by comment: 29). The trust records share the Store with
-  everything else; the app-only trust area is 31.
+  commit, not a diff against approved content (31). Approvals only over
+  REST and the CLI (by comment: 31). The trust records share the Store with
+  everything else; the app-only trust area is 33.
 - Trust (20), agents' choices, confirmed by the owner (2026-12-06): the component's digest is
   SHA-256 over JSON of its role and its files' paths (relative to the
   entry directory) and contents, not their exec bits; the approval id is
@@ -299,7 +311,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   The CLI's `https` to an instance is unexercised (tests and the stand use
   plain `http` on loopback). When GitHub fails during the browser login,
   `login` fails as it should but the browser's loopback page gets an empty
-  answer: fix with GitHub (29). Agents' choices, open to the
+  answer: fix with GitHub (31). Agents' choices, open to the
   owner: loopback is
   an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
   the CLI uses no proxy; a stored token with a refresh token is renewed 60 s
@@ -414,8 +426,11 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   seq, launched as `unlock <lock> by <login>`; a new command supersedes a seq
   in `needs_attention` (as one waiting for approval); the events
   `needs_attention`, `unlocked` and `lock_released`; the fault points
-  `after-lock`, `mid-destroy` and `after-unlock`. Left for later parts of
-  28: a labelled resource outside the state, and the double-crash gap.
+  `after-lock`, `mid-destroy` and `after-unlock`. A non-approver's refusal is decided from the journal before
+  any ref is resolved, so after a lock removed by hand it still names the
+  recorded lock (its wording repaired in 29). QA of 28 did not re-run the
+  walks of other IaC versions, remote modules, the config, the link
+  password, GitHub down and validate: re-run in 29.
 - IaC binaries (26), seen by QA: a `tofu` first on `PATH` that is a shim
   (mise's) has the shim's checksum recorded and run on replay, so the
   version it resolves to then is the shim's, not the bundle's; the stand's
@@ -424,7 +439,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   already there on a used one).
 - The config (25), seen by QA: approving the current id again, or an empty
   id, answers with a confusing message: repair with approvals by comment
-  (29). Neither config history, rollback, a diff against the current config
+  (31). Neither config history, rollback, a diff against the current config
   nor a revocation of an approval exists.
 - Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
@@ -435,18 +450,20 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06: about six milestones (28 to 33), more if some split.
+Forecast on 2026-12-06 (after 28): about seven milestones (29 to 35), more if
+some split.
 
-28. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
-29. GitHub App: comments (approvals by comment too), mirroring, basis
+29. Ambiguous outcomes: labelled resources outside the IaC state.
+30. Ambiguous outcomes: the double-crash gap of the three-start count.
+31. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links
     against approved content; real GitHub over TLS; the login page on a
     GitHub failure; a pending config announced and approved by comment.
-30. MCP skills extension and the two skills.
-31. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
+32. MCP skills extension and the two skills.
+33. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
     `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
     remote build ending after its staging's removal must leave nothing
     behind.
-32. Long-lived infrastructure roots (§14).
-33. Release pipeline, documentation complete, the first `v*` release and
+34. Long-lived infrastructure roots (§14).
+35. Release pipeline, documentation complete, the first `v*` release and
     scenario 6. Open: the owner's go-ahead for the tag.
