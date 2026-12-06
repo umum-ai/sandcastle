@@ -978,4 +978,22 @@ async fn a_change_to_a_leaf_module_waits_naming_every_directory_of_the_closure()
             ],
         }])
     );
+    // the approver's `approve` restarts the same seq, which goes on to ready
+    let id = status["approval"]["id"].as_str().unwrap().to_owned();
+    let dir = tempfile::tempdir().unwrap();
+    let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
+    let login = ["login", "--github-token"];
+    let out = s
+        .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
+        .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let approved = s.cli_with(&as_approver, "", &["approve", &id]).await.yaml();
+    assert_eq!(approved["components"], status["approval"]["components"]);
+    assert_eq!(approved["restarted"], json!([{"name": "demo", "seq": 1}]));
+    s.h.run("demo", 1).await;
+    let ready = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(
+        (&ready["seq"], &ready["status"]),
+        (&json!(1), &json!("ready"))
+    );
 }

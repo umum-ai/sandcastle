@@ -151,11 +151,15 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   approval id presented again once nothing waits on it is refused as
   stale; the stand's lock file pins the Docker provider at 3.9.0.
 - The closure (21), agents' choices, open to the owner: the calls are read
-  with the `hcl-rs` crate (HCL) and `serde_json` (JSON, every object or
-  array form); a `.tf` is shadowed by a `.tofu` and a `.tf.json` by a
-  `.tofu.json` of the same name only, and test files shadow nothing; a
-  `source` holding `${` or `%{` is refused in HCL too, even escaped
-  (`$${`); a local source is one starting `./` or `../`, anything else is
+  with the `hcl-rs` crate (HCL) and `serde_json` into a value that keeps
+  a repeated member (JSON, every object or array form); the files read
+  are those OpenTofu 1.13's `dirFiles` selects (hidden files and editors'
+  backups ignored; a `.tf…` file skipped beside its `.tofu…` form, test
+  files too; an override known by its name without the extension); a
+  `source` given twice in one block is refused; a `source` holding `${`
+  or `%{` is refused in HCL too, even escaped (`$${`); a local source is
+  one starting `./` or `../` once each `\` is read as `/` (OpenTofu's
+  normalization; the edge keeps the source as written), anything else is
   remote; a directory reached through a symbolic link is refused as naming
   no directory of the repository; the digest is SHA-256 over JSON of the
   role, the files (repository paths, contents as hex) and the sorted,

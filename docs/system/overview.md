@@ -28,18 +28,21 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   `../…`, resolved against the calling directory) names in the entry
   directory and, transitively, in the directories so reached. The calls
   are read from the OpenTofu files directly in each such directory
-  (`*.tf`, `*.tofu` as HCL, `*.tf.json`, `*.tofu.json` as JSON; a `.tf`
-  or `.tf.json` file with a `.tofu` or `.tofu.json` file of the same name
-  is not read, as OpenTofu skips it) and, for the entry directory, from
-  the test files `tofu init` reads (`*.tftest.hcl`, `*.tofutest.hcl` and
-  their `.json` forms, in it and in its `tests/`), where a `module` block
-  inside a `run` block is a call too. A JSON file is read in every form
-  HCL's JSON syntax allows (an object or an array at each level); a form
-  the reader does not recognise is refused, never skipped. Each `module`
+  (`*.tf`, `*.tofu` as HCL, `*.tf.json`, `*.tofu.json` as JSON) and, for
+  the entry directory, from the test files `tofu init` reads
+  (`*.tftest.hcl`, `*.tofutest.hcl` and their `.json` forms, in it and in
+  its `tests/`), where a `module` block inside a `run` block is a call
+  too: the files OpenTofu reads, no other (a `.tf…` file with the
+  `.tofu…` file of the same name, a hidden file or an editor's backup is
+  not read, as OpenTofu skips it). A local source's `\` is read as `/`,
+  as OpenTofu reads it. A JSON file is read in every form HCL's JSON
+  syntax allows (an object or an array at each level, a block type
+  repeated in an object declaring the blocks of each); a form the reader
+  does not recognise is refused, never skipped. Each `module`
   block with a `source` is an edge; a block in an override file
-  (`override.*`, `*_override.*`) may lack `source`, inheriting it, and
-  one with a `source` is an edge as well (both sources stay in the
-  closure). The
+  (`override.*`, `*_override.*`, the name without its extension) may
+  lack `source`, inheriting it, and one with a `source` is an edge as
+  well (both sources stay in the closure). The
   component's files are every regular file under each of its directories
   (the entry directory's provider lock file included). Its digest is
   SHA-256 over the role, each file's path in the repository and contents,

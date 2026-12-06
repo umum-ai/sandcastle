@@ -176,8 +176,9 @@ async fn what_is_outside_the_closure_leaves_it_trusted_and_a_calls_source_counts
         ("# shadows calls.tf\n".into(), false),
     );
     shadowed.insert("shadowed/main.tf".into(), ("# one\n".into(), false));
-    let over = "module \"app\" {\n  version = \"1.0.0\"\n}\n";
-    shadowed.insert("stack/app_override.tf".into(), (over.into(), false));
+    // (a dotted name: OpenTofu strips the whole extension, then `_override`)
+    let over = "module \"app\" {\n  count = 1\n}\n";
+    shadowed.insert("stack/team.prod_override.tf".into(), (over.into(), false));
     let trusted = commit(&h, "infra-shadowed", shadowed.clone());
     h.trust_stack(&trusted);
     let result = converge(&h, "demo").await;
