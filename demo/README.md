@@ -1344,8 +1344,9 @@ as printed, then starts a labelled container by hand and removes it by hand.
 It runs with the helpers of [the foreign lock's walk](#a-foreign-lock-on-the-stand)
 (`cli`, `acli`, `state`, `ready`, `page`, `auth`, `mcp`) on a stand as
 `stack-up` leaves it (`limits.ttl` 2m, `limits.stagings` 3) with no other
-staging live, and needs `jq`; the seqs shown are those of a staging `demo`
-destroyed or never created. The stand's config names no IaC binary, so the
+staging live, and needs `jq`. It names seqs 1 to 10 of `demo`, so `demo`
+must never have been created on the stand (a fresh `stack-up`): a destroyed
+staging's seqs go on from its last. The stand's config names no IaC binary, so the
 staging's binary is the shipped `tofu`, the first on `serve`'s `PATH`.
 
 ```sh
@@ -1376,7 +1377,7 @@ mcp wait_staging '{"name": "demo", "seq": 2}'          # at once, the same
 mcp list_stagings '{}'                     # the same entry
 "$cli" logs demo --seq 2                   # …, needs_attention with the same resources, finished
 page demo web                              # still web from main: nothing was applied
-import 0                                   # TF_IN_AUTOMATION=1 TF_PLUGIN_CACHE_DIR=… TF_VAR_…=… <tofu> '-chdir=<data>/work/demo/2/<attempt>/stack/stack' init -input=false && … import -input=false '-state=<data>/state/demo.tfstate' -var name=demo -var 'images={…}' … '<address>' <id>
+import 0                                   # env TF_IN_AUTOMATION=1 TF_PLUGIN_CACHE_DIR=… TF_VAR_…=… <tofu> '-chdir=<data>/work/demo/2/<attempt>/stack/stack' init -input=false && … import -input=false '-state=<data>/state/demo.tfstate' -var name=demo -var 'images={…}' … '<address>' <id>
 ls -d "$(import 0 | grep -o "chdir=[^' ]*" | head -1 | cut -d= -f2)"   # the directory it names is there
 
 # 3. expiry passes leave it, and it keeps its slot of limits.stagings

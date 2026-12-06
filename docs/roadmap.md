@@ -434,16 +434,19 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - Resources outside the state (29), agents' choices, open to the owner: the
   check runs under the apply's lock within the step `apply` (its start and
   end events come before `needs_attention`), after the bundle's assets are
-  pulled and before `apply_bundle`, so a new apply's bundle it stops is
-  stored but not referenced by the journal; the containers are listed with
+  pulled and before `apply_bundle`; a new apply's bundle it stops is
+  stored and referenced by the journal (no pending), as a failed apply's
+  is, so an approver's destroy runs from it once a container is imported
+  with its command, a first create's included; the containers are listed with
   `docker ps --all --no-trunc --format '{{.ID}} {{.Names}}'`; a state file
   that is not JSON of format version 4 fails the step `apply`; `message`
   and `resources` appear only with `outside_state`; the import command is
   `init -input=false && import -input=false -state=… -var … '<address>'
-  <id>`, each half preceded by the whole environment the apply's runs get
-  (`TF_IN_AUTOMATION=1` and the plugin cache too), a word left bare only
-  when it holds nothing but `A-Za-z0-9_./=:,@%+-` (else single-quoted), a
-  variable's name never quoted; a Terraform execution's own cache directory
+  <id>`, each half run by `env` with the whole environment the apply's
+  runs get (`TF_IN_AUTOMATION=1` and the plugin cache too) as `NAME=value`
+  operands, so a name no shell assigns (`TF_VAR_external-port`) passes, a
+  word left bare only when it holds nothing but `A-Za-z0-9_./=:,@%+-`
+  (else single-quoted); a Terraform execution's own cache directory
   is made at the check, so the command finds it; a non-approver's refusal
   names each container by name and id; the recovery test stops at the
   existing `mid-apply`, the IaC double's `unrecorded` making the apply wait

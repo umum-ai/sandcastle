@@ -822,3 +822,26 @@ async fn an_approver_s_destroy_removes_what_the_state_holds_and_fails_naming_the
     assert!(error.message.contains(WEB), "{}", error.message);
     assert_eq!(h.docker.labelled("demo", "test"), [WEB]);
 }
+
+#[tokio::test]
+async fn an_approver_s_destroy_after_a_blocked_create_removes_the_imported_container_and_names_the_stray()
+ {
+    let h = Harness::new();
+    h.docker.create("imported", "demo", "test");
+    h.docker.create("stray", "demo", "test");
+    h.create("demo", json!({})).await.unwrap();
+    assert_eq!(h.run("demo", 1).await.status, Status::NeedsAttention);
+    // one imported with its command: the state holds it
+    let id = h.docker.id_of("imported");
+    h.iac
+        .write_state("demo", &[("docker_container.imported".into(), id)])
+        .unwrap();
+    let (status, handle) = rest(&h, APPROVER, "DELETE", "/stagings/demo", None).await;
+    assert_eq!((status, &handle["seq"]), (200, &json!(2)), "{handle}");
+    let result = h.run("demo", 2).await;
+    assert_eq!(result.status, Status::Failed);
+    let error = result.error.unwrap();
+    assert!(error.message.contains("stray"), "{}", error.message);
+    assert!(!error.message.contains("imported"), "{}", error.message);
+    assert_eq!(h.docker.labelled("demo", "test"), ["stray"]);
+}

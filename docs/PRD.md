@@ -501,9 +501,10 @@ running no command (none that prints sensitive values) and neither `init`
 nor `apply`. When one is not held, the seq ends in `needs_attention` with
 `attention.cause` `outside_state` (§6.6), nothing applied, and the lock
 taken for the apply released. Each container's `import` runs as printed on
-the instance's host in a POSIX shell once `<address>` is replaced: the
-environment the apply gets (the config's `env` and the provider cache
-setting) as quoted assignments, then the bundle's kept IaC executable runs
+the instance's host in a POSIX shell once `<address>` is replaced: `env`
+with the environment the apply gets (the config's `env` and the provider
+cache setting) as quoted operands, so a name such as `TF_VAR_external-port`
+that no shell assigns is passed too, then the bundle's kept IaC executable runs
 `init` and then `import` with the apply's directory (which stays while the
 seq is the staging's latest), `-state` and `-var` inputs, the placeholder
 `<address>` and the container id as the import id, every word quoted.

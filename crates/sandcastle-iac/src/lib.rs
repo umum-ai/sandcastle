@@ -71,8 +71,8 @@ impl Tofu {
 
     /// The command that imports the container `id` at `<address>` into the
     /// staging's state as the apply of `request` would run, for a POSIX
-    /// shell: `init`, then `import`, each with the apply's environment as
-    /// assignments before it, every word quoted.
+    /// shell: `init`, then `import`, each run by `env` with the apply's
+    /// environment, every word quoted.
     pub fn import_command(&self, request: &ApplyRequest, id: &str) -> String {
         let state = format!("-state={}", self.state_file(&request.inputs.name).display());
         let init = self.cmd(request, &["init", "-input=false"]);
@@ -81,10 +81,14 @@ impl Tofu {
             .args(vars(&request.inputs))
             .args([ADDRESS, id]);
         let line = |cmd: &Cmd| {
-            let env = cmd.env.iter().map(|(k, v)| format!("{k}={}", quote(v)));
+            // Operands of `env`, not shell assignments: a name the process
+            // environment takes, such as `TF_VAR_external-port`, is no
+            // assignment to a shell.
+            let env = cmd.env.iter().map(|(k, v)| format!("{k}={v}"));
             let program = std::iter::once(cmd.program.display().to_string());
-            let words = program.chain(cmd.args.iter().cloned()).map(|w| quote(&w));
-            env.chain(words).collect::<Vec<_>>().join(" ")
+            let words = env.chain(program).chain(cmd.args.iter().cloned());
+            let words = std::iter::once("env".to_owned()).chain(words.map(|w| quote(&w)));
+            words.collect::<Vec<_>>().join(" ")
         };
         format!("{} && {}", line(&init), line(&import))
     }
@@ -763,6 +767,10 @@ mod tests {
         request
             .env
             .insert("TF_VAR_greeting".into(), "hello $USER; `x` \"y\"".into());
+        // a variable `external-port` of the stack: no name a shell assigns
+        request
+            .env
+            .insert("TF_VAR_external-port".into(), "8080".into());
         tofu.apply(&request).await.unwrap();
         let apply = launcher.0.lock().unwrap()[1].clone();
         let id = "c".repeat(64);
@@ -770,6 +778,8 @@ mod tests {
         let parts: Vec<&[String]> = words.split(|w| w == "&&").collect();
         assert_eq!(parts.len(), 2, "{words:?}");
         let split = |part: &[String]| {
+            assert_eq!(part[0], "env");
+            let part = &part[1..];
             let at = part.iter().position(|w| !w.contains('=')).unwrap();
             let env: BTreeMap<String, String> = part[..at]
                 .iter()

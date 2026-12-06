@@ -3264,6 +3264,13 @@ impl Run<'_> {
         if !labelled.is_empty() {
             let outside = self.c.iac.outside(&request, &labelled).await?;
             if !outside.is_empty() {
+                // Referenced, as for a failed apply: a container imported
+                // with its command is in the state this bundle's destroy runs.
+                update(store, name, |j| {
+                    if j.bundles.last() != Some(&digest) {
+                        j.bundles.push(digest.clone());
+                    }
+                })?;
                 return Ok(Err(outside));
             }
         }

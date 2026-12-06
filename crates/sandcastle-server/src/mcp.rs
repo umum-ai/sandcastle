@@ -160,7 +160,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The result block of the staging's latest seq, by name: status converging, ready, failed, destroyed, awaiting_approval (approval names what an approver must approve) or needs_attention (attention names what a human must inspect: for cause lock, the id and holder of the lock on the staging's IaC state; for cause outside_state, resources: each container labelled with the staging that its IaC state does not hold, with its name, full id and import, a command to run on the instance's host with <address> replaced by the stack's resource address of that container, and message saying so; only an approver clears it, by unlock over REST or the CLI, or by an update or destroy: the same command from anyone else is refused with approver_required)."
+        description = "The result block of the staging's latest seq, by name: status converging, ready, failed, destroyed, awaiting_approval (approval names what an approver must approve) or needs_attention (attention names what a human must inspect: for cause lock, the id and holder of the lock on the staging's IaC state; for cause outside_state, resources: each container labelled with the staging that its IaC state does not hold, with its name, full id and import, a command to run on the instance's host with <address> replaced by the stack's resource address of that container, and message saying so; only an approver clears it: by unlock over REST or the CLI for cause lock, or for either cause by an update or destroy; the same command from anyone else is refused with approver_required)."
     )]
     async fn get_staging(
         &self,
