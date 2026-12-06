@@ -38,7 +38,10 @@ session needs.
   Docker and those tools are all a machine needs.
 - `ci` (`./scripts/ci.sh`) is clean: `cargo fmt --check`, clippy with
   `-D warnings`, the tests. Its own result is the gate, not raw `cargo test`
-  or `cargo clippy`.
+  or `cargo clippy`: a change is checked by running the script itself.
+- A warning of a linter is fixed in the code, never silenced: an `allow`
+  stays only where no code could satisfy the lint, with its reason
+  (decision 14).
 - While you work, the tests run as `mise run test:unit -- <filter>` and
   `mise run test:acceptance -- <filter>`: they build what the gate builds.
   Any other selection (`cargo test -p`, other features, another profile) is
