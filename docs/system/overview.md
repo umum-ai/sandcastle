@@ -88,11 +88,7 @@ stagings.
 - **journal**: a staging's record in the Store of its seqs, its lease and the
   bundles it references ([architecture](../architecture.md#the-path-of-a-request)).
 - **`needs_attention`**: the status of a seq whose outcome Sandcastle cannot
-  settle by itself (PRD §10): a lock on the staging's IaC state held by
-  another writer than a dead execution of the staging, or resources labelled
-  with the staging that its state does not hold. The result block says what a
-  human must inspect; only an approver clears it (`unlock`, or a new update or
-  destroy), and expiry leaves it alone.
+  settle by itself; only an approver clears it (PRD §10).
 - **kept binary**: an IaC binary the instance downloaded and verified, kept
   for later executions ([bundles](../bundles.md)).
 - **lease**: the journal's record of the one execution a staging has at a
@@ -137,6 +133,5 @@ stagings.
   incarnation no longer references ([removal](../removal.md#the-sweeper)).
 - **trust record**: `trust/<digest>` in the Store: the component, its role, the
   approval and its approver ([trust](../trust.md#trust-records)).
-- **`unlock`**: an approver's act over REST or the CLI that releases the
-  lock named by its id on a staging in `needs_attention` and runs its
-  waiting seq again.
+- **`unlock`**: an approver's release of a lock on a staging's IaC state
+  ([rest](../rest.md)).
