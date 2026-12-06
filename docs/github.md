@@ -76,7 +76,12 @@ A `create` or `destroy` is admitted under the comment's id as its request
 id, with the surface `comment` and the issue as its basis (`receipts/<comment
 id>`, its command's `basis` the issue): a refusal at admission (the core's
 codes of [REST's table](rest.md#errors), `bound_elsewhere` among them) is
-its reply's whole answer, and nothing is admitted.
+its reply's whole answer, and nothing is admitted. A comment whose id is
+the request id of another command (sent over MCP, REST or the CLI with that
+id) is refused `request_id_reused`, as a retry with another command is,
+changing neither command. A `destroy` of a destroyed staging is answered
+with its `destroyed` block, as on the other surfaces, and the journal keeps
+that block for its reply (below) even once a create replaced it.
 
 A reply quotes the command (`> sandcastle list`), then the answer as a YAML
 block or the reason in a sentence, and ends with the line `<!--
@@ -122,7 +127,9 @@ the receipts' pass, and the reply's pass reads its answer. Either way the
 command is admitted once, under its comment's id.
 
 The reply of a `create` or `destroy` is posted at admission, showing its
-seq converging (or the refusal), then edited in place, the same comment and
+seq converging (or the refusal): the execution of a seq a comment admitted
+is launched only once that first body is recorded, so a fast execution never
+passes it. Then the reply is edited in place, the same comment and
 never a second one, by `serve`'s background pass as its seq moves on: each
 pass computes its body again from the seq's block and edits the comment
 when it changed, with no deadline of its own. A state that passed between
@@ -152,7 +159,8 @@ each reconciler pass of its loop (every `limits.expiry_interval`). Before
 posting an owed reply the pass lists the issue's comments: a comment by
 that bot account (by login; another bot's never counts) ending with the
 reply's marker line is recorded as the reply instead of
-posting another (a post whose answer was lost). An edit owed the same way
+posting another (a post whose answer was lost), and recorded before the
+pass edits it, so that an edit refused then stays owed on that comment. An edit owed the same way
 (refused, unanswered within 10 s, or `serve` stopped) is made by a later
 pass: before it, the pass reads the issue's comments, and a recorded reply
 comment that already shows the body (an edit GitHub applied whose answer

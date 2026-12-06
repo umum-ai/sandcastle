@@ -198,6 +198,11 @@ the comment's id as its request id, and its reply is edited as its seq moves on
 `failed`, `destroyed`, or `superseded` when a newer seq came before it ended),
 never edited again after (docs/github.md). A staging created over MCP or the CLI with a
 basis also mirrors its status to a comment on the basis.
+Built so far (milestone 32): `create`, `destroy`, `status` and `list` on
+issues, the issue the basis, a staging bound to it until destroyed. Planned:
+comments on PRs, `approve`, `approve-config`, `unlock` and `apply` by comment,
+`#<PR>` refs and composition from the basis, a basis given over MCP, REST or
+the CLI and the mirroring of its status (docs/roadmap.md).
 
 ### 6.6 Result block
 

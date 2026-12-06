@@ -518,7 +518,14 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   per owed edit) to settle an edit whose answer was lost. The journal keeps
   a commented seq's ended block in `kept` (and marks commented seqs in
   `commented`) until its reply took it. The receipts' `command` carries
-  `basis`, so the same request id with another basis is another command.
+  `basis`, so the same request id with another basis is another command:
+  a comment whose id another surface used is refused `request_id_reused`.
+  The execution of a seq admitted by comment is launched after its reply's
+  first body is recorded (not inside the admission), so the first reply
+  always shows `converging`; a destroy by comment of a destroyed staging
+  keeps that block in `kept` for its reply (one per seq: two such replies
+  of one seq share it). The walk of demo/README.md signs its repeated
+  delivery with `openssl dgst -hmac` and reads replies with `jq`.
 - Resources outside the state (29), seen by QA, open to the owner: the
   update after an import replaced the notice container (new id), and the
   recovery counts as done once it is ready with nothing outside the state;

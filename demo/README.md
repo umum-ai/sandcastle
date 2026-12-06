@@ -1513,25 +1513,219 @@ curl -sS "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"                   # the 
 
 ### Each criterion on the stand
 
-On a stand from `stack-up`, with `cli="$SANDCASTLE_CLI"` and comments posted
-on `demo/hello#1` unless said; "a reply" is one comment by
-`sandcastle-stand[bot]` on the issue's page within a second or two, quoting
-the command and ending with `<!-- sandcastle-reply: <comment id> -->`.
+The walk of commands by comment, `create` and `destroy` included, numbered
+by the criteria of milestone 32. It runs on a **freshly started** stand,
+started as `t3.json` starts it (`limits.ttl` 2m, `limits.expiry_interval`
+30s, `limits.stagings` 3), its config unchanged. Blocks 1–4 come first: they
+use the fresh stand's one approval wait (the stack and web's module); trust
+records are never removed, so no later create waits. No block uses
+`web=module-change` or `$SANDCASTLE_STACK_CHANGE`, which stay for the walks of
+the stack's trust above.
+
+A reply of a `create` or `destroy` is posted at admission, showing its seq
+`converging` (or the refusal), and then edited in place, the same comment,
+by `serve`'s pass (every `limits.expiry_interval`, 30s) as its seq moves on:
+it may skip a state that passed between two passes, and it ends at its seq's
+result as `get` shows it. Each block starts with its own create or update of
+the staging it uses, so that it fits the 2-minute TTL (but block 19, which
+waits for the expiry), and moves on by the states it observes, never by a
+fixed delay; `until_shows` gives up after 150s and says what it saw.
+
+```sh
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+unset SANDCASTLE_TOKEN
+cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"
+printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
+"$SANDCASTLE_APPROVER_LOGIN"
+log="$SANDCASTLE_DATA_DIR/logs/serve.log" glog="$SANDCASTLE_DATA_DIR/logs/github.log"
+writes() { curl -sS -d "refused=$1" "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"; }   # writes true|false: Sandcastle's comment writes refused, or allowed
+post() { "$SANDCASTLE_COMMENT" demo-agent "$1" "$2" | jq -r .id; }   # post <issue> <body>: demo-agent's comment on demo/hello#<issue>, its id
+comments() { curl -sS "$SANDCASTLE_GITHUB_URL/repos/demo/hello/issues/$1/comments?per_page=100" -H "Authorization: Bearer $SANDCASTLE_GITHUB_TOKEN"; }
+replies() { comments "$1" | jq -c --arg m "<!-- sandcastle-reply: $2 -->" '[.[] | select(.user.login == "sandcastle-stand[bot]" and (.body | endswith($m)))]'; }   # replies <issue> <comment id>: the bot's replies to it
+rid() { replies "$1" "$2" | jq -r 'if length == 1 then .[0].id else error("\(length) replies") end'; }   # the id of its one reply
+body() { replies "$1" "$2" | jq -r '.[0].body'; }   # the reply: the command quoted, then the YAML block or the refusal, then the marker
+field() { body "$1" "$2" | sed -n "s/^$3: //p" | head -1; }   # field <issue> <comment id> <key>: a top-level field of the reply's block
+until_replied() { until [ "$(replies "$1" "$2" | jq length)" = 1 ]; do sleep 1; done; }
+until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "the reply to $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; sleep 2; done; }
+id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }   # the approval id a staging waits on
+auth() { printf 'Authorization: Bearer %s' "$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"; }
+rest() { curl -sS "$SANDCASTLE_REST_URL$1" -H "$(auth)"; }
+mcp() {   # mcp <tool> <arguments JSON>: the answer of the tool, as demo-agent
+  curl -sS "$SANDCASTLE_MCP_URL" -H "$(auth)" -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' -H 'Mcp-Protocol-Version: 2026-07-28' \
+    -H 'Mcp-Method: tools/call' -H "Mcp-Name: $1" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'"$1"'","arguments":'"$2"',"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"walk","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
+}
+
+# 1. a create on demo/hello#1: exactly one reply, at admission, hello-1 (the default name) seq 1 under way
+c1=$(post 1 'sandcastle create')
+until_replied 1 "$c1"; r1=$(rid 1 "$c1")
+body 1 "$c1"        # > sandcastle create / ```yaml name: hello-1, seq: 1, status: converging, basis: demo/hello#1, … ``` / <!-- sandcastle-reply: $c1 -->
+
+# 2. the stack and web's module wait for approval: the same comment, edited
+until_shows 1 "$c1" awaiting_approval
+body 1 "$c1"        # approval: {id: <as "$cli" status hello-1 shows>, components: [{repo: demo/infra, path: stack, …}, {repo: demo/web, path: deploy, …}]}
+rid 1 "$c1"         # $r1: no second reply
+grep "issue_comment edited of comment $r1: 204" "$glog"   # the delivery of the bot's own edit: ignored
+
+# 3. writes off before the approval; approved over the CLI: get says ready, the reply still waits
+writes true                                       # {"refused":true}
+"$acli" approve "$(id hello-1)" && "$cli" wait hello-1   # status: ready
+field 1 "$c1" status                              # awaiting_approval
+seen=$(grep -c "the reply to comment $c1: PATCH .*/issues/comments/$r1: 503" "$log")
+until [ "$(grep -c "the reply to comment $c1: PATCH .*/issues/comments/$r1: 503" "$log")" -gt "$seen" ]; do sleep 2; done
+#   serve's log: the reply to comment <c1>: PATCH <github>/repos/demo/hello/issues/comments/<r1>: 503 Service Unavailable,
+#   the pass's edit of that reply to ready, refused; the reply still shows awaiting_approval
+writes false                                      # {"refused":false}
+until_shows 1 "$c1" ready
+rid 1 "$c1"                                       # $r1: the same comment, edited
+
+# 4. its end: the basis, the composition and the URLs, which answer
+body 1 "$c1"        # status: ready, basis: demo/hello#1, composition: {hello: {ref: main, sha: …}, web: …}, urls: {hello: …, web: …}
+curl -sS "$(body 1 "$c1" | sed -n 's/^  hello: \(http.*\)/\1/p')"   # hello's page answers
+
+# 5. the basis on every surface (an update from its issue first: the TTL starts again)
+c5=$(post 1 'sandcastle create'); until_shows 1 "$c5" ready
+"$cli" status hello-1 | grep '^basis'             # basis: demo/hello#1
+"$cli" wait hello-1 | grep '^basis'               # basis: demo/hello#1
+rest /stagings/hello-1 | jq .basis                # "demo/hello#1"
+rest "/stagings/hello-1/wait?seq=$(field 1 "$c5" seq)" | jq .basis   # "demo/hello#1"
+mcp get_staging '{"name": "hello-1"}' | grep -o 'basis[^,]*'        # basis…demo/hello#1
+mcp wait_staging '{"name": "hello-1", "seq": '"$(field 1 "$c5" seq)"'}' | grep -o 'basis[^,]*'   # basis…demo/hello#1
+s5=$(post 1 'sandcastle status hello-1'); until_replied 1 "$s5"
+field 1 "$s5" basis                               # demo/hello#1
+
+# 6. created over the CLI, REST or MCP: no basis
+"$cli" create plain && "$cli" wait plain          # status: ready
+"$cli" status plain | grep '^basis'               # basis: null
+rest /stagings/plain | jq .basis                  # null
+mcp get_staging '{"name": "plain"}' | grep -o 'basis[^,]*'          # basis…null
+
+# 7. an update from its issue: its own reply ends ready with the new composition, the basis kept
+c7=$(post 1 'sandcastle create hello-1 hello=feature'); until_shows 1 "$c7" ready
+body 1 "$c7"        # seq: <the next>, composition: {hello: {ref: feature, …}, …}, basis: demo/hello#1
+
+# 8. a create naming it from demo/hello#2: refused naming demo/hello#1, nothing changed
+before=$("$cli" status hello-1)
+c8=$(post 2 'sandcastle create hello-1'); until_replied 2 "$c8"
+body 2 "$c8"        # > sandcastle create hello-1 / staging hello-1 is bound to demo/hello#1 until it is destroyed: a comment on another issue cannot create or destroy it (`bound_elsewhere`)
+[ "$("$cli" status hello-1)" = "$before" ] && echo unchanged
+
+# 9. a destroy naming it from demo/hello#2: the same
+c9=$(post 2 'sandcastle destroy hello-1'); until_replied 2 "$c9"
+body 2 "$c9"        # … bound to demo/hello#1 … (`bound_elsewhere`)
+[ "$("$cli" status hello-1)" = "$before" ] && echo unchanged
+
+# 10. an update over the CLI (or REST) is admitted; the basis stays
+"$cli" create hello-1 hello=main && "$cli" wait hello-1   # status: ready
+"$cli" status hello-1 | grep '^basis'             # basis: demo/hello#1
+
+# 11. a bare destroy from its issue
+c11=$(post 1 'sandcastle destroy'); until_shows 1 "$c11" destroyed
+"$cli" status hello-1 | grep '^status'            # status: destroyed
+
+# 12. the name is free: a create of hello-1 from demo/hello#2
+c12=$(post 2 'sandcastle create hello-1'); until_shows 2 "$c12" ready
+field 2 "$c12" basis                              # demo/hello#2
+
+# 13. a destroy over the CLI (or REST) of a staging bound to an issue
+"$cli" destroy hello-1 && "$cli" wait hello-1     # status: destroyed
+
+# 14. a create by comment of a live staging without a basis: admitted, it stays unbound
+"$cli" create plain && "$cli" wait plain          # status: ready (an update over the CLI: the TTL starts again)
+c14=$(post 1 'sandcastle create plain hello=feature'); until_shows 1 "$c14" ready
+field 1 "$c14" basis                              # null
+"$cli" status plain | grep '^basis'               # basis: null
+
+# 15. a destroy by comment of it
+c15=$(post 1 'sandcastle destroy plain'); until_shows 1 "$c15" destroyed
+field 1 "$c15" basis                              # null
+
+# 16. a failing ref: the reply ends failed, with the step, an excerpt and links
+c16=$(post 2 'sandcastle create broken hello=broken-build'); until_shows 2 "$c16" failed
+body 2 "$c16"       # error: {step: build, excerpt: …, links: [<instance>/logs/broken/1/…]}
+"$cli" destroy broken && "$cli" wait broken       # status: destroyed
+
+# 17. a slow build superseded over the CLI before it ends
+x="slow-build-$(date +%H%M%S)"
+c17=$(post 1 "sandcastle create slow hello=$x"); until_replied 1 "$c17"
+"$cli" status slow | grep '^status'               # status: converging (its build takes about 30s)
+"$cli" create slow && "$cli" wait slow            # seq 2: ready
+until_shows 1 "$c17" superseded
+body 1 "$c17"       # seq: 1, status: superseded, superseded_by: 2
+"$cli" destroy slow && "$cli" wait slow           # status: destroyed
+
+# 18. needs_attention, as "A foreign lock on the stand" sets it up; cleared over the CLI
+state="$SANDCASTLE_DATA_DIR/data/state" lock=0123456789abcdef
+foreign() { flock "$state/$1.guard" sh -c 'test -e "$1" || printf "{\"id\": \"%s\", \"holder\": \"%s\"}\n" "$2" "$3" > "$1"' sh "$state/$1.lock" "$lock" me@laptop; }
+c18=$(post 1 'sandcastle create locked'); until_shows 1 "$c18" ready
+foreign locked
+u18=$(post 1 'sandcastle create locked hello=feature'); until_shows 1 "$u18" needs_attention
+body 1 "$u18"       # attention: {cause: lock, lock: {id: 0123456789abcdef, holder: me@laptop}}
+"$acli" unlock locked "$lock"                     # name: locked / seq: 2 / lock: …
+until_shows 1 "$u18" ready
+rid 1 "$u18"                                      # the same comment as before the unlock
+"$cli" destroy locked && "$cli" wait locked       # status: destroyed
+
+# 19. expiry: once its down has ended, the name is created from another issue
+c19=$(post 1 'sandcastle create hello-1'); until_shows 1 "$c19" ready
+until "$cli" status hello-1 | grep -q '^status: destroyed'; do sleep 10; done   # limits.ttl (2m), then a pass's down
+field 1 "$c19" status                             # ready: its own seq's result, never edited again
+e19=$(post 2 'sandcastle create hello-1'); until_shows 2 "$e19" ready
+field 2 "$e19" basis                              # demo/hello#2
+
+# 20. serve restarted while a create by comment converges (a slow build)
+y="slow-build-$(date +%H%M%S)"
+c20=$(post 2 "sandcastle create slow hello=$y"); until_replied 2 "$c20"; r20=$(rid 2 "$c20")
+"$cli" status slow | grep '^status'               # status: converging
+kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
+EPIC_ID=$SANDCASTLE_EPIC_ID env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh >/dev/null   # serve again
+until_shows 2 "$c20" ready
+rid 2 "$c20"                                      # $r20: the same comment
+"$cli" destroy slow && "$cli" wait slow           # status: destroyed
+
+# 21. the same delivery again: the same payload and comment id, signed with the stand's webhook secret
+c21=$(post 2 'sandcastle create hello-1'); until_replied 2 "$c21"
+seq=$("$cli" status hello-1 | sed -n 's/^seq: //p'); n=$(comments 2 | jq length)
+payload=$(comments 2 | jq -c --argjson id "$c21" '.[] | select(.id == $id) | {action: "created", issue: {number: 2, state: "open"}, comment: ., repository: {full_name: "demo/hello", name: "hello"}, sender: .user}')
+sig=$(printf %s "$payload" | openssl dgst -sha256 -hmac "$(cat "$SANDCASTLE_DATA_DIR/data/github-webhook-secret")" | sed 's/^.*= //')
+curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' -H 'Content-Type: application/json' \
+  -H "X-Hub-Signature-256: sha256=$sig" --data-binary "$payload" "$SANDCASTLE_WEBHOOK_URL"   # 204
+"$cli" status hello-1 | sed -n 's/^seq: //p'     # $seq: no new seq
+comments 2 | jq length                            # $n: no new comment
+
+# 22. malformed commands and a #<PR> ref: what is wrong, nothing admitted
+for cmd in 'sandcastle create demo hello=' 'sandcastle create demo nosuch=main' 'sandcastle create Demo' 'sandcastle create demo hello=#1'; do
+  i=$(post 1 "$cmd"); until_replied 1 "$i"; body 1 "$i"
+done
+#   `hello=` is not `svc=ref` / `nosuch` is no service of the config: its services are … /
+#   `Demo` is not a staging name / `hello=#1`: a `#<PR>` ref is not supported yet
+"$cli" status demo                                # not_found (exit 1): nothing admitted
+```
+
+Blocks 23 and 24 are the first part's walk, on `hello-1`, live since block
+21 (update it first if it expired): every comment it ignores changes nothing
+and gets no reply, and `status` and `list` answer as before. "A reply" is
+one comment by `sandcastle-stand[bot]` on the issue's page within a second
+or two, quoting the command and ending with `<!-- sandcastle-reply:
+<comment id> -->`.
 
 ```sh
 c="$SANDCASTLE_COMMENT"
-"$cli" create demo; "$cli" wait demo          # a live staging, over the CLI (ready, or awaiting_approval on a fresh stand)
-"$c" demo-agent 1 'sandcastle list'             # one reply: stagings: [{name: demo, seq, status, …}], as "$cli" list shows them
-"$c" demo-agent 1 'sandcastle status demo'      # one reply: the result block, as "$cli" status demo (or GET /v1/stagings/demo)
-"$c" demo-agent 1 'sandcastle status'           # one reply: no staging hello-1 (not_found)
+"$cli" create hello-1 && "$cli" wait hello-1     # live (an update keeps its basis)
+# 24. status and list
+"$c" demo-agent 1 'sandcastle list'             # one reply: stagings: [{name: hello-1, seq, status, …}], as "$cli" list shows them
+"$c" demo-agent 1 'sandcastle status hello-1'   # one reply: the result block, as "$cli" status hello-1 (or GET /v1/stagings/hello-1)
+"$c" demo-agent 1 'sandcastle status'           # one reply: hello-1's block (the issue's default name)
 "$c" demo-agent 1 'sandcastle frobnicate'       # one reply: `frobnicate` is not a command: …
 "$c" demo-agent 1 'sandcastle status a b'       # one reply: takes at most one name, not 2
-"$c" demo-agent 1 'sandcastle create'           # one reply: not supported yet; "$cli" list unchanged
-"$c" demo-outsider 1 'sandcastle list'          # no reply: not in allow
-"$c" demo-reader 1 'sandcastle list'            # no reply: no write access
+# 23. ignored: no reply, nothing recorded
+"$c" demo-outsider 1 'sandcastle create'        # no reply: not in allow
+"$c" demo-reader 1 'sandcastle create'          # no reply: no write access
 "$c" 'sandcastle-stand[bot]' 1 'sandcastle list' # no reply: a bot (as is demo-bot[bot] from the page)
 id=$("$c" demo-agent 1 'please list' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
-"$c" demo-agent edit "$id" 'sandcastle list'    # no reply: not a command, and an edit never is
+"$c" demo-agent edit "$id" 'sandcastle create'  # no reply: not a command, and an edit never is
+"$cli" status hello-1 | grep '^seq'             # unchanged by any of them
 curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' \
   -d '{"action":"created"}' "$SANDCASTLE_WEBHOOK_URL"                       # 401, no reply
 curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' \
@@ -1539,23 +1733,24 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' \
   -d '{"action":"created"}' "$SANDCASTLE_WEBHOOK_URL"                       # 401, no reply
 
 # waits until serve took comment $1's delivery (202: its reply is recorded, owed or posted)
-taken() { until grep -q "issue_comment created of comment $1: 202" "$SANDCASTLE_DATA_DIR/logs/github.log"; do sleep 0.2; done; }
+taken() { until grep -q "issue_comment created of comment $1: 202" "$glog"; do sleep 0.2; done; }
 
 # writes refused, then allowed: the reply comes by serve's pass, within limits.expiry_interval (30s)
-curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"
+writes true
 id=$("$c" demo-agent 1 'sandcastle list' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 taken "$id"                                     # taken, and no reply yet
-curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"   # exactly one reply within 30s
+writes false                                    # exactly one reply within 30s
 
 # the same with a restart of serve between: posted at serve's start or its next pass
-curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"
+writes true
 id=$("$c" demo-agent 1 'sandcastle list' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 taken "$id"                                     # recorded before serve goes down
 kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
-EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
-curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"   # exactly one reply within 30s
+EPIC_ID=$SANDCASTLE_EPIC_ID env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh >/dev/null   # serve again
+writes false                                    # exactly one reply within 30s
 ```
 
 A comment delivered while `serve` itself is down is lost (no redelivery
-before milestone 34). The other walks of this document (MCP, REST, the CLI,
-approvals, expiry, destroy) are unchanged by commands by comment.
+before milestone 34). 25: the other walks of this document (MCP, REST, the
+CLI, approvals, expiry, destroy) are unchanged by commands by comment; each
+starts on its own stand, as it says.
