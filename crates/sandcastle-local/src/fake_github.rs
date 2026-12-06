@@ -124,6 +124,17 @@ pub const USERS: [(&str, &str); 4] = [
     ("demo-reader", "gho_fake_demo_reader_0123456789abcde"),
 ];
 
+/// Each demo account's permission on [`ISSUE_REPO`], as GitHub's
+/// collaborator permission names it (`admin`, `write`, `read` or `none`):
+/// demo-reader reads only; demo-outsider may write, so only `allow` keeps it
+/// out. Sandcastle's bot is no collaborator.
+pub const ISSUE_REPO_PERMISSIONS: [(&str, &str); 4] = [
+    ("demo-agent", "write"),
+    ("demo-outsider", "write"),
+    ("demo-approver", "admin"),
+    ("demo-reader", "read"),
+];
+
 #[derive(Debug, Default)]
 pub struct Repos {
     repos: BTreeMap<String, BTreeMap<String, Branch>>,
@@ -1278,15 +1289,33 @@ impl Comments {
     }
 }
 
-/// The body of a comment request, `{"body": …}`, or GitHub's 422.
+/// GitHub's limit on a comment's body, in characters: a longer one is
+/// refused 422 and not stored, so that a delivery (an edit's carries the
+/// old body too) stays well within what serve takes.
+pub const MAX_COMMENT_CHARS: usize = 65536;
+
+fn too_long(body: &str) -> bool {
+    body.chars().count() > MAX_COMMENT_CHARS
+}
+
+/// The body of a comment request, `{"body": …}`, or GitHub's 422 (none, or
+/// one over [`MAX_COMMENT_CHARS`]).
 fn comment_body(request: &serde_json::Value) -> Result<String, Response> {
+    let refused = |message: serde_json::Value| {
+        Err((StatusCode::UNPROCESSABLE_ENTITY, Json(message)).into_response())
+    };
     match request.get("body").and_then(|b| b.as_str()) {
+        Some(body) if too_long(body) => refused(json!({
+            "message": "Validation Failed",
+            "errors": [{
+                "resource": "IssueComment",
+                "code": "unprocessable",
+                "field": "data",
+                "message": format!("Body is too long (maximum is {MAX_COMMENT_CHARS} characters)"),
+            }],
+        })),
         Some(body) => Ok(body.to_owned()),
-        None => Err((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"message": "Invalid request.\n\n\"body\" wasn't supplied."})),
-        )
-            .into_response()),
+        None => refused(json!({"message": "Invalid request.\n\n\"body\" wasn't supplied."})),
     }
 }
 
@@ -1433,6 +1462,13 @@ async fn issue_post(
             "<p>A demo account and a body are needed.</p>",
         );
     };
+    if too_long(body) {
+        return page(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Body is too long",
+            &format!("<p>A comment is at most {MAX_COMMENT_CHARS} characters.</p>"),
+        );
+    }
     comments.create(&base(&headers), number, login, body);
     let back = format!("/{ISSUE_REPO}/issues/{number}");
     (StatusCode::SEE_OTHER, [(header::LOCATION, back)]).into_response()

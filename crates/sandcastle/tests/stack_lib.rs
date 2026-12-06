@@ -153,6 +153,25 @@ fn the_config_holds_the_three_services_and_the_limits() {
         ("demo/control", "sandcastle.yaml")
     );
     assert_eq!(c.allow, ["demo-agent", "demo-approver", "demo-reader"]);
+    // the fake GitHub's permissions on demo/hello: of those allowed, only
+    // demo-reader lacks write access; demo-outsider has it
+    use sandcastle_local::fake_github::{ISSUE_REPO_PERMISSIONS, USERS};
+    assert_eq!(
+        ISSUE_REPO_PERMISSIONS.map(|(l, _)| l),
+        USERS.map(|(l, _)| l)
+    );
+    let permission = |login: &str| {
+        ISSUE_REPO_PERMISSIONS
+            .iter()
+            .find(|(l, _)| *l == login)
+            .unwrap()
+            .1
+    };
+    assert_eq!(
+        c.allow.iter().map(|l| permission(l)).collect::<Vec<_>>(),
+        ["write", "admin", "read"]
+    );
+    assert_eq!(permission("demo-outsider"), "write");
     assert_eq!(
         c.services.keys().collect::<Vec<_>>(),
         ["hello", "site", "web"]
@@ -2900,6 +2919,16 @@ fn stack_env_prints_the_issue_pages_the_webhook_the_bot_and_the_comment_command(
     assert_eq!(evaluated(&s, "SANDCASTLE_BOT"), BOT_LOGIN);
     let command = evaluated(&s, "SANDCASTLE_COMMENT");
     assert!(command.ends_with("/comment"), "{command}");
+    // one example to copy as printed, on a fresh start and a restore alike
+    // (both print stack.env), and safe to eval
+    assert_eq!(
+        printed(&s, "SANDCASTLE_POST_COMMENT"),
+        format!("'{command} demo-agent 1 \"sandcastle list\"'")
+    );
+    assert_eq!(
+        evaluated(&s, "SANDCASTLE_POST_COMMENT"),
+        format!("{command} demo-agent 1 \"sandcastle list\"")
+    );
     // stack-up picks serve's port before the fake GitHub, which delivers to it
     s.bin(r#"echo "listening on ${*: -1}"; exec sleep 60"#);
     let (code, port, err) = s.up("serve_fresh http://gh reg:5000 4545");
@@ -3038,6 +3067,16 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
     assert_eq!(event["issue"]["number"], 2);
     assert!(bot["id"].as_u64().unwrap() > id);
 
+    // the printed example, run as copied
+    let example = evaluated(&s, "SANDCASTLE_POST_COMMENT");
+    let example = example.strip_prefix(&command).unwrap().to_owned();
+    let (code, out, err) = comment(&example).await;
+    assert_eq!(code, Some(0), "{err}");
+    let posted: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(posted["body"], "sandcastle list");
+    assert_eq!(posted["user"]["login"], "demo-agent");
+    assert_eq!(next().await["issue"]["number"], 1);
+
     // refusals: another's comment, an account the stand has not, an issue it has not
     let (code, _, err) = comment(&format!("demo-reader edit {id} 'sandcastle list'")).await;
     assert_eq!(code, Some(1), "{err}");
@@ -3060,6 +3099,30 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
         .await
         .unwrap();
     assert_eq!(posted.status(), 303);
+    let long = "x".repeat(sandcastle_local::fake_github::MAX_COMMENT_CHARS + 1);
+    let refused = browser
+        .post(&page_url)
+        .form(&[("login", "demo-agent"), ("body", long.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 422);
+    // the API refuses a body over GitHub's limit too, created or edited:
+    // nothing stored (the page below shows none)
+    let api = format!("{github_url}/repos/demo/hello/issues");
+    for (method, url) in [
+        (reqwest::Method::POST, format!("{api}/1/comments")),
+        (reqwest::Method::PATCH, format!("{api}/comments/{id}")),
+    ] {
+        let refused = browser
+            .request(method, url)
+            .bearer_auth(sandcastle_local::fake_github::USERS[0].1)
+            .json(&serde_json::json!({"body": long}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 422);
+    }
     let event = next().await;
     assert_eq!(event["action"], "created");
     assert_eq!(event["comment"]["user"]["login"], "demo-outsider");
@@ -3074,6 +3137,7 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
     ] {
         assert!(page.contains(shown), "{shown}: {page}");
     }
+    assert!(!page.contains(&long[..100]), "a long body is stored");
     assert!(
         !page.contains("a reply"),
         "issue 2's comment on issue 1's page"

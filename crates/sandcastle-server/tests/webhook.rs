@@ -55,6 +55,20 @@ async fn only_a_delivery_signed_with_the_secret_over_its_bytes_is_taken() {
         let answer: Value = serde_json::from_str(&answer).unwrap();
         assert_eq!(answer["code"], "unauthorized", "{answer}");
     }
+    // a digest not of 64 hex digits, though it decodes to the right bytes
+    let (signed, body) = (0..)
+        .map(|n| format!("{BODY}{}", " ".repeat(n)))
+        .map(|body| (signature(WEBHOOK_SECRET.as_bytes(), body.as_bytes()), body))
+        .find(|(signed, _)| (7..71).step_by(2).any(|i| &signed[i..=i] == "0"))
+        .unwrap();
+    let at = (7..71)
+        .step_by(2)
+        .find(|i| &signed[*i..=*i] == "0")
+        .unwrap();
+    let plus = format!("{}+{}", &signed[..at], &signed[at + 1..]);
+    assert_eq!(deliver(&h.router, Some(&plus), &body).await.0, 401);
+    assert_eq!(deliver(&h.router, Some(&signed), &body).await.0, 204);
+    let signed = signature(WEBHOOK_SECRET.as_bytes(), BODY.as_bytes());
     // an instance without a secret takes none
     let bare = sandcastle_server::router(h.ops.clone(), KEY, None, None);
     assert_eq!(deliver(&bare, Some(&signed), BODY).await.0, 401);

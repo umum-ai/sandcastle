@@ -28,7 +28,10 @@ pub fn signature(secret: &[u8], body: &[u8]) -> String {
 /// Whether `header` is the signature of `body` under `secret`, compared in
 /// constant time; anything not of the form `sha256=<64 hex>` is not.
 pub fn verifies(secret: &[u8], body: &[u8], header: &str) -> bool {
-    let Some(hex) = header.strip_prefix("sha256=").filter(|h| h.len() == 64) else {
+    let Some(hex) = header
+        .strip_prefix("sha256=")
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
         return false;
     };
     let bytes: Option<Vec<u8>> = (0..64)
@@ -105,5 +108,19 @@ mod tests {
         assert!(!verifies(SECRET, BODY, &SIGNED.replace("sha256=", "sha1=")));
         assert!(!verifies(SECRET, BODY, &SIGNED[..SIGNED.len() - 2]));
         assert!(!verifies(SECRET, BODY, ""));
+        // A byte below 16 written `+f` for `0f` is the same byte to
+        // `from_str_radix`, and still not a signature.
+        let (signed, body) = (0..)
+            .map(|n| format!("Hello, World!{}", " ".repeat(n)))
+            .map(|body| (signature(SECRET, body.as_bytes()), body))
+            .find(|(signed, _)| (7..71).step_by(2).any(|i| &signed[i..=i] == "0"))
+            .unwrap();
+        let at = (7..71)
+            .step_by(2)
+            .find(|i| &signed[*i..=*i] == "0")
+            .unwrap();
+        let plus = format!("{}+{}", &signed[..at], &signed[at + 1..]);
+        assert!(verifies(SECRET, body.as_bytes(), &signed));
+        assert!(!verifies(SECRET, body.as_bytes(), &plus));
     }
 }

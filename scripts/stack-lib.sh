@@ -562,6 +562,8 @@ stack_env() { # serve-port github-url token registry [approver-token]
   # in single quotes, so the URL reads as it is between them (it has none)
   printf "SANDCASTLE_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier")"
   printf "SANDCASTLE_DOCUMENT_AUTHORIZE_URL='%s'\n" "$(authorize_url "$1" "$2" "$verifier" "$(document_client "$2")")"
+  # a command to copy; script_path's paths need no quoting
+  printf "SANDCASTLE_POST_COMMENT='%s demo-agent 1 \"sandcastle list\"'\n" "$(script_path comment)"
 }
 # HTTP over bash's /dev/tcp: no client to install, and a token never shows in
 # a process's arguments. Succeeds when the answer is 200 and, given a needle,

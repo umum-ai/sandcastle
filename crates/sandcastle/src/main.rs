@@ -222,7 +222,8 @@ impl Local {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let (router, listen) = match Cli::parse().command {
+    // `_bot_token` lives as long as `serve` does, for its GitHub writes.
+    let (router, listen, _bot_token) = match Cli::parse().command {
         Command::Client(command) => {
             let code = sandcastle::cli::execute(command, sandcastle::cli::Context::process()).await;
             std::process::exit(code);
@@ -234,9 +235,9 @@ async fn main() -> anyhow::Result<()> {
             // Read once here; an unreadable, shared or empty file stops the start.
             let link_password = secret(&local.data, LINK_PASSWORD)?;
             let webhook_secret = secret(&local.data, GITHUB_WEBHOOK_SECRET)?;
-            // shortcut: held, not used yet; the GitHub writes of commands by
-            // comment (milestone 31) take it.
-            let _bot_token = secret(&local.data, GITHUB_BOT_TOKEN)?;
+            // shortcut: held for serve's lifetime, not used yet; the GitHub
+            // writes of commands by comment (milestone 31) take it.
+            let bot_token = secret(&local.data, GITHUB_BOT_TOKEN)?;
             let github = &local.settings.github;
             if let (Some(client_id), Some(app_secret)) =
                 (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
@@ -264,6 +265,7 @@ async fn main() -> anyhow::Result<()> {
                     webhook_secret.as_deref(),
                 ),
                 listen,
+                bot_token,
             )
         }
         Command::Reconcile { settings } => {
@@ -381,7 +383,7 @@ async fn main() -> anyhow::Result<()> {
                 }),
                 _ => None,
             };
-            (router_with_app(repos, app, installation), listen)
+            (router_with_app(repos, app, installation), listen, None)
         }
     };
     let listener = tokio::net::TcpListener::bind(listen)

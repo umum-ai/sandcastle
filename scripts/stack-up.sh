@@ -160,6 +160,9 @@
 #   replaces the body of that comment, its author's only), e.g.
 #     "$SANDCASTLE_COMMENT" demo-agent 1 'sandcastle list'
 #     "$SANDCASTLE_COMMENT" demo-agent edit <comment-id> 'sandcastle status'
+#   SANDCASTLE_POST_COMMENT (that script's first example, its path written
+#   out, to copy as it is: posts 'sandcastle list' as demo-agent on
+#   demo/hello#1),
 #   On a fresh stand the first create waits on one approval id listing two
 #   components: the stack (demo/infra, stack) then web's module (demo/web,
 #   deploy); a pending approval is approved within the 2-minute TTL.
