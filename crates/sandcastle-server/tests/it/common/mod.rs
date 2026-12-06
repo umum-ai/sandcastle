@@ -131,6 +131,9 @@ pub fn sha(seed: &str) -> String {
     format!("{hex:0<40}")[..40].into()
 }
 
+/// A pull request of the double: head SHA, fork, state.
+type Pull = (String, bool, &'static str);
+
 /// GitHub: repositories with branches (default `main`) pointing at commits;
 /// a ref is a branch or a full SHA of a commit that exists. A resolve can be
 /// held by `gates` (step `resolve`, the repository); with `down` every call
@@ -144,7 +147,7 @@ pub struct FakeGitHub {
     defaults: Mutex<BTreeMap<String, String>>,
     /// Each repository's pull requests: number → head SHA, whether the
     /// head lives in a fork, and its state (`open`, `closed`, `merged`).
-    pulls: Mutex<BTreeMap<(String, u64), (String, bool, &'static str)>>,
+    pulls: Mutex<BTreeMap<(String, u64), Pull>>,
     /// Every commit set: its repository and SHA.
     commits: Mutex<Vec<(String, String)>>,
     /// Each commit's tree: path → contents and exec bit.
