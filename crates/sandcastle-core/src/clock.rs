@@ -177,7 +177,7 @@ mod tests {
 
     /// The race of a sleeper pre-empted between its registration and its
     /// first read of the time, on one thread: the hook is the driver of
-    /// `driven` (tests/common) moving the clock a second at a time while
+    /// `driven` (tests/it/common) moving the clock a second at a time while
     /// [`ManualClock::until_sleeping`] holds. Were the clock moved past the
     /// sleeper's end before it read the time, a timeout raced against an
     /// answer that is already there would win.

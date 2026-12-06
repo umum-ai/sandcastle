@@ -2,3 +2,12 @@
 rust = { version = "1.100.0", components = "rustfmt,clippy" }
 opentofu = "1.13.11"
 "github:docker/buildx" = { version = "0.39.1", bin = "buildx" }
+
+# The tests while you work, with a filter: `mise run test:unit -- <filter>`.
+# They build what the gate builds, so the build in target/ is reused; any other
+# selection (`-p`, features, a profile) is a second copy that nothing removes.
+[tasks."test:unit"]
+run = "cargo test --workspace --locked --lib --bins"
+
+[tasks."test:acceptance"]
+run = "cargo test --workspace --locked --test it"
