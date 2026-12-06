@@ -151,15 +151,14 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     (`replies/<comment id>`, surface `comment`) and posted by `serve`, at
     once or by its pass; the fake's issue pages, demo bot, permissions and
     the switch of Sandcastle's comment writes — passed QA (13/13), issue
-    #76. `create` and `destroy` by comment, a reply edited in place: 31's
-    second part, next.
+    #76. `create` and `destroy` by comment, a reply edited in place: 32.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog and budgets go
   unexercised, and a failing test binary hides the ones after it); the
-  architect runs it at merge (after 31: 670 tests, 52 s, green; budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
+  architect runs it at merge (on 2026-12-07, one test binary per crate: 670 tests, 53 s, green; budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`; the
@@ -191,13 +190,13 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of [REST's one table](rest.md#errors). A refusal carries no request
-  id. No staging takes a basis yet: `create` by comment gets one in 31's
-  second part, MCP, REST and the CLI in 32. No `#<PR>` ref resolves yet
-  (32). GitHub is now written to: `serve` posts reply comments with the
+  id. No staging takes a basis yet: `create` by comment gets one in 32,
+  MCP, REST and the CLI in 34. No `#<PR>` ref resolves yet
+  (34). GitHub is now written to: `serve` posts reply comments with the
   bot's token (31, first part), beside reading contents, users, the OAuth
   flow and collaborator permissions. Only `serve` publishes replies (one
   `serve` per Store); `sandcastle reconcile` publishing them too (§7.5's
-  on-demand pass), with a claim on a reply across processes: 34.
+  on-demand pass), with a claim on a reply across processes: 36.
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
@@ -227,9 +226,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   stand only its fake GitHub can change what the stack is
   (`SANDCASTLE_STACK_CHANGE`). No revocation of trust, and a trust record
   is never removed. `diff_url` links the component's content at its
-  commit, not a diff against approved content (33). Approvals only over
-  REST and the CLI (by comment: 33). The trust records share the Store with
-  everything else; the app-only trust area is 36.
+  commit, not a diff against approved content (35). Approvals only over
+  REST and the CLI (by comment: 35). The trust records share the Store with
+  everything else; the app-only trust area is 38.
 - Trust (20), agents' choices, confirmed by the owner (2026-12-06): the component's digest is
   SHA-256 over JSON of its role and its files' paths (relative to the
   entry directory) and contents, not their exec bits; the approval id is
@@ -342,7 +341,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   The CLI's `https` to an instance is unexercised (tests and the stand use
   plain `http` on loopback). When GitHub fails during the browser login,
   `login` fails as it should but the browser's loopback page gets an empty
-  answer: fix with real GitHub (34). Agents' choices, open to the
+  answer: fix with real GitHub (36). Agents' choices, open to the
   owner: loopback is
   an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
   the CLI uses no proxy; a stored token with a refresh token is renewed 60 s
@@ -522,7 +521,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   already there on a used one).
 - The config (25), seen by QA: approving the current id again, or an empty
   id, answers with a confusing message: repair with approvals by comment
-  (33). Neither config history, rollback, a diff against the current config
+  (35). Neither config history, rollback, a diff against the current config
   nor a revocation of an approval exists.
 - Seen by no QA yet: since 31, the separate stack-change and module-change
   approval walks (only one approval walked); REST's `internal` and `github` 5xx answers, an expired
@@ -534,28 +533,34 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06 (after 31's first part): about eight milestones (31's
-second part to 38), more if some split. The GitHub App is cut in four.
+Forecast on 2026-12-07 (32 planned again, smaller): about nine milestones
+(32 to 40), more if some split. The GitHub App is cut in five.
 
-31. Second part: `create` and `destroy` by comment on an issue of the
-    stand's fake GitHub; the issue as basis (name, binding); the reply
-    edited in place until the result block, `superseded` included. The
-    architect's pick (owner away): a comment may update or destroy a live
-    staging created without a basis, which stays unbound.
-32. `#<PR>` refs and basis resolution (linked PRs, same-named branches),
+32. `create` and `destroy` by comment on an issue of the stand's fake
+    GitHub, the issue as basis (name, binding), the reply edited in place
+    until its seq's result. Its first attempt (issue #77, epic
+    af436d88) was cancelled with no result and nothing merged, its cause
+    unreported: planned again on the same issue without the reply's own
+    `superseded` rule. The architect's pick (owner away): a comment may
+    update or destroy a live staging created without a basis, which stays
+    unbound.
+33. The reply's own rule: a create or destroy reply ends `superseded`
+    (`superseded_by`) once a newer seq of its staging is admitted on any
+    surface, expiry included, even after it ended `ready`.
+34. `#<PR>` refs and basis resolution (linked PRs, same-named branches),
     fork PRs refused, a basis on MCP, REST and the CLI, mirroring to the
     basis, `down` for a closed basis.
-33. `approve`, `approve-config` and `unlock` by comment, a pending config
+35. `approve`, `approve-config` and `unlock` by comment, a pending config
     announced by comment, diff links against approved content.
-34. The watermark against redelivered old commands, redelivery of failed
+36. The watermark against redelivered old commands, redelivery of failed
     deliveries and publishing of replies by `sandcastle reconcile`, real
     GitHub over TLS (App JWT, installation tokens), the login page on a
     GitHub failure.
-35. MCP skills extension and the two skills.
-36. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
+37. MCP skills extension and the two skills.
+38. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
     `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
     remote build ending after its staging's removal must leave nothing
     behind.
-37. Long-lived infrastructure roots (§14).
-38. Release pipeline, documentation complete, the first `v*` release and
+39. Long-lived infrastructure roots (§14).
+40. Release pipeline, documentation complete, the first `v*` release and
     scenario 6. Open: the owner's go-ahead for the tag.
