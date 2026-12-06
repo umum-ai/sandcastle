@@ -23,10 +23,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use std::collections::BTreeMap;
+
 use sandcastle_core::{
     ops::{OpError, Ops},
-    replies::Reply,
-    staging::{rfc3339, valid_name},
+    receipts::Command,
+    replies::{Reply, shown, yaml},
+    staging::{Op, rfc3339, valid_name},
     webhook::{EVENT_HEADER, ISSUE_COMMENT, IssueComment, SIGNATURE_HEADER, verifies},
 };
 
@@ -103,93 +106,162 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
         return Ok(false);
     }
     let number = event.issue.number;
+    let basis = format!("{repo}#{number}");
     let words: Vec<&str> = words.collect();
+    let line = line.trim();
+    let quoted = format!("> {}\n\n", shown(line));
+    let (body, staging) = match answer(ops, &words, repo, number, &basis) {
+        Asked::Answer(answer) => (quoted + &answer, None),
+        Asked::Staging(command) => (quoted + "Admitting the command…", Some(command)),
+    };
     let reply = Reply {
         request_id: comment.id.to_string(),
         actor: author.clone(),
         surface: COMMENT_SURFACE.into(),
-        basis: format!("{repo}#{number}"),
-        command: line.trim().into(),
+        basis,
+        command: line.into(),
         issued_at: rfc3339(ops.clock.now()),
-        body: format!(
-            "> {}\n\n{}",
-            shown(line.trim()),
-            answer(ops, &words, repo, number)
-        ),
+        body,
         comment: None,
+        ended: staging.is_none(),
+        staging,
+        shown: false,
     };
     ops.reply(reply).await
 }
 
-/// The longest reply body, in characters: GitHub takes at most 65536.
-const MAX_REPLY: usize = 60_000;
+/// What a command by comment asks: an answer now, or a `create` or
+/// `destroy` to admit.
+enum Asked {
+    Answer(String),
+    Staging(Command),
+}
+
+/// The name a command by comment without one names: `<repo>-<number>`
+/// lowercased (`hello-1` for `demo/hello#1`).
+fn default_name(repo: &str, number: u64) -> String {
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    format!("{name}-{number}").to_lowercase()
+}
 
 /// What the command `words` (after `sandcastle`) of a comment on `repo`'s
-/// issue `number` answers, as Markdown.
-fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64) -> String {
-    const COMMANDS: &str =
-        "commands by comment are `sandcastle status [name]` and `sandcastle list`";
-    let status = |name: &str| match valid_name(name) {
-        true => yaml(
-            ops.get(name)
-                .map(|r| links::result(&ops.settings.public_url, r)),
-        ),
-        false => format!(
+/// issue `number` (`basis`) asks, its answer as Markdown.
+fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str) -> Asked {
+    const COMMANDS: &str = "commands by comment are `sandcastle create [name] [svc=ref …]`, \
+         `sandcastle destroy [name]`, `sandcastle status [name]` and `sandcastle list`";
+    let not_a_name = |name: &str| {
+        format!(
             "`{}` is not a staging name: `[a-z][a-z0-9-]*`, 2 to 29 characters",
             shown(name)
-        ),
+        )
     };
-    match words {
-        [] => format!("No command: {COMMANDS}."),
-        ["list"] => yaml(ops.list().map(|stagings| Stagings { stagings })),
-        ["list", ..] => "`sandcastle list` takes no argument.".into(),
-        ["status"] => {
-            let name = repo.rsplit('/').next().unwrap_or(repo);
-            let name = format!("{name}-{number}").to_lowercase();
+    // the name given, else the issue's own: `Err` says what is wrong
+    let name = |given: Option<&str>, verb: &str| match given {
+        Some(name) if valid_name(name) => Ok(name.to_owned()),
+        Some(name) => Err(Asked::Answer(not_a_name(name))),
+        None => {
+            let name = default_name(repo, number);
             match valid_name(&name) {
-                true => status(&name),
-                false => format!(
-                    "This issue gives no valid staging name (`{}` is not one): name it, `sandcastle status <name>`.",
+                true => Ok(name),
+                false => Err(Asked::Answer(format!(
+                    "This issue gives no valid staging name (`{}` is not one): name it, `sandcastle {verb} <name>`.",
                     shown(&name)
-                ),
+                ))),
             }
         }
-        ["status", name] => status(name),
-        ["status", ..] => format!(
+    };
+    let status = |given: Option<&str>| match name(given, "status") {
+        Ok(name) => yaml(
+            ops.get(&name)
+                .map(|r| links::result(&ops.settings.public_url, r)),
+        ),
+        Err(Asked::Answer(answer)) => answer,
+        Err(Asked::Staging(_)) => unreachable!("a name is no command"),
+    };
+    let staging = |op: Op, given: Option<&str>, overrides| match name(given, verb(op)) {
+        Ok(name) => Asked::Staging(Command {
+            op,
+            name,
+            overrides,
+            basis: Some(basis.to_owned()),
+        }),
+        Err(asked) => asked,
+    };
+    match words {
+        [] => Asked::Answer(format!("No command: {COMMANDS}.")),
+        ["list"] => Asked::Answer(yaml(ops.list().map(|stagings| Stagings { stagings }))),
+        ["list", ..] => Asked::Answer("`sandcastle list` takes no argument.".into()),
+        ["status"] => Asked::Answer(status(None)),
+        ["status", name] => Asked::Answer(status(Some(name))),
+        ["status", ..] => Asked::Answer(format!(
             "`sandcastle status` takes at most one name, not {}.",
             words.len() - 1
-        ),
-        [verb @ ("create" | "destroy"), ..] => format!(
-            "`sandcastle {verb}` by comment is not supported yet: use MCP, REST or the CLI; {COMMANDS}."
-        ),
-        [verb, ..] => format!("`{}` is not a command: {COMMANDS}.", shown(verb)),
+        )),
+        ["destroy"] => staging(Op::Down, None, BTreeMap::new()),
+        ["destroy", name] => staging(Op::Down, Some(name), BTreeMap::new()),
+        ["destroy", ..] => Asked::Answer(format!(
+            "`sandcastle destroy` takes at most one name, not {}.",
+            words.len() - 1
+        )),
+        ["create", args @ ..] => {
+            let (given, refs) = match args {
+                [first, refs @ ..] if !first.contains('=') => (Some(*first), refs),
+                refs => (None, refs),
+            };
+            match overrides(ops, refs) {
+                Ok(overrides) => staging(Op::Up, given, overrides),
+                Err(wrong) => Asked::Answer(wrong),
+            }
+        }
+        [verb, ..] => Asked::Answer(format!("`{}` is not a command: {COMMANDS}.", shown(verb))),
     }
 }
 
-/// An answer as a YAML block, or a refusal's message and code.
-fn yaml<T: serde::Serialize>(answer: Result<T, OpError>) -> String {
-    let text = match answer {
-        Ok(answer) => serde_yaml::to_string(&answer).unwrap_or_else(|e| e.to_string()),
-        Err(OpError { code, message }) => {
-            return format!("{} (`{code}`)", message.replace('`', "'"));
-        }
-    };
-    let text = match text.chars().count() > MAX_REPLY {
-        true => {
-            let cut: String = text.chars().take(MAX_REPLY).collect();
-            format!("{cut}\n# cut here: the whole answer is too long for a comment\n")
-        }
-        false => text,
-    };
-    format!("```yaml\n{text}```")
+fn verb(op: Op) -> &'static str {
+    match op {
+        Op::Up => "create",
+        Op::Down => "destroy",
+    }
 }
 
-/// A text of the comment shown in the reply: at most 100 characters, no
-/// backticks (it goes in a code span).
-fn shown(text: &str) -> String {
-    let mut shown: String = text.chars().take(100).collect();
-    if shown.len() < text.len() {
-        shown.push('…');
+/// The overrides `svc=ref` of a `create` by comment, or what is wrong with
+/// them: a word not of that form, a service the config does not have, one
+/// given twice, or a `#<PR>` ref (not supported yet). A ref is a branch or
+/// a commit SHA, resolved at admission.
+fn overrides(ops: &Ops, refs: &[&str]) -> Result<BTreeMap<String, String>, String> {
+    const FORM: &str = "`sandcastle create [name] [svc=ref …]`";
+    let services = ops.current().ok().flatten();
+    let mut overrides = BTreeMap::new();
+    for word in refs {
+        let pair = word.split_once('=');
+        let Some((svc, reference)) = pair.filter(|(s, r)| !s.is_empty() && !r.is_empty()) else {
+            return Err(format!(
+                "`{}` is not `svc=ref`: {FORM}, a ref being a branch or a commit SHA.",
+                shown(word)
+            ));
+        };
+        if reference.starts_with('#') {
+            return Err(format!(
+                "`{}`: a `#<PR>` ref is not supported yet; a ref is a branch or a commit SHA.",
+                shown(word)
+            ));
+        }
+        if let Some(config) = &services
+            && !config.services.contains_key(svc)
+        {
+            let known: Vec<&str> = config.services.keys().map(String::as_str).collect();
+            return Err(format!(
+                "`{}` is no service of the config: its services are {}.",
+                shown(svc),
+                known.join(", ")
+            ));
+        }
+        if overrides
+            .insert(svc.to_owned(), reference.to_owned())
+            .is_some()
+        {
+            return Err(format!("`{}` is given more than once.", shown(svc)));
+        }
     }
-    shown.replace('`', "'")
+    Ok(overrides)
 }

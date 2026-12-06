@@ -83,7 +83,7 @@ impl From<StoreError> for OpError {
     }
 }
 
-fn read(store: &dyn Store, name: &str) -> Result<Option<(u64, Journal)>, StoreError> {
+pub(crate) fn read(store: &dyn Store, name: &str) -> Result<Option<(u64, Journal)>, StoreError> {
     let Some(record) = store.get(&journal_key(name))? else {
         return Ok(None);
     };
@@ -111,6 +111,21 @@ fn update(
     }
 }
 
+/// Drops what the journal of `name` keeps for the reply of `seq` (its mark
+/// and its kept end), once the reply holds the seq's end itself.
+pub(crate) fn release(store: &dyn Store, name: &str, seq: u64) -> Result<(), StoreError> {
+    let Some((_, journal)) = read(store, name)? else {
+        return Ok(());
+    };
+    if journal.commented.contains(&seq) || journal.kept.contains_key(&seq) {
+        update(store, name, |j| {
+            j.commented.remove(&seq);
+            j.kept.remove(&seq);
+        })?;
+    }
+    Ok(())
+}
+
 /// Writes `journal` if the record is still at `generation`; `false` when
 /// another write came first.
 fn put(
@@ -131,6 +146,8 @@ impl Journal {
     /// Turns the record into the next seq with `op`; a seq still converging,
     /// or waiting on a human, is superseded by it.
     fn next(&mut self, op: Op, config: Current) {
+        let ended = self.result.clone();
+        self.keep(&ended);
         if self.result.status.waits() {
             self.superseded.insert(self.result.seq);
         }
@@ -529,11 +546,13 @@ enum Ended {
 pub struct Sender<'a> {
     /// The account it was authenticated as.
     pub actor: &'a str,
-    /// `mcp`, `api` (REST) or `cli` (REST marked by the CLI); later
-    /// `comment`.
+    /// `mcp`, `api` (REST), `cli` (REST marked by the CLI) or `comment`.
     pub surface: &'a str,
     /// The client's request id; without one the server makes one.
     pub request_id: Option<&'a str>,
+    /// The issue (`owner/repo#N`) of a command by comment; none on the
+    /// other surfaces.
+    pub basis: Option<&'a str>,
 }
 
 /// What `serve` does: admit commands and read the records.
@@ -917,6 +936,7 @@ impl Ops {
             op: Op::Up,
             name: name.into(),
             overrides: overrides.clone(),
+            basis: sender.basis.map(str::to_owned),
         };
         match self.command(sender, command).await? {
             (request_id, Answer::Handle { name, seq, .. }) => Ok(Handle {
@@ -935,6 +955,7 @@ impl Ops {
             op: Op::Down,
             name: name.into(),
             overrides: BTreeMap::new(),
+            basis: sender.basis.map(str::to_owned),
         };
         match self.command(sender, command).await? {
             (request_id, Answer::Handle { name, seq, status }) => Ok(DestroyHandle {
@@ -951,7 +972,7 @@ impl Ops {
     /// a retry of its request id waits for an admission in progress. Returns
     /// the request id and the receipt's answer. A malformed request id or one
     /// used for another command is refused, and nothing is written.
-    async fn command(
+    pub(crate) async fn command(
         &self,
         sender: &Sender<'_>,
         command: Command,
@@ -1084,13 +1105,15 @@ impl Ops {
         command: &Command,
     ) -> Result<Answer, OpError> {
         let name = command.name.clone();
+        let basis = command.basis.as_deref();
         match command.op {
             Op::Up => {
-                let seq = self.admit_up(id, actor, &name, &command.overrides).await?;
+                let overrides = &command.overrides;
+                let seq = self.admit_up(id, actor, &name, overrides, basis).await?;
                 let status = Status::Converging;
                 Ok(Answer::Handle { name, seq, status })
             }
-            Op::Down => self.admit_down(id, actor, &name),
+            Op::Down => self.admit_down(id, actor, &name, basis),
         }
     }
 
@@ -1100,6 +1123,21 @@ impl Ops {
         match journal.result.status == Status::NeedsAttention && !self.approver(actor) {
             true => Err(journal.needs_approver(actor)),
             false => Ok(()),
+        }
+    }
+
+    /// Refuses a command by comment from `basis` on a live staging bound to
+    /// another basis (`bound_elsewhere`), naming that basis.
+    fn binds(journal: &Journal, basis: Option<&str>) -> Result<(), OpError> {
+        match journal.bound_elsewhere(basis) {
+            Some(bound) => Err(err(
+                "bound_elsewhere",
+                format!(
+                    "staging {} is bound to {bound} until it is destroyed: a comment on another issue cannot create or destroy it",
+                    journal.result.name
+                ),
+            )),
+            None => Ok(()),
         }
     }
 
@@ -1138,7 +1176,10 @@ impl Ops {
     /// new or destroyed name takes a slot of `limits.stagings`. Returns the
     /// seq; a receipt the journal already names (admitted by another
     /// process meanwhile) keeps its seq. A staging that needs attention is
-    /// updated only by an approver ([`Ops::clears`]). A refusal writes
+    /// updated only by an approver ([`Ops::clears`]). A new incarnation is
+    /// bound to `basis` (a comment's issue); an update keeps the basis the
+    /// staging has, and a command by comment from another basis than the
+    /// one it is bound to is refused ([`Ops::binds`]). A refusal writes
     /// nothing.
     async fn admit_up(
         &self,
@@ -1146,6 +1187,7 @@ impl Ops {
         actor: &str,
         name: &str,
         overrides: &BTreeMap<String, String>,
+        basis: Option<&str>,
     ) -> Result<u64, OpError> {
         if !valid_name(name) {
             return Err(err(
@@ -1159,6 +1201,7 @@ impl Ops {
         if let Some((_, prior)) = read(&*self.store, name)?
             && admitted(&prior, id).is_none()
         {
+            Self::binds(&prior, basis)?;
             self.clears(&prior, actor)?;
         }
         let (approved, config) = self.approved_or_refused()?;
@@ -1197,9 +1240,11 @@ impl Ops {
                 return Ok(seq);
             }
             if let Some((_, prior)) = &prior {
+                Self::binds(prior, basis)?;
                 self.clears(prior, actor)?;
             }
             let generation = prior.as_ref().map_or(0, |(g, _)| *g);
+            let ended = prior.as_ref().map(|(_, p)| p.result.clone());
             let mut journal = Journal {
                 result: ResultBlock {
                     version: RESULT_VERSION.into(),
@@ -1207,6 +1252,7 @@ impl Ops {
                     seq: 0,
                     status: Status::Destroyed,
                     superseded_by: None,
+                    basis: basis.map(str::to_owned),
                     composition: composition.clone(),
                     urls: BTreeMap::new(),
                     phases: BTreeMap::new(),
@@ -1229,6 +1275,8 @@ impl Ops {
                 unlocked: None,
                 superseded: BTreeSet::new(),
                 receipts: BTreeMap::new(),
+                commented: BTreeSet::new(),
+                kept: BTreeMap::new(),
                 created: 0,
                 ready: 0,
                 untrusted: Vec::new(),
@@ -1240,6 +1288,7 @@ impl Ops {
                     journal.result.seq = prior.result.seq;
                     journal.result.status = prior.result.status;
                     journal.result.urls = prior.result.urls;
+                    journal.result.basis = prior.result.basis;
                     journal.bundles = prior.bundles;
                     journal.good = prior.good;
                     journal.lease = prior.lease;
@@ -1247,6 +1296,7 @@ impl Ops {
                     journal.locker = prior.locker;
                     journal.superseded = prior.superseded;
                     journal.receipts = prior.receipts;
+                    (journal.commented, journal.kept) = (prior.commented, prior.kept);
                     (journal.created, journal.ready) = (prior.created, prior.ready);
                 }
                 prior => {
@@ -1260,11 +1310,19 @@ impl Ops {
                         journal.locker = prior.locker;
                         journal.superseded = prior.superseded;
                         journal.receipts = prior.receipts;
+                        (journal.commented, journal.kept) = (prior.commented, prior.kept);
                     }
                 }
             }
+            // the prior seq's own block, not the one built here for this seq
+            if let Some(ended) = &ended {
+                journal.keep(ended);
+            }
             let unclaimed = unclaimed(&journal);
             journal.next(Op::Up, approved.clone());
+            if basis.is_some() {
+                journal.commented.insert(journal.result.seq);
+            }
             if journal.created == 0 {
                 // a new incarnation: nothing an earlier one made is its own
                 journal.created = journal.result.seq;
@@ -1702,7 +1760,15 @@ impl Ops {
     /// handle. A receipt the journal already names keeps its seq. A
     /// destroyed one is answered as it is: nothing is written. A staging that
     /// needs attention is destroyed only by an approver ([`Ops::clears`]).
-    fn admit_down(&self, id: &str, actor: &str, name: &str) -> Result<Answer, OpError> {
+    /// A command by comment from another basis than the one the staging is
+    /// bound to is refused ([`Ops::binds`]).
+    fn admit_down(
+        &self,
+        id: &str,
+        actor: &str,
+        name: &str,
+        basis: Option<&str>,
+    ) -> Result<Answer, OpError> {
         loop {
             let journal = valid_name(name).then(|| read(&*self.store, name));
             let Some((generation, mut journal)) = journal.transpose()?.flatten() else {
@@ -1721,12 +1787,16 @@ impl Ops {
             if journal.result.status == Status::Destroyed {
                 return Ok(handle(&journal));
             }
+            Self::binds(&journal, basis)?;
             self.clears(&journal, actor)?;
             let unclaimed = unclaimed(&journal);
             let (approved, _) = self.approved_or_refused()?;
             journal.next(Op::Down, approved);
             let seq = journal.result.seq;
             journal.receipts.insert(seq, id.into());
+            if basis.is_some() {
+                journal.commented.insert(seq);
+            }
             if put(&*self.store, name, &journal, generation)? {
                 if let Some(old) = unclaimed {
                     supersede(&*self.store, &*self.clock, name, old, old + 1)?;
@@ -2015,21 +2085,7 @@ impl Ops {
                 ));
             };
             if journal.superseded.contains(&seq) {
-                return Ok(ResultBlock {
-                    version: RESULT_VERSION.into(),
-                    name: name.into(),
-                    seq,
-                    status: Status::Superseded,
-                    superseded_by: Some(seq + 1),
-                    composition: BTreeMap::new(),
-                    urls: BTreeMap::new(),
-                    phases: BTreeMap::new(),
-                    builds: BTreeMap::new(),
-                    error: None,
-                    approval: None,
-                    attention: None,
-                    expires_at: String::new(),
-                });
+                return Ok(superseded(name, seq));
             }
             let result = journal.result;
             if result.seq != seq {
@@ -2059,6 +2115,28 @@ impl Ops {
                 () = changed => {}
             }
         }
+    }
+}
+
+/// What `wait` answers for the seq `seq` of `name` that a newer command
+/// superseded: its identifiers, `superseded` and the seq after it, every
+/// other field empty or null.
+pub fn superseded(name: &str, seq: u64) -> ResultBlock {
+    ResultBlock {
+        version: RESULT_VERSION.into(),
+        name: name.into(),
+        seq,
+        status: Status::Superseded,
+        superseded_by: Some(seq + 1),
+        basis: None,
+        composition: BTreeMap::new(),
+        urls: BTreeMap::new(),
+        phases: BTreeMap::new(),
+        builds: BTreeMap::new(),
+        error: None,
+        approval: None,
+        attention: None,
+        expires_at: String::new(),
     }
 }
 

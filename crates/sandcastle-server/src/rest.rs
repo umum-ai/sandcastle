@@ -66,6 +66,7 @@ pub(crate) fn status(code: &str) -> StatusCode {
         | "stale_config"
         | "no_config"
         | "approver_required"
+        | "bound_elsewhere"
         | "not_waiting_on_lock"
         | "wrong_lock"
         | "stale_lock" => StatusCode::CONFLICT,
@@ -262,6 +263,7 @@ fn sender<'a>(
         actor,
         surface: if cli { "cli" } else { "api" },
         request_id,
+        basis: None,
     })
 }
 

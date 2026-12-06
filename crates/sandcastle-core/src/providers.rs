@@ -469,4 +469,9 @@ pub trait IssueComments: Send + Sync {
     /// the bot; its id. An error may still have left the comment posted (no
     /// answer came).
     async fn post(&self, repo: &str, number: u64, body: &str) -> Result<u64>;
+    /// Replaces the body of `repo`'s issue comment `id` with `body`
+    /// (`PATCH /repos/{repo}/issues/comments/{id}`); the core edits only the
+    /// bot's own recorded reply. An error may still have left the comment
+    /// edited (no answer came).
+    async fn edit(&self, repo: &str, id: u64, body: &str) -> Result<()>;
 }

@@ -10,7 +10,7 @@
 use crate::common;
 
 use axum::{body::Body, http::Request};
-use common::{Harness, TOKEN, WEBHOOK_SECRET};
+use common::{Harness, TOKEN, WEBHOOK_SECRET, comment_event as event};
 use hmac::{Hmac, KeyInit, Mac};
 use sandcastle_core::{
     providers::IssueComment,
@@ -23,20 +23,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const REPO: &str = "demo/hello";
-
-/// An `issue_comment` `created` of comment `id` by demo-agent with `body` on
-/// issue `number` of `repo`, in GitHub's shape.
-fn event(id: u64, repo: &str, number: u64, body: &str) -> Value {
-    let user = json!({"login": "demo-agent", "id": 1, "type": "User"});
-    json!({
-        "action": "created",
-        "issue": {"number": number, "title": "An issue", "state": "open", "user": user},
-        "comment": {"id": id, "body": body, "user": user},
-        "repository": {"full_name": repo, "name": repo.split('/').nth(1)},
-        "sender": user,
-        "installation": {"id": 1},
-    })
-}
 
 /// Delivers `body` signed with `signed` (none: unsigned): the status.
 async fn deliver_raw(h: &Harness, body: &[u8], signed: Option<&str>) -> u16 {
@@ -153,7 +139,7 @@ async fn status_and_list_get_one_reply_each_with_what_get_and_list_answer() {
 }
 
 #[tokio::test]
-async fn a_malformed_or_unsupported_command_gets_its_reason_and_admits_nothing() {
+async fn a_malformed_command_gets_its_reason_and_admits_nothing() {
     let h = Harness::new();
     h.ready("hello-1", json!({})).await;
     let before = records(&h);
@@ -170,13 +156,13 @@ async fn a_malformed_or_unsupported_command_gets_its_reason_and_admits_nothing()
         ),
         (
             203,
-            "sandcastle create",
-            "`sandcastle create` by comment is not supported",
+            "sandcastle create demo hello=",
+            "`hello=` is not `svc=ref`",
         ),
         (
             204,
-            "sandcastle destroy hello-1",
-            "`sandcastle destroy` by comment is not supported",
+            "sandcastle destroy hello-1 now",
+            "`sandcastle destroy` takes at most one name, not 2",
         ),
         (
             205,
@@ -189,6 +175,36 @@ async fn a_malformed_or_unsupported_command_gets_its_reason_and_admits_nothing()
             "`Hello` is not a staging name",
         ),
         (207, "sandcastle", "No command"),
+        (
+            208,
+            "sandcastle create Demo hello=main",
+            "`Demo` is not a staging name",
+        ),
+        (
+            209,
+            "sandcastle create demo api=main",
+            "`api` is no service of the config: its services are hello, web",
+        ),
+        (
+            210,
+            "sandcastle create hello=#12",
+            "`hello=#12`: a `#<PR>` ref is not supported yet",
+        ),
+        (
+            211,
+            "sandcastle create demo web=main web=feature",
+            "`web` is given more than once",
+        ),
+        (
+            212,
+            "sandcastle destroy Hello-1",
+            "`Hello-1` is not a staging name",
+        ),
+        (
+            213,
+            "sandcastle create demo feature",
+            "`feature` is not `svc=ref`",
+        ),
     ] {
         assert_eq!(deliver(&h, &event(id, REPO, 1, body)).await, 202, "{body}");
         let all = h.comments.on(REPO, 1);
@@ -430,7 +446,7 @@ async fn a_reply_posted_without_its_record_is_found_by_the_pass_not_posted_again
     );
     let reply = one_reply(&h, 1, 901);
     let (generation, mut record) = replies::read(&*h.store, "901").unwrap().unwrap();
-    record.comment = None;
+    (record.comment, record.shown) = (None, false);
     let value = serde_json::to_vec(&record).unwrap();
     h.store.put("replies/901", &value, generation).unwrap();
 

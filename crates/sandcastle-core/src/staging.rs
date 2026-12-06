@@ -72,6 +72,10 @@ pub struct ResultBlock {
     /// With `superseded`: the seq whose admission superseded this one (the
     /// next admitted seq), and every field below is empty. Otherwise null.
     pub superseded_by: Option<u64>,
+    /// The issue (`owner/repo#N`) a comment created the staging's
+    /// incarnation from, which binds it until it is destroyed; null when
+    /// none (and with `superseded`).
+    pub basis: Option<String>,
     /// Service → requested ref and its SHA.
     pub composition: BTreeMap<String, Pinned>,
     /// Service → URL, from the stack's `sandcastle` output.
@@ -342,6 +346,23 @@ pub struct Live {
 
 pub const RESULT_VERSION: &str = "sandcastle-result/v1";
 
+impl ResultBlock {
+    /// The block with its error's and its builds' links, recorded as paths,
+    /// under `base` (the instance's `public_url`), as every surface answers
+    /// them.
+    pub fn under(mut self, base: &str) -> Self {
+        if let Some(error) = &mut self.error {
+            for link in &mut error.links {
+                link.insert_str(0, base);
+            }
+        }
+        for image in self.builds.values_mut() {
+            image.link.insert_str(0, base);
+        }
+        self
+    }
+}
+
 impl Status {
     pub fn is_terminal(self) -> bool {
         self != Status::Converging
@@ -409,6 +430,13 @@ pub struct Journal {
     /// `down` has none): the evidence that a receipt was admitted when its
     /// own update never landed.
     pub receipts: BTreeMap<u64, String>,
+    /// The seqs a comment admitted whose reply has not taken their end yet
+    /// (see [`Journal::keep`]).
+    pub commented: BTreeSet<u64>,
+    /// The result of each such seq that ended (`ready`, `failed`,
+    /// `destroyed`) before a newer seq replaced it, kept for its reply
+    /// until the reply has taken it.
+    pub kept: BTreeMap<u64, ResultBlock>,
     /// The seq of the create that began the staging's incarnation (a name
     /// from a create to the destroy that ends it): what its builds made and
     /// its bundles are of that incarnation alone ([`incarnation`]).
@@ -464,6 +492,24 @@ impl Journal {
     /// The staging's incarnation, as [`incarnation`] names it.
     pub fn incarnation(&self) -> String {
         incarnation(&self.result.name, self.created)
+    }
+
+    /// Before a newer seq replaces `ended` (the record's current result):
+    /// when a comment admitted it, its end is kept for its reply, so that
+    /// the reply shows its own seq's result whenever `serve` publishes it.
+    /// A seq that still waits is superseded instead ([`Journal::superseded`]).
+    pub fn keep(&mut self, ended: &ResultBlock) {
+        if self.commented.remove(&ended.seq) && !ended.status.waits() {
+            self.kept.insert(ended.seq, ended.clone());
+        }
+    }
+
+    /// Whether a command by comment from `basis` is refused: the staging is
+    /// live and bound to another basis.
+    pub fn bound_elsewhere(&self, basis: Option<&str>) -> Option<&str> {
+        let bound = self.result.basis.as_deref()?;
+        let live = self.result.status != Status::Destroyed;
+        (live && basis.is_some_and(|b| b != bound)).then_some(bound)
     }
 }
 

@@ -103,6 +103,7 @@ impl Tools {
             actor,
             surface: "mcp",
             request_id,
+            basis: None,
         })
     }
 

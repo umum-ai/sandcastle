@@ -14,14 +14,8 @@ fn prefix(base: &str, links: &mut [String]) {
 }
 
 /// The result block with its error's and its builds' links under `base`.
-pub(crate) fn result(base: &str, mut result: ResultBlock) -> ResultBlock {
-    if let Some(error) = &mut result.error {
-        prefix(base, &mut error.links);
-    }
-    for image in result.builds.values_mut() {
-        image.link.insert_str(0, base);
-    }
-    result
+pub(crate) fn result(base: &str, result: ResultBlock) -> ResultBlock {
+    result.under(base)
 }
 
 /// The events log with every event's links under `base`.

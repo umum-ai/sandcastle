@@ -169,9 +169,9 @@ pub const BOT: &str = "sandcastle[bot]";
 
 /// GitHub's issue comments and collaborator permissions as the bot sees
 /// them: a permission per repository and login (`none` for any other), the
-/// comments posted, oldest first, and the switches a test turns: every
-/// permission read fails, every post is refused, the next post waits for the
-/// test.
+/// comments posted, oldest first, the edits asked, and the switches a test
+/// turns: every permission read fails, every post and edit is refused, an
+/// edit's answer is withheld, the next post waits for the test.
 #[derive(Default)]
 pub struct FakeComments {
     /// `"{repo} {login}"` → `admin`, `write`, `read` or `none`.
@@ -182,6 +182,11 @@ pub struct FakeComments {
     pub refuse: Mutex<bool>,
     /// Every post asked, refused or not.
     pub posts: Mutex<usize>,
+    /// Every edit asked, refused or not: the comment's id and the body.
+    pub edits: Mutex<Vec<(u64, String)>>,
+    /// While set, an edit is applied and its answer withheld (an error, as
+    /// when GitHub's answer is lost).
+    pub withhold: Mutex<bool>,
     held: Mutex<Option<oneshot::Receiver<()>>>,
     /// Told when a held post waits.
     pub holding: Notify,
@@ -253,6 +258,29 @@ impl IssueComments for FakeComments {
         };
         posted.push((repo.into(), number, comment));
         Ok(id)
+    }
+
+    /// As GitHub's `PATCH /repos/{repo}/issues/comments/{id}`: only an
+    /// existing comment of `repo`, and only the bot's own (403 for another's).
+    async fn edit(&self, repo: &str, id: u64, body: &str) -> anyhow::Result<()> {
+        self.edits.lock().unwrap().push((id, body.into()));
+        let call = format!("PATCH /repos/{repo}/issues/comments/{id}");
+        if *self.refuse.lock().unwrap() {
+            anyhow::bail!("{call}: 503 Service Unavailable");
+        }
+        let mut posted = self.posted.lock().unwrap();
+        let found = posted.iter_mut().find(|(r, _, c)| r == repo && c.id == id);
+        let Some((_, _, comment)) = found else {
+            anyhow::bail!("{call}: 404 Not Found");
+        };
+        if comment.login != BOT {
+            anyhow::bail!("{call}: 403 Forbidden");
+        }
+        comment.body = body.into();
+        if *self.withhold.lock().unwrap() {
+            anyhow::bail!("{call}: no answer");
+        }
+        Ok(())
     }
 }
 
@@ -3849,4 +3877,32 @@ pub async fn ticks_until(h: &Harness, at: u64, name: &str, seq: u64) {
 pub async fn last_event(h: &Harness, name: &str, seq: u64) -> Value {
     let logs = h.logs(name, seq).await.unwrap();
     logs["events"].as_array().unwrap().last().unwrap().clone()
+}
+
+/// An `issue_comment` `created` of comment `id` by demo-agent with `body` on
+/// issue `number` of `repo`, in GitHub's shape.
+pub fn comment_event(id: u64, repo: &str, number: u64, body: &str) -> Value {
+    let user = json!({"login": "demo-agent", "id": 1, "type": "User"});
+    json!({
+        "action": "created",
+        "issue": {"number": number, "title": "An issue", "state": "open", "user": user},
+        "comment": {"id": id, "body": body, "user": user},
+        "repository": {"full_name": repo, "name": repo.split('/').nth(1)},
+        "sender": user,
+        "installation": {"id": 1},
+    })
+}
+
+/// Delivers `event` to `router`'s webhook signed with the harness's
+/// secret, as GitHub does: the status.
+pub async fn deliver_to(router: Router, event: &Value) -> u16 {
+    let body = serde_json::to_vec(event).unwrap();
+    let signed = sandcastle_core::webhook::signature(WEBHOOK_SECRET.as_bytes(), &body);
+    let request = Request::post(sandcastle_server::WEBHOOK_PATH)
+        .header("content-type", "application/json")
+        .header("x-github-event", "issue_comment")
+        .header("x-hub-signature-256", signed)
+        .body(Body::from(body))
+        .unwrap();
+    send(router, request).await.0
 }

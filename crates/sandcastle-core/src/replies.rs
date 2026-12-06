@@ -1,23 +1,37 @@
 //! Replies to commands by comment (PRD §6.5, §7.5): `replies/<request-id>`,
 //! one per command a comment gave, its request id the comment's id. It is
-//! written before its reply is first attempted and holds the reply's body
-//! and, once posted, the reply comment's id; a reply still owed is posted by
+//! written before its reply is first attempted and, for a `create` or
+//! `destroy`, before the command's receipt (`receipts/<the same id>`): a
+//! record whose receipt is missing (a crash between the two) is admitted by
+//! `serve`'s pass, and the same delivery again finds the record and admits
+//! nothing. It holds the reply's body and, once posted, the reply comment's
+//! id. A reply still owed, or whose body changed, is posted or edited by
 //! `serve`'s pass ([`Ops::publish`]), never by `sandcastle reconcile` or
 //! `converge`, which have no [`IssueComments`].
+//!
+//! The reply of a `create` or `destroy` follows its seq: each pass computes
+//! its body again from the seq's block (`get`'s while the seq is the
+//! staging's latest, the block the journal kept for it once a newer seq
+//! replaced it, or `superseded`) and edits the same comment when it changed,
+//! until it shows the seq's end; then it is never computed or edited again.
 //!
 //! Each reply is posted with a last line of its own, [`marker`]: a pass that
 //! finds a bot's comment ending with it in the issue records that comment
 //! instead of posting again (a post whose answer was lost, or a process gone
-//! between the post and its record). Within one process the reply's mark
-//! keeps the first attempt and the pass from both posting.
+//! between the post and its record), and an edit whose answer was lost is
+//! recognised on the recorded comment, which already shows the body. Within
+//! one process the reply's mark keeps the first attempt and the pass from
+//! both writing.
 
 use std::{sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ops::{OpError, Ops},
+    faults::fault,
+    ops::{self, OpError, Ops, Sender},
     providers::IssueComments,
+    receipts::{self, Answer, Command},
     store::{Store, StoreError},
 };
 
@@ -45,10 +59,18 @@ pub struct Reply {
     pub command: String,
     /// RFC3339 UTC, from the injected clock.
     pub issued_at: String,
-    /// The reply comment's body, without its [`marker`].
+    /// The body the reply comment is to show, without its [`marker`].
     pub body: String,
     /// The reply comment's id, once posted.
     pub comment: Option<u64>,
+    /// With a `create` or `destroy`: the command admitted under the
+    /// comment's id, its receipt's.
+    pub staging: Option<Command>,
+    /// `body` is the reply's last (an answer, a refusal, or its seq's
+    /// end): it is never computed again.
+    pub ended: bool,
+    /// The reply comment shows `body`.
+    pub shown: bool,
 }
 
 impl Reply {
@@ -65,6 +87,38 @@ impl Reply {
 /// The last line of the reply to the comment `id`.
 pub fn marker(id: &str) -> String {
     format!("<!-- sandcastle-reply: {id} -->")
+}
+
+/// The longest YAML block of a reply, in characters: GitHub takes a body of
+/// at most 65536.
+const MAX_REPLY: usize = 60_000;
+
+/// An answer as a YAML block, or a refusal's message and code.
+pub fn yaml<T: Serialize>(answer: Result<T, OpError>) -> String {
+    let text = match answer {
+        Ok(answer) => serde_yaml::to_string(&answer).unwrap_or_else(|e| e.to_string()),
+        Err(OpError { code, message }) => {
+            return format!("{} (`{code}`)", message.replace('`', "'"));
+        }
+    };
+    let text = match text.chars().count() > MAX_REPLY {
+        true => {
+            let cut: String = text.chars().take(MAX_REPLY).collect();
+            format!("{cut}\n# cut here: the whole answer is too long for a comment\n")
+        }
+        false => text,
+    };
+    format!("```yaml\n{text}```")
+}
+
+/// A text of the comment shown in a reply: at most 100 characters, no
+/// backticks (it goes in a code span).
+pub fn shown(text: &str) -> String {
+    let mut shown: String = text.chars().take(100).collect();
+    if shown.len() < text.len() {
+        shown.push('…');
+    }
+    shown.replace('`', "'")
 }
 
 pub fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Reply)>, StoreError> {
@@ -85,6 +139,19 @@ fn put(store: &dyn Store, reply: &Reply, generation: u64) -> Result<Option<u64>,
         Err(StoreError::Conflict(_)) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// Whether the comment body GitHub shows is `body`, line endings aside.
+fn same(shows: &str, body: &str) -> bool {
+    shows.replace("\r\n", "\n").trim_end() == body.trim_end()
+}
+
+/// Where a reply's seq stands: its body now, and once it shows the seq's
+/// end, the staging and seq whose kept end the journal may drop.
+struct Progress {
+    body: String,
+    ended: bool,
+    taken: Option<(String, u64)>,
 }
 
 impl Ops {
@@ -133,56 +200,183 @@ impl Ops {
         }
     }
 
-    /// Records `reply` under its request id, then posts it; `false` when a
-    /// record of that id was there already (the same comment delivered
-    /// again), which is left to the pass. A post that fails leaves the reply
-    /// owed, for the pass.
+    /// Records `reply` under its request id, then (a `create` or
+    /// `destroy`) admits its command under the same id and computes its
+    /// body, then posts it; `false` when a record of that id was there
+    /// already (the same comment delivered again), which is left to the
+    /// pass. What fails here (the admission, the post) is left to the pass.
     pub async fn reply(&self, reply: Reply) -> Result<bool, OpError> {
         let id = reply.request_id.clone();
         let _mark = self.replying.mark(&id).await;
-        let Some(generation) = put(&*self.store, &reply, 0)? else {
+        if put(&*self.store, &reply, 0)?.is_none() {
             return Ok(false);
-        };
-        if let Err(e) = self.post(generation, reply, false).await {
+        }
+        fault!(self.faults, "after-reply-record");
+        if let Err(e) = self.advance(&id, false).await {
             eprintln!("the reply to comment {id}: {e:#}");
         }
         Ok(true)
     }
 
-    /// Posts the owed `reply`, its record at `generation`, and records the
-    /// reply comment's id. With `look`, a comment of the issue by this bot
-    /// ending with its marker is recorded instead: another bot's never is.
-    async fn post(&self, generation: u64, mut reply: Reply, look: bool) -> anyhow::Result<u64> {
+    /// Moves the reply to comment `id` on, under its mark: a `create` or
+    /// `destroy` not admitted yet is admitted, its body computed again from
+    /// its seq ([`Ops::progress`]) and recorded when it changed; then a body
+    /// the comment does not show yet is posted or edited ([`Ops::show`]).
+    /// The line of what it wrote, if anything.
+    async fn advance(&self, id: &str, look: bool) -> anyhow::Result<Option<String>> {
+        let store = &*self.store;
+        let Some((mut generation, mut reply)) = read(store, id)? else {
+            return Ok(None);
+        };
+        if let Some(command) = reply.staging.clone().filter(|_| !reply.ended) {
+            let progress = self.progress(&reply, command).await?;
+            if progress.body != reply.body || progress.ended {
+                reply.shown &= progress.body == reply.body;
+                (reply.body, reply.ended) = (progress.body, progress.ended);
+                generation = put(store, &reply, generation)?
+                    .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
+            }
+            // the reply holds its seq's end now: the journal need not
+            if let Some((name, seq)) = progress.taken {
+                ops::release(store, &name, seq)?;
+            }
+        }
+        if reply.shown {
+            return Ok(None);
+        }
+        self.show(generation, reply, look).await.map(Some)
+    }
+
+    /// Where the seq of the `create` or `destroy` `command` of `reply`
+    /// stands. A command without a receipt, or with one still `received`,
+    /// is admitted first ([`Ops::command`]), as its comment's: a refusal is
+    /// its reply's end. Then its seq's block: `superseded` (naming the seq
+    /// after it) once a newer seq superseded it while it waited; the block
+    /// the journal kept for it once it ended and a newer seq came; else the
+    /// staging's current block, the end once it is `ready`, `failed` or
+    /// `destroyed`.
+    async fn progress(&self, reply: &Reply, command: Command) -> anyhow::Result<Progress> {
+        let id = &reply.request_id;
+        let store = &*self.store;
+        let answer = match receipts::read(store, id)?.and_then(|(_, r)| r.answer) {
+            Some(answer) => answer,
+            None => {
+                let sender = Sender {
+                    actor: &reply.actor,
+                    surface: &reply.surface,
+                    request_id: Some(id),
+                    basis: Some(&reply.basis),
+                };
+                match self.command(&sender, command).await {
+                    Ok((_, answer)) => answer,
+                    Err(e) if matches!(e.code.as_str(), "internal" | "admission_in_progress") => {
+                        anyhow::bail!("its admission: {e}")
+                    }
+                    Err(OpError { code, message }) => Answer::Refusal { code, message },
+                }
+            }
+        };
+        let quoted = format!("> {}\n\n", shown(&reply.command));
+        let ended = |body: String| Progress {
+            body: quoted.clone() + &body,
+            ended: true,
+            taken: None,
+        };
+        let (name, seq) = match answer {
+            Answer::Refusal { code, message } => {
+                return Ok(ended(yaml::<()>(Err(OpError { code, message }))));
+            }
+            Answer::Handle { name, seq, .. } => (name, seq),
+        };
+        let Some((_, journal)) = ops::read(store, &name)? else {
+            anyhow::bail!("no staging {name}, which seq {seq} was admitted for");
+        };
+        let (block, end) = match journal.kept.get(&seq) {
+            _ if journal.superseded.contains(&seq) => (ops::superseded(&name, seq), true),
+            Some(kept) => (kept.clone(), true),
+            None if journal.result.seq == seq => {
+                let end = !journal.result.status.waits();
+                (journal.result, end)
+            }
+            None => {
+                return Ok(ended(format!(
+                    "Staging {name} seq {seq} ended before seq {}, and its result was not kept.",
+                    journal.result.seq
+                )));
+            }
+        };
+        let block = block.under(&self.settings.public_url);
+        Ok(Progress {
+            body: quoted + &yaml(Ok(block)),
+            ended: end,
+            taken: end.then_some((name, seq)),
+        })
+    }
+
+    /// Makes the reply comment show the body of `reply`, its record at
+    /// `generation`: posts it when no comment is recorded, else edits the
+    /// recorded one; then records the comment and that it shows the body.
+    /// With `look`, the issue's comments are read first: without a recorded
+    /// comment, one by this bot ending with the reply's marker is recorded
+    /// (another bot's never is); a recorded one that already shows the body
+    /// (an edit whose answer was lost) is not edited again, and one that is
+    /// not this bot's comment in the issue is not edited at all.
+    async fn show(&self, generation: u64, mut reply: Reply, look: bool) -> anyhow::Result<String> {
         let comments = self.issue_comments()?;
         let (repo, number) = reply.issue()?;
-        let marker = marker(&reply.request_id);
-        let mut found = None;
+        let repo = repo.to_owned();
+        let repo = repo.as_str();
+        let id = reply.request_id.clone();
+        let marker = marker(&id);
+        let body = format!("{}\n\n{marker}", reply.body);
+        let mut shows = None;
         if look {
             let what = format!("the comments of {}", reply.basis);
             let all = self.bounded(&what, comments.comments(repo, number)).await?;
-            found = all
-                .into_iter()
-                .find(|c| c.login == comments.login() && c.body.ends_with(&marker))
-                .map(|c| c.id);
+            let ours = all.into_iter().find(|c| {
+                c.login == comments.login()
+                    && match reply.comment {
+                        Some(recorded) => c.id == recorded,
+                        None => c.body.ends_with(&marker),
+                    }
+            });
+            match (ours, reply.comment) {
+                (Some(c), _) => (reply.comment, shows) = (Some(c.id), Some(c.body)),
+                (None, Some(recorded)) => anyhow::bail!(
+                    "its comment {recorded} is not the bot's comment in {}",
+                    reply.basis
+                ),
+                (None, None) => {}
+            }
         }
-        let posted = match found {
-            Some(id) => id,
+        let line = match reply.comment {
             None => {
-                let body = format!("{}\n\n{marker}", reply.body);
                 let what = format!("a comment on {}", reply.basis);
-                self.bounded(&what, comments.post(repo, number, &body))
-                    .await?
+                let posted = self
+                    .bounded(&what, comments.post(repo, number, &body))
+                    .await?;
+                reply.comment = Some(posted);
+                format!("reply to comment {id}: comment {posted}")
+            }
+            Some(c) if shows.as_deref().is_some_and(|s| same(s, &body)) => {
+                format!("reply to comment {id}: comment {c}")
+            }
+            Some(c) => {
+                let what = format!("the edit of comment {c} on {}", reply.basis);
+                self.bounded(&what, comments.edit(repo, c, &body)).await?;
+                format!("reply to comment {id}: edited comment {c}")
             }
         };
-        reply.comment = Some(posted);
+        reply.shown = true;
         // another write first: another process recorded it
         put(&*self.store, &reply, generation)?;
-        Ok(posted)
+        Ok(line)
     }
 
-    /// Posts every owed reply that no one in this process is posting, in
+    /// Moves on every reply that no one in this process is moving on, in
     /// `serve`'s background work (at its start and on each tick): one line
-    /// per reply posted. A reply that still cannot be posted stays owed.
+    /// per reply posted or edited. A reply that still cannot be written
+    /// stays owed.
     pub async fn publish(&self) -> Vec<String> {
         let mut done = Vec::new();
         if self.comments.is_none() {
@@ -202,16 +396,8 @@ impl Ops {
             let Some(_mark) = self.replying.try_mark(id) else {
                 continue;
             };
-            let (generation, reply) = match read(&*self.store, id) {
-                Ok(Some((generation, reply))) if reply.comment.is_none() => (generation, reply),
-                Ok(_) => continue,
-                Err(e) => {
-                    eprintln!("the reply to comment {id}: {e}");
-                    continue;
-                }
-            };
-            match self.post(generation, reply, true).await {
-                Ok(posted) => done.push(format!("reply to comment {id}: comment {posted}")),
+            match self.advance(id, true).await {
+                Ok(line) => done.extend(line),
                 Err(e) => eprintln!("the reply to comment {id}: {e:#}"),
             }
         }

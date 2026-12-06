@@ -529,6 +529,7 @@ async fn a_retry_meeting_an_admission_in_progress_is_told_to_come_back() {
                 actor: "demo-agent",
                 surface: "api",
                 request_id: Some("key-1"),
+                basis: None,
             };
             other
                 .create(&sender, "demo", &Default::default())

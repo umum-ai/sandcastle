@@ -30,6 +30,7 @@ async fn superseded(h: &Harness, name: &str, seq: u64) {
             "seq": seq,
             "status": "superseded",
             "superseded_by": seq + 1,
+            "basis": null,
             "composition": {},
             "urls": {},
             "phases": {},

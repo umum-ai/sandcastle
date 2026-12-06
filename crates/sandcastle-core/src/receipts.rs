@@ -23,6 +23,9 @@ pub struct Command {
     pub op: Op,
     pub name: String,
     pub overrides: BTreeMap<String, String>,
+    /// The issue (`owner/repo#N`) of a command by comment; none on the
+    /// other surfaces.
+    pub basis: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +59,7 @@ pub enum Answer {
 pub struct Receipt {
     /// The account the command was authenticated as.
     pub actor: String,
-    /// `mcp`, `api` (REST) or `cli` (REST marked by the CLI); later `comment`.
+    /// `mcp`, `api` (REST), `cli` (REST marked by the CLI) or `comment`.
     pub surface: String,
     pub command: Command,
     /// RFC3339 UTC, from the injected clock.

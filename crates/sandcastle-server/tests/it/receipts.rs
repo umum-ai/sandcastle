@@ -315,6 +315,7 @@ async fn a_request_dropped_before_its_admission_is_admitted_once_by_the_tick() {
             actor: "demo-agent",
             surface: "mcp",
             request_id: Some("r-1"),
+            basis: None,
         };
         ops.create(&sender, "demo", &BTreeMap::new()).await
     });

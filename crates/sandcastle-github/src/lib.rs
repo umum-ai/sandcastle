@@ -131,6 +131,38 @@ impl HttpGitHub {
 }
 
 impl HttpGitHub {
+    /// Replaces the body of `repo`'s issue comment `id` with `body`, with
+    /// `token` (the bot's, which may edit only its own comments). The
+    /// errors name the URL and the status, never the token.
+    pub async fn edit_comment(
+        &self,
+        token: &str,
+        repo: &str,
+        id: u64,
+        body: &str,
+    ) -> anyhow::Result<()> {
+        let url = format!("{}/repos/{repo}/issues/comments/{id}", self.base);
+        let response = self
+            .client
+            .patch(&url)
+            .bearer_auth(token)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", API_VERSION)
+            .header("user-agent", "sandcastle")
+            .header("content-type", "application/json")
+            .body(serde_json::json!({ "body": body }).to_string())
+            .send()
+            .await
+            .with_context(|| format!("PATCH {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("PATCH {url}: {status}");
+        }
+        Ok(())
+    }
+}
+
+impl HttpGitHub {
     /// `login`'s collaborator permission on `repo` (`admin`, `write`,
     /// `read` or `none`), read with `token`.
     pub async fn permission(&self, token: &str, repo: &str, login: &str) -> anyhow::Result<String> {
@@ -237,6 +269,10 @@ impl IssueComments for Bot {
 
     async fn post(&self, repo: &str, number: u64, body: &str) -> anyhow::Result<u64> {
         self.github.comment(&self.token, repo, number, body).await
+    }
+
+    async fn edit(&self, repo: &str, id: u64, body: &str) -> anyhow::Result<()> {
+        self.github.edit_comment(&self.token, repo, id, body).await
     }
 }
 
