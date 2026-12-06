@@ -929,3 +929,53 @@ async fn a_waiting_approval_shows_in_status_wait_and_list_and_approve_is_the_app
         .await
         .refused(&stale);
 }
+
+/// A stack calling a sibling module that calls a second one relative to
+/// itself (from a `.tofu.json`): a change to that leaf only makes the next
+/// create wait, and `status` names all three directories, each linked at
+/// the new commit, as REST answers them.
+#[tokio::test]
+async fn a_change_to_a_leaf_module_waits_naming_every_directory_of_the_closure() {
+    let s = Stand::new().await;
+    s.login().await;
+    let tree = |leaf: &str| {
+        let file = |text: &str| (text.to_owned(), false);
+        common::Tree::from([
+            (
+                "stack/main.tf".into(),
+                file("module \"app\" {\n  source = \"../app\"\n}\n"),
+            ),
+            (
+                "app/main.tofu.json".into(),
+                file(r#"{"module": {"leaf": {"source": "./leaf"}}}"#),
+            ),
+            ("app/leaf/main.tf".into(), file(leaf)),
+            ("docs/notes.md".into(), file("outside\n")),
+        ])
+    };
+    let one = common::sha("infra-one");
+    s.h.github
+        .set_commit("demo/infra", "main", &one, tree("# one\n"));
+    s.h.trust_stack(&one);
+    let two = common::sha("infra-two");
+    s.h.github
+        .set_commit("demo/infra", "main", &two, tree("# two\n"));
+    s.cli(&["create", "demo"]).await;
+    s.h.run("demo", 1).await;
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(status, s.get("/stagings/demo").await);
+    assert_eq!(status["status"], "awaiting_approval");
+    let link = |dir: &str| format!("http://127.0.0.1:1/demo/infra/tree/{two}/{dir}");
+    assert_eq!(
+        status["approval"]["components"],
+        json!([{
+            "repo": "demo/infra",
+            "path": "stack",
+            "directories": [
+                {"path": "app", "diff_url": link("app")},
+                {"path": "app/leaf", "diff_url": link("app/leaf")},
+                {"path": "stack", "diff_url": link("stack")},
+            ],
+        }])
+    );
+}
