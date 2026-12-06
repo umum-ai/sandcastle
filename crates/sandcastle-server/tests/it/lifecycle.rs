@@ -93,7 +93,7 @@ async fn destroy_runs_from_what_was_applied_and_leaves_only_the_journal_and_hist
     assert_eq!(destroyed[0].request.env, applied.request.env);
     assert_eq!(applied.request.inputs.refs["web"], sha("web-feature"));
 
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
     assert!(!state.exists());
     assert!(!h.work().join("demo").exists());
     // the build index, the bundle and the sweep records of both stay until
@@ -157,7 +157,7 @@ async fn a_resource_left_in_the_state_fails_the_destroy_until_it_is_gone() {
     assert_eq!(result.seq, 2);
     failed_at_destroy(&result, "docker_volume.data");
     // No labelled container remains; the state and the sources are kept.
-    assert!(h.docker.labelled("demo", "test").is_empty());
+    assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
     assert!(h.data.path().join("state/demo.tfstate").exists());
     assert!(h.work().join("demo").exists());
     // a destroy that did not end destroyed removes nothing, even after a
@@ -200,7 +200,7 @@ async fn a_labelled_container_outside_the_state_fails_the_destroy_until_it_is_go
     h.docker.remove("stray-sidecar");
     let result = h.destroyed("demo").await;
     assert_eq!((result.seq, result.status), (3, Status::Destroyed));
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
 }
 
 #[tokio::test]
@@ -216,7 +216,7 @@ async fn a_failed_staging_with_part_of_its_resources_applied_is_destroyed() {
     let result = h.destroyed("demo").await;
     assert_eq!((result.seq, result.status), (2, Status::Destroyed));
     assert_eq!(h.iac.destroys.lock().unwrap().len(), 1);
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
     assert!(!h.work().join("demo").exists());
 }
 
@@ -239,7 +239,7 @@ async fn a_staging_whose_apply_failed_at_init_is_destroyed_without_the_iac() {
     *h.iac.init.lock().unwrap() = Some("Error: Failed to install provider".into());
     h.create("demo", json!({})).await.unwrap();
     assert_eq!(h.run("demo", 1).await.error.unwrap().step, "apply");
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
 
     // init still fails, but nothing is managed: the IaC destroy is skipped.
     let result = h.destroyed("demo").await;
@@ -271,7 +271,7 @@ async fn a_failed_iac_destroy_names_what_remains_and_keeps_the_files() {
     *h.iac.init.lock().unwrap() = None;
     let result = h.destroyed("demo").await;
     assert_eq!((result.seq, result.status), (3, Status::Destroyed));
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
 }
 
 #[tokio::test]
@@ -280,7 +280,7 @@ async fn an_unknown_staging_is_refused_and_nothing_is_written_or_started() {
     let before = h.store.records();
     refused(h.destroy("nope").await, "not_found");
     assert_eq!(h.store.records(), before);
-    assert!(h.executor.starts().is_empty());
+    assert_eq!(h.executor.starts(), [] as [(std::string::String, u64); 0]);
 }
 
 #[tokio::test]
@@ -366,7 +366,7 @@ async fn expiry_destroys_a_staging_once_at_the_first_tick_past_expires_at() {
     h.run("demo", 2).await;
     let result = block(h.wait("demo", 2, 0).await.unwrap());
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
     // the automatic down logged its run like any other
     let logs = h.logs("demo", 2).await.unwrap();
     let events = logs["events"].as_array().unwrap();
@@ -392,13 +392,16 @@ async fn expiry_waits_for_the_whole_ttl_of_a_create_off_the_second() {
     // The check runs at 08:00:30, 08:01:00, 08:01:30 and 08:02:00: all before
     // expires_at.
     // (the execution moved the clock too: build, apply)
-    h.clock
-        .advance(Duration::from_secs(1_800_000_030) - h.now());
+    h.clock.advance(
+        Duration::from_secs(1_800_000_030)
+            .checked_sub(h.now())
+            .unwrap(),
+    );
     h.clock.until_sleeping(1).await;
     for _ in 0..3 {
         h.tick().await;
     }
-    assert_eq!(h.now(), Duration::from_secs(1_800_000_120));
+    assert_eq!(h.now(), Duration::from_mins(30_000_002));
     assert_eq!(h.seq("demo").await, 1);
     assert_eq!(block(h.get("demo").await.unwrap()).status, Status::Ready);
     // The next check, at 08:02:30, admits the one down.
@@ -520,7 +523,7 @@ async fn destroy_and_expiry_on_one_instance_leave_the_other_alone() {
     // An explicit destroy on a sees only a's containers.
     let result = a.destroyed("demo").await;
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-    assert!(docker.labelled("demo", "epic-a").is_empty());
+    assert_eq!(docker.labelled("demo", "epic-a"), [] as [String; 0]);
     assert_eq!(docker.labelled("demo", "epic-b"), b_containers);
 
     // So does a's expiry.
@@ -530,7 +533,7 @@ async fn destroy_and_expiry_on_one_instance_leave_the_other_alone() {
     ticks_until(&a, expires, "demo", 3).await;
     let result = a.run("demo", 4).await;
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-    assert!(docker.labelled("demo", "epic-a").is_empty());
+    assert_eq!(docker.labelled("demo", "epic-a"), [] as [String; 0]);
 
     assert_eq!(docker.labelled("demo", "epic-b"), b_containers);
     assert_eq!(b.store.records(), b_store);

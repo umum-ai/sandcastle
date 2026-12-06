@@ -129,6 +129,35 @@ fn file<'b>(bundle: &'b Bundle, path: &str) -> Option<&'b str> {
     found.map(|f| std::str::from_utf8(&f.bytes).unwrap())
 }
 
+/// Another pin on a call: a new approval, naming that commit.
+async fn another_pin_is_a_new_approval(h: &Harness, infra: &str, m1: &str) {
+    let m2 = sha("modules-two");
+    let mut tree = h.github.tree(infra);
+    tree.insert(
+        "stack/short.tf".into(),
+        (
+            call(
+                "again",
+                &format!("github.com/demo/modules//notice?ref={m2}"),
+            ),
+            false,
+        ),
+    );
+    h.github
+        .set_commit("demo/infra", "main", &sha("infra-pin-two"), tree);
+    let waiting = run(h, "third", json!({})).await;
+    let components = serde_json::to_value(approval(&waiting).components).unwrap();
+    assert_eq!(
+        components[0]["remote_modules"],
+        json!([
+            remote("demo/modules", m1, "notice"),
+            remote("demo/modules", m1, "shared"),
+            remote("demo/modules", &m2, "notice"),
+            remote("demo/modules", &m2, "shared")
+        ])
+    );
+}
+
 /// The stack calls one remote module in each source form, one pin written
 /// in mixed case: it waits with them listed on MCP and REST, goes on after
 /// approval, applies the pinned copy (the override merged, nothing
@@ -239,32 +268,7 @@ async fn a_pinned_remote_module_of_the_stack_is_approved_with_it_and_bundled() {
         file(&bundle, &format!("{at}/shared/main.tf")),
         Some("# shared: one\n")
     );
-    // another pin: a new approval, naming that commit
-    let m2 = sha("modules-two");
-    let mut tree = h.github.tree(&infra);
-    tree.insert(
-        "stack/short.tf".into(),
-        (
-            call(
-                "again",
-                &format!("github.com/demo/modules//notice?ref={m2}"),
-            ),
-            false,
-        ),
-    );
-    h.github
-        .set_commit("demo/infra", "main", &sha("infra-pin-two"), tree);
-    let waiting = run(&h, "third", json!({})).await;
-    let components = serde_json::to_value(approval(&waiting).components).unwrap();
-    assert_eq!(
-        components[0]["remote_modules"],
-        json!([
-            remote("demo/modules", &m1, "notice"),
-            remote("demo/modules", &m1, "shared"),
-            remote("demo/modules", &m2, "notice"),
-            remote("demo/modules", &m2, "shared")
-        ])
-    );
+    another_pin_is_a_new_approval(&h, &infra, &m1).await;
 }
 
 /// A service's module calls a remote module (shorthand form), which calls
@@ -345,7 +349,7 @@ async fn a_service_module_and_a_remote_module_call_remote_modules_too() {
     // and tofu with no network fails
     let dir = tempfile::tempdir().unwrap();
     let bare = Bundle {
-        overrides: Default::default(),
+        overrides: std::collections::BTreeMap::default(),
         ..bundle
     };
     let request = ApplyRequest {
@@ -420,27 +424,9 @@ async fn refused(h: &Harness, overrides: Value) -> String {
 const ACCEPTED: &str = "only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted: git::https://github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA> or github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA>";
 const NOT_PINNED: &str = "its ref must be a full commit SHA (?ref=<40 hex digits> and no other parameter), not a branch, a tag or a short SHA";
 
-/// Each refusal of a remote source fails at `trust`, naming the file, the
-/// block and the source as written.
-#[tokio::test]
-async fn each_remote_source_that_cannot_be_approved_fails_at_trust() {
-    let h = harness();
-    let m1 = modules(&h, "modules-one", "one");
-    let escape = call("out", "../../outside");
-    commit(
-        &h,
-        "demo/modules",
-        "escape",
-        "modules-escape",
-        &[("escape/main.tf", &escape)],
-    );
-    let m_escape = sha("modules-escape");
-    // a branch named with 40 hex digits, at another commit
-    let named = "abcdef0123456789abcdef0123456789abcdef01";
-    h.github
-        .set_commit("demo/modules", named, &m1, h.github.tree(&m1));
-    let unknown = "0000000000000000000000000000000000000bad";
-    let cases: Vec<(String, String)> = vec![
+/// The sources `trust` refuses, each with why (what follows the source).
+fn refused_sources(m1: &str, named: &str, unknown: &str) -> Vec<(String, String)> {
+    vec![
         ("hashicorp/consul/aws".into(), format!(": {ACCEPTED}")),
         (
             format!("git::https://gitlab.com/demo/modules.git//notice?ref={m1}"),
@@ -483,7 +469,30 @@ async fn each_remote_source_that_cannot_be_approved_fails_at_trust() {
             format!("github.com/demo/modules//nowhere?ref={m1}"),
             format!(": its directory \"nowhere\" names no directory of demo/modules at {m1}"),
         ),
-    ];
+    ]
+}
+
+/// Each refusal of a remote source fails at `trust`, naming the file, the
+/// block and the source as written.
+#[tokio::test]
+async fn each_remote_source_that_cannot_be_approved_fails_at_trust() {
+    let h = harness();
+    let m1 = modules(&h, "modules-one", "one");
+    let escape = call("out", "../../outside");
+    commit(
+        &h,
+        "demo/modules",
+        "escape",
+        "modules-escape",
+        &[("escape/main.tf", &escape)],
+    );
+    let m_escape = sha("modules-escape");
+    // a branch named with 40 hex digits, at another commit
+    let named = "abcdef0123456789abcdef0123456789abcdef01";
+    h.github
+        .set_commit("demo/modules", named, &m1, h.github.tree(&m1));
+    let unknown = "0000000000000000000000000000000000000bad";
+    let cases = refused_sources(&m1, named, unknown);
     for (i, (source, why)) in cases.into_iter().enumerate() {
         stack(
             &h,
@@ -557,7 +566,7 @@ async fn a_service_modules_remote_source_refused_names_the_service() {
     );
 }
 
-/// Every declared source of a block is in the closure; the one OpenTofu
+/// Every declared source of a block is in the closure; the one `OpenTofu`
 /// takes (the last override file's by name, else the primary file's) is
 /// pointed at its copy when remote, by an override file of Sandcastle's
 /// own that sorts after the adopter's and overwrites none of them.

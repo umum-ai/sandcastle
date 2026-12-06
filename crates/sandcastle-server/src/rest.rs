@@ -51,7 +51,7 @@ use crate::{Account, SURFACE_HEADER, Stagings, auth, links};
 
 /// The HTTP status of an error code: the one table of `docs/rest.md`.
 /// A code not in it answers 500.
-pub(crate) fn status(code: &str) -> StatusCode {
+pub fn status(code: &str) -> StatusCode {
     match code {
         "invalid_name" | "unknown_service" | "invalid_request_id" | "invalid_timeout"
         | "invalid_body" | "invalid_query" | "invalid_path" => StatusCode::BAD_REQUEST,
@@ -79,12 +79,12 @@ pub(crate) fn status(code: &str) -> StatusCode {
 }
 
 /// The answer of a `/v1` refusal: its status and its JSON body.
-pub(crate) fn refused(code: &str, message: &str) -> Response {
+pub fn refused(code: &str, message: &str) -> Response {
     refusal(code, message).into_response()
 }
 
 /// A refusal or failure of a `/v1` call.
-pub(crate) struct Refusal(OpError);
+pub struct Refusal(OpError);
 
 impl From<OpError> for Refusal {
     fn from(e: OpError) -> Self {
@@ -122,7 +122,7 @@ impl Rest {
 
 /// The routes under `/v1`: `/health`, and every other path behind the
 /// bearer check (the fallback of unknown paths too).
-pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
+pub fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
     let rest = Rest { ops };
     // an approver outside `allow` still sees and approves configs and IaC,
     // and unlocks a staging's state
@@ -170,9 +170,10 @@ async fn health() -> Json<serde_json::Value> {
 async fn no_body_on_head(request: Request, next: Next) -> Response {
     let head = request.method() == Method::HEAD;
     let response = next.run(request).await;
-    match head {
-        true => Response::from_parts(response.into_parts().0, Body::empty()),
-        false => response,
+    if head {
+        Response::from_parts(response.into_parts().0, Body::empty())
+    } else {
+        response
     }
 }
 
@@ -203,7 +204,7 @@ struct WaitQuery {
     timeout_seconds: u64,
 }
 
-fn max_wait() -> u64 {
+const fn max_wait() -> u64 {
     MAX_WAIT_SECONDS
 }
 
@@ -217,12 +218,13 @@ struct LogsQuery {
 /// Store key (any other could name no staging, and the Store refuses it).
 fn name(path: Result<Path<String>, PathRejection>) -> Result<String, Refusal> {
     let Path(name) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
-    match valid_key(&name) && !name.contains('/') {
-        true => Ok(name),
-        false => Err(refusal(
+    if valid_key(&name) && !name.contains('/') {
+        Ok(name)
+    } else {
+        Err(refusal(
             "invalid_path",
             format!("{name:?} is not a segment of [A-Za-z0-9._-]"),
-        )),
+        ))
     }
 }
 
@@ -236,7 +238,7 @@ fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, Refusal> {
 /// the surface `cli` when the CLI marked it ([`SURFACE_HEADER`]), else `api`,
 /// the `Idempotency-Key` as its request id (one header, visible ASCII).
 fn sender<'a>(
-    account: &'a Option<Extension<Account>>,
+    account: Option<&'a Extension<Account>>,
     headers: &'a HeaderMap,
 ) -> Result<Sender<'a>, Refusal> {
     let Some(Extension(Account(actor))) = account else {
@@ -285,7 +287,7 @@ async fn create(
                 format!("the body is not {{\"name\": …, \"overrides\": {{…}}}}: {e}"),
             )
         })?;
-    let sender = sender(&account, &headers)?;
+    let sender = sender(account.as_ref(), &headers)?;
     Ok(Json(rest.ops.create(&sender, &name, &overrides).await?))
 }
 
@@ -296,7 +298,7 @@ async fn destroy(
     path: Result<Path<String>, PathRejection>,
 ) -> Answer<DestroyHandle> {
     let name = name(path)?;
-    let sender = sender(&account, &headers)?;
+    let sender = sender(account.as_ref(), &headers)?;
     Ok(Json(rest.ops.destroy(&sender, &name).await?))
 }
 

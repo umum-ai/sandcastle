@@ -19,10 +19,10 @@ fn steps(logs: &Value) -> Vec<String> {
             let what = e["event"].as_str().unwrap();
             let of = e["step"]
                 .as_str()
-                .or(e["status"].as_str())
-                .or(e["service"].as_str())
+                .or_else(|| e["status"].as_str())
+                .or_else(|| e["service"].as_str())
                 .map(str::to_owned);
-            let of = of.or(e["start"].as_u64().map(|n| n.to_string()));
+            let of = of.or_else(|| e["start"].as_u64().map(|n| n.to_string()));
             format!("{what} {}", of.unwrap_or_default())
                 .trim_end()
                 .to_owned()

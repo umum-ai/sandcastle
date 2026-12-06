@@ -193,7 +193,7 @@ async fn a_replay_meeting_a_container_its_dead_apply_left_outside_the_state_need
     h.crash_at("mid-apply", "demo", 1).await;
     let left = "sandcastle_test_demo_hello";
     assert!(h.docker.has(left, "demo", "test"));
-    assert!(h.iac.addresses("demo").unwrap().is_empty());
+    assert_eq!(h.iac.addresses("demo").unwrap(), [] as [String; 0]);
     h.restart();
     pass(&h).await;
     let result = h.run("demo", 1).await;
@@ -281,6 +281,7 @@ async fn a_third_start_that_lives_through_a_pass_is_let_finish() {
 
 #[tokio::test]
 async fn re_entry_by_the_holder_costs_no_start_and_a_competing_live_execution_does_no_work() {
+    use sandcastle_core::providers::Executor;
     let h = Harness::new();
     h.create("demo", json!({})).await.unwrap();
     let holder = h.executor.last("demo");
@@ -295,7 +296,6 @@ async fn re_entry_by_the_holder_costs_no_start_and_a_competing_live_execution_do
     pass(&h).await;
     assert_eq!(starts(&h), 1);
     // another execution, launched anyway, exits without work
-    use sandcastle_core::providers::Executor;
     let other = h.executor.start("demo", 1, "other").await.unwrap();
     let e = h.converge_as(&other).run("demo", 1).await.unwrap_err();
     assert!(e.to_string().contains(&holder), "{e}");
@@ -859,7 +859,7 @@ async fn a_destroy_after_a_dead_execution_ends_destroyed_and_leaves_nothing() {
     h.crash_at("mid-apply", "demo", 2).await;
     let result = h.destroyed("demo").await;
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
     assert!(h.iac.locks.lock().unwrap().is_empty());
     pass(&h).await;
     assert_eq!(slots(&h), Vec::<String>::new());

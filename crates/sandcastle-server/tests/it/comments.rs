@@ -8,6 +8,7 @@
 //! is recorded. A reply that cannot be written is written by `serve`'s pass.
 
 use crate::common;
+use std::fmt::Write as _;
 
 use axum::{body::Body, http::Request};
 use common::{Harness, TOKEN, WEBHOOK_SECRET, comment_event as event};
@@ -355,12 +356,14 @@ async fn a_literal_github_delivery_is_taken_and_the_same_respaced_is_refused() {
     let h = Harness::new();
     let mut mac = Hmac::<sha2::Sha256>::new_from_slice(WEBHOOK_SECRET.as_bytes()).unwrap();
     mac.update(PAYLOAD.as_bytes());
-    let hex: String = mac
+    let hex = mac
         .finalize()
         .into_bytes()
         .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+        .fold(String::new(), |mut hex, b| {
+            write!(hex, "{b:02x}").unwrap();
+            hex
+        });
     let signed = format!("sha256={hex}");
 
     let before = h.store.dump();
@@ -370,7 +373,10 @@ async fn a_literal_github_delivery_is_taken_and_the_same_respaced_is_refused() {
         401
     );
     assert_eq!(h.store.dump(), before, "nothing recorded");
-    assert!(h.comments.on(REPO, 1).is_empty());
+    assert_eq!(
+        h.comments.on(REPO, 1),
+        [] as [sandcastle_core::providers::IssueComment; 0]
+    );
 
     assert_eq!(
         deliver_raw(&h, PAYLOAD.as_bytes(), Some(&signed)).await,
@@ -389,7 +395,10 @@ async fn a_refused_reply_is_written_by_the_pass_once_writes_come_back() {
         deliver(&h, &event(601, REPO, 1, "sandcastle list")).await,
         202
     );
-    assert!(h.comments.on(REPO, 1).is_empty());
+    assert_eq!(
+        h.comments.on(REPO, 1),
+        [] as [sandcastle_core::providers::IssueComment; 0]
+    );
     let (_, owed) = replies::read(&*h.store, "601").unwrap().unwrap();
     assert_eq!(owed.comment, None);
 
@@ -412,7 +421,10 @@ async fn a_second_serve_writes_at_its_start_the_reply_the_first_left_owed() {
         deliver(&h, &event(701, REPO, 1, "sandcastle list")).await,
         202
     );
-    assert!(h.comments.on(REPO, 1).is_empty());
+    assert_eq!(
+        h.comments.on(REPO, 1),
+        [] as [sandcastle_core::providers::IssueComment; 0]
+    );
 
     h.restart();
     *h.comments.refuse.lock().unwrap() = false;
@@ -441,7 +453,7 @@ async fn a_pass_while_the_first_write_is_held_leaves_exactly_one_reply() {
     release.send(()).unwrap();
     assert_eq!(delivery.await.unwrap(), 202);
     one_reply(&h, 1, 801);
-    assert!(h.ops.publish().await.is_empty());
+    assert_eq!(h.ops.publish().await, [] as [String; 0]);
     one_reply(&h, 1, 801);
     assert_eq!(*h.comments.posts.lock().unwrap(), 1);
 }
@@ -513,6 +525,6 @@ async fn another_bots_comment_with_the_marker_does_not_stand_for_the_reply() {
     );
     let (_, record) = replies::read(&*h.store, "951").unwrap().unwrap();
     assert_eq!(record.comment, Some(reply.id));
-    assert!(h.ops.publish().await.is_empty());
+    assert_eq!(h.ops.publish().await, [] as [String; 0]);
     assert_eq!(h.comments.on(REPO, 1).len(), 2);
 }

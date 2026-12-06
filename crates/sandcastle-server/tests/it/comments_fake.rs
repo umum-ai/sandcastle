@@ -186,7 +186,7 @@ async fn a_creates_reply_on_the_fake_is_edited_in_place_and_an_edit_refused_is_m
         h.store.list(replies::REPLIES).unwrap(),
         [replies::reply_key(&command)]
     );
-    assert!(ops.publish().await.is_empty());
+    assert_eq!(ops.publish().await, [] as [String; 0]);
     assert!(answers.try_recv().is_err());
 }
 

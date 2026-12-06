@@ -272,7 +272,7 @@ async fn an_account_out_of_allow_is_refused_with_its_live_token_and_changes_noth
     assert_eq!(status, 401);
     assert_eq!(exchange_at(&removed, AGENT).await.0, 400);
     assert_eq!(h.store.dump(), before);
-    assert!(h.executor.starts().is_empty());
+    assert_eq!(h.executor.starts(), [] as [(std::string::String, u64); 0]);
 
     let restored = h.router_with(CONFIG, KEY);
     let created = call_as(restored, &token, "create_staging", json!({"name": "demo"})).await;

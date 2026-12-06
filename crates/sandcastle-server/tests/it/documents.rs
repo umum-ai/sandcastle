@@ -15,7 +15,7 @@ const DOC: &str = "https://docs.example/oauth/app.json";
 
 /// A document of the public client `DOC` listing `REDIRECT`, with `changed`
 /// fields (a null one removed).
-fn document(changed: Value) -> Vec<u8> {
+fn document(changed: &Value) -> Vec<u8> {
     let mut doc = json!({
         "client_id": DOC,
         "client_name": "Doc <app> & co",
@@ -60,7 +60,7 @@ async fn approved(h: &Harness, router: &Router, client: &str) -> (Answer, Value)
 
 #[tokio::test]
 async fn a_document_client_gets_a_consent_page_with_its_name_and_host_a_code_and_both_tokens() {
-    let h = serving(Fetched::Body(document(json!({}))));
+    let h = serving(Fetched::Body(document(&json!({}))));
     let (page, body) = approved(&h, &h.router, DOC).await;
     assert!(
         page.body.contains("Doc &lt;app&gt; &amp; co"),
@@ -82,7 +82,7 @@ async fn a_document_client_gets_a_consent_page_with_its_name_and_host_a_code_and
 
 #[tokio::test]
 async fn a_document_without_a_client_name_shows_its_url() {
-    let h = serving(Fetched::Body(document(json!({"client_name": null}))));
+    let h = serving(Fetched::Body(document(&json!({"client_name": null}))));
     let page = Browser::new(&h.router)
         .get(&authorize(DOC, REDIRECT, &[], &[]))
         .await;
@@ -96,7 +96,7 @@ async fn a_document_without_a_client_name_shows_its_url() {
 
 #[tokio::test]
 async fn a_document_clients_code_is_refused_to_a_pre_registered_client() {
-    let h = serving(Fetched::Body(document(json!({}))));
+    let h = serving(Fetched::Body(document(&json!({}))));
     let mut b = Browser::new(&h.router);
     let page = b.get(&authorize(DOC, REDIRECT, &[], &[])).await;
     let github = b.decide(&page, "approve").await.location.unwrap();
@@ -115,7 +115,7 @@ async fn a_document_clients_code_is_refused_to_a_pre_registered_client() {
 
 #[tokio::test]
 async fn an_https_id_the_config_lists_takes_the_document_path() {
-    let h = serving(Fetched::Body(document(json!({}))));
+    let h = serving(Fetched::Body(document(&json!({}))));
     let listed = SETTINGS.replace(
         "clients:\n",
         &format!(
@@ -197,7 +197,7 @@ async fn a_document_that_is_not_json_gets_the_error_page() {
 async fn a_document_of_another_client_id_gets_the_error_page() {
     let other = json!({"client_id": "https://docs.example/oauth/other.json"});
     refused(
-        &serving(Fetched::Body(document(other))),
+        &serving(Fetched::Body(document(&other))),
         "another client_id",
     )
     .await;
@@ -207,7 +207,7 @@ async fn a_document_of_another_client_id_gets_the_error_page() {
 async fn a_document_that_does_not_list_the_redirect_uri_gets_the_error_page() {
     let unlisted = json!({"redirect_uris": ["http://client.test/elsewhere"]});
     refused(
-        &serving(Fetched::Body(document(unlisted))),
+        &serving(Fetched::Body(document(&unlisted))),
         "document lists",
     )
     .await;
@@ -217,7 +217,7 @@ async fn a_document_that_does_not_list_the_redirect_uri_gets_the_error_page() {
 async fn a_document_with_a_client_secret_gets_the_error_page() {
     let secret = json!({"client_secret": "s3cret"});
     refused(
-        &serving(Fetched::Body(document(secret))),
+        &serving(Fetched::Body(document(&secret))),
         "has a client_secret",
     )
     .await;
@@ -228,7 +228,7 @@ async fn a_document_with_an_auth_method_other_than_none_gets_the_error_page() {
     for method in [json!("client_secret_basic"), Value::Null] {
         let confidential = json!({"token_endpoint_auth_method": method});
         refused(
-            &serving(Fetched::Body(document(confidential))),
+            &serving(Fetched::Body(document(&confidential))),
             "token_endpoint_auth_method is not none",
         )
         .await;
@@ -239,7 +239,7 @@ async fn a_document_with_an_auth_method_other_than_none_gets_the_error_page() {
 async fn a_plain_http_id_is_refused_unless_the_config_allows_it() {
     let http = "http://docs.example/oauth/app.json";
     let h = Harness::new();
-    let doc = String::from_utf8(document(json!({})))
+    let doc = String::from_utf8(document(&json!({})))
         .unwrap()
         .replace(DOC, http);
     h.documents.serve(http, Fetched::Body(doc.into_bytes()));

@@ -45,9 +45,9 @@ fn mark(h: &Harness) -> (usize, usize) {
 /// Asserts that since `mark` the head `sha` of branch `head` was fetched
 /// and its greeting built: the run's own, as stagings share nothing.
 fn built(h: &Harness, (fetches, greetings): (usize, usize), sha: &str, head: &str) {
-    let fetched = (HELLO.to_owned(), sha.to_owned());
+    let fetch_pair = (HELLO.to_owned(), sha.to_owned());
     let since = h.github.fetches.lock().unwrap()[fetches..].to_vec();
-    assert!(since.contains(&fetched), "{fetched:?} in {since:?}");
+    assert!(since.contains(&fetch_pair), "{fetch_pair:?} in {since:?}");
     let greeting = format!("hello from {head}\n");
     let since = h.builder.greetings()[greetings..].to_vec();
     assert!(since.contains(&greeting), "{greeting:?} in {since:?}");
@@ -130,8 +130,8 @@ async fn a_pr_ref_deploys_the_prs_head_over_mcp_rest_and_by_comment() {
     assert_eq!(h.run("rr", 1).await.status, Status::Ready);
     let (_, got) = rest(&h, "GET", "/stagings/rr", None, Value::Null).await;
     assert_eq!(got["composition"]["hello"], json!(want));
-    let wait = "/stagings/rr/wait?seq=1&timeout_seconds=0";
-    let (_, waited) = rest(&h, "GET", wait, None, Value::Null).await;
+    let wait_path = "/stagings/rr/wait?seq=1&timeout_seconds=0";
+    let (_, waited) = rest(&h, "GET", wait_path, None, Value::Null).await;
     assert_eq!(waited["composition"]["hello"], json!(want));
     built(&h, since, &head, "pr-3");
     h.destroyed("rr").await;
@@ -365,12 +365,11 @@ async fn a_fork_pr_and_a_number_of_no_pr_are_refused_on_each_surface_changing_no
             assert_eq!(reply(&h, 2, id).body, answer);
 
             same(&h);
-            match name {
-                "fresh" => assert!(h.get("fresh").await.unwrap_err().starts_with("not_found: ")),
-                _ => {
-                    let now = block(h.get("live").await.unwrap());
-                    assert_eq!((now.seq, &now.composition), (live.seq, &live.composition));
-                }
+            if name == "fresh" {
+                assert!(h.get("fresh").await.unwrap_err().starts_with("not_found: "));
+            } else {
+                let now = block(h.get("live").await.unwrap());
+                assert_eq!((now.seq, &now.composition), (live.seq, &live.composition));
             }
         }
     }

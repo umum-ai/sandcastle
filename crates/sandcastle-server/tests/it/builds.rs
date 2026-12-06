@@ -223,9 +223,9 @@ fn config(build: &str) -> String {
 
 #[tokio::test]
 async fn any_changed_input_is_a_new_key_and_a_build() {
+    type Change<'a> = (&'a str, &'a dyn Fn(&Harness));
     let base = tree_with_variants();
     // Each change of one input, against the same staging's first build.
-    type Change<'a> = (&'a str, &'a dyn Fn(&Harness));
     let changes: [Change; 6] = [
         ("a changed file", &|h| {
             let mut tree = base.clone();
@@ -280,7 +280,7 @@ async fn any_changed_input_is_a_new_key_and_a_build() {
         let request = &hellos[1].request;
         match change {
             "another Dockerfile in the same tree" => {
-                assert_eq!(request.dockerfile, "Dockerfile.alt")
+                assert_eq!(request.dockerfile, "Dockerfile.alt");
             }
             "another target" => assert_eq!(request.target.as_deref(), Some("slim")),
             "another arg" => assert_eq!(request.args["MODE"], "fast"),
@@ -409,7 +409,10 @@ async fn two_stagings_at_once_with_the_same_unbuilt_contents_each_build_their_ow
     // reuses it
     let bb = h.run("bb", 1).await;
     assert_eq!(bb.status, Status::Ready, "{:?}", bb.error);
-    assert!(events(&h, "bb", 1, "waiting_for_build").await.is_empty());
+    assert_eq!(
+        events(&h, "bb", 1, "waiting_for_build").await,
+        [] as [serde_json::Value; 0]
+    );
     release.send(()).unwrap();
     let aa = h.driven(aa).await.unwrap().unwrap();
     assert_eq!(aa.status, Status::Ready, "{:?}", aa.error);
@@ -450,7 +453,7 @@ async fn an_update_admitted_while_its_older_seq_builds_reuses_that_build() {
     assert_eq!(h.builder.of("web from main\n").len(), 1);
     let hello = image(&h, "aa", "hello").await;
     assert_eq!((hello.built, hello.from), (false, from("aa", 1)));
-    assert!(build_links(&h, "aa", 2).await.is_empty());
+    assert_eq!(build_links(&h, "aa", 2).await, [] as [serde_json::Value; 0]);
     answers(&h, "aa", "feature").await;
 }
 
@@ -530,7 +533,10 @@ async fn a_claim_of_a_live_execution_is_never_taken_over() {
     assert_eq!(index(&h), claim);
     assert!(h.builder.builds.lock().unwrap().is_empty());
     assert!(h.builder.finds.lock().unwrap().is_empty());
-    assert!(events(&h, "aa", 1, "claim_taken").await.is_empty());
+    assert_eq!(
+        events(&h, "aa", 1, "claim_taken").await,
+        [] as [serde_json::Value; 0]
+    );
     let waiting = events(&h, "aa", 1, "waiting_for_build").await;
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0]["holder"], live.as_str());
@@ -721,7 +727,7 @@ async fn a_local_build_that_died_with_its_execution_is_built_again_once() {
     answers(&h, "aa", "feature").await;
 }
 
-/// BuildKit reuses its synced copy of an earlier context whose path ends in
+/// `BuildKit` reuses its synced copy of an earlier context whose path ends in
 /// the same component, skipping files of the same size and mtime: every
 /// build, of two stagings and of a recovery start, has a last component of
 /// its own.
@@ -753,14 +759,14 @@ async fn every_build_context_ends_in_a_path_component_of_its_own() {
 /// before each step of X. After every `ready` both answer their own ref.
 #[tokio::test]
 async fn every_staging_answers_its_own_ref_through_kills_and_recoveries() {
+    async fn y(h: &Harness, reference: &str) {
+        h.ready("yy", json!({"hello": reference})).await;
+        answers(h, "yy", reference).await;
+    }
     let h = Harness::new();
     for branch in ["slow-build", "slow-probe", "slow-build-x1"] {
         h.github
             .set_branch(HELLO, branch, &sha(&format!("hello-{branch}")));
-    }
-    async fn y(h: &Harness, reference: &str) {
-        h.ready("yy", json!({"hello": reference})).await;
-        answers(h, "yy", reference).await;
     }
 
     y(&h, "slow-build").await;

@@ -49,7 +49,7 @@ impl Reply {
         assert_eq!(body["code"], code, "{self:?}");
         assert_eq!(body.as_object().unwrap().len(), 2, "{self:?}");
         let message = body["message"].as_str().unwrap();
-        assert!(!message.is_empty());
+        assert_ne!(message, "");
         message.to_owned()
     }
 }
@@ -102,41 +102,41 @@ async fn keyed(h: &Harness, key: &[u8], method: &str, path: &str, body: &str) ->
 }
 
 /// A REST answer that succeeded: its JSON.
-fn ok(reply: Reply) -> Value {
+fn ok(reply: &Reply) -> Value {
     assert_eq!(reply.status, 200, "{reply:?}");
     reply.json()
 }
 
 async fn create(h: &Harness, name: &str, overrides: Value) -> Value {
     let body = json!({"name": name, "overrides": overrides}).to_string();
-    ok(rest(h, "POST", "/v1/stagings", &body).await)
+    ok(&rest(h, "POST", "/v1/stagings", &body).await)
 }
 
 async fn get(h: &Harness, name: &str) -> Value {
-    ok(rest(h, "GET", &format!("/v1/stagings/{name}"), "").await)
+    ok(&rest(h, "GET", &format!("/v1/stagings/{name}"), "").await)
 }
 
 async fn destroy(h: &Harness, name: &str) -> Value {
-    ok(rest(h, "DELETE", &format!("/v1/stagings/{name}"), "").await)
+    ok(&rest(h, "DELETE", &format!("/v1/stagings/{name}"), "").await)
 }
 
 async fn wait(h: &Harness, name: &str, seq: u64, timeout: u64) -> Value {
     let path = format!("/v1/stagings/{name}/wait?seq={seq}&timeout_seconds={timeout}");
-    ok(rest(h, "GET", &path, "").await)
+    ok(&rest(h, "GET", &path, "").await)
 }
 
 async fn logs(h: &Harness, name: &str, seq: u64) -> Value {
-    ok(rest(h, "GET", &format!("/v1/stagings/{name}/logs?seq={seq}"), "").await)
+    ok(&rest(h, "GET", &format!("/v1/stagings/{name}/logs?seq={seq}"), "").await)
 }
 
 async fn list(h: &Harness) -> Value {
-    ok(rest(h, "GET", "/v1/stagings", "").await)
+    ok(&rest(h, "GET", "/v1/stagings", "").await)
 }
 
 /// Runs the latest execution of `name`, moving the clock whenever it sleeps.
 async fn run_ticking(h: &Harness, name: &str, seq: u64) -> ResultBlock {
     let converge = h.converge();
-    h.driven(converge.run(name, seq)).await.unwrap()
+    Box::pin(h.driven(converge.run(name, seq))).await.unwrap()
 }
 
 /// Every link of a JSON answer (`link` and `links` fields, at any depth).
@@ -221,7 +221,10 @@ async fn a_wait_at_its_timeout_answers_the_current_block_on_the_moved_clock() {
     };
     let (result, ()) = tokio::join!(waiting, tick);
     assert_eq!(block(result.clone()).status, Status::Converging);
-    assert_eq!(h.now() - start, std::time::Duration::from_secs(3));
+    assert_eq!(
+        h.now().checked_sub(start).unwrap(),
+        std::time::Duration::from_secs(3)
+    );
     assert_eq!(Ok(result), h.get("demo").await);
 }
 
@@ -231,7 +234,7 @@ async fn the_logs_of_a_failed_run_show_its_excerpt_and_absolute_link_as_mcp_does
     let output = "#1 step\nERROR: failed to solve: exit 1";
     *h.builder.fail.lock().unwrap() = Some(output.into());
     create(&h, "demo", json!({})).await;
-    run_ticking(&h, "demo", 1).await;
+    Box::pin(run_ticking(&h, "demo", 1)).await;
     let events = logs(&h, "demo", 1).await;
     assert_eq!(Ok(events.clone()), h.logs("demo", 1).await);
     let failed = events["events"]
@@ -296,13 +299,13 @@ async fn a_staging_moves_between_rest_and_mcp_both_ways() {
 async fn an_idempotency_key_replays_its_first_answer_and_is_one_namespace_with_mcp() {
     let h = Harness::new();
     let body = json!({"name": "demo"}).to_string();
-    let first = ok(keyed(&h, b"key-1", "POST", "/v1/stagings", &body).await);
+    let first = ok(&keyed(&h, b"key-1", "POST", "/v1/stagings", &body).await);
     assert_eq!(
         first,
         json!({"name": "demo", "seq": 1, "request_id": "key-1"})
     );
     assert_eq!(h.receipt("key-1")["surface"], "api");
-    let again = ok(keyed(&h, b"key-1", "POST", "/v1/stagings", &body).await);
+    let again = ok(&keyed(&h, b"key-1", "POST", "/v1/stagings", &body).await);
     assert_eq!(again, first);
     assert_eq!(h.seq("demo").await, 1);
     assert_eq!(h.executor.starts().len(), 1);
@@ -373,13 +376,11 @@ async fn a_malformed_idempotency_key_is_refused_and_writes_nothing() {
     .await
     .error(400, "invalid_request_id");
     assert_eq!(h.store.dump(), before);
-    assert!(h.executor.starts().is_empty());
+    assert_eq!(h.executor.starts(), [] as [(std::string::String, u64); 0]);
 }
 
-#[tokio::test]
-async fn every_refusal_is_a_json_code_under_its_documented_status() {
-    let h = Harness::new();
-    let post = |body: Value| body.to_string();
+/// The refusals of a create by its name, overrides or body.
+async fn refused_creates(h: &Harness) {
     for (name, overrides, status, code) in [
         ("Bad_Name", json!({}), 400, "invalid_name"),
         ("x", json!({}), 400, "invalid_name"),
@@ -397,8 +398,8 @@ async fn every_refusal_is_a_json_code_under_its_documented_status() {
             "unresolved_ref",
         ),
     ] {
-        let body = post(json!({"name": name, "overrides": overrides}));
-        rest(&h, "POST", "/v1/stagings", &body)
+        let body = json!({"name": name, "overrides": overrides}).to_string();
+        rest(h, "POST", "/v1/stagings", &body)
             .await
             .error(status, code);
     }
@@ -415,15 +416,19 @@ async fn every_refusal_is_a_json_code_under_its_documented_status() {
         r#"{"name": "demo", "overrides": ["hello"]}"#,
         r#"{"name": "demo", "request_id": "r-1"}"#,
     ] {
-        rest(&h, "POST", "/v1/stagings", body)
+        rest(h, "POST", "/v1/stagings", body)
             .await
             .error(400, "invalid_body");
     }
     assert_eq!(h.store.dump(), before);
-    rest(&h, "GET", "/v1/stagings/nope", "")
+    rest(h, "GET", "/v1/stagings/nope", "")
         .await
         .error(404, "not_found");
-    create(&h, "demo", json!({})).await;
+}
+
+/// The refusals of a request by its query, path or timeout, which change no
+/// time.
+async fn refused_requests(h: &Harness) {
     let start = h.now();
     for path in [
         "/v1/stagings/demo/wait",
@@ -433,7 +438,7 @@ async fn every_refusal_is_a_json_code_under_its_documented_status() {
         "/v1/stagings/demo/logs",
         "/v1/stagings/demo/logs?seq=1&seq=2",
     ] {
-        rest(&h, "GET", path, "").await.error(400, "invalid_query");
+        rest(h, "GET", path, "").await.error(400, "invalid_query");
     }
     for path in [
         "/v1/stagings/%FF",
@@ -444,23 +449,23 @@ async fn every_refusal_is_a_json_code_under_its_documented_status() {
         "/v1/stagings/.demo/logs?seq=1",
         "/v1/stagings/a%2Fb",
     ] {
-        rest(&h, "GET", path, "").await.error(400, "invalid_path");
+        rest(h, "GET", path, "").await.error(400, "invalid_path");
     }
-    rest(&h, "DELETE", "/v1/stagings/%FF", "")
+    rest(h, "DELETE", "/v1/stagings/%FF", "")
         .await
         .error(400, "invalid_path");
     rest(
-        &h,
+        h,
         "GET",
         "/v1/stagings/demo/wait?seq=1&timeout_seconds=901",
         "",
     )
     .await
     .error(400, "invalid_timeout");
-    rest(&h, "GET", "/v1/stagings/demo/wait?seq=2", "")
+    rest(h, "GET", "/v1/stagings/demo/wait?seq=2", "")
         .await
         .error(404, "not_found");
-    rest(&h, "GET", "/v1/stagings/demo/logs?seq=2", "")
+    rest(h, "GET", "/v1/stagings/demo/logs?seq=2", "")
         .await
         .error(404, "not_found");
     assert_eq!(h.now(), start);
@@ -471,8 +476,17 @@ async fn every_refusal_is_a_json_code_under_its_documented_status() {
         "/v1/stagings/demo/other",
         "/v1/health/x",
     ] {
-        rest(&h, "GET", path, "").await.error(404, "unknown_route");
+        rest(h, "GET", path, "").await.error(404, "unknown_route");
     }
+}
+
+#[tokio::test]
+async fn every_refusal_is_a_json_code_under_its_documented_status() {
+    let h = Harness::new();
+    let post = |body: Value| body.to_string();
+    refused_creates(&h).await;
+    create(&h, "demo", json!({})).await;
+    refused_requests(&h).await;
     for (method, path) in [
         ("PATCH", "/v1/stagings/demo"),
         ("PUT", "/v1/stagings"),
@@ -532,7 +546,7 @@ async fn a_retry_meeting_an_admission_in_progress_is_told_to_come_back() {
                 basis: None,
             };
             other
-                .create(&sender, "demo", &Default::default())
+                .create(&sender, "demo", &std::collections::BTreeMap::default())
                 .await
                 .map(|handle| handle.seq)
         }
@@ -544,7 +558,7 @@ async fn a_retry_meeting_an_admission_in_progress_is_told_to_come_back() {
         .error(409, "admission_in_progress");
     drop(resolve);
     assert_eq!(first.await.unwrap(), Ok(1));
-    let again = ok(keyed(&h, b"key-1", "POST", "/v1/stagings", &body).await);
+    let again = ok(&keyed(&h, b"key-1", "POST", "/v1/stagings", &body).await);
     assert_eq!(again["seq"], 1);
 }
 
@@ -619,7 +633,7 @@ async fn the_configs_are_seen_by_any_caller_and_approved_by_approvers_alone() {
     };
     for token in [&*TOKEN, &approver] {
         let reply = send_as(&h.router, Some(token), "GET", "/v1/config", &[], "").await;
-        assert_eq!(ok(reply), current(CONFIG));
+        assert_eq!(ok(&reply), current(CONFIG));
     }
     let path = "/v1/config/0123456789abcdef";
     let message = rest(&h, "POST", path, "").await.error(403, "not_approver");
@@ -646,7 +660,7 @@ async fn the_configs_are_seen_by_any_caller_and_approved_by_approvers_alone() {
     let outside = h.router_with(&text, KEY);
     let before = h.store.dump();
     let reply = send_as(&outside, Some(&approver), "GET", "/v1/config", &[], "").await;
-    assert_eq!(ok(reply), current(&text));
+    assert_eq!(ok(&reply), current(&text));
     let reply = send_as(&outside, Some(&approver), "POST", path, &[], "").await;
     reply.error(404, "unknown_config");
     for (method, path) in [("GET", "/v1/stagings"), ("POST", "/v1/stagings")] {
@@ -784,7 +798,7 @@ async fn tokens_of_both_flows_open_a_rest_read() {
     let browsed = body["access_token"].as_str().unwrap().to_owned();
     for token in [exchanged, browsed] {
         let reply = send_as(&h.router, Some(&token), "GET", "/v1/stagings", &[], "").await;
-        assert_eq!(ok(reply), json!({"stagings": []}));
+        assert_eq!(ok(&reply), json!({"stagings": []}));
     }
     // a HEAD that passes answers the GET's status and headers, no body
     let head = send_as(&h.router, Some(&TOKEN), "HEAD", "/v1/stagings", &[], "").await;
@@ -819,7 +833,7 @@ async fn the_link_password_guards_full_output_and_shows_nowhere() {
     let output = "#1 step\nERROR: the build failed";
     *h.builder.fail.lock().unwrap() = Some(output.into());
     create(&h, "demo", json!({})).await;
-    run_ticking(&h, "demo", 1).await;
+    Box::pin(run_ticking(&h, "demo", 1)).await;
     let result = get(&h, "demo").await;
     let link = result["error"]["links"][0].as_str().unwrap().to_owned();
     let path = link.strip_prefix(BASE).unwrap();
@@ -928,7 +942,7 @@ async fn a_command_marked_by_the_cli_records_the_surface_cli() {
         &body,
     )
     .await;
-    let id = ok(marked)["request_id"].as_str().unwrap().to_owned();
+    let id = ok(&marked)["request_id"].as_str().unwrap().to_owned();
     assert_eq!(h.receipt(&id)["surface"], "cli");
     let down = send_as(
         &h.router,
@@ -939,7 +953,7 @@ async fn a_command_marked_by_the_cli_records_the_surface_cli() {
         "",
     )
     .await;
-    let id = ok(down)["request_id"].as_str().unwrap().to_owned();
+    let id = ok(&down)["request_id"].as_str().unwrap().to_owned();
     assert_eq!(h.receipt(&id)["surface"], "cli");
     let body = json!({"name": "other"}).to_string();
     for headers in [vec![], vec![mark("mcp")]] {
@@ -952,7 +966,7 @@ async fn a_command_marked_by_the_cli_records_the_surface_cli() {
             &body,
         )
         .await;
-        let id = ok(plain)["request_id"].as_str().unwrap().to_owned();
+        let id = ok(&plain)["request_id"].as_str().unwrap().to_owned();
         assert_eq!(h.receipt(&id)["surface"], "api");
     }
     let refused = send_as(

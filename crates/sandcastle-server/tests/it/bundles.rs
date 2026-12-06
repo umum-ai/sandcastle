@@ -1,7 +1,7 @@
 //! Bundles (PRD §9.4, milestone 8a): each apply first writes its bundle to
 //! the Store as `bundles/<incarnation>/<digest>`, and the journal references its bundles
 //! by digest. Destroy, expiry and the replay of a dead apply run from the
-//! stored bundle, with its files, inputs, IaC environment and executable,
+//! stored bundle, with its files, inputs, `IaC` environment and executable,
 //! and call GitHub not at all.
 
 use crate::common;
@@ -14,7 +14,7 @@ use sandcastle_core::{
 };
 use serde_json::{Value, json};
 
-/// The config with `tofu` at `version` and the host `host` in the IaC
+/// The config with `tofu` at `version` and the host `host` in the `IaC`
 /// environment.
 fn config(version: &str, host: &str) -> String {
     CONFIG
@@ -285,7 +285,7 @@ async fn a_destroy_runs_offline_from_the_bundles_with_their_environment_files_an
     );
     // nothing was asked of GitHub
     assert_eq!(*h.github.calls.lock().unwrap(), calls);
-    assert!(h.docker.labelled("demo", "test").is_empty());
+    assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
     assert!(!h.iac.state_dir.join("demo.tfstate").exists());
     let j = journal(&h, "demo");
     assert_eq!((&j["bundles"], &j["good"]), (&json!([]), &Value::Null));
@@ -293,7 +293,7 @@ async fn a_destroy_runs_offline_from_the_bundles_with_their_environment_files_an
     // staging
     assert_eq!(bundle_keys(&h).len(), 2);
     pass(&h).await;
-    assert!(bundle_keys(&h).is_empty());
+    assert_eq!(bundle_keys(&h), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -324,13 +324,13 @@ async fn expiry_destroys_offline_from_the_bundle() {
         "{invoked:?}"
     );
     assert_eq!(*h.github.calls.lock().unwrap(), calls);
-    assert!(h.docker.labelled("demo", "test").is_empty());
+    assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
     assert!(!h.iac.state_dir.join("demo.tfstate").exists());
 }
 
 /// The bundle's executable is gone and its release now builds another: the
 /// destroy ends at the step `iac`, naming the bundle and both checksums, and
-/// no IaC command runs; a kept executable whose bytes changed is not run as
+/// no `IaC` command runs; a kept executable whose bytes changed is not run as
 /// it is either, and stays as it is while nothing verified replaces it.
 #[tokio::test]
 async fn a_destroy_whose_bundle_executable_cannot_be_recovered_fails_at_iac_running_nothing() {
@@ -521,7 +521,7 @@ async fn a_destroy_that_empties_the_state_needs_no_older_bundles_executable() {
         !invoked.is_empty() && invoked.iter().all(|b| *b == kept(&h, B)),
         "{invoked:?}"
     );
-    assert!(h.docker.labelled("demo", "test").is_empty());
+    assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
     let j = journal(&h, "demo");
     assert_eq!(
         (&j["bundles"], &j["good"], &j["pending"]),

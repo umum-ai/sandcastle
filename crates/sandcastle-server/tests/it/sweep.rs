@@ -227,7 +227,7 @@ fn due(h: &Harness, hello: &str, bundle: &str, by: &str) -> BTreeSet<String> {
     lines
 }
 
-fn set(lines: Vec<String>) -> BTreeSet<String> {
+fn set(lines: &[String]) -> BTreeSet<String> {
     let set: BTreeSet<_> = lines.iter().cloned().collect();
     assert_eq!(set.len(), lines.len(), "each once: {lines:?}");
     set
@@ -248,7 +248,7 @@ async fn an_update_leaves_the_old_image_and_bundle_twice_the_ttl_then_each_goes_
 
     // the staging lives on, updated with the same refs before it expires
     let removed = first_removal(&h, found, &feature()).await;
-    assert_eq!(set(removed), lines);
+    assert_eq!(set(&removed), lines);
     let now = artifacts(&h);
     let without = |all: &[String], gone: &[String]| -> Vec<String> {
         all.iter().filter(|a| !gone.contains(a)).cloned().collect()
@@ -298,10 +298,10 @@ async fn a_destroyed_or_expired_staging_s_artifacts_go_at_the_next_pass_each_nam
         }
         assert_eq!(artifacts(&h), before);
 
-        assert_eq!(set(swept(&pass(&h).await)), lines);
+        assert_eq!(set(&swept(&pass(&h).await)), lines);
         assert_eq!(artifacts(&h), (vec![], vec![], vec![]));
         assert!(!h.store.records().keys().any(|k| k.starts_with("sweep/")));
-        assert!(h.images.untagged.lock().unwrap().len() == 2);
+        assert_eq!(h.images.untagged.lock().unwrap().len(), 2);
         // the removal's lines count as something done; then there is nothing
         let lines = pass(&h).await;
         assert_eq!(lines.len(), 1, "{lines:?}");
@@ -329,7 +329,7 @@ async fn a_seq_whose_whole_life_falls_between_two_passes_is_named_last_holder() 
     let lines = due(&h, hello, &bundle, "demo seq 3");
     let start = h.now().as_secs();
     let swept = passes_keeping(&h, start + GRACE + INTERVAL, Some(("demo", feature()))).await;
-    assert_eq!(set(swept), lines);
+    assert_eq!(set(&swept), lines);
 }
 
 #[tokio::test]
@@ -359,7 +359,7 @@ async fn stagings_with_equal_inputs_each_build_and_a_destroy_removes_only_its_ow
         .iter()
         .filter(|l| l.contains("it stays, still tagged"));
     assert_eq!(stays.count(), 2, "{lines:?}");
-    assert!(records_of(&h, "demo-1").is_empty());
+    assert_eq!(records_of(&h, "demo-1"), [] as [String; 0]);
     assert_eq!(records_of(&h, "other-1"), theirs);
 
     // other lives on: updated with the same refs before it expires
@@ -454,7 +454,7 @@ async fn an_update_held_before_ready_keeps_what_it_holds_and_its_pending_bundle_
         // converging, it does not expire: only seq 1's go
         let start = h.now().as_secs();
         let swept = passes_until(&h, start + 2 * GRACE, None).await;
-        assert_eq!(set(swept), lines);
+        assert_eq!(set(&swept), lines);
         let (images, entries, stored) = artifacts(&h);
         assert!(images.contains(&held) && !h.docker.tags_of(&held).is_empty());
         assert_eq!(entries_of(&h, &held), 1);
@@ -518,7 +518,7 @@ async fn an_image_tagged_by_hand_keeps_that_tag_and_stays_and_others_images_are_
     for (entry, id) in entries {
         want.insert(format!("swept {entry} (image {id}){tail}"));
     }
-    assert_eq!(set(lines), want);
+    assert_eq!(set(&lines), want);
     assert_eq!(docker.tags_of(hello), ["mine:keep"]);
     assert!(!docker.holds(web));
     for id in ["sha256:stray", "sha256:held"]
@@ -574,7 +574,7 @@ async fn a_recreated_name_builds_afresh_and_the_old_incarnation_s_removal_leaves
             "{line}"
         );
     }
-    assert!(records_of(&h, "demo-1").is_empty());
+    assert_eq!(records_of(&h, "demo-1"), [] as [String; 0]);
     assert_eq!(snapshot(&h), kept);
     for (id, old) in ids(&new).iter().zip(&old_tags) {
         let tags = h.docker.tags_of(id);
@@ -613,7 +613,7 @@ async fn a_hold_taken_and_released_between_two_passes_restarts_the_grace() {
     nothing(&pass(&h).await);
     let lines = due(&h, hello, &bundle, "demo seq 3");
     h.advance(1);
-    assert_eq!(set(swept(&pass(&h).await)), lines);
+    assert_eq!(set(&swept(&pass(&h).await)), lines);
     assert!(!h.docker.holds(hello));
 }
 
@@ -631,7 +631,7 @@ async fn sweep_records_outlive_a_restart_and_two_ops_on_one_store_agree() {
     nothing(&pass(&h).await);
     h.advance(1);
     let swept = swept(&sandcastle_server::reconcile(&second).await);
-    assert_eq!(set(swept), lines);
+    assert_eq!(set(&swept), lines);
     nothing(&pass(&h).await);
 }
 
@@ -870,7 +870,7 @@ async fn overlapping_passes_remove_each_artifact_once_and_neither_fails() {
     let first = first.await.unwrap();
     let mut all = swept(&first);
     all.extend(swept(&second));
-    assert_eq!(set(all), lines);
+    assert_eq!(set(&all), lines);
     assert!(!h.docker.holds(hello));
     let (images, entries, bundles) = artifacts(&h);
     assert_eq!((images.len(), entries.len(), bundles.len()), (2, 2, 1));
@@ -994,10 +994,10 @@ async fn a_paused_pass_leaves_a_later_removal_of_the_same_id_to_a_later_pass() {
     let entry = entries_naming(&h, &hello).remove(0);
     let gate = entry.clone();
     let paused = h.store.hold_delete(move |k| k == gate);
-    let a = spawn_pass(&h);
+    let held = spawn_pass(&h);
     h.store.entered.notified().await;
-    let b = swept(&pass(&h).await);
-    assert!(b.iter().any(|l| l.contains(&entry)), "{b:?}");
+    let during = swept(&pass(&h).await);
+    assert!(during.iter().any(|l| l.contains(&entry)), "{during:?}");
     assert!(!h.docker.holds(&hello));
 
     // built again (the same ID, a new tag), moved past again and past a new
@@ -1009,25 +1009,25 @@ async fn a_paused_pass_leaves_a_later_removal_of_the_same_id_to_a_later_pass() {
     nothing(&pass(&h).await);
     kept_until(&h, h.now().as_secs() + GRACE + 1).await;
     h.docker.refused.lock().unwrap().insert(tag.clone());
-    let c = swept(&pass(&h).await);
-    assert!(!c.iter().any(|l| l.contains(&hello)), "{c:?}");
+    let refused = swept(&pass(&h).await);
+    assert!(!refused.iter().any(|l| l.contains(&hello)), "{refused:?}");
 
     paused.send(()).unwrap();
-    let a = swept(&a.await.unwrap());
-    assert!(!a.iter().any(|l| l.contains(&tag)), "{a:?}");
+    let after = swept(&held.await.unwrap());
+    assert!(!after.iter().any(|l| l.contains(&tag)), "{after:?}");
     let key = sweep::image_key("demo-1", &hello);
     let record = h.store.get(&key).unwrap().expect("the later removal's");
     assert!(is_mark(&key, &record.value));
     assert_eq!(h.docker.tags_of(&hello), std::slice::from_ref(&tag));
 
     h.docker.refused.lock().unwrap().clear();
-    let d = swept(&pass(&h).await);
+    let last = swept(&pass(&h).await);
     let named = format!(
         "swept image {hello} (untagged {tag}); last held by demo seq {}",
         again.seq
     );
-    assert!(d.contains(&named), "{d:?}");
-    assert!(d.iter().any(|l| l.contains(&entry)), "{d:?}");
+    assert!(last.contains(&named), "{last:?}");
+    assert!(last.iter().any(|l| l.contains(&entry)), "{last:?}");
     assert!(!h.docker.holds(&hello));
     assert_eq!(entries_of(&h, &hello), 0);
 }

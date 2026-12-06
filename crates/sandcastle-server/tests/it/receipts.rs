@@ -27,8 +27,8 @@ async fn replays(
     assert_eq!(h.executor.starts(), starts);
 }
 
-fn handle(name: &str, seq: u64, id: &str) -> Result<Value, String> {
-    Ok(json!({"name": name, "seq": seq, "request_id": id}))
+fn handle(name: &str, seq: u64, id: &str) -> Value {
+    json!({"name": name, "seq": seq, "request_id": id})
 }
 
 #[tokio::test]
@@ -36,7 +36,7 @@ async fn a_create_retried_answers_its_first_handle_whatever_happened_since() {
     let h = Harness::new();
     let overrides = || json!({"hello": "feature"});
     let first = h.create_with("r-1", "demo", overrides()).await;
-    assert_eq!(first, handle("demo", 1, "r-1"));
+    assert_eq!(first, Ok(handle("demo", 1, "r-1")));
     let retry = || h.create_with("r-1", "demo", overrides());
     // converging
     replays(&h, retry(), &first).await;
@@ -243,7 +243,7 @@ async fn a_receipt_is_written_before_admission_and_a_server_made_id_replays() {
     });
     assert_eq!(h.receipt("r-1"), received);
     release.send(()).unwrap();
-    assert_eq!(create.await.unwrap(), handle("demo", 1, "r-1"));
+    assert_eq!(create.await.unwrap(), Ok(handle("demo", 1, "r-1")));
     let mut admitted = received.clone();
     admitted["state"] = json!("admitted");
     admitted["answer"] = json!({"handle": {"name": "demo", "seq": 1, "status": "converging"}});
@@ -325,12 +325,12 @@ async fn a_request_dropped_before_its_admission_is_admitted_once_by_the_tick() {
     assert!(request.await.unwrap_err().is_cancelled());
     drop(resolve);
     assert_eq!(h.receipt("r-1")["state"], "received");
-    assert!(h.executor.starts().is_empty());
+    assert_eq!(h.executor.starts(), [] as [(std::string::String, u64); 0]);
 
     h.tick().await;
     assert_eq!(h.executor.starts(), [("demo".into(), 1)]);
     assert_eq!(h.run("demo", 1).await.status, Status::Ready);
-    let first = handle("demo", 1, "r-1");
+    let first = Ok(handle("demo", 1, "r-1"));
     replays(&h, h.create_with("r-1", "demo", json!({})), &first).await;
 }
 
@@ -364,7 +364,7 @@ async fn a_command_received_by_a_dead_serve_is_admitted_once(on_tick: bool) {
     assert_eq!(h.executor.starts(), [("demo".into(), 1)]);
     assert_eq!(h.receipt("r-1")["state"], "admitted");
     assert_eq!(h.run("demo", 1).await.status, Status::Ready);
-    let first = handle("demo", 1, "r-1");
+    let first = Ok(handle("demo", 1, "r-1"));
     replays(&h, h.create_with("r-1", "demo", json!({})), &first).await;
     h.tick().await;
     assert_eq!(h.executor.starts(), [("demo".into(), 1)]);
@@ -405,7 +405,7 @@ async fn a_command_whose_journal_write_landed_is_recognized_without_a_resolve() 
     let update = h
         .create_with("r-2", "demo", json!({"web": "feature"}))
         .await;
-    assert_eq!(update, handle("demo", 2, "r-2"));
+    assert_eq!(update, Ok(handle("demo", 2, "r-2")));
     h.github.remove_branch("demo/hello", "topic");
     let (latest, records) = (h.get("demo").await.unwrap(), h.store.records());
 
@@ -419,7 +419,7 @@ async fn a_command_whose_journal_write_landed_is_recognized_without_a_resolve() 
     );
     assert_eq!(h.get("demo").await.unwrap(), latest);
     assert_eq!(h.store.records(), records);
-    let first = handle("demo", 1, "r-1");
+    let first = Ok(handle("demo", 1, "r-1"));
     let retry = h.create_with("r-1", "demo", json!({"hello": "topic"}));
     replays(&h, retry, &first).await;
     // seq 1 was never launched: the latest seq got exactly one first start

@@ -5,6 +5,7 @@
 //! before anything is approved; never over MCP.
 
 use crate::common;
+use std::fmt::Write as _;
 
 use std::{sync::Arc, time::Duration};
 
@@ -117,7 +118,7 @@ async fn mcp_status(router: &Router, token: &str, tool: &str) -> u16 {
         .0
 }
 
-fn exchange(subject: &str) -> [(&str, &str); 3] {
+const fn exchange(subject: &str) -> [(&str, &str); 3] {
     [
         (
             "grant_type",
@@ -204,7 +205,7 @@ async fn a_fresh_instance_is_approved_by_an_approver_outside_allow_and_then_admi
 }
 
 /// With an approved config whose `allow` lists only demo-agent, the
-/// approver views the configs and approves waiting IaC, and its same token
+/// approver views the configs and approves waiting `IaC`, and its same token
 /// is refused every staging operation over REST (401) and MCP; demo-agent
 /// views the configs and creates.
 #[tokio::test]
@@ -472,7 +473,10 @@ async fn a_malformed_config_is_pending_with_its_diagnostic_and_refused() {
     push_config(&h.github, &h.settings, &malformed);
     pass(&h.ops).await;
     let digest = sha2::Sha256::digest(malformed.as_bytes());
-    let id: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let id = digest.iter().fold(String::new(), |mut id, b| {
+        write!(id, "{b:02x}").unwrap();
+        id
+    });
     let id = &id[..16];
     let pending = configs(&h.router).await["pending"].clone();
     assert_eq!(pending["id"], id);
@@ -592,13 +596,13 @@ async fn expiry_tears_down_from_the_bundle_while_the_control_repository_is_unrea
     h.run("demo", 2).await;
     let result = block(h.wait("demo", 2, 0).await.unwrap());
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-    assert!(h.docker.labelled("demo", "test").is_empty());
+    assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
     assert_eq!((current(&h), configs(&h.router).await), before);
     h.list().await.unwrap();
 }
 
 /// An execution that read config A before B was approved runs to its end on
-/// A (its IaC environment) and is `ready`; the next one runs on B. After B
+/// A (its `IaC` environment) and is `ready`; the next one runs on B. After B
 /// is approved, stagings created under A are destroyed from their bundles,
 /// one on request and one by a reconciler pass past its TTL.
 #[tokio::test]
@@ -638,12 +642,12 @@ async fn an_execution_runs_on_the_config_it_read_and_bundles_destroy_after_a_cha
     let destroys = h.iac.destroys.lock().unwrap().clone();
     let tags: Vec<_> = destroys.iter().map(|d| tag(&d.request)).collect();
     assert_eq!(tags, ["a", "a"]);
-    assert!(h.docker.labelled("demo", "test").is_empty());
-    assert!(h.docker.labelled("old", "test").is_empty());
+    assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
+    assert_eq!(h.docker.labelled("old", "test"), [] as [String; 0]);
 }
 
 /// An execution that died under A before any step is replaced, once B is
-/// approved, by one that reads B at its start: its apply has B's IaC
+/// approved, by one that reads B at its start: its apply has B's `IaC`
 /// environment, with the pins and sources the seq was admitted with.
 #[tokio::test]
 async fn a_replacement_execution_runs_on_the_config_current_at_its_start() {
@@ -665,7 +669,7 @@ async fn a_replacement_execution_runs_on_the_config_current_at_its_start() {
     );
 }
 
-/// The test config with `TF_VAR_tag: <tag>` in its IaC environment.
+/// The test config with `TF_VAR_tag: <tag>` in its `IaC` environment.
 fn tagged(tag: &str) -> String {
     text(CONFIG).replace(
         "TF_VAR_host: localhost}",
@@ -681,7 +685,7 @@ fn tag(request: &sandcastle_core::providers::ApplyRequest) -> String {
 /// B, which names a service only B has; C, without that service, is
 /// approved before the handoff: the seq keeps B's services, which its
 /// pins were resolved against, builds the new service and is `ready`,
-/// while its apply keeps A's IaC environment, which the execution read at
+/// while its apply keeps A's `IaC` environment, which the execution read at
 /// its start.
 #[tokio::test]
 async fn a_newer_seq_keeps_the_sources_it_was_admitted_under() {
@@ -714,9 +718,15 @@ async fn a_newer_seq_keeps_the_sources_it_was_admitted_under() {
         "{:?}",
         result.error
     );
-    let builds = h.builder.builds.lock().unwrap();
     let context = |b: &common::Built| b.request.context.file_name().unwrap().to_owned();
-    let built: Vec<_> = builds.iter().map(context).collect();
+    let built: Vec<_> = h
+        .builder
+        .builds
+        .lock()
+        .unwrap()
+        .iter()
+        .map(context)
+        .collect();
     assert!(
         built
             .iter()
@@ -752,7 +762,7 @@ async fn an_unanswered_control_read_fails_at_its_deadline_and_expiry_goes_on() {
     h.run("demo", 2).await;
     let result = block(h.wait("demo", 2, 0).await.unwrap());
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-    assert!(h.docker.labelled("demo", "test").is_empty());
+    assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
     assert_eq!(current(&h), before);
 }
 
@@ -788,7 +798,7 @@ async fn mcp_has_no_config_tool() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(!names.is_empty());
+    assert_ne!(names, [] as [&str; 0]);
     assert!(names.iter().all(|n| !n.contains("config")), "{names:?}");
 }
 

@@ -47,16 +47,12 @@ pub const COMMENT_SURFACE: &str = "comment";
 
 /// The webhook secret, when the instance has one, and the core.
 #[derive(Clone)]
-pub(crate) struct Webhook {
+pub struct Webhook {
     pub(crate) secret: Option<Arc<str>>,
     pub(crate) ops: Arc<Ops>,
 }
 
-pub(crate) async fn delivery(
-    State(hook): State<Webhook>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
+pub async fn delivery(State(hook): State<Webhook>, headers: HeaderMap, body: Bytes) -> Response {
     let signed = headers.get(SIGNATURE_HEADER).and_then(|v| v.to_str().ok());
     let verified = match (&hook.secret, signed) {
         (Some(secret), Some(signed)) => verifies(secret.as_bytes(), &body, signed),
@@ -115,14 +111,15 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
     let words: Vec<&str> = words.collect();
     let line = line.trim();
     let quoted = format!("> {}\n\n", shown(line));
-    let asked = match fork {
-        true => Asked::Answer(yaml::<()>(Err(OpError {
+    let asked = if fork {
+        Asked::Answer(yaml::<()>(Err(OpError {
             code: "fork_pr".into(),
             message: format!(
                 "{basis} is a pull request from a fork: commands by comment on fork PRs are not run"
             ),
-        }))),
-        false => answer(ops, &words, repo, number, &basis, pull),
+        })))
+    } else {
+        answer(ops, &words, repo, number, &basis, pull)
     };
     let (body, staging) = match asked {
         Asked::Answer(answer) => (quoted + &answer, None),
@@ -162,13 +159,13 @@ fn default_name(repo: &str, number: u64) -> String {
 /// issue or (`pull`) pull request `number` (`basis`) asks, its answer as
 /// Markdown.
 fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str, pull: bool) -> Asked {
+    const COMMANDS: &str = "commands by comment are `sandcastle create [name] [svc=ref …]`, \
+         `sandcastle destroy [name]`, `sandcastle status [name]` and `sandcastle list`";
     let this = if pull {
         "This pull request"
     } else {
         "This issue"
     };
-    const COMMANDS: &str = "commands by comment are `sandcastle create [name] [svc=ref …]`, \
-         `sandcastle destroy [name]`, `sandcastle status [name]` and `sandcastle list`";
     let not_a_name = |name: &str| {
         format!(
             "`{}` is not a staging name: `[a-z][a-z0-9-]*`, 2 to 29 characters",
@@ -181,12 +178,13 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str, pull:
         Some(name) => Err(Asked::Answer(not_a_name(name))),
         None => {
             let name = default_name(repo, number);
-            match valid_name(&name) {
-                true => Ok(name),
-                false => Err(Asked::Answer(format!(
+            if valid_name(&name) {
+                Ok(name)
+            } else {
+                Err(Asked::Answer(format!(
                     "{this} gives no valid staging name (`{}` is not one): name it, `sandcastle {verb} <name>`.",
                     shown(&name)
-                ))),
+                )))
             }
         }
     };
@@ -238,7 +236,7 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str, pull:
     }
 }
 
-fn verb(op: Op) -> &'static str {
+const fn verb(op: Op) -> &'static str {
     match op {
         Op::Up => "create",
         Op::Down => "destroy",

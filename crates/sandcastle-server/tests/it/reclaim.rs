@@ -140,7 +140,7 @@ async fn ttl_expiry_frees_all_of_the_incarnation_in_a_serve_pass() {
     h.advance(TTL);
     h.tick().await;
     assert_eq!(h.run("aa", 2).await.status, Status::Destroyed);
-    assert!(h.said().is_empty());
+    assert_eq!(h.said(), [] as [String; 0]);
 
     h.tick().await;
     for d in all.keys() {
@@ -172,7 +172,7 @@ async fn a_manifest_swept_while_the_incarnation_lived_is_freed_at_its_removal() 
     }
     // unlinked, but its incarnation lives: nothing is freed yet
     assert!(h.registry.stores(&old.manifest));
-    assert!(h.said().is_empty());
+    assert_eq!(h.said(), [] as [String; 0]);
     let mut all = old.own(&h);
     all.extend(new.own(&h));
     all.insert(new.config.clone(), h.registry.size(&new.config));
@@ -202,7 +202,7 @@ async fn a_name_created_again_before_the_reclamation_keeps_the_data_it_links() {
     // nothing eligible: no line, nothing of the registry touched, the batch
     // retired
     assert!(h.said().is_empty(), "{:?}", h.said());
-    assert!(h.registry.docker().is_empty());
+    assert_eq!(h.registry.docker(), [] as [String; 0]);
     assert!(owed(&h).is_empty());
 }
 
@@ -221,7 +221,7 @@ async fn a_pending_artifact_keeps_the_data_it_links() {
         assert!(h.registry.stores(d), "{d}");
     }
     assert!(h.said().is_empty(), "{:?}", h.said());
-    assert!(h.registry.docker().is_empty());
+    assert_eq!(h.registry.docker(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -257,7 +257,7 @@ async fn with_nothing_owed_or_nothing_eligible_no_line_and_no_gate_stop_or_start
     // aa owes its digests; bb links every one of them
     pass(&h).await;
     assert!(h.said().is_empty(), "{:?}", h.said());
-    assert!(h.registry.docker().is_empty());
+    assert_eq!(h.registry.docker(), [] as [String; 0]);
     assert!(owed(&h).is_empty());
 }
 

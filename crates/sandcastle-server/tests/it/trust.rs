@@ -35,9 +35,11 @@ async fn kinds(h: &Harness, name: &str, seq: u64) -> Vec<String> {
     let events = logs["events"].as_array().unwrap();
     events
         .iter()
-        .map(|e| match e["step"].as_str() {
-            Some(step) => format!("{} {step}", e["event"].as_str().unwrap()),
-            None => e["event"].as_str().unwrap().to_owned(),
+        .map(|e| {
+            e["step"].as_str().map_or_else(
+                || e["event"].as_str().unwrap().to_owned(),
+                |step| format!("{} {step}", e["event"].as_str().unwrap()),
+            )
         })
         .collect()
 }
@@ -76,7 +78,7 @@ async fn an_untrusted_stack_waits_and_one_approval_runs_the_same_seq_to_ready() 
     // nothing built, applied or probed; the wait is logged with its component
     assert!(h.builder.builds.lock().unwrap().is_empty());
     assert!(h.iac.applies.lock().unwrap().is_empty());
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
     assert_eq!(
         kinds(&h, "demo", 1).await,
         [

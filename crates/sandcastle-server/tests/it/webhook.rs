@@ -56,7 +56,7 @@ async fn only_a_delivery_signed_with_the_secret_over_its_bytes_is_taken() {
         assert_eq!(answer["code"], "unauthorized", "{answer}");
     }
     // a digest not of 64 hex digits, though it decodes to the right bytes
-    let (signed, body) = (0..)
+    let (signed, body) = (0..usize::MAX)
         .map(|n| format!("{BODY}{}", " ".repeat(n)))
         .map(|body| (signature(WEBHOOK_SECRET.as_bytes(), body.as_bytes()), body))
         .find(|(signed, _)| (7..71).step_by(2).any(|i| &signed[i..=i] == "0"))

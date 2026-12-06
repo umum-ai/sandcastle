@@ -397,7 +397,7 @@ async fn the_bundle_holds_both_closures_and_links_each_module_beside_the_stack()
 
 /// A stack at its repository's root calls `../svc/<name>` too, its path
 /// written `""` or `.`: the bundle puts it under a directory of its own,
-/// and the IaC reads the approved module through the link.
+/// and the `IaC` reads the approved module through the link.
 #[tokio::test]
 async fn a_stack_at_the_repository_root_applies_with_its_service_module() {
     for root in ["\"\"", "."] {
@@ -642,7 +642,7 @@ async fn destroy_expiry_and_replay_run_offline_with_the_service_module() {
     assert_eq!(replayed.status, Status::Ready, "{:?}", replayed.error);
     ticks_until(&h, expires, "bb", 1).await;
     h.run("bb", 2).await;
-    let expired = block(h.wait("bb", 2, 0).await.unwrap());
-    assert_eq!(expired.status, Status::Destroyed, "{:?}", expired.error);
+    let timed_out = block(h.wait("bb", 2, 0).await.unwrap());
+    assert_eq!(timed_out.status, Status::Destroyed, "{:?}", timed_out.error);
     assert_eq!(*h.github.calls.lock().unwrap(), calls);
 }

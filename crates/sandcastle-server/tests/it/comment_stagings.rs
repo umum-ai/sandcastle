@@ -154,7 +154,7 @@ async fn a_create_by_comment_is_the_issues_and_its_one_reply_goes_through_approv
 
     // a reply showing a result is not edited again
     h.advance(INTERVAL);
-    assert!(publish(&h).await.is_empty());
+    assert_eq!(publish(&h).await, [] as [String; 0]);
     assert_eq!(edits(&h, posted.id), 2);
 }
 
@@ -345,7 +345,7 @@ async fn replies_end_failed_destroyed_or_refused_and_are_not_edited_again() {
         "{failed}"
     );
     let links = failed["error"]["links"].as_array().unwrap();
-    assert!(!links.is_empty());
+    assert_ne!(links.as_slice(), [] as [Value; 0]);
     assert!(
         links.iter().all(|l| l.as_str().unwrap().starts_with(BASE)),
         "{links:?}"
@@ -549,7 +549,7 @@ async fn an_edit_whose_answer_was_lost_is_settled_after_a_restart_not_made_again
     );
     assert!(record(&h, 1801).shown);
     assert_eq!(edits(&h, posted.id), 1);
-    assert!(publish(&h).await.is_empty());
+    assert_eq!(publish(&h).await, [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -584,7 +584,10 @@ async fn a_crash_between_the_reply_record_and_the_receipt_admits_once_and_a_rede
     h.restart();
     assert_eq!(comment(&h, 2001, 1, "sandcastle create").await, 204);
     assert!(!h.store.dump().contains_key("receipts/2001"));
-    assert!(h.comments.on(REPO, 1).is_empty());
+    assert_eq!(
+        h.comments.on(REPO, 1),
+        [] as [sandcastle_core::providers::IssueComment; 0]
+    );
 
     let done = publish(&h).await;
     assert_eq!(h.receipt("2001")["state"], "admitted");
@@ -599,7 +602,7 @@ async fn a_crash_between_the_reply_record_and_the_receipt_admits_once_and_a_rede
     // the same delivery again: nothing admitted, nothing posted
     let stored = h.store.dump();
     assert_eq!(comment(&h, 2001, 1, "sandcastle create").await, 204);
-    assert!(publish(&h).await.is_empty());
+    assert_eq!(publish(&h).await, [] as [String; 0]);
     assert_eq!(h.store.dump(), stored);
     assert_eq!(h.comments.on(REPO, 1).len(), 1);
     assert_eq!(h.executor.starts().len(), 1);
@@ -609,6 +612,7 @@ async fn a_crash_between_the_reply_record_and_the_receipt_admits_once_and_a_rede
 /// carrying its marker, nor a recorded comment that is not the bot's.
 #[tokio::test]
 async fn no_edit_touches_a_comment_that_is_not_the_bots_recorded_reply() {
+    use sandcastle_core::store::Store;
     let h = Harness::new();
     assert_eq!(comment(&h, 2101, 1, "sandcastle create").await, 202);
     let posted = reply(&h, 1, 2101);
@@ -632,7 +636,6 @@ async fn no_edit_touches_a_comment_that_is_not_the_bots_recorded_reply() {
     let (generation, mut owed) = replies::read(&*h.store, "2102").unwrap().unwrap();
     (owed.comment, owed.shown) = (Some(42), false);
     let value = serde_json::to_vec(&owed).unwrap();
-    use sandcastle_core::store::Store;
     h.store.put("replies/2102", &value, generation).unwrap();
     h.run("hello-1", 2).await;
     publish(&h).await;
@@ -644,7 +647,7 @@ async fn no_edit_touches_a_comment_that_is_not_the_bots_recorded_reply() {
         .filter(|c| c.id == 42)
         .collect();
     assert_eq!(still, [forged]);
-    assert!(block(h.get("hello-1").await.unwrap()).status == Status::Ready);
+    assert_eq!(block(h.get("hello-1").await.unwrap()).status, Status::Ready);
 }
 
 /// A comment whose id is a request id another surface used for another
@@ -770,7 +773,7 @@ async fn a_reply_found_by_its_marker_is_recorded_before_it_is_edited() {
     assert_eq!(record(&h, 3301).comment, None, "the post's record lost");
     assert_eq!(h.run("hello-1", 1).await.status, Status::Ready);
     *h.comments.refuse.lock().unwrap() = true;
-    assert!(publish(&h).await.is_empty());
+    assert_eq!(publish(&h).await, [] as [String; 0]);
     let owed = record(&h, 3301);
     assert_eq!((owed.comment, owed.shown), (Some(posted.id), false));
 

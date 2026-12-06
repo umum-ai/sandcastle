@@ -9,11 +9,12 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use axum::http::request::Parts;
 use rmcp::{
+    ServerHandler,
     handler::server::{
         tool::Extension,
         wrapper::{Json, Parameters},
     },
-    schemars, tool, tool_router,
+    schemars, tool, tool_handler, tool_router,
 };
 use sandcastle_core::{
     events::StagingLogs,
@@ -75,7 +76,7 @@ pub struct WaitStaging {
     pub timeout_seconds: u64,
 }
 
-fn max_wait() -> u64 {
+const fn max_wait() -> u64 {
     MAX_WAIT_SECONDS
 }
 
@@ -113,7 +114,7 @@ impl Tools {
     }
 }
 
-#[tool_router(server_handler)]
+#[tool_router]
 impl Tools {
     #[tool(
         description = "Create a staging from the default branch of every service, or from the refs given in overrides: a branch, a commit SHA or #<PR> (#N, a pull request of the service's repository, open, closed or merged, deployed at its last head commit; a PR whose head is in a fork is refused with fork_pr, a number naming no PR with unresolved_ref). Every ref is resolved to a commit SHA at admission; composition shows it as requested (as given) with its sha. Returns its handle (name, seq). On a name that exists and is not destroyed it is an update, also while it converges: the refs are resolved again, the staging moves to the next seq, its TTL starts again, and the latest command wins (a converging older seq ends superseded after its current step). A new or destroyed name is refused with staging_limit while limits.stagings stagings are live (not destroyed; failed and needs_attention count). Before an apply, containers labelled with the staging that its IaC state does not hold end the seq in needs_attention (cause outside_state), nothing applied. A staging in needs_attention is updated only by an approver: anyone else is refused with approver_required, naming the cause (the lock as recorded, or the containers), and nothing changes; an approver's update checks again. Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same command (name, overrides) answers the first answer again, the handle or the refusal, whatever happened to the staging since: nothing new is admitted, no new seq, the TTL does not restart. The same request id with another command (another name, overrides, or a destroy) is refused with request_id_reused and changes nothing."
@@ -154,7 +155,7 @@ impl Tools {
     #[tool(
         description = "The live stagings (converging, ready, failed, awaiting_approval or needs_attention; never destroyed), each with name, seq, status, approval, attention, expires_at and composition (each service's requested ref and its sha)."
     )]
-    async fn list_stagings(&self) -> Result<Json<Stagings>, String> {
+    fn list_stagings(&self) -> Result<Json<Stagings>, String> {
         self.ops
             .list()
             .map(|stagings| Json(Stagings { stagings }))
@@ -164,7 +165,7 @@ impl Tools {
     #[tool(
         description = "The result block of the staging's latest seq, by name: status converging, ready, failed, destroyed, awaiting_approval (approval names what an approver must approve) or needs_attention (attention names what a human must inspect: for cause lock, the id and holder of the lock on the staging's IaC state; for cause outside_state, resources: each container labelled with the staging that its IaC state does not hold, with its name, full id and import, a command to run on the instance's host with <address> replaced by the stack's resource address of that container, and message saying so; only an approver clears it: by unlock over REST or the CLI for cause lock, or for either cause by an update or destroy; the same command from anyone else is refused with approver_required)."
     )]
-    async fn get_staging(
+    fn get_staging(
         &self,
         Parameters(GetStaging { name }): Parameters<GetStaging>,
     ) -> Result<Json<ResultBlock>, String> {
@@ -177,7 +178,7 @@ impl Tools {
     #[tool(
         description = "The events log of one run of a staging, for any seq from 1 to the latest (the seq of a create or a destroy): each step's start and end (resolve, trust, build, iac, apply, migrate, probe; destroy, with iac within it) with its duration and links to its tools' full output, the IaC binary's download (iac_downloaded: binary, version, url, the archive's published checksum) or reuse (iac_reused: binary, version, the executable's checksum), the failure with its excerpt and links, and the end of the run, or its supersession naming the newer seq. A run still converging shows the steps so far."
     )]
-    async fn get_staging_logs(
+    fn get_staging_logs(
         &self,
         Parameters(GetStagingLogs { name, seq }): Parameters<GetStagingLogs>,
     ) -> Result<Json<StagingLogs>, String> {
@@ -203,3 +204,10 @@ impl Tools {
             .map_err(|e| e.to_string())
     }
 }
+
+#[tool_handler]
+#[allow(
+    clippy::unused_async_trait_impl,
+    reason = "the `tool_handler` expansion has an `async fn list_tools` that never awaits; no code of ours reaches it"
+)]
+impl ServerHandler for Tools {}

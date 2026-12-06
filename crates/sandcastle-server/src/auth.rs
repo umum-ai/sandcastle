@@ -1,6 +1,8 @@
-//! Sandcastle's own access tokens (PRD §11.2): the RFC 8693 token exchange
+//! Sandcastle's own access tokens (PRD §11.2).
+//!
+//! The RFC 8693 token exchange
 //! and the authorization code and refresh token grants (of the browser
-//! flow, `authorize.rs`) at
+//! flow, `authorize/`) at
 //! `POST /oauth/token`, the bearer check in front of `/mcp` with its RFC 9728
 //! challenge, and the discovery documents (RFC 9728 Protected Resource
 //! Metadata, RFC 8414 Authorization Server Metadata).
@@ -39,7 +41,9 @@ pub const ACCESS_TOKEN: &str = "urn:ietf:params:oauth:token-type:access_token";
 /// How long a token lives, in seconds.
 pub const LIFETIME: u64 = 3600;
 
-/// What the router's auth needs: the core (config, clock, GitHub), the
+/// What the router's auth needs.
+///
+/// The core (config, clock, GitHub), the
 /// signing key and the browser flow's pending authorizations and codes (in
 /// memory: a restart of `serve` loses them, and the person starts again).
 #[derive(Clone)]
@@ -63,7 +67,9 @@ struct Claims {
 }
 
 impl Auth {
-    /// Panics on an empty key (the adapter's key is never one).
+    /// # Panics
+    ///
+    /// On an empty key (the adapter's key is never one).
     pub fn new(ops: Arc<Ops>, key: &[u8]) -> Self {
         Self {
             ops,
@@ -114,9 +120,10 @@ impl Auth {
             .ok()?
             .claims;
         let live = self.ops.clock.now().as_secs() < claims.exp;
-        let admitted = match approvers {
-            true => self.allowed(&claims.sub),
-            false => self.ops.allowed(&claims.sub) || matches!(self.ops.current(), Ok(None)),
+        let admitted = if approvers {
+            self.allowed(&claims.sub)
+        } else {
+            self.ops.allowed(&claims.sub) || matches!(self.ops.current(), Ok(None))
         };
         (live && admitted).then_some(claims.sub)
     }
@@ -295,7 +302,9 @@ pub async fn protected_resource(State(auth): State<Auth>) -> Json<serde_json::Va
     }))
 }
 
-/// RFC 8414: the authorization endpoint of the browser flow (code with PKCE
+/// RFC 8414: the authorization server's metadata.
+///
+/// The authorization endpoint of the browser flow (code with PKCE
 /// S256 only, for public clients) and the token endpoint with its three
 /// grants. No registration endpoint: clients are pre-registered or identified
 /// by the URL of their metadata document.

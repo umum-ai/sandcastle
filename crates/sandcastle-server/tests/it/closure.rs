@@ -343,7 +343,7 @@ fn terraform(h: &Harness) -> String {
 /// which its counterpart `stack/calls.tofu` does not, and the two declare
 /// different things; `app` calls `./leaf` from `main.tofu.json`, and
 /// `stack/both.tf` calls `../tofu-only`, which holds only a `.tofu` file.
-/// OpenTofu's closure is today's; Terraform's reads the `.tf` files, so its
+/// `OpenTofu`'s closure is today's; Terraform's reads the `.tf` files, so its
 /// approval (another id, after the binary switch) names `only-tf` and not
 /// `app/leaf`, and its bundle holds no `.tofu` file (`app/leaf`'s files lie
 /// under `app`, as every file under a reached directory does) and keeps
@@ -409,7 +409,7 @@ async fn the_files_approved_bundled_and_run_are_those_the_configs_binary_reads()
             "tofu-only/main.tofu",
         ]
     );
-    assert!(empty.is_empty());
+    assert_eq!(empty, [] as [String; 0]);
 
     h.reconfigure(&terraform(&h));
     let (terraform_id, dirs) = approved("tf").await;

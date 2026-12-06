@@ -1,4 +1,4 @@
-//! Ambiguous outcomes (PRD §6.6 `attention`, §10): a lock on a staging's IaC
+//! Ambiguous outcomes (PRD §6.6 `attention`, §10): a lock on a staging's `IaC`
 //! state that no dead execution of this staging left ends a create, update
 //! or destroy in `needs_attention`, naming the lock, with nothing applied;
 //! a dead execution's record is released by the next start, which goes on;
@@ -158,7 +158,7 @@ async fn a_foreign_lock_ends_a_destroy_in_needs_attention_and_nothing_is_destroy
     let h = Harness::new();
     let (other, _) = locked_destroy(&h).await;
     assert!(h.iac.destroys.lock().unwrap().is_empty());
-    assert!(!h.docker.labelled("demo", "test").is_empty());
+    assert_ne!(h.docker.labelled("demo", "test"), [] as [String; 0]);
     assert_eq!(lock(&h, "demo"), Some(other.clone()));
     shown(&h, "demo", 2, &other).await;
 }
@@ -212,7 +212,7 @@ async fn a_dead_execution_s_record_in_a_destroy_is_released_by_the_next_start_an
                 .await
                 .contains(&"lock_released".into())
         );
-        assert!(h.docker.labelled("demo", "test").is_empty());
+        assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
     }
 }
 
@@ -296,15 +296,15 @@ async fn unlock_of_a_waiting_destroy_resumes_it_as_a_destroy_which_ends_destroye
     assert_eq!(unlock(&h, APPROVER, "demo", &other.id).await.0, 200);
     let result = h.run("demo", 2).await;
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-    assert!(h.docker.labelled("demo", "test").is_empty());
+    assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
     assert_eq!(lock(&h, "demo"), None);
 }
 
 /// Asserts the refusal `code` under `status`, with a message.
-fn refused(call: (u16, Value), status: u16, code: &str) {
+fn refused(call: &(u16, Value), status: u16, code: &str) {
     assert_eq!(call.0, status, "{}", call.1);
     assert_eq!(call.1["code"], code, "{}", call.1);
-    assert!(!call.1["message"].as_str().unwrap().is_empty());
+    assert_ne!(call.1["message"].as_str().unwrap(), "");
 }
 
 #[tokio::test]
@@ -318,26 +318,26 @@ async fn unlock_is_refused_changing_nothing_for_a_wrong_or_stale_lock_a_ready_st
     };
     // not an approver
     let call = unlock(&h, "demo-agent", "demo", &other.id).await;
-    refused(call, 403, "not_approver");
+    refused(&call, 403, "not_approver");
     unchanged(&h);
     // a wrong id
     let call = unlock(&h, APPROVER, "demo", "0123456789abcdef").await;
-    refused(call, 409, "wrong_lock");
+    refused(&call, 409, "wrong_lock");
     unchanged(&h);
     // the record replaced by one with the same id: another generation
     h.iac.write_lock("demo", &other.id, OPERATOR);
     let call = unlock(&h, APPROVER, "demo", &other.id).await;
-    refused(call, 409, "stale_lock");
+    refused(&call, 409, "stale_lock");
     unchanged(&h);
     // replaced by another id
     h.iac.take("demo", "someone-else");
     let call = unlock(&h, APPROVER, "demo", &other.id).await;
-    refused(call, 409, "stale_lock");
+    refused(&call, 409, "stale_lock");
     unchanged(&h);
     // removed
     h.iac.locks.lock().unwrap().clear();
     let call = unlock(&h, APPROVER, "demo", &other.id).await;
-    refused(call, 409, "stale_lock");
+    refused(&call, 409, "stale_lock");
     unchanged(&h);
     // a staging waiting on no lock
     h.ready("ready", json!({})).await;
@@ -364,7 +364,7 @@ async fn mcp_lists_no_unlock_tool_and_names_both_causes() {
         assert_eq!(status, 200, "{body}");
         let listed = rpc_result(&body);
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert!(!tools.is_empty());
+        assert_ne!(tools.as_slice(), [] as [Value; 0]);
         assert!(
             !tools
                 .iter()
@@ -420,9 +420,10 @@ async fn a_record_replaced_after_an_accepted_unlock_survives_and_the_seq_needs_a
         let h = Harness::new();
         let (other, _) = locked_update(&h).await;
         assert_eq!(unlock(&h, APPROVER, "demo", &other.id).await.0, 200);
-        let replacement = match same_id {
-            true => h.iac.write_lock("demo", &other.id, OPERATOR),
-            false => h.iac.take("demo", "another@host"),
+        let replacement = if same_id {
+            h.iac.write_lock("demo", &other.id, OPERATOR)
+        } else {
+            h.iac.take("demo", "another@host")
         };
         let result = h.run("demo", 2).await;
         assert_eq!(result.status, Status::NeedsAttention, "{same_id}");
@@ -527,7 +528,7 @@ async fn an_approver_s_destroy_of_a_staging_that_needs_attention_with_its_lock_g
     assert_eq!((status, &handle["seq"]), (200, &json!(3)), "{handle}");
     let result = h.run("demo", 3).await;
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-    assert!(h.docker.labelled("demo", "test").is_empty());
+    assert_eq!(h.docker.labelled("demo", "test"), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -748,16 +749,16 @@ async fn a_non_approver_is_refused_naming_the_containers_and_unlock_finds_no_loc
     }
     let body = json!({"name": "demo", "overrides": {}});
     let call = rest(&h, "demo-agent", "POST", "/stagings", Some(body)).await;
-    refused(call, 409, "approver_required");
+    refused(&call, 409, "approver_required");
     refused(
-        rest(&h, "demo-agent", "DELETE", "/stagings/demo", None).await,
+        &rest(&h, "demo-agent", "DELETE", "/stagings/demo", None).await,
         409,
         "approver_required",
     );
     unchanged(&h);
     *h.github.down.lock().unwrap() = None;
     refused(
-        unlock(&h, APPROVER, "demo", "0123456789abcdef").await,
+        &unlock(&h, APPROVER, "demo", "0123456789abcdef").await,
         409,
         "not_waiting_on_lock",
     );

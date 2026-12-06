@@ -14,12 +14,12 @@ fn prefix(base: &str, links: &mut [String]) {
 }
 
 /// The result block with its error's and its builds' links under `base`.
-pub(crate) fn result(base: &str, result: ResultBlock) -> ResultBlock {
+pub fn result(base: &str, result: ResultBlock) -> ResultBlock {
     result.under(base)
 }
 
 /// The events log with every event's links under `base`.
-pub(crate) fn logs(base: &str, mut logs: StagingLogs) -> StagingLogs {
+pub fn logs(base: &str, mut logs: StagingLogs) -> StagingLogs {
     for event in &mut logs.events {
         match &mut event.what {
             What::Ended { links, .. } => prefix(base, links),

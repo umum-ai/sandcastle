@@ -135,7 +135,7 @@ async fn replaced(h: &Harness) -> String {
     let ready = h.ready("aa", json!({})).await;
     let (second, _) = update(h, second()).await;
     assert_eq!(second.status, Status::Ready, "{:?}", second.error);
-    assert!(swept(&pass(h).await).is_empty());
+    assert_eq!(swept(&pass(h).await), [] as [String; 0]);
     ready.builds["site"].digest.clone()
 }
 
@@ -179,7 +179,7 @@ async fn kept_until(h: &Harness, digest: &str, until: u64, overrides: Value) {
         assert!(naming(&lines, digest).is_empty(), "{lines:?}");
         assert!(h.registry.holds(INC, digest));
     }
-    assert!(h.registry.deletes().is_empty());
+    assert_eq!(h.registry.deletes(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -192,7 +192,10 @@ async fn an_update_back_to_the_replaced_asset_within_its_grace_hits_it_and_a_lat
     let (again, seq) = update(&h, json!({})).await;
     let site = &again.builds["site"];
     assert_eq!((&site.digest, site.built), (&digest, false));
-    assert!(of_kind(&h, "aa", seq, "asset_pushed").await.is_empty());
+    assert_eq!(
+        of_kind(&h, "aa", seq, "asset_pushed").await,
+        [] as [serde_json::Value; 0]
+    );
     assert_eq!(record(&h, &digest).unwrap().holds, holds(&[("aa", seq)]));
     kept_until(&h, &digest, deadline + 1, json!({})).await;
 
@@ -262,7 +265,10 @@ async fn an_update_of_another_service_reuses_the_asset_which_outlives_any_number
     let (update, seq) = update(&h, overrides.clone()).await;
     let site = &update.builds["site"];
     assert_eq!((&site.digest, site.built), (&digest, false));
-    assert!(of_kind(&h, "aa", seq, "asset_pushed").await.is_empty());
+    assert_eq!(
+        of_kind(&h, "aa", seq, "asset_pushed").await,
+        [] as [serde_json::Value; 0]
+    );
     assert_eq!(record(&h, &digest).unwrap().holds, holds(&[("aa", seq)]));
     let until = h.now().as_secs() + 3 * GRACE;
     kept_until(&h, &digest, until, overrides).await;
@@ -292,7 +298,7 @@ async fn serve_and_sandcastle_reconcile_both_sweep_assets_deleting_the_manifest_
     h.tick().await;
     assert!(!h.registry.holds(INC, &digest));
     assert!(record(&h, &digest).is_none());
-    assert!(entries_naming(&h, &digest).is_empty());
+    assert_eq!(entries_naming(&h, &digest), [] as [String; 0]);
     serve.abort();
 
     // serve stopped, `sandcastle reconcile` past the grace prints the line
@@ -306,7 +312,7 @@ async fn serve_and_sandcastle_reconcile_both_sweep_assets_deleting_the_manifest_
     assert!(!h.registry.holds(INC, &digest));
     // the manifest alone: a live sweep deletes no blob, and the artifact
     // the staging runs, which shares the config blob, pulls whole
-    assert!(h.registry.blob_deletes().is_empty());
+    assert_eq!(h.registry.blob_deletes(), [] as [String; 0]);
     assert!(h.registry.has_blob(INC, &layer) && h.registry.has_blob(INC, &config));
     assert_eq!(config, empty_config());
     let site = block(h.get("aa").await.unwrap()).builds["site"]
@@ -340,7 +346,7 @@ async fn a_hit_on_an_entry_its_paused_removal_marked_builds_and_pushes_and_the_r
     release.send(()).unwrap();
     let lines = removal.await.unwrap();
     assert!(naming(&lines, &digest).is_empty(), "{lines:?}");
-    assert!(h.registry.deletes().is_empty());
+    assert_eq!(h.registry.deletes(), [] as [String; 0]);
     assert!(h.registry.holds(INC, &digest));
     let kept = record(&h, &digest).unwrap();
     assert_eq!((kept.removing, kept.holds), (None, holds(&[("aa", seq)])));
@@ -404,11 +410,11 @@ async fn a_build_paused_between_its_push_and_its_hold_while_its_digest_is_remove
     *h.builder.version.lock().unwrap() = "fake-builder 2".into();
     let key = sweep::asset_key(INC, &digest);
     let release = h.store.hold(move |k, _| k == key);
-    let pushes = h.registry.pushes.lock().unwrap().len();
+    let earlier = h.registry.pushes.lock().unwrap().len();
     let seq = back(&h).await;
     let (_, run) = h.spawn_run("aa", seq);
     h.store.entered.notified().await;
-    assert_eq!(h.registry.pushes.lock().unwrap().len(), pushes + 1);
+    assert_eq!(h.registry.pushes.lock().unwrap().len(), earlier + 1);
 
     let lines = pass(&h).await;
     assert_eq!(naming(&lines, &digest), [line(&h, &digest, 1)]);
@@ -439,9 +445,9 @@ async fn a_recovered_attempt_paused_between_its_find_and_its_hold_while_its_dige
     let builds = h.builder.builds.lock().unwrap().len();
     let seq = back(&h).await;
     // its push is in the registry, its answer lost with the execution
-    let pushes = h.registry.pushes.lock().unwrap().len();
+    let earlier = h.registry.pushes.lock().unwrap().len();
     h.crash_at("mid-push", "aa", seq).await;
-    assert_eq!(h.registry.pushes.lock().unwrap().len(), pushes + 1);
+    assert_eq!(h.registry.pushes.lock().unwrap().len(), earlier + 1);
     pass(&h).await;
     let key = sweep::asset_key(INC, &digest);
     let release = h.store.hold(move |k, _| k == key);
@@ -506,7 +512,7 @@ async fn a_live_remover_is_never_taken_over_and_a_liveness_probe_that_cannot_tel
         h.clock.until_sleeping(1).await;
         let lines = sandcastle_server::reconcile(&other).await;
         assert!(naming(&lines, &digest).is_empty(), "{lines:?}");
-        assert!(h.registry.deletes().is_empty());
+        assert_eq!(h.registry.deletes(), [] as [String; 0]);
         assert_eq!(record(&h, &digest).unwrap().deleting.unwrap().by, a.me);
         assert!(!run.is_finished());
     }
@@ -543,7 +549,7 @@ async fn an_unanswered_delete_keeps_its_removal_unfinished_until_one_interval_pa
     h.clock.until_sleeping(2).await;
     let sent = record(&h, &digest).unwrap().deleting.unwrap().at.as_secs();
     advance_to(&h, sent + ANSWER);
-    assert!(naming(&removal.await.unwrap(), &digest).is_empty());
+    assert_eq!(naming(&removal.await.unwrap(), &digest), [] as [String; 0]);
     let unanswered = record(&h, &digest).unwrap().deleting.unwrap().unanswered;
     assert_eq!(unanswered, Some(Duration::from_secs(sent)));
 
@@ -636,7 +642,7 @@ async fn a_delete_answered_after_its_remover_died_lands_before_a_holder_pushes_a
     h.clock.until_sleeping(2).await;
     let lines = pass(&h).await;
     assert!(naming(&lines, &digest).is_empty(), "{lines:?}");
-    assert!(h.registry.deletes().is_empty());
+    assert_eq!(h.registry.deletes(), [] as [String; 0]);
 
     // the delete is answered: it drops the digest, the holder's push too
     advance_to(&h, since + 20);
@@ -759,10 +765,10 @@ async fn a_removal_crashed_after_its_record_delete_leaves_no_entry_naming_the_di
     removal.abort();
     h.executor.kill(&remover);
     assert!(record(&h, &digest).is_none());
-    assert!(entries_naming(&h, &digest).is_empty());
+    assert_eq!(entries_naming(&h, &digest), [] as [String; 0]);
     assert!(!h.registry.holds(INC, &digest));
     // its line is lost; nothing is left to remove
-    assert!(naming(&pass(&h).await, &digest).is_empty());
+    assert_eq!(naming(&pass(&h).await, &digest), [] as [String; 0]);
 
     let (again, seq) = update(&h, json!({})).await;
     let site = &again.builds["site"];
@@ -855,7 +861,7 @@ async fn only_recorded_digests_in_the_instance_repository_are_deleted() {
     let lines = pass(&h).await;
     assert_eq!(naming(&lines, &digest), [line(&h, &digest, 1)]);
     for (inc, other) in [("elsewhere", &elsewhere), (INC, &foreign)] {
-        assert!(naming(&lines, other).is_empty());
+        assert_eq!(naming(&lines, other), [] as [String; 0]);
         assert!(h.registry.holds(inc, other), "{inc}");
         assert_eq!(h.registry.tagged(inc, "by-hand").as_ref(), Some(other));
         assert!(h.registry.files(inc, other).is_some(), "{inc}");
@@ -865,7 +871,7 @@ async fn only_recorded_digests_in_the_instance_repository_are_deleted() {
         [format!("deleted {}", reference(&h, INC, &digest))],
         "only the recorded digest, in its incarnation's repository"
     );
-    assert!(h.registry.blob_deletes().is_empty());
+    assert_eq!(h.registry.blob_deletes(), [] as [String; 0]);
 }
 
 #[tokio::test]

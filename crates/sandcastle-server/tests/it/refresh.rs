@@ -122,7 +122,7 @@ async fn of_two_presentations_at_once_exactly_one_gets_a_pair() {
     release.send(()).unwrap();
     let (first, body) = first.await.unwrap();
     let mut statuses = [first, second];
-    statuses.sort();
+    statuses.sort_unstable();
     assert_eq!(statuses, [200, 400], "{body}");
 
     // and many at once
@@ -137,7 +137,7 @@ async fn of_two_presentations_at_once_exactly_one_gets_a_pair() {
     for task in tasks {
         statuses.push(task.await.unwrap());
     }
-    statuses.sort();
+    statuses.sort_unstable();
     assert_eq!(statuses, [200, 400, 400, 400, 400, 400, 400, 400]);
 }
 
@@ -253,7 +253,7 @@ async fn neither_the_store_nor_the_log_holds_a_token_or_a_code() {
         kept.push(String::from_utf8_lossy(&record.value).into_owned());
     }
     let issued = h.github.issued.lock().unwrap().clone();
-    assert!(!issued.is_empty());
+    assert_ne!(issued, [] as [String; 0]);
     for secret in [&first, &second, &code].into_iter().chain(&issued) {
         assert!(
             !kept.iter().any(|k| k.contains(secret.as_str())),

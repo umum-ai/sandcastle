@@ -275,7 +275,10 @@ async fn a_probe_that_never_holds_fails_at_its_deadline() {
         "{}",
         error.message
     );
-    assert_eq!(h.now() - started.get().unwrap(), Duration::from_secs(30));
+    assert_eq!(
+        h.now().checked_sub(started.get().unwrap()).unwrap(),
+        Duration::from_secs(30)
+    );
     assert_eq!(
         block(h.get("demo").await.unwrap()).error.unwrap().step,
         "probe"
@@ -296,7 +299,10 @@ async fn a_probe_still_pending_at_its_deadline_fails_the_staging_there() {
         started
     };
     let (result, started) = tokio::join!(run, tick);
-    assert_eq!(h.now() - started, Duration::from_secs(30));
+    assert_eq!(
+        h.now().checked_sub(started).unwrap(),
+        Duration::from_secs(30)
+    );
     assert_eq!(result.status, Status::Failed);
     let error = result.error.unwrap();
     assert_eq!(error.step, "probe");
@@ -374,7 +380,7 @@ async fn wait_returns_at_the_terminal_status() {
     let (result, ()) = tokio::join!(wait, converge);
     assert_eq!(block(result).status, Status::Ready);
     // 19s of two builds, the apply and the migration, then the next poll.
-    assert_eq!(h.now() - start, Duration::from_secs(20));
+    assert_eq!(h.now().checked_sub(start).unwrap(), Duration::from_secs(20));
 }
 
 #[tokio::test]
@@ -391,7 +397,7 @@ async fn wait_returns_the_current_state_at_its_timeout() {
     };
     let (result, ()) = tokio::join!(wait, tick);
     assert_eq!(block(result).status, Status::Converging);
-    assert_eq!(h.now() - start, Duration::from_secs(3));
+    assert_eq!(h.now().checked_sub(start).unwrap(), Duration::from_secs(3));
 }
 
 #[tokio::test]

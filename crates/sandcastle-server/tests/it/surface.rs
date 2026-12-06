@@ -28,7 +28,7 @@ async fn mcp_lists_the_six_tools() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    names.sort();
+    names.sort_unstable();
     assert_eq!(
         names,
         [

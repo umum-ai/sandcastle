@@ -65,7 +65,7 @@ fn keys_of(h: &Harness, digest: &str) -> Vec<String> {
 
 /// The asset builds submitted, in order.
 fn asset_builds(h: &Harness) -> Vec<common::Built> {
-    let builds = h.builder.builds.lock().unwrap();
+    let builds = h.builder.builds.lock().unwrap().clone();
     let assets = builds.iter().filter(|b| b.request.output == Output::Assets);
     assets.cloned().collect()
 }
@@ -254,7 +254,7 @@ async fn an_asset_miss_builds_and_pushes_once_and_its_events_name_its_reference(
         "{asset:?}"
     );
     let images = of_kind(&h, "aa", 1, "image").await;
-    assert!(!images.is_empty());
+    assert_ne!(images, [] as [serde_json::Value; 0]);
     for image in images {
         assert!(image["image"]["link"].as_str().unwrap().starts_with(&logs));
     }
@@ -286,10 +286,9 @@ async fn an_update_of_another_service_reuses_the_asset_from_its_own_earlier_seq(
     assert_eq!(built.from, from("aa", 1));
     let asset = of_kind(&h, "aa", update.seq, "asset").await;
     assert_eq!(asset[0]["image"]["built"], false);
-    assert!(
-        of_kind(&h, "aa", update.seq, "asset_pushed")
-            .await
-            .is_empty()
+    assert_eq!(
+        of_kind(&h, "aa", update.seq, "asset_pushed").await,
+        [] as [serde_json::Value; 0]
     );
     assert_eq!(asset_builds(&h).len(), 1);
     assert_eq!(h.registry.pushes.lock().unwrap().len(), 1);
@@ -391,14 +390,14 @@ async fn the_stack_gets_the_pulled_files_in_a_local_directory_and_the_bundle_onl
     let ready = h.ready("aa", json!({})).await;
     let digest = ready.builds["site"].digest.clone();
     let applies = h.iac.applies.lock().unwrap().clone();
-    let applied = &applies[0];
+    let first = &applies[0];
     // a local directory of this run, holding the artifact's files
-    let dir = &applied.request.inputs.assets["site"];
+    let dir = &first.request.inputs.assets["site"];
     assert!(dir.starts_with(&h.work().display().to_string()), "{dir}");
     let artifact = h.registry.files("aa-1", &digest).unwrap();
-    assert_eq!(applied.assets["site"], artifact);
-    assert_eq!(applied.request.inputs.assets.len(), 1);
-    assert!(!applied.request.inputs.images.contains_key("site"));
+    assert_eq!(first.assets["site"], artifact);
+    assert_eq!(first.request.inputs.assets.len(), 1);
+    assert!(!first.request.inputs.images.contains_key("site"));
     // the bundle names the digest, never the path
     let events = events(&h, "aa", 1).await;
     let applying = events
@@ -439,7 +438,7 @@ async fn destroy_and_the_replay_of_a_dead_apply_pull_by_digest_with_github_down(
     );
     let destroys = h.iac.destroys.lock().unwrap().clone();
     assert_eq!(destroys[0].assets["site"], artifact);
-    assert!(h.docker.labelled("aa", "test").is_empty());
+    assert_eq!(h.docker.labelled("aa", "test"), [] as [String; 0]);
     let pulled = of_kind(&h, "aa", destroyed.seq, "asset_pulled").await;
     assert_eq!(pulled[0]["reference"], reference(&h, "aa-1", &digest));
 
@@ -627,7 +626,7 @@ async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_regi
         (Status::Failed, "destroy")
     );
     named(&error.message);
-    assert!(!h.docker.labelled("aa", "test").is_empty());
+    assert_ne!(h.docker.labelled("aa", "test"), [] as [String; 0]);
     // with the registry answering, the destroy goes through
     assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
 }
@@ -664,7 +663,7 @@ async fn a_destroyed_stagings_asset_goes_at_the_next_pass_with_its_blobs_entries
     }
     assert_eq!(h.registry.blob_deletes().len(), 2);
     assert!(h.registry.repo("aa-1").tags.is_empty());
-    assert!(keys_of(&h, digest).is_empty());
+    assert_eq!(keys_of(&h, digest), [] as [String; 0]);
     assert!(record(&h, "aa-1", digest).is_none());
     assert!(sweep::read_blobs(&*h.store, "aa-1").unwrap().is_none());
     let again = pass(&h).await;

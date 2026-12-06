@@ -1,9 +1,9 @@
-//! The IaC binary an execution runs (PRD §9.2, `docs/bundles.md`): the
+//! The `IaC` binary an execution runs (PRD §9.2, `docs/bundles.md`): the
 //! shipped `tofu` with no download, another version downloaded from the
 //! release source, verified against its published checksum and kept, and
 //! exactly the bundle's executable for a replay and a destroy; Terraform the
-//! same way from HashiCorp's releases (`terraform_releases`), never the
-//! shipped `tofu`. Only the release source's fetch and the IaC runner are
+//! same way from `HashiCorp`'s releases (`terraform_releases`), never the
+//! shipped `tofu`. Only the release source's fetch and the `IaC` runner are
 //! doubles: verifying, extracting and keeping run on the harness's data
 //! directory.
 
@@ -69,9 +69,10 @@ fn kept_files(h: &Harness) -> Vec<PathBuf> {
     fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten() {
             let path = entry.unwrap().path();
-            match path.is_dir() {
-                true => walk(&path, found),
-                false => found.push(path),
+            if path.is_dir() {
+                walk(&path, found);
+            } else {
+                found.push(path);
             }
         }
     }
@@ -144,7 +145,7 @@ async fn the_shipped_tofu_runs_with_nothing_downloaded() {
         assert_eq!(applies.last().unwrap().request.binary, shipped(&h));
     }
     assert!(h.releases.asked.lock().unwrap().is_empty());
-    assert!(kept_files(&h).is_empty());
+    assert_eq!(kept_files(&h), [] as [std::path::PathBuf; 0]);
     assert!(invoked(&h).iter().all(|b| *b == shipped(&h)));
 }
 
@@ -207,7 +208,7 @@ async fn a_mismatched_archive_fails_at_iac_with_both_checksums_and_keeps_nothing
     for named in ["tofu", OLDER, &url, &listed, &received] {
         assert!(message.contains(named), "{named}: {message}");
     }
-    assert!(kept_files(&h).is_empty());
+    assert_eq!(kept_files(&h), [] as [std::path::PathBuf; 0]);
     assert_eq!(invoked(&h), [shipped(&h)]);
     assert!(h.iac.applies.lock().unwrap().is_empty());
 
@@ -220,7 +221,7 @@ async fn a_mismatched_archive_fails_at_iac_with_both_checksums_and_keeps_nothing
 
 /// A version the source does not have and a source that refuses fail at
 /// `iac` naming the binary, the version and the URL; such a staging expires
-/// with nothing resolved and no IaC command.
+/// with nothing resolved and no `IaC` command.
 #[tokio::test]
 async fn a_missing_version_or_a_refused_fetch_fails_at_iac_naming_the_url() {
     let h = Harness::new();
@@ -247,7 +248,7 @@ async fn a_missing_version_or_a_refused_fetch_fails_at_iac_naming_the_url() {
         "{message}"
     );
     assert!(message.contains("Connection refused"), "{message}");
-    assert!(kept_files(&h).is_empty());
+    assert_eq!(kept_files(&h), [] as [std::path::PathBuf; 0]);
 
     invoked(&h);
     let asked = h.releases.asked.lock().unwrap().len();
@@ -269,7 +270,7 @@ async fn a_fetch_with_no_answer_fails_at_its_bound_and_the_next_execution_procee
     *h.releases.hang.lock().unwrap() = true;
     h.reconfigure(&config("tofu", OLDER));
     h.create("slow", json!({})).await.unwrap();
-    let result = h.driven(h.run("slow", 1)).await;
+    let result = Box::pin(h.driven(h.run("slow", 1))).await;
     assert_eq!(result.phases["iac"], FETCH_BOUND.as_secs());
     let error = result.error.unwrap();
     let (_, sums, _) = binaries::urls("tofu", &h.settings.iac_releases, OLDER, "linux_amd64");
@@ -278,7 +279,7 @@ async fn a_fetch_with_no_answer_fails_at_its_bound_and_the_next_execution_procee
         error.message,
         format!("tofu {OLDER}: {sums} did not answer within 120s")
     );
-    assert!(kept_files(&h).is_empty());
+    assert_eq!(kept_files(&h), [] as [std::path::PathBuf; 0]);
 
     *h.releases.hang.lock().unwrap() = false;
     h.ready("next", json!({})).await;
@@ -326,7 +327,7 @@ async fn a_replay_runs_its_bundles_version_downloaded_again_or_nothing() {
     std::fs::remove_file(kept(&h, OLDER, &bytes)).unwrap();
     publish(&h, OLDER, "rebuilt", None);
     invoked(&h);
-    let applies = h.iac.applies.lock().unwrap().len();
+    let applied_count = h.iac.applies.lock().unwrap().len();
     let result = h.run("two", 1).await;
     assert_eq!(result.status, Status::Failed);
     let error = result.error.unwrap();
@@ -338,7 +339,7 @@ async fn a_replay_runs_its_bundles_version_downloaded_again_or_nothing() {
         error.message
     );
     assert_eq!(invoked(&h), Vec::<String>::new());
-    assert_eq!(h.iac.applies.lock().unwrap().len(), applies);
+    assert_eq!(h.iac.applies.lock().unwrap().len(), applied_count);
 }
 
 /// Stagings created under one version are destroyed with it after the
@@ -399,9 +400,9 @@ async fn a_replaced_shipped_tofu_is_recovered_by_a_matching_download() {
 
 const TF: &str = "1.17.3";
 
-/// A config naming Terraform: HashiCorp's layout requested from the
-/// Terraform source (the setting's default, HashiCorp's own), the event and
-/// the bundle naming `terraform`; the demo stack, trusted under OpenTofu and
+/// A config naming Terraform: `HashiCorp`'s layout requested from the
+/// Terraform source (the setting's default, `HashiCorp`'s own), the event and
+/// the bundle naming `terraform`; the demo stack, trusted under `OpenTofu` and
 /// read the same by both binaries, waits for no approval; a second staging
 /// and an update with another web ref reuse the kept executable.
 #[tokio::test]
@@ -480,7 +481,7 @@ async fn a_terraform_config_at_the_shipped_tofus_version_never_runs_the_shipped_
 
 /// A tampered checksum, a missing release and a silent source each fail at
 /// `iac` naming the URL and the reason; nothing of that version is kept,
-/// and no IaC command runs (the shipped `tofu` is not even asked).
+/// and no `IaC` command runs (the shipped `tofu` is not even asked).
 #[tokio::test]
 async fn a_tampered_missing_or_silent_terraform_source_fails_at_iac_and_runs_nothing() {
     let h = Harness::new();
@@ -509,7 +510,7 @@ async fn a_tampered_missing_or_silent_terraform_source_fails_at_iac_and_runs_not
     *h.releases.hang.lock().unwrap() = true;
     h.reconfigure(&config("terraform", TF));
     h.create("silent", json!({})).await.unwrap();
-    let result = h.driven(h.run("silent", 1)).await;
+    let result = Box::pin(h.driven(h.run("silent", 1))).await;
     assert_eq!(result.phases["iac"], FETCH_BOUND.as_secs());
     let (_, sums, _) = binaries::urls("terraform", TERRAFORM_OFFICIAL, TF, "linux_amd64");
     let error = result.error.unwrap();
@@ -519,12 +520,12 @@ async fn a_tampered_missing_or_silent_terraform_source_fails_at_iac_and_runs_not
         format!("terraform {TF}: {sums} did not answer within 120s")
     );
 
-    assert!(kept_files(&h).is_empty());
+    assert_eq!(kept_files(&h), [] as [std::path::PathBuf; 0]);
     assert_eq!(invoked(&h), Vec::<String>::new());
     assert!(h.iac.applies.lock().unwrap().is_empty());
 }
 
-/// Terraform stagings after the current config switched to OpenTofu, the
+/// Terraform stagings after the current config switched to `OpenTofu`, the
 /// kept Terraform removed each time: a destroy and an expiry download the
 /// bundle's version again, run the executable of the bundle's checksum,
 /// and name `terraform`; the shipped `tofu` never runs for them.
@@ -577,7 +578,7 @@ async fn destroy_and_expiry_run_the_bundles_terraform_after_a_switch_to_opentofu
     );
     assert_eq!(destroyed.request.binary, path.display().to_string());
     assert_eq!(binaries::sha256(&std::fs::read(&path).unwrap()), a_checksum);
-    assert!(h.iac.addresses("aa").unwrap().is_empty());
+    assert_eq!(h.iac.addresses("aa").unwrap(), [] as [String; 0]);
 
     std::fs::remove_file(&path).unwrap();
     ticks_until(&h, expires, "bb", 1).await;
@@ -596,12 +597,12 @@ async fn destroy_and_expiry_run_the_bundles_terraform_after_a_switch_to_opentofu
     assert_eq!(kept_files(&h), [path.parent().unwrap().join(&b_checksum)]);
     let destroyed = h.iac.destroys.lock().unwrap()[1].clone();
     assert_eq!(destroyed.binary, "terraform");
-    assert!(h.iac.addresses("bb").unwrap().is_empty());
+    assert_eq!(h.iac.addresses("bb").unwrap(), [] as [String; 0]);
     assert!(!invoked(&h).contains(&shipped(&h)));
 }
 
 /// A dead Terraform apply replayed after the current config switched to
-/// OpenTofu, the kept executable removed: Terraform's version is
+/// `OpenTofu`, the kept executable removed: Terraform's version is
 /// downloaded again and its executable, of the bundle's checksum, runs.
 #[tokio::test]
 async fn a_replay_of_a_terraform_bundle_runs_its_terraform_after_a_switch_to_opentofu() {

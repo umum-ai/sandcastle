@@ -39,15 +39,17 @@ pub use mcp::{
 };
 pub use webhook::{COMMENT_SURFACE, WEBHOOK_PATH};
 
-/// The client id every instance knows as the Sandcastle CLI's, with nothing
-/// in its config: `/authorize` accepts for it only a loopback redirect URI
+/// The client id every instance knows as the Sandcastle CLI's.
+///
+/// With nothing in its config: `/authorize` accepts for it only a loopback redirect URI
 /// `http://127.0.0.1:<port>` or `http://[::1]:<port>` followed by
 /// [`CLI_CALLBACK_PATH`], on any port (RFC 8252 §7.3, §8.4).
 pub const CLI_CLIENT_ID: &str = "sandcastle-cli";
 /// The path of the CLI's loopback callback.
 pub const CLI_CALLBACK_PATH: &str = "/callback";
-/// The header by which the CLI marks its REST requests, with the value
-/// `cli`: a command so marked records the surface `cli` in its receipt. It
+/// The header by which the CLI marks its REST requests.
+///
+/// With the value `cli`: a command so marked records the surface `cli` in its receipt. It
 /// is attribution, not authority.
 pub const SURFACE_HEADER: &str = "sandcastle-surface";
 
@@ -56,7 +58,9 @@ pub const SURFACE_HEADER: &str = "sandcastle-surface";
 #[derive(Debug, Clone)]
 pub struct Account(pub String);
 
-/// `sandcastle reconcile`: one reconciler pass, in the caller's process and
+/// `sandcastle reconcile`: one reconciler pass.
+///
+/// In the caller's process and
 /// on its Ops, launching as `sandcastle reconcile`, then return the lines it
 /// prints: one per thing it did, or one saying there was nothing to do.
 /// What it starts outlives it.
@@ -71,7 +75,9 @@ pub async fn reconcile(ops: &Ops) -> Vec<String> {
     done
 }
 
-/// The axum router of `serve`: it is reached at the config's `public_url`,
+/// The axum router of `serve`.
+///
+/// It is reached at the config's `public_url`,
 /// which prefixes the links it answers, and signs its tokens with `key`.
 /// With `link_password`, a link to full output opens only with it (HTTP
 /// Basic, any user name); the router keeps only its SHA-256. GitHub's
@@ -88,7 +94,7 @@ pub fn router(
     let tools = Tools::new(ops.clone(), &ops.settings.public_url);
     let mcp: StreamableHttpService<Tools, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(tools.clone()),
-        Default::default(),
+        Arc::default(),
         StreamableHttpServerConfig::default(),
     );
     Router::new()
@@ -111,7 +117,7 @@ pub fn router(
             "/.well-known/oauth-authorization-server",
             get(auth::authorization_server),
         )
-        .with_state(auth.clone())
+        .with_state(auth)
         .nest("/v1", v1.clone())
         // a nest leaves `/v1/` out: its router answers it, unknown, behind the check
         .route_service("/v1/", v1.into_service())

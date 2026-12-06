@@ -144,7 +144,7 @@ async fn a_newer_command_during_an_apply_or_a_migration_is_seen_only_after_that_
             started(&h, "demo", 2).await,
             ["resolve", "build", "iac", "apply", "migrate", "probe"]
         );
-        let runs = if step == "apply" { 0 } else { 1 };
+        let runs = usize::from(step != "apply");
         assert_eq!(h.jobs.jobs().len(), runs + 1, "{step}");
         assert_eq!(h.iac.applies.lock().unwrap().len(), 2, "{step}");
     }
@@ -396,7 +396,7 @@ async fn expiry_of_an_updated_staging_counts_from_its_latest_create() {
     );
     let result = h.run("demo", 3).await;
     assert_eq!((result.seq, result.status), (3, Status::Destroyed));
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
 }
 
 #[tokio::test]

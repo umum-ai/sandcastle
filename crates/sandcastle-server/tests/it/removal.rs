@@ -121,7 +121,7 @@ impl Held {
     fn kept(&self, h: &Harness) {
         assert!(self.tags.is_subset(&tags(h)), "{:?}", tags(h));
         assert!(h.registry.files(&self.inc, &self.digest).is_some());
-        assert!(!keys(h, &self.inc).is_empty());
+        assert_ne!(keys(h, &self.inc), [] as [String; 0]);
     }
 }
 
@@ -205,7 +205,7 @@ async fn a_recreated_name_builds_afresh_and_the_old_incarnations_late_removal_le
     let old = held(&h, "aa-1", &first);
     h.destroyed("aa").await;
     // no pass ran: the old incarnation's entries are all still there
-    assert!(!keys(&h, "aa-1").is_empty());
+    assert_ne!(keys(&h, "aa-1"), [] as [String; 0]);
     let again = h.ready("aa", json!({})).await;
     assert_eq!((again.seq, again.status), (3, Status::Ready));
     for (svc, build) in &again.builds {
@@ -271,7 +271,7 @@ fn expect_lines(lines: &[String], held: &Held) {
 async fn history_answers(h: &Harness, seq: u64) {
     let logs = h.logs("aa", seq).await.unwrap();
     let events = logs["events"].as_array().unwrap();
-    assert!(!events.is_empty());
+    assert_ne!(events.as_slice(), [] as [serde_json::Value; 0]);
     let link = events
         .iter()
         .flat_map(|e| e["links"].as_array().cloned().unwrap_or_default())
@@ -358,7 +358,7 @@ async fn an_asset_an_update_replaced_and_the_sweeper_removed_leaves_its_layer_un
         assert!(!h.registry.has_blob("aa-1", blob), "{blob}");
     }
     assert!(h.registry.repo("aa-1").blobs.is_empty());
-    assert!(keys(&h, "aa-1").is_empty());
+    assert_eq!(keys(&h, "aa-1"), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -377,7 +377,7 @@ async fn an_asset_push_interrupted_after_its_upload_leaves_no_blob_once_its_stag
     let before = keys(&h, "aa-1");
     for _ in 0..3 {
         h.advance(INTERVAL);
-        assert!(removed(&pass(&h).await).is_empty());
+        assert_eq!(removed(&pass(&h).await), [] as [String; 0]);
     }
     assert_eq!(keys(&h, "aa-1"), before);
     assert_eq!(h.registry.repo("aa-1").blobs, repo.blobs);
@@ -401,7 +401,10 @@ async fn pushed_unheld(h: &Harness) -> (String, String) {
     h.crash_at("mid-push", "aa", 1).await;
     let (key, attempt) = claim(h, "aa-1");
     let digest = h.registry.tagged("aa-1", &attempt).expect("pushed");
-    assert!(h.store.list("sweep/aa-1/assets/").unwrap().is_empty());
+    assert_eq!(
+        h.store.list("sweep/aa-1/assets/").unwrap(),
+        [] as [String; 0]
+    );
     assert!(matches!(
         builds::read(&*h.store, &key).unwrap(),
         Some((_, Entry::Claimed { .. }))
@@ -458,7 +461,7 @@ async fn an_attempt_still_running_at_the_destroy_keeps_its_claim_until_a_pass_se
     assert!(tags(&h).contains(&tag));
     let lines = removed(&pass(&h).await);
     assert!(!tags(&h).contains(&tag));
-    assert!(keys(&h, "aa-1").is_empty());
+    assert_eq!(keys(&h, "aa-1"), [] as [String; 0]);
     let line = format!(
         "removed {key} (claim of attempt {attempt}; untagged {tag}){}",
         tail("aa", 1)
@@ -479,7 +482,7 @@ async fn a_destroy_ending_with_remnants_removes_nothing_and_its_retry_removes_ev
     assert_eq!(result.status, Status::Failed);
     for _ in 0..3 {
         h.advance(INTERVAL);
-        assert!(removed(&pass(&h).await).is_empty());
+        assert_eq!(removed(&pass(&h).await), [] as [String; 0]);
     }
     held.kept(&h);
     assert_eq!(keys(&h, "aa-1"), before);

@@ -89,7 +89,10 @@ async fn a_pr_comment_is_admitted_and_replied_in_the_pr_composed_from_its_head_b
     );
     let shown = yaml(&reply(&h, 3, 3001));
     assert_eq!(shown["basis"], "demo/hello#3");
-    assert!(h.comments.on(REPO, 1).is_empty());
+    assert_eq!(
+        h.comments.on(REPO, 1),
+        [] as [sandcastle_core::providers::IssueComment; 0]
+    );
     // the same-named branch of each service; the stack on its default branch
     // though its repository has a branch of that name
     let pr = |repo: &str| pinned(HEAD, &sha(&format!("{repo}-pr")));
@@ -159,7 +162,7 @@ async fn a_failed_lookup_of_a_same_named_branch_refuses_the_command_github() {
     let failing = ("demo/web".to_owned(), HEAD.to_owned());
     h.github.branch_fails.lock().unwrap().insert(failing);
     // main is still readable: only the lookup fails, never taken as no branch
-    assert!(h.github.branch("demo/web", "main").len() == 40);
+    assert_eq!(h.github.branch("demo/web", "main").len(), 40);
     assert_eq!(on_pr(&h, 3102, 3, "sandcastle create").await, 202);
     let refused = reply(&h, 3, 3102);
     assert!(refused.body.contains("(`github`)"), "{}", refused.body);
@@ -241,7 +244,7 @@ async fn a_pr_command_stopped_before_admission_is_admitted_once_with_its_refs_of
         json!({"hello": pinned(HEAD, &sha("hello-pr")), "web": pinned(HEAD, &moved)})
     );
     assert_eq!(h.executor.starts(), [("hello-3".into(), 1)]);
-    assert!(h.ops.publish().await.is_empty());
+    assert_eq!(h.ops.publish().await, [] as [String; 0]);
     assert_eq!(h.comments.on(REPO, 3).len(), 1);
 }
 
@@ -305,9 +308,10 @@ async fn a_staging_bound_to_an_issue_or_a_pr_is_refused_from_any_other_basis() {
         (3608, 3, true, "sandcastle destroy hello-1", "demo/hello#1"),
     ];
     for (id, number, pull, body, bound) in refusals {
-        let status = match pull {
-            true => on_pr(&h, id, number, body).await,
-            false => on_issue(&h, id, number, body).await,
+        let status = if pull {
+            on_pr(&h, id, number, body).await
+        } else {
+            on_issue(&h, id, number, body).await
         };
         assert_eq!(status, 202);
         let refused = reply(&h, number, id).body;

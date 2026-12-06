@@ -5,6 +5,7 @@
 //! URLs of a successful apply stay.
 
 use crate::common;
+use std::fmt::Write as _;
 
 use common::{BASE, HELLO_PROBE, HELLO_URL, Harness, WEB_URL, block, sha};
 use sandcastle_core::staging::{ResultBlock, StagingError, Status};
@@ -36,7 +37,7 @@ async fn failed_at(h: &Harness, step: &str) -> StagingError {
     assert_eq!(error.step, step, "{error:?}");
     assert!(error.excerpt.lines().count() <= 40, "{}", error.excerpt);
     assert!(error.excerpt.len() <= 4096);
-    assert!(!error.links.is_empty());
+    assert_ne!(error.links, [] as [String; 0]);
     error
 }
 
@@ -56,7 +57,10 @@ async fn urls(h: &Harness) -> Vec<String> {
 }
 
 fn numbered(n: usize, last: &str) -> String {
-    let mut text: String = (1..n).map(|i| format!("#{i} step {i}\n")).collect();
+    let mut text = (1..n).fold(String::new(), |mut text, i| {
+        writeln!(text, "#{i} step {i}").unwrap();
+        text
+    });
     text.push_str(last);
     text.push('\n');
     text
@@ -153,7 +157,7 @@ async fn a_failing_build_shows_the_end_of_its_output_and_links_all_of_it() {
     );
     assert!(error.excerpt.ends_with("did not complete successfully"));
     assert_eq!(full(&h, &error.links[0]).await, output);
-    assert!(urls(&h).await.is_empty());
+    assert_eq!(urls(&h).await, [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -171,8 +175,8 @@ async fn a_failing_apply_shows_the_iac_error_and_links_the_iac_run() {
     let output = full(&h, &error.links[0]).await;
     assert!(output.contains("docker_container.hello: Creation complete"));
     assert!(output.ends_with("with docker_container.hello\n"));
-    assert!(urls(&h).await.is_empty());
-    assert!(h.jobs.jobs().is_empty());
+    assert_eq!(urls(&h).await, [] as [String; 0]);
+    assert_eq!(h.jobs.jobs(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -215,7 +219,10 @@ async fn a_probe_with_a_bad_status_shows_the_url_status_and_body() {
 #[tokio::test]
 async fn a_probe_whose_long_page_lacks_the_sha_keeps_the_url_and_200_and_shortens_the_body() {
     let h = Harness::new();
-    let page: String = (0..500).map(|i| format!("<p>row {i}</p>\n")).collect();
+    let page = (0..500).fold(String::new(), |mut page, i| {
+        writeln!(page, "<p>row {i}</p>").unwrap();
+        page
+    });
     h.targets.answer(HELLO_PROBE, 200, &page);
     let error = failed_at(&h, "probe").await;
     let head = format!(
@@ -355,7 +362,7 @@ async fn a_staging_failed_at_migrate_is_destroyed_with_its_job_container() {
     assert!(h.docker.has(JOB, "demo", "test"));
     let result = h.destroyed("demo").await;
     assert_eq!(result.status, Status::Destroyed, "{:?}", result.error);
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
     assert!(!h.iac.state_dir.join("demo.tfstate").exists());
 }
 
@@ -371,5 +378,5 @@ async fn a_stopped_job_container_left_behind_fails_the_destroy_until_it_is_remov
     h.docker.remove(left);
     let result = h.destroyed("demo").await;
     assert_eq!((result.seq, result.status), (3, Status::Destroyed));
-    assert!(h.docker.all().is_empty());
+    assert_eq!(h.docker.all(), [] as [common::Container; 0]);
 }
