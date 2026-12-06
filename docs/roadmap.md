@@ -207,6 +207,11 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   (its inputs name the staging). The IaC test double differs from OpenTofu
   for `\` in sources and ignored files: the closure's unit tests hold
   those. The message for a remote module source ends mid-sentence (22).
+- Milestone 23's first attempt (issue #67) was cancelled with nothing merged:
+  its round-2 coder died because its prompt passed 120,000 characters (much
+  of its diff was the whole demo stack copied per stand ref), then a T3
+  restart ended the run. Its unreviewed work stays on `epic/ddb874a1`. Keep a
+  round's diff small: stand fixtures differ by a file, not by a copied tree.
 - A milestone that changes what every create goes through (trust does) makes
   every existing test and stand walk that creates a staging meet it: plan
   that churn into the milestone, it is not free.
@@ -258,7 +263,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 Forecast on 2026-12-06: about nine milestones (23 to 31), more if some split.
 
 23. Remote modules only from repositories the config lists (`repos`),
-    pinned to a commit, in their component's digest and bundle.
+    pinned to a commit, in their component's digest and bundle (planned
+    again, smaller on the stand, after the cancelled first attempt).
 24. The config in the control repository (`config/current`),
     `approve-config`, offline `validate`, the stack's and services'
     repositories checked against `repos`; the login page on a GitHub failure.
