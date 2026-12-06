@@ -202,9 +202,15 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - The closure (21), agents' choices, open to the owner: the calls are read
   with the `hcl-rs` crate (HCL) and `serde_json` into a value that keeps
   a repeated member (JSON, every object or array form); the files read
-  are those OpenTofu 1.13's `dirFiles` selects (hidden files and editors'
-  backups ignored; a `.tf…` file skipped beside its `.tofu…` form, test
-  files too; an override known by its name without the extension); a
+  are those the config's binary selects (27): under OpenTofu, those
+  OpenTofu 1.13's `dirFiles` selects (hidden files and editors' backups
+  ignored; a `.tf…` file skipped beside its `.tofu…` form, test files
+  too; an override known by its name without the extension), while the
+  digest and the bundle hold every regular file of the closure's
+  directories, a shadowed `.tf` included; under Terraform, every `.tf…`
+  file under the same ignore rules gives the calls, and only `.tofu`,
+  `.tofu.json`, `.tofutest.hcl` and `.tofutest.json` files are left out
+  of the digest and the bundle; a
   `source` given twice in one block is refused; a `source` holding `${`
   or `%{` is refused in HCL too, even escaped (`$${`); a local source is
   one starting `./` or `../` once each `\` is read as `/` (OpenTofu's
@@ -373,6 +379,10 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   out of the digest and the bundle, so content both read the same keeps
   its digest across a switch and other content needs a new approval; a
   reached directory left with no file is kept empty in the bundle. The
+  stand offers the configs `terraform` (1.17.3), `terraform-missing`
+  (0.0.1) and `terraform-tampered` (1.17.2), and the ref `tf-module` of
+  `demo/infra`, whose `stack/calls.tf` calls `modules/tf-only` and whose
+  `stack/calls.tofu` does not; `demo/README.md` walks them. The
   stand's lock file pins the Docker provider under both registries with one
   version and set of hashes (whether HashiCorp's registry serves the same
   hashes is seen only on the stand).
@@ -381,7 +391,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   version it resolves to then is the shim's, not the bundle's; the stand's
   `tofu` is mise's. Piping `approve-config` into a closed pipe panics. The
   config walk of `demo/README.md` expects a fresh stand (its approval
-  already there on a used one.
+  already there on a used one).
 - The config (25), seen by QA: approving the current id again, or an empty
   id, answers with a confusing message: repair with approvals by comment
   (29). Neither config history, rollback, a diff against the current config

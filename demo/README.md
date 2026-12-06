@@ -143,8 +143,9 @@ own.
 | `remote-unlisted` | `stack/remote.tf` calls `github.com/demo/unlisted//banner?ref=e8efb9872c480e38a336180aa1ca138f06f706f9`, a repository the stand config's `repos` does not list | fails at the step `trust`: `stack/remote.tf: module "banner" has the source "github.com/demo/unlisted//banner?ref=e8efb9872c480e38a336180aa1ca138f06f706f9": the repository demo/unlisted is not in repos, so no module is fetched from it` |
 | `remote-registry` | `stack/remote.tf` calls the OpenTofu registry's `terraform-aws-modules/vpc/aws` | fails at the step `trust`: `stack/remote.tf: module "banner" has the source "terraform-aws-modules/vpc/aws": only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted: git::https://github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA> or github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA>` |
 | `remote-other-host` | `stack/remote.tf` calls `git::https://gitlab.com/demo/modules.git//banner?ref=e8efb9872c480e38a336180aa1ca138f06f706f9` | fails at the step `trust`: `stack/remote.tf: module "banner" has the source "git::https://gitlab.com/demo/modules.git//banner?ref=e8efb9872c480e38a336180aa1ca138f06f706f9": only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted: git::https://github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA> or github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA>` |
+| `tf-module` | `main` plus `stack/calls.tf`, which calls `../modules/tf-only` (a module of one output, no resource), and `stack/calls.tofu`, which OpenTofu reads in its place and which calls nothing | under OpenTofu, waits (other content) listing `modules/notice` and `stack`; under Terraform, waits on another id listing `modules/notice`, `modules/tf-only` and `stack` ([Terraform on the stand](#terraform-on-the-stand)) |
 
-The `remote-*` refs other than `remote-module` hold only the files they
+The `remote-*` refs other than `remote-module`, and `tf-module`, hold only the files they
 change: each has a file `.base` naming the ref it derives from (`main`, or
 `remote-pinned` for `remote-pin-change`), and the fake GitHub serves it as
 that ref's tree plus its own files, under a SHA of its own. The pins are the
@@ -583,10 +584,32 @@ by default), verify the archive against the release's `SHA256SUMS` and keep
 the executable as `$SANDCASTLE_DATA_DIR/data/iac/tofu/<version>/<sha256>`
 ([bundles](../docs/bundles.md#the-iac-binary)). `"$SANDCASTLE_IAC_SOURCE"
 tampered|silent|official|<url>` points `iac_releases` elsewhere; the next
-execution reads it, `serve` not restarted. The tampered source is the fake
-GitHub's (`<github>/tampered-releases`): its archives do not match the
-checksums it serves. The silent one (`<github>/silent-releases`) never
-answers: a fetch fails after its bound, 120 s.
+execution reads it, `serve` not restarted. It points `terraform_releases`,
+Terraform's source (HashiCorp's releases,
+`https://releases.hashicorp.com/terraform`, by default; `official` gives it
+back), the same way. The tampered source is the fake GitHub's
+(`<github>/tampered-releases`, serving OpenTofu's layout
+`v<version>/tofu_<file>` and Terraform's `<version>/terraform_<file>`): its
+archives do not match the checksums it serves. The silent one
+(`<github>/silent-releases`) never answers: a fetch fails after its bound,
+120 s.
+
+The walks that hold OpenTofu as it was before Terraform (milestone 27's
+criteria 14–19), each named by its heading and steps:
+
+| criterion | the walk |
+|---|---|
+| 14, the shipped `tofu` | [OpenTofu on the stand](#opentofu-on-the-stand), step 1 |
+| 15, a downloaded OpenTofu version | [OpenTofu on the stand](#opentofu-on-the-stand), steps 2–6 |
+| 16, the tampered, missing and silent sources | [OpenTofu on the stand](#opentofu-on-the-stand), steps 7–9 |
+| 17, trust and approval | [Each case on MCP, REST and the CLI](#each-case-on-mcp-rest-and-the-cli), [the service's module](#the-services-module-on-the-cli), [remote modules](#remote-modules-demomodules), [REST on the stand](#rest-on-the-stand) |
+| 18, the config | [The config on the stand](#the-config-on-the-stand) |
+| 19, expiry | [The bundle in the Store](#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from), its last block |
+
+Terraform's walk, criteria 1–13, is [Terraform on the
+stand](#terraform-on-the-stand).
+
+### OpenTofu on the stand
 
 This walk is the only place where Sandcastle makes an HTTPS call to a real
 service (`github.com`, then its release storage): `ci` replaces the fetch
@@ -664,6 +687,143 @@ for c in kubectl latest; do
   # with --checkout as in "`validate` on the stand", that problem alone)
 done
 approve                                    # back to the stand's
+```
+
+### Terraform on the stand
+
+A config naming `binary: terraform` makes each execution download that
+release from `terraform_releases` (`<version>/terraform_<version>_<os>_<arch>.zip`,
+verified against `<version>/terraform_<version>_SHA256SUMS`) and keep it as
+`$SANDCASTLE_DATA_DIR/data/iac/terraform/<version>/<sha256>`; the shipped
+`tofu` never stands in for it. Each Terraform execution gets its own
+provider cache under its work directory; OpenTofu's share `<data>/plugins`
+([bundles](../docs/bundles.md#the-iac-binary)). What a component is made of
+follows the binary: under Terraform the `.tf…` files give the module calls
+and `.tofu…` files are left out of the digest and the bundle
+([trust](../docs/trust.md#the-files-each-binary-reads)). `main`'s stack and
+web's module have no `.tofu` file, so their approval under OpenTofu holds
+under Terraform; `tf-module`'s does not.
+
+The stand's configs `terraform` (1.17.3, current), `terraform-missing`
+(0.0.1, never released) and `terraform-tampered` (1.17.2, named by no other
+config, so never kept before the tampered source serves it) are approved
+like the OpenTofu ones. Run the walk on a fresh stand, or after the
+OpenTofu walk above, with its helpers, and with no other live staging
+(limits.stagings is 3). Steps 1 to 5 run within the 2-minute TTL: `tfa`'s
+update (step 3) is younger than the TTL when step 4 destroys it, and `tfb`
+is created right before the switch to OpenTofu, so that its expiry comes
+after step 4.
+
+```sh
+cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"
+pending() { "$acli" config | sed -n "/^pending:/,\$ s/^  id: '\{0,1\}\([0-9a-f]*\).*/\1/p"; }
+approve() { "$SANDCASTLE_CONFIG_CHANGE" "$@" && "$SANDCASTLE_RECONCILE" && "$acli" approve-config "$(pending)"; }
+iac() { "$cli" logs "$1" ${2:+--seq "$2"} | grep -A4 'iac_'; }
+bundle_iac() { grep -o '"iac":{[^}]*}' "$SANDCASTLE_DATA_DIR/data/store/bundles/$1/$2"; }
+digest() { "$cli" logs "$1" --seq "$2" | sed -n 's/^ *bundle: //p'; }
+kept() { find "$SANDCASTLE_DATA_DIR/data/iac" -type f | while read -r f; do echo "$f $(sha256sum <"$f" | cut -d' ' -f1)"; done; }
+files() { grep -o '"path":"[^"]*","exec"' "$SANDCASTLE_DATA_DIR/data/store/bundles/$1/$2" | cut -d'"' -f4; }
+id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
+url() { "$cli" status "$1" | sed -n "s/^  $2: //p"; }
+left() { docker ps -a --format '{{.Names}}' | grep -c "_$1_"; }          # a staging's containers
+# 0. the demo stack trusted under OpenTofu only, under the stand's config
+#    (skip on a stand where the walk of each case or the OpenTofu walk ran)
+"$cli" create tf0 && "$cli" wait tf0       # awaiting_approval (exit 1)
+"$acli" approve "$(id tf0)" && "$cli" wait tf0   # ready
+"$cli" destroy tf0 && "$cli" wait tf0      # destroyed
+# 1. Terraform 1.17.3 approved: tfa waits for no approval, downloads it at iac, deploys
+approve terraform
+"$cli" create tfa && "$cli" wait tfa       # ready, approval: null
+iac tfa                                    # iac_downloaded: binary terraform, version 1.17.3,
+                                           #   url https://releases.hashicorp.com/terraform/1.17.3/terraform_1.17.3_linux_amd64.zip,
+                                           #   checksum: the archive's SHA-256 as terraform_1.17.3_SHA256SUMS publishes it
+for u in hello web notice web_module; do curl -sS "$(url tfa "$u")"; done   # each answers
+bundle_iac tfa-1 "$(digest tfa 1)"         # "iac":{"binary":"terraform","version":"1.17.3","checksum":"<t>"}
+kept                                       # …/iac/terraform/1.17.3/<t> <t>
+# 3. tfa updated with web=feature: ready, reusing the kept executable
+"$cli" create tfa web=feature && "$cli" wait tfa   # seq 2: ready
+iac tfa 2                                  # iac_reused: terraform, 1.17.3, checksum <t>
+curl -sS "$(url tfa web)"                  # web from feature
+# 2. tfb, created right before the switch: reuses, downloads nothing
+"$cli" create tfb && "$cli" wait tfb       # ready
+iac tfb                                    # iac_reused: terraform, 1.17.3, checksum <t>; no iac_downloaded
+b="$(bundle_iac tfb-1 "$(digest tfb 1)")"; echo "$b"   # tfb's checksum, taken while it lives
+# 4. the config switched to OpenTofu, the kept copy removed: tfa's destroy downloads Terraform again
+approve                                    # the stand's config (the shipped tofu)
+rm -r "$SANDCASTLE_DATA_DIR/data/iac/terraform/1.17.3"
+"$cli" destroy tfa && "$cli" wait tfa      # destroyed
+iac tfa 3                                  # iac_downloaded: terraform, 1.17.3, the archive's URL as in 1
+digest tfa 3                               # destroy_bundle: seq 2's digest
+kept                                       # …/iac/terraform/1.17.3/<the checksum of tfa's bundle> again
+left tfa                                   # 0
+# 5. removed again: tfb's expiry downloads it too
+rm -r "$SANDCASTLE_DATA_DIR/data/iac/terraform/1.17.3"
+sleep 150; "$cli" wait tfb --seq 2         # destroyed, by the expiry
+iac tfb 2                                  # iac_downloaded: terraform, 1.17.3
+kept; echo "$b"                            # the kept copy's name is the checksum in $b
+left tfb                                   # 0
+# 6. Terraform 1.17.2 from the tampered source, not kept: fails at iac, nothing kept, nothing run
+"$SANDCASTLE_IAC_SOURCE" tampered
+approve terraform-tampered
+"$cli" create tfbad && "$cli" wait tfbad   # failed (exit 1): step iac: terraform 1.17.2: the archive <github>/tampered-releases/1.17.2/terraform_1.17.2_linux_amd64.zip
+                                           #   has the SHA-256 <received>, and its release publishes <published>; nothing of it is kept or run
+ls "$SANDCASTLE_DATA_DIR/data/iac/terraform"   # 1.17.3 alone
+"$cli" logs tfbad | grep -c 'step: apply'  # 0
+"$cli" destroy tfbad && "$cli" wait tfbad  # destroyed: nothing resolved, no IaC command
+"$SANDCASTLE_IAC_SOURCE" official
+# 7. a release HashiCorp never made: fails at iac naming its SHA256SUMS and the 404
+approve terraform-missing
+"$cli" create tfnone && "$cli" wait tfnone # failed: step iac: terraform 0.0.1: downloading https://releases.hashicorp.com/terraform/0.0.1/terraform_0.0.1_SHA256SUMS failed: … 404 Not Found
+"$cli" logs tfnone | grep -c 'step: apply' # 0
+"$cli" destroy tfnone && "$cli" wait tfnone
+# 8. a source that does not answer: fails at iac after 120 s
+"$SANDCASTLE_IAC_SOURCE" silent
+approve terraform-tampered                 # 1.17.2, not kept, as in 6
+"$cli" create tfmute && "$cli" wait tfmute # failed after about 120 s: step iac: terraform 1.17.2: <github>/silent-releases/1.17.2/terraform_1.17.2_SHA256SUMS did not answer within 120s
+"$cli" logs tfmute | grep -c 'step: apply' # 0
+"$cli" destroy tfmute && "$cli" wait tfmute
+"$SANDCASTLE_IAC_SOURCE" official
+# 13. two Terraform stagings created at once: both ready, each with its own provider cache
+approve terraform
+"$cli" create tfp & "$cli" create tfq & wait
+"$cli" wait tfp; "$cli" wait tfq           # ready, both
+"$cli" destroy tfp & "$cli" destroy tfq & wait
+"$cli" wait tfp; "$cli" wait tfq           # destroyed, both
+# 9. under OpenTofu, the fixture tf-module: its approval does not name modules/tf-only
+approve                                    # the stand's config
+"$SANDCASTLE_STACK_CHANGE" tf-module
+"$cli" create tfx && "$cli" wait tfx       # awaiting_approval (exit 1): the stack alone
+"$cli" status tfx                          # directories: modules/notice, stack
+t="$(id tfx)"; "$acli" approve "$t" && "$cli" wait tfx   # ready
+files tfx-1 "$(digest tfx 1)"              # modules/notice/main.tf / sandcastle-modules/web/deploy/main.tf /
+                                           #   stack/.terraform.lock.hcl / stack/calls.tf / stack/calls.tofu / stack/main.tf
+"$cli" destroy tfx && "$cli" wait tfx      # destroyed
+# 10. Terraform approved: a new staging on the same ref waits on another id
+approve terraform
+"$cli" create tfy && "$cli" wait tfy       # awaiting_approval (exit 1): the stack alone
+"$cli" status tfy                          # an id other than $t; directories: modules/notice, modules/tf-only, stack
+# 11. approved: it deploys under Terraform; its bundle holds what Terraform reads
+"$acli" approve "$(id tfy)" && "$cli" wait tfy   # ready
+files tfy-1 "$(digest tfy 1)"              # modules/notice/main.tf / modules/tf-only/main.tf /
+                                           #   sandcastle-modules/web/deploy/main.tf / stack/.terraform.lock.hcl /
+                                           #   stack/calls.tf / stack/main.tf: no .tofu file
+"$cli" destroy tfy && "$cli" wait tfy      # destroyed
+"$SANDCASTLE_STACK_CHANGE" main
+approve                                    # back to the stand's
+# 12. offline: validate follows the binary of the config it checks
+co="$(mktemp -d)"; mkdir -p "$co/infra" "$co/web"
+curl -sSfL "$SANDCASTLE_GITHUB_URL/repos/demo/infra/tarball/tf-module" | tar xz --strip-components=1 -C "$co/infra"
+curl -sSfL "$SANDCASTLE_GITHUB_URL/repos/demo/web/tarball/main" | tar xz --strip-components=1 -C "$co/web"
+rm -r "$co/infra/modules/tf-only"          # the module only calls.tf calls
+for c in terraform main; do
+  "$SANDCASTLE_BIN" validate --config "$SANDCASTLE_DATA_DIR/control/demo/control/$c/sandcastle.yaml" \
+    --checkout "demo/infra=$co/infra" --checkout "demo/web=$co/web"; echo "exit $?"
+done
+# terraform: on standard error
+#   - stack/calls.tf: module "tf_only" has the source "../modules/tf-only", which names no directory of the repository
+#   1 problem in <data dir>/control/demo/control/terraform/sandcastle.yaml and its checkouts
+#   exit 1
+# main (OpenTofu): no problems, exit 0
 ```
 
 ## `validate` on the stand
