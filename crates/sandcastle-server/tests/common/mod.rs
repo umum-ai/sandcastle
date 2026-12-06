@@ -30,7 +30,7 @@ use sandcastle_core::{
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Collected, Documents, Executor, GitHub,
         IacRunner, Image, Images, JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Recorder,
-        Registry, Remnants, Scan, StackOutput, StateBackend, StateLock,
+        Registry, Remnants, Scan, StackOutput, StateBackend, StateLock, Took,
     },
     staging::{Component, ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
@@ -2168,13 +2168,13 @@ pub struct Applied {
 /// module of that stack SHA, as `tofu init` does on a configuration it
 /// cannot parse.
 ///
-/// The state backend: an apply or a destroy takes the state's lock as the
-/// execution that runs it (the holder) and releases it when it ends, also
-/// when it fails; a run that finds the lock held fails without touching
-/// anything, as tofu's "Error acquiring the state lock". A run killed
-/// mid-way leaves the lock held. Each write of a lock takes the next
-/// generation; with `relock` the next release finds the lock taken again at
-/// a newer generation (by its holder) and releases nothing. A container
+/// The state backend: the record of each staging's state lock (`locks`),
+/// which the core takes before an apply or a destroy and releases after it;
+/// the runs themselves do not read it, as tofu does not read Sandcastle's
+/// record. Each write of a record takes the next generation (a test's
+/// [`FakeIac::take`] too, also one repeating an id); with `relock` the next
+/// release finds the record written again at a newer generation (same id
+/// and holder) and releases nothing. A container
 /// that runs under a service's name but is not in the state fails the apply
 /// with the Docker provider's name conflict, after the services before it.
 ///
@@ -2457,12 +2457,20 @@ impl FakeIac {
         }
     }
 
-    /// Writes the lock of `name` for `holder` at the next generation.
+    /// Writes the record of `name` for `holder` at the next generation,
+    /// over any record there (as a person writing it by hand may).
     pub fn take(&self, name: &str, holder: &str) -> StateLock {
+        let id = format!("lock-{}", *self.generations.lock().unwrap() + 1);
+        self.write_lock(name, &id, holder)
+    }
+
+    /// Writes the record of `name` with `id` and `holder` at the next
+    /// generation, over any record there.
+    pub fn write_lock(&self, name: &str, id: &str, holder: &str) -> StateLock {
         let mut generations = self.generations.lock().unwrap();
         *generations += 1;
         let lock = StateLock {
-            id: format!("lock-{generations}"),
+            id: id.into(),
             generation: *generations,
             holder: holder.into(),
         };
@@ -2470,41 +2478,15 @@ impl FakeIac {
         lock
     }
 
-    fn acquire(&self, request: &ApplyRequest, holder: &str) -> anyhow::Result<()> {
-        let name = &request.inputs.name;
-        if let Some(lock) = self.locks.lock().unwrap().get(name) {
-            return Err(tool_failed(
-                &format!("{} apply failed", Self::which(request)),
-                format!(
-                    "Error: Error acquiring the state lock\n\nLock Info:\n  ID:        {}\n  Who:       {}\n",
-                    lock.id, lock.holder
-                ),
-            ));
-        }
-        self.take(name, holder);
-        Ok(())
-    }
-
-    fn unlock(&self, name: &str) {
-        self.locks.lock().unwrap().remove(name);
-    }
-
-    /// The apply, run by the execution `holder`.
-    async fn apply_as(
-        &self,
-        holder: &str,
-        request: &ApplyRequest,
-    ) -> anyhow::Result<Logged<StackOutput>> {
+    /// The apply.
+    async fn apply_as(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
         self.gates.pass("apply", &request.inputs.name).await;
         let (binary, _) = self.invoke(&request.binary)?;
         let saw = Self::saw(request, &binary)?;
         self.applies.lock().unwrap().push(saw.clone());
         self.init(&saw)?;
         Self::reads(&saw)?;
-        self.acquire(request, holder)?;
-        let applied = self.locked_apply(request).await;
-        self.unlock(&request.inputs.name);
-        applied
+        self.locked_apply(request).await
     }
 
     async fn locked_apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
@@ -2588,20 +2570,19 @@ impl FakeIac {
         })
     }
 
-    /// The destroy, run by the execution `holder`.
-    async fn destroy_as(&self, holder: &str, request: &ApplyRequest) -> anyhow::Result<String> {
+    /// The destroy.
+    async fn destroy_as(&self, request: &ApplyRequest) -> anyhow::Result<String> {
         self.gates.pass("destroy", &request.inputs.name).await;
         let (binary, _) = self.invoke(&request.binary)?;
         let saw = Self::saw(request, &binary)?;
         self.destroys.lock().unwrap().push(saw.clone());
         self.init(&saw)?;
-        self.acquire(request, holder)?;
-        let destroyed = self.locked_destroy(request).await;
-        self.unlock(&request.inputs.name);
-        destroyed
+        self.locked_destroy(request).await
     }
 
     async fn locked_destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
+        // The destroy runs on: an execution killed now is killed mid-destroy.
+        tokio::task::yield_now().await;
         let mut log = String::new();
         for address in self.addresses(&request.inputs.name)? {
             if let Some(svc) = address.strip_prefix("docker_container.") {
@@ -2629,10 +2610,17 @@ impl StateBackend for FakeIac {
         Ok(self.locks.lock().unwrap().get(name).cloned())
     }
 
+    async fn take(&self, name: &str, holder: &str) -> anyhow::Result<Took> {
+        if let Some(found) = self.locks.lock().unwrap().get(name) {
+            return Ok(Took::Held(found.clone()));
+        }
+        Ok(Took::Mine(self.take(name, holder)))
+    }
+
     async fn release(&self, name: &str, generation: u64) -> anyhow::Result<bool> {
         if std::mem::take(&mut *self.relock.lock().unwrap()) {
-            let holder = self.locks.lock().unwrap()[name].holder.clone();
-            self.take(name, &holder);
+            let found = self.locks.lock().unwrap()[name].clone();
+            self.write_lock(name, &found.id, &found.holder);
         }
         let mut locks = self.locks.lock().unwrap();
         if locks.get(name).is_none_or(|l| l.generation != generation) {
@@ -2643,21 +2631,19 @@ impl StateBackend for FakeIac {
     }
 }
 
-/// The IaC runner as one execution runs it: its runs hold the state's lock
-/// as that execution.
+/// The IaC runner as one execution runs it.
 pub struct IacAs {
     pub iac: Arc<FakeIac>,
-    pub holder: String,
 }
 
 #[async_trait]
 impl IacRunner for IacAs {
     async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
-        self.iac.apply_as(&self.holder, request).await
+        self.iac.apply_as(request).await
     }
 
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
-        self.iac.destroy_as(&self.holder, request).await
+        self.iac.destroy_as(request).await
     }
 
     async fn state(&self, name: &str, binary: &str, _: &str) -> anyhow::Result<Vec<String>> {
@@ -2990,6 +2976,24 @@ impl Harness {
             finds: Default::default(),
             ids: Default::default(),
         });
+        let iac = Arc::new(FakeIac {
+            clock: clock.clone(),
+            gates: gates.clone(),
+            docker: docker.clone(),
+            state_dir: data.path().join("state"),
+            applies: Default::default(),
+            destroys: Default::default(),
+            fail: Default::default(),
+            leave: Default::default(),
+            destroy_fails: Default::default(),
+            init: Default::default(),
+            invalid: Default::default(),
+            jobs: Mutex::new(vec!["hello_migrate".into()]),
+            locks: Default::default(),
+            generations: Default::default(),
+            relock: Default::default(),
+            invoked: Default::default(),
+        });
         let ops = Ops::new(
             settings.clone(),
             store.clone(),
@@ -2998,6 +3002,7 @@ impl Harness {
             images.clone(),
             builder.clone(),
             registry.clone(),
+            iac.clone(),
             clock.clone(),
             executor.process(),
         );
@@ -3030,24 +3035,7 @@ impl Harness {
                 runs: Default::default(),
                 outputs: Default::default(),
             }),
-            iac: Arc::new(FakeIac {
-                clock: clock.clone(),
-                gates: gates.clone(),
-                docker: docker.clone(),
-                state_dir: data.path().join("state"),
-                applies: Default::default(),
-                destroys: Default::default(),
-                fail: Default::default(),
-                leave: Default::default(),
-                destroy_fails: Default::default(),
-                init: Default::default(),
-                invalid: Default::default(),
-                jobs: Mutex::new(vec!["hello_migrate".into()]),
-                locks: Default::default(),
-                generations: Default::default(),
-                relock: Default::default(),
-                invoked: Default::default(),
-            }),
+            iac,
             releases: Default::default(),
             targets,
             documents,
@@ -3113,7 +3101,6 @@ impl Harness {
             registry: self.registry.clone(),
             iac: Arc::new(IacAs {
                 iac: self.iac.clone(),
-                holder: id.into(),
             }),
             binaries: Arc::new(Binaries {
                 dir: self.data.path().join("iac"),
@@ -3245,6 +3232,7 @@ impl Harness {
             self.images.clone(),
             self.builder.clone(),
             self.registry.clone(),
+            self.iac.clone(),
             self.clock.clone(),
             self.executor.process(),
         );
@@ -3266,6 +3254,7 @@ impl Harness {
             self.images.clone(),
             self.builder.clone(),
             self.registry.clone(),
+            self.iac.clone(),
             self.clock.clone(),
             self.executor.process(),
         );

@@ -154,27 +154,6 @@ pub fn launched(key: &str) -> anyhow::Result<Option<String>> {
     Ok(None)
 }
 
-/// The process holding a POSIX write lock on `file` (as the `local` tofu
-/// backend locks its state), if one does; none for a missing file. A lock
-/// dies with its process: only a live process is ever named.
-pub fn locker(file: &Path) -> anyhow::Result<Option<i32>> {
-    use std::os::fd::AsRawFd;
-    let file = match std::fs::File::open(file) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    // SAFETY: a zeroed flock is a valid argument, filled by F_GETLK.
-    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = libc::F_WRLCK as libc::c_short;
-    lock.l_whence = libc::SEEK_SET as libc::c_short;
-    // SAFETY: fcntl(2) F_GETLK on an open descriptor, with a valid flock.
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    Ok((i32::from(lock.l_type) != libc::F_UNLCK).then_some(lock.l_pid))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,27 +176,6 @@ mod tests {
         assert_eq!(parse_stat("no name"), None);
         let me = std::fs::read_to_string("/proc/self/stat").unwrap();
         assert!(parse_stat(&me).is_some());
-    }
-
-    #[test]
-    fn the_lock_a_killed_tofu_left_is_no_obstacle() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = dir.path().join("demo.tfstate");
-        assert_eq!(locker(&state).unwrap(), None);
-        // What a killed `tofu` leaves: the state and its lock info; its OS
-        // lock died with it.
-        std::fs::write(&state, "{}").unwrap();
-        let info = r#"{"ID":"5b8e","Operation":"OperationTypeApply","Who":"me@host"}"#;
-        std::fs::write(dir.path().join("demo.tfstate.lock.info"), info).unwrap();
-        assert_eq!(locker(&state).unwrap(), None);
-        use sandcastle_core::providers::StateBackend;
-        let backend = crate::adapters::LocalState {
-            state_dir: dir.path().into(),
-        };
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap();
-        assert_eq!(rt.block_on(backend.lock("demo")).unwrap(), None);
     }
 
     #[test]

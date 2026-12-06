@@ -342,7 +342,7 @@ async fn list_answers_the_live_stagings_only() {
     ] {
         let result = block(h.get(name).await.unwrap());
         expected.push(json!({
-            "name": name, "seq": 1, "status": status, "approval": null,
+            "name": name, "seq": 1, "status": status, "approval": null, "attention": null,
             "expires_at": result.expires_at,
         }));
     }

@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    staging::{Approval, ImageBuild, StagingError, Status},
+    staging::{Approval, Attention, ImageBuild, StagingError, Status},
     store::{Store, StoreError},
 };
 
@@ -59,8 +59,9 @@ pub enum What {
     /// The recovery found the execution of start `start` dead while it held
     /// the staging's lease; `holder` is its id.
     DeadHolder { start: u32, holder: String },
-    /// The state lock a dead execution of this staging held was released,
-    /// at the generation read.
+    /// The record of the state lock that a dead execution of this staging
+    /// held, or that an approver's `unlock` released, was deleted at the
+    /// generation read.
     LockReleased {
         lock: String,
         generation: u64,
@@ -126,6 +127,16 @@ pub enum What {
     /// The components the seq waited on are trusted now (approval `id`): it
     /// goes on, on the same seq.
     Trusted { id: String },
+    /// Sandcastle cannot settle the seq by itself: nothing was applied, and
+    /// it waits for a human on what `attention` names (PRD §10).
+    NeedsAttention(Attention),
+    /// An approver released the lock `lock` (at `generation`) the seq waited
+    /// on: it goes on, on the same seq.
+    Unlocked {
+        lock: String,
+        generation: u64,
+        by: String,
+    },
     /// Step events were dropped here to keep the log within its bound.
     Truncated { dropped: u64 },
 }

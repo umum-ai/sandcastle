@@ -70,24 +70,41 @@ pub trait Executor: Send + Sync {
     async fn launched(&self, key: &str) -> Result<Option<String>>;
 }
 
-/// The lock on a staging's IaC state, as its backend records it.
+/// The record of the lock on a staging's IaC state, as its backend keeps
+/// it: Sandcastle's own, taken by an execution around each apply and
+/// destroy, or one another writer left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StateLock {
     pub id: String,
-    /// Grows with each write of the lock: a release names the one it read.
+    /// Changes with every write of the record, also one that repeats its
+    /// id: a release names the one it read.
     pub generation: u64,
-    /// The execution that holds it, as the adapter tells it from the lock's
-    /// record (only an execution's identity writes a staging's state).
+    /// Who holds it: an execution's id for Sandcastle's own, any text for
+    /// another writer's.
     pub holder: String,
 }
 
-/// The backend of the staging states (PRD §8 `StateBackend`).
+/// What an attempt to take the record found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Took {
+    /// The record was absent and is now this one.
+    Mine(StateLock),
+    /// A record was there, and stays: this one.
+    Held(StateLock),
+}
+
+/// The backend of the staging states (PRD §8 `StateBackend`): the record of
+/// each staging's state lock. Every take and release is one step,
+/// serialised with every other writer's.
 #[async_trait]
 pub trait StateBackend: Send + Sync {
-    /// The lock held on the state of `name`, if one is.
+    /// The record on the state of `name`, if there is one.
     async fn lock(&self, name: &str) -> Result<Option<StateLock>>;
-    /// Releases the lock of `name` only while it is still at `generation`;
-    /// `false` when it changed or is gone.
+    /// Writes a record for `holder` with a new random id, only while there
+    /// is none; a record found is not overwritten.
+    async fn take(&self, name: &str, holder: &str) -> Result<Took>;
+    /// Deletes the record of `name` only while it is still at
+    /// `generation`; `false` when it changed or is gone.
     async fn release(&self, name: &str, generation: u64) -> Result<bool>;
 }
 

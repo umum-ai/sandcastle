@@ -166,6 +166,9 @@ impl Local {
             Arc::new(images),
             Arc::new(builder),
             Arc::new(registry),
+            Arc::new(LocalState {
+                state_dir: self.data.join("state"),
+            }),
             Arc::new(SystemClock),
             identity(std::process::id())?,
         ))

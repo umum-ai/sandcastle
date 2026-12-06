@@ -36,6 +36,7 @@ async fn superseded(h: &Harness, name: &str, seq: u64) {
             "builds": {},
             "error": null,
             "approval": null,
+            "attention": null,
             "expires_at": "",
         })
     );

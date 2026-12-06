@@ -1,6 +1,7 @@
 //! The command-line client (PRD §6.4): `validate` offline (its own module),
 //! and `login`, `create`, `destroy`,
-//! `status`, `wait`, `logs`, `list`, `approve`, `config` and `approve-config`
+//! `status`, `wait`, `logs`, `list`, `approve`, `unlock`, `config` and
+//! `approve-config`
 //! against an instance, each command the
 //! REST route of the same operation (`docs/rest.md`) with
 //! its answer printed as YAML in the server's order of fields, and a refusal
@@ -133,8 +134,9 @@ pub enum Command {
         name: String,
     },
     /// Wait for a seq (the latest by default) to end: its result block once
-    /// terminal, at the timeout, or superseded at once. Exits 0 only on
-    /// ready or destroyed.
+    /// terminal (`needs_attention` and `awaiting_approval` among them), at
+    /// the timeout, or superseded at once. Exits 0 only on ready or
+    /// destroyed.
     Wait {
         #[command(flatten)]
         instance: Instance,
@@ -165,6 +167,15 @@ pub enum Command {
         #[command(flatten)]
         instance: Instance,
         id: String,
+    },
+    /// Release the lock on a staging's IaC state that its seq waits on
+    /// (approvers only), by its id as the result block's `attention.lock.id`
+    /// shows it: the same seq goes on.
+    Unlock {
+        #[command(flatten)]
+        instance: Instance,
+        name: String,
+        lock: String,
     },
     /// The instance's configs: the current one (its id and the control
     /// repository's commit it came from; null while nothing is approved)
@@ -362,6 +373,15 @@ impl Command {
             Self::Approve { instance, id } => {
                 let at = At::new(&instance, cx)?;
                 at.rest(cx, Call::new(M::POST, &["approvals", &id])).await?
+            }
+            Self::Unlock {
+                instance,
+                name,
+                lock,
+            } => {
+                let at = At::new(&instance, cx)?;
+                let path = ["stagings", name.as_str(), "unlock", lock.as_str()];
+                at.rest(cx, Call::new(M::POST, &path)).await?
             }
             Self::Config { instance } => {
                 let at = At::new(&instance, cx)?;

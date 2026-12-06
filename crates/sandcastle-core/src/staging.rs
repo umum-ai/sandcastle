@@ -30,6 +30,12 @@ pub enum Status {
     /// built or applied, and `approval` names what an approver must
     /// approve; an approval restarts the same seq. Ends a `wait` at once.
     AwaitingApproval,
+    /// Sandcastle cannot settle the seq's outcome by itself (PRD §10):
+    /// nothing was applied, and `attention` names what a human must
+    /// inspect. An approver clears it (`unlock`, or a new update or
+    /// destroy); the reconciler never restarts or expires it. Ends a `wait`
+    /// at once.
+    NeedsAttention,
     /// Only `wait` answers it, for a seq a newer command superseded; never
     /// stored, never answered by `get` or `list`.
     Superseded,
@@ -78,8 +84,40 @@ pub struct ResultBlock {
     pub error: Option<StagingError>,
     /// With `awaiting_approval`: what waits for an approver. Otherwise null.
     pub approval: Option<Approval>,
+    /// With `needs_attention`: what a human must inspect. Otherwise null.
+    pub attention: Option<Attention>,
     /// When the staging's create expires (its time plus `limits.ttl`), RFC3339 UTC.
     pub expires_at: String,
+}
+
+/// What a seq in `needs_attention` waits on a human for (PRD §6.6
+/// `attention`): its cause, and the fields of that cause. One cause so far,
+/// `lock`; later causes add their own fields beside `lock`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Attention {
+    pub cause: Cause,
+    /// With `lock`: the lock on the staging's IaC state that no dead
+    /// execution of this staging left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<HeldLock>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// The staging's IaC state is locked by another writer: an approver
+    /// releases it with `unlock <name> <lock.id>` once its holder is done,
+    /// or it is removed by hand and an approver sends an update or destroy.
+    Lock,
+}
+
+/// A lock on a staging's IaC state, as a human sees it: its id (what
+/// `unlock` takes) and its holder (an execution's id, or any text another
+/// writer put there).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HeldLock {
+    pub id: String,
+    pub holder: String,
 }
 
 /// The image a service runs (PRD §6.6 `builds`): its digest, whether this
@@ -258,6 +296,8 @@ pub struct Live {
     pub status: Status,
     /// The block's `approval`.
     pub approval: Option<Approval>,
+    /// The block's `attention`.
+    pub attention: Option<Attention>,
     pub expires_at: String,
 }
 
@@ -266,6 +306,14 @@ pub const RESULT_VERSION: &str = "sandcastle-result/v1";
 impl Status {
     pub fn is_terminal(self) -> bool {
         self != Status::Converging
+    }
+
+    /// Converging, or waiting on a human: a newer command supersedes it.
+    pub fn waits(self) -> bool {
+        matches!(
+            self,
+            Status::Converging | Status::AwaitingApproval | Status::NeedsAttention
+        )
     }
 }
 
@@ -301,10 +349,20 @@ pub struct Journal {
     /// terminal status.
     pub lease: Option<Lease>,
     /// The apply attempt that runs: set with its pending bundle before the
-    /// apply, cleared when it ends. A dead one's attempt left here owns the
-    /// state lock it left, and the next execution of its seq applies its
-    /// bundle again.
+    /// apply, cleared when it ends. A dead one's attempt left here is applied
+    /// again by the next execution of its seq.
     pub pending: Option<Pending>,
+    /// The execution that is about to hold, or holds, the record of the
+    /// staging's state lock: written before it takes the record, cleared
+    /// once it released it. A record whose holder is this execution, dead,
+    /// is released by the next execution that needs the state.
+    pub locker: Option<String>,
+    /// With `needs_attention` for a lock: the record found, its generation
+    /// included.
+    pub foreign: Option<Lock>,
+    /// The record an approver's `unlock` released for the current seq: its
+    /// run deletes it only while it is still at that generation.
+    pub unlocked: Option<Unlocked>,
     /// The seqs admitted while they were still converging: each was
     /// superseded by the seq after it and never ends otherwise.
     pub superseded: BTreeSet<u64>,
@@ -328,6 +386,31 @@ pub struct Journal {
     /// (stack, `repos`, services) from it; `env` and `iac` come from the
     /// config current when the execution starts, kept across its handoffs.
     pub config: crate::control::Current,
+}
+
+/// A record of a lock on a staging's state, as the journal keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lock {
+    pub id: String,
+    pub generation: u64,
+    pub holder: String,
+}
+
+/// An approver's release of a lock: the record (id and generation) and who.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unlocked {
+    pub id: String,
+    pub generation: u64,
+    pub by: String,
+}
+
+/// What `unlock` answers: the staging, the seq that goes on and the lock
+/// released for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Unlock {
+    pub name: String,
+    pub seq: u64,
+    pub lock: HeldLock,
 }
 
 /// An untrusted component of a seq: its digest and its role (`stack`,

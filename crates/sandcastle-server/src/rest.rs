@@ -12,6 +12,8 @@
 //! - `GET /v1/stagings/{name}/logs?seq=N` → events log
 //! - `POST /v1/approvals/{id}` → what was approved and restarted (approvers
 //!   only; never over MCP)
+//! - `POST /v1/stagings/{name}/unlock/{lock}` → the staging, the seq that
+//!   goes on and the lock released (approvers only; never over MCP)
 //! - `GET /v1/config` → `{"current": {id, commit} | null, "pending": {id,
 //!   commit, link, problems} | null}` (never over MCP)
 //! - `POST /v1/config/{id}` → the config made current, `{id, commit}`
@@ -40,7 +42,7 @@ use sandcastle_core::{
     config::{Configs, CurrentConfig},
     events::StagingLogs,
     ops::{OpError, Ops, Sender},
-    staging::{Approved, DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock},
+    staging::{Approved, DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock, Unlock},
     store::valid_key,
 };
 use serde::Deserialize;
@@ -59,9 +61,14 @@ pub(crate) fn status(code: &str) -> StatusCode {
             StatusCode::NOT_FOUND
         }
         "method_not_allowed" => StatusCode::METHOD_NOT_ALLOWED,
-        "staging_limit" | "admission_in_progress" | "stale_config" | "no_config" => {
-            StatusCode::CONFLICT
-        }
+        "staging_limit"
+        | "admission_in_progress"
+        | "stale_config"
+        | "no_config"
+        | "approver_required"
+        | "not_waiting_on_lock"
+        | "wrong_lock"
+        | "stale_lock" => StatusCode::CONFLICT,
         "unresolved_ref" | "request_id_reused" | "config_problems" => {
             StatusCode::UNPROCESSABLE_ENTITY
         }
@@ -116,11 +123,16 @@ impl Rest {
 /// bearer check (the fallback of unknown paths too).
 pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
     let rest = Rest { ops };
-    // an approver outside `allow` still sees and approves configs and IaC
+    // an approver outside `allow` still sees and approves configs and IaC,
+    // and unlocks a staging's state
     let config = Router::new()
         .route("/config", get(configs))
         .route("/config/{id}", axum::routing::post(approve_config))
         .route("/approvals/{id}", axum::routing::post(approve))
+        .route(
+            "/stagings/{name}/unlock/{lock}",
+            axum::routing::post(unlock),
+        )
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(rest.clone())
         .layer(middleware::from_fn_with_state(
@@ -331,6 +343,20 @@ async fn approve(
     };
     let Path(id) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
     Ok(Json(rest.ops.approve(&actor, &id).await?))
+}
+
+/// Releases the lock a staging waits on as the account of the request; its
+/// body, if any, is ignored.
+async fn unlock(
+    State(rest): State<Rest>,
+    account: Option<Extension<Account>>,
+    path: Result<Path<(String, String)>, PathRejection>,
+) -> Answer<Unlock> {
+    let Some(Extension(Account(actor))) = account else {
+        return Err(refusal("internal", "the request has no account"));
+    };
+    let Path((name, lock)) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
+    Ok(Json(rest.ops.unlock(&actor, &name, &lock).await?))
 }
 
 /// The current and the pending config, for any authenticated caller.

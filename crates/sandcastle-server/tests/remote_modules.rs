@@ -356,10 +356,7 @@ async fn a_service_module_and_a_remote_module_call_remote_modules_too() {
         inputs: bare.inputs.clone(),
         env: bare.env.clone(),
     };
-    let iac = IacAs {
-        iac: h.iac.clone(),
-        holder: "check".into(),
-    };
+    let iac = IacAs { iac: h.iac.clone() };
     let error = iac.apply(&request).await.unwrap_err();
     let failed = error
         .downcast_ref::<ToolFailed>()

@@ -27,14 +27,15 @@ use crate::{
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Documents, Executor, GitHub, IacRunner,
         Images, Jobs, NoDocuments, Probe, Prober, Registry, Remnants, StackInputs, StackOutput,
-        StateBackend,
+        StateBackend, StateLock, Took,
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     reclaim,
     staging::{
-        Approval, Approved, BuildRef, Component, DestroyHandle, Handle, ImageBuild, JOURNALS,
-        Journal, Lease, Live, MAX_WAIT_SECONDS, Op, Pending, Pinned, RESULT_VERSION, ResultBlock,
-        StackPin, StagingError, Status, Untrusted, journal_key, rfc3339, valid_name,
+        Approval, Approved, Attention, BuildRef, Cause, Component, DestroyHandle, Handle, HeldLock,
+        ImageBuild, JOURNALS, Journal, Lease, Live, Lock, MAX_WAIT_SECONDS, Op, Pending, Pinned,
+        RESULT_VERSION, ResultBlock, StackPin, StagingError, Status, Unlock, Unlocked, Untrusted,
+        journal_key, rfc3339, valid_name,
     },
     store::{Store, StoreError},
     sweep::{self, Held, Take},
@@ -125,19 +126,18 @@ fn put(
 }
 
 impl Journal {
-    /// Turns the record into the next seq with `op`; a seq still converging
-    /// is superseded by it.
+    /// Turns the record into the next seq with `op`; a seq still converging,
+    /// or waiting on a human, is superseded by it.
     fn next(&mut self, op: Op, config: Current) {
-        if matches!(
-            self.result.status,
-            Status::Converging | Status::AwaitingApproval
-        ) {
+        if self.result.status.waits() {
             self.superseded.insert(self.result.seq);
         }
         self.result.seq += 1;
         self.result.status = Status::Converging;
         self.result.error = None;
         self.result.approval = None;
+        self.result.attention = None;
+        (self.foreign, self.unlocked) = (None, None);
         self.untrusted.clear();
         self.result.phases.clear();
         self.result.builds.clear();
@@ -155,6 +155,26 @@ impl Journal {
                 self.result.status,
                 Status::Ready | Status::Failed | Status::AwaitingApproval
             )
+    }
+
+    /// The refusal of a command from `actor`, no approver, while the seq
+    /// waits on a human: an approver must act.
+    fn needs_approver(&self, actor: &str) -> OpError {
+        let name = &self.result.name;
+        let what = match &self.foreign {
+            Some(lock) => format!(
+                "its IaC state is locked by {} (lock {}): an approver runs `unlock {name} {}` once that holder is done, or removes the lock and sends an update or a destroy",
+                lock.holder, lock.id, lock.id
+            ),
+            None => "an approver sends an update or a destroy".into(),
+        };
+        err(
+            "approver_required",
+            format!(
+                "staging {name} seq {} needs attention, and {actor} is no approver: an approver must act; {what}",
+                self.result.seq
+            ),
+        )
     }
 
     /// Whether the seq waits for approval on the manifest `id`.
@@ -224,15 +244,15 @@ enum Finish {
 }
 
 /// Ends `seq` with `outcome` and releases the lease in the same write, only
-/// while `seq` is the latest and the execution `me` holds the lease. Its
-/// events are the caller's to append.
+/// while `seq` is the latest and the execution `me` holds the lease; `mark`
+/// adds what the seq waits on. Its events are the caller's to append.
 fn finish(
     store: &dyn Store,
     name: &str,
     seq: u64,
     me: &str,
     outcome: &Result<Status, StagingError>,
-    waiting: Option<&Waiting>,
+    mark: impl Fn(&mut Journal),
 ) -> Result<Finish, StoreError> {
     loop {
         let Some((generation, mut journal)) = read(store, name)? else {
@@ -246,10 +266,7 @@ fn finish(
         }
         let lease = journal.lease.take().expect("held");
         end(&mut journal, outcome);
-        if let Some(w) = waiting {
-            journal.result.approval = Some(w.approval.clone());
-            journal.untrusted = w.untrusted.clone();
-        }
+        mark(&mut journal);
         if put(store, name, &journal, generation)? {
             return Ok(Finish::Done(journal, lease));
         }
@@ -295,14 +312,11 @@ fn closing(outcome: &Result<Status, StagingError>, at: &str) -> Vec<Event> {
 }
 
 /// The converging seq of `journal` that no launch has claimed (its admission
-/// crashed before the launch), or the seq waiting for approval (its
-/// execution ended): a newer command ends its log as superseded, as no
-/// execution ever will.
+/// crashed before the launch), or the seq waiting for approval or needing
+/// attention (its execution ended): a newer command ends its log as
+/// superseded, as no execution ever will.
 fn unclaimed(journal: &Journal) -> Option<u64> {
-    let waits = matches!(
-        journal.result.status,
-        Status::Converging | Status::AwaitingApproval
-    );
+    let waits = journal.result.status.waits();
     (waits && journal.lease.is_none()).then_some(journal.result.seq)
 }
 
@@ -510,6 +524,8 @@ pub struct Ops {
     pub registry: Arc<dyn Registry>,
     /// Fetches the metadata documents of clients identified by URL.
     pub documents: Arc<dyn Documents>,
+    /// The records of the stagings' state locks, which `unlock` reads.
+    pub state: Arc<dyn StateBackend>,
     pub clock: Arc<dyn Clock>,
     pub faults: Faults,
     /// This process's id, by which the `Executor` tells whether it lives: the
@@ -555,6 +571,7 @@ impl Ops {
         images: Arc<dyn Images>,
         builder: Arc<dyn Builder>,
         registry: Arc<dyn Registry>,
+        state: Arc<dyn StateBackend>,
         clock: Arc<dyn Clock>,
         me: String,
     ) -> Self {
@@ -566,6 +583,7 @@ impl Ops {
             images,
             builder,
             registry,
+            state,
             documents: Arc::new(NoDocuments),
             clock,
             faults: Faults::default(),
@@ -739,6 +757,114 @@ impl Ops {
         })
     }
 
+    /// Releases the lock `lock` that the staging `name` waits on, as `actor`
+    /// (REST and the CLI, never MCP): refused with `not_approver` unless
+    /// `actor` is an approver, `not_found` for no such staging,
+    /// `not_waiting_on_lock` unless its latest seq needs attention for a
+    /// lock, `wrong_lock` unless `lock` is the id that seq names, and
+    /// `stale_lock` unless the record on the state now is that very record
+    /// (its id and generation): a refusal changes nothing. Else one
+    /// conditional write turns the seq back to converging and records the
+    /// release (id and generation) by `actor`; the seq's run deletes the
+    /// record only while it is still at that generation, and goes on. The
+    /// launch is claimed as for any converging seq, launched as `unlock
+    /// <lock> by <actor>`; one that dies here is the reconciler's.
+    pub async fn unlock(&self, actor: &str, name: &str, lock: &str) -> Result<Unlock, OpError> {
+        if !self.approver(actor) {
+            return Err(err(
+                "not_approver",
+                format!("{actor} is not an approver of this instance"),
+            ));
+        }
+        let store = &*self.store;
+        loop {
+            let journal = valid_name(name).then(|| read(store, name));
+            let Some((generation, mut journal)) = journal.transpose()?.flatten() else {
+                return Err(err("not_found", format!("no staging {name}")));
+            };
+            let seq = journal.result.seq;
+            let waiting = journal.foreign.clone();
+            let Some(waits) = waiting.filter(|_| journal.result.status == Status::NeedsAttention)
+            else {
+                let status = serde_json::to_value(journal.result.status).expect("a status");
+                return Err(err(
+                    "not_waiting_on_lock",
+                    format!(
+                        "staging {name} seq {seq} is {}: it waits on no lock",
+                        status.as_str().unwrap_or_default()
+                    ),
+                ));
+            };
+            if waits.id != lock {
+                return Err(err(
+                    "wrong_lock",
+                    format!(
+                        "staging {name} seq {seq} waits on the lock {} (held by {}), not {lock}",
+                        waits.id, waits.holder
+                    ),
+                ));
+            }
+            let now = self
+                .state
+                .lock(name)
+                .await
+                .map_err(|e| err("internal", format!("the state lock of {name}: {e:#}")))?;
+            match now {
+                Some(now) if now.id == waits.id && now.generation == waits.generation => {}
+                Some(now) => {
+                    return Err(err(
+                        "stale_lock",
+                        format!(
+                            "the lock {lock} on the state of {name} was replaced: it is now locked by {} (lock {}); an approver's update or destroy reads it again",
+                            now.holder, now.id
+                        ),
+                    ));
+                }
+                None => {
+                    return Err(err(
+                        "stale_lock",
+                        format!(
+                            "the lock {lock} is no longer on the state of {name}: an approver's update or destroy goes on"
+                        ),
+                    ));
+                }
+            }
+            journal.result.status = Status::Converging;
+            journal.result.attention = None;
+            journal.foreign = None;
+            journal.unlocked = Some(Unlocked {
+                id: waits.id.clone(),
+                generation: waits.generation,
+                by: actor.into(),
+            });
+            if !put(store, name, &journal, generation)? {
+                continue;
+            }
+            let what = What::Unlocked {
+                lock: waits.id.clone(),
+                generation: waits.generation,
+                by: actor.into(),
+            };
+            let at = rfc3339(self.clock.now());
+            events::append(store, name, seq, &[Event { at, what }])?;
+            fault!(self.faults, "after-unlock");
+            if let Err(e) = self
+                .ensure(name, &format!("unlock {lock} by {actor}"))
+                .await
+            {
+                eprintln!("{name}: {e}");
+            }
+            return Ok(Unlock {
+                name: name.into(),
+                seq,
+                lock: HeldLock {
+                    id: waits.id,
+                    holder: waits.holder,
+                },
+            });
+        }
+    }
+
     /// The same, a reclamation's lines written by `say`.
     pub fn saying(self, say: Say) -> Self {
         Self { say, ..self }
@@ -885,7 +1011,10 @@ impl Ops {
                 seq,
                 status: Status::Converging,
             },
-            None => match self.admit_command(id, &receipt.command).await {
+            None => match self
+                .admit_command(id, &receipt.actor, &receipt.command)
+                .await
+            {
                 Ok(admitted) => admitted,
                 Err(e) if e.code == "internal" => return Err(e),
                 Err(OpError { code, message }) => Answer::Refusal { code, message },
@@ -913,16 +1042,30 @@ impl Ops {
         Ok((answer, None))
     }
 
-    /// Admits the command of receipt `id`: its answer.
-    async fn admit_command(&self, id: &str, command: &Command) -> Result<Answer, OpError> {
+    /// Admits the command of receipt `id`, sent by `actor`: its answer.
+    async fn admit_command(
+        &self,
+        id: &str,
+        actor: &str,
+        command: &Command,
+    ) -> Result<Answer, OpError> {
         let name = command.name.clone();
         match command.op {
             Op::Up => {
-                let seq = self.admit_up(id, &name, &command.overrides).await?;
+                let seq = self.admit_up(id, actor, &name, &command.overrides).await?;
                 let status = Status::Converging;
                 Ok(Answer::Handle { name, seq, status })
             }
-            Op::Down => self.admit_down(id, &name),
+            Op::Down => self.admit_down(id, actor, &name),
+        }
+    }
+
+    /// Refuses a command from `actor` on a staging that needs attention,
+    /// unless `actor` is an approver: only an approver clears it.
+    fn clears(&self, journal: &Journal, actor: &str) -> Result<(), OpError> {
+        match journal.result.status == Status::NeedsAttention && !self.approver(actor) {
+            true => Err(journal.needs_approver(actor)),
+            false => Ok(()),
         }
     }
 
@@ -960,10 +1103,13 @@ impl Ops {
     /// or an update of a live one (latest wins), whose TTL starts again. A
     /// new or destroyed name takes a slot of `limits.stagings`. Returns the
     /// seq; a receipt the journal already names (admitted by another
-    /// process meanwhile) keeps its seq. A refusal writes nothing.
+    /// process meanwhile) keeps its seq. A staging that needs attention is
+    /// updated only by an approver ([`Ops::clears`]). A refusal writes
+    /// nothing.
     async fn admit_up(
         &self,
         id: &str,
+        actor: &str,
         name: &str,
         overrides: &BTreeMap<String, String>,
     ) -> Result<u64, OpError> {
@@ -1008,6 +1154,9 @@ impl Ops {
             if let Some(seq) = prior.as_ref().and_then(|(_, p)| admitted(p, id)) {
                 return Ok(seq);
             }
+            if let Some((_, prior)) = &prior {
+                self.clears(prior, actor)?;
+            }
             let generation = prior.as_ref().map_or(0, |(g, _)| *g);
             let mut journal = Journal {
                 result: ResultBlock {
@@ -1022,6 +1171,7 @@ impl Ops {
                     builds: BTreeMap::new(),
                     error: None,
                     approval: None,
+                    attention: None,
                     expires_at: rfc3339(expires),
                 },
                 op: Op::Up,
@@ -1032,6 +1182,9 @@ impl Ops {
                 good: None,
                 lease: None,
                 pending: None,
+                locker: None,
+                foreign: None,
+                unlocked: None,
                 superseded: BTreeSet::new(),
                 receipts: BTreeMap::new(),
                 created: 0,
@@ -1049,6 +1202,7 @@ impl Ops {
                     journal.good = prior.good;
                     journal.lease = prior.lease;
                     journal.pending = prior.pending;
+                    journal.locker = prior.locker;
                     journal.superseded = prior.superseded;
                     journal.receipts = prior.receipts;
                     (journal.created, journal.ready) = (prior.created, prior.ready);
@@ -1061,6 +1215,7 @@ impl Ops {
                         journal.result.seq = prior.result.seq;
                         journal.lease = prior.lease;
                         journal.pending = prior.pending;
+                        journal.locker = prior.locker;
                         journal.superseded = prior.superseded;
                         journal.receipts = prior.receipts;
                     }
@@ -1488,8 +1643,9 @@ impl Ops {
     /// Admits a `down` at the next seq of a live staging (latest wins: a
     /// converging seq is superseded by it), by receipt `id`; returns its
     /// handle. A receipt the journal already names keeps its seq. A
-    /// destroyed one is answered as it is: nothing is written.
-    fn admit_down(&self, id: &str, name: &str) -> Result<Answer, OpError> {
+    /// destroyed one is answered as it is: nothing is written. A staging that
+    /// needs attention is destroyed only by an approver ([`Ops::clears`]).
+    fn admit_down(&self, id: &str, actor: &str, name: &str) -> Result<Answer, OpError> {
         loop {
             let journal = valid_name(name).then(|| read(&*self.store, name));
             let Some((generation, mut journal)) = journal.transpose()?.flatten() else {
@@ -1508,6 +1664,7 @@ impl Ops {
             if journal.result.status == Status::Destroyed {
                 return Ok(handle(&journal));
             }
+            self.clears(&journal, actor)?;
             let unclaimed = unclaimed(&journal);
             let (approved, _) = self.approved_or_refused()?;
             journal.next(Op::Down, approved);
@@ -1537,6 +1694,7 @@ impl Ops {
                     seq: r.seq,
                     status: r.status,
                     approval: r.approval,
+                    attention: r.attention,
                     expires_at: r.expires_at,
                 });
             }
@@ -1803,6 +1961,7 @@ impl Ops {
                     builds: BTreeMap::new(),
                     error: None,
                     approval: None,
+                    attention: None,
                     expires_at: String::new(),
                 });
             }
@@ -1887,6 +2046,8 @@ enum Stop {
     Store(StoreError),
     /// The stack content is untrusted: the seq waits for approval.
     Waiting(Waiting),
+    /// The state is locked by another writer: the seq needs attention.
+    Attention(Lock),
 }
 
 impl From<StagingError> for Stop {
@@ -1985,17 +2146,18 @@ impl Converge {
             };
             let outcome = match run.journal.op {
                 Op::Up => run.up().await.map(|()| Status::Ready),
-                Op::Down => match run.step("destroy", None, run.destroy()).await {
-                    Ok(()) => Ok(Status::Destroyed),
-                    Err(e) => Err(Stop::Failed(e)),
-                },
+                Op::Down => run.down().await.map(|()| Status::Destroyed),
             };
-            let mut waiting = None;
+            let (mut waiting, mut foreign) = (None, None);
             let outcome = match outcome {
                 Ok(status) => Ok(status),
                 Err(Stop::Waiting(w)) => {
                     waiting = Some(w);
                     Ok(Status::AwaitingApproval)
+                }
+                Err(Stop::Attention(lock)) => {
+                    foreign = Some(lock);
+                    Ok(Status::NeedsAttention)
                 }
                 Err(Stop::Failed(error)) => Err(error),
                 Err(Stop::Newer(newer)) => {
@@ -2007,13 +2169,34 @@ impl Converge {
             };
             fault!(self.faults, "before-terminal-write");
             let at = rfc3339(self.clock.now());
-            if let Some(w) = &waiting {
-                // Before the write: what it waits on precedes a restart.
-                let what = What::AwaitingApproval(w.approval.clone());
+            let attention = foreign.as_ref().map(|lock| Attention {
+                cause: Cause::Lock,
+                lock: Some(HeldLock {
+                    id: lock.id.clone(),
+                    holder: lock.holder.clone(),
+                }),
+            });
+            // Before the write: what it waits on precedes a restart.
+            let what = match (&waiting, &attention) {
+                (Some(w), _) => Some(What::AwaitingApproval(w.approval.clone())),
+                (_, Some(a)) => Some(What::NeedsAttention(a.clone())),
+                _ => None,
+            };
+            if let Some(what) = what {
                 let at = at.clone();
                 events::append(store, name, seq, &[Event { at, what }])?;
             }
-            match finish(store, name, seq, me, &outcome, waiting.as_ref())? {
+            let mark = |j: &mut Journal| {
+                if let Some(w) = &waiting {
+                    j.result.approval = Some(w.approval.clone());
+                    j.untrusted = w.untrusted.clone();
+                }
+                if foreign.is_some() {
+                    j.result.attention = attention.clone();
+                    j.foreign = foreign.clone();
+                }
+            };
+            match finish(store, name, seq, me, &outcome, mark)? {
                 Finish::Done(done, lease) => {
                     events::append(store, name, seq, &closing(&outcome, &at))?;
                     // An approval may have recorded trust after this run read
@@ -2322,9 +2505,10 @@ impl Run<'_> {
             }
         };
         self.check()?;
-        let output = self
-            .step("apply", None, self.apply(built, resolved))
-            .await?;
+        let lock = self.hold("apply").await?;
+        let output = self.step("apply", None, self.apply(built, resolved)).await;
+        self.unhold(&lock).await?;
+        let output = output?;
         self.check()?;
         for job in &output.migrate {
             self.step("migrate", Some(job), self.migrate(job)).await?;
@@ -3019,7 +3203,6 @@ impl Run<'_> {
             bundle: digest.clone(),
             replay,
         })?;
-        self.unlock().await?;
         // Referenced before the apply runs, so that a partly applied staging
         // can be destroyed; whatever seq is the latest by then, since it is
         // what the staging has deployed. The earlier bundles stay until this
@@ -3061,36 +3244,95 @@ impl Run<'_> {
         Ok(output)
     }
 
-    /// A lock left on the staging's state (PRD §10 "…during apply"): the
-    /// lock of the dead execution whose apply attempt the journal still
-    /// records is released at the generation read, and the apply runs
-    /// again. Any other lock stays, and fails the apply naming it.
-    async fn unlock(&self) -> anyhow::Result<()> {
-        let (state, name) = (&self.c.state, self.name());
-        let Some(lock) = state.lock(name).await? else {
-            return Ok(());
+    /// Takes the record of the staging's state lock for this execution,
+    /// before an apply or a destroy (PRD §10): the journal names this
+    /// execution as its locker first, and the record is written only while
+    /// there is none. A record found is released at the generation read
+    /// when its holder is the dead execution the journal names as the
+    /// locker (or this one), or it is the one an approver's `unlock`
+    /// released for this seq; a release that finds it changed releases
+    /// nothing, and the record then found stays. Any other record stops the
+    /// seq in `needs_attention`, nothing applied. A failure of the backend
+    /// fails the seq at `step`.
+    async fn hold(&self, step: &str) -> Result<StateLock, Stop> {
+        let (state, store, name) = (&*self.c.state, &*self.c.store, self.name());
+        let me = self.c.execution.as_str();
+        let fail = |e: anyhow::Error| {
+            let e = e.context(format!("the state lock of {name}"));
+            Stop::Failed(self.failure(step, &e))
         };
-        let attempt = read(&*self.c.store, name)?.and_then(|(_, j)| j.pending.map(|p| p.execution));
-        let dead = match attempt {
-            Some(a) if a == lock.holder && a != self.c.execution => {
-                !self.c.executor.alive(&a).await?
+        let mut judged = false;
+        loop {
+            if let Some(lock) = state.lock(name).await.map_err(fail)? {
+                if !judged && self.releasable(&lock).await.map_err(fail)? {
+                    judged = true;
+                    if state.release(name, lock.generation).await.map_err(fail)? {
+                        self.event(What::LockReleased {
+                            lock: lock.id,
+                            generation: lock.generation,
+                            holder: lock.holder,
+                        })
+                        .map_err(Stop::Store)?;
+                    }
+                    continue;
+                }
+                return Err(Stop::Attention(Lock {
+                    id: lock.id,
+                    generation: lock.generation,
+                    holder: lock.holder,
+                }));
             }
-            _ => false,
+            update(store, name, |j| j.locker = Some(me.into())).map_err(Stop::Store)?;
+            if let Took::Mine(lock) = state.take(name, me).await.map_err(fail)? {
+                fault!(self.c.faults, "after-lock");
+                return Ok(lock);
+            }
+        }
+    }
+
+    /// Whether `lock` may be released by this execution: the dead locker's
+    /// (or its own), or the one an approver released for this seq.
+    async fn releasable(&self, lock: &StateLock) -> anyhow::Result<bool> {
+        let Some((_, journal)) = read(&*self.c.store, self.name())? else {
+            return Ok(false);
         };
-        if dead && state.release(name, lock.generation).await? {
-            self.event(What::LockReleased {
-                lock: lock.id,
-                generation: lock.generation,
-                holder: lock.holder,
-            })?;
+        let approved = journal.unlocked.as_ref().is_some_and(|u| {
+            journal.result.seq == self.seq() && u.id == lock.id && u.generation == lock.generation
+        });
+        if approved {
+            return Ok(true);
+        }
+        if journal.locker.as_deref() != Some(lock.holder.as_str()) {
+            return Ok(false);
+        }
+        Ok(lock.holder == self.c.execution || !self.c.executor.alive(&lock.holder).await?)
+    }
+
+    /// Releases the record this execution took, at its generation, and
+    /// stops naming itself the locker. A release that fails leaves both: the
+    /// next execution that needs the state releases it.
+    async fn unhold(&self, lock: &StateLock) -> Result<(), Stop> {
+        let name = self.name();
+        if let Err(e) = self.c.state.release(name, lock.generation).await {
+            eprintln!("{name}: releasing the state lock {}: {e:#}", lock.id);
             return Ok(());
         }
-        anyhow::bail!(
-            "the IaC state of {name} is locked by {} (lock {}, generation {}); only the lock of a dead execution of this staging is released, at the generation read",
-            lock.holder,
-            lock.id,
-            lock.generation
-        )
+        let me = &self.c.execution;
+        update(&*self.c.store, name, |j| {
+            if j.locker.as_ref() == Some(me) {
+                j.locker = None;
+            }
+        })
+        .map_err(Stop::Store)?;
+        Ok(())
+    }
+
+    /// The destroy of a `down`, holding the state's record.
+    async fn down(&self) -> Result<(), Stop> {
+        let lock = self.hold("destroy").await?;
+        let destroyed = self.step("destroy", None, self.destroy()).await;
+        self.unhold(&lock).await?;
+        Ok(destroyed?)
     }
 
     async fn migrate(&self, job: &str) -> anyhow::Result<()> {
@@ -3209,7 +3451,6 @@ impl Run<'_> {
     async fn destroy(&self) -> anyhow::Result<()> {
         let journal = &self.journal;
         let (store, name, iac) = (&*self.c.store, self.name(), &self.c.iac);
-        self.unlock().await?;
         // The IaC destroy runs only for what its state manages: an apply that
         // failed before writing state (at init, say) left nothing to destroy,
         // and a destroy would fail the same way.
@@ -3242,7 +3483,7 @@ impl Run<'_> {
             self.event(What::DestroyBundle {
                 bundle: digest.clone(),
             })?;
-            let run = iac.destroy(&request);
+            let run = during!(self.c.faults, "mid-destroy", iac.destroy(&request));
             // A failed attempt is reported with what remains after it.
             (output, attempt) = match run.await {
                 Ok(o) => (Some(o), None),

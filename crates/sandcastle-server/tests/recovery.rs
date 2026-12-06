@@ -130,24 +130,20 @@ async fn a_dead_execution_s_lock_is_released_at_its_generation_and_the_same_bund
 }
 
 #[tokio::test]
-async fn a_lock_whose_generation_changed_after_the_read_survives_and_fails_the_apply() {
+async fn a_lock_whose_generation_changed_after_the_read_survives_and_the_seq_needs_attention() {
     let h = Harness::new();
     h.create("demo", json!({})).await.unwrap();
     h.crash_at("mid-apply", "demo", 1).await;
     *h.iac.relock.lock().unwrap() = true;
     pass(&h).await;
     let result = h.run("demo", 1).await;
-    assert_eq!(result.status, Status::Failed);
-    let error = result.error.unwrap();
-    assert_eq!(error.step, "apply");
-    assert!(
-        error.message.contains("locked by exec-1"),
-        "{}",
-        error.message
-    );
-    // the lock taken again survives
+    assert_eq!(result.status, Status::NeedsAttention, "{:?}", result.error);
+    // the record written again survives, and the block names it
     let lock = h.iac.locks.lock().unwrap()["demo"].clone();
     assert_eq!((lock.holder.as_str(), lock.generation), ("exec-1", 2));
+    let attention = result.attention.unwrap();
+    let named = attention.lock.unwrap();
+    assert_eq!((named.id, named.holder), (lock.id, lock.holder));
     // the log claims no release
     assert!(
         !recovery(&h, "demo", 1)
@@ -159,27 +155,29 @@ async fn a_lock_whose_generation_changed_after_the_read_survives_and_fails_the_a
 }
 
 #[tokio::test]
-async fn a_lock_another_holder_took_is_never_released_and_fails_the_seq_at_apply_naming_it() {
+async fn a_lock_another_holder_took_is_never_released_and_the_seq_needs_attention_naming_it() {
     let h = Harness::new();
     h.create("demo", json!({})).await.unwrap();
     h.crash_at("mid-apply", "demo", 1).await;
-    // someone ran the IaC by hand meanwhile
+    // someone took the state's lock by hand meanwhile
+    h.iac.locks.lock().unwrap().clear();
     let other = h.iac.take("demo", "operator@laptop");
     pass(&h).await;
     let result = h.run("demo", 1).await;
-    assert_eq!(result.status, Status::Failed);
-    let error = result.error.unwrap();
-    assert_eq!(error.step, "apply");
-    assert!(
-        error.message.contains("operator@laptop") && error.message.contains(&other.id),
-        "{}",
-        error.message
+    assert_eq!(result.status, Status::NeedsAttention, "{:?}", result.error);
+    assert_eq!(result.error, None);
+    let named = result.attention.unwrap().lock.unwrap();
+    assert_eq!(
+        (named.id.as_str(), named.holder.as_str()),
+        (other.id.as_str(), "operator@laptop")
     );
     assert_eq!(h.iac.locks.lock().unwrap()["demo"], other);
     assert_eq!(
         block(h.wait("demo", 1, 0).await.unwrap()).status,
-        Status::Failed
+        Status::NeedsAttention
     );
+    // nothing more was applied
+    assert_eq!(h.iac.applies.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -1,5 +1,5 @@
 //! The local Executor, Builder, migration jobs, Prober, remnant check, image
-//! store and state backend.
+//! store and state backend ([`crate::state`]).
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -9,7 +9,7 @@ use sandcastle_core::{
     process::{Cmd, Launcher},
     providers::{
         Attempt, BuildRequest, Builder, Executor, Fetch, Image, Images, JobRun, Jobs, Logged,
-        ProbeResponse, Prober, Remnants, StateBackend, StateLock,
+        ProbeResponse, Prober, Remnants,
     },
 };
 
@@ -392,33 +392,7 @@ impl Jobs for DockerJobs {
     }
 }
 
-/// The `local` tofu backend's state files, `<state_dir>/<name>.tfstate`. Its
-/// lock is an OS lock (`fcntl`) on the state file, which dies with the
-/// process that took it; the lock info file a killed `tofu` leaves behind is
-/// no obstacle to the next run. So no lock of a dead execution is ever
-/// reported; a lock a live process holds is, and is never released here.
-pub struct LocalState {
-    pub state_dir: PathBuf,
-}
-
-#[async_trait]
-impl StateBackend for LocalState {
-    async fn lock(&self, name: &str) -> anyhow::Result<Option<StateLock>> {
-        let file = self.state_dir.join(format!("{name}.tfstate"));
-        let Some(pid) = process::locker(&file)? else {
-            return Ok(None);
-        };
-        Ok(Some(StateLock {
-            id: file.display().to_string(),
-            generation: 0,
-            holder: format!("process {pid}"),
-        }))
-    }
-
-    async fn release(&self, _: &str, _: u64) -> anyhow::Result<bool> {
-        Ok(false)
-    }
-}
+pub use crate::state::LocalState;
 
 /// GETs a probe's URL. It has no timer of its own: the core bounds each
 /// attempt on the injected clock and drops it at the bound.

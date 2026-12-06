@@ -114,7 +114,7 @@ impl Tools {
 #[tool_router(server_handler)]
 impl Tools {
     #[tool(
-        description = "Create a staging from the default branch of every service, or from the refs given in overrides. Returns its handle (name, seq). On a name that exists and is not destroyed it is an update, also while it converges: the refs are resolved again, the staging moves to the next seq, its TTL starts again, and the latest command wins (a converging older seq ends superseded after its current step). A new or destroyed name is refused with staging_limit while limits.stagings stagings are live (not destroyed; failed counts). Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same command (name, overrides) answers the first answer again, the handle or the refusal, whatever happened to the staging since: nothing new is admitted, no new seq, the TTL does not restart. The same request id with another command (another name, overrides, or a destroy) is refused with request_id_reused and changes nothing."
+        description = "Create a staging from the default branch of every service, or from the refs given in overrides. Returns its handle (name, seq). On a name that exists and is not destroyed it is an update, also while it converges: the refs are resolved again, the staging moves to the next seq, its TTL starts again, and the latest command wins (a converging older seq ends superseded after its current step). A new or destroyed name is refused with staging_limit while limits.stagings stagings are live (not destroyed; failed and needs_attention count). A staging in needs_attention is updated only by an approver: anyone else is refused with approver_required, and nothing changes. Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same command (name, overrides) answers the first answer again, the handle or the refusal, whatever happened to the staging since: nothing new is admitted, no new seq, the TTL does not restart. The same request id with another command (another name, overrides, or a destroy) is refused with request_id_reused and changes nothing."
     )]
     async fn create_staging(
         &self,
@@ -134,7 +134,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Destroy a staging: returns its handle with the next seq (status converging); wait_staging on that seq ends at destroyed or failed. A converging staging is destroyed too: its seq ends superseded after its current step, and everything it deployed is destroyed. A destroyed one is answered with its current seq and status destroyed, and nothing starts. An unknown name is refused with not_found. Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same name answers the first answer again, the handle or the refusal, whatever happened since (also after the name was created again): nothing new is admitted. The same request id with another command (another name, or a create) is refused with request_id_reused and changes nothing."
+        description = "Destroy a staging: returns its handle with the next seq (status converging); wait_staging on that seq ends at destroyed or failed. A converging staging is destroyed too: its seq ends superseded after its current step, and everything it deployed is destroyed. A destroyed one is answered with its current seq and status destroyed, and nothing starts. An unknown name is refused with not_found. A staging in needs_attention is destroyed only by an approver: anyone else is refused with approver_required, and nothing changes. Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same name answers the first answer again, the handle or the refusal, whatever happened since (also after the name was created again): nothing new is admitted. The same request id with another command (another name, or a create) is refused with request_id_reused and changes nothing."
     )]
     async fn destroy_staging(
         &self,
@@ -150,7 +150,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The live stagings (converging, ready, failed or awaiting_approval; never destroyed), each with name, seq, status, approval and expires_at."
+        description = "The live stagings (converging, ready, failed, awaiting_approval or needs_attention; never destroyed), each with name, seq, status, approval, attention and expires_at."
     )]
     async fn list_stagings(&self) -> Result<Json<Stagings>, String> {
         self.ops
@@ -159,7 +159,9 @@ impl Tools {
             .map_err(|e| e.to_string())
     }
 
-    #[tool(description = "The result block of the staging's latest seq, by name.")]
+    #[tool(
+        description = "The result block of the staging's latest seq, by name: status converging, ready, failed, destroyed, awaiting_approval (approval names what an approver must approve) or needs_attention (attention names what a human must inspect: for cause lock, the id and holder of the lock on the staging's IaC state; only an approver clears it, by unlock over REST or the CLI, or by an update or destroy: the same command from anyone else is refused with approver_required)."
+    )]
     async fn get_staging(
         &self,
         Parameters(GetStaging { name }): Parameters<GetStaging>,
@@ -182,7 +184,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Wait until the staging's seq is terminal (ready, failed, destroyed, or awaiting_approval: its stack content waits for a human approver, answered at once; after the approval the same seq goes on and a new wait follows it) and return its result block; at the timeout, return the current one. A seq superseded by a newer command is answered at once as a normal result, not an error: a result block with that seq, status superseded and superseded_by, the seq that superseded it (the next admitted seq); its other fields are empty. get_staging and list_stagings never answer superseded."
+        description = "Wait until the staging's seq is terminal (ready, failed, destroyed; awaiting_approval: its stack content waits for a human approver, answered at once, and after the approval the same seq goes on and a new wait follows it; or needs_attention: Sandcastle cannot settle it by itself and attention says what a human must inspect, for cause lock the lock id and holder on its IaC state, answered at once; an approver clears it by unlock over REST or the CLI, after which the same seq goes on, or by a new update or destroy) and return its result block; at the timeout, return the current one. A seq superseded by a newer command is answered at once as a normal result, not an error: a result block with that seq, status superseded and superseded_by, the seq that superseded it (the next admitted seq); its other fields are empty. get_staging and list_stagings never answer superseded."
     )]
     async fn wait_staging(
         &self,
