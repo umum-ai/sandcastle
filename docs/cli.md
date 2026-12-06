@@ -1,0 +1,87 @@
+# The CLI
+
+The client commands of the `sandcastle` binary (PRD §6.4): the REST call
+behind each, their output and exit codes, the instance, `login` and the token
+store.
+
+The client commands talk to an instance only over [REST](rest.md) under `/v1`
+and its OAuth endpoints. Each is the REST call of the same operation, with its
+authorization, answer and refusals:
+
+| Command | REST call | Prints |
+|---|---|---|
+| `login [--github-token]` | `/authorize`, `POST /oauth/token` | `logged in to <instance URL>` |
+| `create <name> [svc=ref …] [--request-id ID]` | `POST /v1/stagings` | the handle |
+| `destroy <name> [--request-id ID]` | `DELETE /v1/stagings/{name}` | the handle |
+| `status <name>` | `GET /v1/stagings/{name}` | the result block of the latest seq |
+| `wait <name> [--seq N] [--timeout D]` | `GET /v1/stagings/{name}/wait` | the result block |
+| `logs <name> [--seq N]` | `GET /v1/stagings/{name}/logs` | `{name, seq, events}`, with the links to full output |
+| `list` | `GET /v1/stagings` | the live stagings |
+| `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted |
+
+- `--request-id` is sent as `Idempotency-Key`: the same command sent again
+  answers the first answer and admits nothing. `wait` and `logs` without
+  `--seq` read the staging's latest block once (`GET /v1/stagings/{name}`)
+  and use its seq. `--timeout` is a duration (`90s`, `10m`), at most `15m`,
+  the default; the instance waits it on its clock and answers the block,
+  terminal or current, or `superseded` at once.
+- Output: the answer's JSON as YAML, its fields in the order the instance
+  sends them (the result block in the form of PRD §6.6 with the fields it
+  has: no basis or digest), on standard output. A
+  refusal prints `<code>: <message>` (REST's code and message, any code of
+  [REST's table](rest.md#errors), or the OAuth error and its description for `login` and
+  a renewal) on standard error and exits 1; so does anything else that
+  fails, said plainly: no instance, an instance URL refused, an instance
+  not reached, a redirect, no token, an expired token that cannot be
+  renewed. `wait` prints the block and exits 0 only on `ready` or
+  `destroyed`, 1 on any other ending (the timeout, `failed`,
+  `awaiting_approval`, `superseded`). A usage error exits 2. A staging's name `.` or `..`,
+  which the URL would drop from the route, is refused as REST refuses a
+  segment starting with `.` (`invalid_path`), before a request is sent.
+- The instance is `--url`, else `SANDCASTLE_URL`, else the CLI says so. It
+  is `https`, or plain `http` to a loopback address only (`127.0.0.0/8`,
+  `[::1]`; not the name `localhost`), with no query, fragment or user;
+  anything else is refused before a request is sent. It may carry a path
+  prefix: every endpoint is under it (`<URL>/v1/…`, `<URL>/oauth/token`,
+  `<URL>/authorize`), and tokens are kept by the whole URL (normalized:
+  without a trailing `/`). The CLI follows no redirect (a 3xx is said, with
+  its `Location`, and fails) and uses no proxy: a token, code or refresh
+  token goes to the instance only.
+- Every request of the CLI (REST and `/oauth/token`) carries
+  `Sandcastle-Surface: cli`, and a REST command so marked records the surface `cli` in its receipt; a REST call
+  without it records `api`. The mark is attribution, not authority:
+  anyone may send it.
+- `login --github-token` reads a GitHub token from standard input (never
+  an argument), exchanges it at `POST /oauth/token` ([RFC 8693](auth.md#token-exchange)) and stores
+  only the Sandcastle access token. `login` without it runs the browser
+  flow as the built-in client `sandcastle-cli`: it listens on
+  `127.0.0.1` on a port the system chooses, prints the authorization URL
+  (`<URL>/authorize?…`, PKCE S256, a state of its own; it opens no browser)
+  and waits; the redirect to `http://127.0.0.1:<port>/callback` with its
+  state brings the code, which it redeems with the same redirect URI and
+  verifier for an access and a refresh token. An OAuth error (an account
+  not in `allow` or a token GitHub refuses at the exchange, a decline at
+  Sandcastle or at GitHub, a GitHub failure) ends `login` with that error
+  and stores nothing. No GitHub token, code or refresh token is printed.
+- The built-in client `sandcastle-cli` that `login` runs as, and its
+  redirect rule: [authentication](auth.md#the-built-in-client-sandcastle-cli).
+- The token store: `SANDCASTLE_TOKEN_DIR`, else
+  `$XDG_CONFIG_HOME/sandcastle/tokens`, else
+  `$HOME/.config/sandcastle/tokens` (made `0700`). One file per instance
+  URL, `<SHA-256 of the URL, hex>.json`, mode `0600`, replaced whole on
+  each write: `{"url", "access_token", "expires_at", "refresh_token"}`
+  (`expires_at` in seconds since the epoch on the CLI's clock; no
+  `refresh_token` after a token exchange). A command uses
+  `SANDCASTLE_TOKEN` when it is set and not empty, else the stored access
+  token; with a refresh token stored, one that expires within 60 s is
+  first renewed with it (`grant_type=refresh_token`, client
+  `sandcastle-cli`) and the rotated pair is stored; without one, the token
+  is used until it expires. Once it has expired without a refresh token,
+  or when the instance refuses the refresh token, the command says to run `sandcastle login` again
+  and fails. To make the stored access token look expired, set its
+  `expires_at` to 0:
+  `sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$SANDCASTLE_TOKEN_DIR"/*.json`
+  (sed keeps the file's mode).
+
+Each command on the stand:
+[demo/README.md](../demo/README.md#the-cli-on-the-stand).

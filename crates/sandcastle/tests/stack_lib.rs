@@ -198,7 +198,7 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
     };
     // The documented walks start the stand as the entry does: the expiry
     // walks wait for a pass on its 2-minute TTL.
-    for doc in ["demo/README.md", "docs/system/overview.md"] {
+    for doc in ["demo/README.md"] {
         let text = std::fs::read_to_string(format!("{ROOT}/{doc}")).unwrap();
         let starts: Vec<_> = text
             .lines()

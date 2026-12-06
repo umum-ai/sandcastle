@@ -1,5 +1,5 @@
-//! Removal with the staging (milestone 12; `docs/system/overview.md`,
-//! "Removal with the staging" and "The registry's stored bytes"): a seq that
+//! Removal with the staging (milestone 12; `docs/removal.md`,
+//! "Removal with the staging", and `docs/reclaim.md`): a seq that
 //! ends `destroyed` has everything of its incarnation's build removed by the
 //! next reconciler pass, without the sweeper's grace: the image tags issued
 //! for its builds (a claim's attempt tag too), its asset manifests, every

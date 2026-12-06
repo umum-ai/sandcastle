@@ -8,7 +8,7 @@
 # shell-quoted KEY=value per line, `eval`-able; logs go to stderr):
 #   SANDCASTLE_EPIC_ID, SANDCASTLE_URL (the instance URL, the tokens'
 #   audience), SANDCASTLE_MCP_URL, SANDCASTLE_REST_URL (REST's base,
-#   $SANDCASTLE_URL/v1: docs/system/overview.md shows a call of each route),
+#   $SANDCASTLE_URL/v1: demo/README.md shows a call of each route),
 #   SANDCASTLE_HEALTH_URL,
 #   SANDCASTLE_TOKEN (a Sandcastle token of demo-agent, got by exchange at
 #   the start; it lasts an hour: SANDCASTLE_EXCHANGE gives a fresh one),
@@ -72,7 +72,7 @@
 #   SANDCASTLE_URL the stand's and SANDCASTLE_TOKEN_DIR the stand's
 #   throwaway token directory, each unless the caller exports another;
 #   SANDCASTLE_TOKEN, when exported, overrides the stored token, so unset
-#   it to use what login stored: docs/system/overview.md walks each command),
+#   it to use what login stored: demo/README.md walks each command),
 #   SANDCASTLE_CLI_TOKENS (that token directory, under SANDCASTLE_DATA_DIR,
 #   empty until a login; it goes with the stand),
 #   SANDCASTLE_APPROVER (demo-approver: the stand's human approver, in allow

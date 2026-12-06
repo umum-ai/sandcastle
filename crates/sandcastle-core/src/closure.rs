@@ -1,5 +1,5 @@
-//! The stack's local module closure (PRD §11.1; the overview's trust
-//! section): its entry directory and every directory that a `module`
+//! The stack's local module closure (PRD §11.1; `docs/trust.md`,
+//! the stack's component): its entry directory and every directory that a `module`
 //! call's local source names in it and, transitively, in the directories so
 //! reached. The calls are read from the OpenTofu files directly in each
 //! directory, as `tofu init` loads them, and for the entry directory from

@@ -1,0 +1,74 @@
+# REST
+
+The REST API under `/v1` (PRD §6.2): its calls, the requests it takes,
+idempotency and the one table of its error codes.
+
+REST is under `/v1`, over the same core operations as the MCP tools, each call
+doing what its tool does and answering the same content as JSON (PRD §6.2).
+Every route but `/v1/health` needs `Authorization: Bearer <Sandcastle access
+token>` (of either flow; never a GitHub token), and that check comes first:
+without a valid token any path, method or body under `/v1`, known or not, gets
+401 with the same `WWW-Authenticate: Bearer resource_metadata=…` challenge as
+`/mcp` and the error `unauthorized`. Links to full output in answers are
+absolute under the config's `public_url`, made by the same code as MCP's
+(`sandcastle-server`'s `links.rs`).
+
+## Calls
+
+| Call | MCP tool | Answer |
+|---|---|---|
+| `POST /v1/stagings`, body `{"name": …, "overrides": {svc: ref}}` (`overrides` optional) | `create_staging` | handle `{name, seq, request_id}` |
+| `DELETE /v1/stagings/{name}` | `destroy_staging` | handle `{name, seq, status, request_id}` |
+| `GET /v1/stagings/{name}` | `get_staging` | `sandcastle-result/v1` block of the latest seq |
+| `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal, current at the timeout, or `superseded` at once |
+| `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
+| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, expires_at}]}` |
+| `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, directories: [{path, diff_url}]}], restarted: [{name, seq}]}` |
+
+Who may approve, and what an approval does: [trust](trust.md#approvals).
+
+## Requests and idempotency
+
+A success is 200. The body of a create is JSON whatever its `Content-Type`; an
+unknown field in it or in a query is refused. HEAD on a GET route answers the
+GET's status and headers without a body. `Idempotency-Key` on a create or a
+destroy is the command's request id with MCP's rules, in one namespace with
+MCP's `request_id`: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (any other value,
+non-UTF-8 or sent twice: `invalid_request_id`); the same key with the same
+command answers the first answer again (the handle or the refusal) and admits
+nothing; with another command, `request_id_reused`, and nothing changes.
+Without it the server makes the id, which the handle answers. A REST command's
+receipt records the surface `api`, or `cli` when the request carries the CLI's
+mark `Sandcastle-Surface: cli` ([the CLI](cli.md)).
+
+## Errors
+
+Every refusal or failure under `/v1` is `{"code": …, "message": …}` under the
+status of this table (HEAD: the status and headers alone). This is the one
+table of REST's codes; a code missing from it answers 500 in the same shape.
+Over MCP the same `OpError` codes stay the text `<code>: <message>`.
+
+| Code | Status | When |
+|---|---|---|
+| `invalid_name` | 400 | the name is not `[a-z][a-z0-9-]*` of 2–29 characters |
+| `unknown_service` | 400 | an override names a service the config lacks |
+| `invalid_request_id` | 400 | the `Idempotency-Key` is malformed, not UTF-8 or repeated |
+| `invalid_timeout` | 400 | `timeout_seconds` over 900 |
+| `invalid_body` | 400 | the create's body is not the JSON object above |
+| `invalid_query` | 400 | a query field missing, malformed or unknown |
+| `invalid_path` | 400 | the name's segment, decoded, is not UTF-8 or not of `[A-Za-z0-9._-]` (or starts with `.`) |
+| `unauthorized` | 401 | no valid Sandcastle token (with the Bearer challenge) |
+| `not_approver` | 403 | an approval from an account that is no approver |
+| `not_found` | 404 | no such staging, or no such seq of it |
+| `unknown_approval` | 404 | no staging waits for approval on this id (unknown or stale) |
+| `unknown_route` | 404 | no such path under `/v1` |
+| `method_not_allowed` | 405 | the path has no such method |
+| `staging_limit` | 409 | a new staging while `limits.stagings` are live |
+| `admission_in_progress` | 409 | another process admits this request id now: retry |
+| `unresolved_ref` | 422 | a ref names no branch or commit |
+| `request_id_reused` | 422 | the request id was used for another command |
+| `internal` | 500 | Sandcastle failed (the Store, the executor) |
+| `github` | 502 | GitHub did not answer a resolve |
+
+A call of each route on the stand:
+[demo/README.md](../demo/README.md#rest-on-the-stand).
