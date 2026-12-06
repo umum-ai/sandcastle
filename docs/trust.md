@@ -254,13 +254,16 @@ config is withdrawn and the current config keeps its approved commit. A read
 that fails, or that GitHub has not answered within 30 s, is reported on
 stderr and changes nothing. A pass writes what it read only when the record
 is still at the generation it read before the file; else it reads again,
-so a slow pass never puts back a superseded config.
+so a slow pass never puts back a superseded config. It writes after every
+read that succeeds, also when nothing changed, so that a newer pass fences
+every older read still in flight.
 
 `approve-config <id>`, over [REST](rest.md#calls) and [the CLI](cli.md)
 only, by an approver makes the pending config current: `config/current`
 holds its id, its commit and its content as approved, and every call,
-command and pass reads it from then on, as does every execution started
-after (one running finishes on the config it started on). It answers `{id,
+command and pass reads it from then on, as does every seq admitted after
+(each seq runs on the config it was admitted under, which its journal
+records: one running finishes on its config). It answers `{id,
 commit}`. A config with problems is never made current. Refused, changing
 nothing: an account that is no approver, `not_approver`; the pending config
 while it has problems, `config_problems`, naming each; an id that was

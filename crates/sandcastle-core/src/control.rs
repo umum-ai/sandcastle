@@ -143,8 +143,8 @@ pub fn problems(bytes: &[u8]) -> Vec<String> {
 /// its default branch becomes the pending config when its bytes differ from
 /// the current config's (a pending config with the same id stays as it
 /// is); when they are the current config's, a pending config is withdrawn
-/// and the current config keeps its approved commit. What changed, as a
-/// line; an error (the read failed, or took longer than [`READ_DEADLINE`]
+/// and the current config keeps its approved commit. Every successful read
+/// writes the record, changed or not. What changed, as a line; an error (the read failed, or took longer than [`READ_DEADLINE`]
 /// on `clock`) changes nothing.
 pub async fn read(
     store: &dyn Store,
@@ -169,17 +169,15 @@ pub async fn read(
         let id = head.id();
         let current = record.current.as_ref();
         let line = if current.is_some_and(|c| c.content.as_bytes() == head.bytes) {
-            let Some(withdrawn) = record.pending.take() else {
-                return Ok(None);
-            };
-            format!(
-                "the pending config {} is withdrawn: the head of {} at {} is the current config",
-                withdrawn.view.id, control.repo, head.commit
-            )
+            record.pending.take().map(|withdrawn| {
+                format!(
+                    "the pending config {} is withdrawn: the head of {} at {} is the current config",
+                    withdrawn.view.id, control.repo, head.commit
+                )
+            })
+        } else if record.pending.as_ref().is_some_and(|p| p.view.id == id) {
+            None
         } else {
-            if record.pending.as_ref().is_some_and(|p| p.view.id == id) {
-                return Ok(None);
-            }
             let problems = problems(&head.bytes);
             let content = match problems.is_empty() {
                 true => String::from_utf8(head.bytes.clone()).ok(),
@@ -201,15 +199,18 @@ pub async fn read(
                 },
                 content,
             });
-            format!(
+            Some(format!(
                 "the config {id} of {} at {} is pending, with {n} problem{}",
                 control.repo,
                 head.commit,
                 if n == 1 { "" } else { "s" }
-            )
+            ))
         };
+        // Written also when nothing changed: the new generation fences every
+        // read that began before this one and ends after it (an older head
+        // never overwrites what a newer pass saw).
         if put(store, &record, generation)? {
-            return Ok(Some(line));
+            return Ok(line);
         }
     }
 }

@@ -18,7 +18,7 @@ use crate::{
     clock::Clock,
     closure,
     config::{Config, Configs, CurrentConfig, Limits, Output, Settings},
-    control,
+    control::{self, Current},
     events::{self, Event, Found as AttemptFound, StagingLogs, What},
     faults::{Faults, during, fault},
     logs,
@@ -126,7 +126,7 @@ fn put(
 impl Journal {
     /// Turns the record into the next seq with `op`; a seq still converging
     /// is superseded by it.
-    fn next(&mut self, op: Op) {
+    fn next(&mut self, op: Op, config: Current) {
         if matches!(
             self.result.status,
             Status::Converging | Status::AwaitingApproval
@@ -141,6 +141,7 @@ impl Journal {
         self.result.phases.clear();
         self.result.builds.clear();
         self.op = op;
+        self.config = config;
     }
 
     /// Past its `expires_at`, terminal, not destroyed, and its create has not
@@ -160,6 +161,13 @@ impl Journal {
         self.result.status == Status::AwaitingApproval
             && self.result.approval.as_ref().is_some_and(|a| a.id == id)
     }
+}
+
+fn no_config() -> OpError {
+    err(
+        "no_config",
+        "no config is approved yet: an approver approves the pending config (approve-config <id>)",
+    )
 }
 
 fn secs(d: Duration) -> u64 {
@@ -513,7 +521,7 @@ pub struct Ops {
     /// `serve`'s environment, never the config).
     pub approvers: Vec<String>,
     /// The approved config last read, by the generation of its record.
-    config: Mutex<Option<(u64, Arc<Config>)>>,
+    config: Mutex<Option<(u64, Current, Arc<Config>)>>,
     /// Told of each config approval: it wakes a waiting background loop.
     approved: tokio::sync::Notify,
     admitting: Admitting,
@@ -596,29 +604,35 @@ impl Ops {
     /// The approved config in effect now (`config/current`, read at each
     /// call), `None` while nothing is approved.
     pub fn current(&self) -> Result<Option<Arc<Config>>, OpError> {
+        Ok(self.approved()?.map(|(_, config)| config))
+    }
+
+    /// The same, with its record (id, commit, content).
+    fn approved(&self) -> Result<Option<(Current, Arc<Config>)>, OpError> {
         let Some((generation, current)) = control::current(&*self.store)? else {
             return Ok(None);
         };
         let mut cached = self.config.lock().unwrap();
-        if let Some((g, config)) = &*cached
+        if let Some((g, c, config)) = &*cached
             && *g == generation
         {
-            return Ok(Some(config.clone()));
+            return Ok(Some((c.clone(), config.clone())));
         }
         let config = Arc::new(current.config()?);
-        *cached = Some((generation, config.clone()));
-        Ok(Some(config))
+        *cached = Some((generation, current.clone(), config.clone()));
+        Ok(Some((current, config)))
+    }
+
+    /// The approved config in effect now with its record; refused with
+    /// `no_config` while nothing is approved.
+    fn approved_or_refused(&self) -> Result<(Current, Arc<Config>), OpError> {
+        self.approved()?.ok_or_else(no_config)
     }
 
     /// The approved config in effect now; every staging operation is
     /// refused with `no_config` while nothing is approved.
     pub fn config(&self) -> Result<Arc<Config>, OpError> {
-        self.current()?.ok_or_else(|| {
-            err(
-                "no_config",
-                "no config is approved yet: an approver approves the pending config (approve-config <id>)",
-            )
-        })
+        self.current()?.ok_or_else(no_config)
     }
 
     /// Whether `account` may run staging operations: the current config's
@@ -958,7 +972,7 @@ impl Ops {
                 format!("{name:?} is not [a-z][a-z0-9-]*, 2-29 characters"),
             ));
         }
-        let config = self.config()?;
+        let (approved, config) = self.approved_or_refused()?;
         if let Some(svc) = overrides
             .keys()
             .find(|svc| !config.services.contains_key(*svc))
@@ -1022,6 +1036,7 @@ impl Ops {
                 created: 0,
                 ready: 0,
                 untrusted: Vec::new(),
+                config: approved.clone(),
             };
             match prior {
                 Some((_, prior)) if prior.result.status != Status::Destroyed => {
@@ -1051,7 +1066,7 @@ impl Ops {
                 }
             }
             let unclaimed = unclaimed(&journal);
-            journal.next(Op::Up);
+            journal.next(Op::Up, approved.clone());
             if journal.created == 0 {
                 // a new incarnation: nothing an earlier one made is its own
                 journal.created = journal.result.seq;
@@ -1493,7 +1508,8 @@ impl Ops {
                 return Ok(handle(&journal));
             }
             let unclaimed = unclaimed(&journal);
-            journal.next(Op::Down);
+            let (approved, _) = self.approved_or_refused()?;
+            journal.next(Op::Down, approved);
             let seq = journal.result.seq;
             journal.receipts.insert(seq, id.into());
             if put(&*self.store, name, &journal, generation)? {
@@ -1670,7 +1686,9 @@ impl Ops {
             // the record is read and judged again, never destroyed by name.
             while journal.expired_at(now) {
                 journal.expired = true;
-                journal.next(Op::Down);
+                // its seq's config while nothing is approved (never once one was)
+                let config = self.approved()?.map_or(journal.config.clone(), |(c, _)| c);
+                journal.next(Op::Down, config);
                 if put(&*self.store, &name, &journal, generation)? {
                     let seq = journal.result.seq;
                     done.push(format!("{name}: expired; queued its destroy as seq {seq}"));
@@ -1881,18 +1899,13 @@ impl Converge {
     /// the top. The terminal status is written only while its seq is the
     /// latest, in the write that releases the lease.
     ///
-    /// It runs on the config current when it starts (`config/current`), to
-    /// the end of its seq: a config approved meanwhile applies to later
-    /// executions, and to a newer seq it hands off to (admitted under it).
+    /// Each seq runs on the config it was admitted under (the config current
+    /// then, recorded in the journal with its pins), to its end: a config
+    /// approved meanwhile applies to the seqs admitted after it, also when
+    /// this execution hands off to one of them.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let store = &*self.store;
         let me = self.execution.as_str();
-        let current_config = || -> anyhow::Result<Arc<Config>> {
-            let (_, current) = control::current(store)?
-                .ok_or_else(|| anyhow::anyhow!("staging {name}: no config is approved"))?;
-            Ok(Arc::new(current.config()?))
-        };
-        let mut config = current_config()?;
         let mut journal = loop {
             let Some((generation, mut journal)) = read(store, name)? else {
                 anyhow::bail!("no staging {name}");
@@ -1921,23 +1934,18 @@ impl Converge {
         let lost = || anyhow::anyhow!("staging {name}: another execution holds the lease");
         // The first seq whose log this execution has yet to end.
         let mut from = journal.lease.as_ref().map_or(launched, |l| l.seq);
-        // The seq `config` was read for.
-        let mut config_for = journal.result.seq;
         loop {
             let seq = journal.result.seq;
             supersede(store, &*self.clock, name, from, seq)?;
             from = seq;
-            if seq != config_for {
-                // A newer seq was admitted under the config current now.
-                config = current_config()?;
-                config_for = seq;
-            }
+            // The config the seq was admitted under, which its pins agree with.
+            let config = Arc::new(journal.config.config()?);
             if !self.enter(name, seq)? {
                 return Err(lost());
             }
             let run = Run {
                 c: self,
-                config: config.clone(),
+                config,
                 // A run's own directory: no build context is shared between
                 // executions or attempts, so no builder's cache of an earlier
                 // context at the same path (BuildKit keeps one per path) can

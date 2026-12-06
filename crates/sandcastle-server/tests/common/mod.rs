@@ -867,10 +867,15 @@ impl GatedStore {
         self.inner.dump()
     }
 
-    /// Every record but the receipts, which every command writes first.
+    /// Every record but the receipts, which every command writes first;
+    /// `config/current` by its value alone, since every pass that reads the
+    /// control repository writes it (its generation fences older reads).
     pub fn records(&self) -> BTreeMap<String, Versioned> {
         let mut records = self.inner.dump();
         records.retain(|key, _| !key.starts_with("receipts/"));
+        if let Some(current) = records.get_mut(sandcastle_core::control::CURRENT) {
+            current.generation = 0;
+        }
         records
     }
 

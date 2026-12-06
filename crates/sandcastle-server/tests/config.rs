@@ -431,6 +431,36 @@ async fn a_slow_pass_never_puts_back_a_superseded_config() {
     assert_eq!(approve(&h.router, &id_b).await.ok()["id"], id_b.as_str());
 }
 
+/// With A superseded by B, a slow read of the head briefly back at A is
+/// fenced by a newer pass that sees B again and changes nothing: B stays
+/// pending and A stays stale.
+#[tokio::test]
+async fn a_newer_pass_that_changes_nothing_still_fences_a_slow_one() {
+    let h = Harness::new();
+    let a = changed("stagings: 3", "stagings: 2");
+    let b = changed("stagings: 3", "stagings: 1");
+    push_config(&h.github, &h.settings, &a);
+    pass(&h.ops).await;
+    push_config(&h.github, &h.settings, &b);
+    pass(&h.ops).await;
+    push_config(&h.github, &h.settings, &a);
+    let release = h.github.gates.hold("file", CONTROL_REPO);
+    let slow = tokio::spawn({
+        let ops = Arc::new(h.new_ops());
+        async move { pass(&ops).await }
+    });
+    h.github.gates.entered.notified().await;
+    push_config(&h.github, &h.settings, &b);
+    pass(&h.new_ops()).await;
+    release.send(()).unwrap();
+    slow.await.unwrap();
+    let id_b = config_id(b.as_bytes());
+    assert_eq!(configs(&h.router).await["pending"]["id"], id_b.as_str());
+    let id_a = config_id(a.as_bytes());
+    approve(&h.router, &id_a).await.error(409, "stale_config");
+    assert_eq!(approve(&h.router, &id_b).await.ok()["id"], id_b.as_str());
+}
+
 /// A malformed file is pending under the first 16 hex digits of the SHA-256
 /// of its bytes, with the schema's diagnostic in the view and in the
 /// approval's refusal (`config_problems`); the current config stays in
@@ -620,8 +650,9 @@ async fn an_execution_runs_on_the_config_it_read_and_bundles_destroy_after_a_cha
 }
 
 /// An execution held on config A hands off to a newer seq admitted under
-/// B, which names a service only B has: that seq runs on B, builds the new
-/// service and is `ready`.
+/// B, which names a service only B has; C, without that service, is
+/// approved before the handoff: the seq still runs on B, the config its
+/// pins were resolved against, builds the new service and is `ready`.
 #[tokio::test]
 async fn a_newer_seq_runs_on_the_config_it_was_admitted_under() {
     let h = Harness::new();
@@ -641,6 +672,10 @@ async fn a_newer_seq_runs_on_the_config_it_was_admitted_under() {
     approve(&h.router, &config_id(b.as_bytes())).await.ok();
     let update = create(&h.router, &TOKEN, "demo", json!({"api": "main"})).await;
     assert_eq!(update.ok()["seq"], 2);
+    let c = changed("stagings: 3", "stagings: 2");
+    push_config(&h.github, &h.settings, &c);
+    pass(&h.ops).await;
+    approve(&h.router, &config_id(c.as_bytes())).await.ok();
     release.send(()).unwrap();
     let result = run.await.unwrap().unwrap();
     assert_eq!(

@@ -94,12 +94,15 @@ branch: bytes that differ from the current config's become the pending
 config (one with the same id stays as it is), bytes equal to them withdraw
 a pending config. The pass reads the record before it reads the file and
 writes conditionally on that generation, so a slower read never overwrites
-what a newer one wrote (it reads the file again). A read GitHub has not
+what a newer one wrote (it reads the file again); it writes after every read
+that succeeds, changed or not, so a newer pass fences the older reads. A read GitHub has not
 answered within 30 s on the clock has failed: it changes nothing, and the
 rest of the pass goes on. `approve-config` checks the pending config and
 promotes it in one write, conditional on the generation it read.
-An execution reads the config current when it starts and runs its seq to
-its end on it; a newer seq it hands off to reads the config current then.
+A seq's journal records the config current at its admission, against
+which its pins were resolved; every execution of the seq runs on that
+config to its end, also when an execution hands off to it from an older
+seq after another config was approved.
 
 ## The gate
 

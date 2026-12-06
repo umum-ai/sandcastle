@@ -323,6 +323,10 @@ pub struct Journal {
     /// components with their roles, in its order (the pending manifest),
     /// whose trust records an approval writes.
     pub untrusted: Vec<Untrusted>,
+    /// The approved config the current seq was admitted under: its pins were
+    /// resolved against it, and every execution of the seq runs on it, also
+    /// after another config is approved.
+    pub config: crate::control::Current,
 }
 
 /// An untrusted component of a seq: its digest and its role (`stack`,

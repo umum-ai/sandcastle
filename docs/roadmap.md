@@ -288,9 +288,15 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   and the ids once pending share the one record `config/current` with the
   approved config, so an approval's check and promotion, and a pass's
   write, are each one conditional write (a pass writes only at the
-  generation it read before the file, so a slower read never wins); the
-  control read times out after 30 s on the clock (`READ_DEADLINE`); a newer
-  seq an execution hands off to runs on the config current then;
+  generation it read before the file, so a slower read never wins, and
+  writes after every successful read, changed or not, so that even a pass
+  that changes nothing fences the reads older than it); the
+  control read times out after 30 s on the clock (`READ_DEADLINE`); the
+  journal records the approved config each seq was admitted under, and
+  every execution of the seq (a first start, a restart, a handoff to it)
+  runs on that config, which its pins were resolved against (the PRD's
+  "the config it started on" read as the config current at the seq's
+  admission, so pins and service definitions never come from two configs);
   `no_config` is 409, and while nothing is approved any live token of the
   instance passes the staging routes' bearer check, to be refused
   `no_config`; `get`, `list`, `wait` and `logs` count as staging operations

@@ -544,9 +544,9 @@ first reads the file at the head of the control repository's default branch:
 bytes that differ from the current config's are the pending config, with its
 problems; bytes equal to them withdraw a pending config. `GET /v1/config` and
 `sandcastle config` show both; `approve-config <id>` by an approver makes the
-pending config current, and every call, command, pass and execution started
-from then on reads it, with no restart (an execution running finishes on the
-config it started on). While nothing is approved, staging operations are
+pending config current, and every call, command, pass and seq admitted
+from then on reads it, with no restart (each seq runs to its end on the
+config it was admitted under). While nothing is approved, staging operations are
 refused (`no_config`).
 
 `repos` binds every repository Sandcastle reads: the stack's, each
