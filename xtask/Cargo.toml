@@ -9,3 +9,6 @@ publish.workspace = true
 [dependencies]
 libc = "0.2"
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

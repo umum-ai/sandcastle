@@ -170,38 +170,45 @@ enum Capture {
     Both,
 }
 
+/// The number of the next name [`capture_file`] tries.
+static CAPTURES: AtomicUsize = AtomicUsize::new(0);
+
+/// A new file in `dir` for a child's output, unlinked at once: never one an earlier process of the
+/// same pid left (its name is skipped, its bytes untouched), read through its handle, and nothing
+/// of it outlives the run.
+fn capture_file(dir: &std::path::Path) -> io::Result<File> {
+    loop {
+        let path = dir.join(format!(
+            "xtask-{}-{}",
+            std::process::id(),
+            CAPTURES.fetch_add(1, SeqCst)
+        ));
+        let opened = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path);
+        match opened {
+            Ok(out) => {
+                fs::remove_file(&path)?;
+                return Ok(out);
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// Runs `cmd` under `deadline`; captured output goes to a temp file, so a chatty child never blocks.
-/// The file is new (never one an earlier process of the same pid left) and unlinked at once: it
-/// is read through its handle, and nothing of it outlives the run.
 fn run(
     cmd: &mut Command,
     capture: Capture,
     deadline: Duration,
     clock: &dyn Clock,
 ) -> io::Result<(Outcome, String)> {
-    static N: AtomicUsize = AtomicUsize::new(0);
     let mut file = None;
     if capture != Capture::None {
-        let out = loop {
-            let path = std::env::temp_dir().join(format!(
-                "xtask-{}-{}",
-                std::process::id(),
-                N.fetch_add(1, SeqCst)
-            ));
-            let opened = File::options()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .open(&path);
-            match opened {
-                Ok(out) => {
-                    fs::remove_file(&path)?;
-                    break out;
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        };
+        let out = capture_file(&std::env::temp_dir())?;
         if capture == Capture::Both {
             cmd.stderr(out.try_clone()?);
         }
@@ -580,34 +587,35 @@ mod tests {
     }
 
     #[test]
-    fn captured_output_is_the_childs_own_and_no_file_of_it_remains() {
-        // the clock never reaches the deadline: the child's end decides
-        let clock = FakeClock(Cell::new(s(0)));
-        let shell = |script: &str| {
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", script]);
-            cmd
-        };
-        let both = run(
-            &mut shell("echo out; echo err >&2"),
-            Capture::Both,
-            s(60),
-            &clock,
-        );
-        assert_eq!(both.unwrap(), (Outcome::Passed, "out\nerr\n".into()));
-        let stdout = run(
-            &mut shell("echo out; exit 3"),
-            Capture::Stdout,
-            s(60),
-            &clock,
-        );
-        assert_eq!(stdout.unwrap(), (Outcome::Failed, "out\n".into()));
-        let mine = format!("xtask-{}-", std::process::id());
-        let left = fs::read_dir(std::env::temp_dir()).unwrap().filter(|e| {
-            let name = e.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with(&mine)
-        });
-        assert_eq!(left.count(), 0);
+    fn a_capture_file_is_new_and_leaves_what_an_earlier_process_left() {
+        use std::io::{Read, Seek, Write};
+        let dir = tempfile::tempdir().unwrap();
+        // an earlier process of this pid left files under the next names this one would take
+        let next = CAPTURES.load(SeqCst);
+        let seeded: Vec<_> = (next..next + 3)
+            .map(|n| {
+                let name = format!("xtask-{}-{n}", std::process::id());
+                fs::write(dir.path().join(&name), format!("seeded {n}")).unwrap();
+                name
+            })
+            .collect();
+        let mut file = capture_file(dir.path()).unwrap();
+        file.write_all(b"mine").unwrap();
+        file.seek(io::SeekFrom::Start(0)).unwrap();
+        let mut out = String::new();
+        file.read_to_string(&mut out).unwrap();
+        assert_eq!(out, "mine");
+        // the seeded files are as they were, and the capture left no file of its own
+        let mut left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, seeded);
+        for (n, name) in (next..).zip(&seeded) {
+            let text = fs::read_to_string(dir.path().join(name)).unwrap();
+            assert_eq!(text, format!("seeded {n}"));
+        }
     }
 
     #[test]
