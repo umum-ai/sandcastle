@@ -24,7 +24,7 @@ stagings.
 | [`docs/PRD.md`](../PRD.md) | what the product must be | a requirement is in question |
 | [`docs/roadmap.md`](../roadmap.md) | the milestones done and ahead, the owner's decisions, the agents' choices, what still holds | planning, or a choice is in question |
 | [`docs/architecture.md`](../architecture.md) | the parts (crates, scripts, the demo), which depends on which, the path of a request, the reconciler, the gate | a change crosses parts, or you need to know where something lives |
-| [`docs/trust.md`](../trust.md) | components, local module closures, digests, what fails at `trust`, service modules, trust records, waiting for approval, approvals and approvers | a change touches the stack's or a module's code, trust or approvals |
+| [`docs/trust.md`](../trust.md) | components, local module closures, remote modules, digests, what fails at `trust`, service modules, trust records, waiting for approval, approvals and approvers | a change touches the stack's or a module's code, trust or approvals |
 | [`docs/builds.md`](../builds.md) | incarnations, build keys and claims, asset bundles in the registry | a change touches builds or assets |
 | [`docs/bundles.md`](../bundles.md) | what a bundle holds, its layout and materialising, running destroy, expiry and replay from it | a change touches applies, destroy or replay |
 | [`docs/removal.md`](../removal.md) | the sweeper, holds and marks, removing images and assets, removal with the staging | a change touches what a reconciler pass removes |
@@ -58,8 +58,10 @@ stagings.
 - **bundle**: exactly what one apply ran, stored as
   `bundles/<incarnation>/<digest>` before it runs; destroy, expiry and replay
   run from it ([bundles](../bundles.md)).
-- **closure** (local module closure): a component's entry directory and every
-  directory its local `module` calls reach, transitively
+- **closure** (module closure): a component's entry directory and every
+  directory its `module` calls reach, transitively: local calls, and remote
+  modules (a GitHub git source of a repository in the config's `repos`,
+  pinned to a full commit SHA) with the calls inside them
   ([trust](../trust.md#the-stacks-component)).
 - **component**: a unit of infrastructure code that is trusted as a whole: the
   stack (role `stack`) or a service's module (role `service`), with its
