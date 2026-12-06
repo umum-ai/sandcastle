@@ -43,8 +43,10 @@ fn harness() -> Harness {
 }
 
 /// The stack commit `infra-<seed>` on `main`: the root module (naming the
-/// commit), an executable hook with bytes outside ASCII and a module beside
-/// the root.
+/// commit), an executable hook with bytes outside ASCII, a module beside
+/// the root that it calls, and a file outside the stack's closure.
+const CALL: &str = "module \"svc\" { source = \"../modules/svc\" }\n";
+
 fn stack(h: &Harness, seed: &str) -> String {
     let sha = sha(&format!("infra-{seed}"));
     let tree = Tree::from([
@@ -56,7 +58,9 @@ fn stack(h: &Harness, seed: &str) -> String {
             "stack/hook.sh".into(),
             ("#!/bin/sh\n\0\u{ff}é\n".into(), true),
         ),
+        ("stack/modules.tf".into(), (CALL.into(), false)),
         ("modules/svc/main.tf".into(), ("# svc\n".into(), false)),
+        ("README.md".into(), ("outside the closure\n".into(), false)),
     ]);
     h.github.set_commit("demo/infra", "main", &sha, tree);
     h.trust_stack(&sha);
@@ -132,7 +136,8 @@ async fn an_apply_writes_its_bundle_before_it_runs_and_the_journal_and_events_na
     let result = result.unwrap();
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
 
-    // what the apply ran, whole
+    // what the apply ran, whole: the files of the stack's closure, and
+    // nothing else of its repository
     let stored = bundle(&h, "demo-1", &digest);
     assert_eq!(stored.digest(), digest);
     let files: Vec<(&str, bool, &[u8])> = stored
@@ -147,6 +152,7 @@ async fn an_apply_writes_its_bundle_before_it_runs_and_the_journal_and_events_na
             ("modules/svc/main.tf", false, &b"# svc\n"[..]),
             ("stack/hook.sh", true, "#!/bin/sh\n\0\u{ff}é\n".as_bytes()),
             ("stack/main.tf", false, module.as_bytes()),
+            ("stack/modules.tf", false, CALL.as_bytes()),
         ]
     );
     assert_eq!(stored.path, "stack");
@@ -167,6 +173,10 @@ async fn an_apply_writes_its_bundle_before_it_runs_and_the_journal_and_events_na
     assert_eq!(applied.request.binary, A);
     assert_eq!(applied.request.inputs, stored.inputs);
     assert_eq!(applied.request.env, stored.env);
+    assert_eq!(
+        applied.modules["../modules/svc"],
+        [("main.tf".to_owned(), b"# svc\n".to_vec())].into()
+    );
 
     let j = journal(&h, "demo");
     assert_eq!(j["bundles"], json!([digest]));

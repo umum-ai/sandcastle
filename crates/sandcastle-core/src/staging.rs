@@ -118,18 +118,49 @@ pub struct Approval {
 }
 
 /// An untrusted component: the repository and entry directory of its
-/// content, and a link to that content at its commit on the configured
+/// content, and each directory of its closure (the entry directory
+/// included, sorted) with a link to it at its commit on the configured
 /// GitHub web address (`<web>/<owner>/<repo>/tree/<sha>/<path>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Component {
     pub repo: String,
     pub path: String,
+    pub directories: Vec<Directory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Directory {
+    pub path: String,
     pub diff_url: String,
 }
 
 impl Component {
-    /// The component of the directory `path` of `repo` (`owner/name`) at the
-    /// commit `sha`, linked on GitHub's web (`github.web`, else `github.url`).
+    /// The component of the entry directory `path` of `repo` (`owner/name`)
+    /// at the commit `sha` whose closure is `directories`, each linked on
+    /// GitHub's web (`github.web`, else `github.url`).
+    pub fn at(
+        github: &crate::config::GitHub,
+        repo: &str,
+        sha: &str,
+        path: &str,
+        directories: &[String],
+    ) -> Self {
+        let mut directories: Vec<_> = directories
+            .iter()
+            .map(|d| Directory::at(github, repo, sha, d))
+            .collect();
+        directories.sort_by(|a, b| a.path.cmp(&b.path));
+        Self {
+            repo: repo.to_owned(),
+            path: path.trim_matches('/').to_owned(),
+            directories,
+        }
+    }
+}
+
+impl Directory {
+    /// The directory `path` of `repo` at the commit `sha`, linked on
+    /// GitHub's web (`github.web`, else `github.url`).
     pub fn at(github: &crate::config::GitHub, repo: &str, sha: &str, path: &str) -> Self {
         let web = github.web.as_deref().unwrap_or(&github.url);
         let path = path.trim_matches('/');
@@ -142,7 +173,6 @@ impl Component {
             .map(|s| format!("/{}", encode_segment(s)))
             .collect();
         Self {
-            repo: repo.to_owned(),
             path: path.to_owned(),
             diff_url: format!("{}/{repo}/tree/{sha}{segments}", web.trim_end_matches('/')),
         }

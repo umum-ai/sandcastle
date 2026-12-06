@@ -1190,10 +1190,10 @@ mod tests {
             web: Some("http://gh/".into()),
             client_id: None,
         };
-        let component =
-            sandcastle_core::staging::Component::at(&github, "demo/infra", &main, "stack/");
-        assert_eq!(component.path, "stack");
-        let url = component.diff_url.strip_prefix("http://gh").unwrap();
+        let directory =
+            sandcastle_core::staging::Directory::at(&github, "demo/infra", &main, "stack/");
+        assert_eq!(directory.path, "stack");
+        let url = directory.diff_url.strip_prefix("http://gh").unwrap();
         let (status, page) = get(url).await;
         let page = String::from_utf8(page).unwrap();
         assert_eq!(status, StatusCode::OK, "{page}");
@@ -1217,7 +1217,7 @@ mod tests {
         let sha = repos.resolve("o/r", "main").unwrap();
         let app = router(repos);
         let page_of = |path: &'static str| {
-            let url = sandcastle_core::staging::Component::at(&github, "o/r", &sha, path).diff_url;
+            let url = sandcastle_core::staging::Directory::at(&github, "o/r", &sha, path).diff_url;
             let app = app.clone();
             async move {
                 let (status, page) = get_from(app, url.strip_prefix("http://gh").unwrap()).await;

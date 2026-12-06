@@ -16,6 +16,7 @@ use crate::{
     builds::{self, Entry},
     bundles::{self, Bundle, IacBinary},
     clock::Clock,
+    closure,
     config::{Config, Output},
     events::{self, Event, Found as AttemptFound, StagingLogs, What},
     faults::{Faults, during, fault},
@@ -2084,12 +2085,10 @@ impl Run<'_> {
         let built = if replay {
             None
         } else {
-            if let Some(waiting) = self.untrusted().await? {
-                return Err(Stop::Waiting(waiting));
-            }
+            let files = self.trusted().await?;
             let built = self.step("build", None, self.build()).await?;
             self.check()?;
-            Some(built)
+            Some((built, files))
         };
         let output = self.step("apply", None, self.apply(built)).await?;
         self.check()?;
@@ -2104,31 +2103,41 @@ impl Run<'_> {
     }
 
     /// The trust check (PRD §7.3 step 2) of a create or update: the stack
-    /// fetched at its recorded SHA into this run's `stack` directory (the
-    /// bundle is made from it), the digest of its entry directory looked up
-    /// in the trust records. `None` when it is trusted; else what the seq
-    /// waits on. A fetch that fails fails the run at the step `trust`.
-    async fn untrusted(&self) -> Result<Option<Waiting>, Stop> {
+    /// fetched at its recorded SHA into this run's `stack` directory, its
+    /// entry directory's local module closure read there and its digest
+    /// looked up in the trust records. The closure's files when it is
+    /// trusted (the bundle is made of them, and of nothing else of the
+    /// repository); else `Stop::Waiting` with what the seq waits on. A fetch
+    /// that fails, or a closure that cannot be approved, fails the run at
+    /// the step `trust`.
+    async fn trusted(&self) -> Result<Vec<bundles::File>, Stop> {
         let stack = &self.journal.stack;
         let root = self.work.join("stack");
-        let digest = async {
+        let closure = async {
             self.fetch(&stack.repo, &stack.sha, &root).await?;
-            trust::digest(trust::STACK, &root.join(&stack.path))
+            closure::of(&root, &stack.path)
         };
-        let digest = digest
+        let closure = closure
             .await
             .map_err(|e| Stop::Failed(self.failure("trust", &e)))?;
+        let digest = trust::digest(trust::STACK, &closure);
         if trust::trusted(&*self.c.store, &digest).map_err(Stop::Store)? {
-            return Ok(None);
+            return Ok(closure.files);
         }
         let github = &self.c.config.github;
-        let component = Component::at(github, &stack.repo, &stack.sha, &stack.path);
+        let component = Component::at(
+            github,
+            &stack.repo,
+            &stack.sha,
+            &stack.path,
+            &closure.directories,
+        );
         let untrusted = vec![digest];
         let approval = Approval {
             id: trust::manifest_id(&untrusted),
             components: vec![component],
         };
-        Ok(Some(Waiting {
+        Err(Stop::Waiting(Waiting {
             approval,
             untrusted,
         }))
@@ -2557,10 +2566,10 @@ impl Run<'_> {
         iac.map_or("tofu", |i| i.binary.as_str()).to_owned()
     }
 
-    /// The bundle of a new apply (PRD §9.4): the stack as the trust check
-    /// fetched it into `root`, the inputs, the config's IaC environment and
-    /// executable with the version it reports.
-    async fn bundle(&self, built: Built, root: &Path) -> anyhow::Result<Bundle> {
+    /// The bundle of a new apply (PRD §9.4): the files of the stack's
+    /// closure as the trust check read them, the inputs, the config's IaC
+    /// environment and executable with the version it reports.
+    async fn bundle(&self, built: Built, files: Vec<bundles::File>) -> anyhow::Result<Bundle> {
         let journal = &self.journal;
         let stack = &journal.stack;
         let binary = self.configured_binary();
@@ -2578,13 +2587,13 @@ impl Run<'_> {
             refs,
         };
         let env = self.c.config.env.clone();
-        Bundle::of(
-            root,
-            &stack.path,
+        Ok(Bundle {
+            files,
+            path: stack.path.clone(),
             inputs,
             env,
-            IacBinary { binary, version },
-        )
+            iac: IacBinary { binary, version },
+        })
     }
 
     /// The executable `bundle` names, once it reports the bundle's version:
@@ -2641,12 +2650,14 @@ impl Run<'_> {
     /// fails: the bundle of what was `built` (written to the Store first), or
     /// with none the pending bundle a dead execution of this seq left, which
     /// needs nothing from GitHub.
-    async fn apply(&self, built: Option<Built>) -> anyhow::Result<StackOutput> {
+    async fn apply(
+        &self,
+        built: Option<(Built, Vec<bundles::File>)>,
+    ) -> anyhow::Result<StackOutput> {
         let (store, name) = (&*self.c.store, self.name());
-        let root = self.work.join("stack");
         let (digest, bundle, replay) = match built {
-            Some(built) => {
-                let bundle = self.bundle(built, &root).await?;
+            Some((built, files)) => {
+                let bundle = self.bundle(built, files).await?;
                 let (digest, inc) = (bundle.digest(), self.inc());
                 let (record, me) = (sweep::bundle_key(&inc, &digest), self.me());
                 // Held before the journal names it. One absent, or taken by

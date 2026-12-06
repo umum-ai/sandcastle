@@ -21,6 +21,7 @@ use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
 use sandcastle_core::{
     clock::{Clock, ManualClock},
+    closure::{self, Closure},
     config::{Config, Output},
     faults::Faults,
     ops::{Converge, Ops},
@@ -200,11 +201,30 @@ pub type Tree = BTreeMap<String, (String, bool)>;
 impl FakeGitHub {
     /// Points `branch` at the commit `sha`, whose tree is the demo's for that
     /// branch: in the stack repository the root module under `stack/`
-    /// (naming the commit); in a service's, a Dockerfile, the greeting
-    /// `<service> from <branch>` and an executable migration script.
+    /// (naming the commit), which calls the module `modules/web` beside
+    /// it, and a README outside the stack's closure; in a service's, a
+    /// Dockerfile, the greeting `<service> from <branch>` and an executable
+    /// migration script.
     pub fn set_branch(&self, repo: &str, branch: &str, sha: &str) {
         let tree = if repo.ends_with("/infra") {
-            Tree::from([("stack/main.tf".into(), (format!("# {repo}@{sha}"), false))])
+            Tree::from([
+                ("stack/main.tf".into(), (format!("# {repo}@{sha}"), false)),
+                (
+                    "stack/modules.tf".into(),
+                    (
+                        "module \"web\" {\n  source = \"../modules/web\"\n}\n".into(),
+                        false,
+                    ),
+                ),
+                (
+                    "modules/web/main.tf".into(),
+                    ("# the web module\n".into(), false),
+                ),
+                (
+                    "README.md".into(),
+                    (format!("{repo} from {branch}\n"), false),
+                ),
+            ])
         } else {
             let svc = repo.rsplit('/').next().unwrap();
             Tree::from([
@@ -310,28 +330,36 @@ impl FakeGitHub {
     }
 }
 
-/// The digest of the stack component (`stack/`) of the commit `sha`, as
-/// the trust check computes it from the fetched tree.
-pub fn stack_digest(github: &FakeGitHub, sha: &str) -> String {
+/// The local module closure of the stack (`stack/`) of the commit `sha`, as
+/// the trust check reads it from the fetched tree.
+pub fn stack_closure(github: &FakeGitHub, sha: &str) -> Closure {
     let dir = tempfile::tempdir().unwrap();
     for (path, (contents, _)) in github.tree(sha) {
         let file = dir.path().join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, contents).unwrap();
     }
-    trust::digest(trust::STACK, &dir.path().join("stack")).unwrap()
+    closure::of(dir.path(), "stack").unwrap()
+}
+
+/// The digest of the stack component of the commit `sha`, as the trust
+/// check computes it.
+pub fn stack_digest(github: &FakeGitHub, sha: &str) -> String {
+    trust::digest(trust::STACK, &stack_closure(github, sha))
 }
 
 /// Writes the trust record of the stack content of `demo/infra` at `sha`.
 pub fn trust_stack(store: &dyn Store, github: &FakeGitHub, config: &Config, sha: &str) {
+    let closure = stack_closure(github, sha);
+    let directories = &closure.directories;
     let trust = Trust {
         role: trust::STACK.into(),
-        component: Component::at(&config.github, "demo/infra", sha, "stack"),
+        component: Component::at(&config.github, "demo/infra", sha, "stack", directories),
         approval: "harness".into(),
         by: "harness".into(),
         at: "2027-01-15T08:00:00Z".into(),
     };
-    trust::record(store, &stack_digest(github, sha), &trust).unwrap();
+    trust::record(store, &trust::digest(trust::STACK, &closure), &trust).unwrap();
 }
 
 /// The query parameters of `url`.
@@ -963,6 +991,38 @@ fn export(from: &Path, to: &Path, args: &BTreeMap<String, String>) -> anyhow::Re
         std::fs::write(file, text)?;
     }
     Ok(())
+}
+
+/// The quoted strings assigned to `key` in `text` (`key = "…"` in HCL,
+/// `"key": "…"` in JSON): a double's reading of a module's sources, not a
+/// parser.
+pub fn quoted_after(text: &str, key: &str) -> Vec<String> {
+    text.match_indices(key)
+        .filter_map(|(at, _)| {
+            let rest = text[at + key.len()..].trim_start_matches('"').trim_start();
+            let rest = rest
+                .strip_prefix(['=', ':'])?
+                .trim_start()
+                .strip_prefix('"')?;
+            Some(rest.split('"').next()?.to_owned())
+        })
+        .collect()
+}
+
+/// `path` with its `.` segments dropped and each `..` taking the segment
+/// before it, where there is one.
+pub fn lexical(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." if out.last().is_some_and(|l| *l != "..") => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    out.join("/")
 }
 
 /// Every file under `dir` (which must be a directory), by its path
@@ -1791,6 +1851,10 @@ pub struct Applied {
     pub request: ApplyRequest,
     pub module: String,
     pub files: BTreeMap<String, (Vec<u8>, bool)>,
+    /// The files of each local module the stack calls, transitively, as
+    /// `tofu init` loads them: by the module's directory relative to the
+    /// root module's (`../modules/web`), each file by its path in it.
+    pub modules: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
     /// The files of each `assets{svc}` directory, as the run found them.
     pub assets: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
 }
@@ -1895,9 +1959,49 @@ impl FakeIac {
         let mut files = BTreeMap::new();
         for entry in std::fs::read_dir(&request.dir)? {
             let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                continue;
+            }
             let exec = entry.metadata()?.permissions().mode() & 0o111 != 0;
             let name = entry.file_name().into_string().unwrap();
             files.insert(name, (std::fs::read(entry.path())?, exec));
+        }
+        // `tofu init` loads each module a local source names, relative to
+        // the calling module's directory; one not there fails it.
+        let mut modules = BTreeMap::new();
+        let mut todo = vec![String::new()];
+        while let Some(dir) = todo.pop() {
+            let found = self::files(&request.dir.join(&dir)).map_err(|e| {
+                tool_failed(
+                    "tofu init failed",
+                    format!("Error: Unreadable module directory\n\nThe directory {dir} does not exist or cannot be read: {e}\n"),
+                )
+            })?;
+            for (name, text) in &found {
+                let configuration = [".tf", ".tofu", ".tf.json", ".tofu.json"];
+                if name.contains('/') || !configuration.iter().any(|e| name.ends_with(e)) {
+                    continue;
+                }
+                // tofu skips a `.tf` (`.tf.json`) beside a `.tofu` (`.tofu.json`)
+                let tofu = name.replace(".tf.json", ".tofu.json");
+                let tofu = tofu
+                    .strip_suffix(".tf")
+                    .map_or(tofu.clone(), |s| format!("{s}.tofu"));
+                if tofu != *name && found.contains_key(&tofu) {
+                    continue;
+                }
+                for source in quoted_after(&String::from_utf8_lossy(text), "source") {
+                    if source.starts_with("./") || source.starts_with("../") {
+                        let called = lexical(&format!("{dir}/{source}"));
+                        if !modules.contains_key(&called) && !todo.contains(&called) {
+                            todo.push(called);
+                        }
+                    }
+                }
+            }
+            if !dir.is_empty() {
+                modules.insert(dir, found);
+            }
         }
         // The stack reads each asset directory (an asset service's files are
         // uploaded into its container): one that is not there fails the run.
@@ -1911,8 +2015,33 @@ impl FakeIac {
             request: request.clone(),
             module: std::fs::read_to_string(request.dir.join("main.tf"))?,
             files,
+            modules,
             assets,
         })
+    }
+
+    /// Each file the root module reads with `file("<path>")`, relative to
+    /// the directory tofu runs in (the request's), as tofu evaluates it:
+    /// one that is not there fails the run.
+    fn reads(applied: &Applied) -> anyhow::Result<()> {
+        for (name, (text, _)) in &applied.files {
+            let text = String::from_utf8_lossy(text);
+            for path in text
+                .split("file(\"")
+                .skip(1)
+                .filter_map(|t| t.split('"').next())
+            {
+                if !applied.request.dir.join(path).is_file() {
+                    return Err(tool_failed(
+                        "tofu apply failed",
+                        format!(
+                            "Error: Invalid function argument\n\n  on {name}:\n\nInvalid value for \"path\" parameter: no file exists at \"{path}\"; this function works only with files that are distributed as part of the configuration source code, so if this file will be created by a resource in this configuration you must instead obtain this result from an attribute of that resource.\n"
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Starts the executable `binary`, as a launcher does: recorded, and an
@@ -1976,6 +2105,7 @@ impl FakeIac {
         let saw = Self::saw(request)?;
         self.applies.lock().unwrap().push(saw.clone());
         self.init(&saw)?;
+        Self::reads(&saw)?;
         self.acquire(&request.inputs.name, holder)?;
         let applied = self.locked_apply(request).await;
         self.unlock(&request.inputs.name);

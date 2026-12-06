@@ -23,7 +23,8 @@ pub fn bundle_key(inc: &str, digest: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bundle {
-    /// The stack repository's files exactly as applied, sorted by path.
+    /// The files of the stack's closure exactly as applied, at their paths
+    /// in the stack repository, sorted by path: nothing else of it.
     pub files: Vec<File>,
     /// The root module's directory among `files`.
     pub path: String,
@@ -52,25 +53,6 @@ pub struct IacBinary {
 }
 
 impl Bundle {
-    /// The bundle of the files under `root` (regular files only).
-    pub fn of(
-        root: &Path,
-        path: &str,
-        inputs: StackInputs,
-        env: BTreeMap<String, String>,
-        iac: IacBinary,
-    ) -> anyhow::Result<Self> {
-        let mut files = Vec::new();
-        walk(root, "", &mut files)?;
-        Ok(Self {
-            files,
-            path: path.into(),
-            inputs,
-            env,
-            iac,
-        })
-    }
-
     fn serialized(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("a bundle serializes")
     }
@@ -221,14 +203,12 @@ mod tests {
         };
         let module = bundle.materialise(&dir.join("out")).unwrap();
         assert_eq!(module, dir.join("out/stack"));
-        let again = Bundle::of(
-            &dir.join("out"),
-            "stack",
-            bundle.inputs.clone(),
-            bundle.env.clone(),
-            bundle.iac.clone(),
-        )
-        .unwrap();
+        let mut files = Vec::new();
+        walk(&dir.join("out"), "", &mut files).unwrap();
+        let again = Bundle {
+            files,
+            ..bundle.clone()
+        };
         assert_eq!(again, bundle);
         let json: Bundle = serde_json::from_slice(&bundle.serialized()).unwrap();
         assert_eq!(json.digest(), bundle.digest());

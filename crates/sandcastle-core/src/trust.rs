@@ -3,13 +3,12 @@
 //! `trust/<digest>` of its digest exists. A record is written by an
 //! approval and never removed (no sweep, removal or expiry reaches it).
 
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
     bundles::hex,
+    closure::Closure,
     staging::Component,
     store::{Store, StoreError},
 };
@@ -23,19 +22,18 @@ pub fn trust_key(digest: &str) -> String {
     format!("{TRUST}{digest}")
 }
 
-/// The digest of the component of `role` whose files are those under `dir`
-/// (regular files only, as a bundle keeps them): SHA-256 over the role and
-/// each file's path relative to `dir` and contents, 64 lowercase hex.
-/// Nothing outside `dir` counts.
-pub fn digest(role: &str, dir: &Path) -> anyhow::Result<String> {
-    let mut files = Vec::new();
-    crate::bundles::walk(dir, "", &mut files)?;
-    let files: Vec<_> = files
+/// The digest of the component of `role` with the closure `closure`:
+/// SHA-256 over the role, each file's path in the repository and contents,
+/// and the edges (calling directory, source as written, directory
+/// reached), 64 lowercase hex. Nothing else of the repository counts.
+pub fn digest(role: &str, closure: &Closure) -> String {
+    let files: Vec<_> = closure
+        .files
         .iter()
         .map(|f| (f.path.as_str(), hex::encode(&f.bytes)))
         .collect();
-    let content = serde_json::json!({"role": role, "files": files});
-    Ok(hex::encode(&Sha256::digest(content.to_string())))
+    let content = serde_json::json!({"role": role, "files": files, "edges": closure.edges});
+    hex::encode(&Sha256::digest(content.to_string()))
 }
 
 /// The id of a pending manifest, the untrusted components of a seq by
@@ -72,6 +70,8 @@ pub fn record(store: &dyn Store, digest: &str, trust: &Trust) -> Result<(), Stor
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     fn write(dir: &Path, files: &[(&str, &str)]) {
@@ -82,37 +82,52 @@ mod tests {
         }
     }
 
-    /// The digest covers each file's contents and path inside the
-    /// directory, the lock file included, and the role; a file outside the
-    /// directory does not count.
+    /// The digest covers each file's contents and path in the closure, the
+    /// lock file included, the edges and the role; a file outside the
+    /// closure does not count.
     #[test]
-    fn a_components_digest_covers_its_directorys_files_and_its_role() {
+    fn a_components_digest_covers_its_closures_files_edges_and_role() {
+        let main = [
+            ("stack/main.tf", "module \"m\" { source = \"../m\" }"),
+            ("stack/.terraform.lock.hcl", "lock 1"),
+            ("m/main.tf", "# m"),
+            ("README.md", "hello"),
+        ];
         let of = |files: &[(&str, &str)]| {
             let root = tempfile::tempdir().unwrap();
             write(root.path(), files);
-            digest(STACK, &root.path().join("stack")).unwrap()
+            let closure = crate::closure::of(root.path(), "stack").unwrap();
+            (digest(STACK, &closure), digest("module", &closure))
         };
-        let main = [
-            ("stack/main.tf", "resource {}"),
-            ("stack/.terraform.lock.hcl", "lock 1"),
-            ("README.md", "hello"),
-        ];
-        let base = of(&main);
-        assert_eq!(base, of(&main));
+        let base = of(&main).0;
+        assert_eq!(base, of(&main).0);
+        assert_ne!(base, of(&main).1);
         let changed = |i: usize, file: (&'static str, &'static str)| {
-            let mut files = main;
+            let mut files = main.to_vec();
             files[i] = file;
-            of(&files)
+            of(&files).0
         };
-        assert_ne!(base, changed(0, ("stack/main.tf", "resource {} # x")));
-        assert_ne!(base, changed(0, ("stack/other.tf", "resource {}")));
+        assert_ne!(
+            base,
+            changed(
+                0,
+                ("stack/main.tf", "module \"m\" { source = \"../m\" } # x")
+            )
+        );
         assert_ne!(base, changed(1, ("stack/.terraform.lock.hcl", "lock 2")));
-        assert_eq!(base, changed(2, ("README.md", "changed")));
-        assert_eq!(base, changed(2, ("other/main.tf", "resource {}")));
+        assert_ne!(base, changed(2, ("m/main.tf", "# m changed")));
+        assert_ne!(base, changed(2, ("m/other.tf", "# m")));
+        assert_eq!(base, changed(3, ("README.md", "changed")));
+        assert_eq!(base, changed(3, ("other/main.tf", "resource {}")));
+        // the same files reached by another source as written
+        let mut moved = main.to_vec();
+        moved[0] = ("stack/main.tf", "module \"m\" { source = \"./../m\" }");
         let root = tempfile::tempdir().unwrap();
-        write(root.path(), &main);
-        let dir = root.path().join("stack");
-        assert_ne!(digest("module", &dir).unwrap(), base);
+        write(root.path(), &moved);
+        let mut closure = crate::closure::of(root.path(), "stack").unwrap();
+        let before = digest(STACK, &closure);
+        closure.edges[0].1 = "../m".into();
+        assert_ne!(before, digest(STACK, &closure));
     }
 
     #[test]
