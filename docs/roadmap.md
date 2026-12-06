@@ -114,15 +114,16 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     by its executable's checksum; the checksum in the bundle and exactly
     that executable for replay, destroy and expiry; the step `iac`, the
     events `iac_downloaded` and `iac_reused`; the config's `iac` checked
-    offline; the intermittent IaC approval test repaired — built, QA
-    pending. Terraform is ahead.
+    offline; the intermittent IaC approval test repaired — passed QA
+    (17/17), issue #71. Terraform left out: milestone 27.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
-  Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
-  the architect runs it at merge (after 25: 564 tests, 61 s through `./scripts/ci.sh` with a
-  partial rebuild, budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
+  Cargo, not `./scripts/ci.sh` (so its per-test watchdog and budgets go
+  unexercised, and a failing test binary hides the ones after it); the
+  architect runs it at merge (after 26: 590 tests, 79 s with a partial
+  rebuild, budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`; the
@@ -152,17 +153,15 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of [REST's one table](rest.md#errors). A refusal carries no request
-  id. No surface takes a basis yet (28).
+  id. No surface takes a basis yet (29).
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
 - A double crash (launcher and child before either records the child) can
-  reuse a start number and escape the three-start count: milestone 27.
+  reuse a start number and escape the three-start count: milestone 28.
 - A local build dies with its execution; recovery rebuilds it.
-- A bundle records the IaC binary's name and version, not its checksum:
-  milestone 26 (§9.2).
 - Trust (§11.1) covers the stack's local module closure, and a bundle holds
   only its files (21), and remote modules pinned to a commit of a
   repository the config's `repos` lists, from GitHub only, in the calling
@@ -180,9 +179,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   stand only its fake GitHub can change what the stack is
   (`SANDCASTLE_STACK_CHANGE`). No revocation of trust, and a trust record
   is never removed. `diff_url` links the component's content at its
-  commit, not a diff against approved content (28). Approvals only over
-  REST and the CLI (by comment: 28). The trust records share the Store with
-  everything else; the app-only trust area is 30.
+  commit, not a diff against approved content (29). Approvals only over
+  REST and the CLI (by comment: 29). The trust records share the Store with
+  everything else; the app-only trust area is 31.
 - Trust (20), agents' choices, confirmed by the owner (2026-12-06): the component's digest is
   SHA-256 over JSON of its role and its files' paths (relative to the
   entry directory) and contents, not their exec bits; the approval id is
@@ -289,7 +288,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   The CLI's `https` to an instance is unexercised (tests and the stand use
   plain `http` on loopback). When GitHub fails during the browser login,
   `login` fails as it should but the browser's loopback page gets an empty
-  answer: fix with GitHub (28). Agents' choices, open to the
+  answer: fix with GitHub (29). Agents' choices, open to the
   owner: loopback is
   an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
   the CLI uses no proxy; a stored token with a refresh token is renewed 60 s
@@ -357,10 +356,23 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   resolves none and reads no state (no bundle, no apply ever ran); the
   shipped binary logs no event; the release source is one setting,
   `iac_releases`, a URL under which `v<version>/<file>` lies, as on
-  OpenTofu's releases.
+  OpenTofu's releases; downloads target Linux amd64 and arm64 and Darwin
+  arm64 (not Darwin amd64); OpenTofu before 1.10 shares the provider cache
+  with no guard of its own; a download event names the archive's checksum,
+  a bundle and `iac_reused` the executable's.
+- IaC binaries (26), seen by QA: a `tofu` first on `PATH` that is a shim
+  (mise's) has the shim's checksum recorded and run on replay, so the
+  version it resolves to then is the shim's, not the bundle's; the stand's
+  `tofu` is mise's. Piping `approve-config` into a closed pipe panics. The
+  config walk of `demo/README.md` expects a fresh stand (its approval
+  already there on a used one). Terraform is not run: a config naming it
+  fails at `iac` (milestone 27). The shared provider cache
+  (`TF_PLUGIN_CACHE_DIR`) is safe only by OpenTofu's locking, and the
+  closure's file selection (a `.tf` file skipped beside its `.tofu` form)
+  is OpenTofu's.
 - The config (25), seen by QA: approving the current id again, or an empty
   id, answers with a confusing message: repair with approvals by comment
-  (28). Neither config history, rollback, a diff against the current config
+  (29). Neither config history, rollback, a diff against the current config
   nor a revocation of an approval exists.
 - Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
@@ -371,21 +383,21 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06: about seven milestones (26 to 32), more if some split.
+Forecast on 2026-12-06: about seven milestones (27 to 33), more if some split.
 
-26. The rest: Terraform from HashiCorp's releases through the same runner,
-    deployed and destroyed on the stand (until then a config naming it
-    fails at `iac`).
-27. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
-28. GitHub App: comments (approvals by comment too), mirroring, basis
+27. The rest of 26: Terraform from HashiCorp's releases through the same
+    runner, trust following the files it reads, its own provider cache,
+    deployed and destroyed on the stand.
+28. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
+29. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links
     against approved content; real GitHub over TLS; the login page on a
     GitHub failure; a pending config announced and approved by comment.
-29. MCP skills extension and the two skills.
-30. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
+30. MCP skills extension and the two skills.
+31. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
     `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
     remote build ending after its staging's removal must leave nothing
     behind.
-31. Long-lived infrastructure roots (§14).
-32. Release pipeline, documentation complete, the first `v*` release and
+32. Long-lived infrastructure roots (§14).
+33. Release pipeline, documentation complete, the first `v*` release and
     scenario 6. Open: the owner's go-ahead for the tag.
