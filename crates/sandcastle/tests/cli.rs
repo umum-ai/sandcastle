@@ -130,7 +130,10 @@ struct Stand {
 
 impl Stand {
     async fn new() -> Self {
-        let h = Harness::new();
+        Self::with(Harness::new()).await
+    }
+
+    async fn with(h: Harness) -> Self {
         let (listener, url) = listen().await;
         let router = instance(&h, &url, KEY);
         serve(listener, router.clone());
@@ -979,6 +982,63 @@ async fn a_change_to_a_leaf_module_waits_naming_every_directory_of_the_closure()
         }])
     );
     // the approver's `approve` restarts the same seq, which goes on to ready
+    let id = status["approval"]["id"].as_str().unwrap().to_owned();
+    let dir = tempfile::tempdir().unwrap();
+    let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
+    let login = ["login", "--github-token"];
+    let out = s
+        .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
+        .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let approved = s.cli_with(&as_approver, "", &["approve", &id]).await.yaml();
+    assert_eq!(approved["components"], status["approval"]["components"]);
+    assert_eq!(approved["restarted"], json!([{"name": "demo", "seq": 1}]));
+    s.h.run("demo", 1).await;
+    let ready = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(
+        (&ready["seq"], &ready["status"]),
+        (&json!(1), &json!("ready"))
+    );
+}
+
+/// A service with a module, called by the stack as `../svc/web`: the first
+/// create waits on both components, `status` shows both as REST answers
+/// them, and the approver's `approve` restarts the same seq.
+#[tokio::test]
+async fn the_approval_names_the_stack_and_the_service_module_and_approve_restarts_the_seq() {
+    let config = CONFIG.replace(
+        "web: {repo: demo/web,",
+        "web: {repo: demo/web, module: deploy,",
+    );
+    let h = Harness::with_config("test", std::sync::Arc::default(), &config);
+    let file = |text: &str| (text.to_owned(), false);
+    let web = common::sha("web-module");
+    h.github.set_branch("demo/web", "main", &web);
+    let mut tree = h.github.tree(&web);
+    tree.insert("deploy/main.tf".into(), file("# the web module\n"));
+    h.github.set_commit("demo/web", "main", &web, tree);
+    let infra = common::sha("infra-calls");
+    h.github.set_branch("demo/infra", "main", &infra);
+    let mut tree = h.github.tree(&infra);
+    let call = "module \"web_module\" {\n  source = \"../svc/web\"\n}\n";
+    tree.insert("stack/svc.tf".into(), file(call));
+    h.github.set_commit("demo/infra", "main", &infra, tree);
+    let s = Stand::with(h).await;
+    s.login().await;
+    s.cli(&["create", "demo"]).await;
+    s.h.run("demo", 1).await;
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(status, s.get("/stagings/demo").await);
+    assert_eq!(status["status"], "awaiting_approval");
+    let link = |repo: &str, sha: &str, dir: &str| json!({"path": dir, "diff_url": format!("http://127.0.0.1:1/{repo}/tree/{sha}/{dir}")});
+    assert_eq!(
+        status["approval"]["components"],
+        json!([
+            {"repo": "demo/infra", "path": "stack", "directories": [
+                link("demo/infra", &infra, "modules/web"), link("demo/infra", &infra, "stack")]},
+            {"repo": "demo/web", "path": "deploy", "directories": [link("demo/web", &web, "deploy")]},
+        ])
+    );
     let id = status["approval"]["id"].as_str().unwrap().to_owned();
     let dir = tempfile::tempdir().unwrap();
     let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
