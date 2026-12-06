@@ -20,3 +20,6 @@ sandcastle-local.workspace = true
 axum.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+
+[lints]
+workspace = true

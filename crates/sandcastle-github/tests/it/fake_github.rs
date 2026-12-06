@@ -1,6 +1,7 @@
 //! The real GitHub client against the fake GitHub's handler, served inside
 //! the test process.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use sandcastle_core::providers::GitHub;
@@ -18,6 +19,34 @@ async fn fake() -> HttpGitHub {
 
 fn read(dir: &Path, file: &str) -> String {
     std::fs::read_to_string(dir.join(file)).unwrap()
+}
+
+/// hello's main and feature: each tree at its SHA, with the migration its
+/// job runs and its exec bit kept from the tree to the fetched file.
+async fn fetches_hellos_main_and_feature(github: &HttpGitHub, main: &str, feature: &str) {
+    for (sha, greeting) in [(main, "hello from main"), (feature, "hello from feature")] {
+        let dir = tempfile::tempdir().unwrap();
+        github.fetch("demo/hello", sha, dir.path()).await.unwrap();
+        assert_eq!(read(dir.path(), "greeting.txt").trim(), greeting);
+        assert!(read(dir.path(), "Dockerfile").contains("SANDCASTLE_SHA"));
+    }
+
+    // hello's main and feature carry the migration its job runs
+    for sha in [main, feature] {
+        let dir = tempfile::tempdir().unwrap();
+        github.fetch("demo/hello", sha, dir.path()).await.unwrap();
+        assert!(read(dir.path(), "Dockerfile").contains("COPY migrate.sh"));
+        assert!(read(dir.path(), "migrate.sh").contains("applied"));
+        // its exec bit kept from the tree to the fetched file
+        let mode = |f: &str| {
+            std::fs::metadata(dir.path().join(f))
+                .unwrap()
+                .permissions()
+                .mode()
+        };
+        assert_eq!(mode("migrate.sh") & 0o111, 0o111);
+        assert_eq!(mode("greeting.txt") & 0o111, 0);
+    }
 }
 
 #[tokio::test]
@@ -56,30 +85,7 @@ async fn resolves_refs_and_fetches_trees_at_a_sha() {
     }
     assert_eq!(github.resolve("demo/nope", "main").await.unwrap(), None);
 
-    for (sha, greeting) in [(&main, "hello from main"), (&feature, "hello from feature")] {
-        let dir = tempfile::tempdir().unwrap();
-        github.fetch("demo/hello", sha, dir.path()).await.unwrap();
-        assert_eq!(read(dir.path(), "greeting.txt").trim(), greeting);
-        assert!(read(dir.path(), "Dockerfile").contains("SANDCASTLE_SHA"));
-    }
-
-    // hello's main and feature carry the migration its job runs
-    for sha in [&main, &feature] {
-        let dir = tempfile::tempdir().unwrap();
-        github.fetch("demo/hello", sha, dir.path()).await.unwrap();
-        assert!(read(dir.path(), "Dockerfile").contains("COPY migrate.sh"));
-        assert!(read(dir.path(), "migrate.sh").contains("applied"));
-        // its exec bit kept from the tree to the fetched file
-        use std::os::unix::fs::PermissionsExt;
-        let mode = |f: &str| {
-            std::fs::metadata(dir.path().join(f))
-                .unwrap()
-                .permissions()
-                .mode()
-        };
-        assert_eq!(mode("migrate.sh") & 0o111, 0o111);
-        assert_eq!(mode("greeting.txt") & 0o111, 0);
-    }
+    fetches_hellos_main_and_feature(&github, &main, &feature).await;
 
     // a fresh slow ref, resolved and fetched by its SHA from the running fake
     let slow = github

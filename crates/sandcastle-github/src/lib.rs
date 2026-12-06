@@ -39,6 +39,7 @@ struct App {
 }
 
 impl HttpGitHub {
+    #[must_use]
     pub fn new(base: &str) -> Self {
         Self {
             base: base.trim_end_matches('/').into(),
@@ -49,6 +50,7 @@ impl HttpGitHub {
 
     /// The same, with the GitHub App whose user authorization lives under
     /// GitHub's web base `web` (`https://github.com`).
+    #[must_use]
     pub fn with_app(self, web: &str, client_id: &str, secret: &str) -> Self {
         let app = App {
             web: web.trim_end_matches('/').into(),
@@ -99,8 +101,12 @@ impl HttpGitHub {
 
 impl HttpGitHub {
     /// Posts the issue comment `body` on `repo`'s issue `number` with
-    /// `token` (the bot's, for replies); returns the new comment's id. The
-    /// errors name the URL and the status, never the token.
+    /// `token` (the bot's, for replies); returns the new comment's id.
+    ///
+    /// # Errors
+    ///
+    /// When the request fails or GitHub refuses it. The errors name the URL
+    /// and the status, never the token.
     pub async fn comment(
         &self,
         token: &str,
@@ -132,8 +138,12 @@ impl HttpGitHub {
 
 impl HttpGitHub {
     /// Replaces the body of `repo`'s issue comment `id` with `body`, with
-    /// `token` (the bot's, which may edit only its own comments). The
-    /// errors name the URL and the status, never the token.
+    /// `token` (the bot's, which may edit only its own comments).
+    ///
+    /// # Errors
+    ///
+    /// When the request fails or GitHub refuses it. The errors name the URL
+    /// and the status, never the token.
     pub async fn edit_comment(
         &self,
         token: &str,
@@ -165,6 +175,10 @@ impl HttpGitHub {
 impl HttpGitHub {
     /// `login`'s collaborator permission on `repo` (`admin`, `write`,
     /// `read` or `none`), read with `token`.
+    ///
+    /// # Errors
+    ///
+    /// When the read fails or its answer holds no permission.
     pub async fn permission(&self, token: &str, repo: &str, login: &str) -> anyhow::Result<String> {
         let value = self
             .read(token, repo, &["collaborators", login, "permission"], &[])
@@ -177,6 +191,10 @@ impl HttpGitHub {
 
     /// Every comment of `repo`'s issue `number`, oldest first, read with
     /// `token` a page of 100 at a time.
+    ///
+    /// # Errors
+    ///
+    /// When a page cannot be read.
     pub async fn comments(
         &self,
         token: &str,
@@ -379,9 +397,10 @@ impl GitHub for HttpGitHub {
                     .and_then(|v| v.to_str().ok())
                     .and_then(|v| v.split(';').next())
                     .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
-                match json {
-                    true => Ok(None),
-                    false => Ok(Some(response.bytes().await?.to_vec())),
+                if json {
+                    Ok(None)
+                } else {
+                    Ok(Some(response.bytes().await?.to_vec()))
                 }
             }
             status => bail!("GET {url}: {status}"),
@@ -550,7 +569,7 @@ mod tests {
         header.set_mtime(0);
         tar.append_data(&mut header, "o-r-1234567/run.sh", &b"hi\n"[..])
             .unwrap();
-        let mut gz = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         gz.write_all(&tar.into_inner().unwrap()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         unpack(&gz.finish().unwrap(), dir.path()).unwrap();

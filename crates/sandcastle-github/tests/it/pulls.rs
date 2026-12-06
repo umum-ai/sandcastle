@@ -20,7 +20,7 @@ fn repo(id: u64, full_name: &str) -> Value {
     json!({"id": id, "full_name": full_name, "name": full_name.rsplit('/').next()})
 }
 
-fn pr(number: u64, sha: &str, head_repo: Value, base_repo: Value) -> Value {
+fn pr(number: u64, sha: &str, head_repo: &Value, base_repo: &Value) -> Value {
     json!({
         "number": number,
         "state": "open",
@@ -39,14 +39,14 @@ async fn pulls(Path((owner, name, number)): Path<(String, String, u64)>) -> Resp
     }
     let base = repo(7, BASE);
     let body = match number {
-        1 => pr(1, &"1".repeat(40), repo(7, "Demo/Hello"), base),
-        2 => pr(2, &"2".repeat(40), repo(9, "someone/hello"), base),
-        3 => pr(3, &"3".repeat(40), Value::Null, base),
+        1 => pr(1, &"1".repeat(40), &repo(7, "Demo/Hello"), &base),
+        2 => pr(2, &"2".repeat(40), &repo(9, "someone/hello"), &base),
+        3 => pr(3, &"3".repeat(40), &Value::Null, &base),
         4 => pr(
             4,
             &"4".repeat(40),
-            json!({"full_name": "DEMO/hello"}),
-            json!({"full_name": BASE}),
+            &json!({"full_name": "DEMO/hello"}),
+            &json!({"full_name": BASE}),
         ),
         7 => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         _ => return (StatusCode::NOT_FOUND, Json(json!({"message": "Not Found"}))).into_response(),
@@ -62,12 +62,12 @@ async fn double() -> HttpGitHub {
     HttpGitHub::new(&base)
 }
 
-fn head(sha: char, fork: bool) -> Option<PullHead> {
-    Some(PullHead {
+fn head(sha: char, fork: bool) -> PullHead {
+    PullHead {
         sha: sha.to_string().repeat(40),
         branch: "topic".into(),
         fork,
-    })
+    }
 }
 
 #[tokio::test]
@@ -76,13 +76,19 @@ async fn a_pr_is_its_heads_sha_and_a_fork_when_its_head_repository_is_not_its_ba
     // the configured name in another case than GitHub's is the same repository
     for configured in [BASE, "Demo/HELLO"] {
         let got = github.pull_request(configured, 1).await.unwrap();
-        assert_eq!(got, head('1', false), "{configured}");
+        assert_eq!(got, Some(head('1', false)), "{configured}");
     }
-    assert_eq!(github.pull_request(BASE, 2).await.unwrap(), head('2', true));
-    assert_eq!(github.pull_request(BASE, 3).await.unwrap(), head('3', true));
+    assert_eq!(
+        github.pull_request(BASE, 2).await.unwrap(),
+        Some(head('2', true))
+    );
+    assert_eq!(
+        github.pull_request(BASE, 3).await.unwrap(),
+        Some(head('3', true))
+    );
     assert_eq!(
         github.pull_request(BASE, 4).await.unwrap(),
-        head('4', false)
+        Some(head('4', false))
     );
     // no such PR, as for an issue's number: none
     assert_eq!(github.pull_request(BASE, 99).await.unwrap(), None);
