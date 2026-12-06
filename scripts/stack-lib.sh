@@ -59,8 +59,9 @@ q() { local s="${1//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; printf '"
 # and what stack_env prints, so the three agree.
 instance_url() { echo "http://127.0.0.1:$1"; }
 
-# The fake GitHub's demo accounts' tokens (USERS of sandcastle-local's
-# fake_github.rs): demo-agent's, which the stand allows, and demo-outsider's,
+# The fake GitHub's demo accounts' tokens (USERS of
+# `sandcastle_local::fake_github`): demo-agent's, which the stand allows,
+# and demo-outsider's,
 # which it does not. They are the stand's own: stack.env and the helpers
 # print them, settings.yaml, the control repository and the data directory never hold them.
 GITHUB_TOKEN_ALLOWED=gho_fake_demo_agent_0123456789abcdef
@@ -93,7 +94,7 @@ APP_SECRET_FILE="$STACK_DIR/data/github-app-client-secret"
 # serve and the fake GitHub alike; the fake GitHub delivers each comment's
 # issue_comment event to serve's WEBHOOK_PATH. Comments are on the issues
 # ISSUES or the pull requests PULLS of ISSUE_REPO (ISSUES, PULLS and
-# ISSUE_REPO of fake_github.rs), each with its page (issue_page, pull_page).
+# ISSUE_REPO of `sandcastle_local::fake_github`), each with its page (issue_page, pull_page).
 WEBHOOK_SECRET_FILE="$STACK_DIR/data/github-webhook-secret"
 BOT_TOKEN_FILE="$STACK_DIR/data/github-bot-token"
 BOT_LOGIN='sandcastle-stand[bot]'
@@ -115,7 +116,7 @@ redirect_uri() { echo "$1/demo/callback"; } # github-url
 # Document, which the fake GitHub serves (its redirect URI the demo page,
 # too); settings.yaml allows plain http client ids for it. Beside it the fake
 # serves one wrong document per refusal (WRONG_DOCUMENTS of
-# crates/sandcastle-local/src/fake_github.rs; stack-up's header lists them).
+# `sandcastle_local::fake_github`; stack-up's header lists them).
 document_client() { echo "$1/clients/demo.json"; } # github-url
 
 # Makes the App's client secret, its webhook secret and its installation's
