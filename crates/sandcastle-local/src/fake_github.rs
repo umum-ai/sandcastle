@@ -1337,9 +1337,15 @@ fn too_long(body: &str) -> bool {
 
 /// The body of a comment request, `{"body": …}`, or GitHub's 422 (none, or
 /// one over [`MAX_COMMENT_CHARS`]).
-fn comment_body(request: &serde_json::Value) -> Result<String, Response> {
+/// The `body` of a comment's JSON request. As GitHub, the request is read as
+/// JSON whatever its `Content-Type` (curl's `-d` sends a form's).
+fn comment_body(request: &[u8]) -> Result<String, Response> {
     let refused = |message: serde_json::Value| {
         Err((StatusCode::UNPROCESSABLE_ENTITY, Json(message)).into_response())
+    };
+    let Ok(request) = serde_json::from_slice::<serde_json::Value>(request) else {
+        let message = json!({"message": "Problems parsing JSON"});
+        return Err((StatusCode::BAD_REQUEST, Json(message)).into_response());
     };
     match request.get("body").and_then(|b| b.as_str()) {
         Some(body) if too_long(body) => refused(json!({
@@ -1435,7 +1441,7 @@ async fn create_comment(
     State(comments): State<Arc<Comments>>,
     headers: header::HeaderMap,
     UrlPath((owner, repo, number)): RepoRef,
-    Json(request): Json<serde_json::Value>,
+    request: axum::body::Bytes,
 ) -> Response {
     let Some(login) = comments.author(&headers) else {
         return bad_credentials();
@@ -1490,7 +1496,7 @@ async fn edit_comment(
     State(comments): State<Arc<Comments>>,
     headers: header::HeaderMap,
     UrlPath((owner, repo, id)): RepoRef,
-    Json(request): Json<serde_json::Value>,
+    request: axum::body::Bytes,
 ) -> Response {
     let Some(login) = comments.author(&headers) else {
         return bad_credentials();
@@ -2436,6 +2442,37 @@ mod tests {
             (&json!("from the page"), &json!("Bot"))
         );
         assert_eq!(last["user"]["login"], "demo-bot[bot]");
+    }
+
+    /// demo/README.md's curl: a JSON body read as JSON whatever its
+    /// `Content-Type` (curl's `-d` alone sends a form's), as GitHub reads it.
+    #[tokio::test]
+    async fn a_comments_json_is_read_whatever_its_content_type() {
+        let router = installed();
+        let curl = |method: &str, path: &str, token: &str, content_type: Option<&str>| {
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::AUTHORIZATION, format!("Bearer {token}"));
+            match content_type {
+                Some(t) => request.header(header::CONTENT_TYPE, t),
+                None => request,
+            }
+        };
+        let body = r#"{"body":"sandcastle list"}"#;
+        for content_type in [None, Some("application/x-www-form-urlencoded")] {
+            let request = curl("POST", COMMENTS, BOTS[0].1, content_type);
+            let (status, _, created) = call(&router, request, body).await;
+            assert_eq!(status, StatusCode::CREATED, "{content_type:?}: {created}");
+        }
+        let id = listed(&router, "").await[0]["id"].as_u64().unwrap();
+        let path = format!("/repos/demo/hello/issues/comments/{id}");
+        let request = curl("PATCH", &path, BOTS[0].1, Some("application/json"));
+        assert_eq!(call(&router, request, body).await.0, StatusCode::OK);
+        let request = curl("POST", COMMENTS, BOTS[0].1, None);
+        let (status, _, answer) = call(&router, request, "body=x").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(answer.contains("Problems parsing JSON"), "{answer}");
     }
 
     #[tokio::test]

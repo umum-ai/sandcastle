@@ -1477,7 +1477,7 @@ token over GitHub's API:
 ```sh
 "$SANDCASTLE_COMMENT" demo-agent 1 'sandcastle list'
 bot=ghs_fake_demo_bot_0123456789abcdefgh   # demo-bot[bot]'s token (BOTS of fake_github.rs)
-curl -sS -H "Authorization: Bearer $bot" \
+curl -sS -H "Authorization: Bearer $bot" -H 'Content-Type: application/json' \
   -d '{"body":"sandcastle list"}' "$SANDCASTLE_GITHUB_URL/repos/demo/hello/issues/1/comments"
 ```
 
@@ -1487,15 +1487,18 @@ the author's token:
 
 ```sh
 "$SANDCASTLE_COMMENT" demo-agent edit <comment-id> 'sandcastle list'
-curl -sS -X PATCH -H "Authorization: Bearer $SANDCASTLE_GITHUB_TOKEN" \
+curl -sS -X PATCH -H "Authorization: Bearer $SANDCASTLE_GITHUB_TOKEN" -H 'Content-Type: application/json' \
   -d '{"body":"sandcastle list"}' "$SANDCASTLE_GITHUB_URL/repos/demo/hello/issues/comments/<comment-id>"
 ```
 
 Every comment created or edited, the bot's included, is delivered to `serve`
 (`SANDCASTLE_WEBHOOK_URL`) as an `issue_comment` event, signed. The fake
-GitHub's log says each delivery's status: 202 for a command, 204 for a comment
-ignored (or delivered again), 401 for a bad signature, 502 when the
-permission could not be read.
+GitHub's log (`$SANDCASTLE_DATA_DIR/logs/github.log`) says each delivery's
+status, in a line `delivery <guid>: issue_comment created of comment <id>:
+202 Accepted`: 202 for a command, 204 for a comment ignored (or delivered
+again), 401 for a bad signature, 502 when the permission could not be read.
+The delivery is sent after the comment is stored: the comment's JSON comes
+back first, and its delivery's line a moment later.
 
 The switch of Sandcastle's comment writes: the page's button (*Refuse* or
 *Allow*, under "Sandcastle's comment writes: allowed" or "refused"), or by curl. While refused, the fake GitHub answers the bot's comment
@@ -1519,7 +1522,7 @@ the command and ending with `<!-- sandcastle-reply: <comment id> -->`.
 c="$SANDCASTLE_COMMENT"
 "$cli" create demo; "$cli" wait demo          # a live staging, over the CLI (ready, or awaiting_approval on a fresh stand)
 "$c" demo-agent 1 'sandcastle list'             # one reply: stagings: [{name: demo, seq, status, …}], as "$cli" list shows them
-"$c" demo-agent 1 'sandcastle status demo'      # one reply: the result block, as "$cli" get demo (or GET /v1/stagings/demo)
+"$c" demo-agent 1 'sandcastle status demo'      # one reply: the result block, as "$cli" status demo (or GET /v1/stagings/demo)
 "$c" demo-agent 1 'sandcastle status'           # one reply: no staging hello-1 (not_found)
 "$c" demo-agent 1 'sandcastle frobnicate'       # one reply: `frobnicate` is not a command: …
 "$c" demo-agent 1 'sandcastle status a b'       # one reply: takes at most one name, not 2
@@ -1535,14 +1538,19 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' \
   -H 'X-Hub-Signature-256: sha256=0000000000000000000000000000000000000000000000000000000000000000' \
   -d '{"action":"created"}' "$SANDCASTLE_WEBHOOK_URL"                       # 401, no reply
 
+# waits until serve took comment $1's delivery (202: its reply is recorded, owed or posted)
+taken() { until grep -q "issue_comment created of comment $1: 202" "$SANDCASTLE_DATA_DIR/logs/github.log"; do sleep 0.2; done; }
+
 # writes refused, then allowed: the reply comes by serve's pass, within limits.expiry_interval (30s)
 curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"
-"$c" demo-agent 1 'sandcastle list'             # no reply yet
+id=$("$c" demo-agent 1 'sandcastle list' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+taken "$id"                                     # taken, and no reply yet
 curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"   # exactly one reply within 30s
 
 # the same with a restart of serve between: posted at serve's start or its next pass
 curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"
-"$c" demo-agent 1 'sandcastle list'
+id=$("$c" demo-agent 1 'sandcastle list' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+taken "$id"                                     # recorded before serve goes down
 kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
 EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
 curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"   # exactly one reply within 30s
