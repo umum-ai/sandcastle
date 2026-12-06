@@ -164,7 +164,10 @@ SDK's compatibility for 2025-11-25 clients), streamable HTTP at `/mcp`, built on
 `sandcastle create|destroy|status|wait|logs|list|approve|approve-config|unlock`
 against an instance URL; `sandcastle login` obtains a token (browser flow, or
 exchange of `gh auth token` with `--github-token`) and stores it per instance;
-`SANDCASTLE_TOKEN` overrides. Plus `sandcastle validate` (config, stack contract, trust rules — offline)
+`SANDCASTLE_TOKEN` overrides. Plus `sandcastle validate --config <file>
+--checkout <owner>/<repo>=<dir> …` (config, trust rules, stack contract —
+offline: no instance, token, network or Store; every problem in one run, a
+trust refusal in the words a create gets at `trust`)
 and `sandcastle serve|converge|reconcile` for the service itself.
 
 ### 6.5 GitHub App
@@ -521,8 +524,18 @@ services:
 roots: []                                  # §14
 ```
 
-`sandcastle validate` checks the schema, the trust rules (allowed sources, no
-escapes), and the stack contract offline.
+`repos` binds every repository Sandcastle reads: the stack's, each
+service's (with or without a `module`) and each remote module's; `serve`
+refuses to start on a config that leaves one of the first two out, naming
+each.
+
+`sandcastle validate` checks offline, given the config file and local
+checkouts of the stack's repository and of each repository of a service with
+a `module`: the config (its schema and the checks `serve` makes at its
+start, `repos` included), the trust rules on the stack's closure and each
+service module's (allowed sources, pins, no escapes; a remote module's
+source is checked, its content is not fetched), and the stack contract
+(§9.1).
 
 ## 13. Build, release and engineering
 

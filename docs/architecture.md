@@ -13,7 +13,7 @@ code first needs it.
 
 | Part | Area it owns |
 |---|---|
-| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile`, the fake GitHub of the stand, and the client commands of [the CLI](cli.md); it puts the adapters and the core together |
+| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile`, the fake GitHub of the stand, the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
 | `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output |
 | `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, and the fetcher of clients' metadata documents |

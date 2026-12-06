@@ -2,7 +2,8 @@
 
 The client commands of the `sandcastle` binary (PRD §6.4): the REST call
 behind each, their output and exit codes, the instance, `login` and the token
-store.
+store; and `validate`, which checks a config and the code it points to
+offline.
 
 The client commands talk to an instance only over [REST](rest.md) under `/v1`
 and its OAuth endpoints. Each is the REST call of the same operation, with its
@@ -85,3 +86,71 @@ authorization, answer and refusals:
 
 Each command on the stand:
 [demo/README.md](../demo/README.md#the-cli-on-the-stand).
+
+## `validate`
+
+`sandcastle validate --config <file> --checkout <owner>/<repo>=<dir> …`
+checks a config and the code a create would trust, with no instance, token,
+network or Store. `--config` is a file in the form `serve` reads (PRD §12).
+`--checkout` is repeated: a local checkout of the stack's repository, and of
+each repository of a service that has a `module`; no other is asked for
+(one given for another repository is not read).
+
+It checks, as `serve` and a create's step `trust` would
+([trust](trust.md#checking-offline-sandcastle-validate)):
+
+- the config: that it parses (when it does not, that is the only problem,
+  as nothing else can be checked), each check `Config::from_yaml` makes
+  (the stack's and every service's repository listed in `repos`, an asset
+  build's target), and what `serve` needs at its start (`cloud.local`);
+- the trust rules, with the code a create runs at `trust`, on the stack's
+  entry directory with its closure and on each service's module directory
+  with its closure; a remote module's source is checked (its form, host,
+  listed repository and full-commit pin), its content is not fetched;
+- the stack contract (PRD §9.1): the variables `name`, `images`, `assets`,
+  `refs` and the output `sandcastle` declared in the files of the stack's
+  entry directory that the closure reads (`.tf`, `.tofu`, `.tf.json`,
+  `.tofu.json`, a `.tofu` file shadowing its `.tf`, HCL or JSON form; an
+  override file declares nothing, as in OpenTofu).
+
+The problems, in this order:
+
+1. the config's, each after the config file's name as given
+   (`<file>: repos does not list demo/infra (the stack's): …`), and a
+   `--checkout` not of the form `<owner>/<repo>=<dir>`;
+2. the trust check's, in a create's order: the services' names, then the
+   stack's closure, then each service's module by service name; within a
+   component, in the order the closure is read (its files by name, a
+   reached module's after its caller's). A missing checkout (`no checkout of
+   demo/web, the service web's repository: give --checkout
+   demo/web=<directory>`, once per repository) or one that is no directory
+   takes the place of the component it would hold;
+3. the stack contract's, each naming the entry directory and the missing
+   declaration (`stack: the stack's directory declares no output
+   "sandcastle", which the stack contract needs (PRD §9.1)`).
+
+A trust refusal has the text a create of the same content gets at `trust`
+(a service's after `the service <name> (<repo>): `); one whose subject is
+written in the config (a service's name, the stack's directory, a module
+path) is shown after the config file's name. Within a component every
+refused `module` call is reported, a file that does not parse is one
+problem and the directory's other files are still read, and a problem of one
+component does not stop the next; a create still fails at `trust` on the
+first of them.
+
+Output: on a clean input, standard output says what was checked and `no
+problems`, exit 0:
+
+```text
+checked the config config.yaml
+checked the stack demo/infra, directory stack: its closure and the stack contract
+checked the service web's module demo/web, directory deploy: its closure
+no problems
+```
+
+With problems, standard error has each after `- ` (its further lines, a
+parser's diagnostic, indented by two spaces), then `<n> problems in <file>
+and its checkouts`, exit 1. A usage error exits 2.
+
+On the stand:
+[demo/README.md](../demo/README.md#validate-on-the-stand).

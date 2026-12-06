@@ -141,9 +141,12 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   only its files (21), and remote modules pinned to a commit of a
   repository the config's `repos` lists, from GitHub only, in the calling
   component (23). A remote source in a test file's `run` block is refused
-  (an override cannot redirect it). The config's `repos` checks only
-  remote modules' repositories, not yet the stack's and services' own, and
-  nothing checks a config or a stack offline (24). A service's `module` (22) is a
+  (an override cannot redirect it). The config's `repos` binds the stack's
+  and every service's own repository too: a config that leaves one out is
+  refused at the start of `serve`, `reconcile` and `converge`. `sandcastle
+  validate` checks a config and checkouts of the stack's and the module
+  services' repositories offline (the config, the trust rules, the stack
+  contract), every problem in one run (24). A service's `module` (22) is a
   component of its own beside the stack's. The config is a
   local file of `serve`, not the control repository's `config/current`
   (25). Without a basis the stack

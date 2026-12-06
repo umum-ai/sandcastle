@@ -42,7 +42,15 @@ it; an OpenTofu file that cannot be read as one (with the parser's
 diagnostic); a `source` that is not a plain string (an expression, or a string
 holding a template sequence `${` or `%{`, in either syntax), or a `module`
 block outside an override file without one (saying so). A source that is
-not local is checked as [a remote module](#remote-modules).
+not local is checked as [a remote module](#remote-modules). Before anything
+of the stack is read, its configured directory must stay inside the
+repository and be one of its directories reached through no symbolic link
+(`the stack's directory <path> leaves the repository` / `is not a directory
+of the repository`); the entry directory's `tests/` is read only when it is
+such a directory too, and a link there (or anywhere in a closure's
+directories) is refused by the closure's walk as a file that is not a
+regular one (`the stack holds stack/tests, which is not a regular file`),
+so nothing outside the checkout is read.
 
 ## Remote modules
 
@@ -123,6 +131,32 @@ repository, every other source leaving it stays refused.
 The place `<parent of the stack's path>/svc/<name>` of each module service is
 that service's alone: a file of the stack's closure at or under it (or at
 `<parent>/svc`) fails the seq at `trust` naming the file and the place.
+
+## Checking offline: `sandcastle validate`
+
+[`sandcastle validate`](cli.md#validate) runs the same code on local
+checkouts, before anything runs: the check of the services' names, the
+stack's closure and each service module's, with every refusal above and the
+same text (a service's after `the service <name> (<repo>): `). It differs
+from a create's check in three ways:
+
+- offline, a remote module's source is checked (its form, host, listed
+  repository, full-commit pin and a `//<dir>` leaving its repository) and
+  nothing of it is fetched or read: whether the commit exists and holds the
+  directory is left to the create;
+- it goes on past a refusal: within a component every refused `module` call
+  of the files read is reported (two in one file, in different files, in a
+  reached local module), a file that does not parse is one problem and the
+  directory's other files are still read, and a problem of one component
+  does not stop the next. Their order is a create's: the services' names,
+  the stack, the services by name, and within a component the order the
+  closure is read in; a create stops at the first of them;
+- a refusal whose subject is written in the config (a service's name, the
+  stack's directory, a module path) is shown after the config file's name.
+
+Beside the trust rules it checks the config (the stack's and every service's
+repository listed in `repos`, which `serve` also refuses to start without)
+and the stack contract (PRD §9.1), which a create does not check.
 
 ## Trust records
 

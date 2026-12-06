@@ -2,7 +2,7 @@
 
 How the stand works (`stack-up`, `stack-down`, what they print, the fake
 GitHub, the registry, the approver), the demo project its fake GitHub serves,
-and the walks of each case on MCP, REST and the CLI.
+and the walks of each case on MCP, REST and the CLI, and of `validate`.
 
 ## The stand: `stack-up` and `stack-down`
 
@@ -444,6 +444,133 @@ resolve its refs). Starting it again binds the same address
 resolve to the same SHAs. Running `stack-up` again while the fake GitHub is
 stopped restores it the same way (as it restarts a `serve` that died), and
 prints the same values.
+
+## `validate` on the stand
+
+[`sandcastle validate`](../docs/cli.md#validate) checks the stand's config
+and checkouts of `demo/infra` and `demo/web` (the stack's repository and the
+one service with a `module`) offline. Each ref's checkout is taken from the
+fake GitHub's tarball, which serves a derived ref (`.base`) whole; nothing
+else needs it:
+
+```sh
+co="$(mktemp -d)" config="$SANDCASTLE_DATA_DIR/config.yaml"
+take() { # <owner>/<repo> <ref>: its checkout in $co/<owner>/<repo>/<ref>
+  mkdir -p "$co/$1/$2"
+  curl -sSfL "$SANDCASTLE_GITHUB_URL/repos/$1/tarball/$2" | tar xz --strip-components=1 -C "$co/$1/$2"
+}
+for r in main remote-pinned remote-pin-change remote-unlisted remote-module remote-registry remote-other-host escaping-module; do take demo/infra "$r"; done
+for r in main escaping-module remote-module; do take demo/web "$r"; done
+v() { # <infra checkout> <web checkout> [config]
+  "$SANDCASTLE_BIN" validate --config "${3:-$config}" --checkout "demo/infra=$1" --checkout "demo/web=$2"
+  echo "exit $?"
+}
+refs() { # every ref's case of the tables above
+  for r in main remote-pinned remote-pin-change remote-unlisted remote-module remote-registry remote-other-host escaping-module; do
+    echo "== demo/infra $r"; v "$co/demo/infra/$r" "$co/demo/web/main"
+  done
+  for r in escaping-module remote-module; do
+    echo "== demo/web $r"; v "$co/demo/infra/main" "$co/demo/web/$r"
+  done
+}
+refs
+# main, remote-pinned (its module not fetched) and remote-pin-change: on standard output
+#   checked the config <data dir>/config.yaml
+#   checked the stack demo/infra, directory stack: its closure and the stack contract
+#   checked the service web's module demo/web, directory deploy: its closure
+#   no problems
+#   exit 0
+# each refusing ref of demo/infra and of demo/web: on standard error its one problem, the
+# message the tables above give a create of it at the step trust (web's after
+# "the service web (demo/web): "), e.g. for escaping-module
+#   - stack/escaping.tf: module "escaping" has the source "../../outside", which leaves the repository
+#   1 problem in <data dir>/config.yaml and its checkouts
+#   exit 1
+```
+
+The config without a repository in `repos`: the stack's (`demo/infra`) and
+a service's without a module (`demo/hello`). `validate` reports it naming the
+file and the repository, and `serve` on the same file refuses to start with
+the same message, before it opens anything (the copies keep the stand's data
+directory, which stays untouched; the stand goes on):
+
+```sh
+sed 's|^repos: \[demo/infra, |repos: [|' "$config" > "$co/no-infra.yaml"
+sed 's|^repos: \[demo/infra, demo/hello, |repos: [demo/infra, |' "$config" > "$co/no-hello.yaml"
+for c in no-infra no-hello; do
+  v "$co/demo/infra/main" "$co/demo/web/main" "$co/$c.yaml"
+  "$SANDCASTLE_BIN" serve --config "$co/$c.yaml" --listen 127.0.0.1:0; echo "exit $?"
+done
+#   - <co>/no-infra.yaml: repos does not list demo/infra (the stack's): it lists every repository Sandcastle may fetch, the stack's and each service's included
+#   1 problem in <co>/no-infra.yaml and its checkouts
+#   exit 1
+#   Error: the config <co>/no-infra.yaml
+#
+#   Caused by:
+#       repos does not list demo/infra (the stack's): it lists every repository Sandcastle may fetch, the stack's and each service's included
+#   exit 1
+# the same for no-hello.yaml: repos does not list demo/hello (the service hello's): …
+curl -sS "$SANDCASTLE_HEALTH_URL"   # the stand answers as before
+```
+
+Copies of `main`'s checkout breaking the stack contract (PRD §9.1) or calling
+`../svc/<name>` of a service that is not configured and of one without a
+module:
+
+```sh
+copy() { rm -rf "$co/$2"; cp -r "$co/$1" "$co/$2"; } # <from> <to>, under $co
+copy demo/infra/main no-output; sed -i 's/^output "sandcastle" {/output "other" {/' "$co/no-output/stack/main.tf"
+copy demo/infra/main no-refs; sed -i 's/^variable "refs" {/variable "other" {/' "$co/no-refs/stack/main.tf"
+copy demo/infra/main svc-calls
+printf 'module "a" {\n  source = "../svc/nope"\n}\nmodule "b" {\n  source = "../svc/hello"\n}\n' > "$co/svc-calls/stack/svc.tf"
+for d in no-output no-refs svc-calls; do v "$co/$d" "$co/demo/web/main"; done
+#   - stack: the stack's directory declares no output "sandcastle", which the stack contract needs (PRD §9.1)
+#   exit 1
+#   - stack: the stack's directory declares no variable "refs", which the stack contract needs (PRD §9.1)
+#   exit 1   (name, images and assets the same way)
+#   - stack/svc.tf: module "a" has the source "../svc/nope", and no service nope exists
+#   - stack/svc.tf: module "b" has the source "../svc/hello", and the service hello has no module
+#   2 problems in <data dir>/config.yaml and its checkouts
+#   exit 1
+```
+
+Every problem of one input in one run: a repository outside `repos`, two
+refused calls in one stack file, a stack file that does not parse, a refused
+call in the reached local module, one in `web`'s module and a missing
+variable:
+
+```sh
+copy demo/infra/main mixed; copy demo/web/main mixed-web
+sed -i 's/^variable "refs" {/variable "other" {/' "$co/mixed/stack/main.tf"
+printf 'module "up" {\n  source = "../../outside"\n}\nmodule "far" {\n  source = "github.com/demo/unlisted//x?ref=e8efb9872c480e38a336180aa1ca138f06f706f9"\n}\n' > "$co/mixed/stack/two.tf"
+printf 'module {\n' > "$co/mixed/stack/bad.tf"
+printf 'module "esc" {\n  source = "../../../away"\n}\n' > "$co/mixed/modules/notice/extra.tf"
+printf 'module "x" {\n  source = "../../outside"\n}\n' > "$co/mixed-web/deploy/x.tf"
+v "$co/mixed" "$co/mixed-web" "$co/no-hello.yaml"
+#   - <co>/no-hello.yaml: repos does not list demo/hello (the service hello's): it lists every repository Sandcastle may fetch, the stack's and each service's included
+#   - stack/bad.tf cannot be read as OpenTofu: --> HCL parse error in line 1, column 10
+#       |
+#     1 | module {
+#       |          ^---
+#       |
+#       = invalid block body; expected `}`, newline or identifier
+#   - stack/two.tf: module "up" has the source "../../outside", which leaves the repository
+#   - stack/two.tf: module "far" has the source "github.com/demo/unlisted//x?ref=e8efb9872c480e38a336180aa1ca138f06f706f9": the repository demo/unlisted is not in repos, so no module is fetched from it
+#   - modules/notice/extra.tf (reached by module "notice" in stack/main.tf, source "../modules/notice"): module "esc" has the source "../../../away", which leaves the repository
+#   - the service web (demo/web): deploy/x.tf: module "x" has the source "../../outside", which leaves the repository
+#   - stack: the stack's directory declares no variable "refs", which the stack contract needs (PRD §9.1)
+#   7 problems in <co>/no-hello.yaml and its checkouts
+#   exit 1
+```
+
+With the fake GitHub stopped after the checkouts are taken, `validate` gives
+the same results, as it asks nothing of the network:
+
+```sh
+"$SANDCASTLE_GITHUB_STOP"
+refs        # the same outputs as above
+"$SANDCASTLE_GITHUB_START"
+```
 
 ## The stand's registry
 
