@@ -191,6 +191,12 @@ pub struct Stack {
 pub struct Service {
     pub repo: String,
     pub build: Build,
+    /// A directory of the service's repository holding its OpenTofu module,
+    /// which the stack calls as `../svc/<name>`: a trust component of its
+    /// own (role `service`), read at the commit the staging resolved for
+    /// the service.
+    #[serde(default)]
+    pub module: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -264,6 +270,15 @@ fn default_dockerfile() -> String {
 }
 
 impl Config {
+    /// Each service's name, with whether it has a `module` (what the
+    /// stack's closure needs to read its `../svc/<name>` calls).
+    pub fn modules(&self) -> BTreeMap<String, bool> {
+        let services = self.services.iter();
+        services
+            .map(|(n, s)| (n.clone(), s.module.is_some()))
+            .collect()
+    }
+
     pub fn from_yaml(text: &str) -> Result<Self, serde_yaml::Error> {
         let config: Self = serde_yaml::from_str(text)?;
         for (svc, service) in &config.services {

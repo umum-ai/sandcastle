@@ -1,6 +1,6 @@
-//! Trust of infrastructure code (PRD §11.1), the part milestone 20 needs:
-//! the stack's entry directory is one component, trusted when a record
-//! `trust/<digest>` of its digest exists. A record is written by an
+//! Trust of infrastructure code (PRD §11.1): the stack's entry directory
+//! and each service's module are components (roles `stack`, `service`),
+//! each trusted when a record `trust/<digest>` of its digest exists. A record is written by an
 //! approval and never removed (no sweep, removal or expiry reaches it).
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,9 @@ pub const TRUST: &str = "trust/";
 
 /// The role of the stack's entry directory.
 pub const STACK: &str = "stack";
+
+/// The role of a service's module.
+pub const SERVICE: &str = "service";
 
 pub fn trust_key(digest: &str) -> String {
     format!("{TRUST}{digest}")

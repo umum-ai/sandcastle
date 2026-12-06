@@ -283,9 +283,17 @@ pub struct Journal {
     /// sweep hold of an earlier seq no longer counts.
     pub ready: u64,
     /// With `awaiting_approval`: the digests of `result.approval`'s
-    /// components, in its order (the pending manifest), whose trust records
-    /// an approval writes.
-    pub untrusted: Vec<String>,
+    /// components with their roles, in its order (the pending manifest),
+    /// whose trust records an approval writes.
+    pub untrusted: Vec<Untrusted>,
+}
+
+/// An untrusted component of a seq: its digest and its role (`stack`,
+/// `service`), which its trust record keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Untrusted {
+    pub digest: String,
+    pub role: String,
 }
 
 impl Journal {

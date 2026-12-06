@@ -26,8 +26,13 @@ pub struct Bundle {
     /// The files of the stack's closure exactly as applied, at their paths
     /// in the stack repository, sorted by path: nothing else of it.
     pub files: Vec<File>,
-    /// The root module's directory among `files`.
+    /// The root module's directory among `files`: the stack's directory, or
+    /// for a stack at its repository's root [`ROOT_STACK`].
     pub path: String,
+    /// Each module service's entry directory among `files`, by the
+    /// service's name: materialised, `<parent of path>/svc/<name>` is a
+    /// link to it, which is the stack's call `../svc/<name>`.
+    pub modules: BTreeMap<String, String>,
     pub inputs: StackInputs,
     /// The environment the IaC run was given.
     pub env: BTreeMap<String, String>,
@@ -79,11 +84,101 @@ impl Bundle {
             let mode = if file.exec { 0o755 } else { 0o644 };
             std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode))?;
         }
+        let svc = format!("{}svc", dir_prefix(parent(&self.path)));
+        for (name, entry) in &self.modules {
+            // relative, so the tree means the same wherever it is written
+            let up = "../".repeat(svc.split('/').count());
+            let link = dest.join(&svc).join(name);
+            std::fs::create_dir_all(dest.join(&svc))?;
+            std::os::unix::fs::symlink(format!("{up}{entry}"), link)?;
+        }
         Ok(dest.join(&self.path))
     }
 }
 
-pub(crate) fn walk(dir: &Path, prefix: &str, out: &mut Vec<File>) -> anyhow::Result<()> {
+/// The root module's directory of a bundle whose stack is at its
+/// repository's root: the stack's files go under it, so that `../svc`
+/// stays in the bundle.
+pub const ROOT_STACK: &str = "stack";
+
+/// The directory `dir` is in, `""` for the root.
+fn parent(dir: &str) -> &str {
+    dir.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+fn dir_prefix(dir: &str) -> String {
+    if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    }
+}
+
+/// The files, root module directory and module entries of a bundle (PRD
+/// §9.4): the stack's closure `stack` of its directory `path` at its
+/// repository paths (under [`ROOT_STACK`] for a stack at the root), and
+/// each module service's closure (its entry directory and files) at its
+/// repository paths under `<area>/<name>/`, where `<area>` is the first of
+/// `sandcastle-modules`, `sandcastle-modules-2`, … that no stack file and
+/// no link occupies.
+pub fn layout(
+    path: &str,
+    stack: Vec<File>,
+    modules: BTreeMap<String, (String, Vec<File>)>,
+) -> (Vec<File>, String, BTreeMap<String, String>) {
+    let path = path.trim_matches('/');
+    let (root, mut files) = if path.is_empty() {
+        let files = stack
+            .into_iter()
+            .map(|f| File {
+                path: format!("{ROOT_STACK}/{}", f.path),
+                ..f
+            })
+            .collect();
+        (ROOT_STACK.to_owned(), files)
+    } else {
+        (path.to_owned(), stack)
+    };
+    let first = |p: &str| p.split('/').next().unwrap_or_default().to_owned();
+    let mut taken: std::collections::BTreeSet<_> = files.iter().map(|f| first(&f.path)).collect();
+    taken.insert(first(&format!("{}svc", dir_prefix(parent(&root)))));
+    let area = (1..)
+        .map(|n| match n {
+            1 => "sandcastle-modules".to_owned(),
+            n => format!("sandcastle-modules-{n}"),
+        })
+        .find(|a| !taken.contains(a))
+        .expect("a free name");
+    let mut entries = BTreeMap::new();
+    for (name, (entry, module)) in modules {
+        let at = format!("{area}/{name}");
+        let entry = entry.trim_matches('/');
+        entries.insert(
+            name,
+            if entry.is_empty() {
+                at.clone()
+            } else {
+                format!("{at}/{entry}")
+            },
+        );
+        files.extend(module.into_iter().map(|f| File {
+            path: format!("{at}/{}", f.path),
+            ..f
+        }));
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    (files, root, entries)
+}
+
+/// Every regular file under `dir`, by `prefix` and its path there; a
+/// path that is not UTF-8 or not a regular file is refused, naming its
+/// `owner` (`the stack`, `the module`).
+pub(crate) fn walk(
+    dir: &Path,
+    prefix: &str,
+    out: &mut Vec<File>,
+    owner: &str,
+) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|e| e.file_name());
@@ -91,11 +186,11 @@ pub(crate) fn walk(dir: &Path, prefix: &str, out: &mut Vec<File>) -> anyhow::Res
         let name = entry.file_name();
         let name = name
             .to_str()
-            .ok_or_else(|| anyhow::anyhow!("the stack holds a path that is not UTF-8: {name:?}"))?;
+            .ok_or_else(|| anyhow::anyhow!("{owner} holds a path that is not UTF-8: {name:?}"))?;
         let path = format!("{prefix}{name}");
         let meta = std::fs::symlink_metadata(entry.path())?;
         if meta.is_dir() {
-            walk(&entry.path(), &format!("{path}/"), out)?;
+            walk(&entry.path(), &format!("{path}/"), out, owner)?;
         } else if meta.is_file() {
             out.push(File {
                 path,
@@ -104,7 +199,7 @@ pub(crate) fn walk(dir: &Path, prefix: &str, out: &mut Vec<File>) -> anyhow::Res
             });
         } else {
             // shortcut: a bundle keeps regular files only; add links when a stack needs them.
-            anyhow::bail!("the stack holds {path}, which is not a regular file");
+            anyhow::bail!("{owner} holds {path}, which is not a regular file");
         }
     }
     Ok(())
@@ -189,6 +284,7 @@ mod tests {
                 },
             ],
             path: "stack".into(),
+            modules: BTreeMap::new(),
             inputs: StackInputs {
                 name: "demo".into(),
                 images: BTreeMap::new(),
@@ -204,7 +300,7 @@ mod tests {
         let module = bundle.materialise(&dir.join("out")).unwrap();
         assert_eq!(module, dir.join("out/stack"));
         let mut files = Vec::new();
-        walk(&dir.join("out"), "", &mut files).unwrap();
+        walk(&dir.join("out"), "", &mut files, "the stack").unwrap();
         let again = Bundle {
             files,
             ..bundle.clone()
@@ -213,6 +309,83 @@ mod tests {
         let json: Bundle = serde_json::from_slice(&bundle.serialized()).unwrap();
         assert_eq!(json.digest(), bundle.digest());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn file(path: &str) -> File {
+        File {
+            path: path.into(),
+            exec: false,
+            bytes: path.as_bytes().to_vec(),
+        }
+    }
+
+    /// A module's link reaches its files; the area takes a name no stack
+    /// file has, and a stack at the root goes under a directory of its own.
+    #[test]
+    fn a_layout_links_each_module_beside_the_stack() {
+        let module = |entry: &str, paths: &[&str]| {
+            (entry.to_owned(), paths.iter().map(|p| file(p)).collect())
+        };
+        let modules = BTreeMap::from([(
+            "web".to_owned(),
+            module(
+                "deploy/app",
+                &["deploy/app/main.tf", "deploy/shared/main.tf"],
+            ),
+        )]);
+        let stack = vec![file("infra/stack/main.tf"), file("sandcastle-modules/x.tf")];
+        let (files, path, entries) = layout("infra/stack", stack, modules.clone());
+        assert_eq!(path, "infra/stack");
+        assert_eq!(entries["web"], "sandcastle-modules-2/web/deploy/app");
+        let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "infra/stack/main.tf",
+                "sandcastle-modules-2/web/deploy/app/main.tf",
+                "sandcastle-modules-2/web/deploy/shared/main.tf",
+                "sandcastle-modules/x.tf",
+            ]
+        );
+        let bundle = |files, path, modules| Bundle {
+            files,
+            path,
+            modules,
+            inputs: StackInputs {
+                name: "demo".into(),
+                images: BTreeMap::new(),
+                assets: BTreeMap::new(),
+                refs: BTreeMap::new(),
+            },
+            env: BTreeMap::new(),
+            iac: IacBinary {
+                binary: "tofu".into(),
+                version: "1.13.11".into(),
+            },
+        };
+        let dir = tempfile_dir();
+        let root = bundle(files, path, entries)
+            .materialise(&dir.join("a"))
+            .unwrap();
+        let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
+        assert_eq!(read("../svc/web/main.tf"), "deploy/app/main.tf");
+        assert_eq!(
+            read("../svc/web/../shared/main.tf"),
+            "deploy/shared/main.tf"
+        );
+        let (files, path, entries) = layout("", vec![file("main.tf")], modules);
+        assert_eq!(path, ROOT_STACK);
+        assert_eq!(entries["web"], "sandcastle-modules/web/deploy/app");
+        let root = bundle(files, path, entries)
+            .materialise(&dir.join("b"))
+            .unwrap();
+        assert_eq!(read_at(&root, "main.tf"), "main.tf");
+        assert_eq!(read_at(&root, "../svc/web/main.tf"), "deploy/app/main.tf");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn read_at(root: &Path, p: &str) -> String {
+        std::fs::read_to_string(root.join(p)).unwrap()
     }
 
     fn tempfile_dir() -> std::path::PathBuf {

@@ -22,6 +22,8 @@ pub type Edge = (String, String, String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closure {
+    /// The entry directory, as the reader resolved it (`""` the root).
+    pub entry: String,
     /// Every directory, the entry directory included, sorted.
     pub directories: Vec<String>,
     /// Every call with a local source, sorted, once each.
@@ -65,20 +67,93 @@ enum Source {
     Expression(String),
 }
 
-/// The closure of the directory `entry` of the repository checked out at
-/// `root`.
+/// The closure of the stack's directory `entry` of the repository checked
+/// out at `root`, calling no service's module.
 pub fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
+    stack(root, entry, &BTreeMap::new())
+}
+
+/// The closure of the stack's directory `entry` of the repository checked
+/// out at `root`. `services` names each service of the config, with whether
+/// it has a `module`: a call of a file of the entry directory with the
+/// literal source `../svc/<name>` is that service's module, a component of
+/// its own. It is kept as an edge as written (reaching `service:<name>`)
+/// and reads nothing of this repository; it is refused when no service of
+/// that name has a module. Each module service's place,
+/// `<parent of entry>/svc/<name>`, is the bundle's link to its module: a
+/// file of the closure at it, under it or at `<parent of entry>/svc` is
+/// refused.
+pub fn stack(
+    root: &Path,
+    entry: &str,
+    services: &BTreeMap<String, bool>,
+) -> anyhow::Result<Closure> {
     let entry = normalize(entry);
-    let mut reached: BTreeMap<String, Option<Call>> = BTreeMap::new();
-    let mut edges = BTreeSet::new();
-    let mut queue = VecDeque::from([(entry.clone(), None::<Call>)]);
-    reached.insert(entry.clone(), None);
     anyhow::ensure!(
         is_directory(root, &entry),
         "the stack's directory {entry} is not a directory of the repository"
     );
+    let closure = read(root, &entry, Some(services))?;
+    if !entry.is_empty() {
+        let svc = format!("{}svc", prefix(parent(&entry)));
+        for (name, _) in services.iter().filter(|(_, module)| **module) {
+            let place = format!("{svc}/{name}");
+            let file = closure.files.iter().find(|f| {
+                f.path == svc || f.path == place || f.path.starts_with(&format!("{place}/"))
+            });
+            if let Some(file) = file {
+                anyhow::bail!(
+                    "{}: the stack's closure holds this file, and {place} is the place of the service {name}'s module (../svc/{name} from {entry})",
+                    file.path
+                );
+            }
+        }
+    }
+    Ok(closure)
+}
+
+/// The closure of a service's module, the directory `module` of the
+/// repository checked out at `root`: never a root module, so no test file
+/// is read for calls. A refusal names the module path or the file, never
+/// the service, which its caller adds.
+pub fn service(root: &Path, module: &str) -> anyhow::Result<Closure> {
+    anyhow::ensure!(
+        !module.starts_with('/'),
+        "the module path \"{module}\" is absolute; it is a directory of the repository"
+    );
+    let entry = resolve("", module.trim_end_matches('/'))
+        .ok_or_else(|| anyhow::anyhow!("the module path \"{module}\" leaves the repository"))?;
+    anyhow::ensure!(
+        is_directory(root, &entry),
+        "the module path \"{module}\" names no directory of the repository"
+    );
+    read(root, &entry, None)
+}
+
+/// The directory `dir` is in, `""` for the root.
+fn parent(dir: &str) -> &str {
+    dir.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+/// Whether `name` is one normal path component, as `../svc/<name>` needs.
+pub fn one_component(name: &str) -> bool {
+    !(name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\'))
+}
+
+/// The closure from `entry`; `stack`: the stack's, with its services (its
+/// test files read, its `../svc/<name>` calls kept).
+fn read(
+    root: &Path,
+    entry: &str,
+    stack: Option<&BTreeMap<String, bool>>,
+) -> anyhow::Result<Closure> {
+    let entry = entry.to_owned();
+    let mut reached: BTreeMap<String, Option<Call>> = BTreeMap::new();
+    let mut edges = BTreeSet::new();
+    let mut queue = VecDeque::from([(entry.clone(), None::<Call>)]);
+    reached.insert(entry.clone(), None);
     while let Some((dir, by)) = queue.pop_front() {
-        let files = tofu_files(root, &dir, dir == entry)?;
+        let files = tofu_files(root, &dir, stack.is_some() && dir == entry)?;
         for (path, test) in files {
             // a module's file is named with the call that reached it
             let file = match &by {
@@ -109,11 +184,35 @@ pub fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
                         )));
                     }
                 };
+                // the stack's call of a service's module: this spelling only,
+                // in a file of the entry directory
+                let service = source
+                    .strip_prefix("../svc/")
+                    .filter(|name| dir == entry && parent(&path) == entry && one_component(name));
+                if let (Some(services), Some(name)) = (stack, service) {
+                    match services.get(name) {
+                        Some(true) => {
+                            let reached = format!("service:{name}");
+                            edges.insert((dir.clone(), source.clone(), reached));
+                            continue;
+                        }
+                        Some(false) => {
+                            return Err(refuse(format!(
+                                "has the source \"{source}\", and the service {name} has no module"
+                            )));
+                        }
+                        None => {
+                            return Err(refuse(format!(
+                                "has the source \"{source}\", and no service {name} exists"
+                            )));
+                        }
+                    }
+                }
                 // OpenTofu reads `\` in a local source as `/`, on every platform
                 let local = source.replace('\\', "/");
                 if !(local.starts_with("./") || local.starts_with("../")) {
                     return Err(refuse(format!(
-                        "has the source \"{source}\": remote modules (registry, git, URL) are not supported yet; only a local source (./…, ../…) is"
+                        "has the source \"{source}\": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…)."
                     )));
                 }
                 let target = resolve(&dir, &local).ok_or_else(|| {
@@ -142,10 +241,16 @@ pub fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
     let mut files = BTreeMap::new();
     for dir in reached.keys() {
         let mut found = Vec::new();
-        bundles::walk(&root.join(dir), &prefix(dir), &mut found)?;
+        let owner = if stack.is_some() {
+            "the stack"
+        } else {
+            "the module"
+        };
+        bundles::walk(&root.join(dir), &prefix(dir), &mut found, owner)?;
         files.extend(found.into_iter().map(|f| (f.path.clone(), f)));
     }
     Ok(Closure {
+        entry,
         directories: reached.into_keys().collect(),
         edges: edges.into_iter().collect(),
         files: files.into_values().collect(),
@@ -518,6 +623,79 @@ mod tests {
     }
 
     #[test]
+    fn a_stack_calls_a_service_module_by_its_literal_source_only() {
+        let services = BTreeMap::from([("web".to_owned(), true), ("api".to_owned(), false)]);
+        let files = |call: &str| {
+            tree(&[
+                (
+                    "infra/stack/main.tf",
+                    &format!("module \"m\" {{ source = \"{call}\" }}"),
+                ),
+                ("infra/svc/web/main.tf", "# the stack's own"),
+                ("infra/svc/helper/main.tf", "# the stack's own"),
+            ])
+        };
+        let of = |call: &str| stack(files(call).path(), "infra/stack", &services);
+        let c = of("../svc/web").unwrap();
+        assert_eq!(c.directories, ["infra/stack"]);
+        let edge = (
+            "infra/stack".into(),
+            "../svc/web".into(),
+            "service:web".into(),
+        );
+        assert_eq!(c.edges, [edge]);
+        assert_eq!(c.files.len(), 1);
+        // another spelling resolves in the stack's repository, as today
+        let c = of("./../svc/helper").unwrap();
+        assert_eq!(c.directories, ["infra/stack", "infra/svc/helper"]);
+        let refused = |call: &str| format!("{:#}", of(call).unwrap_err());
+        assert_eq!(
+            refused("../svc/helper"),
+            "infra/stack/main.tf: module \"m\" has the source \"../svc/helper\", and no service helper exists"
+        );
+        assert!(refused("../svc/api").ends_with("and the service api has no module"));
+        // a file of the closure at a module service's place is refused
+        let message = refused("../svc");
+        assert!(
+            message.starts_with("infra/svc/web/main.tf: the stack's closure holds this file, and infra/svc/web is the place"),
+            "{message}"
+        );
+        // a stack at the root calls ../svc/<name>; other escapes stay refused
+        let root = tree(&[("main.tf", "module \"m\" { source = \"../svc/web\" }")]);
+        assert_eq!(stack(root.path(), "", &services).unwrap().edges.len(), 1);
+        let root = tree(&[("main.tf", "module \"m\" { source = \"../svc/web/x\" }")]);
+        assert!(
+            format!("{:#}", stack(root.path(), "", &services).unwrap_err())
+                .ends_with("which leaves the repository")
+        );
+    }
+
+    #[test]
+    fn a_service_module_reads_no_test_file_and_refuses_bad_paths() {
+        let root = tree(&[
+            (
+                "deploy/app/main.tf",
+                "module \"s\" { source = \"../shared\" }",
+            ),
+            (
+                "deploy/app/a.tftest.hcl",
+                "run \"r\" {\n  module {\n    source = \"git::x\"\n  }\n}\n",
+            ),
+            ("deploy/shared/main.tf", ""),
+            ("README.md", ""),
+        ]);
+        let c = service(root.path(), "./deploy/app/").unwrap();
+        assert_eq!(c.entry, "deploy/app");
+        assert_eq!(c.directories, ["deploy/app", "deploy/shared"]);
+        assert_eq!(c.files.len(), 3);
+        let refused = |path: &str| format!("{:#}", service(root.path(), path).unwrap_err());
+        assert!(refused("/deploy").contains("\"/deploy\" is absolute"));
+        assert!(refused("../deploy").ends_with("\"../deploy\" leaves the repository"));
+        assert!(refused("nowhere").ends_with("names no directory of the repository"));
+        assert!(refused("README.md").ends_with("names no directory of the repository"));
+    }
+
+    #[test]
     fn calls_are_followed_transitively_from_every_form() {
         let c = closure(&[
             (
@@ -749,7 +927,7 @@ mod tests {
                 &format!("module \"x\" {{ source = \"{source}\" }}"),
             );
             assert!(
-                message.contains(&format!("\"{source}\": remote modules")),
+                message.ends_with(&format!("\"{source}\": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…).")),
                 "{message}"
             );
         }

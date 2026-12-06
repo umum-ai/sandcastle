@@ -32,7 +32,7 @@ use crate::{
     staging::{
         Approval, Approved, BuildRef, Component, DestroyHandle, Handle, ImageBuild, JOURNALS,
         Journal, Lease, Live, MAX_WAIT_SECONDS, Op, Pending, Pinned, RESULT_VERSION, ResultBlock,
-        StackPin, StagingError, Status, journal_key, rfc3339, valid_name,
+        StackPin, StagingError, Status, Untrusted, journal_key, rfc3339, valid_name,
     },
     store::{Store, StoreError},
     sweep::{self, Held, Take},
@@ -296,11 +296,11 @@ fn unclaimed(journal: &Journal) -> Option<u64> {
     (waits && journal.lease.is_none()).then_some(journal.result.seq)
 }
 
-/// What a seq waits on when its stack content is untrusted: the block's
-/// `approval` and the digests of its components.
+/// What a seq waits on when its content is untrusted: the block's
+/// `approval` and the digests of its components with their roles.
 struct Waiting {
     approval: Approval,
-    untrusted: Vec<String>,
+    untrusted: Vec<Untrusted>,
 }
 
 /// Turns the seq `seq` waiting for approval on `id` back to converging, once
@@ -323,8 +323,8 @@ fn go_on(
         if journal.result.seq != seq || !journal.waits_on(id) || journal.lease.is_some() {
             return Ok(None);
         }
-        for digest in &journal.untrusted {
-            if !trust::trusted(store, digest)? {
+        for u in &journal.untrusted {
+            if !trust::trusted(store, &u.digest)? {
                 return Ok(None);
             }
         }
@@ -618,15 +618,15 @@ impl Ops {
         };
         let approval = pending.result.approval.expect("waiting");
         let at = rfc3339(self.clock.now());
-        for (digest, component) in pending.untrusted.iter().zip(&approval.components) {
+        for (u, component) in pending.untrusted.iter().zip(&approval.components) {
             let trust = Trust {
-                role: trust::STACK.into(),
+                role: u.role.clone(),
                 component: component.clone(),
                 approval: id.into(),
                 by: actor.into(),
                 at: at.clone(),
             };
-            trust::record(store, digest, &trust)?;
+            trust::record(store, &u.digest, &trust)?;
         }
         let by = format!("approval {id} by {actor}");
         let mut restarted = Vec::new();
@@ -1911,6 +1911,14 @@ impl Converge {
     }
 }
 
+/// What the trust check read, all trusted: the stack's closure files, and
+/// each module service's entry directory and closure files, at their paths
+/// in their repositories.
+struct Closures {
+    stack: Vec<bundles::File>,
+    modules: BTreeMap<String, (String, Vec<bundles::File>)>,
+}
+
 /// What a build gave the stack: each service's image, or its asset bundle,
 /// by digest.
 struct Built {
@@ -2102,40 +2110,94 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// The trust check (PRD §7.3 step 2) of a create or update: the stack
-    /// fetched at its recorded SHA into this run's `stack` directory, its
-    /// entry directory's local module closure read there and its digest
-    /// looked up in the trust records. The closure's files when it is
-    /// trusted (the bundle is made of them, and of nothing else of the
-    /// repository); else `Stop::Waiting` with what the seq waits on. A fetch
-    /// that fails, or a closure that cannot be approved, fails the run at
-    /// the step `trust`.
-    async fn trusted(&self) -> Result<Vec<bundles::File>, Stop> {
+    /// The trust check (PRD §7.3 step 2) of a create or update: every
+    /// component read and its digest looked up in the trust records. The
+    /// stack fetched at its recorded SHA into this run's `stack` directory
+    /// and its entry directory's local module closure read there; then each
+    /// service with a `module`, in name order, fetched at the SHA the seq
+    /// resolved for it into `svc/<name>` and its module's closure read. The
+    /// closures' files when all are trusted (the bundle is made of them, and
+    /// of nothing else of any repository); else `Stop::Waiting` with every
+    /// untrusted component under one approval. A fetch that fails, or a
+    /// closure that cannot be approved, fails the run at the step `trust`;
+    /// a service's refusal names the service and its repository first.
+    async fn trusted(&self) -> Result<Closures, Stop> {
+        let config = &self.c.config;
         let stack = &self.journal.stack;
-        let root = self.work.join("stack");
-        let closure = async {
-            self.fetch(&stack.repo, &stack.sha, &root).await?;
-            closure::of(&root, &stack.path)
-        };
-        let closure = closure
-            .await
-            .map_err(|e| Stop::Failed(self.failure("trust", &e)))?;
-        let digest = trust::digest(trust::STACK, &closure);
-        if trust::trusted(&*self.c.store, &digest).map_err(Stop::Store)? {
-            return Ok(closure.files);
+        let fail = |e: anyhow::Error| Stop::Failed(self.failure("trust", &e));
+        // checked before anything is fetched
+        for (name, service) in &config.services {
+            if service.module.is_some() && !closure::one_component(name) {
+                return Err(fail(anyhow::anyhow!(
+                    "the service {name} ({}) has a module, and its name is not one path component, as ../svc/<name> needs",
+                    service.repo
+                )));
+            }
         }
-        let github = &self.c.config.github;
-        let component = Component::at(
-            github,
-            &stack.repo,
-            &stack.sha,
-            &stack.path,
-            &closure.directories,
-        );
-        let untrusted = vec![digest];
+        let root = self.work.join("stack");
+        let read = async {
+            self.fetch(&stack.repo, &stack.sha, &root).await?;
+            closure::stack(&root, &stack.path, &config.modules())
+        };
+        let closure = read.await.map_err(fail)?;
+        let github = &config.github;
+        let mut components = vec![(
+            trust::STACK,
+            Component::at(
+                github,
+                &stack.repo,
+                &stack.sha,
+                &stack.path,
+                &closure.directories,
+            ),
+            trust::digest(trust::STACK, &closure),
+        )];
+        let mut closures = Closures {
+            stack: closure.files,
+            modules: BTreeMap::new(),
+        };
+        let composition = &self.journal.result.composition;
+        for (name, service) in &config.services {
+            let Some(module) = &service.module else {
+                continue;
+            };
+            let repo = &service.repo;
+            let sha = &composition
+                .get(name)
+                .ok_or_else(|| fail(anyhow::anyhow!("the seq pins no commit of {name}")))?
+                .sha;
+            let root = self.work.join("svc").join(name);
+            let read = async {
+                self.fetch(repo, sha, &root).await?;
+                closure::service(&root, module)
+            };
+            let closure = read
+                .await
+                .map_err(|e| fail(e.context(format!("the service {name} ({repo})"))))?;
+            let entry = closure.entry.clone();
+            let digest = trust::digest(trust::SERVICE, &closure);
+            let component = Component::at(github, repo, sha, &entry, &closure.directories);
+            components.push((trust::SERVICE, component, digest));
+            closures
+                .modules
+                .insert(name.clone(), (entry, closure.files));
+        }
+        let mut untrusted = Vec::new();
+        let mut shown = Vec::new();
+        for (role, component, digest) in components {
+            if !trust::trusted(&*self.c.store, &digest).map_err(Stop::Store)? {
+                let role = role.into();
+                untrusted.push(Untrusted { digest, role });
+                shown.push(component);
+            }
+        }
+        if untrusted.is_empty() {
+            return Ok(closures);
+        }
+        let digests: Vec<_> = untrusted.iter().map(|u| u.digest.clone()).collect();
         let approval = Approval {
-            id: trust::manifest_id(&untrusted),
-            components: vec![component],
+            id: trust::manifest_id(&digests),
+            components: shown,
         };
         Err(Stop::Waiting(Waiting {
             approval,
@@ -2566,10 +2628,11 @@ impl Run<'_> {
         iac.map_or("tofu", |i| i.binary.as_str()).to_owned()
     }
 
-    /// The bundle of a new apply (PRD §9.4): the files of the stack's
-    /// closure as the trust check read them, the inputs, the config's IaC
-    /// environment and executable with the version it reports.
-    async fn bundle(&self, built: Built, files: Vec<bundles::File>) -> anyhow::Result<Bundle> {
+    /// The bundle of a new apply (PRD §9.4): the files of the closures as
+    /// the trust check read them, laid out by [`bundles::layout`], the
+    /// inputs, the config's IaC environment and executable with the version
+    /// it reports.
+    async fn bundle(&self, built: Built, closures: Closures) -> anyhow::Result<Bundle> {
         let journal = &self.journal;
         let stack = &journal.stack;
         let binary = self.configured_binary();
@@ -2587,9 +2650,11 @@ impl Run<'_> {
             refs,
         };
         let env = self.c.config.env.clone();
+        let (files, path, modules) = bundles::layout(&stack.path, closures.stack, closures.modules);
         Ok(Bundle {
             files,
-            path: stack.path.clone(),
+            path,
+            modules,
             inputs,
             env,
             iac: IacBinary { binary, version },
@@ -2650,10 +2715,7 @@ impl Run<'_> {
     /// fails: the bundle of what was `built` (written to the Store first), or
     /// with none the pending bundle a dead execution of this seq left, which
     /// needs nothing from GitHub.
-    async fn apply(
-        &self,
-        built: Option<(Built, Vec<bundles::File>)>,
-    ) -> anyhow::Result<StackOutput> {
+    async fn apply(&self, built: Option<(Built, Closures)>) -> anyhow::Result<StackOutput> {
         let (store, name) = (&*self.c.store, self.name());
         let (digest, bundle, replay) = match built {
             Some((built, files)) => {

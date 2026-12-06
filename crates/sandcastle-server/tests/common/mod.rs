@@ -330,36 +330,94 @@ impl FakeGitHub {
     }
 }
 
-/// The local module closure of the stack (`stack/`) of the commit `sha`, as
-/// the trust check reads it from the fetched tree.
-pub fn stack_closure(github: &FakeGitHub, sha: &str) -> Closure {
+/// The tree of the commit `sha`, written into a directory.
+pub fn checkout(github: &FakeGitHub, sha: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for (path, (contents, _)) in github.tree(sha) {
         let file = dir.path().join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, contents).unwrap();
     }
-    closure::of(dir.path(), "stack").unwrap()
+    dir
+}
+
+/// The local module closure of the config's stack of the commit `sha`, as
+/// the trust check reads it from the fetched tree.
+pub fn stack_closure(github: &FakeGitHub, config: &Config, sha: &str) -> Closure {
+    let dir = checkout(github, sha);
+    closure::stack(dir.path(), &config.stack.path, &config.modules()).unwrap()
+}
+
+/// The closure of the module of the service `svc` at its commit `sha`.
+pub fn service_closure(github: &FakeGitHub, config: &Config, svc: &str, sha: &str) -> Closure {
+    let module = config.services[svc].module.as_deref().expect("a module");
+    closure::service(checkout(github, sha).path(), module).unwrap()
 }
 
 /// The digest of the stack component of the commit `sha`, as the trust
 /// check computes it.
-pub fn stack_digest(github: &FakeGitHub, sha: &str) -> String {
-    trust::digest(trust::STACK, &stack_closure(github, sha))
+pub fn stack_digest(github: &FakeGitHub, config: &Config, sha: &str) -> String {
+    trust::digest(trust::STACK, &stack_closure(github, config, sha))
 }
 
-/// Writes the trust record of the stack content of `demo/infra` at `sha`.
-pub fn trust_stack(store: &dyn Store, github: &FakeGitHub, config: &Config, sha: &str) {
-    let closure = stack_closure(github, sha);
-    let directories = &closure.directories;
+/// The digest of the module of the service `svc` at its commit `sha`.
+pub fn service_digest(github: &FakeGitHub, config: &Config, svc: &str, sha: &str) -> String {
+    trust::digest(trust::SERVICE, &service_closure(github, config, svc, sha))
+}
+
+fn record_trust(store: &dyn Store, role: &str, digest: &str, component: Component) {
     let trust = Trust {
-        role: trust::STACK.into(),
-        component: Component::at(&config.github, "demo/infra", sha, "stack", directories),
+        role: role.into(),
+        component,
         approval: "harness".into(),
         by: "harness".into(),
         at: "2027-01-15T08:00:00Z".into(),
     };
-    trust::record(store, &trust::digest(trust::STACK, &closure), &trust).unwrap();
+    trust::record(store, digest, &trust).unwrap();
+}
+
+/// Writes the trust record of the config's stack content at `sha`.
+pub fn trust_stack(store: &dyn Store, github: &FakeGitHub, config: &Config, sha: &str) {
+    let closure = stack_closure(github, config, sha);
+    let stack = &config.stack;
+    let component = Component::at(
+        &config.github,
+        &stack.repo,
+        sha,
+        &stack.path,
+        &closure.directories,
+    );
+    record_trust(
+        store,
+        trust::STACK,
+        &trust::digest(trust::STACK, &closure),
+        component,
+    );
+}
+
+/// Writes the trust record of the module of the service `svc` at `sha`.
+pub fn trust_service(
+    store: &dyn Store,
+    github: &FakeGitHub,
+    config: &Config,
+    svc: &str,
+    sha: &str,
+) {
+    let closure = service_closure(github, config, svc, sha);
+    let repo = &config.services[svc].repo;
+    let component = Component::at(
+        &config.github,
+        repo,
+        sha,
+        &closure.entry,
+        &closure.directories,
+    );
+    record_trust(
+        store,
+        trust::SERVICE,
+        &trust::digest(trust::SERVICE, &closure),
+        component,
+    );
 }
 
 /// The query parameters of `url`.
@@ -1007,6 +1065,17 @@ pub fn quoted_after(text: &str, key: &str) -> Vec<String> {
             Some(rest.split('"').next()?.to_owned())
         })
         .collect()
+}
+
+/// The path of `to` from the directory `from`, both canonical.
+pub fn relative(from: &Path, to: &Path) -> String {
+    let (from, to): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let up = std::iter::repeat_n("..".to_owned(), from.len() - common);
+    let down = to[common..]
+        .iter()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned());
+    up.chain(down).collect::<Vec<_>>().join("/")
 }
 
 /// `path` with its `.` segments dropped and each `..` taking the segment
@@ -1967,16 +2036,28 @@ impl FakeIac {
             files.insert(name, (std::fs::read(entry.path())?, exec));
         }
         // `tofu init` loads each module a local source names, relative to
-        // the calling module's directory; one not there fails it.
+        // the calling module's directory as links resolve it (tofu
+        // evaluates a module directory's links first); one not there fails
+        // it.
         let mut modules = BTreeMap::new();
         let mut todo = vec![String::new()];
+        let root = request.dir.canonicalize()?;
         while let Some(dir) = todo.pop() {
-            let found = self::files(&request.dir.join(&dir)).map_err(|e| {
+            let unreadable = |e: &dyn std::fmt::Display| {
                 tool_failed(
                     "tofu init failed",
-                    format!("Error: Unreadable module directory\n\nThe directory {dir} does not exist or cannot be read: {e}\n"),
+                    format!(
+                        "Error: Unreadable module directory\n\nThe directory {dir} does not exist or cannot be read: {e}\n"
+                    ),
                 )
-            })?;
+            };
+            let real = request
+                .dir
+                .join(&dir)
+                .canonicalize()
+                .map_err(|e| unreadable(&e))?;
+            let found = self::files(&real).map_err(|e| unreadable(&e))?;
+            let at = relative(&root, &real);
             for (name, text) in &found {
                 let configuration = [".tf", ".tofu", ".tf.json", ".tofu.json"];
                 if name.contains('/') || !configuration.iter().any(|e| name.ends_with(e)) {
@@ -1992,7 +2073,7 @@ impl FakeIac {
                 }
                 for source in quoted_after(&String::from_utf8_lossy(text), "source") {
                     if source.starts_with("./") || source.starts_with("../") {
-                        let called = lexical(&format!("{dir}/{source}"));
+                        let called = lexical(&format!("{at}/{source}"));
                         if !modules.contains_key(&called) && !todo.contains(&called) {
                             todo.push(called);
                         }
@@ -2599,6 +2680,12 @@ impl Harness {
     /// approval of it would.
     pub fn trust_stack(&self, sha: &str) {
         trust_stack(&*self.store, &self.github, &self.config, sha);
+    }
+
+    /// Trusts the module of the service `svc` at its commit `sha`, as an
+    /// approval of it would.
+    pub fn trust_service(&self, svc: &str, sha: &str) {
+        trust_service(&*self.store, &self.github, &self.config, svc, sha);
     }
 
     /// The executions started from now on run with the config `config`
