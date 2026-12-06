@@ -46,9 +46,6 @@ session needs.
 - A warning of a linter is fixed in the code, never silenced: an `allow`
   stays only where no code could satisfy the lint, with its reason
   (decision 14).
-- Every member of the workspace, the xtask included, takes the workspace
-  lints with `[lints] workspace = true` and sets no lints of its own; the
-  gate refuses a member without it.
 - While you work, the tests run as `mise run test:unit -- <filter>` and
   `mise run test:acceptance -- <filter>`: they build what the gate builds.
   Any other selection (`cargo test -p`, other features, another profile) is
