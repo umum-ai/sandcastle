@@ -87,7 +87,9 @@ fn required(dir: &Path) -> BTreeSet<String> {
                         let hcl::Expression::String(source) = value else {
                             panic!("{path:?}: {value:?}");
                         };
+                        // each binary resolves it from its own registry
                         out.insert(format!("registry.opentofu.org/{source}"));
+                        out.insert(format!("registry.terraform.io/{source}"));
                     }
                 }
             }
@@ -113,14 +115,17 @@ fn a_service_module_uses_only_providers_the_stacks_lock_file_pins() {
         .map(|b| b.labels[0].as_str().to_owned())
         .collect();
     for (name, repo, module) in with_module(&c) {
-        for r in refs(&repo) {
-            let closure = service_closure(&repo, &r, &module);
+        for (r, cfg) in refs(&repo)
+            .iter()
+            .flat_map(|r| stand::configs().map(|c| (r, c)))
+        {
+            let closure = stand::service(&cfg, &fake, &repo, r, &module);
             if REFUSED.contains(&r.as_str()) {
                 assert!(closure.is_err(), "{name}@{r}");
                 continue;
             }
             for d in closure.unwrap().directories {
-                let declared = required(&fake.tree(&repo, &r).join(&d));
+                let declared = required(&fake.tree(&repo, r).join(&d));
                 assert!(
                     declared.is_subset(&pinned),
                     "{name}@{r}/{d}: {declared:?} {pinned:?}"

@@ -62,6 +62,14 @@ pub fn config() -> Config {
     CONFIG.clone()
 }
 
+/// The stand's config (OpenTofu's shipped `tofu`) and its variant
+/// `terraform`: a config of each binary, whose closures may differ.
+pub fn configs() -> [Config; 2] {
+    static TERRAFORM: LazyLock<Config> =
+        LazyLock::new(|| Config::from_yaml(&variant("terraform")).unwrap());
+    [config(), TERRAFORM.clone()]
+}
+
 /// The stand's config as `stack_control` writes it.
 pub fn yaml() -> String {
     YAML.clone()

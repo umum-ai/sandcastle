@@ -300,7 +300,7 @@ fn providers(dir: &Path) -> (BTreeSet<String>, bool) {
 }
 
 /// In every ref, the stack's lock file pins every provider a directory of
-/// the closure requires, under OpenTofu's registry and under Terraform's
+/// the closure (OpenTofu's and Terraform's) requires, under OpenTofu's registry and under Terraform's
 /// (one version, one constraints and one set of hashes each), and each directory with a Docker resource declares
 /// the Docker provider itself.
 #[test]
@@ -331,15 +331,19 @@ fn every_closure_directory_uses_only_providers_the_stacks_lock_file_pins() {
             pinned.insert(source.to_owned());
         }
         assert_eq!(locked.len(), 2 * pinned.len(), "{r}: {locked:?}");
-        // a ref refused at trust has no closure: its directories as main's;
-        // a remote module's in its repository at the pinned commit
-        let closure = closure_of(r).unwrap_or_else(|_| closure_of("main").unwrap());
+        // under each binary's selection: a ref refused at trust has no
+        // closure, its directories as main's; a remote module's in its
+        // repository at the pinned commit
         let root = FAKE.tree("demo/infra", r);
-        let mut directories: Vec<PathBuf> =
-            closure.directories.iter().map(|d| root.join(d)).collect();
-        for remote in &closure.remotes {
-            let root = FAKE.tree(&remote.repo, &remote.sha);
-            directories.extend(remote.directories.iter().map(|d| root.join(d)));
+        let mut directories: Vec<PathBuf> = Vec::new();
+        for c in stand::configs() {
+            let closure = stand::stack(&c, &FAKE, r)
+                .unwrap_or_else(|_| stand::stack(&c, &FAKE, "main").unwrap());
+            directories.extend(closure.directories.iter().map(|d| root.join(d)));
+            for remote in &closure.remotes {
+                let root = FAKE.tree(&remote.repo, &remote.sha);
+                directories.extend(remote.directories.iter().map(|d| root.join(d)));
+            }
         }
         for dir in directories {
             let (declared, docker) = providers(&dir);
