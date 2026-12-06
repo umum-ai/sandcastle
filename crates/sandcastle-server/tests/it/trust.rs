@@ -169,9 +169,11 @@ async fn get_and_list_show_the_approval_alike_over_mcp_and_rest() {
     let entry = json!({"stagings": [{
         "name": "demo", "seq": 1, "status": "awaiting_approval",
         "approval": mcp_get["approval"], "attention": null, "expires_at": mcp_get["expires_at"],
+        "composition": mcp_get["composition"],
     }, {
         "name": "other", "seq": 1, "status": "ready",
         "approval": null, "attention": null, "expires_at": other["expires_at"],
+        "composition": other["composition"],
     }]});
     assert_eq!(h.list().await.unwrap(), entry);
     let (_, rest_list) = rest("/v1/stagings").await;
