@@ -3,12 +3,16 @@
 Commands by comment (PRD §6.5, §11.2 for comments, §7.5 for publishing
 replies): a person with write access to a repository runs `sandcastle create
 [name] [svc=ref …]`, `sandcastle destroy [name]`, `sandcastle status [name]`
-or `sandcastle list` from a comment on one of its issues, and Sandcastle
-answers with one reply comment in that issue; the reply of a `create` or
-`destroy` is edited in place until it shows its seq's end. A ref may name
-a pull request, `svc=#N`, on every surface ([below](#pull-request-refs)).
-Comments on pull requests, `approve`, `approve-config` and `unlock` by
-comment come later (milestones 34 and 36). On the stand, GitHub is the fake GitHub
+or `sandcastle list` from a comment on one of its issues or pull requests,
+and Sandcastle answers with one reply comment in that issue or pull
+request; the reply of a `create` or `destroy` is edited in place until it
+shows its seq's end. The issue or pull request is the command's basis; a
+pull request also composes the staging ([below](#composition-from-a-pull-request)).
+A ref may name a pull request, `svc=#N`, on every surface
+([below](#pull-request-refs)). Open PRs linked to the basis in the
+composition, a basis given over MCP, REST or the CLI, `approve`,
+`approve-config` and `unlock` by comment come later (milestones 36 and
+38). On the stand, GitHub is the fake GitHub
 ([demo/README.md](../demo/README.md#commands-by-comment)).
 
 ## Pull request refs
@@ -65,42 +69,58 @@ order; any other is ignored (answered 204), nothing recorded and no reply:
 
 1. its event (`X-GitHub-Event`) is `issue_comment` and its `action` is
    `created`: an edit is never a command, whatever it now reads;
-2. the comment is on an issue, not a pull request (`issue.pull_request` is
-   absent);
-3. its `sender` is the comment's author;
-4. the author is not of type `Bot` (Sandcastle's own replies included);
-5. the first word of the body's first line is `sandcastle` (leading
+2. its `sender` is the comment's author;
+3. the author is not of type `Bot` (Sandcastle's own replies included);
+4. the first word of the body's first line is `sandcastle` (leading
    whitespace aside);
-6. the author is in the current config's `allow`;
-7. the author may write to the issue's repository: GitHub's collaborator
-   permission (`GET /repos/{owner}/{repo}/collaborators/{user}/permission`,
-   read with the bot's token) is `admin` or `write`.
+5. the author is in the current config's `allow`;
+6. the author may write to the repository of the issue or pull request:
+   GitHub's collaborator permission (`GET
+   /repos/{owner}/{repo}/collaborators/{user}/permission`, read with the
+   bot's token) is `admin` or `write`.
 
-A permission that cannot be read (GitHub fails, does not answer within 10 s
-on the clock, or the instance has no bot token) answers the delivery 502
-`{"code": "github_unavailable", …}`: nothing is recorded and no reply
-follows. A delivery lost so is not delivered again before milestone 34.
+A comment is on a pull request when its delivery's `issue.pull_request` is
+set, as GitHub marks it; the same rules hold there. A permission that
+cannot be read (GitHub fails, does not answer within 10 s on the clock, or
+the instance has no bot token) answers the delivery 502 `{"code":
+"github_unavailable", …}`: nothing is recorded and no reply follows. A
+delivery lost so is not delivered again.
+
+On a pull request, once these rules pass, the PR is read (`GET
+/repos/{owner}/{repo}/pulls/{N}` with the bot's token) before any answer:
+
+- a fork's PR (its head is a fork's, as for [a ref](#pull-request-refs))
+  runs no command: every command, `status` and `list` included, is
+  answered in its reply with the refusal `fork_pr` (`demo/hello#5 is a pull
+  request from a fork: commands by comment on fork PRs are not run`), and
+  nothing is admitted;
+- a PR that cannot be read (GitHub fails, does not answer within 10 s on
+  the clock, or has no such PR) answers the delivery 502
+  `github_unavailable`, as an unreadable permission does: nothing recorded,
+  no reply.
 
 ## The commands
 
-The issue is the command's basis, `owner/repo#N`. Only the body's first
-line counts; its words after `sandcastle`:
+The issue or pull request is the command's basis, `owner/repo#N`. Only
+the body's first line counts; its words after `sandcastle`:
 
 - `status [name]`: the reply holds what `get` answers for the staging (the
   result block, links absolute, as REST answers it), or the refusal (`no
   staging hello-1 (not_found)`). Without a name the name is `<repo>-<number>`
-  lowercased (`hello-1` for `demo/hello#1`); when that is not a valid name
+  lowercased (`hello-1` for `demo/hello#1`, `hello-3` for the pull request
+  `demo/hello#3`); when that is not a valid name
   (`[a-z][a-z0-9-]*`, 2 to 29 characters) the reply asks for a name.
 - `list`: the reply holds what `list` answers (`stagings:` and the live
   stagings).
 - `create [name] [svc=ref …]`: the core's create (PRD §6.1), as over MCP,
   REST and the CLI: the same limits, trust, approvals, refusals, update and
   supersession of a live staging. The name, when given, is the first word
-  after `create` without a `=`; without one it is the issue's, as for
+  after `create` without a `=`; without one it is the basis's, as for
   `status`. Each `svc=ref` overrides a service of the config with a branch,
   a commit SHA or a pull request `#N` ([below](#pull-request-refs)),
   resolved at admission; the services not overridden follow their default
-  branches.
+  branches on an issue, and [the PR's head branch](#composition-from-a-pull-request)
+  on a pull request.
 - `destroy [name]`: the core's destroy, the name as for `create`.
 - anything else is answered with what is wrong, and nothing is admitted: no
   command, `status` or `destroy` with more than one name, an invalid name, a
@@ -111,8 +131,8 @@ line counts; its words after `sandcastle`:
   is the reply's answer, as below.
 
 A `create` or `destroy` is admitted under the comment's id as its request
-id, with the surface `comment` and the issue as its basis (`receipts/<comment
-id>`, its command's `basis` the issue): a refusal at admission (the core's
+id, with the surface `comment` and the issue or PR as its basis
+(`receipts/<comment id>`, its command's `basis`): a refusal at admission (the core's
 codes of [REST's table](rest.md#errors), `bound_elsewhere` among them) is
 its reply's whole answer, and nothing is admitted. A comment whose id is
 the request id of another command (sent over MCP, REST or the CLI with that
@@ -130,23 +150,62 @@ sandcastle-reply: <comment id> -->`. The YAML block of a `create` or
 `destroy` is its seq's result block as `get` answers it (links absolute),
 `basis` included.
 
+## Composition from a pull request
+
+A `create` by comment on a pull request composes the staging from that PR
+(PRD §6.1, without its step of linked PRs, which milestone 35 adds). At
+admission the basis PR is read (`GET /repos/{owner}/{repo}/pulls/{N}`,
+whatever its state: open, closed or merged) for its head branch's name
+(`head.ref`, say `pr-greeting`); then, per service of the config:
+
+1. an explicit override `svc=ref` wins;
+2. else, when the service's repository has a **branch** of that name
+   (`GET /repos/{owner}/{repo}/branches/{name}`), that branch: `requested`
+   is the branch name and `sha` its commit now. Only a branch matches: a
+   name of hex digits (`decade12`) is never taken as a commit SHA or a SHA
+   prefix;
+3. else the service's default branch.
+
+So a service of the PR's own repository deploys the PR's head branch, and
+another service whose repository has a branch of that name deploys it. The
+stack stays on its default branch, even when its repository has a branch
+of that name. Only a branch that does not exist falls through to the
+default branch: a lookup that fails (GitHub errors or does not answer)
+refuses the command at admission with `github`, nothing admitted, and the
+reply carries the refusal; a fork's PR is refused `fork_pr` there too
+(a comment on it never gets that far).
+
+Every ref resolves once, at admission, as every ref does: a head moved
+after the admission does not change that seq; a push and then a `create`
+again from the PR deploys the new commit. A command recovered after a crash
+before its admission ([below](#replies-and-how-they-are-published)) keeps
+its PR basis and resolves its refs at the admission that recovery makes.
+
+A command by comment on an issue composes as before, from overrides and
+default branches. Composition follows the command's own basis: an update
+over MCP, REST or the CLI (no basis) of a staging bound to a PR composes
+from overrides and default branches, and the staging keeps its basis.
+
 ## Binding
 
 A staging created by comment (a create of a new name, or of a destroyed
-one) is bound to its issue for its incarnation: `basis: owner/repo#N` in its
+one) is bound to its issue or pull request for its incarnation: `basis: owner/repo#N` in its
 result block (`get` and `wait` over MCP, REST and the CLI; `status` by
 comment), until a destroy ends it, the `down` of an expiry included; from
 then the name is free for any basis. A staging created over MCP, REST or
 the CLI has `basis: null`, and so has `wait`'s block of a superseded seq.
 
-- A `create` or `destroy` by comment from another issue that names a live
-  bound staging is refused `bound_elsewhere`, its message naming the basis
-  it is bound to, and nothing changes.
+- A `create` or `destroy` by comment from another issue or pull request
+  that names a live bound staging is refused `bound_elsewhere`, its message
+  naming the basis it is bound to (`staging hello-3 is bound to
+  demo/hello#3 until it is destroyed: only a comment there may create or
+  destroy it`), and nothing changes: between issues, between pull
+  requests, and between an issue and a pull request alike.
 - An update or destroy over MCP, REST or the CLI (which carry no basis) of a
   bound staging is admitted; the staging keeps its basis.
 - A comment may update or destroy a live staging created without a basis,
-  from any issue: it stays unbound.
-- An update by comment from its own issue keeps the basis.
+  from any issue or (not a fork's) pull request: it stays unbound.
+- An update by comment from its own basis keeps the basis.
 
 ## Replies and how they are published
 
@@ -199,7 +258,7 @@ and without `github.bot`, `serve` does not start. A reply that could not be post
 did not answer within 10 s, or `serve` stopped) stays owed, and `serve`'s
 background work posts it with no new delivery: at `serve`'s start and after
 each reconciler pass of its loop (every `limits.expiry_interval`). Before
-posting an owed reply the pass lists the issue's comments: a comment by
+posting an owed reply the pass lists the issue's (or PR's) comments: a comment by
 that bot account (by login; another bot's never counts) ending with the
 reply's marker line is recorded as the reply instead of
 posting another (a post whose answer was lost), and recorded before the

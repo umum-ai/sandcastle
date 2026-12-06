@@ -45,7 +45,7 @@ number of no PR `unresolved_ref`. `status` prints the ref as
 
 - Output: the answer's JSON as YAML, its fields in the order the instance
   sends them (the result block in the form of PRD §6.6 with the fields it
-  has: `basis`, the issue a comment created the staging from or null, and
+  has: `basis`, the issue or pull request a comment created the staging from (`demo/hello#3`) or null, and
   no digest), on standard output. A
   refusal prints `<code>: <message>` (REST's code and message, any code of
   [REST's table](rest.md#errors), or the OAuth error and its description for `login` and

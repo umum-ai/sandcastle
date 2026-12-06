@@ -198,14 +198,18 @@ the comment's id as its request id, and its reply is edited as its seq moves on
 `failed`, `destroyed`, or `superseded` when a newer seq came before it ended),
 never edited again after (docs/github.md). A staging created over MCP or the CLI with a
 basis also mirrors its status to a comment on the basis.
-Built so far (milestones 32, 33): `create`, `destroy`, `status` and `list` on
-issues, the issue the basis, a staging bound to it until destroyed; a ref
-`#<PR>` (`svc=#N`, an explicit override only) on every surface, resolved at
-admission to the PR's last head commit whatever its state, a fork's PR refused
-`fork_pr` and a number of no PR `unresolved_ref` (docs/github.md). Planned:
-comments on PRs, `approve`, `approve-config`, `unlock` and `apply` by comment,
-composition from the basis, a basis given over MCP, REST or the CLI and the
-mirroring of its status (docs/roadmap.md).
+Built so far (milestones 32, 33, 35): `create`, `destroy`, `status` and `list`
+on issues and pull requests, the issue or PR the basis, a staging bound to it
+until destroyed (`bound_elsewhere` from any other issue or PR); a fork's PR
+answers every command `fork_pr`; a PR basis composes each service not
+overridden from its repository's branch named like the PR's head branch, else
+its default branch (§6.1 without linked PRs), resolved at admission, the stack
+on its default branch; a ref `#<PR>` (`svc=#N`, an explicit override only) on
+every surface, resolved at admission to the PR's last head commit whatever its
+state, a fork's PR refused `fork_pr` and a number of no PR `unresolved_ref`
+(docs/github.md). Planned: `approve`, `approve-config`, `unlock` and `apply` by
+comment, open PRs linked to the basis in the composition, a basis given over
+MCP, REST or the CLI and the mirroring of its status (docs/roadmap.md).
 
 ### 6.6 Result block
 
