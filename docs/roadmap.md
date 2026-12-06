@@ -543,7 +543,11 @@ Forecast on 2026-12-07 (32 planned again, smaller): about nine milestones
     unreported: planned again on the same issue without the reply's own
     `superseded` rule. The architect's pick (owner away): a comment may
     update or destroy a live staging created without a basis, which stays
-    unbound.
+    unbound. Picks of its second planning (owner away): a reply catches up
+    with its seq within one background pass of `serve` (at most
+    `expiry_interval`), and may skip a state that passed between two passes,
+    never the result; a staging stays bound until it is destroyed (the
+    `down` of an expiry included), and its name is free from then.
 33. The reply's own rule: a create or destroy reply ends `superseded`
     (`superseded_by`) once a newer seq of its staging is admitted on any
     surface, expiry included, even after it ended `ready`.
