@@ -88,7 +88,7 @@ stagings.
 - **journal**: a staging's record in the Store of its seqs, its lease and the
   bundles it references ([architecture](../architecture.md#the-path-of-a-request)).
 - **`needs_attention`**: the status of a seq whose outcome Sandcastle cannot
-  settle by itself; only an approver clears it (PRD §10).
+  settle by itself ([PRD §10](../PRD.md#10-failure-and-restart-behaviour)).
 - **kept binary**: an IaC binary the instance downloaded and verified, kept
   for later executions ([bundles](../bundles.md)).
 - **lease**: the journal's record of the one execution a staging has at a
