@@ -55,7 +55,8 @@ archive's published SHA-256) or `iac_reused` (`binary`, `version`,
 the state's lock ([bundles](bundles.md#the-state-lock)) it logs
 `lock_released` (`lock`, `generation`, `holder`: a dead execution's record, or
 the one an approver unlocked, deleted), `needs_attention` (the `attention`
-object: nothing was applied or destroyed) and `unlocked` (`lock`,
+object, of either cause, with the same `resources` for `outside_state`:
+nothing was applied or destroyed) and `unlocked` (`lock`,
 `generation`, `by`: an approver's `unlock`, the seq goes on).
 
 ## Requests and idempotency
@@ -99,8 +100,8 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `admission_in_progress` | 409 | another process admits this request id now: retry |
 | `stale_config` | 409 | `approve-config` of an id that was pending and no longer is (a pass superseded or withdrew it, or it was approved) |
 | `no_config` | 409 | a staging operation (create, destroy, get, list, wait, logs; over MCP too) while no config is approved: `no config is approved yet: …` |
-| `approver_required` | 409 | a create (an update) or a destroy, over MCP too, of a staging in `needs_attention` from an account that is no approver: the message says an approver must act and names the lock and the `unlock` command; nothing changes |
-| `not_waiting_on_lock` | 409 | `unlock` of a staging whose latest seq is not in `needs_attention` for a lock (a ready one, say); nothing changes |
+| `approver_required` | 409 | a create (an update) or a destroy, over MCP too, of a staging in `needs_attention` from an account that is no approver: the message says an approver must act and names the cause as the journal recorded it when the seq stopped: the lock's id and holder with the `unlock` command, saying that an approver's update or destroy reads the lock again (it may since be gone); or each container outside the state by name and id; nothing changes |
+| `not_waiting_on_lock` | 409 | `unlock` of a staging whose latest seq is not in `needs_attention` for a lock (a ready one, or one needing attention for containers outside its state, say); nothing changes |
 | `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |
 | `stale_lock` | 409 | `unlock` while the record now on the state is gone, or has another id or generation (a replacement with the same id included; the backend is read at each call); nothing changes |
 | `unresolved_ref` | 422 | a ref names no branch or commit |
@@ -112,4 +113,5 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 A call of each route on the stand:
 [demo/README.md](../demo/README.md#rest-on-the-stand); `unlock` and the
 refusals around `needs_attention`:
-[a foreign lock on the stand](../demo/README.md#a-foreign-lock-on-the-stand).
+[a foreign lock on the stand](../demo/README.md#a-foreign-lock-on-the-stand)
+and [containers outside the state on the stand](../demo/README.md#containers-outside-the-state-on-the-stand).

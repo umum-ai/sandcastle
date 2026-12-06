@@ -55,7 +55,15 @@ applies it, then probes. Around each apply and each destroy step the execution
 holds the staging's state lock, a record the adapter keeps beside the state
 ([bundles](bundles.md#the-state-lock), PRD §10): a lock of an unknown writer
 ends the seq `needs_attention`, which an approver clears with `unlock` or a
-new update or destroy. `get`, `wait`, `list` and `logs` read the Store.
+new update or destroy. Under that lock, before the apply runs (a replay
+included), the execution lists the containers labelled with the staging
+(`Remnants`, with their ids) and asks the `IacRunner` which of them its
+state does not hold: `sandcastle-iac` reads the ids of the managed
+`docker_container` resources from the state file, running no command, and
+writes for each container outside it the import command an apply would run
+(PRD §10, *Resources outside the state*). Any one ends the seq
+`needs_attention` (`outside_state`), nothing applied; an approver's new
+update checks again. `get`, `wait`, `list` and `logs` read the Store.
 
 ## The reconciler
 
@@ -71,7 +79,7 @@ content now trusted, queues expiry (never for a staging in `needs_attention`,
 which keeps its slot and waits for an approver) and starts a new execution for a staging
 whose desired seq is not reached and whose lease holder is dead (the
 `Executor` tells, also for an execution an earlier `serve` launched; it never
-restarts a seq in `needs_attention`, even when its lock is gone). A start
+restarts a seq in `needs_attention`, even when its cause is gone). A start
 is counted when it is launched; when the third start of one seq dies, the seq
 ends `failed`. Each start's `execution_started` event names who launched it
 (`serve`, `sandcastle reconcile`, the request that admitted its seq);

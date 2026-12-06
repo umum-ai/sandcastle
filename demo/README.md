@@ -3,7 +3,8 @@
 How the stand works (`stack-up`, `stack-down`, what they print, the fake
 GitHub, the registry, the approver), the demo project its fake GitHub serves,
 and the walks of each case on MCP, REST and the CLI, of a foreign lock
-on a staging's state, and of `validate`.
+on a staging's state, of containers outside a staging's state, and of
+`validate`.
 
 ## The stand: `stack-up` and `stack-down`
 
@@ -1261,7 +1262,7 @@ mcp list_stagings '{}'                     # the same entry; MCP has no unlock
 page demo web                              # still web from main: nothing was applied
 
 # 4. only an approver clears it
-"$cli" create demo                         # approver_required: staging demo seq 2 needs attention, and demo-agent is no approver: an approver must act; its IaC state is locked by me@laptop (lock 0123456789abcdef): an approver runs `unlock demo 0123456789abcdef` … (exit 1)
+"$cli" create demo                         # approver_required: staging demo seq 2 needs attention, and demo-agent is no approver: an approver must act; its seq stopped on the lock 0123456789abcdef of me@laptop on its IaC state, as recorded then: an approver runs `unlock demo 0123456789abcdef` once that holder is done, or sends an update or a destroy, which reads the lock again (exit 1)
 "$cli" destroy demo                        # approver_required: … (exit 1)
 mcp create_staging '{"name": "demo"}'      # approver_required: … (a tool error)
 curl -sS -X POST "$SANDCASTLE_REST_URL/stagings/demo/unlock/$lock" -H "$(auth)"   # {"code":"not_approver",…} (403)
@@ -1287,7 +1288,7 @@ flock "$state/demo.guard" rm "$state/demo.lock"
 "$acli" unlock demo "$lock"                # stale_lock: the lock 0123456789abcdef is no longer on the state of demo: … (exit 1)
 "$SANDCASTLE_RECONCILE"; "$SANDCASTLE_RECONCILE"
 "$cli" status demo                         # still seq 3, needs_attention: no pass resumes or restarts it
-"$cli" create demo                         # approver_required: … (exit 1): the lock is gone, an approver must still act
+"$cli" create demo                         # approver_required: … its seq stopped on the lock 0123456789abcdef of me@laptop …, as recorded then … (exit 1): the lock is gone, the refusal names it as recorded, and an approver must still act
 "$acli" create demo && "$cli" wait demo    # seq 4: ready, the lock read again and none there
 "$cli" wait demo --seq 3                   # status: superseded, superseded_by: 4 (exit 1)
 page demo web                              # web from main
@@ -1322,6 +1323,113 @@ A `tofu` run by hand that holds tofu's own lock on `<name>.tfstate` (an OS
 lock, `fcntl`, which tofu takes while it runs) is not Sandcastle's record: an
 apply meeting it fails as a tool error, the seq's status is `failed`, not
 `needs_attention`, and `unlock` does not touch it.
+
+## Containers outside the state on the stand
+
+Before an apply, a container labelled with the staging and the instance
+(`sandcastle=<name>`, `sandcastle-instance=<EPIC_ID>`) that no managed
+`docker_container` resource of the staging's state is, matched by its id,
+ends the seq `needs_attention` with `attention.cause` `outside_state`,
+nothing applied ([PRD §10](../docs/PRD.md), *Resources outside the state*).
+Each entry of `attention.resources` has the container's `name`, its full
+`id` and `import`, a command for a POSIX shell on the instance's host: with
+`<address>` replaced by the stack's resource address of that container it
+initialises the apply's directory and imports the container into the
+staging's state file with the staging's own IaC binary, environment and
+inputs.
+
+The walk takes the notice container out of the state by hand (`state rm`,
+as a crash mid-apply would leave it: created, not in the state), imports it
+as printed, then starts a labelled container by hand and removes it by hand.
+It runs with the helpers of [the foreign lock's walk](#a-foreign-lock-on-the-stand)
+(`cli`, `acli`, `state`, `ready`, `page`, `auth`, `mcp`) on a stand as
+`stack-up` leaves it (`limits.ttl` 2m, `limits.stagings` 3) with no other
+staging live, and needs `jq`; the seqs shown are those of a staging `demo`
+destroyed or never created. The stand's config names no IaC binary, so the
+staging's binary is the shipped `tofu`, the first on `serve`'s `PATH`.
+
+```sh
+rest() { curl -sS "$SANDCASTLE_REST_URL$1" -H "$(auth)"; }
+import() { rest /stagings/demo | jq -r ".attention.resources[$1].import"; }   # the n-th import command
+labelled() { docker ps -a --no-trunc --filter "label=sandcastle=$1" \
+  --filter "label=sandcastle-instance=$SANDCASTLE_EPIC_ID" --format '{{.ID}} {{.Names}}'; }
+stray() { docker run -d --name "$1" --label "sandcastle=$2" --label "sandcastle-instance=$3" busybox:1.37 sleep 3600; }
+
+# 1. a ready staging; its notice container then taken out of its state by hand
+"$cli" create demo && ready demo           # seq 1: ready
+page demo web                              # web from main
+tofu state rm -state="$state/demo.tfstate" module.notice.docker_container.notice
+labelled demo                              # <id> sandcastle_<EPIC_ID>_demo_notice among them: the id as docker inspect gives it
+
+# 2. an update that changes a service meets it: nothing is applied
+"$cli" create demo web=feature             # seq 2
+"$cli" wait demo                           # at once: status: needs_attention (exit 1); attention:
+#   cause: outside_state
+#   resources: [{name: sandcastle_<EPIC_ID>_demo_notice, id: <its full id>, import: …}]
+#   message: … replaced by the stack's resource address of that container …
+"$cli" status demo; "$cli" list            # the same attention
+rest /stagings/demo                        # {"status":"needs_attention",…,"attention":{"cause":"outside_state","resources":[…],"message":"…"},…}
+rest '/stagings/demo/wait?seq=2&timeout_seconds=600'   # at once, the same
+rest /stagings                             # the same attention in demo's entry
+mcp get_staging '{"name": "demo"}'         # the same block
+mcp wait_staging '{"name": "demo", "seq": 2}'          # at once, the same
+mcp list_stagings '{}'                     # the same entry
+"$cli" logs demo --seq 2                   # …, needs_attention with the same resources, finished
+page demo web                              # still web from main: nothing was applied
+import 0                                   # TF_IN_AUTOMATION=1 TF_PLUGIN_CACHE_DIR=… TF_VAR_…=… <tofu> '-chdir=<data>/work/demo/2/<attempt>/stack/stack' init -input=false && … import -input=false '-state=<data>/state/demo.tfstate' -var name=demo -var 'images={…}' … '<address>' <id>
+ls -d "$(import 0 | grep -o "chdir=[^' ]*" | head -1 | cut -d= -f2)"   # the directory it names is there
+
+# 3. expiry passes leave it, and it keeps its slot of limits.stagings
+sleep 180                                  # past the 2-minute TTL and several reconciler passes
+"$cli" status demo                         # still seq 2, needs_attention
+"$cli" create aa && ready aa
+"$cli" create bb && ready bb
+"$cli" create cc                           # staging_limit: … (exit 1)
+for n in aa bb; do "$cli" destroy "$n" && "$cli" wait "$n"; done
+
+# 4. only an approver clears it; it waits on no lock
+"$cli" create demo web=feature             # approver_required: staging demo seq 2 needs attention, and demo-agent is no approver: an approver must act; containers labelled with it are outside its IaC state (sandcastle_<EPIC_ID>_demo_notice <id>): … (exit 1)
+"$cli" destroy demo                        # approver_required: … (exit 1)
+mcp create_staging '{"name": "demo"}'      # approver_required: … (a tool error)
+"$acli" unlock demo 0123456789abcdef       # not_waiting_on_lock: staging demo seq 2 is needs_attention: it waits on no lock (exit 1)
+"$cli" status demo                         # unchanged: seq 2, needs_attention
+
+# 5. the import as printed, only <address> replaced; the approver's update converges
+sh -c "$(import 0 | sed 's/<address>/module.notice.docker_container.notice/')"   # … Import successful!
+"$acli" create demo web=feature && "$cli" wait demo   # seq 3: ready (exit 0)
+"$cli" wait demo --seq 2                   # status: superseded, superseded_by: 3 (exit 1)
+page demo web                              # web from feature
+labelled demo                              # each one's id is in the state: none outside
+tofu state list -state="$state/demo.tfstate"   # module.notice.docker_container.notice among them
+
+# 6. a container started by hand with the staging's labels, then removed by hand
+stray by-hand demo "$SANDCASTLE_EPIC_ID"
+"$acli" create demo && "$cli" wait demo    # seq 4: needs_attention (exit 1), naming by-hand and its id
+"$acli" create demo && "$cli" wait demo    # seq 5: needs_attention again, naming by-hand
+"$cli" wait demo --seq 4                   # status: superseded, superseded_by: 5 (exit 1)
+docker rm -f by-hand
+"$acli" create demo && "$cli" wait demo    # seq 6: ready (exit 0)
+
+# 7. another staging's and another instance's labelled containers cause nothing
+stray of-zz zz "$SANDCASTLE_EPIC_ID"
+stray of-another demo another-instance
+"$cli" create demo web=feature && "$cli" wait demo   # seq 7: ready, as before
+"$cli" create ee && ready ee               # a create, as before
+docker rm -f of-zz of-another
+
+# 8. an approver's destroy with a container outside the state
+stray by-hand demo "$SANDCASTLE_EPIC_ID"
+"$acli" create demo && "$cli" wait demo    # seq 8: needs_attention (exit 1), naming by-hand
+"$acli" destroy demo && "$cli" wait demo   # seq 9: failed (exit 1): demo is not destroyed; remaining containers labelled sandcastle=demo: by-hand
+labelled demo                              # by-hand alone: what the state held is destroyed
+docker rm -f by-hand
+"$cli" destroy demo && "$cli" wait demo    # seq 10: destroyed (exit 0)
+"$cli" destroy ee
+```
+
+With the imported container in the state, the update of step 5 may replace
+it (the Docker provider imports no `upload`): it converges either way, and
+no labelled container of the staging is left outside the state.
 
 ## The link password on the stand
 

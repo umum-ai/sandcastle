@@ -46,15 +46,18 @@ authorization, answer and refusals:
   2. A staging's name `.` or `..`, which the URL would drop from the route,
   is refused as REST refuses a
   segment starting with `.` (`invalid_path`), before a request is sent.
+- `status`, `wait` and `list` print `attention` as REST answers it, of
+  either cause: `lock`, or `outside_state` with its `resources` (`name`,
+  `id`, `import`) and `message`; `wait` ends at once on `needs_attention`.
 - `unlock <name> <lock>` takes the lock id as the result block's
-  `attention.lock.id` shows it (`status` and `list` print `attention`, and
-  `wait` ends at once on `needs_attention`), and works for approvers, `allow`
+  `attention.lock.id` shows it, and works for approvers, `allow`
   or not. A refusal prints its code and message on standard error and exits
   1, changing nothing: `not_approver`, `not_found`, `not_waiting_on_lock`,
   `wrong_lock` or `stale_lock` ([REST's table](rest.md#errors)). A `create` or
   `destroy` of a staging in `needs_attention` from an account that is no
-  approver is refused `approver_required` the same way; what clears it:
-  PRD §10.
+  approver is refused `approver_required` the same way, naming the cause
+  as recorded (the lock, or the containers outside the state); what clears
+  it: PRD §10.
 - `config` works for any account logged in (in `allow`, or an approver) and
   `approve-config <id>` for approvers, `allow` or not; both work while no
   config is approved, when every staging command is refused (`no_config: no

@@ -431,6 +431,28 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   recorded lock (its wording repaired in 29). QA of 28 did not re-run the
   walks of other IaC versions, remote modules, the config, the link
   password, GitHub down and validate: re-run in 29.
+- Resources outside the state (29), agents' choices, open to the owner: the
+  check runs under the apply's lock within the step `apply` (its start and
+  end events come before `needs_attention`), after the bundle's assets are
+  pulled and before `apply_bundle`, so a new apply's bundle it stops is
+  stored but not referenced by the journal; the containers are listed with
+  `docker ps --all --no-trunc --format '{{.ID}} {{.Names}}'`; a state file
+  that is not JSON of format version 4 fails the step `apply`; `message`
+  and `resources` appear only with `outside_state`; the import command is
+  `init -input=false && import -input=false -state=… -var … '<address>'
+  <id>`, each half preceded by the whole environment the apply's runs get
+  (`TF_IN_AUTOMATION=1` and the plugin cache too), a word left bare only
+  when it holds nothing but `A-Za-z0-9_./=:,@%+-` (else single-quoted), a
+  variable's name never quoted; a Terraform execution's own cache directory
+  is made at the check, so the command finds it; a non-approver's refusal
+  names each container by name and id; the recovery test stops at the
+  existing `mid-apply`, the IaC double's `unrecorded` making the apply wait
+  between a container's creation and its state write (no new fault point);
+  the acceptance harness's IaC double reads its v4 state through
+  `sandcastle-iac`'s own reader and import command (a dev-dependency), and
+  `shlex` (already in the lock file) splits the command in its unit test.
+  The stand's notice container is imported without its `upload`, so the
+  update after the import may replace it.
 - IaC binaries (26), seen by QA: a `tofu` first on `PATH` that is a shim
   (mise's) has the shim's checksum recorded and run on replay, so the
   version it resolves to then is the shim's, not the bundle's; the stand's

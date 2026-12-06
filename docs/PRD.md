@@ -216,7 +216,7 @@ builds:                  # per service: the image run (or asset bundle) and the 
                          # from never names another staging (nothing is shared between stagings)
 error: null              # {step, message, excerpt, links} when failed
 approval: null           # {id, components: [{repo, path, diff_url}]} when awaiting_approval
-attention: null          # {cause: lock, lock: {id, holder}} when needs_attention; a later cause adds its own field beside lock
+attention: null          # when needs_attention: {cause: lock, lock: {id, holder}}, or {cause: outside_state, resources: [{name, id, import}], message}
 expires_at: 2026-12-07T10:00:00Z
 ```
 
@@ -227,10 +227,15 @@ the tool's full output. An events log (`events/<name>/<seq>`) is at most
 failure and the end of the run are always kept.
 
 `needs_attention` is a seq whose outcome Sandcastle cannot settle by itself;
-nothing was applied or destroyed for it. `attention.cause` says why: `lock`,
-the only cause, names the lock (`id`, `holder`) on the staging's IaC state
-that no dead execution of this staging left (§10). `list`'s entries are
-`{name, seq, status, approval, attention, expires_at}`.
+nothing was applied or destroyed for it. `attention.cause` says why (§10):
+`lock` names the lock (`id`, `holder`) on the staging's IaC state that no
+dead execution of this staging left; `outside_state` lists in `resources`
+each container labelled with the staging and the instance that its IaC
+state does not hold: its `name`, its full container `id`, and `import`, the
+command that imports it into the staging's state, and `message` says to
+replace `<address>` in each command with the stack's resource address of
+that container. The event `needs_attention` carries the same fields.
+`list`'s entries are `{name, seq, status, approval, attention, expires_at}`.
 
 ## 7. Architecture
 
@@ -461,13 +466,13 @@ stated otherwise.
 | `serve` crashes or is redeployed | Executions are separate and unaffected. MCP/API callers retry with the same idempotency key; `wait` resumes from the journal. Failed GitHub deliveries are redelivered by the reconciler; receipts make it idempotent. |
 | The executor dies (OOM, node loss, timeout, image update) | `desired.seq ≠ observed.seq` with a dead lease holder; the reconciler starts a new execution, which converges from the top. |
 | …during a build | A remote builder (Cloud Build) continues the build; the new execution finds it by tag or its artifact in the index. A local build (`buildx`) ends with its execution; the new execution takes the image if the attempt finished, else builds again. |
-| …during apply or destroy | The attempt is `running` with a terminal execution, and the journal names that execution as the staging's locker, so a lock held by it is its own: released automatically after checking its generation, and the same pending bundle is applied again (a destroy runs again). A lock held by anyone else ends in `needs_attention` (below). A resource created but not yet in state ends in `needs_attention` with the resource and the import command. The executor stops the IaC binary gracefully ten minutes before its own timeout so this stays rare. |
+| …during apply or destroy | The attempt is `running` with a terminal execution, and the journal names that execution as the staging's locker, so a lock held by it is its own: released automatically after checking its generation, and the same pending bundle is applied again (a destroy runs again). A lock held by anyone else ends in `needs_attention` (below). A resource created but not yet in state ends in `needs_attention` with the resource and the import command (*Resources outside the state*, below). The executor stops the IaC binary gracefully ten minutes before its own timeout so this stays rare. |
 | …during migration | The migration job runs on; the new execution waits for it or reruns it. |
 | …during probes or reporting | Repeated; replies re-rendered from the journal. |
 | A failed apply | Does not wedge the staging: the next command applies its own bundle; the failed bundle remains a destroy source until a later apply succeeds. |
 | A new release mid-deploy | The running execution finishes on its image; the next converges from the current state. The journal schema only grows; destroy uses the bundle's binary version. |
 | Repeated crashes | Three starts for one seq → `failed`, reported. A new command retries. |
-| Truly ambiguous outcome | `needs_attention` with what to inspect (`attention`, §6.6); cleared by `unlock` or by a new update or destroy from an approver. The reconciler never resumes, restarts or expires it. A lock of an unknown writer is the first such outcome (below). |
+| Truly ambiguous outcome | `needs_attention` with what to inspect (`attention`, §6.6); cleared by `unlock` or by a new update or destroy from an approver. The reconciler never resumes, restarts or expires it. A lock of an unknown writer, and a labelled container outside the state, are such outcomes (below). |
 
 **The state lock.** An execution holds the staging's IaC state lock around
 each apply and each destroy step, and no longer. Before it takes the lock the
@@ -483,6 +488,28 @@ writer's. Any other lock, an unknown writer's, ends the seq in
 `needs_attention` naming its id and holder: nothing is applied or destroyed,
 and the journal keeps the lock's id and generation. The seq's events log
 `lock_released`, `needs_attention` and `unlocked`.
+
+**Resources outside the state.** Before an apply runs (a create or an
+update, a replay of a dead execution's pending bundle included), the
+execution lists the containers of this instance labelled `sandcastle=<name>`
+(as the check after a destroy lists them), each with its name and full
+container id. A container is held when a managed Docker container resource
+of the staging's IaC state, in any module, is that container, matched by
+its id, not its name; a data source or any other resource carrying the same
+id does not hold it. The ids are read from the state file Sandcastle keeps,
+running no command (none that prints sensitive values) and neither `init`
+nor `apply`. When one is not held, the seq ends in `needs_attention` with
+`attention.cause` `outside_state` (§6.6), nothing applied, and the lock
+taken for the apply released. Each container's `import` runs as printed on
+the instance's host in a POSIX shell once `<address>` is replaced: the
+environment the apply gets (the config's `env` and the provider cache
+setting) as quoted assignments, then the bundle's kept IaC executable runs
+`init` and then `import` with the apply's directory (which stays while the
+seq is the staging's latest), `-state` and `-var` inputs, the placeholder
+`<address>` and the container id as the import id, every word quoted.
+Sandcastle does not infer the address. No check runs before a destroy: the
+check after a destroy reports what remains. Only the local adapter's Docker
+containers are checked.
 
 **The local adapter's lock** is a record of the staging kept beside its state
 file, in the state directory (`<data>/state/`, `<data>` the instance
@@ -506,7 +533,7 @@ settings' `cloud.local.data`):
   a hand-run `tofu` holding it makes the apply fail as a tool error, status
   `failed`, not `needs_attention`.
 
-**Clearing `needs_attention`.** `unlock <name> <lock-id>` (§6.1) reads the
+**Clearing `needs_attention`.** For a lock, `unlock <name> <lock-id>` (§6.1) reads the
 backend and, when the record is still the one the seq names, turns that seq
 (an update or a destroy alike) back to `converging` in one conditional write
 of the journal that records the release (id, generation, login) and launches
@@ -517,10 +544,18 @@ a `converging` seq the reconciler restarts as usual. The other way is a new
 update or destroy from an approver, who is decided by the actor's identity
 (`SANDCASTLE_APPROVERS`) on any surface where that account may run the
 command (for a create or destroy, also in `allow`): it supersedes the seq
-that needed attention and reads the lock again: it goes on when the lock was
-removed by hand, and ends in `needs_attention` again when one is still
-there. The same command from anyone else is refused `approver_required`,
-naming the lock and `unlock`, and changes nothing. A staging in
+that needed attention and checks again: for a lock, it goes on when the
+lock was removed by hand, and ends in `needs_attention` again when one is
+still there; for containers outside the state, it goes on once every
+labelled container is held (imported, or removed by hand), and ends in
+`needs_attention` again naming those still outside. An approver's destroy
+runs as any destroy, and its check after it names what remains. `unlock` of
+a staging needing attention for containers is refused
+`not_waiting_on_lock`. The same command from anyone else is refused
+`approver_required` and changes nothing: decided from the journal before
+any ref is resolved, it names the cause as recorded when the seq stopped (a
+lock's id and holder, which may since be gone, and says that an approver's
+update or destroy reads it again; or the containers' names and ids). A staging in
 `needs_attention` is never expired, and keeps its slot of `limits.stagings`: a
 create can be refused `staging_limit` because of it.
 
