@@ -1,4 +1,5 @@
-//! The command-line client (PRD §6.4): `login`, `create`, `destroy`,
+//! The command-line client (PRD §6.4): `validate` offline (its own module),
+//! and `login`, `create`, `destroy`,
 //! `status`, `wait`, `logs`, `list` and `approve` against an instance, each command the
 //! REST route of the same operation (`docs/rest.md`) with
 //! its answer printed as YAML in the server's order of fields, and a refusal
@@ -163,6 +164,18 @@ pub enum Command {
         #[command(flatten)]
         instance: Instance,
         id: String,
+    },
+    /// Check a config and the code it points to offline, as `serve` and a
+    /// create's step `trust` would: no instance, token or network. Prints
+    /// what it checked, or every problem and exits 1.
+    Validate {
+        /// The config file, in the form `serve` reads (PRD §12).
+        #[arg(long)]
+        config: PathBuf,
+        /// A local checkout of a repository: of the stack's, and of each
+        /// service's that has a module. Repeated.
+        #[arg(long, value_name = "OWNER/REPO=DIR")]
+        checkout: Vec<String>,
     },
 }
 
@@ -333,6 +346,11 @@ impl Command {
             Self::Approve { instance, id } => {
                 let at = At::new(&instance, cx)?;
                 at.rest(cx, Call::new(M::POST, &["approvals", &id])).await?
+            }
+            Self::Validate { config, checkout } => {
+                let (out, err) = (&mut *cx.stdout, &mut *cx.stderr);
+                let run = crate::validate::validate(&config, &checkout, out, err);
+                return run.await.map_err(output);
             }
         };
         let text =

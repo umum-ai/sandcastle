@@ -8,7 +8,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     bundles::hex,
-    closure::Closure,
+    closure::{self, Closure, FromConfig},
+    config::Config,
     staging::Component,
     store::{Store, StoreError},
 };
@@ -68,6 +69,28 @@ pub struct Trust {
     pub approval: String,
     pub by: String,
     pub at: String,
+}
+
+/// The refusals of the trust check that come from the config alone, made
+/// before anything is fetched: each service with a `module` whose name is
+/// not one path component, as `../svc/<name>` needs, in name order.
+pub fn names(config: &Config) -> Vec<anyhow::Error> {
+    let services = config.services.iter();
+    let bad = services.filter(|(name, s)| s.module.is_some() && !closure::one_component(name));
+    bad.map(|(name, service)| {
+        FromConfig(format!(
+            "the service {name} ({}) has a module, and its name is not one path component, as ../svc/<name> needs",
+            service.repo
+        ))
+        .into()
+    })
+    .collect()
+}
+
+/// A refusal of the service `name`'s module, named by the service and its
+/// repository first.
+pub fn in_service(name: &str, repo: &str, e: anyhow::Error) -> anyhow::Error {
+    e.context(format!("the service {name} ({repo})"))
 }
 
 pub fn trusted(store: &dyn Store, digest: &str) -> Result<bool, StoreError> {

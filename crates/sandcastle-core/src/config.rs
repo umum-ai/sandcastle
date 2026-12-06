@@ -279,17 +279,60 @@ impl Config {
             .collect()
     }
 
+    /// The config of `text`, as `serve`, `reconcile`, `converge` and every
+    /// test harness read it: refused on any problem [`Config::parse`] finds.
+    /// A refusal does not name the file; whoever read it adds its path.
     pub fn from_yaml(text: &str) -> Result<Self, serde_yaml::Error> {
+        let (config, problems) = Self::parse(text)?;
+        match problems.is_empty() {
+            true => Ok(config),
+            false => Err(serde::de::Error::custom(problems.join("; "))),
+        }
+    }
+
+    /// The config of `text` with the problems found beyond its form, each
+    /// in the words [`Config::from_yaml`] refuses with (what `sandcastle
+    /// validate` reports and goes on past); `Err` when it does not parse.
+    pub fn parse(text: &str) -> Result<(Self, Vec<String>), serde_yaml::Error> {
         let config: Self = serde_yaml::from_str(text)?;
+        let mut problems = Vec::new();
         for (svc, service) in &config.services {
             let build = &service.build;
             if build.output == Output::Assets && build.target.is_none() {
-                return Err(serde::de::Error::custom(format!(
+                problems.push(format!(
                     "services.{svc}.build: output: assets needs a target, the stage whose files are exported"
-                )));
+                ));
             }
         }
-        Ok(config)
+        // repos is everything Sandcastle may fetch (PRD §12): the stack's
+        // and the services' own repositories too
+        let stack = std::iter::once((config.stack.repo.as_str(), "the stack's".to_owned()));
+        let services = config
+            .services
+            .iter()
+            .map(|(name, s)| (s.repo.as_str(), format!("the service {name}'s")));
+        let unlisted: Vec<_> = stack
+            .chain(services)
+            .filter(|(repo, _)| !config.repos.iter().any(|r| r == repo))
+            .map(|(repo, whose)| format!("{repo} ({whose})"))
+            .collect();
+        if !unlisted.is_empty() {
+            problems.push(format!(
+                "repos does not list {}: it lists every repository Sandcastle may fetch, the stack's and each service's included",
+                unlisted.join(", ")
+            ));
+        }
+        Ok((config, problems))
+    }
+
+    /// What `serve` needs of the config beyond its parse, checked at its
+    /// start before it opens anything, and by `sandcastle validate`:
+    /// `cloud.local`, the local adapter's.
+    pub fn local(&self) -> anyhow::Result<&LocalCloud> {
+        self.cloud
+            .local
+            .as_ref()
+            .context("the config has no cloud.local")
     }
 }
 
@@ -297,7 +340,7 @@ impl Config {
 mod tests {
     use super::*;
 
-    const MINIMAL: &str = "version: 1\ncloud: {adapter: local}\npublic_url: http://x/\nallow: []\ngithub: {url: x}\nstack: {repo: a/b, path: s}\nservices: {}\n";
+    const MINIMAL: &str = "version: 1\ncloud: {adapter: local}\npublic_url: http://x/\nallow: []\ngithub: {url: x}\nrepos: [a/b, a/w, a/s]\nstack: {repo: a/b, path: s}\nservices: {}\n";
 
     #[test]
     fn the_public_url_is_an_http_url_kept_without_its_trailing_slash() {
@@ -372,6 +415,24 @@ mod tests {
             "{refused}"
         );
         assert!(assets("{target: files, output: tarball}").is_err());
+    }
+
+    #[test]
+    fn repos_lists_the_stacks_and_every_services_repository() {
+        let services = "services: {web: {repo: a/w, build: {}}, site: {repo: a/s, build: {}}}";
+        let text = MINIMAL.replace("services: {}", services);
+        assert!(Config::from_yaml(&text).is_ok());
+        let text = text.replace("repos: [a/b, a/w, a/s]", "repos: [a/w]");
+        let refused = Config::from_yaml(&text).unwrap_err().to_string();
+        let (config, problems) = Config::parse(&text).unwrap();
+        assert_eq!(config.stack.repo, "a/b");
+        assert_eq!(problems, std::slice::from_ref(&refused));
+        assert!(
+            refused
+                .starts_with("repos does not list a/b (the stack's), a/s (the service site's): "),
+            "{refused}"
+        );
+        assert!(Config::parse("version: [").is_err());
     }
 
     #[test]

@@ -591,8 +591,7 @@ async fn a_stack_file_at_a_services_place_is_refused() {
 /// GitHub answering nothing.
 #[tokio::test]
 async fn destroy_expiry_and_replay_run_offline_with_the_service_module() {
-    let config =
-        config(&[("web", "deploy/app")]).replace("stack:", "repos: [demo/modules]\nstack:");
+    let config = config(&[("web", "deploy/app")]).replace("repos: [", "repos: [demo/modules, ");
     let h = harness(&config);
     let web = service(&h, "web", "main", "web-main", &module("main"));
     let remote = sha("modules-one");

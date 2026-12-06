@@ -110,13 +110,10 @@ impl Local {
     fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let config = Config::from_yaml(&text).context("parsing the config")?;
-        let local = config
-            .cloud
-            .local
-            .clone()
-            .context("the config has no cloud.local")?;
-        let data = PathBuf::from(local.data);
+        // refused, naming the file, before anything of the data directory is opened
+        let named = || format!("the config {}", path.display());
+        let config = Config::from_yaml(&text).with_context(named)?;
+        let data = PathBuf::from(&config.local().with_context(named)?.data);
         Ok(Self {
             store: Arc::new(FsStore::open(&data.join("store"))?),
             github: Arc::new(HttpGitHub::new(&config.github.url)),

@@ -84,6 +84,7 @@ clients:
   - {id: demo-client, name: "Demo <client> & co", redirect_uris: ["http://client.test/callback?app=1", "http://client.test/other"]}
   - {id: other-client, name: Other client, redirect_uris: ["http://client.test/callback?app=1"]}
 env: {TF_VAR_instance: {instance}, TF_VAR_host: localhost}
+repos: [demo/infra, demo/hello, demo/web, demo/site]
 stack: {repo: demo/infra, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
@@ -396,7 +397,7 @@ pub fn stack_closure(github: &FakeGitHub, config: &Config, sha: &str) -> Closure
     };
     let remotes = closure::Remotes {
         repos: &config.repos,
-        checkout: &trees,
+        checkout: Some(&trees),
     };
     let modules = config.modules();
     let read = closure::stack(dir.path(), &config.stack.path, &modules, &remotes);
@@ -414,7 +415,7 @@ pub fn service_closure(github: &FakeGitHub, config: &Config, svc: &str, sha: &st
     };
     let remotes = closure::Remotes {
         repos: &config.repos,
-        checkout: &trees,
+        checkout: Some(&trees),
     };
     blocking(closure::service(dir.path(), module, &remotes)).unwrap()
 }

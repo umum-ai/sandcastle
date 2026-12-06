@@ -121,27 +121,49 @@ impl Checkout for Fetch<'_> {
 }
 
 /// What a closure may reach beyond its repository: the config's `repos`
-/// (compared exactly as written there) and how they are fetched.
+/// (compared exactly as written there) and how they are fetched; with no
+/// `checkout` (offline, `sandcastle validate`) a remote source is checked
+/// and nothing of it is fetched or read.
 pub struct Remotes<'a> {
     pub repos: &'a [String],
-    pub checkout: &'a dyn Checkout,
-}
-
-/// No repository listed: every remote source is refused before a fetch.
-struct Nothing;
-
-#[async_trait::async_trait]
-impl Checkout for Nothing {
-    async fn checkout(&self, repo: &str, _: &str) -> anyhow::Result<Option<PathBuf>> {
-        anyhow::bail!("{repo} is not fetched here")
-    }
+    pub checkout: Option<&'a dyn Checkout>,
 }
 
 /// No remote module: the config lists no repository.
 pub const NO_REMOTES: Remotes<'static> = Remotes {
     repos: &[],
-    checkout: &Nothing,
+    checkout: None,
 };
+
+/// A refusal whose subject is written in the config (a service's name, the
+/// stack's directory, a module path): `sandcastle validate` shows the
+/// config file beside it. Its text is the refusal's.
+#[derive(Debug)]
+pub struct FromConfig(pub String);
+
+impl std::fmt::Display for FromConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FromConfig {}
+
+fn from_config(text: String) -> anyhow::Error {
+    FromConfig(text).into()
+}
+
+/// A refusal: kept in `all` when reading goes on past it (`sandcastle
+/// validate`), else returned (a create's trust check stops at the first).
+fn keep(all: &mut Option<&mut Vec<anyhow::Error>>, e: anyhow::Error) -> anyhow::Result<()> {
+    match all {
+        Some(all) => {
+            all.push(e);
+            Ok(())
+        }
+        None => Err(e),
+    }
+}
 
 /// The call that reached a module's directory, for the messages about its
 /// files.
@@ -200,12 +222,54 @@ pub async fn stack(
     services: &BTreeMap<String, bool>,
     remotes: &Remotes<'_>,
 ) -> anyhow::Result<Closure> {
-    let entry = normalize(entry);
-    anyhow::ensure!(
-        is_directory(root, &entry),
-        "the stack's directory {entry} is not a directory of the repository"
-    );
-    let closure = read(root, &entry, Some(services), remotes).await?;
+    stack_reading(root, entry, services, remotes, None).await
+}
+
+/// Every refusal [`stack`] would make, in the order it reads, offline (no
+/// remote module fetched): what `sandcastle validate` reports.
+pub async fn stack_problems(
+    root: &Path,
+    entry: &str,
+    services: &BTreeMap<String, bool>,
+    repos: &[String],
+) -> Vec<anyhow::Error> {
+    let remotes = Remotes {
+        repos,
+        checkout: None,
+    };
+    let mut all = Vec::new();
+    if let Err(e) = stack_reading(root, entry, services, &remotes, Some(&mut all)).await {
+        all.push(e);
+    }
+    all
+}
+
+/// The stack's entry directory `entry` as a directory of the checkout at
+/// `root`, checked before anything of it is read: inside the repository,
+/// reached through no symbolic link.
+fn entry_dir(root: &Path, entry: &str) -> anyhow::Result<String> {
+    let dir = resolve("", entry).ok_or_else(|| {
+        from_config(format!(
+            "the stack's directory {entry} leaves the repository"
+        ))
+    })?;
+    if !is_directory(root, &dir) {
+        return Err(from_config(format!(
+            "the stack's directory {dir} is not a directory of the repository"
+        )));
+    }
+    Ok(dir)
+}
+
+async fn stack_reading(
+    root: &Path,
+    entry: &str,
+    services: &BTreeMap<String, bool>,
+    remotes: &Remotes<'_>,
+    mut all: Option<&mut Vec<anyhow::Error>>,
+) -> anyhow::Result<Closure> {
+    let entry = entry_dir(root, entry)?;
+    let closure = read(root, &entry, Some(services), remotes, all.as_deref_mut()).await?;
     if !entry.is_empty() {
         let svc = format!("{}svc", prefix(parent(&entry)));
         for (name, _) in services.iter().filter(|(_, module)| **module) {
@@ -214,10 +278,11 @@ pub async fn stack(
                 f.path == svc || f.path == place || f.path.starts_with(&format!("{place}/"))
             });
             if let Some(file) = file {
-                anyhow::bail!(
+                let e = anyhow::anyhow!(
                     "{}: the stack's closure holds this file, and {place} is the place of the service {name}'s module (../svc/{name} from {entry})",
                     file.path
                 );
+                keep(&mut all, e)?;
             }
         }
     }
@@ -229,17 +294,44 @@ pub async fn stack(
 /// is read for calls. A refusal names the module path or the file, never
 /// the service, which its caller adds.
 pub async fn service(root: &Path, module: &str, remotes: &Remotes<'_>) -> anyhow::Result<Closure> {
-    anyhow::ensure!(
-        !module.starts_with('/'),
-        "the module path \"{module}\" is absolute; it is a directory of the repository"
-    );
-    let entry = resolve("", module.trim_end_matches('/'))
-        .ok_or_else(|| anyhow::anyhow!("the module path \"{module}\" leaves the repository"))?;
-    anyhow::ensure!(
-        is_directory(root, &entry),
-        "the module path \"{module}\" names no directory of the repository"
-    );
-    read(root, &entry, None, remotes).await
+    service_reading(root, module, remotes, None).await
+}
+
+/// Every refusal [`service`] would make, in the order it reads, offline.
+pub async fn service_problems(root: &Path, module: &str, repos: &[String]) -> Vec<anyhow::Error> {
+    let remotes = Remotes {
+        repos,
+        checkout: None,
+    };
+    let mut all = Vec::new();
+    if let Err(e) = service_reading(root, module, &remotes, Some(&mut all)).await {
+        all.push(e);
+    }
+    all
+}
+
+async fn service_reading(
+    root: &Path,
+    module: &str,
+    remotes: &Remotes<'_>,
+    all: Option<&mut Vec<anyhow::Error>>,
+) -> anyhow::Result<Closure> {
+    if module.starts_with('/') {
+        return Err(from_config(format!(
+            "the module path \"{module}\" is absolute; it is a directory of the repository"
+        )));
+    }
+    let entry = resolve("", module.trim_end_matches('/')).ok_or_else(|| {
+        from_config(format!(
+            "the module path \"{module}\" leaves the repository"
+        ))
+    })?;
+    if !is_directory(root, &entry) {
+        return Err(from_config(format!(
+            "the module path \"{module}\" names no directory of the repository"
+        )));
+    }
+    read(root, &entry, None, remotes, all).await
 }
 
 /// The directory `dir` is in, `""` for the root.
@@ -308,7 +400,16 @@ async fn read(
     entry: &str,
     stack: Option<&BTreeMap<String, bool>>,
     remotes: &Remotes<'_>,
+    mut all: Option<&mut Vec<anyhow::Error>>,
 ) -> anyhow::Result<Closure> {
+    // a refusal: kept, and the block, file or directory it is about
+    // skipped, with `all`; else the end of the read
+    macro_rules! refused {
+        ($e:expr) => {{
+            keep(&mut all, $e)?;
+            continue;
+        }};
+    }
     let own = Place {
         pin: None,
         dir: entry.to_owned(),
@@ -331,19 +432,26 @@ async fn read(
             Some(pin) => format!("{path} of {}", pin.repo),
         };
         let mut read_files = Vec::new();
-        for (path, test) in tofu_files(&base, dir, stack.is_some() && place == own)? {
+        let tofu = match tofu_files(&base, dir, stack.is_some() && place == own) {
+            Ok(tofu) => tofu,
+            Err(e) => refused!(e),
+        };
+        for (path, test) in tofu {
             // a module's file is named with the call that reached it
             let file = match &by {
                 Some(call) => format!("{} ({call})", named(&path)),
                 None => named(&path),
             };
-            let blocks = read_blocks(&base, &path, test).map_err(|e| {
-                let diagnostic = format!("{e:#}");
-                anyhow::anyhow!(
-                    "{file} cannot be read as OpenTofu: {}",
-                    diagnostic.trim_start()
-                )
-            })?;
+            let blocks = match read_blocks(&base, &path, test) {
+                Ok(blocks) => blocks,
+                Err(e) => {
+                    let diagnostic = format!("{e:#}");
+                    refused!(anyhow::anyhow!(
+                        "{file} cannot be read as OpenTofu: {}",
+                        diagnostic.trim_start()
+                    ))
+                }
+            };
             read_files.push((path, file, test, blocks));
         }
         // each block's sources as declared, in the order OpenTofu merges
@@ -359,18 +467,16 @@ async fn read(
                 let refuse = |why: String| anyhow::anyhow!("{file}: {module} {why}");
                 let source = match source {
                     Source::Plain(s) if s.contains("${") || s.contains("%{") => {
-                        return Err(refuse(format!(
+                        refused!(refuse(format!(
                             "has the source \"{s}\", a template, not a plain string"
-                        )));
+                        )))
                     }
                     Source::Plain(s) => s,
                     Source::Missing if !test && is_override(&path) => continue,
-                    Source::Missing => return Err(refuse("has no source".into())),
-                    Source::Expression(e) => {
-                        return Err(refuse(format!(
-                            "has the source {e}, an expression, not a plain string"
-                        )));
-                    }
+                    Source::Missing => refused!(refuse("has no source".into())),
+                    Source::Expression(e) => refused!(refuse(format!(
+                        "has the source {e}, an expression, not a plain string"
+                    ))),
                 };
                 // the stack's call of a service's module: this spelling only,
                 // in a file of the entry directory
@@ -390,16 +496,12 @@ async fn read(
                             }
                             continue;
                         }
-                        Some(false) => {
-                            return Err(refuse(format!(
-                                "has the source \"{source}\", and the service {name} has no module"
-                            )));
-                        }
-                        None => {
-                            return Err(refuse(format!(
-                                "has the source \"{source}\", and no service {name} exists"
-                            )));
-                        }
+                        Some(false) => refused!(refuse(format!(
+                            "has the source \"{source}\", and the service {name} has no module"
+                        ))),
+                        None => refused!(refuse(format!(
+                            "has the source \"{source}\", and no service {name} exists"
+                        ))),
                     }
                 }
                 let call = |source: &str| Call {
@@ -411,15 +513,15 @@ async fn read(
                 let local = source.replace('\\', "/");
                 let is_local = local.starts_with("./") || local.starts_with("../");
                 let target = if is_local {
-                    let target = resolve(dir, &local).ok_or_else(|| {
-                        refuse(format!(
+                    let Some(target) = resolve(dir, &local) else {
+                        refused!(refuse(format!(
                             "has the source \"{source}\", which leaves the repository"
-                        ))
-                    })?;
+                        )))
+                    };
                     if !is_directory(&base, &target) {
-                        return Err(refuse(format!(
+                        refused!(refuse(format!(
                             "has the source \"{source}\", which names no directory of the repository"
-                        )));
+                        )))
                     }
                     Place {
                         pin: place.pin.clone(),
@@ -429,35 +531,48 @@ async fn read(
                     // a test file's call is downloaded by `tofu init`: no
                     // override of Sandcastle's can point it at a copy
                     if test || label.is_none() {
-                        return Err(refuse(format!(
+                        refused!(refuse(format!(
                             "has the source \"{source}\": a test file's module must be local (./…, ../…)"
-                        )));
+                        )))
                     }
-                    let (pin, selected) = github_source(&source, remotes.repos)
-                        .map_err(|why| refuse(format!("has the source \"{source}\"{why}")))?;
-                    if !roots.contains_key(&pin) {
-                        let fetched = remotes.checkout.checkout(&pin.repo, &pin.sha).await;
-                        let fetched = fetched
-                            .map_err(|e| refuse(format!("has the source \"{source}\": {e:#}")))?;
-                        let Some(at) = fetched else {
-                            return Err(refuse(format!(
-                                "has the source \"{source}\": the commit {} does not exist in {}",
-                                pin.sha, pin.repo
-                            )));
-                        };
-                        roots.insert(pin.clone(), at);
-                    }
-                    let target = resolve("", &selected).ok_or_else(|| {
+                    let (pin, selected) = match github_source(&source, remotes.repos) {
+                        Ok(found) => found,
+                        Err(why) => refused!(refuse(format!("has the source \"{source}\"{why}"))),
+                    };
+                    let leaves = || {
                         refuse(format!(
                             "has the source \"{source}\": its directory \"{selected}\" leaves the repository {}",
                             pin.repo
                         ))
-                    })?;
+                    };
+                    // offline: the source checked, its content never read
+                    let Some(checkout) = remotes.checkout else {
+                        if resolve("", &selected).is_none() {
+                            refused!(leaves())
+                        }
+                        continue;
+                    };
+                    if !roots.contains_key(&pin) {
+                        let at = match checkout.checkout(&pin.repo, &pin.sha).await {
+                            Ok(Some(at)) => at,
+                            Ok(None) => refused!(refuse(format!(
+                                "has the source \"{source}\": the commit {} does not exist in {}",
+                                pin.sha, pin.repo
+                            ))),
+                            Err(e) => {
+                                refused!(refuse(format!("has the source \"{source}\": {e:#}")))
+                            }
+                        };
+                        roots.insert(pin.clone(), at);
+                    }
+                    let Some(target) = resolve("", &selected) else {
+                        refused!(leaves())
+                    };
                     if !is_directory(&roots[&pin], &target) {
-                        return Err(refuse(format!(
+                        refused!(refuse(format!(
                             "has the source \"{source}\": its directory \"{selected}\" names no directory of {} at {}",
                             pin.repo, pin.sha
-                        )));
+                        )))
                     }
                     Place {
                         pin: Some(pin),
@@ -503,12 +618,18 @@ async fn read(
                 } else {
                     "the module"
                 };
-                bundles::walk(&root.join(dir), &prefix(dir), &mut found, owner)?;
+                if let Err(e) = bundles::walk(&root.join(dir), &prefix(dir), &mut found, owner) {
+                    refused!(e)
+                }
                 &mut files
             }
             Some(pin) => {
                 let owner = format!("{} at {}", pin.repo, pin.sha);
-                bundles::walk(&roots[pin].join(dir), &prefix(dir), &mut found, &owner)?;
+                if let Err(e) =
+                    bundles::walk(&roots[pin].join(dir), &prefix(dir), &mut found, &owner)
+                {
+                    refused!(e)
+                }
                 let (dirs, files) = remote.entry(pin.clone()).or_default();
                 dirs.push(dir.clone());
                 files
@@ -536,16 +657,6 @@ async fn read(
             .collect(),
         calls: calls.into_iter().collect(),
     })
-}
-
-/// A directory's path relative to the repository: no `.`, empty or
-/// trailing segments.
-fn normalize(dir: &str) -> String {
-    let segments: Vec<_> = dir
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
-    segments.join("/")
 }
 
 fn prefix(dir: &str) -> String {
@@ -589,11 +700,12 @@ fn is_directory(root: &Path, dir: &str) -> bool {
 /// The regular files directly in `dir` whose names `keep` accepts, sorted.
 fn files_in(root: &Path, dir: &str, keep: impl Fn(&str) -> bool) -> anyhow::Result<Vec<String>> {
     let mut names = Vec::new();
-    let path = root.join(dir);
-    if !path.is_dir() {
+    // a link (to a directory outside the repository, perhaps) is not
+    // followed: the closure's walk refuses it
+    if !is_directory(root, dir) {
         return Ok(names);
     }
-    for entry in std::fs::read_dir(path)? {
+    for entry in std::fs::read_dir(root.join(dir))? {
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -685,6 +797,69 @@ fn read_blocks(root: &Path, file: &str, test: bool) -> anyhow::Result<Vec<Block>
     } else {
         hcl_blocks(&text, test)
     }
+}
+
+/// The variables the stack contract (PRD §9.1) needs its entry directory
+/// to declare, and its output.
+pub const CONTRACT_VARIABLES: [&str; 4] = ["name", "images", "assets", "refs"];
+pub const CONTRACT_OUTPUT: &str = "sandcastle";
+
+/// The stack contract of the stack's directory `entry` of the checkout at
+/// `root`: what of [`CONTRACT_VARIABLES`] and [`CONTRACT_OUTPUT`] no file of
+/// the directory declares, each naming the directory. The files are those
+/// the closure reads there (no test file), an override file declaring
+/// nothing, as in OpenTofu. Nothing is read when the directory is not one
+/// of the repository, and a file that does not parse declares nothing:
+/// the closure refuses both.
+pub fn contract(root: &Path, entry: &str) -> Vec<String> {
+    let Ok(entry) = entry_dir(root, entry) else {
+        return Vec::new();
+    };
+    let mut declared = BTreeSet::new();
+    for (path, _) in tofu_files(root, &entry, false).unwrap_or_default() {
+        if is_override(&path) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(root.join(&path)) else {
+            continue;
+        };
+        declared.extend(declarations(&text, path.ends_with(".json")).unwrap_or_default());
+    }
+    let dir = if entry.is_empty() { "." } else { &entry };
+    let wanted = CONTRACT_VARIABLES.iter().map(|v| ("variable", *v));
+    wanted
+        .chain([("output", CONTRACT_OUTPUT)])
+        .filter(|(kind, name)| !declared.contains(&(kind.to_string(), name.to_string())))
+        .map(|(kind, name)| {
+            format!("{dir}: the stack's directory declares no {kind} \"{name}\", which the stack contract needs (PRD §9.1)")
+        })
+        .collect()
+}
+
+/// The `variable` and `output` blocks of a file, `(kind, label)`.
+fn declarations(text: &str, json: bool) -> anyhow::Result<Vec<(String, String)>> {
+    const KINDS: [&str; 2] = ["variable", "output"];
+    let mut out = Vec::new();
+    if json {
+        let root: Json = serde_json::from_str(text)?;
+        for body in bodies(&root, "the file")? {
+            for kind in KINDS {
+                for blocks in all(body, kind) {
+                    for labels in bodies(blocks, kind)? {
+                        out.extend(labels.iter().map(|(name, _)| (kind.into(), name.clone())));
+                    }
+                }
+            }
+        }
+    } else {
+        for b in hcl::parse(text)?.blocks() {
+            let kind = b.identifier.as_str();
+            if let (true, Some(label)) = (KINDS.contains(&kind), b.labels.first()) {
+                out.push((kind.into(), label.as_str().into()));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The one `source` of a block among `sources`; two are refused, as

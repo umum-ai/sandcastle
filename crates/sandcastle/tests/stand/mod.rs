@@ -132,7 +132,7 @@ fn block<T>(f: impl std::future::Future<Output = T>) -> T {
 pub fn stack(c: &Config, fake: &Fake, r: &str) -> anyhow::Result<Closure> {
     let remotes = closure::Remotes {
         repos: &c.repos,
-        checkout: fake,
+        checkout: Some(fake),
     };
     let modules = c.modules();
     let root = fake.tree(&c.stack.repo, r);
@@ -149,7 +149,7 @@ pub fn service(
 ) -> anyhow::Result<Closure> {
     let remotes = closure::Remotes {
         repos: &c.repos,
-        checkout: fake,
+        checkout: Some(fake),
     };
     block(closure::service(&fake.tree(repo, r), module, &remotes))
 }

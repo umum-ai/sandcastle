@@ -2148,13 +2148,8 @@ impl Run<'_> {
         let stack = &self.journal.stack;
         let fail = |e: anyhow::Error| Stop::Failed(self.failure("trust", &e));
         // checked before anything is fetched
-        for (name, service) in &config.services {
-            if service.module.is_some() && !closure::one_component(name) {
-                return Err(fail(anyhow::anyhow!(
-                    "the service {name} ({}) has a module, and its name is not one path component, as ../svc/<name> needs",
-                    service.repo
-                )));
-            }
+        if let Some(e) = trust::names(config).into_iter().next() {
+            return Err(fail(e));
         }
         let root = self.work.join("stack");
         let fetch = closure::Fetch {
@@ -2163,7 +2158,7 @@ impl Run<'_> {
         };
         let remotes = closure::Remotes {
             repos: &config.repos,
-            checkout: &fetch,
+            checkout: Some(&fetch),
         };
         let read = async {
             self.fetch(&stack.repo, &stack.sha, &root).await?;
@@ -2207,7 +2202,7 @@ impl Run<'_> {
             };
             let closure = read
                 .await
-                .map_err(|e| fail(e.context(format!("the service {name} ({repo})"))))?;
+                .map_err(|e| fail(trust::in_service(name, repo, e)))?;
             let entry = closure.entry.clone();
             let digest = trust::digest(trust::SERVICE, &closure);
             let component = Component::at(github, repo, sha, &entry, &closure.directories)

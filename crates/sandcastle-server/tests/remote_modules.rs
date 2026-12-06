@@ -18,15 +18,11 @@ use sandcastle_core::{
 };
 use serde_json::{Value, json};
 
-/// [`CONFIG`] listing only the module repositories in `repos` (not the
-/// stack's or the services' own), the service `web` with the module
-/// `deploy/app`.
+/// [`CONFIG`] listing the module repositories in `repos` too, the
+/// service `web` with the module `deploy/app`.
 fn config() -> String {
     CONFIG
-        .replace(
-            "stack: {repo: demo/infra",
-            "repos: [demo/modules, demo/more]\nstack: {repo: demo/infra",
-        )
+        .replace("repos: [", "repos: [demo/modules, demo/more, ")
         .replace(
             "  web: {repo: demo/web, build:",
             "  web: {repo: demo/web, module: deploy/app, build:",

@@ -1012,7 +1012,7 @@ async fn the_approval_names_the_stack_and_the_service_module_and_approve_restart
             "web: {repo: demo/web,",
             "web: {repo: demo/web, module: deploy,",
         )
-        .replace("stack:", "repos: [demo/modules]\nstack:");
+        .replace("repos: [", "repos: [demo/modules, ");
     let h = Harness::with_config("test", std::sync::Arc::default(), &config);
     let file = |text: &str| (text.to_owned(), false);
     let banner = common::sha("modules-banner");
