@@ -114,8 +114,38 @@ show how a staging behaves:
 | `slow-build` | the image build takes about 30s (a `sleep` step) |
 | `slow-build-<x>` | `slow-build` with the greeting `hello from slow-build-<x>`: a fresh slow build miss (below) |
 | `slow-probe` | the service listens only after about 30s; the stack's hello probe waits up to 60s |
+| `pr-greeting` | the head branch of the pull request `#3`: `main` with the greeting `hello from pull request 3` |
+| `pr-closed` | the head branch of the closed pull request `#4`: `main` with the greeting `hello from closed pull request 4` |
 
 The slow refs otherwise behave like `main`: the staging ends `ready`.
+
+### Pull requests of `demo/hello`
+
+The fake GitHub serves three pull requests of `demo/hello` on GitHub's
+route, `GET $SANDCASTLE_GITHUB_URL/repos/demo/hello/pulls/<n>`, numbered
+apart from its issues (1 and 2, whose numbers answer 404 there, as on
+GitHub): a ref `hello=#<n>` deploys the PR's head commit
+([docs/github.md](../docs/github.md)).
+
+| PR | state | head | a staging with `hello=#<n>` |
+|---|---|---|---|
+| `#3` | open | `pr-greeting` of `demo/hello` | ready, answering `hello from pull request 3` (or the greeting of its last push) |
+| `#4` | closed | `pr-closed` of `demo/hello` | ready at its last head, answering `hello from closed pull request 4` |
+| `#5` | open | `patch-1` of `demo-fork/hello`, a fork | refused `fork_pr`: fork PRs are not deployed |
+
+A push to `#3`'s head, from a shell on the stand: a new commit on
+`pr-greeting`, its tree that of the head before with the greeting `hello from
+pull request 3, push <k>` (k counting the pushes since the fake GitHub
+started), under a SHA of its own. The PR and the branch then name it; every
+earlier head stays fetchable and buildable by its SHA. Pushes are kept in
+the fake GitHub's memory: a restart of the stand forgets them, and `#3`'s
+head is `pr-greeting` again.
+
+```sh
+curl -sS -X POST "$SANDCASTLE_GITHUB_URL/_stand/repos/demo/hello/pulls/3/push"
+#   {"number":3,"ref":"pr-greeting","sha":"<40 hex>","greeting":"hello from pull request 3, push 1"}
+curl -sS "$SANDCASTLE_GITHUB_URL/repos/demo/hello/pulls/3" | jq -r .head.sha   # that SHA
+```
 
 ## The stack: `demo/infra`
 
@@ -1590,7 +1620,7 @@ until_shows 1 "$c1" ready
 rid 1 "$c1"                                       # $r1: the same comment, edited
 
 # 4. its end: the basis, the composition and the URLs, which answer
-body 1 "$c1"        # status: ready, basis: demo/hello#1, composition: {hello: {ref: main, sha: …}, web: …}, urls: {hello: …, web: …}
+body 1 "$c1"        # status: ready, basis: demo/hello#1, composition: {hello: {requested: main, sha: …}, web: …}, urls: {hello: …, web: …}
 curl -sS "$(body 1 "$c1" | sed -n 's/^  hello: \(http.*\)/\1/p')"   # hello's page answers
 
 # 5. the basis on every surface (an update from its issue first: the TTL starts again)
@@ -1613,7 +1643,7 @@ mcp get_staging '{"name": "plain"}' | grep -o 'basis[^,]*'          # basis…nu
 # 7. an update from its issue: its own reply ends ready with the new composition, the basis kept
 bound 1
 c7=$(post 1 'sandcastle create hello-1 hello=feature'); until_shows 1 "$c7" ready
-body 1 "$c7"        # seq: <the next>, composition: {hello: {ref: feature, …}, …}, basis: demo/hello#1
+body 1 "$c7"        # seq: <the next>, composition: {hello: {requested: feature, …}, …}, basis: demo/hello#1
 
 # 8. a create naming it from demo/hello#2: refused naming demo/hello#1, nothing changed
 bound 1
@@ -1713,12 +1743,12 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' -H '
 "$cli" status hello-1 | sed -n 's/^seq: //p'     # $seq: no new seq
 comments 2 | jq length                            # $n: no new comment
 
-# 22. malformed commands and a #<PR> ref: what is wrong, nothing admitted
-for cmd in 'sandcastle create demo hello=' 'sandcastle create demo nosuch=main' 'sandcastle create Demo' 'sandcastle create demo hello=#1'; do
+# 22. malformed commands: what is wrong, nothing admitted (a #<PR> ref: "Pull requests on the stand")
+for cmd in 'sandcastle create demo hello=' 'sandcastle create demo nosuch=main' 'sandcastle create Demo'; do
   i=$(post 1 "$cmd"); until_replied 1 "$i"; body 1 "$i"
 done
 #   `hello=` is not `svc=ref` / `nosuch` is no service of the config: its services are … /
-#   `Demo` is not a staging name / `hello=#1`: a `#<PR>` ref is not supported yet
+#   `Demo` is not a staging name
 "$cli" status demo                                # not_found (exit 1): nothing admitted
 ```
 
@@ -1773,3 +1803,149 @@ A comment delivered while `serve` itself is down is lost (no redelivery
 before milestone 34). 25: the other walks of this document (MCP, REST, the
 CLI, approvals, expiry, destroy) are unchanged by commands by comment; each
 starts on its own stand, as it says.
+
+## Pull requests on the stand
+
+The walk of `#<PR>` refs on [the stand's pull requests](#pull-requests-of-demohello),
+over the CLI, REST, MCP and by comment, numbered by the criteria of
+milestone 33. It runs on a stand started as `t3.json` starts it
+(`limits.ttl` 2m, `limits.stagings` 3); on a fresh one the first create
+waits for the approval of the stack and web's module, which `ready`
+gives at once. Each staging that stands alone is destroyed before the next
+is created; a create, its push and its update run together, the `ready`
+seq noted before the push; blocks 12 to 15 run without a pause, within
+`pr-closed`'s TTL (create it again if it expired). A refusal names a
+never-used name and expects `not_found` after it. The CLI prints
+`requested: '#3'`: YAML quotes a value that starts with `#`.
+
+```sh
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+unset SANDCASTLE_TOKEN
+cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL"
+printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
+"$SANDCASTLE_APPROVER_LOGIN"
+id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
+ready() { "$cli" wait "$1" || { "$acli" approve "$(id "$1")" && "$cli" wait "$1"; }; }   # ready <name>, approving a first wait
+pr_head() { curl -sS "$gh/repos/demo/hello/pulls/$1" | jq -r .head.sha; }   # pr_head <n>: the SHA of PR n's head, as the fake GitHub gives it
+push() { curl -sS -X POST "$gh/_stand/repos/demo/hello/pulls/3/push"; echo; }   # a new commit on #3's head
+pinned() { grep -A2 '^  hello:$'; }   # hello's composition in a block: requested and sha
+page() { curl -sS "$("$cli" status "$1" | sed -n 's/^  hello: \(http.*\)/\1/p')"; }   # what the staging's hello answers
+seq_of() { "$cli" status "$1" | sed -n 's/^seq: //p'; }
+auth() { printf 'Authorization: Bearer %s' "$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"; }
+rest() { curl -sS "$SANDCASTLE_REST_URL$1" -H "$(auth)"; }
+create() { curl -sS -w ' %{http_code}\n' -X POST "$SANDCASTLE_REST_URL/stagings" -H "$(auth)" -d "{\"name\": \"$1\", \"overrides\": {\"hello\": \"$2\"}}"; }   # over REST: the answer and its status
+mcp() {   # mcp <tool> <arguments JSON>: the answer of the tool, as demo-agent
+  curl -sS "$SANDCASTLE_MCP_URL" -H "$(auth)" -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' -H 'Mcp-Protocol-Version: 2026-07-28' \
+    -H 'Mcp-Method: tools/call' -H "Mcp-Name: $1" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"'"$1"'","arguments":'"$2"',"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"walk","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}'
+}
+post() { "$SANDCASTLE_COMMENT" demo-agent "$1" "$2" | jq -r .id; }   # post <issue> <body>: the comment's id
+replies() { curl -sS "$gh/repos/demo/hello/issues/$1/comments?per_page=100" -H "Authorization: Bearer $SANDCASTLE_GITHUB_TOKEN" | jq -c --arg m "<!-- sandcastle-reply: $2 -->" '[.[] | select(.user.login == "sandcastle-stand[bot]" and (.body | endswith($m)))]'; }
+body() { replies "$1" "$2" | jq -r '.[0].body'; }
+field() { body "$1" "$2" | sed -n "s/^$3: //p" | head -1; }
+until_replied() { until [ "$(replies "$1" "$2" | jq length)" = 1 ]; do sleep 1; done; }
+until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "the reply to $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; sleep 2; done; }
+
+# 1, 2. over the CLI: hello=#3 deploys #3's head
+"$cli" create pr hello=#3 && ready pr             # status: ready
+"$cli" status pr | pinned                         # hello: / requested: '#3' / sha: <$(pr_head 3)>
+pr_head 3                                         # that SHA
+page pr                                           # hello from pull request 3 / sha: <it>: not main's greeting
+
+# 9, 10. a push to #3's head; hello=#3 again is the next seq, at the new head
+s=$(seq_of pr)                                    # S, ready
+push                                              # {"number":3,…,"sha":"<new>","greeting":"hello from pull request 3, push 1"}
+"$cli" create pr hello=#3                         # seq: S+1
+"$cli" wait pr                                    # status: ready
+"$cli" status pr | pinned                         # requested: '#3' / sha: <new>, $(pr_head 3) now
+page pr                                           # hello from pull request 3, push 1 / sha: <new>
+
+# 5. list on the CLI, REST and MCP: pr's entry carries its composition
+"$cli" list                                       # stagings: [{name: pr, …, composition: {hello: {requested: '#3', sha: <new>}, web: …}}]
+rest /stagings | jq -c '.stagings[] | {name, hello: .composition.hello}'   # {"name":"pr","hello":{"requested":"#3","sha":"<new>"}}
+mcp list_stagings '{}' | grep -o 'requested[^}]*'   # requested…#3…sha…<new> (and web's)
+"$cli" destroy pr && "$cli" wait pr               # status: destroyed
+
+# 3. over REST
+create pr-rest '#3'                               # {"name":"pr-rest","seq":1,…} 200
+rest '/stagings/pr-rest/wait?seq=1&timeout_seconds=600' | jq -c '{status, hello: .composition.hello}'
+#   {"status":"ready","hello":{"requested":"#3","sha":"<$(pr_head 3)>"}}
+rest /stagings/pr-rest | jq -c .composition.hello  # {"requested":"#3","sha":"<the same>"}
+"$cli" destroy pr-rest && "$cli" wait pr-rest     # status: destroyed
+
+# 4. over MCP
+mcp create_staging '{"name": "pr-mcp", "overrides": {"hello": "#3"}}' | grep -o 'seq[^,]*'   # seq…1
+mcp wait_staging '{"name": "pr-mcp", "seq": 1, "timeout_seconds": 600}' | grep -o '\(status\|requested\)[^,}]*'   # status…ready, requested…#3, …
+mcp get_staging '{"name": "pr-mcp"}' | grep -o 'requested[^}]*'   # requested…#3…sha…<$(pr_head 3)>
+"$cli" destroy pr-mcp && "$cli" wait pr-mcp       # status: destroyed
+
+# 6, 7, 8. by comment on demo/hello#1: admitted, the reply ready with #3's head
+c6=$(post 1 'sandcastle create pr-comment hello=#3'); until_shows 1 "$c6" ready
+body 1 "$c6" | pinned                             # requested: '#3' / sha: <$(pr_head 3)>
+s7=$(post 1 'sandcastle status pr-comment'); until_replied 1 "$s7"
+body 1 "$s7" | pinned                             # the same
+curl -sS "$(body 1 "$c6" | sed -n 's/^  hello: \(http.*\)/\1/p')"   # hello from pull request 3, push 1 / sha: <it>
+
+# 5. sandcastle list by comment
+l5=$(post 1 'sandcastle list'); until_replied 1 "$l5"
+body 1 "$l5"                                      # pr-comment's entry: composition: {hello: {requested: '#3', sha: <it>}, …}
+
+# 11. one more push; the same command on the staging's issue is the next seq, at the newest head
+s=$(field 1 "$c6" seq)                            # S
+push                                              # "greeting":"hello from pull request 3, push 2"
+c11=$(post 1 'sandcastle create pr-comment hello=#3'); until_shows 1 "$c11" ready
+field 1 "$c11" seq                                # S+1
+body 1 "$c11" | pinned                            # requested: '#3' / sha: <the newest, $(pr_head 3) now>
+"$cli" destroy pr-comment && "$cli" wait pr-comment   # status: destroyed
+
+# 12. the closed #4: its last head
+"$cli" create pr-closed hello=#4 && "$cli" wait pr-closed   # status: ready
+"$cli" status pr-closed | pinned                  # requested: '#4' / sha: <$(pr_head 4)>
+page pr-closed                                    # hello from closed pull request 4 / sha: <it>
+
+# 13. the fork's #5 on a never-used name: refused on each surface, nothing created
+"$cli" create fork hello=#5                       # fork_pr: #5 of demo/hello is a pull request from a fork: fork PRs are not deployed (exit 1)
+create fork '#5'                                  # {"code":"fork_pr","message":"#5 of demo/hello is … fork PRs are not deployed"} 422
+mcp create_staging '{"name": "fork", "overrides": {"hello": "#5"}}' | grep -o 'fork_pr[^"]*'   # fork_pr: … fork PRs are not deployed
+c13=$(post 2 'sandcastle create fork hello=#5'); until_replied 2 "$c13"
+body 2 "$c13"                                     # > sandcastle create fork hello=#5 / … fork PRs are not deployed (`fork_pr`)
+"$cli" status fork                                # not_found: no staging fork (exit 1)
+"$cli" list | grep -c 'name: fork'                # 0
+
+# 14. an update of the ready pr-closed with #5: refused, its seq and composition unchanged
+before=$(rest /stagings/pr-closed | jq -c '{seq, composition}')
+"$cli" create pr-closed hello=#5                  # fork_pr: … (exit 1)
+create pr-closed '#5'                             # {"code":"fork_pr",…} 422
+mcp create_staging '{"name": "pr-closed", "overrides": {"hello": "#5"}}' | grep -o 'fork_pr[^"]*'
+c14=$(post 2 'sandcastle create pr-closed hello=#5'); until_replied 2 "$c14"; body 2 "$c14"   # … (`fork_pr`)
+[ "$(rest /stagings/pr-closed | jq -c '{seq, composition}')" = "$before" ] && echo unchanged
+
+# 15. a number of no PR (#99) and an issue's (#1), on never-used names
+for n in 99 1; do
+  "$cli" create none-$n hello=#$n                 # unresolved_ref: #<n> is no pull request of demo/hello (exit 1)
+  create none-$n "#$n"                            # {"code":"unresolved_ref","message":"#<n> is no pull request of demo/hello"} 422
+  mcp create_staging '{"name": "none-'$n'", "overrides": {"hello": "#'$n'"}}' | grep -o 'unresolved_ref[^"]*'
+  c=$(post 2 "sandcastle create none-$n hello=#$n"); until_replied 2 "$c"; body 2 "$c"   # … (`unresolved_ref`)
+  "$cli" status none-$n                           # not_found (exit 1)
+done
+"$cli" destroy pr-closed && "$cli" wait pr-closed # status: destroyed
+
+# 16. a branch and a commit SHA, as before
+"$cli" create refs hello=feature && "$cli" wait refs   # status: ready
+"$cli" status refs | pinned                       # requested: feature / sha: <feature's>
+sha=$(curl -sS "$gh/repos/demo/hello/commits/main" | jq -r .sha)
+"$cli" create refs hello="$sha" && "$cli" wait refs   # status: ready
+"$cli" status refs | pinned                       # requested: <sha> / sha: <sha>
+"$cli" destroy refs && "$cli" wait refs           # status: destroyed
+
+# 17. binding: created on demo/hello#1, refused from demo/hello#2
+c17=$(post 1 'sandcastle create bind'); until_shows 1 "$c17" ready
+field 1 "$c17" basis                              # demo/hello#1
+b17=$(post 2 'sandcastle create bind'); until_replied 2 "$b17"
+body 2 "$b17"                                     # … bound to demo/hello#1 … (`bound_elsewhere`)
+"$cli" destroy bind && "$cli" wait bind           # status: destroyed
+```
+
+18 to 21: the walks of the CLI, REST, MCP and commands by comment above
+pass unchanged, each on its own stand as it says.
