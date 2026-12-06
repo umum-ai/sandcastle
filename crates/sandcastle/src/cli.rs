@@ -112,7 +112,8 @@ pub enum Command {
         #[command(flatten)]
         instance: Instance,
         name: String,
-        /// Refs of services, as <service>=<ref>.
+        /// Refs of services, as <service>=<ref>: a branch, a commit SHA or
+        /// #<PR> (a pull request, at its head).
         overrides: Vec<String>,
         /// The command's request id (sent as Idempotency-Key): the same
         /// command sent again answers the first answer.

@@ -70,7 +70,7 @@ pub(crate) fn status(code: &str) -> StatusCode {
         | "not_waiting_on_lock"
         | "wrong_lock"
         | "stale_lock" => StatusCode::CONFLICT,
-        "unresolved_ref" | "request_id_reused" | "config_problems" => {
+        "unresolved_ref" | "fork_pr" | "request_id_reused" | "config_problems" => {
             StatusCode::UNPROCESSABLE_ENTITY
         }
         "github" => StatusCode::BAD_GATEWAY,

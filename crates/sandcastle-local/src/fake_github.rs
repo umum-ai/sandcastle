@@ -29,6 +29,20 @@
 //!   a commit, the pending config's link) → an HTML page of that file's
 //!   contents; 404 when there is none
 //!
+//! - `GET /repos/{owner}/{repo}/pulls/{number}` → the pull request as
+//!   GitHub shapes it (`{url, html_url, number, state, title, merged, head:
+//!   {label, ref, sha, repo}, base: {label, ref, sha, repo}}`, each `repo`
+//!   `{id, name, full_name, owner: {login}}`) for the PRs of [`PULLS`]; 404
+//!   for any other number, an issue's too. A same-repository PR's head is
+//!   its head branch as it is now (pushes included)
+//! - `POST /_stand/repos/{owner}/{repo}/pulls/{number}/push` pushes a new
+//!   commit to a same-repository PR's head branch: its tree with the
+//!   greeting `<repo> from pull request <number>, push <k>` (k counting the
+//!   pushes to that branch since the fake started), under a SHA of its own;
+//!   → `{number, ref, sha, greeting}`; 404 for no such PR, 422 for a fork's.
+//!   The branch then resolves to the new commit; every earlier head stays
+//!   served by its SHA. Pushes live in memory: a restart forgets them
+//!
 //! - `GET /tampered-releases/{tag}/{file}`: a release source of IaC
 //!   binaries laid out as OpenTofu's (tag `v<version>`, files `tofu_…`; an
 //!   instance's `iac_releases`) and as Terraform's (tag `<version>`, files
@@ -156,7 +170,54 @@ pub struct Repos {
     derived: Mutex<BTreeMap<String, BTreeMap<String, Branch>>>,
     /// The file of default branches, if any.
     default_branches: Option<PathBuf>,
+    /// The commits pushed to a branch (`/_stand/…/push`), oldest first, by
+    /// repository and branch: the last is the branch's head.
+    pushes: Mutex<BTreeMap<(String, String), Vec<Branch>>>,
 }
+
+/// A pull request the fake serves (`GET …/pulls/{number}`).
+pub struct Pull {
+    pub repo: &'static str,
+    pub number: u64,
+    pub title: &'static str,
+    /// Its head branch.
+    pub head: &'static str,
+    /// `open` or `closed`.
+    pub state: &'static str,
+    /// The repository its head lives in, when that is a fork: its head
+    /// branch is no branch the fake serves, and its SHA no commit.
+    pub fork: Option<&'static str>,
+}
+
+/// The stand's pull requests of [`ISSUE_REPO`], numbered apart from its
+/// issues ([`ISSUES`]): 3 open, its head greeting differently from `main`;
+/// 4 closed, with a head of its own; 5 from a fork.
+pub const PULLS: [Pull; 3] = [
+    Pull {
+        repo: ISSUE_REPO,
+        number: 3,
+        title: "A new greeting",
+        head: "pr-greeting",
+        state: "open",
+        fork: None,
+    },
+    Pull {
+        repo: ISSUE_REPO,
+        number: 4,
+        title: "A greeting that was never merged",
+        head: "pr-closed",
+        state: "closed",
+        fork: None,
+    },
+    Pull {
+        repo: ISSUE_REPO,
+        number: 5,
+        title: "A greeting from a fork",
+        head: "patch-1",
+        state: "open",
+        fork: Some("demo-fork/hello"),
+    },
+];
 
 #[derive(Debug, Clone)]
 struct Branch {
@@ -207,6 +268,7 @@ impl Repos {
             repos,
             derived: Mutex::default(),
             default_branches: None,
+            pushes: Mutex::default(),
         })
     }
 
@@ -272,6 +334,10 @@ impl Repos {
     /// derived now or earlier.
     fn branch(&self, full_name: &str, name: &str) -> Option<Branch> {
         let branches = self.repos.get(full_name)?;
+        let key = (full_name.to_owned(), name.to_owned());
+        if let Some(head) = self.pushes.lock().unwrap().get(&key).and_then(|p| p.last()) {
+            return Some(head.clone());
+        }
         if let Some(branch) = branches.get(name) {
             return Some(branch.clone());
         }
@@ -296,14 +362,149 @@ impl Repos {
             .get(full_name)
             .into_iter()
             .flat_map(BTreeMap::values);
+        let pushes = self.pushes.lock().unwrap();
+        let pushed = pushes
+            .iter()
+            .filter(|((repo, _), _)| repo == full_name)
+            .flat_map(|(_, commits)| commits);
         let mut found = self.repos[full_name]
             .values()
             .chain(derived)
+            .chain(pushed)
             .filter(|b| b.sha.starts_with(reference));
         let branch = found.next()?;
         found
             .all(|other| other.sha == branch.sha)
             .then(|| branch.clone())
+    }
+}
+
+impl Repos {
+    /// Pushes a new commit to the head branch of the same-repository PR
+    /// `pull`: its tree with a greeting no earlier head had. Returns the
+    /// commit's SHA and greeting.
+    fn push(&self, pull: &Pull) -> Option<(String, String)> {
+        let head = self.branch(pull.repo, pull.head)?;
+        let mut pushes = self.pushes.lock().unwrap();
+        let commits = pushes
+            .entry((pull.repo.to_owned(), pull.head.to_owned()))
+            .or_default();
+        let k = commits.len() + 1;
+        let repo = pull.repo.rsplit('/').next().unwrap_or(pull.repo);
+        let greeting = format!("{repo} from pull request {}, push {k}\n", pull.number);
+        let mut files = head.files;
+        files.insert(
+            "greeting.txt".into(),
+            File {
+                contents: greeting.clone().into_bytes(),
+                exec: false,
+            },
+        );
+        let sha = commit_sha(pull.repo, &format!("{} push {k}", pull.head), &files);
+        commits.push(Branch {
+            sha: sha.clone(),
+            files,
+        });
+        Some((sha, greeting))
+    }
+}
+
+/// The pull request `number` of `owner/repo`, if the fake serves one.
+fn pull_of(owner: &str, repo: &str, number: &str) -> Option<&'static Pull> {
+    let full_name = format!("{owner}/{repo}");
+    PULLS
+        .iter()
+        .find(|p| p.repo == full_name && number.parse() == Ok(p.number))
+}
+
+/// A repository as a PR's `head.repo` or `base.repo` shows it; its id a
+/// stable number of its name.
+fn repo_json(full_name: &str) -> serde_json::Value {
+    let hash = Sha1::digest(full_name.as_bytes());
+    let id = u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]);
+    let (owner, name) = full_name.split_once('/').unwrap_or(("", full_name));
+    json!({"id": id, "name": name, "full_name": full_name, "owner": {"login": owner}})
+}
+
+/// `GET /repos/{owner}/{repo}/pulls/{number}`.
+async fn pull_request(
+    State(repos): State<Arc<Repos>>,
+    headers: header::HeaderMap,
+    UrlPath((owner, repo, number)): RepoRef,
+) -> Response {
+    let Some(pull) = pull_of(&owner, &repo, &number) else {
+        return not_found("Not Found");
+    };
+    let default = repos.default_branch(pull.repo);
+    let Some(base_head) = repos.branch(pull.repo, &default) else {
+        return not_found("Not Found");
+    };
+    let (head_repo, head_sha) = match pull.fork {
+        Some(fork) => (fork, commit_sha(fork, pull.head, &BTreeMap::new())),
+        None => match repos.branch(pull.repo, pull.head) {
+            Some(head) => (pull.repo, head.sha),
+            None => return not_found("Not Found"),
+        },
+    };
+    let base = base(&headers);
+    let n = pull.number;
+    let label = |full_name: &str, branch: &str| {
+        format!(
+            "{}:{branch}",
+            full_name.split('/').next().unwrap_or_default()
+        )
+    };
+    Json(json!({
+        "url": format!("{base}/repos/{}/pulls/{n}", pull.repo),
+        "html_url": format!("{base}/{}/pull/{n}", pull.repo),
+        "number": n,
+        "state": pull.state,
+        "title": pull.title,
+        "merged": false,
+        "head": {
+            "label": label(head_repo, pull.head),
+            "ref": pull.head,
+            "sha": head_sha,
+            "repo": repo_json(head_repo),
+        },
+        "base": {
+            "label": label(pull.repo, &default),
+            "ref": default,
+            "sha": base_head.sha,
+            "repo": repo_json(pull.repo),
+        },
+    }))
+    .into_response()
+}
+
+/// `POST /_stand/repos/{owner}/{repo}/pulls/{number}/push`.
+async fn push(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, number)): RepoRef,
+) -> Response {
+    let Some(pull) = pull_of(&owner, &repo, &number) else {
+        return not_found("Not Found");
+    };
+    if pull.fork.is_some() {
+        let message = format!(
+            "#{} is a fork's pull request: its head is not here",
+            pull.number
+        );
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"message": message})),
+        )
+            .into_response();
+    }
+    match repos.push(pull) {
+        Some((sha, greeting)) => Json(json!({
+            "number": pull.number,
+            "ref": pull.head,
+            "sha": sha,
+            "greeting": greeting.trim_end(),
+        }))
+        .into_response(),
+        None => not_found("Branch not found"),
     }
 }
 
@@ -589,6 +790,11 @@ pub fn router_with_app(
         .route("/repos/{owner}/{repo}", get(repository))
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
+        .route("/repos/{owner}/{repo}/pulls/{number}", get(pull_request))
+        .route(
+            "/_stand/repos/{owner}/{repo}/pulls/{number}/push",
+            axum::routing::post(push),
+        )
         .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
         .route("/repos/{owner}/{repo}/contents/{*path}", get(contents))
         .route("/{owner}/{repo}/blob/{reference}/{*path}", get(blob))
@@ -2362,6 +2568,110 @@ mod tests {
                 "{repo} {reference}"
             );
         }
+    }
+
+    async fn json_of(app: &Router, path: &str) -> (StatusCode, serde_json::Value) {
+        let (status, body) = get_from(app.clone(), path).await;
+        (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn the_pulls_route_answers_the_stands_prs_as_github_and_404_for_an_issues_number() {
+        let app = router(demo());
+        let demo = demo();
+        let main = demo.resolve("demo/hello", "main").unwrap();
+        // 3: open, from the repository itself, its head greeting differently
+        let (status, pr) = json_of(&app, "/repos/demo/hello/pulls/3").await;
+        assert_eq!(status, StatusCode::OK);
+        let head = demo.resolve("demo/hello", "pr-greeting").unwrap();
+        assert_eq!(
+            (pr["number"].as_u64(), &pr["state"]),
+            (Some(3), &json!("open"))
+        );
+        assert_eq!(pr["head"]["sha"], head.as_str());
+        assert_eq!(pr["head"]["ref"], "pr-greeting");
+        assert_eq!(pr["head"]["repo"], pr["base"]["repo"]);
+        assert_eq!(pr["base"]["repo"]["full_name"], "demo/hello");
+        assert_eq!(pr["base"]["sha"], main.as_str());
+        let greeting = |sha: String| {
+            let app = app.clone();
+            async move {
+                tarball(app, "demo/hello", &sha).await["greeting.txt"]
+                    .1
+                    .clone()
+            }
+        };
+        assert_eq!(greeting(head.clone()).await, "hello from pull request 3\n");
+        assert_ne!(greeting(head.clone()).await, greeting(main.clone()).await);
+        // 4: closed, from the repository, a head of its own
+        let (_, pr) = json_of(&app, "/repos/demo/hello/pulls/4").await;
+        assert_eq!(pr["state"], "closed");
+        let closed = demo.resolve("demo/hello", "pr-closed").unwrap();
+        assert_eq!(pr["head"]["sha"], closed.as_str());
+        assert_eq!(pr["head"]["repo"], pr["base"]["repo"]);
+        assert_eq!(greeting(closed).await, "hello from closed pull request 4\n");
+        // 5: from a fork, its head repository another one
+        let (_, pr) = json_of(&app, "/repos/demo/hello/pulls/5").await;
+        assert_eq!(pr["head"]["repo"]["full_name"], "demo-fork/hello");
+        assert_ne!(pr["head"]["repo"]["id"], pr["base"]["repo"]["id"]);
+        assert_eq!(pr["head"]["sha"].as_str().unwrap().len(), 40);
+        // an issue's number, a number of nothing, another repository: 404
+        for path in [
+            "/repos/demo/hello/pulls/1",
+            "/repos/demo/hello/pulls/2",
+            "/repos/demo/hello/pulls/99",
+            "/repos/demo/hello/pulls/x",
+            "/repos/demo/web/pulls/3",
+        ] {
+            assert_eq!(json_of(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_push_moves_a_prs_head_to_a_new_commit_and_every_earlier_head_stays_by_its_sha() {
+        let app = router(demo());
+        let push = |n: u64| {
+            let app = app.clone();
+            async move {
+                let path = format!("/_stand/repos/demo/hello/pulls/{n}/push");
+                let (status, _, body) = call(&app, post(&path), "").await;
+                (status, serde_json::from_str(&body).unwrap_or(json!(null)))
+            }
+        };
+        let first = demo().resolve("demo/hello", "pr-greeting").unwrap();
+        let mut heads = vec![(first, "hello from pull request 3".to_owned())];
+        for k in 1..=2 {
+            let (status, pushed) = push(3).await;
+            assert_eq!(status, StatusCode::OK);
+            let greeting = format!("hello from pull request 3, push {k}");
+            assert_eq!(pushed["greeting"], greeting.as_str());
+            assert_eq!(pushed["ref"], "pr-greeting");
+            let sha = pushed["sha"].as_str().unwrap().to_owned();
+            // the PR and its branch name the new head
+            let (_, pr) = json_of(&app, "/repos/demo/hello/pulls/3").await;
+            assert_eq!(pr["head"]["sha"], sha.as_str());
+            let (_, branch) = json_of(&app, "/repos/demo/hello/branches/pr-greeting").await;
+            assert_eq!(branch["commit"]["sha"], sha.as_str());
+            heads.push((sha, greeting));
+        }
+        // each head, new or earlier, resolves and is fetched by its SHA
+        for (sha, greeting) in &heads {
+            let (_, commit) = json_of(&app, &format!("/repos/demo/hello/commits/{sha}")).await;
+            assert_eq!(commit["sha"], sha.as_str());
+            let files = tarball(app.clone(), "demo/hello", sha).await;
+            assert_eq!(files["greeting.txt"].1, format!("{greeting}\n"));
+            assert!(files.contains_key("Dockerfile"));
+        }
+        let mut shas: Vec<_> = heads.iter().map(|(sha, _)| sha).collect();
+        shas.dedup();
+        assert_eq!(shas.len(), 3);
+        // a fork's head is not here; no PR, no push
+        assert_eq!(push(5).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(push(1).await.0, StatusCode::NOT_FOUND);
+        // main did not move
+        let (_, pr) = json_of(&app, "/repos/demo/hello/pulls/4").await;
+        let main = demo().resolve("demo/hello", "main").unwrap();
+        assert_eq!(pr["base"]["sha"], main.as_str());
     }
 
     const BOT_TOKEN: &str = "the installation's token";

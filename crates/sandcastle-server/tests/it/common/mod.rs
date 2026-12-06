@@ -30,8 +30,8 @@ use sandcastle_core::{
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Collected, Documents, Executor, GitHub,
         IacRunner, Image, Images, IssueComment, IssueComments, JobRun, Jobs, Labelled, Launch,
-        Logged, Probe, ProbeResponse, Prober, Recorder, Registry, Remnants, Scan, StackOutput,
-        StateBackend, StateLock, Took,
+        Logged, Probe, ProbeResponse, Prober, PullHead, Recorder, Registry, Remnants, Scan,
+        StackOutput, StateBackend, StateLock, Took,
     },
     staging::{Component, Outside, ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
@@ -140,6 +140,11 @@ pub struct FakeGitHub {
     pub gates: Arc<Gates>,
     pub down: Mutex<Option<String>>,
     branches: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
+    /// The default branch of a repository, where it is not `main`.
+    defaults: Mutex<BTreeMap<String, String>>,
+    /// Each repository's pull requests: number → head SHA and whether the
+    /// head lives in a fork.
+    pulls: Mutex<BTreeMap<(String, u64), (String, bool)>>,
     /// Every commit set: its repository and SHA.
     commits: Mutex<Vec<(String, String)>>,
     /// Each commit's tree: path → contents and exec bit.
@@ -419,6 +424,20 @@ impl FakeGitHub {
         self.trees.lock().unwrap().insert(sha.into(), tree);
     }
 
+    /// Makes `branch` the default branch of `repo`.
+    pub fn set_default_branch(&self, repo: &str, branch: &str) {
+        let mut defaults = self.defaults.lock().unwrap();
+        defaults.insert(repo.into(), branch.into());
+    }
+
+    /// Opens pull request `number` of `repo`, or moves its head, to the
+    /// commit `sha` (a fork's head need be no commit of `repo`); its state
+    /// is not kept, as a PR resolves whatever it is.
+    pub fn set_pull(&self, repo: &str, number: u64, sha: &str, fork: bool) {
+        let mut pulls = self.pulls.lock().unwrap();
+        pulls.insert((repo.into(), number), (sha.into(), fork));
+    }
+
     /// The tree of the commit `sha`.
     pub fn tree(&self, sha: &str) -> Tree {
         self.trees.lock().unwrap()[sha].clone()
@@ -671,7 +690,25 @@ impl GitHub for FakeGitHub {
             self.branches.lock().unwrap().contains_key(repo),
             "404 {repo}"
         );
-        Ok("main".into())
+        let default = self.defaults.lock().unwrap().get(repo).cloned();
+        Ok(default.unwrap_or_else(|| "main".into()))
+    }
+
+    /// The head of a PR set; none, as GitHub's 404, for any other number
+    /// (an issue's too).
+    async fn pull_request(&self, repo: &str, number: u64) -> anyhow::Result<Option<PullHead>> {
+        self.count(repo);
+        self.resolves
+            .lock()
+            .unwrap()
+            .push((repo.to_owned(), format!("#{number}")));
+        self.gates.pass("resolve", repo).await;
+        if let Some(message) = self.down.lock().unwrap().clone() {
+            anyhow::bail!(message);
+        }
+        let pulls = self.pulls.lock().unwrap();
+        let pull = pulls.get(&(repo.to_owned(), number)).cloned();
+        Ok(pull.map(|(sha, fork)| PullHead { sha, fork }))
     }
 
     async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {

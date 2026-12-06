@@ -55,7 +55,7 @@ pub const MAX_STARTS: u32 = 3;
 /// An error the caller gets back as `<code>: <message>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError {
-    /// `invalid_name`, `unknown_service`, `unresolved_ref`, `staging_limit`,
+    /// `invalid_name`, `unknown_service`, `unresolved_ref`, `fork_pr`, `staging_limit`,
     /// `not_found`, `invalid_request_id`, `request_id_reused`,
     /// `invalid_timeout`, `approver_required`, `not_waiting_on_lock`,
     /// `wrong_lock`, `stale_lock`, `github` or `internal`, among others (the
@@ -81,6 +81,14 @@ impl From<StoreError> for OpError {
     fn from(e: StoreError) -> Self {
         err("internal", e.to_string())
     }
+}
+
+/// The PR number of an override `#N` (`#[1-9][0-9]*`); `None` for any
+/// other ref, a branch or a commit SHA.
+fn pr_number(reference: &str) -> Option<u64> {
+    let digits = reference.strip_prefix('#')?;
+    let decimal = digits.bytes().all(|c| c.is_ascii_digit()) && !digits.starts_with('0');
+    decimal.then(|| digits.parse().ok()).flatten()
 }
 
 pub(crate) fn read(store: &dyn Store, name: &str) -> Result<Option<(u64, Journal)>, StoreError> {
@@ -1238,11 +1246,21 @@ impl Ops {
         let started = self.clock.now();
         let mut composition = BTreeMap::new();
         for (svc, service) in &config.services {
-            let requested = match overrides.get(svc) {
-                Some(reference) => reference.clone(),
-                None => self.default_branch(&service.repo).await?,
+            let (requested, sha) = match overrides.get(svc) {
+                Some(reference) => match pr_number(reference) {
+                    Some(number) => (reference.clone(), self.pull(&service.repo, number).await?),
+                    None => (
+                        reference.clone(),
+                        self.resolve(&service.repo, reference).await?,
+                    ),
+                },
+                // a default branch is a branch, even one named like `#3`
+                None => {
+                    let branch = self.default_branch(&service.repo).await?;
+                    let sha = self.resolve(&service.repo, &branch).await?;
+                    (branch, sha)
+                }
             };
-            let sha = self.resolve(&service.repo, &requested).await?;
             composition.insert(svc.clone(), Pinned { requested, sha });
         }
         let stack = &config.stack;
@@ -1860,6 +1878,7 @@ impl Ops {
                     approval: r.approval,
                     attention: r.attention,
                     expires_at: r.expires_at,
+                    composition: r.composition,
                 });
             }
         }
@@ -2048,6 +2067,26 @@ impl Ops {
                 format!("{reference} is no branch or commit of {repo}"),
             )),
             Err(e) => Err(err("github", format!("{repo}@{reference}: {e:#}"))),
+        }
+    }
+
+    /// The head commit of pull request `number` of `repo`, whatever its
+    /// state; a PR from a fork is refused `fork_pr` (PRD §6.2), a number no
+    /// PR has `unresolved_ref`.
+    async fn pull(&self, repo: &str, number: u64) -> Result<String, OpError> {
+        match self.github.pull_request(repo, number).await {
+            Ok(Some(head)) if head.fork => Err(err(
+                "fork_pr",
+                format!(
+                    "#{number} of {repo} is a pull request from a fork: fork PRs are not deployed"
+                ),
+            )),
+            Ok(Some(head)) => Ok(head.sha),
+            Ok(None) => Err(err(
+                "unresolved_ref",
+                format!("#{number} is no pull request of {repo}"),
+            )),
+            Err(e) => Err(err("github", format!("{repo}#{number}: {e:#}"))),
         }
     }
 
@@ -3775,6 +3814,22 @@ impl Run<'_> {
         match std::fs::remove_dir_all(self.c.work.join(name)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pr_number;
+
+    #[test]
+    fn only_a_hash_and_a_positive_decimal_names_a_pr() {
+        assert_eq!(pr_number("#3"), Some(3));
+        assert_eq!(pr_number("#120"), Some(120));
+        for other in [
+            "#", "#0", "#03", "#3a", "#-3", "#+3", "3", "main", "#x", " #3",
+        ] {
+            assert_eq!(pr_number(other), None, "{other}");
         }
     }
 }

@@ -14,7 +14,7 @@ use std::path::{Component, Path};
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::StatusCode;
-use sandcastle_core::providers::{GitHub, IssueComment, IssueComments};
+use sandcastle_core::providers::{GitHub, IssueComment, IssueComments, PullHead};
 use serde_json::Value;
 
 pub use documents::HttpDocuments;
@@ -302,6 +302,24 @@ impl GitHub for HttpGitHub {
         }
     }
 
+    async fn pull_request(&self, repo: &str, number: u64) -> anyhow::Result<Option<PullHead>> {
+        // `pulls/{n}` of any state; 404 for a number of no PR (an issue's too)
+        let number = number.to_string();
+        let path = format!("{repo} pulls/{number}");
+        let response = self.get(repo, &["pulls", &number]).await?;
+        let value: Value = match response.status() {
+            StatusCode::NOT_FOUND => return Ok(None),
+            status if status.is_success() => serde_json::from_slice(&response.bytes().await?)?,
+            status => bail!("GET {path}: {status}"),
+        };
+        let sha = value["head"]["sha"].as_str();
+        let sha = sha.with_context(|| format!("GET {path}: a PR without head.sha"))?;
+        Ok(Some(PullHead {
+            sha: sha.into(),
+            fork: !same_repository(&value["head"]["repo"], &value["base"]["repo"]),
+        }))
+    }
+
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
         let path = format!("{repo} tarball/{sha}");
         let response = self.get(repo, &["tarball", sha]).await?;
@@ -440,6 +458,22 @@ impl GitHub for HttpGitHub {
             Some(token) if !token.is_empty() => Ok(token.into()),
             _ => bail!("POST {url}: an answer without access_token"),
         }
+    }
+}
+
+/// Whether a PR's head repository is its base repository: the same id, or
+/// without ids the same full name in any case; a null head repository (a
+/// deleted fork) is not.
+fn same_repository(head: &Value, base: &Value) -> bool {
+    if head.is_null() || base.is_null() {
+        return false;
+    }
+    match (head["id"].as_u64(), base["id"].as_u64()) {
+        (Some(head), Some(base)) => head == base,
+        _ => match (head["full_name"].as_str(), base["full_name"].as_str()) {
+            (Some(head), Some(base)) => head.eq_ignore_ascii_case(base),
+            _ => false,
+        },
     }
 }
 

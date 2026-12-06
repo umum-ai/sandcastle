@@ -225,9 +225,9 @@ fn verb(op: Op) -> &'static str {
 }
 
 /// The overrides `svc=ref` of a `create` by comment, or what is wrong with
-/// them: a word not of that form, a service the config does not have, one
-/// given twice, or a `#<PR>` ref (not supported yet). A ref is a branch or
-/// a commit SHA, resolved at admission.
+/// them: a word not of that form, a service the config does not have, or one
+/// given twice. A ref is a branch, a commit SHA or `#<PR>`, resolved at
+/// admission, where what the core refuses is the reply's answer.
 fn overrides(ops: &Ops, refs: &[&str]) -> Result<BTreeMap<String, String>, String> {
     const FORM: &str = "`sandcastle create [name] [svc=ref …]`";
     let services = ops.current().ok().flatten();
@@ -236,16 +236,10 @@ fn overrides(ops: &Ops, refs: &[&str]) -> Result<BTreeMap<String, String>, Strin
         let pair = word.split_once('=');
         let Some((svc, reference)) = pair.filter(|(s, r)| !s.is_empty() && !r.is_empty()) else {
             return Err(format!(
-                "`{}` is not `svc=ref`: {FORM}, a ref being a branch or a commit SHA.",
+                "`{}` is not `svc=ref`: {FORM}, a ref being a branch, a commit SHA or `#<PR>`.",
                 shown(word)
             ));
         };
-        if reference.starts_with('#') {
-            return Err(format!(
-                "`{}`: a `#<PR>` ref is not supported yet; a ref is a branch or a commit SHA.",
-                shown(word)
-            ));
-        }
         if let Some(config) = &services
             && !config.services.contains_key(svc)
         {

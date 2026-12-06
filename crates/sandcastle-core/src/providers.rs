@@ -23,12 +23,26 @@ pub struct Logged<T> {
     pub output: String,
 }
 
+/// A pull request's head, as [`GitHub::pull_request`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullHead {
+    pub sha: String,
+    /// The head lives in a fork: its repository is not the PR's base
+    /// repository, or GitHub no longer has it (`head.repo` null).
+    pub fork: bool,
+}
+
 /// The part of GitHub the core reads.
 #[async_trait]
 pub trait GitHub: Send + Sync {
     async fn default_branch(&self, repo: &str) -> Result<String>;
     /// The commit SHA of a branch or a SHA; `None` when it does not resolve.
     async fn resolve(&self, repo: &str, reference: &str) -> Result<Option<String>>;
+    /// The head of pull request `number` of `repo`, whatever its state
+    /// (GitHub's `GET /repos/{repo}/pulls/{number}`): its last head commit
+    /// and whether that head lives in another repository (a fork); `None`
+    /// when `repo` has no such PR (an issue's number answers 404 there).
+    async fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullHead>>;
     /// Writes the tree of `repo` at `sha` into the empty directory `dest`.
     async fn fetch(&self, repo: &str, sha: &str, dest: &std::path::Path) -> Result<()>;
     /// The bytes of the file `path` (relative to the root, `/`-separated)

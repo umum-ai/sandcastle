@@ -43,7 +43,8 @@ pub enum Status {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Pinned {
-    /// The ref as asked: a branch or a commit SHA.
+    /// The ref as asked: a branch, a commit SHA or `#<PR>` (an override
+    /// only), or the default branch when none was given.
     pub requested: String,
     /// The commit SHA it resolved to at admission.
     pub sha: String,
@@ -342,6 +343,8 @@ pub struct Live {
     /// The block's `attention`.
     pub attention: Option<Attention>,
     pub expires_at: String,
+    /// The block's `composition`: each service's ref as asked and its SHA.
+    pub composition: BTreeMap<String, Pinned>,
 }
 
 pub const RESULT_VERSION: &str = "sandcastle-result/v1";
