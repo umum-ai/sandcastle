@@ -108,7 +108,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 
 Forecast on 2026-12-07 (after 35): about ten milestones (36 to 45), more if some split.
 
-36. Decision 14, part 1 (in two epics: the lints first, then the split of `src/` with its gate): clippy with every group that can be on and `-D warnings`, the warnings fixed, the two `allow`s gone; every file of `src/` (crates and xtask) at most 500 lines, the gate checking `src/`.
+36. Decision 14, part 1 (in several epics: the lints crate by crate, core, local, github, iac and the xtask first, then the server and the CLI with the `dead_code` allow and the gate's check of every member; then the split of `src/` by responsibility in pieces that fit, the length gate with the last piece): clippy with every group that can be on and `-D warnings`, the warnings fixed, the two `allow`s gone; every file of `src/` (crates and xtask) at most 500 lines, the gate checking `src/`.
 37. Decision 14, part 2: every test file, document and script at most 500 lines, the gate checking every file with only the decision's exceptions (may split in two).
 38. A basis given over MCP, REST and the CLI (name from the basis), `basis` in `list`; open PRs linked to the basis in the composition. Open: what links a PR to a basis.
 39. Mirroring a staging's status to a comment on its basis; `down` when the basis closes.
