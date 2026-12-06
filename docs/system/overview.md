@@ -5,7 +5,7 @@ and when to read each, and the glossary of its terms.
 
 Sandcastle builds throwaway staging environments from chosen refs of several
 GitHub repositories: it resolves each ref to a commit SHA, builds the images,
-applies the adopter's OpenTofu stack, probes the URLs the stack declares and
+applies the adopter's OpenTofu or Terraform stack, probes the URLs the stack declares and
 reports the result block over MCP, REST and the CLI. It trusts only approved
 infrastructure code, survives a crash mid-deploy and shares nothing between
 stagings.
@@ -120,7 +120,8 @@ stagings.
   ([trust](../trust.md#a-services-module)).
 - **shipped binary**: the `tofu` the instance finds on its host, run when the
   config names no other binary or version ([bundles](../bundles.md)).
-- **stack**: the adopter's OpenTofu code; its entry directory is `stack.path`
+- **stack**: the adopter's OpenTofu or Terraform code, run by the config's
+  IaC binary; its entry directory is `stack.path`
   in `stack.repo`.
 - **stand**: the local instance `stack-up` starts with the fake GitHub and the
   demo project ([demo/README.md](../../demo/README.md)).

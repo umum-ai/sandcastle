@@ -11,8 +11,8 @@ session needs.
   moves and a double for everything outside the product (`Executor`,
   `Builder`, `Registry`, `StateBackend`, the IaC runner, GitHub, the targets
   of probes).
-- No test in `ci` starts a process of the product, a container, `buildx` or
-  `tofu`, or waits for real time.
+- No test in `ci` starts a process of the product, a container, `buildx`,
+  `tofu` or `terraform`, or waits for real time.
   Every TTL, interval, retry and timeout of the product reads the injected
   clock.
 - A double does what the documentation of the real tool says, and nothing it
