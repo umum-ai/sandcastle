@@ -64,6 +64,14 @@ stagings.
 - **component**: a unit of infrastructure code that is trusted as a whole: the
   stack (role `stack`) or a service's module (role `service`), with its
   closure and digest ([trust](../trust.md)).
+- **config**: the adopter's configuration (PRD §12: `allow`, `limits`,
+  `repos`, `env`, `iac`, `stack`, `services`), one file in the control
+  repository, in effect only once approved as `config/current`; its **id** is
+  the first 16 hex of SHA-256 over the file's bytes.
+- **config approval** (`approve-config`): an approver's act over REST or the
+  CLI that makes the pending config current; refused when it has problems.
+- **control repository**: the repository, named in the instance settings,
+  whose default branch holds the config file.
 - **execution**: one run of `sandcastle converge` for a staging, the holder of
   its lease ([architecture](../architecture.md#the-path-of-a-request)).
 - **fake GitHub**: the stand's stand-in for GitHub and the GitHub App, serving
@@ -77,6 +85,10 @@ stagings.
   the staging applies belongs to one ([builds](../builds.md#one-incarnations-artifacts)).
 - **instance**: one installed Sandcastle, known by its public URL, the issuer
   and audience of its tokens.
+- **instance settings**: the instance's own install-time file, local to
+  `serve`: its Store and data, public URL, GitHub and the App, OAuth clients,
+  the control repository and the config's path in it (approvers stay in
+  `SANDCASTLE_APPROVERS`).
 - **journal**: a staging's record in the Store of its seqs, its lease and the
   bundles it references ([architecture](../architecture.md#the-path-of-a-request)).
 - **lease**: the journal's record of the one execution a staging has at a
@@ -89,6 +101,8 @@ stagings.
 - **owed**, **eligible**, **unresolved**: digests whose stored bytes wait to be
   reclaimed, those with data stored and no link, and those whose links could
   not be read ([reclaim](../reclaim.md)).
+- **pending config**: the control repository's config file when its content
+  differs from the current config, found by a reconciler pass.
 - **receipt**: `receipts/<request-id>`, one per create or destroy, holding the
   answer a retry with the same request id gets again; it records the
   **surface** (`api`, `cli`).
