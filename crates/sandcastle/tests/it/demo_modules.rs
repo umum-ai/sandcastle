@@ -15,7 +15,14 @@ fn with_module(c: &Config) -> Vec<(String, String, String)> {
     let modules =
         services.filter_map(|(n, s)| Some((n.clone(), s.repo.clone(), s.module.clone()?)));
     let modules: Vec<_> = modules.collect();
-    assert!(!modules.is_empty());
+    assert_ne!(
+        modules,
+        [] as [(
+            std::string::String,
+            std::string::String,
+            std::string::String
+        ); 0]
+    );
     modules
 }
 
@@ -80,12 +87,12 @@ fn required(dir: &Path) -> BTreeSet<String> {
             }
             for attribute in block.body.attributes() {
                 let hcl::Expression::Object(object) = &attribute.expr else {
-                    panic!("{path:?}: {attribute:?}");
+                    panic!("{}: {attribute:?}", path.display());
                 };
                 for (key, value) in object {
                     if key.to_string().trim_matches('"') == "source" {
                         let hcl::Expression::String(source) = value else {
-                            panic!("{path:?}: {value:?}");
+                            panic!("{}: {value:?}", path.display());
                         };
                         // each binary resolves it from its own registry
                         out.insert(format!("registry.opentofu.org/{source}"));

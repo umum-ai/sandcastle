@@ -629,9 +629,9 @@ async fn an_iac_of_another_binary_or_no_releases_version_is_a_problem() {
 
 /// The files a binary reads decide what `validate` follows: the fixture
 /// `tf-module`'s `stack/calls.tf` calls `../modules/tf-only`, which only
-/// Terraform reads (OpenTofu reads `calls.tofu` in its place). Without that
+/// Terraform reads (`OpenTofu` reads `calls.tofu` in its place). Without that
 /// directory, a config of Terraform reports the call; the stand's, of
-/// OpenTofu, is clean; the whole checkout passes under both.
+/// `OpenTofu`, is clean; the whole checkout passes under both.
 #[tokio::test]
 async fn a_module_call_only_terraform_reads_is_a_problem_only_under_terraform() {
     let dir = tempfile::tempdir().unwrap();

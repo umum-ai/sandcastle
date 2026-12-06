@@ -1,8 +1,9 @@
-//! `sandcastle validate` (PRD §6.4, `docs/cli.md`): a config file, the
-//! control repository's, and local checkouts of the repositories whose code a create
-//! reads at its step `trust` (the stack's, and each service's that has a
-//! `module`), checked with no instance, token, network or Store. Every
-//! problem is reported, in this order:
+//! `sandcastle validate` (PRD §6.4, `docs/cli.md`).
+//!
+//! A config file, the control repository's, and local checkouts of the
+//! repositories whose code a create reads at its step `trust` (the stack's,
+//! and each service's that has a `module`), checked with no instance, token,
+//! network or Store. Every problem is reported, in this order:
 //!
 //! 1. the config's (only that it does not parse, when it does not), each
 //!    after the config file's name;
@@ -28,9 +29,15 @@ use sandcastle_core::{
     trust,
 };
 
-/// Checks `config` against the checkouts `checkouts` (`<owner>/<repo>=<dir>`
-/// each): what was checked on `out` and exit 0, or every problem on `err`
-/// (`- ` before each, its further lines indented by two spaces) and exit 1.
+/// Checks `config` against the checkouts `checkouts`.
+///
+/// Each checkout is `<owner>/<repo>=<dir>`. What was checked goes on `out`
+/// and the exit is 0, or every problem on `err` (`- ` before each, its
+/// further lines indented by two spaces) and the exit is 1.
+///
+/// # Errors
+///
+/// A write to `out` or `err` failed.
 pub async fn validate(
     config: &Path,
     checkouts: &[String],

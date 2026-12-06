@@ -35,5 +35,5 @@ libc.workspace = true
 tempfile.workspace = true
 tower.workspace = true
 
-# The workspace's lints are not taken yet (the next epic); the empty table says so to cargo.
 [lints]
+workspace = true

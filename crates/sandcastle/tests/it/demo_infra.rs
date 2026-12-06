@@ -80,13 +80,25 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
     let mut refs = stand::refs("demo/infra");
     refs.sort();
     let mut expected = REFS.to_vec();
-    expected.sort();
+    expected.sort_unstable();
     assert_eq!(refs, expected);
 
-    // main: the stack and its module outside it, and nothing else
+    let main = main_is_the_stack_and_its_module();
+    stack_comment_and_module_change_differ_where_they_say();
+    outside_change_keeps_the_digest(&main);
+    let config = stand::config();
+    remote_modules_are_pinned_by_commit(&config);
+    tf_module_follows_the_binary(&config);
+    remote_unlisted_is_not_in_repos(&config);
+    refused_refs_say_why();
+    read_outside_is_in_the_tree_not_the_closure();
+}
+
+/// `main`: the stack and its module outside it, and nothing else.
+fn main_is_the_stack_and_its_module() -> Closure {
     let main = closure_of("main").unwrap();
     assert_eq!(main.directories, ["modules/notice", "stack"]);
-    assert!(main.remotes.is_empty());
+    assert_eq!(main.remotes, [] as [sandcastle_core::closure::Remote; 0]);
     let paths: Vec<_> = main.files.iter().map(|f| f.path.as_str()).collect();
     assert!(files("main").contains_key("README.md"));
     assert!(!paths.contains(&"README.md"), "{paths:?}");
@@ -99,21 +111,28 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
         "{:?}",
         main.edges
     );
+    main
+}
 
+/// `stack-comment` and `module-change`: where each differs from `main`.
+fn stack_comment_and_module_change_differ_where_they_say() {
     // stack-comment: a comment of the stack's directory
     assert_eq!(differ("main", "stack-comment"), ["stack/main.tf"]);
     assert_ne!(digest("stack-comment"), digest("main"));
     // module-change: only under the module's directory, another digest
     let changed = differ("main", "module-change");
-    assert!(!changed.is_empty());
+    assert_ne!(changed, [] as [String; 0]);
     assert!(
         changed.iter().all(|p| p.starts_with("modules/notice/")),
         "{changed:?}"
     );
     assert_ne!(digest("module-change"), digest("main"));
-    // outside-change: only outside the closure, main's digest
+}
+
+/// `outside-change`: only outside `main`'s closure, `main`'s digest.
+fn outside_change_keeps_the_digest(main: &Closure) {
     let changed = differ("main", "outside-change");
-    assert!(!changed.is_empty());
+    assert_ne!(changed, [] as [String; 0]);
     let inside = |p: &String| {
         main.directories
             .iter()
@@ -121,11 +140,10 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
     };
     assert!(!changed.iter().any(inside), "{changed:?}");
     assert_eq!(digest("outside-change"), digest("main"));
+}
 
-    // the remote module, pinned: demo/modules' banner at the fake's commit
-    // of its main, then of banner-change, called from modules/notice; each
-    // a digest of its own, so each create waits for an approval of it
-    let config = stand::config();
+/// The remote module, pinned: each ref a digest of its own.
+fn remote_modules_are_pinned_by_commit(config: &Config) {
     assert!(config.repos.contains(&"demo/modules".to_owned()));
     for (r, at) in [
         ("remote-pinned", "main"),
@@ -154,11 +172,12 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
         differ("remote-pinned", "remote-pin-change"),
         ["modules/notice/banner.tf"]
     );
-    // tf-module: a module call only Terraform reads (calls.tf, which
-    // OpenTofu leaves for calls.tofu), so its closure and digest follow
-    // the config's binary; main, with no OpenTofu file, gives one digest
+}
+
+/// `tf-module`: a module call only Terraform reads.
+fn tf_module_follows_the_binary(config: &Config) {
     let terraform = Config::from_yaml(&stand::variant("terraform")).unwrap();
-    let (tofu, tf) = (&config, &terraform);
+    let (tofu, tf) = (config, &terraform);
     let fake = stand::Fake::load();
     let of = |c: &sandcastle_core::config::Config, r: &str| stand::stack(c, &fake, r).unwrap();
     let paths = |c: &Closure| -> Vec<String> { c.files.iter().map(|f| f.path.clone()).collect() };
@@ -177,21 +196,25 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
     assert!(
         paths(&under_terraform)
             .iter()
-            .all(|f| !f.ends_with(".tofu"))
+            .all(|f| Path::new(f).extension().is_none_or(|e| e != "tofu"))
     );
     let digest_of = |c: &Closure| trust::digest(trust::STACK, c);
     assert_ne!(digest_of(&under_tofu), digest_of(&under_terraform));
     assert_eq!(digest_of(&of(tofu, "main")), digest_of(&of(tf, "main")));
-    // the unlisted ref's repository is not in repos
+}
+
+/// The unlisted ref's repository is not in repos.
+fn remote_unlisted_is_not_in_repos(config: &Config) {
     let unlisted = String::from_utf8(files("remote-unlisted")["stack/remote.tf"].clone()).unwrap();
     assert!(
         unlisted.contains("github.com/demo/unlisted//"),
         "{unlisted}"
     );
     assert!(!config.repos.contains(&"demo/unlisted".to_owned()));
+}
 
-    // the refs that cannot be approved (their messages as a create gets
-    // them: each_stand_ref_creates_as_demo_readme_states)
+/// The refs that cannot be approved, with the messages a create gets.
+fn refused_refs_say_why() {
     for r in REFUSED {
         assert!(closure_of(r).is_err(), "{r}");
     }
@@ -206,8 +229,10 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
         escaping,
         "stack/escaping.tf: module \"escaping\" has the source \"../../outside\", which leaves the repository"
     );
+}
 
-    // read-outside: the file it reads is in its tree, not in its closure
+/// `read-outside`: the file it reads is in its tree, not in its closure.
+fn read_outside_is_in_the_tree_not_the_closure() {
     let closure = closure_of("read-outside").unwrap();
     let all = files("read-outside");
     let mut reads = Vec::new();
@@ -275,12 +300,12 @@ fn providers(dir: &Path) -> (BTreeSet<String>, bool) {
                         .filter(|b| b.identifier.as_str() == "required_providers");
                     for attribute in required.flat_map(|b| b.body.attributes()) {
                         let hcl::Expression::Object(object) = &attribute.expr else {
-                            panic!("{path:?}: {attribute:?}");
+                            panic!("{}: {attribute:?}", path.display());
                         };
                         for (key, value) in object {
                             if key.to_string().trim_matches('"') == "source" {
                                 let hcl::Expression::String(source) = value else {
-                                    panic!("{path:?}: {value:?}");
+                                    panic!("{}: {value:?}", path.display());
                                 };
                                 declared.insert(source.clone());
                             }
@@ -299,7 +324,7 @@ fn providers(dir: &Path) -> (BTreeSet<String>, bool) {
 }
 
 /// In every ref, the stack's lock file pins every provider a directory of
-/// the closure (OpenTofu's and Terraform's) requires, under OpenTofu's registry and under Terraform's
+/// the closure (`OpenTofu`'s and Terraform's) requires, under `OpenTofu`'s registry and under Terraform's
 /// (one version, one constraints and one set of hashes each), and each directory with a Docker resource declares
 /// the Docker provider itself.
 #[test]

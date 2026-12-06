@@ -31,12 +31,13 @@ pub fn tree(repo: &str, r: &str) -> Tree {
 /// `text` with its one line starting with `key` given to `edit`.
 fn edit_line(text: &str, key: &str, edit: impl Fn(&str) -> String) -> String {
     let mut replaced = 0;
-    let lines = text.lines().map(|l| match l.starts_with(key) {
-        true => {
+    let lines = text.lines().map(|l| {
+        if l.starts_with(key) {
             replaced += 1;
             edit(l)
+        } else {
+            l.to_owned()
         }
-        false => l.to_owned(),
     });
     let text = lines.collect::<Vec<_>>().join("\n");
     assert_eq!(replaced, 1, "{text}");
@@ -54,7 +55,8 @@ pub fn harness_config(yaml: &str) -> String {
     // the stack's containers are the harness instance's, as its doubles look them up
     let instance = format!("TF_VAR_instance: {:?}", "epic-a");
     assert!(config.contains(&instance), "{config}");
-    config.replace(&instance, "TF_VAR_instance: {instance}")
+    // `{instance}` is the harness's placeholder, kept out of one literal so it reads as no format argument
+    config.replace(&instance, &["TF_VAR_instance: {", "instance}"].concat())
 }
 
 /// The harness on the instance settings `stack_settings` writes (its

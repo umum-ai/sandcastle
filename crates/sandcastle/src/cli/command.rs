@@ -1,0 +1,289 @@
+//! The commands of the client and what each runs.
+
+use std::{collections::BTreeMap, io::Write, path::PathBuf};
+
+use clap::{Args, Subcommand};
+use reqwest::Method;
+use sandcastle_core::config::parse_duration;
+
+use super::{
+    Context, Res,
+    at::{At, Call},
+    output, said,
+};
+
+#[derive(Args, Debug)]
+pub struct Instance {
+    /// The instance's URL (else `SANDCASTLE_URL)`: https, or http to
+    /// 127.0.0.1 or [`::1`]; it may carry a path prefix.
+    #[arg(long)]
+    pub(super) url: Option<String>,
+}
+
+/// The commands of the client.
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Get a Sandcastle token for the instance and keep it for that
+    /// instance: by the browser flow (prints the URL to open; a loopback
+    /// listener takes the redirect), or with --github-token by exchanging a
+    /// GitHub token read from standard input.
+    Login {
+        #[command(flatten)]
+        instance: Instance,
+        /// Read a GitHub token from standard input (e.g. `gh auth token |
+        /// sandcastle login --github-token`) and exchange it; it is never
+        /// stored.
+        #[arg(long)]
+        github_token: bool,
+    },
+    /// Create or update a staging: its handle.
+    Create {
+        #[command(flatten)]
+        instance: Instance,
+        name: String,
+        /// Refs of services, as <service>=<ref>: a branch, a commit SHA or
+        /// #<PR> (a pull request, at its head).
+        overrides: Vec<String>,
+        /// The command's request id (sent as Idempotency-Key): the same
+        /// command sent again answers the first answer.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Destroy a staging: its handle.
+    Destroy {
+        #[command(flatten)]
+        instance: Instance,
+        name: String,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// The result block of a staging's latest seq.
+    Status {
+        #[command(flatten)]
+        instance: Instance,
+        name: String,
+    },
+    /// Wait for a seq (the latest by default) to end: its result block once
+    /// terminal (`needs_attention` and `awaiting_approval` among them), at
+    /// the timeout, or superseded at once. Exits 0 only on ready or
+    /// destroyed.
+    Wait {
+        #[command(flatten)]
+        instance: Instance,
+        name: String,
+        #[arg(long)]
+        seq: Option<u64>,
+        /// At most 15m, e.g. 90s or 10m.
+        #[arg(long, default_value = "15m")]
+        timeout: String,
+    },
+    /// The events of a seq (the latest by default), with the links to full
+    /// output.
+    Logs {
+        #[command(flatten)]
+        instance: Instance,
+        name: String,
+        #[arg(long)]
+        seq: Option<u64>,
+    },
+    /// The live stagings.
+    List {
+        #[command(flatten)]
+        instance: Instance,
+    },
+    /// Approve the content a staging waits on (approvers only): its id, as
+    /// the result block's `approval.id` shows it.
+    Approve {
+        #[command(flatten)]
+        instance: Instance,
+        id: String,
+    },
+    /// Release the lock on a staging's `IaC` state that its seq waits on
+    /// (approvers only), by its id as the result block's `attention.lock.id`
+    /// shows it: the same seq goes on.
+    Unlock {
+        #[command(flatten)]
+        instance: Instance,
+        name: String,
+        lock: String,
+    },
+    /// The instance's configs: the current one (its id and the control
+    /// repository's commit it came from; null while nothing is approved)
+    /// and the pending one (its id, commit, the link to its content and its
+    /// problems; null when there is none).
+    Config {
+        #[command(flatten)]
+        instance: Instance,
+    },
+    /// Approve the pending config (approvers only), by its id as `config`
+    /// shows it: it becomes the current config.
+    ApproveConfig {
+        #[command(flatten)]
+        instance: Instance,
+        id: String,
+    },
+    /// Check a config and the code it points to offline, as its approval and
+    /// a create's step `trust` would: no instance, token or network. Prints
+    /// what it checked, or every problem and exits 1.
+    Validate {
+        /// The config file, the control repository's (PRD §12).
+        #[arg(long)]
+        config: PathBuf,
+        /// A local checkout of a repository: of the stack's, and of each
+        /// service's that has a module. Repeated.
+        #[arg(long, value_name = "OWNER/REPO=DIR")]
+        checkout: Vec<String>,
+    },
+}
+
+impl Command {
+    pub(super) async fn run(self, cx: &mut Context) -> Res<i32> {
+        let mut code = 0;
+        let answer = match self {
+            Self::Login {
+                instance,
+                github_token,
+            } => return login(cx, &instance, github_token).await,
+            Self::Validate { config, checkout } => {
+                let (out, err) = (&mut *cx.stdout, &mut *cx.stderr);
+                let run = crate::validate::validate(&config, &checkout, out, err);
+                return run.await.map_err(|e| output(&e));
+            }
+            Self::Create {
+                instance,
+                name,
+                overrides,
+                request_id,
+            } => create(cx, &instance, &name, &overrides, request_id).await?,
+            Self::Destroy {
+                instance,
+                name,
+                request_id,
+            } => {
+                let call = Call::new(Method::DELETE, &["stagings", &name]).key(request_id);
+                rest(cx, &instance, call).await?
+            }
+            Self::Status { instance, name } => {
+                rest(cx, &instance, Call::new(Method::GET, &["stagings", &name])).await?
+            }
+            Self::Wait {
+                instance,
+                name,
+                seq,
+                timeout,
+            } => {
+                let block = wait(cx, &instance, &name, seq, &timeout).await?;
+                let status = block.get("status").and_then(serde_yaml::Value::as_str);
+                if !matches!(status, Some("ready" | "destroyed")) {
+                    code = 1;
+                }
+                block
+            }
+            Self::Logs {
+                instance,
+                name,
+                seq,
+            } => logs(cx, &instance, &name, seq).await?,
+            Self::List { instance } => {
+                rest(cx, &instance, Call::new(Method::GET, &["stagings"])).await?
+            }
+            Self::Approve { instance, id } => {
+                rest(cx, &instance, Call::new(Method::POST, &["approvals", &id])).await?
+            }
+            Self::Unlock {
+                instance,
+                name,
+                lock,
+            } => {
+                let path = ["stagings", name.as_str(), "unlock", lock.as_str()];
+                rest(cx, &instance, Call::new(Method::POST, &path)).await?
+            }
+            Self::Config { instance } => {
+                rest(cx, &instance, Call::new(Method::GET, &["config"])).await?
+            }
+            Self::ApproveConfig { instance, id } => {
+                rest(cx, &instance, Call::new(Method::POST, &["config", &id])).await?
+            }
+        };
+        let text =
+            serde_yaml::to_string(&answer).map_err(|e| said(format!("the answer as YAML: {e}")))?;
+        cx.stdout
+            .write_all(text.as_bytes())
+            .map_err(|e| output(&e))?;
+        Ok(code)
+    }
+}
+
+/// `call` on the instance `instance` names: the answer.
+async fn rest(cx: &Context, instance: &Instance, call: Call) -> Res<serde_yaml::Value> {
+    At::new(instance, cx)?.rest(cx, call).await
+}
+
+/// `login`: the browser flow, or the exchange of a GitHub token.
+async fn login(cx: &mut Context, instance: &Instance, github_token: bool) -> Res<i32> {
+    let at = At::new(instance, cx)?;
+    if github_token {
+        at.login_exchange(cx).await?;
+    } else {
+        at.login_browser(cx).await?;
+    }
+    writeln!(cx.stdout, "logged in to {}", at.base).map_err(|e| output(&e))?;
+    Ok(0)
+}
+
+/// `create`: the staging's name with its `<service>=<ref>` overrides.
+async fn create(
+    cx: &Context,
+    instance: &Instance,
+    name: &str,
+    overrides: &[String],
+    request_id: Option<String>,
+) -> Res<serde_yaml::Value> {
+    let at = At::new(instance, cx)?;
+    let overrides = overrides
+        .iter()
+        .map(|o| match o.split_once('=') {
+            Some((svc, r)) if !svc.is_empty() && !r.is_empty() => Ok((svc, r)),
+            _ => Err(said(format!("an override is <service>=<ref>, not {o:?}"))),
+        })
+        .collect::<Res<BTreeMap<_, _>>>()?;
+    let body = serde_json::json!({"name": name, "overrides": overrides});
+    let call = Call::new(Method::POST, &["stagings"]).key(request_id);
+    at.rest(cx, call.body(body)).await
+}
+
+/// `wait`: the result block of the seq once it ends, or at the timeout.
+async fn wait(
+    cx: &Context,
+    instance: &Instance,
+    name: &str,
+    seq: Option<u64>,
+    timeout: &str,
+) -> Res<serde_yaml::Value> {
+    let at = At::new(instance, cx)?;
+    let timeout = parse_duration(timeout).map_err(|e| {
+        said(format!(
+            "--timeout {timeout:?} is not a duration such as 90s, 10m or 15m: {e:#}"
+        ))
+    })?;
+    let seq = at.seq(cx, name, seq).await?;
+    let call = Call::new(Method::GET, &["stagings", name, "wait"]).query(&[
+        ("seq", seq.to_string()),
+        ("timeout_seconds", timeout.as_secs().to_string()),
+    ]);
+    at.rest(cx, call).await
+}
+
+/// `logs`: the events of the seq.
+async fn logs(
+    cx: &Context,
+    instance: &Instance,
+    name: &str,
+    seq: Option<u64>,
+) -> Res<serde_yaml::Value> {
+    let at = At::new(instance, cx)?;
+    let seq = at.seq(cx, name, seq).await?;
+    let call =
+        Call::new(Method::GET, &["stagings", name, "logs"]).query(&[("seq", seq.to_string())]);
+    at.rest(cx, call).await
+}

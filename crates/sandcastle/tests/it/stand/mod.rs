@@ -25,7 +25,7 @@ fn lib(script: &str) -> String {
     lib_in(Path::new("/state"), script)
 }
 
-/// The same with the state directory `state` (XDG_STATE_HOME).
+/// The same with the state directory `state` (`XDG_STATE_HOME`).
 fn lib_in(state: &Path, script: &str) -> String {
     let out = Command::new("bash")
         .arg("-c")
@@ -60,7 +60,7 @@ pub fn config() -> Config {
     CONFIG.clone()
 }
 
-/// The stand's config (OpenTofu's shipped `tofu`) and its variant
+/// The stand's config (`OpenTofu`'s shipped `tofu`) and its variant
 /// `terraform`: a config of each binary, whose closures may differ.
 pub fn configs() -> [Config; 2] {
     static TERRAFORM: LazyLock<Config> =
@@ -157,7 +157,10 @@ impl Fake {
         });
         let dest = trees.join(repo).join(self.sha(repo, r));
         // a test that panicked holding it wrote nothing it recorded
-        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        let mut written = self
+            .written
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !written.contains(&dest) {
             std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
             let fresh = tempfile::tempdir_in(dest.parent().unwrap()).unwrap();

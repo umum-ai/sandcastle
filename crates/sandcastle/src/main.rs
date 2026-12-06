@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use sandcastle_core::{
     binaries::{self, Binaries},
     clock::SystemClock,
@@ -23,6 +23,7 @@ use sandcastle_local::{
         Buildx, DockerImages, DockerJobs, DockerRemnants, HttpFetch, HttpProber, LocalExecutor,
         LocalState, on_path,
     },
+    fake_github::{App, Installation, Repos, router_with_app},
     gate::RegistryGate,
     process::{SystemLauncher, identity},
     registry::OciRegistry,
@@ -52,7 +53,7 @@ enum Command {
     /// reading the control repository's config at each reconciler pass, the
     /// first at its start (the GitHub App's client secret, the webhook
     /// secret, the bot's token and the optional link password are read from
-    /// the data directory's secret area; the approvers from SANDCASTLE_APPROVERS, GitHub logins
+    /// the data directory's secret area; the approvers from `SANDCASTLE_APPROVERS`, GitHub logins
     /// separated by commas or spaces); resume the commands
     /// received and not admitted at its start, and again with the expiry
     /// check every `limits.expiry_interval`.
@@ -95,29 +96,33 @@ enum Command {
     /// its installation when given the webhook URL, the file of the webhook
     /// secret and the file of the bot's token (read at the start).
     #[command(hide = true)]
-    FakeGithub {
-        /// A directory of repositories; repeated, each holds others.
-        #[arg(long, required = true)]
-        repos: Vec<PathBuf>,
-        #[arg(long)]
-        listen: SocketAddr,
-        #[arg(long, requires = "client_secret_file")]
-        client_id: Option<String>,
-        #[arg(long, requires = "client_id")]
-        client_secret_file: Option<PathBuf>,
-        /// Where comments' `issue_comment` events are delivered (serve's
-        /// `/github/webhook`).
-        #[arg(long, requires_all = ["webhook_secret_file", "bot_token_file"])]
-        webhook_url: Option<String>,
-        #[arg(long, requires = "webhook_url")]
-        webhook_secret_file: Option<PathBuf>,
-        #[arg(long, requires = "webhook_url")]
-        bot_token_file: Option<PathBuf>,
-        /// A file of default branches, `<owner>/<repo> <branch>` per line,
-        /// read at every request (else every default branch is `main`).
-        #[arg(long)]
-        default_branches: Option<PathBuf>,
-    },
+    FakeGithub(FakeGithubArgs),
+}
+
+/// What `fake-github` is given.
+#[derive(Args)]
+struct FakeGithubArgs {
+    /// A directory of repositories; repeated, each holds others.
+    #[arg(long, required = true)]
+    repos: Vec<PathBuf>,
+    #[arg(long)]
+    listen: SocketAddr,
+    #[arg(long, requires = "client_secret_file")]
+    client_id: Option<String>,
+    #[arg(long, requires = "client_id")]
+    client_secret_file: Option<PathBuf>,
+    /// Where comments' `issue_comment` events are delivered (serve's
+    /// `/github/webhook`).
+    #[arg(long, requires_all = ["webhook_secret_file", "bot_token_file"])]
+    webhook_url: Option<String>,
+    #[arg(long, requires = "webhook_url")]
+    webhook_secret_file: Option<PathBuf>,
+    #[arg(long, requires = "webhook_url")]
+    bot_token_file: Option<PathBuf>,
+    /// A file of default branches, `<owner>/<repo> <branch>` per line,
+    /// read at every request (else every default branch is `main`).
+    #[arg(long)]
+    default_branches: Option<PathBuf>,
 }
 
 /// The parts of the local adapter `serve` and `converge` share.
@@ -229,174 +234,17 @@ async fn main() -> anyhow::Result<()> {
             let code = sandcastle::cli::execute(command, sandcastle::cli::Context::process()).await;
             std::process::exit(code);
         }
-        Command::Serve { settings, listen } => {
-            let settings = std::path::absolute(&settings)?;
-            let mut local = Local::load(&settings)?;
-            let key = signing_key(&local.data)?;
-            // Read once here; an unreadable, shared or empty file stops the start.
-            let link_password = secret(&local.data, LINK_PASSWORD)?;
-            let webhook_secret = secret(&local.data, GITHUB_WEBHOOK_SECRET)?;
-            // The bot's token: commands by comment read permissions and
-            // write replies with it; without one every command is answered 502.
-            let bot_token = secret(&local.data, GITHUB_BOT_TOKEN)?;
-            let github = &local.settings.github;
-            let local_github_url = github.url.clone();
-            let bot_login = github.bot.clone();
-            if let (Some(client_id), Some(app_secret)) =
-                (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
-            {
-                let web = github.web.as_deref().unwrap_or(&github.url);
-                let http = HttpGitHub::new(&github.url).with_app(web, client_id, &app_secret);
-                local.github = Arc::new(http);
-            }
-            let documents = Arc::new(HttpDocuments::default());
-            let approvers = match std::env::var(APPROVERS) {
-                Err(std::env::VarError::NotPresent) => Vec::new(),
-                v => approvers(&v.with_context(|| format!("reading {APPROVERS}"))?),
-            };
-            let ops = local.ops(settings)?.with_documents(documents);
-            let mut ops = ops.with_approvers(approvers);
-            if let Some(token) = bot_token {
-                let github = HttpGitHub::new(&local_github_url);
-                let login = bot_login
-                    .with_context(|| format!("{GITHUB_BOT_TOKEN} is there, github.bot is not"))?;
-                ops = ops.with_comments(Arc::new(Bot {
-                    github,
-                    token,
-                    login,
-                }));
-            }
-            let ops = Arc::new(ops);
-            tokio::spawn({
-                let ops = ops.clone();
-                async move { ops.background().await }
-            });
-            (
-                sandcastle_server::router(
-                    ops,
-                    &key,
-                    link_password.as_deref(),
-                    webhook_secret.as_deref(),
-                ),
-                listen,
-            )
-        }
-        Command::Reconcile { settings } => {
-            let settings = std::path::absolute(&settings)?;
-            let ops = Local::load(&settings)?.ops(settings)?;
-            // A reclamation's lines are printed as they happen.
-            let ops = ops.saying(Arc::new(|line| println!("{line}")));
-            for line in sandcastle_server::reconcile(&ops).await {
-                println!("{line}");
-            }
-            return Ok(());
-        }
+        Command::Serve { settings, listen } => (serve(&settings)?, listen),
+        Command::Reconcile { settings } => return reconcile(&settings).await,
         Command::Converge {
             settings,
             name,
             seq,
             launch: _,
-        } => {
-            let settings = std::path::absolute(&settings)?;
-            let local = Local::load(&settings)?;
-            let executor = LocalExecutor {
-                launcher: local.launcher.clone(),
-                exe: std::env::current_exe().context("the path of this binary")?,
-                settings: settings.clone(),
-                logs: local.data.join("logs"),
-            };
-            let instance = local.instance();
-            let converge = Converge {
-                registry: Arc::new(local.oci_registry()),
-                builder: Arc::new(Buildx {
-                    launcher: local.launcher.clone(),
-                    binary: "buildx".into(),
-                    docker: "docker".into(),
-                    instance: instance.clone(),
-                }),
-                jobs: Arc::new(DockerJobs {
-                    launcher: local.launcher.clone(),
-                    binary: "docker".into(),
-                    instance: instance.clone(),
-                }),
-                remnants: Arc::new(DockerRemnants {
-                    launcher: local.launcher.clone(),
-                    binary: "docker".into(),
-                    instance,
-                }),
-                iac: Arc::new(Tofu {
-                    launcher: local.launcher.clone(),
-                    state_dir: local.data.join("state"),
-                    plugin_cache: local.data.join("plugins"),
-                }),
-                binaries: Arc::new(Binaries {
-                    dir: local.data.join("iac"),
-                    source: local.settings.iac_releases.clone(),
-                    terraform_source: local.settings.terraform_releases.clone(),
-                    platform: binaries::platform(),
-                    shipped: on_path("tofu"),
-                    fetch: Arc::new(HttpFetch::new()?),
-                    clock: Arc::new(SystemClock),
-                }),
-                prober: Arc::new(HttpProber::new()?),
-                clock: Arc::new(SystemClock),
-                work: local.data.join("work"),
-                execution: identity(std::process::id())?,
-                executor: Arc::new(executor),
-                state: Arc::new(LocalState {
-                    state_dir: local.data.join("state"),
-                }),
-                faults: Faults::default(),
-                settings: local.settings,
-                store: local.store,
-                github: local.github,
-            };
-            let result = converge.run(&name, seq).await?;
-            eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
-            return Ok(());
-        }
-        Command::FakeGithub {
-            repos,
-            listen,
-            client_id,
-            client_secret_file,
-            webhook_url,
-            webhook_secret_file,
-            bot_token_file,
-            default_branches,
-        } => {
-            use sandcastle_local::fake_github::{App, Installation, Repos, router_with_app};
-            let read = |file: &Path| -> anyhow::Result<String> {
-                let data = file.parent().context("a secret file in a directory")?;
-                let name = file.file_name().context("a secret file")?;
-                secret(data, &name.to_string_lossy())?
-                    .with_context(|| format!("{} does not exist", file.display()))
-            };
-            let mut dirs = repos.iter();
-            let first = dirs.next().context("a directory of repositories")?;
-            let mut repos = Repos::load(first)?;
-            for dir in dirs {
-                repos = repos.with(Repos::load(dir)?)?;
-            }
-            if let Some(file) = default_branches {
-                repos = repos.with_default_branches(file);
-            }
-            let app = match (client_id, client_secret_file) {
-                (Some(client_id), Some(file)) => Some(App {
-                    client_id,
-                    client_secret: read(&file)?,
-                }),
-                _ => None,
-            };
-            let installation = match (webhook_url, webhook_secret_file, bot_token_file) {
-                (Some(webhook_url), Some(secret), Some(token)) => Some(Installation {
-                    webhook_url,
-                    webhook_secret: read(&secret)?,
-                    token: read(&token)?,
-                }),
-                _ => None,
-            };
-            (router_with_app(repos, app, installation), listen)
+        } => return converge(&settings, &name, seq).await,
+        Command::FakeGithub(args) => {
+            let listen = args.listen;
+            (fake_github(args)?, listen)
         }
     };
     let listener = tokio::net::TcpListener::bind(listen)
@@ -411,4 +259,171 @@ async fn main() -> anyhow::Result<()> {
         })
         .await?;
     Ok(())
+}
+
+/// `serve`: the router over the instance `settings` names, with the
+/// background loop of its Ops started.
+fn serve(settings: &Path) -> anyhow::Result<axum::Router> {
+    let settings = std::path::absolute(settings)?;
+    let mut local = Local::load(&settings)?;
+    let key = signing_key(&local.data)?;
+    // Read once here; an unreadable, shared or empty file stops the start.
+    let link_password = secret(&local.data, LINK_PASSWORD)?;
+    let webhook_secret = secret(&local.data, GITHUB_WEBHOOK_SECRET)?;
+    // The bot's token: commands by comment read permissions and
+    // write replies with it; without one every command is answered 502.
+    let bot_token = secret(&local.data, GITHUB_BOT_TOKEN)?;
+    let github = &local.settings.github;
+    let local_github_url = github.url.clone();
+    let bot_login = github.bot.clone();
+    if let (Some(client_id), Some(app_secret)) =
+        (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
+    {
+        let web = github.web.as_deref().unwrap_or(&github.url);
+        let http = HttpGitHub::new(&github.url).with_app(web, client_id, &app_secret);
+        local.github = Arc::new(http);
+    }
+    let documents = Arc::new(HttpDocuments::default());
+    let approvers = match std::env::var(APPROVERS) {
+        Err(std::env::VarError::NotPresent) => Vec::new(),
+        v => approvers(&v.with_context(|| format!("reading {APPROVERS}"))?),
+    };
+    let ops = local.ops(settings)?.with_documents(documents);
+    let mut ops = ops.with_approvers(approvers);
+    if let Some(token) = bot_token {
+        let github = HttpGitHub::new(&local_github_url);
+        let login =
+            bot_login.with_context(|| format!("{GITHUB_BOT_TOKEN} is there, github.bot is not"))?;
+        ops = ops.with_comments(Arc::new(Bot {
+            github,
+            token,
+            login,
+        }));
+    }
+    let ops = Arc::new(ops);
+    tokio::spawn({
+        let ops = ops.clone();
+        async move { ops.background().await }
+    });
+    Ok(sandcastle_server::router(
+        ops,
+        &key,
+        link_password.as_deref(),
+        webhook_secret.as_deref(),
+    ))
+}
+
+/// `reconcile`: one pass, its lines printed.
+async fn reconcile(settings: &Path) -> anyhow::Result<()> {
+    let settings = std::path::absolute(settings)?;
+    let ops = Local::load(&settings)?.ops(settings)?;
+    // A reclamation's lines are printed as they happen.
+    let ops = ops.saying(Arc::new(|line| println!("{line}")));
+    for line in sandcastle_server::reconcile(&ops).await {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// `converge`: the execution of the staging `name` at `seq`.
+async fn converge(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
+    let settings = std::path::absolute(settings)?;
+    let local = Local::load(&settings)?;
+    let executor = LocalExecutor {
+        launcher: local.launcher.clone(),
+        exe: std::env::current_exe().context("the path of this binary")?,
+        settings,
+        logs: local.data.join("logs"),
+    };
+    let instance = local.instance();
+    let converge = Converge {
+        registry: Arc::new(local.oci_registry()),
+        builder: Arc::new(Buildx {
+            launcher: local.launcher.clone(),
+            binary: "buildx".into(),
+            docker: "docker".into(),
+            instance: instance.clone(),
+        }),
+        jobs: Arc::new(DockerJobs {
+            launcher: local.launcher.clone(),
+            binary: "docker".into(),
+            instance: instance.clone(),
+        }),
+        remnants: Arc::new(DockerRemnants {
+            launcher: local.launcher.clone(),
+            binary: "docker".into(),
+            instance,
+        }),
+        iac: Arc::new(Tofu {
+            launcher: local.launcher.clone(),
+            state_dir: local.data.join("state"),
+            plugin_cache: local.data.join("plugins"),
+        }),
+        binaries: Arc::new(Binaries {
+            dir: local.data.join("iac"),
+            source: local.settings.iac_releases.clone(),
+            terraform_source: local.settings.terraform_releases.clone(),
+            platform: binaries::platform(),
+            shipped: on_path("tofu"),
+            fetch: Arc::new(HttpFetch::new()?),
+            clock: Arc::new(SystemClock),
+        }),
+        prober: Arc::new(HttpProber::new()?),
+        clock: Arc::new(SystemClock),
+        work: local.data.join("work"),
+        execution: identity(std::process::id())?,
+        executor: Arc::new(executor),
+        state: Arc::new(LocalState {
+            state_dir: local.data.join("state"),
+        }),
+        faults: Faults::default(),
+        settings: local.settings,
+        store: local.store,
+        github: local.github,
+    };
+    let result = converge.run(name, seq).await?;
+    eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
+    Ok(())
+}
+
+/// The content of the secret file `file`, which must exist.
+fn read_secret(file: &Path) -> anyhow::Result<String> {
+    let data = file.parent().context("a secret file in a directory")?;
+    let name = file.file_name().context("a secret file")?;
+    secret(data, &name.to_string_lossy())?
+        .with_context(|| format!("{} does not exist", file.display()))
+}
+
+/// `fake-github`: the router of a fake GitHub over the repositories in
+/// `args`.
+fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
+    let mut dirs = args.repos.iter();
+    let first = dirs.next().context("a directory of repositories")?;
+    let mut repos = Repos::load(first)?;
+    for dir in dirs {
+        repos = repos.with(Repos::load(dir)?)?;
+    }
+    if let Some(file) = args.default_branches {
+        repos = repos.with_default_branches(file);
+    }
+    let app = match (args.client_id, args.client_secret_file) {
+        (Some(client_id), Some(file)) => Some(App {
+            client_id,
+            client_secret: read_secret(&file)?,
+        }),
+        _ => None,
+    };
+    let installation = match (
+        args.webhook_url,
+        args.webhook_secret_file,
+        args.bot_token_file,
+    ) {
+        (Some(webhook_url), Some(secret), Some(token)) => Some(Installation {
+            webhook_url,
+            webhook_secret: read_secret(&secret)?,
+            token: read_secret(&token)?,
+        }),
+        _ => None,
+    };
+    Ok(router_with_app(repos, app, installation))
 }

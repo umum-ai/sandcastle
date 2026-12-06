@@ -259,10 +259,10 @@ impl Stand {
 
 /// The files of a token directory (none when it does not exist).
 fn stored(dir: &Path) -> Vec<PathBuf> {
-    match std::fs::read_dir(dir) {
-        Ok(entries) => entries.map(|e| e.unwrap().path()).collect(),
-        Err(_) => Vec::new(),
-    }
+    std::fs::read_dir(dir).map_or_else(
+        |_| Vec::new(),
+        |entries| entries.map(|e| e.unwrap().path()).collect(),
+    )
 }
 
 /// Runs the CLI with `vars`, `stdin` and the harness's clock.
@@ -362,7 +362,7 @@ async fn login_by_github_token_outside_allow_ends_with_the_oauth_error_and_store
     assert_eq!(out.stdout, "");
     let out = s.cli_with(&[], " \n", &["login", "--github-token"]).await;
     out.says("no GitHub token on standard input");
-    assert!(s.stored().is_empty());
+    assert_eq!(s.stored(), [] as [std::path::PathBuf; 0]);
     for line in s.h.said() {
         assert!(!line.contains(OUTSIDER), "{line}");
     }
@@ -476,7 +476,7 @@ async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>) {
 
 /// Asserts that none of `secrets` is in the run's output or the server's lines.
 fn no_leak(s: &Stand, out: &Out, secrets: &[String]) {
-    assert!(!secrets.is_empty());
+    assert_ne!(secrets, [] as [String; 0]);
     for secret in secrets {
         assert!(!out.stdout.contains(secret.as_str()), "{secret} in {out:?}");
         assert!(!out.stderr.contains(secret.as_str()), "{secret} in {out:?}");
@@ -522,7 +522,7 @@ async fn a_browser_login_refused_ends_with_the_oauth_error_and_stores_nothing() 
         let s = Stand::new().await;
         let (out, secrets) = browser_login(&s, how).await;
         assert_eq!((out.code, out.stderr.as_str()), (1, said), "{out:?}");
-        assert!(s.stored().is_empty());
+        assert_eq!(s.stored(), [] as [std::path::PathBuf; 0]);
         if !secrets.is_empty() {
             no_leak(&s, &out, &secrets);
         }
@@ -1068,7 +1068,7 @@ async fn no_credential_goes_to_a_plain_http_host_off_loopback_or_through_a_redir
         "{:?}",
         reached.lock().unwrap()
     );
-    assert!(s.stored().is_empty());
+    assert_eq!(s.stored(), [] as [std::path::PathBuf; 0]);
 }
 
 /// A staging waiting for approval shows its `approval` in `status`, `wait`
@@ -1124,8 +1124,10 @@ async fn a_waiting_approval_shows_in_status_wait_and_list_and_approve_is_the_app
     assert_eq!(approved["restarted"], json!([{"name": "demo", "seq": 1}]));
     s.h.run("demo", 1).await;
     assert_eq!(s.cli(&["status", "demo"]).await.yaml()["status"], "ready");
-    let approver = s.token_of(APPROVER).await;
-    let stale = s.rest(Some(&approver), "POST", &path, None, None).await;
+    let approver_token = s.token_of(APPROVER).await;
+    let stale = s
+        .rest(Some(&approver_token), "POST", &path, None, None)
+        .await;
     assert_eq!(stale.0, 404, "{stale:?}");
     s.cli_with(&as_approver, "", &["approve", &id])
         .await
@@ -1187,8 +1189,10 @@ async fn config_shows_the_configs_and_approve_config_refuses_and_approves_as_res
         .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
         .await;
     assert_eq!(out.code, 0, "{out:?}");
-    let approver = s.token_of(APPROVER).await;
-    let problems = s.rest(Some(&approver), "POST", &path, None, None).await;
+    let approver_token = s.token_of(APPROVER).await;
+    let problems = s
+        .rest(Some(&approver_token), "POST", &path, None, None)
+        .await;
     assert_eq!(problems.0, 422, "{problems:?}");
     assert_eq!(problems.1["code"], "config_problems");
     let message = problems.1["message"].as_str().unwrap();
@@ -1202,7 +1206,9 @@ async fn config_shows_the_configs_and_approve_config_refuses_and_approves_as_res
     let good = text.replace("stagings: 3", "stagings: 2");
     let commit = common::push_config(&s.h.github, &s.h.settings, &good);
     sandcastle_server::reconcile(&s.h.new_ops()).await;
-    let stale = s.rest(Some(&approver), "POST", &path, None, None).await;
+    let stale = s
+        .rest(Some(&approver_token), "POST", &path, None, None)
+        .await;
     assert_eq!(stale.0, 409, "{stale:?}");
     assert_eq!(stale.1["code"], "stale_config");
     s.cli_with(&as_approver, "", &["approve-config", &id])
@@ -1211,7 +1217,7 @@ async fn config_shows_the_configs_and_approve_config_refuses_and_approves_as_res
     let never = "0123456789abcdef";
     let unknown = s
         .rest(
-            Some(&approver),
+            Some(&approver_token),
             "POST",
             &format!("/config/{never}"),
             None,

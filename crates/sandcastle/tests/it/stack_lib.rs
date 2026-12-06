@@ -68,7 +68,7 @@ fn the_cleanup_of_one_id_selects_none_of_another() {
     // stack-down signals the processes whose command line matches BIN_RE
     // (pkill -f, an ERE) and removes the Docker objects with INSTANCE_LABEL.
     let matches = |id: &str, cmdline: &str| {
-        let script = format!(r#"[[ {cmdline:?} =~ $BIN_RE ]] && echo yes || echo no"#);
+        let script = format!(r"[[ {cmdline:?} =~ $BIN_RE ]] && echo yes || echo no");
         lib(Some(id), &script).1 == "yes"
     };
     let bin = |id: &str| format!("/state/sandcastle/stacks/{id}/bin/sandcastle");
@@ -137,6 +137,7 @@ fn the_config_gives_web_its_module_directory() {
 
 #[test]
 fn the_config_holds_the_three_services_and_the_limits() {
+    use sandcastle_local::fake_github::{ISSUE_REPO_PERMISSIONS, USERS};
     use std::time::Duration;
     let c = config(&[]);
     let settings = settings();
@@ -155,7 +156,6 @@ fn the_config_holds_the_three_services_and_the_limits() {
     assert_eq!(c.allow, ["demo-agent", "demo-approver", "demo-reader"]);
     // the fake GitHub's permissions on demo/hello: of those allowed, only
     // demo-reader lacks write access; demo-outsider has it
-    use sandcastle_local::fake_github::{ISSUE_REPO_PERMISSIONS, USERS};
     assert_eq!(
         ISSUE_REPO_PERMISSIONS.map(|(l, _)| l),
         USERS.map(|(l, _)| l)
@@ -198,7 +198,7 @@ fn the_config_holds_the_three_services_and_the_limits() {
         local.registry_container.as_deref(),
         Some("sandcastle-registry-epic-a")
     );
-    assert_eq!(c.limits.ttl, Duration::from_secs(72 * 3600));
+    assert_eq!(c.limits.ttl, Duration::from_hours(72));
     assert_eq!(c.limits.expiry_interval, Duration::from_secs(300));
     assert_eq!(c.limits.stagings, 6);
     let c = config(&[
@@ -306,7 +306,15 @@ fn stack_up_prints_the_limits_in_effect() {
     assert!(set.lines().any(|l| l == "SANDCASTLE_STAGINGS=4"), "{set}");
 }
 
-/// SANDCASTLE_RECONCILE, copied as printed, or run as a path or with `eval`
+/// The file `path` holding `script`, executable, in directories made for it.
+fn executable(path: &std::path::Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, script).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `SANDCASTLE_RECONCILE`, copied as printed, or run as a path or with `eval`
 /// once the printed values are evaluated, runs the stand's own binary with its
 /// settings.yaml and serve's tool environment: the PATH stack-up had (where
 /// serve's executions find buildx, tofu and docker) with its relative
@@ -318,12 +326,6 @@ fn stack_up_prints_the_limits_in_effect() {
 /// Docker endpoint.
 #[test]
 fn stack_env_prints_the_reconcile_command_of_the_stand() {
-    use std::os::unix::fs::PermissionsExt;
-    let executable = |path: &std::path::Path, script: &str| {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, script).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    };
     let state = tempfile::tempdir().unwrap();
     let state = state.path().join("with space");
     let tmp = tempfile::tempdir().unwrap();
@@ -458,12 +460,12 @@ fn a_limit_that_is_no_duration_is_refused() {
     }
 }
 
-/// A stand of EPIC_ID `t` under a state directory of the test's own, saved
+/// A stand of `EPIC_ID` `t` under a state directory of the test's own, saved
 /// as stack-up saves it (serve on port 4242), with processes of the test in
 /// the roles of serve and the fake GitHub; dropping it kills their groups.
 struct Stand {
     state: tempfile::TempDir,
-    /// XDG_STATE_HOME of `lib`: the state directory, or a directory in it.
+    /// `XDG_STATE_HOME` of `lib`: the state directory, or a directory in it.
     home: std::path::PathBuf,
     children: Vec<std::process::Child>,
 }
@@ -479,14 +481,11 @@ impl Stand {
         Self::under(None, serve, github)
     }
 
-    /// The same, with `lib`'s XDG_STATE_HOME the directory `sub` of the
+    /// The same, with `lib`'s `XDG_STATE_HOME` the directory `sub` of the
     /// state directory, if given.
     fn under(sub: Option<&str>, serve: u16, github: &str) -> Self {
         let state = tempfile::tempdir().unwrap();
-        let home = match sub {
-            Some(sub) => state.path().join(sub),
-            None => state.path().to_owned(),
-        };
+        let home = sub.map_or_else(|| state.path().to_owned(), |sub| state.path().join(sub));
         let stand = Self {
             state,
             home,
@@ -561,8 +560,14 @@ impl Stand {
         self.child(pid).kill().unwrap();
         // SIGKILL is delivered asynchronously: wait for the exit, leaving it unreaped (WNOWAIT)
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let waited =
-            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &raw mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
         assert_eq!(waited, 0, "{}", std::io::Error::last_os_error());
         let state = Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -650,7 +655,7 @@ fn stack_up_restores_serve_only_when_its_leader_is_gone_and_the_fake_github_runs
 #[test]
 fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and_records_it() {
     let mut s = Stand::new();
-    let (code, _, err) = s.lib(r#"DOCKER_HOST=unix:///saved.sock stack_scripts"#);
+    let (code, _, err) = s.lib(r"DOCKER_HOST=unix:///saved.sock stack_scripts");
     assert_eq!(code, 0, "{err}");
     // what the serve that died logged, its port line among it
     let log = s.dir().join("logs/serve.log");
@@ -737,7 +742,7 @@ touch \"$0.ran\"\n",
     assert!(s.alive("github"));
 }
 
-/// SANDCASTLE_GITHUB_STOP and SANDCASTLE_GITHUB_START, copied as stack-up
+/// `SANDCASTLE_GITHUB_STOP` and `SANDCASTLE_GITHUB_START`, copied as stack-up
 /// prints them and run from another directory with a bare environment, stop
 /// the fake GitHub alone and start it again on the address stack.env records,
 /// serving the same demo/repos; serve, the data and stack.env stay, and
@@ -868,7 +873,7 @@ fn registry_double(holds: &'static str, n: usize) -> (u16, std::thread::JoinHand
     (port, served)
 }
 
-/// SANDCASTLE_REGISTRY_GET, copied as printed and run from another directory
+/// `SANDCASTLE_REGISTRY_GET`, copied as printed and run from another directory
 /// with a bare environment, asks the stand's registry for the manifest of the
 /// full reference an event names (the registry's address, the repository and
 /// the digest): it prints the manifest and succeeds when the registry has it,
@@ -939,7 +944,7 @@ fn the_printed_registry_get_asks_the_stands_registry_for_a_reference() {
     }
 }
 
-/// registry_up handles the registry's container with the docker the stand
+/// `registry_up` handles the registry's container with the docker the stand
 /// saved (bin/tools), never the caller's, and stops at the first docker
 /// command that fails: a failed volume create runs no container (docker would
 /// make an unlabelled volume for it), a failed run fails the start.
@@ -1031,7 +1036,7 @@ case "$1" in inspect) exit 1 ;; create) echo gate-id ;; port) echo 127.0.0.1:555
 
 /// The registry gate: a stopped registry is started only by the holder of
 /// `<container>-gate`. While a reclamation holds it (dead or alive: its taker
-/// starts the registry), or a live stack-up, registry_up returns 3 and
+/// starts the registry), or a live stack-up, `registry_up` returns 3 and
 /// starts nothing; a gate a dead stack-up left is removed by its id and taken.
 /// A running registry is left as it is, without the gate.
 #[test]
@@ -1197,7 +1202,7 @@ esac
     let gate = std::fs::read_to_string(d.join("gate")).unwrap();
     let holder = gate.split_whitespace().nth(2).unwrap();
     assert!(!holder.starts_with(&format!("{}@", up.id())), "{gate}");
-    let (code, _, _) = Command::new("bash")
+    let (code, (), ()) = Command::new("bash")
         .args(["-c", "source scripts/stack-lib.sh; registry_gate_take $$"])
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", s.state.path())
@@ -1283,7 +1288,7 @@ esac
 
     // the gate free: taken, then stack-down removes the stand (and the gate)
     let (code, _, err) = s.up(&format!(
-        r#"export GATE= DOCKER_LOG={}; teardown"#,
+        r"export GATE= DOCKER_LOG={}; teardown",
         log.display()
     ));
     assert_eq!(code, 0, "{err}");
@@ -1395,7 +1400,7 @@ case "$1 $2" in "ps -aq") printf '%s\n' registry-id gate-id collector-id ;; "vol
             conf.join("config.json"),
             format!(r#"{{"currentContext":"{ctx}"}}"#),
         )
-        .unwrap()
+        .unwrap();
     };
     current("stand");
     let (code, _, err) = s.lib(&format!(
@@ -1444,7 +1449,7 @@ case "$1 $2" in "ps -aq") printf '%s\n' registry-id gate-id collector-id ;; "vol
     assert!(!s.dir().exists());
 }
 
-/// A fresh serve starts as a restarted one does (serve_start, through
+/// A fresh serve starts as a restarted one does (`serve_start`, through
 /// bin/run): after `docker context use other`, its docker commands and the
 /// printed reconcile command still reach the context the stand was made in.
 #[test]
@@ -1466,7 +1471,7 @@ echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOC
     std::fs::create_dir_all(&conf).unwrap();
     let current = |ctx: &str| {
         let json = format!(r#"{{"currentContext":"{ctx}"}}"#);
-        std::fs::write(conf.join("config.json"), json).unwrap()
+        std::fs::write(conf.join("config.json"), json).unwrap();
     };
     let shell = format!(
         r#"unset DOCKER_HOST DOCKER_CONTEXT; export PATH={}:"$PATH" DOCKER_CONFIG={}"#,
@@ -1498,10 +1503,10 @@ echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOC
 }
 
 /// With the built-in `default` context in effect (no `contexts/` under
-/// DOCKER_CONFIG; DOCKER_CONTEXT unset or `default`, DOCKER_HOST unset or
-/// set), the stand pins the daemon as DOCKER_HOST (the inspected endpoint, or
-/// the caller's DOCKER_HOST), never DOCKER_CONTEXT=default, which tofu's
-/// docker provider cannot look up and puts before DOCKER_HOST; after `docker
+/// `DOCKER_CONFIG`; `DOCKER_CONTEXT` unset or `default`, `DOCKER_HOST` unset or
+/// set), the stand pins the daemon as `DOCKER_HOST` (the inspected endpoint, or
+/// the caller's `DOCKER_HOST`), never `DOCKER_CONTEXT=default`, which tofu's
+/// docker provider cannot look up and puts before `DOCKER_HOST`; after `docker
 /// context use other`, serve, reconcile and bin/tools still reach it.
 #[test]
 fn the_default_context_is_pinned_by_its_endpoint() {
@@ -1575,7 +1580,7 @@ esac
     assert_eq!(tools, endpoint);
 }
 
-/// The access_token the [`stand_double`] issues for demo-agent's GitHub token
+/// The `access_token` the [`stand_double`] issues for demo-agent's GitHub token
 /// and for the code [`CODE`].
 const ISSUED: &str = "sandcastle-token-from-the-double";
 /// The token the double issues for the approver's GitHub token.
@@ -1589,7 +1594,7 @@ const REFRESH: &str = "the-refresh-token-of-the-double";
 /// /v1/health` and `GET /repos/demo/hello`, 401 with the challenge on `POST
 /// /mcp`, and at `POST /oauth/token` the RFC 8693 answer for the fake
 /// GitHub's demo-agent token (or, issuing [`ISSUED_APPROVER`], its
-/// demo-approver token) as subject_token, a pair for the code [`CODE`]
+/// demo-approver token) as `subject_token`, a pair for the code [`CODE`]
 /// or the refresh token [`REFRESH`], and an OAuth 400 for any other.
 /// Serves until the test ends, recording each request line and body.
 fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -1608,7 +1613,7 @@ fn stand_double_approving(
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let record = seen.clone();
     let allowed = sandcastle_local::fake_github::USERS[0].1;
-    let approver = sandcastle_local::fake_github::USERS[2].1;
+    let approver_github = sandcastle_local::fake_github::USERS[2].1;
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let mut conn = conn.unwrap();
@@ -1640,14 +1645,15 @@ fn stand_double_approving(
                 "POST /oauth/token HTTP/1.1"
                     if !refused_agent
                         && body.split('&').any(|f| {
-                            [allowed, approver]
+                            [allowed, approver_github]
                                 .map(|t| format!("subject_token={t}"))
                                 .contains(&f.to_owned())
                         }) =>
                 {
-                    let issued = match body.contains(approver) {
-                        true => ISSUED_APPROVER,
-                        false => ISSUED,
+                    let issued = if body.contains(approver_github) {
+                        ISSUED_APPROVER
+                    } else {
+                        ISSUED
                     };
                     let token = format!(
                         r#"{{"access_token":"{issued}","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}}"#
@@ -1695,7 +1701,7 @@ fn stand_double_approving(
 }
 
 /// The value of `key` in the stand's stack.env, as printed.
-/// The registry of cloud.local in the settings serve_fresh wrote.
+/// The registry of cloud.local in the settings `serve_fresh` wrote.
 fn registry_of(s: &Stand) -> String {
     let settings = std::fs::read_to_string(s.dir().join("settings.yaml")).unwrap();
     let settings = sandcastle_core::config::Settings::from_yaml(&settings).unwrap();
@@ -1711,7 +1717,7 @@ fn printed(s: &Stand, key: &str) -> String {
 }
 
 /// A fresh start's serve listens on the port its settings.yaml names as
-/// public_url, the URL stack_env prints.
+/// `public_url`, the URL `stack_env` prints.
 #[test]
 fn the_listen_address_the_public_url_and_the_printed_instance_url_agree() {
     let s = Stand::new();
@@ -1744,9 +1750,9 @@ fn the_listen_address_the_public_url_and_the_printed_instance_url_agree() {
     );
 }
 
-/// SANDCASTLE_EXCHANGE, copied as printed and run from another directory in an
+/// `SANDCASTLE_EXCHANGE`, copied as printed and run from another directory in an
 /// empty environment, sends an RFC 8693 exchange of the GitHub token it is
-/// given and prints the access_token alone; an OAuth error makes it fail
+/// given and prints the `access_token` alone; an OAuth error makes it fail
 /// printing no token. The printed GitHub tokens are the fake GitHub's.
 #[test]
 fn the_printed_exchange_command_prints_a_fresh_token_or_fails_printing_none() {
@@ -1787,7 +1793,7 @@ fn the_printed_exchange_command_prints_a_fresh_token_or_fails_printing_none() {
     let (line, form) = sent.split_once(" HTTP/1.1 ").unwrap();
     assert_eq!(line, "POST /oauth/token");
     let mut fields: Vec<&str> = form.split('&').collect();
-    fields.sort();
+    fields.sort_unstable();
     assert_eq!(
         fields,
         [
@@ -1811,8 +1817,8 @@ fn the_printed_exchange_command_prints_a_fresh_token_or_fails_printing_none() {
 const PENDING: &str = "1234567890123456";
 
 /// The stand's binary as a double of the CLI against the stand: each call
-/// is a line of `<bin>.calls` (its arguments, then SANDCASTLE_URL,
-/// SANDCASTLE_TOKEN_DIR and SANDCASTLE_TOKEN, `|`-separated), `login`'s
+/// is a line of `<bin>.calls` (its arguments, then `SANDCASTLE_URL`,
+/// `SANDCASTLE_TOKEN_DIR` and `SANDCASTLE_TOKEN`, `|`-separated), `login`'s
 /// standard input goes to `<bin>.login`; `config` answers no pending config
 /// `nulls` times, then [`PENDING`]; `approve-config` of that id writes the
 /// file `approved` and prints `{id, commit}`, of any other id refuses it
@@ -1828,9 +1834,10 @@ case $1 in
     else printf "current: null\npending:\n  commit: abc\n  id: '{PENDING}'\n  link: http://gh/demo/control/blob/abc/sandcastle.yaml\n  problems: []\n"; fi ;;
   approve-config)
     [[ $2 == {PENDING} ]] || {{ echo "unknown_config: $2 was never a pending config" >&2; exit 1; }}
-    touch {approved:?}; printf 'commit: abc\nid: %s\n' "$2" ;;
+    touch "{}"; printf 'commit: abc\nid: %s\n' "$2" ;;
   *) exit 1 ;;
-esac"#
+esac"#,
+        approved.display()
     ));
 }
 
@@ -1845,8 +1852,8 @@ fn calls(s: &Stand) -> Vec<String> {
 }
 
 /// A fresh start approves the first config as the stand's approver, through
-/// the CLI as SANDCASTLE_APPROVER_CLI runs it (the stand's URL, the
-/// approver's token directory, no SANDCASTLE_TOKEN): its login by exchange
+/// the CLI as `SANDCASTLE_APPROVER_CLI` runs it (the stand's URL, the
+/// approver's token directory, no `SANDCASTLE_TOKEN)`: its login by exchange
 /// of the approver's GitHub token, `config` until a config shows as pending
 /// (the reconciler pass at serve's start reads it), `approve-config` of that
 /// id. Only then does it exchange demo-agent's GitHub token, which the
@@ -1883,13 +1890,13 @@ fn the_fresh_start_approves_the_pending_config_as_the_approver_then_prints_demo_
             format!("approve-config {PENDING}{as_approver}"),
         ]
     );
-    let [(_, allowed), _, (_, approver), _] = sandcastle_local::fake_github::USERS;
+    let [(_, allowed), _, (_, approver_github), _] = sandcastle_local::fake_github::USERS;
     let login = std::fs::read_to_string(s.dir().join("bin/sandcastle.login")).unwrap();
-    assert_eq!(login, approver);
+    assert_eq!(login, approver_github);
     // the environment holds demo-agent's token, issued after the approval
     assert_eq!(evaluated(&s, "SANDCASTLE_TOKEN"), ISSUED);
     assert_eq!(evaluated(&s, "SANDCASTLE_APPROVER_TOKEN"), ISSUED_APPROVER);
-    let seen = seen.lock().unwrap();
+    let seen = seen.lock().unwrap().clone();
     let exchanges = seen
         .iter()
         .filter(|r| r.starts_with("POST /oauth/token") && r.contains(allowed));
@@ -1902,8 +1909,8 @@ fn the_fresh_start_approves_the_pending_config_as_the_approver_then_prints_demo_
     );
 }
 
-/// With SANDCASTLE_UNAPPROVED=1 a fresh start approves nothing and asks
-/// nothing of the CLI: SANDCASTLE_TOKEN is printed empty, demo-agent's
+/// With `SANDCASTLE_UNAPPROVED=1` a fresh start approves nothing and asks
+/// nothing of the CLI: `SANDCASTLE_TOKEN` is printed empty, demo-agent's
 /// exchange never sent, the approver's token printed as always. Any value
 /// but 1 (or unset) is refused.
 #[test]
@@ -1927,7 +1934,7 @@ fn a_fresh_start_with_nothing_approved_prints_no_agent_token() {
     assert_eq!(calls(&s), Vec::<String>::new());
     assert!(!approved.exists());
     let allowed = sandcastle_local::fake_github::USERS[0].1;
-    let seen = seen.lock().unwrap();
+    let seen = seen.lock().unwrap().clone();
     assert!(!seen.iter().any(|r| r.contains(allowed)), "{seen:?}");
     for wrong in ["0", "yes", "true"] {
         let (code, _, err) = s.lib(&format!(
@@ -2030,11 +2037,11 @@ fn evaluated(s: &Stand, key: &str) -> String {
     value
 }
 
-/// SANDCASTLE_AUTHORIZE_URL is the demo client's request with a fixed
+/// `SANDCASTLE_AUTHORIZE_URL` is the demo client's request with a fixed
 /// state and the challenge of the printed verifier, its redirect URI the
-/// fake GitHub's demo page, and SANDCASTLE_DOCUMENT_AUTHORIZE_URL the same
+/// fake GitHub's demo page, and `SANDCASTLE_DOCUMENT_AUTHORIZE_URL` the same
 /// for the document client, whose id is the URL of its document at the fake
-/// GitHub; SANDCASTLE_REDEEM, copied as printed and run in an empty
+/// GitHub; `SANDCASTLE_REDEEM`, copied as printed and run in an empty
 /// environment, redeems the code it is given with the client's id (by
 /// default demo-client), the redirect URI and the verifier and prints the
 /// access and refresh token, or fails printing none.
@@ -2115,7 +2122,7 @@ fn the_printed_authorization_urls_and_redeem_command_are_the_demo_clients() {
         let (line, form) = sent.split_once(" HTTP/1.1 ").unwrap();
         assert_eq!(line, "POST /oauth/token");
         let mut fields: Vec<&str> = form.split('&').collect();
-        fields.sort();
+        fields.sort_unstable();
         assert_eq!(
             fields,
             [
@@ -2134,7 +2141,7 @@ fn the_printed_authorization_urls_and_redeem_command_are_the_demo_clients() {
     assert!(stderr.contains("redeem: invalid_grant (400"), "{stderr}");
 }
 
-/// SANDCASTLE_REFRESH, copied as printed and run in an empty environment,
+/// `SANDCASTLE_REFRESH`, copied as printed and run in an empty environment,
 /// refreshes with the token and the client's id it is given (by default
 /// demo-client) and prints the new pair; on an OAuth error it prints the
 /// error's code and no token, and fails.
@@ -2168,7 +2175,7 @@ fn the_printed_refresh_command_prints_the_new_pair_or_the_error() {
         let sent = seen.lock().unwrap().last().unwrap().clone();
         let (_, form) = sent.split_once(" HTTP/1.1 ").unwrap();
         let mut fields: Vec<&str> = form.split('&').collect();
-        fields.sort();
+        fields.sort_unstable();
         assert_eq!(
             fields,
             [
@@ -2186,11 +2193,11 @@ fn the_printed_refresh_command_prints_the_new_pair_or_the_error() {
     assert_eq!(run("").status.code(), Some(2));
 }
 
-/// SANDCASTLE_CLI, copied as printed and run from another directory, runs
-/// the stand's binary (SANDCASTLE_BIN) with its arguments, the stand's URL
-/// and its throwaway token directory (SANDCASTLE_CLI_TOKENS, in the stand's
+/// `SANDCASTLE_CLI`, copied as printed and run from another directory, runs
+/// the stand's binary (`SANDCASTLE_BIN`) with its arguments, the stand's URL
+/// and its throwaway token directory (`SANDCASTLE_CLI_TOKENS`, in the stand's
 /// directory), each unless the caller exports another; it sets no
-/// SANDCASTLE_TOKEN, so one the caller exports reaches the CLI.
+/// `SANDCASTLE_TOKEN`, so one the caller exports reaches the CLI.
 #[test]
 fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_directory() {
     // the second stand's directory needs quoting
@@ -2242,10 +2249,10 @@ fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_direc
     }
 }
 
-/// SANDCASTLE_APPROVER_CLI, copied as printed and run from another
+/// `SANDCASTLE_APPROVER_CLI`, copied as printed and run from another
 /// directory, runs the stand's binary as the approver whatever the caller
 /// exports: the stand's URL, the approver's own token directory, no
-/// SANDCASTLE_TOKEN. SANDCASTLE_APPROVER_LOGIN logs it in with the
+/// `SANDCASTLE_TOKEN`. `SANDCASTLE_APPROVER_LOGIN` logs it in with the
 /// approver's GitHub token on standard input.
 #[test]
 fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
@@ -2302,7 +2309,7 @@ fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
     }
 }
 
-/// SANDCASTLE_STACK_CHANGE, copied as printed, names a ref of demo/infra
+/// `SANDCASTLE_STACK_CHANGE`, copied as printed, names a ref of demo/infra
 /// (stack-comment by default) as its default branch in the fake GitHub's
 /// file of default branches; a ref demo/repos lacks is refused, changing
 /// nothing. Another repository takes its own ref, replacing only its own line.
@@ -2386,7 +2393,7 @@ fn the_printed_stack_change_switches_demo_infras_default_branch() {
     assert_eq!(left, ["default-branches.partial"]);
 }
 
-/// The ref SANDCASTLE_STACK_CHANGE switches to by default has `main`'s
+/// The ref `SANDCASTLE_STACK_CHANGE` switches to by default has `main`'s
 /// stack directory with one file changed, by a comment only: the same
 /// files, the provider lock file among them and byte for byte the same, and
 /// the changed file is `main`'s with comment lines added.
@@ -2603,21 +2610,17 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
 
 /// The stand's control repository, generated before the fake GitHub loads
 /// it, read through the fake GitHub's own router: its default branch holds
-/// the stand's config (with the stand's limits); SANDCASTLE_CONFIG_CHANGE,
+/// the stand's config (with the stand's limits); `SANDCASTLE_CONFIG_CHANGE`,
 /// copied as printed, switches it to each variant, which differs from the
 /// stand's by its one file in what its name says (keeping the stand's TTL
 /// and expiry interval), and back; a config it does not know is refused,
-/// changing nothing. Each read asks for the raw media type, as HttpGitHub
+/// changing nothing. Each read asks for the raw media type, as `HttpGitHub`
 /// does. On a stand of one staging, low-stagings would be the stand's own
 /// config: the switch to it is refused, saying why.
 #[tokio::test]
 async fn the_printed_config_change_switches_the_control_repositorys_config() {
-    use axum::{body::Body, http::Request};
-    use http_body_util::BodyExt;
-    use sandcastle_core::config::Config;
     use sandcastle_local::fake_github::{Repos, router};
     use std::time::Duration;
-    use tower::ServiceExt;
 
     let s = Stand::new();
     let script = "source scripts/stack-lib.sh && check_limits && control_repo host";
@@ -2628,28 +2631,7 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
     assert_eq!(code, 0, "{err}");
     let repos = Repos::load(&s.dir().join("control")).unwrap();
     let app = router(repos.with_default_branches(s.dir().join("default-branches")));
-    let get = |path: String| {
-        let app = app.clone();
-        async move {
-            let request = Request::get(&path)
-                .header("accept", "application/vnd.github.raw+json")
-                .body(Body::empty())
-                .unwrap();
-            let response = app.oneshot(request).await.unwrap();
-            assert_eq!(response.status(), 200, "{path}");
-            response.into_body().collect().await.unwrap().to_bytes()
-        }
-    };
-    let head = async || {
-        let repo: serde_json::Value =
-            serde_json::from_slice(&get("/repos/demo/control".into()).await).unwrap();
-        let branch = repo["default_branch"].as_str().unwrap().to_owned();
-        let path = format!("/repos/demo/control/contents/sandcastle.yaml?ref={branch}");
-        let text = String::from_utf8(get(path).await.to_vec()).unwrap();
-        let (config, problems) = Config::parse(&text).unwrap();
-        (branch, config, problems)
-    };
-    let (branch, stand, problems) = head().await;
+    let (branch, stand, problems) = control_head(&app).await;
     assert_eq!(branch, "main");
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(stand.allow, ["demo-agent", "demo-approver", "demo-reader"]);
@@ -2694,7 +2676,7 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
         ),
     ] {
         assert_eq!(run(variant), Some(0), "{variant}");
-        let (branch, config, problems) = head().await;
+        let (branch, config, problems) = control_head(&app).await;
         assert_eq!(branch, variant);
         assert_eq!(config.allow, allow, "{variant}");
         assert_eq!(config.limits.stagings, stagings, "{variant}");
@@ -2705,23 +2687,22 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
             config.services.keys().collect::<Vec<_>>(),
             ["hello", "site", "web"]
         );
-        match missing {
-            true => {
-                assert_eq!(problems.len(), 1, "{problems:?}");
-                assert!(
-                    problems[0].starts_with("repos does not list demo/site (the service site's)"),
-                    "{problems:?}"
-                );
-            }
-            false => assert!(problems.is_empty(), "{variant}: {problems:?}"),
+        if missing {
+            assert_eq!(problems.len(), 1, "{problems:?}");
+            assert!(
+                problems[0].starts_with("repos does not list demo/site (the service site's)"),
+                "{problems:?}"
+            );
+        } else {
+            assert!(problems.is_empty(), "{variant}: {problems:?}");
         }
     }
     for wrong in ["nosuch", "main extra", "../main"] {
         assert_eq!(run(wrong), Some(2), "{wrong}");
     }
-    assert_eq!(head().await.0, "missing-repo");
+    assert_eq!(control_head(&app).await.0, "missing-repo");
     assert_eq!(run(""), Some(0));
-    let (branch, config, _) = head().await;
+    let (branch, config, _) = control_head(&app).await;
     assert_eq!(branch, "main");
     assert_eq!(config.allow, stand.allow);
 
@@ -2738,10 +2719,40 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("above 1"), "{err}");
-    assert_eq!(head().await.0, "main");
+    assert_eq!(control_head(&app).await.0, "main");
 }
 
-/// The configs of the IaC binary: each parses with the `iac` or the problem
+/// The fake GitHub's answer to a read of `path`, which asks for the raw media
+/// type as `HttpGitHub` does.
+async fn control_get(app: &axum::Router, path: String) -> axum::body::Bytes {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let request = Request::get(&path)
+        .header("accept", "application/vnd.github.raw+json")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200, "{path}");
+    response.into_body().collect().await.unwrap().to_bytes()
+}
+
+/// The control repository's default branch, and the config it holds there
+/// with its problems.
+async fn control_head(
+    app: &axum::Router,
+) -> (String, sandcastle_core::config::Config, Vec<String>) {
+    let repo: serde_json::Value =
+        serde_json::from_slice(&control_get(app, "/repos/demo/control".into()).await).unwrap();
+    let branch = repo["default_branch"].as_str().unwrap().to_owned();
+    let path = format!("/repos/demo/control/contents/sandcastle.yaml?ref={branch}");
+    let text = String::from_utf8(control_get(app, path).await.to_vec()).unwrap();
+    let (config, problems) = sandcastle_core::config::Config::parse(&text).unwrap();
+    (branch, config, problems)
+}
+
+/// The configs of the `IaC` binary: each parses with the `iac` or the problem
 /// it is there to show.
 #[test]
 fn the_iac_configs_name_their_versions_or_their_problems() {
@@ -2775,8 +2786,8 @@ fn the_iac_configs_name_their_versions_or_their_problems() {
     }
 }
 
-/// The settings the stand writes name OpenTofu's and HashiCorp's releases;
-/// SANDCASTLE_IAC_SOURCE, copied as printed, points both at the fake
+/// The settings the stand writes name `OpenTofu`'s and `HashiCorp`'s releases;
+/// `SANDCASTLE_IAC_SOURCE`, copied as printed, points both at the fake
 /// GitHub's tampered or silent source, at a URL, and back, keeping every
 /// other line; anything else is refused, changing nothing.
 #[test]
@@ -2836,7 +2847,7 @@ fn the_printed_iac_source_points_the_settings_at_a_release_source() {
     }
 }
 
-/// The fake GitHub's tampered release source, in OpenTofu's layout (tag
+/// The fake GitHub's tampered release source, in `OpenTofu`'s layout (tag
 /// `v<version>`, `tofu_…`) and Terraform's (tag `<version>`, `terraform_…`):
 /// what its SHA256SUMS publishes for each platform's archive is not the
 /// SHA-256 of the archive it serves, so the product's download refuses it;
@@ -2964,10 +2975,9 @@ fn stack_env_prints_the_issue_pages_the_webhook_the_bot_and_the_comment_command(
 async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered_signed() {
     use axum::{body::Bytes, http::HeaderMap, routing::post};
     use sandcastle_local::fake_github::{Installation, Repos, router_with_app};
-    use serde_json::Value;
 
     // the receiver, in serve's place
-    let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel::<(HeaderMap, Bytes)>();
+    let (sent, delivered) = tokio::sync::mpsc::unbounded_channel::<(HeaderMap, Bytes)>();
     let receiver = axum::Router::new().route(
         "/github/webhook",
         post(move |headers: HeaderMap, body: Bytes| async move {
@@ -2994,9 +3004,28 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
     let fake = router_with_app(repos, None, Some(installation));
     tokio::spawn(async move { axum::serve(github, fake).await.unwrap() });
 
-    let command = evaluated(&s, "SANDCASTLE_COMMENT");
-    let comment = async |args: &str| {
-        let line = format!("{command} {args}");
+    let mut c = Comments {
+        command: evaluated(&s, "SANDCASTLE_COMMENT"),
+        secret,
+        delivered,
+    };
+    let id = comments_are_created_edited_and_by_the_bot(&mut c).await;
+    the_printed_example_and_a_pull_request_take_comments(&s, &mut c, &github_url).await;
+    comments_are_refused(&c, id).await;
+    the_issue_page_posts_and_shows_comments(&s, &mut c, &github_url, id).await;
+}
+
+/// The printed comment command, and the receiver of the webhook deliveries.
+struct Comments {
+    command: String,
+    secret: String,
+    delivered: tokio::sync::mpsc::UnboundedReceiver<(axum::http::HeaderMap, axum::body::Bytes)>,
+}
+
+impl Comments {
+    /// Runs the command with `args`: its code, standard output and error.
+    async fn comment(&self, args: &str) -> (Option<i32>, String, String) {
+        let line = format!("{} {args}", self.command);
         let out = tokio::task::spawn_blocking(move || {
             Command::new("sh")
                 .args(["-c", &line])
@@ -3014,30 +3043,38 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
             stdout,
             String::from_utf8(out.stderr).unwrap(),
         )
-    };
-    let mut next = async || {
-        let (headers, body) = delivered.recv().await.unwrap();
+    }
+
+    /// The next delivery, its headers checked and its signature verified.
+    async fn next(&mut self) -> serde_json::Value {
+        let (headers, body) = self.delivered.recv().await.unwrap();
         let header = |name: &str| headers[name].to_str().unwrap().to_owned();
         assert_eq!(header("x-github-event"), "issue_comment");
         assert_eq!(header("content-type"), "application/json");
         assert_eq!(header("x-github-delivery").len(), 36);
         let signed = header("x-hub-signature-256");
         assert!(sandcastle_core::webhook::verifies(
-            secret.as_bytes(),
+            self.secret.as_bytes(),
             &body,
             &signed
         ));
-        serde_json::from_slice::<Value>(&body).unwrap()
-    };
+        serde_json::from_slice(&body).unwrap()
+    }
+}
 
-    let (code, out, err) = comment("demo-agent 1 'sandcastle list \"quoted\"'").await;
+/// A comment created, edited, and one by the bot: the deliveries; the id of
+/// the first comment.
+async fn comments_are_created_edited_and_by_the_bot(c: &mut Comments) -> u64 {
+    use serde_json::Value;
+
+    let (code, out, err) = c.comment("demo-agent 1 'sandcastle list \"quoted\"'").await;
     assert_eq!(code, Some(0), "{err}");
     let created: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(created["body"], "sandcastle list \"quoted\"");
     assert_eq!(created["user"]["login"], "demo-agent");
     assert_eq!(created["user"]["type"], "User");
     let id = created["id"].as_u64().unwrap();
-    let event = next().await;
+    let event = c.next().await;
     assert_eq!(event["action"], "created");
     assert_eq!(event["comment"], created);
     assert_eq!(event["sender"]["login"], "demo-agent");
@@ -3048,14 +3085,16 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
     assert_eq!(event["repository"]["owner"]["login"], "demo");
     assert!(event["installation"]["id"].is_u64(), "{event}");
 
-    let (code, out, err) = comment(&format!("demo-agent edit {id} 'sandcastle status'")).await;
+    let (code, out, err) = c
+        .comment(&format!("demo-agent edit {id} 'sandcastle status'"))
+        .await;
     assert_eq!(code, Some(0), "{err}");
     let edited: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         (edited["id"].as_u64(), edited["body"].as_str()),
         (Some(id), Some("sandcastle status"))
     );
-    let event = next().await;
+    let event = c.next().await;
     assert_eq!(event["action"], "edited");
     assert_eq!(
         event["changes"]["body"]["from"],
@@ -3063,35 +3102,45 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
     );
     assert_eq!(event["comment"]["body"], "sandcastle status");
 
-    let (code, out, err) = comment("'sandcastle-stand[bot]' 2 'a reply'").await;
+    let (code, out, err) = c.comment("'sandcastle-stand[bot]' 2 'a reply'").await;
     assert_eq!(code, Some(0), "{err}");
     let bot: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(bot["user"]["login"], "sandcastle-stand[bot]");
     assert_eq!(bot["user"]["type"], "Bot");
-    let event = next().await;
+    let event = c.next().await;
     assert_eq!(event["sender"]["type"], "Bot");
     assert_eq!(event["issue"]["number"], 2);
     assert!(bot["id"].as_u64().unwrap() > id);
+    id
+}
+
+/// The printed example, run as copied, and a pull request's number.
+async fn the_printed_example_and_a_pull_request_take_comments(
+    s: &Stand,
+    c: &mut Comments,
+    github_url: &str,
+) {
+    use serde_json::Value;
 
     // the printed example, run as copied
-    let example = evaluated(&s, "SANDCASTLE_POST_COMMENT");
-    let example = example.strip_prefix(&command).unwrap().to_owned();
-    let (code, out, err) = comment(&example).await;
+    let example = evaluated(s, "SANDCASTLE_POST_COMMENT");
+    let example = example.strip_prefix(&c.command).unwrap().to_owned();
+    let (code, out, err) = c.comment(&example).await;
     assert_eq!(code, Some(0), "{err}");
     let posted: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(posted["body"], "sandcastle list");
     assert_eq!(posted["user"]["login"], "demo-agent");
-    assert_eq!(next().await["issue"]["number"], 1);
+    assert_eq!(c.next().await["issue"]["number"], 1);
 
     // a pull request's number takes a comment too, delivered as GitHub does
-    let (code, out, err) = comment("demo-agent 3 'sandcastle list'").await;
+    let (code, out, err) = c.comment("demo-agent 3 'sandcastle list'").await;
     assert_eq!(code, Some(0), "{err}");
     let on_pr: Value = serde_json::from_str(&out).unwrap();
     assert!(
         on_pr["html_url"].as_str().unwrap().contains("/pull/3#"),
         "{on_pr}"
     );
-    let event = next().await;
+    let event = c.next().await;
     assert_eq!(event["issue"]["number"], 3);
     assert_eq!(
         event["issue"]["pull_request"]["html_url"],
@@ -3101,18 +3150,30 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
         event["issue"]["pull_request"]["merged_at"].is_null(),
         "{event}"
     );
+}
 
-    // refusals: another's comment, an account the stand has not, a number of neither
-    let (code, _, err) = comment(&format!("demo-reader edit {id} 'sandcastle list'")).await;
+/// Refusals: another's comment, an account the stand has not, a number of
+/// neither.
+async fn comments_are_refused(c: &Comments, id: u64) {
+    let (code, _, err) = c
+        .comment(&format!("demo-reader edit {id} 'sandcastle list'"))
+        .await;
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("403"), "{err}");
-    assert_eq!(comment("someone 1 'sandcastle list'").await.0, Some(2));
-    let (code, _, err) = comment("demo-agent 7 'sandcastle list'").await;
+    assert_eq!(c.comment("someone 1 'sandcastle list'").await.0, Some(2));
+    let (code, _, err) = c.comment("demo-agent 7 'sandcastle list'").await;
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("404"), "{err}");
+}
 
-    // the issue's page: its comments, and its form posting one as a demo account
-    let page_url = evaluated(&s, "SANDCASTLE_ISSUE_PAGE");
+/// The issue's page: its comments, and its form posting one as a demo account.
+async fn the_issue_page_posts_and_shows_comments(
+    s: &Stand,
+    c: &mut Comments,
+    github_url: &str,
+    id: u64,
+) {
+    let page_url = evaluated(s, "SANDCASTLE_ISSUE_PAGE");
     let browser = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -3148,7 +3209,7 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
             .unwrap();
         assert_eq!(refused.status(), 422);
     }
-    let event = next().await;
+    let event = c.next().await;
     assert_eq!(event["action"], "created");
     assert_eq!(event["comment"]["user"]["login"], "demo-outsider");
     let page = browser.get(&page_url).send().await.unwrap();
