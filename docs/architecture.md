@@ -188,6 +188,8 @@ reports the same lints, as warnings.
 A member takes them with `[lints] workspace = true`: `sandcastle-core`,
 `sandcastle-local`, `sandcastle-github`, `sandcastle-iac` and the `xtask` do,
 their `src/` and `tests/` alike. `sandcastle-server` and `sandcastle` do not
-yet, and get clippy's default lints only. In the members that take them, a
+yet, and get clippy's default lints only: their manifests carry an empty
+`[lints]` table, which tells cargo that they do not inherit (without it,
+cargo warns of `missing_lints_inheritance` on every build). In the members that take them, a
 warning is fixed in the code; an `allow` or `expect` stays only where no code
 could satisfy its lint, with a `reason` that says why.
