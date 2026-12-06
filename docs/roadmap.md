@@ -394,6 +394,28 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `diff_url` links, not the files the binary selected (those are seen in
   the bundle): a file list is the owner's to ask for. QA ran on Linux arm64
   and did not inspect the concurrent executions' cache directories.
+- Ambiguous outcomes (28, the foreign lock part), agents' choices, open to
+  the owner: the block's field is `attention: {cause, lock: {id, holder}}`
+  (`cause` `lock`, room for later causes beside `lock`); the local record is
+  `<data>/state/<name>.lock`, JSON `{id, holder}`, its id 16 random hex, its
+  holder the execution's id, guarded by `flock` of `<name>.guard` (kept
+  after a destroy), its generation a SHA-256 of the file's device, inode,
+  size and modification and change times (a delete and a re-create with the
+  same content, inode and time within one tick of the file system's clock
+  would repeat a generation; Sandcastle's own takes never repeat an id); a
+  record that does not parse fails the step; the journal names the
+  execution as `locker`; one dead-locker release is tried per hold, and a
+  record found after a release that lost (its generation changed) is a
+  foreign one; the REST route is `POST /v1/stagings/{name}/unlock/{lock}`,
+  passing the bearer check as the approval routes do; the refusals
+  `not_waiting_on_lock`, `wrong_lock` and `stale_lock` (409, beside
+  `not_approver` 403 and `not_found` 404), and `approver_required` (409) for
+  a non-approver's update or destroy; an `unlock` restart is start 1 of its
+  seq, launched as `unlock <lock> by <login>`; a new command supersedes a seq
+  in `needs_attention` (as one waiting for approval); the events
+  `needs_attention`, `unlocked` and `lock_released`; the fault points
+  `after-lock`, `mid-destroy` and `after-unlock`. Left for later parts of
+  28: a labelled resource outside the state, and the double-crash gap.
 - IaC binaries (26), seen by QA: a `tofu` first on `PATH` that is a shim
   (mise's) has the shim's checksum recorded and run on replay, so the
   version it resolves to then is the shim's, not the bundle's; the stand's
