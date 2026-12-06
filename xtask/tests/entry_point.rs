@@ -19,24 +19,16 @@ impl Run {
     }
 }
 
-/// The commit `ci.sh` names in its last line: this repository's `HEAD`, marked when the tree
-/// differs from it.
-fn this_commit() -> String {
-    let git = |args: &[&str]| {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    };
-    let sha = git(&["rev-parse", "HEAD"]);
-    if git(&["status", "--porcelain"]).is_empty() {
-        sha
-    } else {
-        format!("{sha} with uncommitted changes")
-    }
+/// What the `git` double answers for `HEAD`: the commit `ci.sh` names in its last line.
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A `git` that answers `rev-parse` with [`SHA`] and `status` with a clean tree.
+fn git_double(dir: &Path) {
+    script(
+        dir,
+        "git",
+        &format!("case \"$1\" in rev-parse) echo {SHA} ;; status) ;; *) exit 1 ;; esac\n"),
+    );
 }
 
 fn script(dir: &Path, name: &str, body: &str) {
@@ -75,6 +67,7 @@ fn ci(case: &str, build: &str, deadline: bool) -> Run {
         "echo \"sleep $*\" >> \"$LOG\"\nPATH=$REAL_PATH exec sleep 600\n"
     };
     script(&bin, "sleep", clock);
+    git_double(&bin);
     let real_path = std::env::var("PATH").unwrap();
     // `output` reads stdout to its end: it returns only once nothing the run started holds it open
     let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ci.sh"))
@@ -106,8 +99,7 @@ fn an_unfinished_build_of_the_runner_is_stopped_at_the_run_deadline() {
     assert_eq!(
         run.stdout(),
         format!(
-            "ci: stopped at CI_BUDGET_SECONDS=7 (building the xtask)\nci: commit {}, exit 1\n",
-            this_commit()
+            "ci: stopped at CI_BUDGET_SECONDS=7 (building the xtask)\nci: commit {SHA}, exit 1\n"
         )
     );
 }
@@ -118,10 +110,7 @@ fn a_failed_build_of_the_runner_fails_the_run_and_stops_the_watchdog() {
     assert_eq!(run.out.status.code(), Some(1));
     assert_eq!(
         run.stdout(),
-        format!(
-            "ci: building the xtask failed (exit 101)\nci: commit {}, exit 1\n",
-            this_commit()
-        )
+        format!("ci: building the xtask failed (exit 101)\nci: commit {SHA}, exit 1\n")
     );
 }
 
@@ -151,15 +140,20 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let bin = root.join("bin");
-    for path in [&bin, &root.join("good"), &root.join("bad")] {
+    for path in [&bin, &root.join("good/src"), &root.join("bad/src")] {
         fs::create_dir_all(path).unwrap();
+    }
+    // a workspace cargo itself accepts: each package has a target
+    for member in ["good", "bad"] {
+        fs::write(root.join(member).join("src/lib.rs"), "").unwrap();
     }
     fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"good\", \"bad\"]\n",
+        "[workspace]\nmembers = [\"good\", \"bad\"]\nresolver = \"3\"\n\n[workspace.lints.clippy]\npedantic = \"warn\"\n",
     )
     .unwrap();
-    let package = |name| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\n");
+    let package =
+        |name| format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n");
     let good = root.join("good/Cargo.toml");
     let bad = root.join("bad/Cargo.toml");
     fs::write(&good, package("good") + "\n[lints]\nworkspace = true\n").unwrap();
@@ -181,12 +175,7 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
         "cargo",
         "echo \"cargo $*\" >> \"$LOG\"\n[ \"$1\" = metadata ] && cat \"$METADATA\"\n",
     );
-    let sha = "0123456789abcdef0123456789abcdef01234567";
-    script(
-        &bin,
-        "git",
-        &format!("case \"$1\" in rev-parse) echo {sha} ;; status) ;; *) exit 1 ;; esac\n"),
-    );
+    git_double(&bin);
     let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("ci")
         .current_dir(root)
@@ -207,7 +196,7 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
     assert_eq!(
         stdout,
         format!(
-            "ci: member `bad` ({}) does not set lints.workspace = true\nci: commit {sha}, exit 1\n",
+            "ci: member `bad` ({}) does not set lints.workspace = true\nci: commit {SHA}, exit 1\n",
             bad.display()
         )
     );

@@ -4,6 +4,7 @@
 # a watchdog that kills the build's process group at the deadline; the xtask then runs the checks
 # under both budgets, counting from the same start (SANDCASTLE_CI_START). The last line of a run
 # names the commit it ran on and its exit status: the xtask's, or this script's when it stops first.
+# A budget refused below ends before the run starts, without that line.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

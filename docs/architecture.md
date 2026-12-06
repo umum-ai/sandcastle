@@ -210,6 +210,7 @@ The run's last line is its evidence: `ci: commit <sha>, exit <status>`, the
 `HEAD` the run checked (`with uncommitted changes` when the tree differs from
 it, `unknown` outside git) and the status the gate exits with. The xtask writes
 it, or `ci.sh` when it stops before the xtask runs (the xtask's build failed or
-reached the budget). Once the tests ran, the line before it counts them:
+reached the budget). A `CI_BUDGET_SECONDS` that is not a positive number
+of seconds is refused before the run starts, with exit 2 and no such line. Once the tests ran, the line before it counts them:
 `ci: <passed> passed, <failed> failed in <seconds>s` (the doc tests of the
 workspace count as one).
