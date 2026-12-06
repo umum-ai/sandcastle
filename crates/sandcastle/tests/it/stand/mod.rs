@@ -5,10 +5,10 @@
 //! with no process of the product started.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Command,
-    sync::LazyLock,
+    sync::{LazyLock, Mutex},
 };
 
 use sandcastle_core::{
@@ -104,12 +104,20 @@ pub fn refs(repo: &str) -> Vec<String> {
 /// The stand's fake GitHub, loaded from `demo/repos` by its own loader.
 pub struct Fake {
     pub repos: Repos,
+    /// Where [`Fake::tree`] puts its trees.
+    trees: PathBuf,
 }
 
 impl Fake {
+    /// The fake, its trees in Cargo's temporary directory.
     pub fn load() -> Self {
+        Self::load_in(Path::new(env!("CARGO_TARGET_TMPDIR")).join("stand-trees"))
+    }
+
+    /// The fake, its trees in `trees`.
+    pub fn load_in(trees: PathBuf) -> Self {
         let repos = Repos::load(&Path::new(ROOT).join("demo/repos")).unwrap();
-        Self { repos }
+        Self { repos, trees }
     }
 
     /// The fake's SHA of the ref `r` of `repo`.
@@ -123,13 +131,17 @@ impl Fake {
     }
 
     /// The tree of the ref `r` of `repo` as the fake serves it, checked
-    /// out in a directory of Cargo's temporary directory named by its SHA
-    /// (which covers the tree), written once and renamed into place, so
-    /// tests running at once never see half of it.
+    /// out in a directory of the fake's trees named by its SHA. This
+    /// process writes it there once, before any test reads it, in place of
+    /// whatever an earlier run left there: a cache restores `target/` with
+    /// directories whose files are gone, so nothing there is read or trusted
+    /// (decision 13).
     pub fn tree(&self, repo: &str, r: &str) -> PathBuf {
-        let trees = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stand-trees");
-        let dest = trees.join(repo).join(self.sha(repo, r));
-        if !dest.exists() {
+        static WRITTEN: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+        let dest = self.trees.join(repo).join(self.sha(repo, r));
+        // a test that panicked holding it wrote nothing it recorded
+        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        if !written.contains(&dest) {
             std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
             let fresh = tempfile::tempdir_in(dest.parent().unwrap()).unwrap();
             for (path, contents) in self.files(repo, r) {
@@ -137,13 +149,63 @@ impl Fake {
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(file, contents).unwrap();
             }
-            // another test may have put the same tree in place meanwhile
-            let fresh = fresh.keep();
-            if std::fs::rename(&fresh, &dest).is_err() {
-                std::fs::remove_dir_all(fresh).unwrap();
+            if let Err(e) = std::fs::remove_dir_all(&dest)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                panic!("{}: {e}", dest.display());
             }
+            std::fs::rename(fresh.keep(), &dest).unwrap();
+            written.insert(dest.clone());
         }
         dest
+    }
+}
+
+/// Every file under `dir` by its path relative to it, as text.
+fn read_tree(dir: &Path) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![dir.to_owned()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().to_str().unwrap().to_owned();
+                files.insert(name, std::fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+/// Where trees are kept, an earlier run may have left a skeleton (a cache
+/// restored with its directories and without their files) or a tree of
+/// other content under a ref's SHA: the tree given is the fake's all the same.
+#[test]
+fn a_tree_is_the_fakes_whatever_an_earlier_run_left_where_trees_are_kept() {
+    let kept = tempfile::tempdir().unwrap();
+    let fake = Fake::load_in(kept.path().to_owned());
+    let (repo, skeleton, stale) = ("demo/infra", "main", "module-change");
+    let at = |r: &str| kept.path().join(repo).join(fake.sha(repo, r));
+    for path in fake.files(repo, skeleton).keys() {
+        std::fs::create_dir_all(at(skeleton).join(path).parent().unwrap()).unwrap();
+    }
+    for path in fake
+        .files(repo, stale)
+        .keys()
+        .chain([&"left-over.tf".into()])
+    {
+        let file = at(stale).join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "stale").unwrap();
+    }
+    for r in [skeleton, stale] {
+        let served = fake.files(repo, r).into_iter();
+        let served: BTreeMap<_, _> = served
+            .map(|(path, bytes)| (path, String::from_utf8(bytes).unwrap()))
+            .collect();
+        assert_eq!(read_tree(&fake.tree(repo, r)), served, "{r}");
     }
 }
 
