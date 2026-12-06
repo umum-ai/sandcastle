@@ -187,8 +187,8 @@ async fn a_malformed_command_gets_its_reason_and_admits_nothing() {
         ),
         (
             210,
-            "sandcastle create hello=#12",
-            "`hello=#12`: a `#<PR>` ref is not supported yet",
+            "sandcastle create demo =main",
+            "`=main` is not `svc=ref`",
         ),
         (
             211,

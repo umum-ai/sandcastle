@@ -21,6 +21,7 @@ mod failures;
 mod iac;
 mod lifecycle;
 mod parallel;
+mod pulls;
 mod receipts;
 mod reclaim;
 mod recovery;

@@ -343,7 +343,7 @@ async fn list_answers_the_live_stagings_only() {
         let result = block(h.get(name).await.unwrap());
         expected.push(json!({
             "name": name, "seq": 1, "status": status, "approval": null, "attention": null,
-            "expires_at": result.expires_at,
+            "expires_at": result.expires_at, "composition": result.composition,
         }));
     }
     assert_eq!(h.list().await.unwrap(), json!({"stagings": expected}));

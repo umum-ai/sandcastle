@@ -869,6 +869,89 @@ async fn each_refusal_prints_its_rest_code_and_message_on_standard_error() {
 }
 
 #[tokio::test]
+async fn a_pr_ref_deploys_its_head_updates_to_its_moved_head_and_a_fork_or_no_pr_is_refused() {
+    let s = Stand::new().await;
+    s.login().await;
+    let github = &s.h.github;
+    let head = |branch: &str| {
+        let sha = common::sha(branch);
+        github.set_branch("demo/hello", branch, &sha);
+        github.set_pull("demo/hello", 3, &sha, false);
+        sha
+    };
+    github.set_pull("demo/hello", 5, &common::sha("fork-head"), true);
+    let first = head("pr-3");
+
+    assert_eq!(
+        s.cli(&["create", "demo", "hello=#3"]).await.yaml()["seq"],
+        1
+    );
+    s.h.run("demo", 1).await;
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(status["status"], "ready");
+    let pinned = |sha: &str| json!({"requested": "#3", "sha": sha});
+    assert_eq!(status["composition"]["hello"], pinned(&first));
+    assert_eq!(s.cli(&["wait", "demo"]).await.yaml(), status);
+    let list = s.cli(&["list"]).await.yaml();
+    assert_eq!(list["stagings"][0]["composition"], status["composition"]);
+    assert!(
+        s.h.builder
+            .greetings()
+            .contains(&"hello from pr-3\n".to_owned())
+    );
+
+    // refused: nothing created, the staging's seq and composition kept
+    let create = |name: &str, pr: &str| {
+        let body = json!({"name": name, "overrides": {"hello": pr}});
+        s.rest(None, "POST", "/stagings", None, Some(body))
+    };
+    for (pr, code) in [("#5", "fork_pr"), ("#99", "unresolved_ref")] {
+        for name in ["fresh", "demo"] {
+            let rest = create(name, pr).await;
+            assert_eq!((rest.0, rest.1["code"].as_str()), (422, Some(code)));
+            let arg = format!("hello={pr}");
+            s.cli(&["create", name, &arg]).await.refused(&rest);
+        }
+    }
+    assert!(
+        s.cli(&["status", "fresh"])
+            .await
+            .stderr
+            .starts_with("not_found: ")
+    );
+    assert_eq!(s.cli(&["status", "demo"]).await.yaml(), status);
+    let message = create("xx", "#5").await.1["message"].clone();
+    assert!(
+        message
+            .as_str()
+            .unwrap()
+            .contains("fork PRs are not deployed"),
+        "{message}"
+    );
+
+    // a push to the PR's head: the same #3 deploys it as the next seq
+    let moved = head("pr-3-pushed");
+    assert_eq!(
+        s.cli(&["create", "demo", "hello=#3"]).await.yaml()["seq"],
+        2
+    );
+    s.h.run("demo", 2).await;
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(
+        (&status["seq"], &status["status"]),
+        (&json!(2), &json!("ready"))
+    );
+    assert_eq!(status["composition"]["hello"], pinned(&moved));
+    let fetched = ("demo/hello".to_owned(), moved);
+    assert!(s.h.github.fetches.lock().unwrap().contains(&fetched));
+    assert!(
+        s.h.builder
+            .greetings()
+            .contains(&"hello from pr-3-pushed\n".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn sandcastle_token_overrides_the_stored_one_and_the_instance_is_the_flag_then_the_variable()
 {
     let s = Stand::new().await;
