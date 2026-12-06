@@ -32,6 +32,7 @@ rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+shlex = "2.0.1"
 serde_yaml = "0.9"
 reqwest = { version = "0.13", default-features = false }
 # oci-client needs a TLS backend in reqwest even for plain HTTP; with the

@@ -8,8 +8,8 @@ use sandcastle_core::{
     config::Output,
     process::{Cmd, Launcher},
     providers::{
-        Attempt, BuildRequest, Builder, Executor, Fetch, Image, Images, JobRun, Jobs, Logged,
-        ProbeResponse, Prober, Remnants,
+        Attempt, BuildRequest, Builder, Executor, Fetch, Image, Images, JobRun, Jobs, Labelled,
+        Logged, ProbeResponse, Prober, Remnants,
     },
 };
 
@@ -290,8 +290,10 @@ impl Images for DockerImages {
 }
 
 /// Lists the containers of the local Docker daemon, running or not, that
-/// carry both `sandcastle=<name>` and `sandcastle-instance=<instance>`. Images
-/// carry the same labels and are not remnants: `docker ps` lists none.
+/// carry both `sandcastle=<name>` and `sandcastle-instance=<instance>`, each
+/// by its full id (`--no-trunc`, as `docker inspect` gives it) and name.
+/// Images carry the same labels and are not remnants: `docker ps` lists
+/// none.
 pub struct DockerRemnants {
     pub launcher: Arc<dyn Launcher>,
     pub binary: String,
@@ -304,31 +306,39 @@ impl DockerRemnants {
         Cmd::new(&self.binary).args([
             "ps".into(),
             "--all".into(),
+            "--no-trunc".into(),
             "--filter".into(),
             format!("label=sandcastle={name}"),
             "--filter".into(),
             format!("label=sandcastle-instance={}", self.instance),
             "--format".into(),
-            "{{.Names}}".into(),
+            "{{.ID}} {{.Names}}".into(),
         ])
     }
 }
 
 #[async_trait]
 impl Remnants for DockerRemnants {
-    async fn containers(&self, name: &str) -> anyhow::Result<Vec<String>> {
+    async fn containers(&self, name: &str) -> anyhow::Result<Vec<Labelled>> {
         let out = self
             .launcher
             .run(&self.command(name))
             .await?
             .check("docker ps")?;
-        Ok(out
-            .stdout
+        out.stdout
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect())
+            .map(|l| match l.split_once(' ') {
+                Some((id, name)) => Ok(Labelled {
+                    name: name.into(),
+                    id: id.into(),
+                }),
+                None => Err(anyhow::anyhow!(
+                    "docker ps printed {l:?}, not an id and a name"
+                )),
+            })
+            .collect()
     }
 }
 
@@ -373,7 +383,7 @@ impl Jobs for DockerJobs {
             .containers(name)
             .await?
             .iter()
-            .any(|c| c == job)
+            .any(|c| c.name == job)
         {
             anyhow::bail!(
                 "migration job {job}: no container of that name labelled sandcastle={name}, sandcastle-instance={}",
@@ -515,7 +525,11 @@ mod tests {
             self.0.lock().unwrap().push(cmd.clone());
             Ok(Output {
                 code: Some(0),
-                stdout: "sandcastle_epic-a_demo_web\nsandcastle_epic-a_demo_hello\n".into(),
+                stdout: format!(
+                    "{} sandcastle_epic-a_demo_web\n{} sandcastle_epic-a_demo_hello\n",
+                    "a".repeat(64),
+                    "b".repeat(64)
+                ),
                 stderr: String::new(),
             })
         }
@@ -525,16 +539,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_remnant_check_lists_containers_by_both_labels() {
+    async fn the_remnant_check_lists_containers_by_both_labels_with_their_full_ids() {
         let launcher = Arc::new(Ps(Default::default()));
         let remnants = DockerRemnants {
             launcher: launcher.clone(),
             binary: "docker".into(),
             instance: "epic-a".into(),
         };
+        let listed = remnants.containers("demo").await.unwrap();
+        let listed: Vec<_> = listed.iter().map(|c| (&*c.id, &*c.name)).collect();
         assert_eq!(
-            remnants.containers("demo").await.unwrap(),
-            ["sandcastle_epic-a_demo_web", "sandcastle_epic-a_demo_hello"]
+            listed,
+            [
+                ("a".repeat(64).as_str(), "sandcastle_epic-a_demo_web"),
+                ("b".repeat(64).as_str(), "sandcastle_epic-a_demo_hello")
+            ]
         );
         let cmds = launcher.0.lock().unwrap();
         assert_eq!(cmds[0].program, PathBuf::from("docker"));
@@ -543,12 +562,13 @@ mod tests {
             [
                 "ps",
                 "--all",
+                "--no-trunc",
                 "--filter",
                 "label=sandcastle=demo",
                 "--filter",
                 "label=sandcastle-instance=epic-a",
                 "--format",
-                "{{.Names}}"
+                "{{.ID}} {{.Names}}"
             ]
         );
     }
@@ -568,8 +588,11 @@ mod tests {
             if cmd.args[0] == "ps" {
                 return Ok(Output {
                     code: Some(0),
-                    stdout: "sandcastle_epic-a_demo_hello_migrate\nsandcastle_epic-a_demo_web\n"
-                        .into(),
+                    stdout: format!(
+                        "{} sandcastle_epic-a_demo_hello_migrate\n{} sandcastle_epic-a_demo_web\n",
+                        "a".repeat(64),
+                        "b".repeat(64)
+                    ),
                     stderr: String::new(),
                 });
             }
@@ -685,7 +708,7 @@ mod tests {
             let program = cmd.program.display().to_string();
             self.0.lock().unwrap().push(("run", program));
             let stdout = match cmd.args[0].as_str() {
-                "ps" => format!("{JOB}\n"),
+                "ps" => format!("{} {JOB}\n", "a".repeat(64)),
                 _ => String::new(),
             };
             write_iidfile(cmd);

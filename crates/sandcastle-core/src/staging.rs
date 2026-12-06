@@ -91,8 +91,8 @@ pub struct ResultBlock {
 }
 
 /// What a seq in `needs_attention` waits on a human for (PRD §6.6
-/// `attention`): its cause, and the fields of that cause. One cause so far,
-/// `lock`; later causes add their own fields beside `lock`.
+/// `attention`): its cause, and the fields of that cause: `lock`, or
+/// `outside_state` with `resources` and `message`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Attention {
     pub cause: Cause,
@@ -100,6 +100,14 @@ pub struct Attention {
     /// execution of this staging left.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lock: Option<HeldLock>,
+    /// With `outside_state`: each container labelled with the staging and
+    /// the instance that its IaC state does not hold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resources: Vec<Outside>,
+    /// With `outside_state`: what a human does, replacing `<address>` in
+    /// each `import` with the stack's resource address of that container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -109,6 +117,37 @@ pub enum Cause {
     /// releases it with `unlock <name> <lock.id>` once its holder is done,
     /// or it is removed by hand and an approver sends an update or destroy.
     Lock,
+    /// Containers labelled with the staging are outside its IaC state
+    /// (a crash mid-apply can leave one): each is imported or removed by
+    /// hand, and an approver sends an update or destroy.
+    OutsideState,
+}
+
+/// A container outside a staging's IaC state: its name, its full container
+/// id, and the command that imports it into the staging's state when run
+/// on the instance's host in a POSIX shell with `<address>` replaced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Outside {
+    pub name: String,
+    pub id: String,
+    pub import: String,
+}
+
+/// The placeholder of the resource address in an [`Outside::import`].
+pub const ADDRESS: &str = "<address>";
+
+impl Attention {
+    /// The attention of containers outside the staging's state.
+    pub fn outside(resources: Vec<Outside>) -> Self {
+        Self {
+            cause: Cause::OutsideState,
+            lock: None,
+            resources,
+            message: Some(format!(
+                "containers labelled with this staging are outside its IaC state: import each by running its `import` on the instance's host with {ADDRESS} replaced by the stack's resource address of that container, or remove it; then an approver sends an update (or a destroy)"
+            )),
+        }
+    }
 }
 
 /// A lock on a staging's IaC state, as a human sees it: its id (what

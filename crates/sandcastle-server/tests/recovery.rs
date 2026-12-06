@@ -180,38 +180,37 @@ async fn a_lock_another_holder_took_is_never_released_and_the_seq_needs_attentio
     assert_eq!(h.iac.applies.lock().unwrap().len(), 1);
 }
 
+/// A dead apply that had created hello's container, not yet in the state:
+/// the replay of its pending bundle checks the labelled containers first,
+/// ends in `needs_attention` naming that container, applies nothing and
+/// frees the staging.
 #[tokio::test]
-async fn a_replay_the_iac_refuses_on_a_name_conflict_ends_failed_at_apply_and_frees_the_staging() {
+async fn a_replay_meeting_a_container_its_dead_apply_left_outside_the_state_needs_attention() {
     let mut h = Harness::new();
     h.create("demo", json!({})).await.unwrap();
+    *h.iac.unrecorded.lock().unwrap() = true;
     h.crash_at("mid-apply", "demo", 1).await;
-    // the dead apply had created web's container, not yet in the state
-    let image = h.builder.of("web from main\n")[0].digest.clone();
-    h.docker.run(
-        "sandcastle_test_demo_web",
-        "demo",
-        "test",
-        "web",
-        "x",
-        &image,
-    );
+    let left = "sandcastle_test_demo_hello";
+    assert!(h.docker.has(left, "demo", "test"));
+    assert!(h.iac.addresses("demo").unwrap().is_empty());
     h.restart();
     pass(&h).await;
     let result = h.run("demo", 1).await;
-    let waited = block(h.wait("demo", 1, 0).await.unwrap());
+    assert_eq!(result.status, Status::NeedsAttention, "{:?}", result.error);
+    let attention = result.attention.unwrap();
+    let names: Vec<_> = attention
+        .resources
+        .iter()
+        .map(|r| (&*r.name, &*r.id))
+        .collect();
+    assert_eq!(names, [(left, h.docker.id_of(left).as_str())]);
+    assert_eq!(h.iac.applies.lock().unwrap().len(), 1);
     assert_eq!(
-        (waited.status, waited.error.unwrap().step),
-        (Status::Failed, "apply".into())
+        block(h.wait("demo", 1, 0).await.unwrap()).status,
+        Status::NeedsAttention
     );
-    assert_eq!(result.status, Status::Failed);
-    let error = result.error.unwrap();
-    assert_eq!(error.step, "apply");
-    assert!(error.excerpt.contains("Conflict"), "{}", error.excerpt);
     assert_eq!(journal(&h, "demo")["lease"], Value::Null);
-    // the next command is admitted and gets its own execution
-    let handle = h.create("demo", json!({"web": "feature"})).await.unwrap();
-    assert_eq!(handle["seq"], 2);
-    assert_eq!(starts(&h), 3);
+    assert_eq!(starts(&h), 2);
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ use std::{
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::config::Output;
+use crate::{config::Output, staging::Outside};
 
 pub type Result<T> = anyhow::Result<T>;
 
@@ -340,6 +340,14 @@ pub trait IacRunner: Send + Sync {
     /// has no state), as the executable `binary`, of the binary `iac`
     /// (`tofu`, `terraform`), lists them.
     async fn state(&self, name: &str, binary: &str, iac: &str) -> Result<Vec<String>>;
+    /// The containers of `labelled` that the staging's state does not hold,
+    /// each with the command that imports it there as `request` would apply
+    /// (PRD §10). A container is held when a managed Docker container
+    /// resource of the state, in any module, is that container, matched by
+    /// its id; a data source or another resource carrying the id does not
+    /// hold it. It reads the state file alone: it runs no command (none
+    /// that prints sensitive values) and takes no lock.
+    async fn outside(&self, request: &ApplyRequest, labelled: &[Labelled]) -> Result<Vec<Outside>>;
     /// The version the executable `binary` reports; an error when it cannot
     /// run.
     async fn version(&self, binary: &str) -> Result<String>;
@@ -347,11 +355,19 @@ pub trait IacRunner: Send + Sync {
     async fn remove_state(&self, name: &str) -> Result<()>;
 }
 
+/// A container labelled with a staging and the instance: its name and its
+/// full id, as the daemon lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Labelled {
+    pub name: String,
+    pub id: String,
+}
+
 /// What the stack may have left of a staging outside its state: the
 /// containers of this instance labelled `sandcastle=<name>` (PRD §9.1).
 #[async_trait]
 pub trait Remnants: Send + Sync {
-    async fn containers(&self, name: &str) -> Result<Vec<String>>;
+    async fn containers(&self, name: &str) -> Result<Vec<Labelled>>;
 }
 
 /// Runs the migration jobs a stack declares (PRD §8 `Jobs`).

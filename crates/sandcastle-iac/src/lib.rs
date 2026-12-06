@@ -2,16 +2,23 @@
 //! request names, on the local backend: one state
 //! file per staging, the §9.1 inputs as variables, the config's `env` as the
 //! environment, and the `sandcastle` output read back; destroy with the same
-//! module and inputs, and the state's resources listed with `state list`.
+//! module and inputs, and the state's resources listed with `state list`;
+//! containers outside the state found by reading its file.
 
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 pub use sandcastle_core::config::parse_duration;
 use sandcastle_core::{
     process::{Cmd, Launcher, ToolFailed},
-    providers::{ApplyRequest, IacRunner, Logged, Probe, StackOutput},
+    providers::{ApplyRequest, IacRunner, Labelled, Logged, Probe, StackOutput},
+    staging::{ADDRESS, Outside},
 };
 use serde_json::Value;
 
@@ -62,6 +69,26 @@ impl Tofu {
         self.state_dir.join(format!("{name}.tfstate"))
     }
 
+    /// The command that imports the container `id` at `<address>` into the
+    /// staging's state as the apply of `request` would run, for a POSIX
+    /// shell: `init`, then `import`, each with the apply's environment as
+    /// assignments before it, every word quoted.
+    pub fn import_command(&self, request: &ApplyRequest, id: &str) -> String {
+        let state = format!("-state={}", self.state_file(&request.inputs.name).display());
+        let init = self.cmd(request, &["init", "-input=false"]);
+        let import = self
+            .cmd(request, &["import", "-input=false", &state])
+            .args(vars(&request.inputs))
+            .args([ADDRESS, id]);
+        let line = |cmd: &Cmd| {
+            let env = cmd.env.iter().map(|(k, v)| format!("{k}={}", quote(v)));
+            let program = std::iter::once(cmd.program.display().to_string());
+            let words = program.chain(cmd.args.iter().cloned()).map(|w| quote(&w));
+            env.chain(words).collect::<Vec<_>>().join(" ")
+        };
+        format!("{} && {}", line(&init), line(&import))
+    }
+
     /// `init`, then `verb` (apply or destroy) with the state and the inputs;
     /// returns the state argument and the output of both.
     async fn run(&self, request: &ApplyRequest, verb: &str) -> anyhow::Result<(String, String)> {
@@ -80,16 +107,7 @@ impl Tofu {
                 request,
                 &[verb, "-auto-approve", "-input=false", "-no-color", &state],
             )
-            .args([
-                "-var".into(),
-                format!("name={}", inputs.name),
-                "-var".into(),
-                format!("images={}", json(&inputs.images)),
-                "-var".into(),
-                format!("assets={}", json(&inputs.assets)),
-                "-var".into(),
-                format!("refs={}", json(&inputs.refs)),
-            ]);
+            .args(vars(inputs));
         let init = init.combined();
         let ran = self.launcher.run(&run).await?;
         let output = format!("{init}{}", ran.combined());
@@ -102,6 +120,49 @@ impl Tofu {
         }
         Ok((state, output))
     }
+}
+
+/// The §9.1 inputs as `-var` arguments.
+fn vars(inputs: &sandcastle_core::providers::StackInputs) -> [String; 8] {
+    [
+        "-var".into(),
+        format!("name={}", inputs.name),
+        "-var".into(),
+        format!("images={}", json(&inputs.images)),
+        "-var".into(),
+        format!("assets={}", json(&inputs.assets)),
+        "-var".into(),
+        format!("refs={}", json(&inputs.refs)),
+    ]
+}
+
+/// `word` as one word of a POSIX shell: as it is when it holds only
+/// characters no shell treats specially, else in single quotes.
+fn quote(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./=:,@%+".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        return word.into();
+    }
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// The ids of the managed Docker containers (`docker_container`) a state
+/// of format version 4 holds, in any module: each instance's `id`
+/// attribute. Data sources and other resources do not count. Nothing else
+/// of the state is kept: it holds sensitive values.
+pub fn held_containers(state: &str) -> anyhow::Result<BTreeSet<String>> {
+    let state: Value =
+        serde_json::from_str(state).map_err(|_| anyhow!("the state file holds no JSON"))?;
+    anyhow::ensure!(
+        state["version"] == 4,
+        "the state file is not of format version 4"
+    );
+    let resources = state["resources"].as_array().into_iter().flatten();
+    Ok(resources
+        .filter(|r| r["mode"] == "managed" && r["type"] == "docker_container")
+        .flat_map(|r| r["instances"].as_array().into_iter().flatten())
+        .filter_map(|i| i["attributes"]["id"].as_str().map(str::to_owned))
+        .collect())
 }
 
 fn json(map: &BTreeMap<String, String>) -> String {
@@ -132,6 +193,37 @@ impl IacRunner for Tofu {
 
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
         self.run(request, "destroy").await.map(|(_, output)| output)
+    }
+
+    /// Reads the state file Sandcastle keeps for the staging (none: nothing
+    /// is held), never running the binary; the import commands set the
+    /// apply's cache, which exists before they run.
+    async fn outside(
+        &self,
+        request: &ApplyRequest,
+        labelled: &[Labelled],
+    ) -> anyhow::Result<Vec<Outside>> {
+        let file = self.state_file(&request.inputs.name);
+        let held = match std::fs::read_to_string(&file) {
+            Ok(text) => {
+                held_containers(&text).with_context(|| format!("reading {}", file.display()))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", file.display())),
+        };
+        let outside: Vec<_> = labelled
+            .iter()
+            .filter(|c| !held.contains(&c.id))
+            .map(|c| Outside {
+                name: c.name.clone(),
+                id: c.id.clone(),
+                import: self.import_command(request, &c.id),
+            })
+            .collect();
+        if !outside.is_empty() {
+            std::fs::create_dir_all(self.cache(request))?;
+        }
+        Ok(outside)
     }
 
     /// `state list` prints one resource address per line; it reads the
@@ -255,6 +347,7 @@ mod tests {
     use std::{path::Path, sync::Mutex};
 
     use sandcastle_core::{process::Output, providers::StackInputs};
+    use serde_json::json;
 
     use super::*;
 
@@ -577,6 +670,135 @@ mod tests {
             e.downcast_ref::<ToolFailed>().unwrap().message,
             "terraform destroy failed"
         );
+    }
+
+    /// A state of format version 4 as OpenTofu writes it: the notice's
+    /// container in a child module, a data source and an image carrying
+    /// the stray's id, and a root container.
+    fn state(stray: &str) -> String {
+        json!({
+            "version": 4,
+            "terraform_version": "1.13.11",
+            "serial": 7,
+            "lineage": "0d9c3f0e-0000-4000-8000-000000000000",
+            "outputs": {"sandcastle": {"value": {"urls": {}}, "type": "dynamic", "sensitive": true}},
+            "resources": [
+                {"module": "module.notice", "mode": "managed", "type": "docker_container", "name": "notice",
+                 "provider": "provider[\"registry.opentofu.org/kreuzwerker/docker\"]",
+                 "instances": [{"schema_version": 2, "attributes": {"id": "a".repeat(64), "name": "sandcastle_epic-a_demo_notice"}, "sensitive_attributes": []}]},
+                {"mode": "data", "type": "docker_container", "name": "seen",
+                 "provider": "provider[\"registry.opentofu.org/kreuzwerker/docker\"]",
+                 "instances": [{"schema_version": 0, "attributes": {"id": stray, "name": "x"}}]},
+                {"mode": "managed", "type": "docker_image", "name": "web",
+                 "provider": "provider[\"registry.opentofu.org/kreuzwerker/docker\"]",
+                 "instances": [{"schema_version": 0, "attributes": {"id": stray}}]},
+                {"mode": "managed", "type": "docker_container", "name": "web",
+                 "provider": "provider[\"registry.opentofu.org/kreuzwerker/docker\"]",
+                 "instances": [{"index_key": 0, "schema_version": 2, "attributes": {"id": "b".repeat(64), "name": "sandcastle_epic-a_demo_web"}}]}
+            ]
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn the_state_holds_its_managed_containers_in_any_module_and_nothing_else_with_their_ids() {
+        let stray = "c".repeat(64);
+        let held = held_containers(&state(&stray)).unwrap();
+        assert_eq!(held, BTreeSet::from(["a".repeat(64), "b".repeat(64)]));
+        assert!(held_containers(r#"{"version": 3, "resources": []}"#).is_err());
+        assert!(held_containers("not json").is_err());
+    }
+
+    fn labelled(name: &str, id: &str) -> Labelled {
+        Labelled {
+            name: name.into(),
+            id: id.into(),
+        }
+    }
+
+    /// The containers outside the state come from its file alone: no `init`,
+    /// no `apply`, no command at all; a renamed container is held by its
+    /// id, and one with a held container's name but another id is not.
+    #[tokio::test]
+    async fn a_container_outside_the_state_is_found_with_no_command_run() {
+        let launcher = Arc::new(Recorder::default());
+        let data = tempfile::tempdir().unwrap();
+        let tofu = tofu(launcher.clone(), data.path());
+        let stray = "c".repeat(64);
+        let found = [
+            labelled("renamed", &"a".repeat(64)),
+            labelled("sandcastle_epic-a_demo_web", &"d".repeat(64)),
+            labelled("stray", &stray),
+        ];
+        // no state file: every one is outside
+        let outside = tofu.outside(&request(), &found).await.unwrap();
+        assert_eq!(outside.len(), 3);
+        std::fs::create_dir_all(&tofu.state_dir).unwrap();
+        std::fs::write(tofu.state_dir.join("demo.tfstate"), state(&stray)).unwrap();
+        let outside = tofu.outside(&request(), &found).await.unwrap();
+        let named: Vec<_> = outside.iter().map(|o| (&*o.name, &*o.id)).collect();
+        assert_eq!(
+            named,
+            [
+                ("sandcastle_epic-a_demo_web", "d".repeat(64).as_str()),
+                ("stray", stray.as_str())
+            ]
+        );
+        assert_eq!(outside[1].import, tofu.import_command(&request(), &stray));
+        assert!(launcher.0.lock().unwrap().is_empty());
+        assert!(tofu.plugin_cache.is_dir());
+    }
+
+    /// With a config whose `env` holds a variable the stack requires, the
+    /// printed command, split as a POSIX shell splits it, sets the apply's
+    /// environment and runs `init` and `import` of the apply's executable
+    /// with its directory, state and inputs, the placeholder and the id.
+    #[tokio::test]
+    async fn the_import_command_splits_into_the_apply_s_environment_directory_state_and_inputs() {
+        let launcher = Arc::new(Recorder::default());
+        let data = tempfile::tempdir().unwrap();
+        let tofu = tofu(launcher.clone(), data.path());
+        let mut request = request();
+        request.dir = "/work/demo/2/a b/stack/it's".into();
+        request
+            .env
+            .insert("TF_VAR_greeting".into(), "hello $USER; `x` \"y\"".into());
+        tofu.apply(&request).await.unwrap();
+        let apply = launcher.0.lock().unwrap()[1].clone();
+        let id = "c".repeat(64);
+        let words = shlex::split(&tofu.import_command(&request, &id)).unwrap();
+        let parts: Vec<&[String]> = words.split(|w| w == "&&").collect();
+        assert_eq!(parts.len(), 2, "{words:?}");
+        let split = |part: &[String]| {
+            let at = part.iter().position(|w| !w.contains('=')).unwrap();
+            let env: BTreeMap<String, String> = part[..at]
+                .iter()
+                .map(|a| a.split_once('=').unwrap())
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect();
+            (env, part[at].clone(), part[at + 1..].to_vec())
+        };
+        let (env, program, init) = split(parts[0]);
+        assert_eq!(env, apply.env);
+        assert_eq!(program, request.binary);
+        assert_eq!(init[..2], [&apply.args[0], "init"]);
+        let (env, program, import) = split(parts[1]);
+        assert_eq!(env, apply.env);
+        assert_eq!(program, request.binary);
+        assert_eq!(import[..2], [&apply.args[0], "import"]);
+        let state = apply
+            .args
+            .iter()
+            .find(|a| a.starts_with("-state="))
+            .unwrap();
+        assert!(import.contains(state));
+        let vars = |args: &[String]| -> Vec<String> {
+            let at = args.iter().position(|a| a == "-var").unwrap();
+            args[at..at + 8].to_vec()
+        };
+        assert_eq!(vars(&import), vars(&apply.args));
+        assert_eq!(import[import.len() - 2..], [ADDRESS, id.as_str()]);
+        assert_eq!(words.iter().filter(|w| w.contains(ADDRESS)).count(), 1);
     }
 
     /// A malformed field of a sensitive output: the error names the field

@@ -26,13 +26,13 @@ use sandcastle_core::{
     config::{Config, Output, Settings},
     faults::Faults,
     ops::{Converge, Ops},
-    process::ToolFailed,
+    process::{Cmd, ToolFailed},
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Collected, Documents, Executor, GitHub,
-        IacRunner, Image, Images, JobRun, Jobs, Logged, Probe, ProbeResponse, Prober, Recorder,
-        Registry, Remnants, Scan, StackOutput, StateBackend, StateLock, Took,
+        IacRunner, Image, Images, JobRun, Jobs, Labelled, Logged, Probe, ProbeResponse, Prober,
+        Recorder, Registry, Remnants, Scan, StackOutput, StateBackend, StateLock, Took,
     },
-    staging::{Component, ResultBlock, Status},
+    staging::{Component, Outside, ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
     trust::{self, Trust},
 };
@@ -1949,6 +1949,9 @@ impl Registry for FakeRegistry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Container {
     pub name: String,
+    /// Its full id, 64 lowercase hex, as `docker inspect` gives it: a new
+    /// one for every container created.
+    pub id: String,
     /// Its labels `sandcastle` and `sandcastle-instance`.
     pub staging: String,
     pub instance: String,
@@ -1968,6 +1971,7 @@ pub struct Container {
 pub struct FakeDocker {
     pub containers: Mutex<Vec<Container>>,
     ports: Mutex<u16>,
+    created: Mutex<u64>,
     /// Service → a SHA its containers show instead of their own.
     pub shows: Mutex<BTreeMap<String, String>>,
     /// The daemon does not answer: listing its containers fails.
@@ -1983,6 +1987,13 @@ pub struct FakeDocker {
 }
 
 impl FakeDocker {
+    /// A new container id.
+    fn new_id(&self) -> String {
+        let mut created = self.created.lock().unwrap();
+        *created += 1;
+        format!("{:016x}", 0x5ca1_ab1e_0000_0000 + *created).repeat(4)
+    }
+
     /// Loads an image under its ID.
     pub fn load(&self, id: &str, greeting: &str) {
         let mut images = self.images.lock().unwrap();
@@ -2070,10 +2081,12 @@ impl FakeDocker {
         let mut ports = self.ports.lock().unwrap();
         let port = 49153 + *ports;
         *ports += 1;
+        let id = self.new_id();
         let mut containers = self.containers.lock().unwrap();
         containers.retain(|c| c.name != name);
         containers.push(Container {
             name: name.into(),
+            id,
             staging: staging.into(),
             instance: instance.into(),
             service: service.into(),
@@ -2086,10 +2099,12 @@ impl FakeDocker {
 
     /// Creates a container stopped, labelled for a staging and an instance.
     pub fn create(&self, name: &str, staging: &str, instance: &str) {
+        let id = self.new_id();
         let mut containers = self.containers.lock().unwrap();
         containers.retain(|c| c.name != name);
         containers.push(Container {
             name: name.into(),
+            id,
             staging: staging.into(),
             instance: instance.into(),
             service: "job".into(),
@@ -2105,6 +2120,43 @@ impl FakeDocker {
 
     pub fn remove(&self, name: &str) {
         self.containers.lock().unwrap().retain(|c| c.name != name);
+    }
+
+    /// `docker rm -f <id>`.
+    pub fn remove_id(&self, id: &str) {
+        self.containers.lock().unwrap().retain(|c| c.id != id);
+    }
+
+    /// `docker rename`: the container keeps its id.
+    pub fn rename(&self, name: &str, to: &str) {
+        let mut containers = self.containers.lock().unwrap();
+        let c = containers.iter_mut().find(|c| c.name == name).unwrap();
+        c.name = to.into();
+    }
+
+    /// The id of the container `name`.
+    pub fn id_of(&self, name: &str) -> String {
+        let containers = self.containers.lock().unwrap();
+        containers
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap()
+            .id
+            .clone()
+    }
+
+    /// `docker ps -a --no-trunc` filtered on both labels: each container's
+    /// full id and name.
+    pub fn listed(&self, staging: &str, instance: &str) -> Vec<Labelled> {
+        let containers = self.containers.lock().unwrap();
+        containers
+            .iter()
+            .filter(|c| c.staging == staging && c.instance == instance)
+            .map(|c| Labelled {
+                name: c.name.clone(),
+                id: c.id.clone(),
+            })
+            .collect()
     }
 
     /// `docker ps -a` filtered on both labels: the containers' names.
@@ -2162,8 +2214,12 @@ pub struct Applied {
 /// from the staging name and the instance (`TF_VAR_instance` of its env),
 /// then creates each job of `jobs` as a stopped labelled container named the
 /// same way and declares it in `migrate`, and records each in
-/// `<state>/<name>.tfstate` (one address per line); destroy removes the
-/// containers its state holds and empties it. Each prints a line per
+/// `<state>/<name>.tfstate`, a state of format version 4 as OpenTofu writes
+/// it (each `docker_container` resource with its container's id); a
+/// container its state holds is replaced, the old one removed by its id;
+/// destroy removes the containers its state holds, by id, and empties it.
+/// With `unrecorded` the next apply stops running after it created its
+/// first container and before its state holds it. Each prints a line per
 /// resource. With `fail` the apply stops after its first container, failing
 /// with that line. With `leave` destroy leaves that address in the state;
 /// with `destroy_fails` destroy removes everything and still fails. With
@@ -2208,6 +2264,7 @@ pub struct FakeIac {
     generations: Mutex<u64>,
     pub relock: Mutex<bool>,
     pub invoked: Mutex<Vec<String>>,
+    pub unrecorded: Mutex<bool>,
 }
 
 /// The bytes of a fake `tofu` executable that reports `version`; `build`
@@ -2298,10 +2355,80 @@ impl FakeIac {
         self.state_dir.join(format!("{name}.tfstate"))
     }
 
-    fn write_state(&self, name: &str, addresses: &[String]) -> anyhow::Result<()> {
+    /// Writes the state of `name`: each resource by its address, with the
+    /// id of its one instance.
+    pub fn write_state(&self, name: &str, resources: &[(String, String)]) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.state_dir)?;
-        let text: String = addresses.iter().map(|a| format!("{a}\n")).collect();
-        Ok(std::fs::write(self.file(name), text)?)
+        let resources: Vec<Value> = resources
+            .iter()
+            .map(|(address, id)| {
+                let mut parts: Vec<&str> = address.split('.').collect();
+                let (name, kind) = (parts.pop().unwrap(), parts.pop().unwrap());
+                let mode = match parts.last() {
+                    Some(&"data") => {
+                        parts.pop();
+                        "data"
+                    }
+                    _ => "managed",
+                };
+                let mut resource = json!({
+                    "mode": mode,
+                    "type": kind,
+                    "name": name,
+                    "provider": "provider[\"registry.opentofu.org/kreuzwerker/docker\"]",
+                    "instances": [{"schema_version": 2, "attributes": {"id": id}, "sensitive_attributes": []}],
+                });
+                if !parts.is_empty() {
+                    resource["module"] = json!(parts.join("."));
+                }
+                resource
+            })
+            .collect();
+        let state = json!({
+            "version": 4,
+            "terraform_version": "1.13.11",
+            "serial": 1,
+            "lineage": "5ca1ab1e-0000-4000-8000-000000000000",
+            "outputs": {},
+            "resources": resources,
+        });
+        Ok(std::fs::write(self.file(name), state.to_string())?)
+    }
+
+    /// The resources the state of `name` holds: each address, with the id of
+    /// its instance.
+    pub fn resources(&self, name: &str) -> anyhow::Result<Vec<(String, String)>> {
+        let text = match std::fs::read_to_string(self.file(name)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let state: Value = serde_json::from_str(&text)?;
+        let resources = state["resources"].as_array().cloned().unwrap_or_default();
+        Ok(resources
+            .iter()
+            .map(|r| {
+                let mut address = Vec::new();
+                if let Some(module) = r["module"].as_str() {
+                    address.push(module.to_owned());
+                }
+                if r["mode"] == "data" {
+                    address.push("data".into());
+                }
+                address.push(r["type"].as_str().unwrap().into());
+                address.push(r["name"].as_str().unwrap().into());
+                let id = r["instances"][0]["attributes"]["id"].as_str();
+                (address.join("."), id.unwrap_or_default().to_owned())
+            })
+            .collect())
+    }
+
+    /// Takes the resource `address` out of the state of `name`, as `state
+    /// rm` does: what it manages stays.
+    pub fn state_rm(&self, name: &str, address: &str) {
+        let mut resources = self.resources(name).unwrap();
+        resources.retain(|(a, _)| a != address);
+        self.write_state(name, &resources).unwrap();
     }
 
     fn container(request: &ApplyRequest, svc: &str) -> String {
@@ -2452,13 +2579,9 @@ impl FakeIac {
             })
     }
 
-    /// The addresses the state of `name` holds, one per line of its file.
+    /// The addresses the state of `name` holds.
     pub fn addresses(&self, name: &str) -> anyhow::Result<Vec<String>> {
-        match std::fs::read_to_string(self.file(name)) {
-            Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(self.resources(name)?.into_iter().map(|(a, _)| a).collect())
     }
 
     /// Writes the record of `name` for `holder` at the next generation,
@@ -2497,20 +2620,34 @@ impl FakeIac {
         self.clock.advance(Duration::from_secs(7));
         let inputs = &request.inputs;
         let instance = &request.env["TF_VAR_instance"];
-        let mut state = self.addresses(&inputs.name)?;
+        let mut state = self.resources(&inputs.name)?;
         let mut output = StackOutput::default();
         let mut log = String::from("Initializing provider plugins...\n");
-        let mut add = |state: &mut Vec<String>, address: String| -> anyhow::Result<()> {
+        let mut add = |state: &mut Vec<(String, String)>,
+                       address: String,
+                       id: String|
+         -> anyhow::Result<()> {
             log.push_str(&format!("{address}: Creation complete\n"));
-            if !state.contains(&address) {
-                state.push(address);
-            }
+            state.retain(|(a, _)| *a != address);
+            state.push((address, id));
             self.write_state(&inputs.name, state)
+        };
+        let held = |state: &[(String, String)], address: &str| {
+            state
+                .iter()
+                .find(|(a, _)| a == address)
+                .map(|(_, id)| id.clone())
         };
         for (svc, sha) in &inputs.refs {
             let container = Self::container(request, svc);
             let address = format!("docker_container.{svc}");
-            if !state.contains(&address) && self.docker.has(&container, &inputs.name, instance) {
+            // the container the state holds is replaced: removed by its id
+            if let Some(id) = held(&state, &address) {
+                self.docker.remove_id(&id);
+            }
+            if held(&state, &address).is_none()
+                && self.docker.has(&container, &inputs.name, instance)
+            {
                 log.push_str(&format!(
                     "Error: Unable to create container: Error response from daemon: Conflict. The container name \"/{container}\" is already in use\n"
                 ));
@@ -2543,7 +2680,12 @@ impl FakeIac {
                     log,
                 ));
             };
-            add(&mut state, address)?;
+            if std::mem::take(&mut *self.unrecorded.lock().unwrap()) {
+                // created, not yet in the state: an execution killed now
+                // (`mid-apply`) leaves it outside
+                tokio::task::yield_now().await;
+            }
+            add(&mut state, address, self.docker.id_of(&container))?;
             // The apply runs on: an execution killed now is killed mid-apply.
             tokio::task::yield_now().await;
             if let Some(message) = self.fail.lock().unwrap().clone() {
@@ -2563,8 +2705,12 @@ impl FakeIac {
         }
         for job in self.jobs.lock().unwrap().clone() {
             let container = Self::container(request, &job);
+            let address = format!("docker_container.{job}");
+            if let Some(id) = held(&state, &address) {
+                self.docker.remove_id(&id);
+            }
             self.docker.create(&container, &inputs.name, instance);
-            add(&mut state, format!("docker_container.{job}"))?;
+            add(&mut state, address, self.docker.id_of(&container))?;
             output.migrate.push(container);
         }
         log.push_str("Apply complete!\n");
@@ -2588,13 +2734,19 @@ impl FakeIac {
         // The destroy runs on: an execution killed now is killed mid-destroy.
         tokio::task::yield_now().await;
         let mut log = String::new();
-        for address in self.addresses(&request.inputs.name)? {
-            if let Some(svc) = address.strip_prefix("docker_container.") {
-                self.docker.remove(&Self::container(request, svc));
+        for (address, id) in self.resources(&request.inputs.name)? {
+            if address.contains("docker_container.") {
+                self.docker.remove_id(&id);
                 log.push_str(&format!("{address}: Destruction complete\n"));
             }
         }
-        let left: Vec<String> = self.leave.lock().unwrap().iter().cloned().collect();
+        let left: Vec<(String, String)> = self
+            .leave
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|a| (a.clone(), "data".into()))
+            .collect();
         self.write_state(&request.inputs.name, &left)?;
         if let Some(message) = self.destroy_fails.lock().unwrap().clone() {
             log.push_str(&format!("{message}\n"));
@@ -2635,6 +2787,20 @@ impl StateBackend for FakeIac {
     }
 }
 
+/// A launcher that runs nothing: a run is an error.
+struct NoRuns;
+
+#[async_trait]
+impl sandcastle_core::process::Launcher for NoRuns {
+    async fn run(&self, cmd: &Cmd) -> anyhow::Result<sandcastle_core::process::Output> {
+        anyhow::bail!("no command runs here: {cmd:?}")
+    }
+
+    async fn spawn(&self, cmd: &Cmd, _: &Path) -> anyhow::Result<String> {
+        anyhow::bail!("no command runs here: {cmd:?}")
+    }
+}
+
 /// The IaC runner as one execution runs it.
 pub struct IacAs {
     pub iac: Arc<FakeIac>,
@@ -2655,6 +2821,22 @@ impl IacRunner for IacAs {
             self.iac.invoke(binary)?;
         }
         self.iac.addresses(name)
+    }
+
+    /// The product's own reader of the state file and maker of import
+    /// commands (`sandcastle-iac`), on the double's state: it runs no
+    /// command.
+    async fn outside(
+        &self,
+        request: &ApplyRequest,
+        labelled: &[Labelled],
+    ) -> anyhow::Result<Vec<Outside>> {
+        let tofu = sandcastle_iac::Tofu {
+            launcher: Arc::new(NoRuns),
+            state_dir: self.iac.state_dir.clone(),
+            plugin_cache: self.iac.state_dir.with_file_name("plugins"),
+        };
+        tofu.outside(request, labelled).await
     }
 
     async fn version(&self, binary: &str) -> anyhow::Result<String> {
@@ -2729,12 +2911,12 @@ pub struct FakeRemnants {
 
 #[async_trait]
 impl Remnants for FakeRemnants {
-    async fn containers(&self, name: &str) -> anyhow::Result<Vec<String>> {
+    async fn containers(&self, name: &str) -> anyhow::Result<Vec<Labelled>> {
         anyhow::ensure!(
             !*self.docker.down.lock().unwrap(),
             "docker ps failed: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
         );
-        Ok(self.docker.labelled(name, &self.instance))
+        Ok(self.docker.listed(name, &self.instance))
     }
 }
 
@@ -2997,6 +3179,7 @@ impl Harness {
             generations: Default::default(),
             relock: Default::default(),
             invoked: Default::default(),
+            unrecorded: Default::default(),
         });
         let ops = Ops::new(
             settings.clone(),

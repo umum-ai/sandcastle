@@ -1298,3 +1298,46 @@ async fn a_destroy_that_meets_a_foreign_lock_shows_in_status_wait_and_list() {
     assert_eq!(list, s.get("/stagings").await);
     assert_eq!(list["stagings"][0]["attention"], status["attention"]);
 }
+
+/// A container outside the staging's state: `status`, `wait` and `list`
+/// show `needs_attention` with the `outside_state` block as REST answers
+/// it, and `wait` exits 1.
+#[tokio::test]
+async fn a_container_outside_the_state_shows_in_status_wait_and_list() {
+    let s = Stand::new().await;
+    s.login().await;
+    s.cli(&["create", "demo"]).await.yaml();
+    s.h.run("demo", 1).await;
+    s.h.iac.state_rm("demo", "docker_container.web");
+    assert_eq!(
+        s.cli(&["create", "demo", "web=feature"]).await.yaml()["seq"],
+        2
+    );
+    s.h.run("demo", 2).await;
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(status, s.get("/stagings/demo").await);
+    assert_eq!(status["status"], "needs_attention");
+    let attention = &status["attention"];
+    assert_eq!(attention["cause"], "outside_state");
+    let id = s.h.docker.id_of("sandcastle_test_demo_web");
+    assert_eq!(
+        (
+            &attention["resources"][0]["name"],
+            &attention["resources"][0]["id"]
+        ),
+        (&json!("sandcastle_test_demo_web"), &json!(id))
+    );
+    assert!(
+        attention["resources"][0]["import"]
+            .as_str()
+            .unwrap()
+            .contains("'<address>'")
+    );
+    assert!(attention["message"].as_str().unwrap().contains("<address>"));
+    let wait = s.cli(&["wait", "demo"]).await;
+    assert_eq!(wait.code, 1, "{wait:?}");
+    assert_eq!(serde_yaml::from_str::<Value>(&wait.stdout).unwrap(), status);
+    let list = s.cli(&["list"]).await.yaml();
+    assert_eq!(list, s.get("/stagings").await);
+    assert_eq!(list["stagings"][0]["attention"], status["attention"]);
+}

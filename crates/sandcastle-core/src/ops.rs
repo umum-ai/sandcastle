@@ -33,9 +33,9 @@ use crate::{
     reclaim,
     staging::{
         Approval, Approved, Attention, BuildRef, Cause, Component, DestroyHandle, Handle, HeldLock,
-        ImageBuild, JOURNALS, Journal, Lease, Live, Lock, MAX_WAIT_SECONDS, Op, Pending, Pinned,
-        RESULT_VERSION, ResultBlock, StackPin, StagingError, Status, Unlock, Unlocked, Untrusted,
-        journal_key, rfc3339, valid_name,
+        ImageBuild, JOURNALS, Journal, Lease, Live, Lock, MAX_WAIT_SECONDS, Op, Outside, Pending,
+        Pinned, RESULT_VERSION, ResultBlock, StackPin, StagingError, Status, Unlock, Unlocked,
+        Untrusted, journal_key, rfc3339, valid_name,
     },
     store::{Store, StoreError},
     sweep::{self, Held, Take},
@@ -164,12 +164,23 @@ impl Journal {
     /// waits on a human: an approver must act.
     fn needs_approver(&self, actor: &str) -> OpError {
         let name = &self.result.name;
-        let what = match &self.foreign {
-            Some(lock) => format!(
-                "its IaC state is locked by {} (lock {}): an approver runs `unlock {name} {}` once that holder is done, or removes the lock and sends an update or a destroy",
-                lock.holder, lock.id, lock.id
+        // Decided from the journal alone: what the seq stopped on, as
+        // recorded then, which may since have changed.
+        let outside = self.result.attention.as_ref().map(|a| &a.resources);
+        let what = match (&self.foreign, outside) {
+            (Some(lock), _) => format!(
+                "its seq stopped on the lock {} of {} on its IaC state, as recorded then: an approver runs `unlock {name} {}` once that holder is done, or sends an update or a destroy, which reads the lock again",
+                lock.id, lock.holder, lock.id
             ),
-            None => "an approver sends an update or a destroy".into(),
+            (None, Some(resources)) if !resources.is_empty() => format!(
+                "containers labelled with it are outside its IaC state ({}): each is imported (its `import` in attention) or removed, and an approver sends an update or a destroy, which checks again",
+                resources
+                    .iter()
+                    .map(|r| format!("{} {}", r.name, r.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            _ => "an approver sends an update or a destroy".into(),
         };
         err(
             "approver_required",
@@ -2073,8 +2084,16 @@ enum Stop {
     Store(StoreError),
     /// The stack content is untrusted: the seq waits for approval.
     Waiting(Waiting),
-    /// The state is locked by another writer: the seq needs attention.
-    Attention(Lock),
+    /// The seq needs attention: nothing was applied.
+    Attention(Why),
+}
+
+/// Why a seq needs attention.
+enum Why {
+    /// The state is locked by another writer.
+    Lock(Lock),
+    /// Containers labelled with the staging are outside its state.
+    Outside(Vec<Outside>),
 }
 
 impl From<StagingError> for Stop {
@@ -2175,15 +2194,15 @@ impl Converge {
                 Op::Up => run.up().await.map(|()| Status::Ready),
                 Op::Down => run.down().await.map(|()| Status::Destroyed),
             };
-            let (mut waiting, mut foreign) = (None, None);
+            let (mut waiting, mut why) = (None, None);
             let outcome = match outcome {
                 Ok(status) => Ok(status),
                 Err(Stop::Waiting(w)) => {
                     waiting = Some(w);
                     Ok(Status::AwaitingApproval)
                 }
-                Err(Stop::Attention(lock)) => {
-                    foreign = Some(lock);
+                Err(Stop::Attention(w)) => {
+                    why = Some(w);
                     Ok(Status::NeedsAttention)
                 }
                 Err(Stop::Failed(error)) => Err(error),
@@ -2196,12 +2215,21 @@ impl Converge {
             };
             fault!(self.faults, "before-terminal-write");
             let at = rfc3339(self.clock.now());
-            let attention = foreign.as_ref().map(|lock| Attention {
-                cause: Cause::Lock,
-                lock: Some(HeldLock {
-                    id: lock.id.clone(),
-                    holder: lock.holder.clone(),
-                }),
+            let foreign = match &why {
+                Some(Why::Lock(lock)) => Some(lock.clone()),
+                _ => None,
+            };
+            let attention = why.map(|w| match w {
+                Why::Lock(lock) => Attention {
+                    cause: Cause::Lock,
+                    lock: Some(HeldLock {
+                        id: lock.id,
+                        holder: lock.holder,
+                    }),
+                    resources: Vec::new(),
+                    message: None,
+                },
+                Why::Outside(resources) => Attention::outside(resources),
             });
             // Before the write: what it waits on precedes a restart.
             let what = match (&waiting, &attention) {
@@ -2218,7 +2246,7 @@ impl Converge {
                     j.result.approval = Some(w.approval.clone());
                     j.untrusted = w.untrusted.clone();
                 }
-                if foreign.is_some() {
+                if attention.is_some() {
                     j.result.attention = attention.clone();
                     j.foreign = foreign.clone();
                 }
@@ -2535,7 +2563,7 @@ impl Run<'_> {
         let lock = self.hold("apply").await?;
         let output = self.step("apply", None, self.apply(built, resolved)).await;
         self.unhold(&lock).await?;
-        let output = output?;
+        let output = output?.map_err(|outside| Stop::Attention(Why::Outside(outside)))?;
         self.check()?;
         for job in &output.migrate {
             self.step("migrate", Some(job), self.migrate(job)).await?;
@@ -3180,12 +3208,15 @@ impl Run<'_> {
     /// Applies a bundle and records its URLs, which stay when a later step
     /// fails: the bundle of what was `built` (written to the Store first), or
     /// with none the pending bundle a dead execution of this seq left, which
-    /// needs nothing from GitHub.
+    /// needs nothing from GitHub. Before it applies, the containers labelled
+    /// with the staging are checked against its state (PRD §10): with any
+    /// outside it, nothing is applied and they are returned, each with the
+    /// command that imports it as this apply would run.
     async fn apply(
         &self,
         built: Option<(Built, Closures)>,
         resolved: Resolved,
-    ) -> anyhow::Result<StackOutput> {
+    ) -> anyhow::Result<Result<StackOutput, Vec<Outside>>> {
         let (store, name) = (&*self.c.store, self.name());
         let (digest, bundle, replay) = match built {
             Some((built, files)) => {
@@ -3226,6 +3257,16 @@ impl Run<'_> {
             }
         };
         let request = self.request(&bundle, &resolved.path).await?;
+        // The request's directory, which the import commands name, stays
+        // under this run's work directory until a destroy removes the
+        // staging's.
+        let labelled = self.c.remnants.containers(name).await?;
+        if !labelled.is_empty() {
+            let outside = self.c.iac.outside(&request, &labelled).await?;
+            if !outside.is_empty() {
+                return Ok(Err(outside));
+            }
+        }
         self.event(What::ApplyBundle {
             bundle: digest.clone(),
             replay,
@@ -3268,7 +3309,7 @@ impl Run<'_> {
                 j.result.urls = output.urls.clone();
             }
         })?;
-        Ok(output)
+        Ok(Ok(output))
     }
 
     /// Takes the record of the staging's state lock for this execution,
@@ -3303,11 +3344,11 @@ impl Run<'_> {
                     }
                     continue;
                 }
-                return Err(Stop::Attention(Lock {
+                return Err(Stop::Attention(Why::Lock(Lock {
                     id: lock.id,
                     generation: lock.generation,
                     holder: lock.holder,
-                }));
+                })));
             }
             update(store, name, |j| j.locker = Some(me.into())).map_err(Stop::Store)?;
             if let Took::Mine(lock) = state.take(name, me).await.map_err(fail)? {
@@ -3539,7 +3580,11 @@ impl Run<'_> {
         if !containers.is_empty() {
             remains.push(format!(
                 "containers labelled sandcastle={name}: {}",
-                containers.join(", ")
+                containers
+                    .iter()
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
         // Both checks decide: an attempt that failed yet left nothing

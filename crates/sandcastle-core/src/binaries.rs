@@ -525,6 +525,13 @@ mod tests {
         async fn state(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Vec<String>> {
             unreachable!()
         }
+        async fn outside(
+            &self,
+            _: &ApplyRequest,
+            _: &[crate::providers::Labelled],
+        ) -> anyhow::Result<Vec<crate::staging::Outside>> {
+            unreachable!()
+        }
         async fn version(&self, _: &str) -> anyhow::Result<String> {
             unreachable!()
         }

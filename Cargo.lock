@@ -1947,6 +1947,7 @@ dependencies = [
  "async-trait",
  "sandcastle-core",
  "serde_json",
+ "shlex",
  "tempfile",
  "tokio",
 ]
@@ -1987,6 +1988,7 @@ dependencies = [
  "jsonwebtoken",
  "rmcp",
  "sandcastle-core",
+ "sandcastle-iac",
  "sandcastle-local",
  "schemars",
  "serde",
