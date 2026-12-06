@@ -18,9 +18,13 @@ session needs.
 - A double does what the documentation of the real tool says, and nothing it
   does not.
 - No test's result depends on what an earlier run, a cache or another commit
-  left in `target/` (complete, partial or stale) (decision 13).
-- What only the assembled product shows is walked on the stand (`stack-up`),
-  never in `ci`.
+  left in `target/` (complete, partial or stale).
+- What only the assembled product shows is an end-to-end test that runs on
+  the stand (`stack-up`), never in `ci`.
+- QA reports what a milestone built, on the stand; it is no regression run.
+  What earlier milestones built is held by `ci`, and is not walked again.
+- GitHub's `ci` runs the same gate and is no second one: a run red there
+  where `./scripts/ci.sh` is green is an anomaly to repair.
 - A test of recovery stops an execution at a named fault-injection point and
   starts the next one itself. The points exist only in test builds; the
   binary `stack-up` builds has none.
@@ -38,7 +42,10 @@ session needs.
   Docker and those tools are all a machine needs.
 - `ci` (`./scripts/ci.sh`) is clean: `cargo fmt --check`, clippy with
   `-D warnings`, the tests. Its own result is the gate, not raw `cargo test`
-  or `cargo clippy`.
+  or `cargo clippy`: a change is checked by running the script itself.
+- A warning of a linter is fixed in the code, never silenced: an `allow`
+  stays only where no code could satisfy the lint, with its reason
+  (decision 14).
 - While you work, the tests run as `mise run test:unit -- <filter>` and
   `mise run test:acceptance -- <filter>`: they build what the gate builds.
   Any other selection (`cargo test -p`, other features, another profile) is
