@@ -138,14 +138,15 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     `Executor::launched` tells an execution, a lost launch and one never
     begun; a lost start counts as a dead one and is logged `lost_start`;
     a launcher dead before the mark gets the same start again, uncounted.
-    `FakeExecutor` keeps the mark, the child and the id record apart.
+    `FakeExecutor` keeps the mark, the child and the id record apart — passed
+    QA (12/12; the window itself held by tests only), issue #75.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog and budgets go
   unexercised, and a failing test binary hides the ones after it); the
-  architect runs it at merge (after 29: 641 tests, 97 s, green;
+  architect runs it at merge (after 30: 647 tests, 115 s, green;
   budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
@@ -176,13 +177,16 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of [REST's one table](rest.md#errors). A refusal carries no request
-  id. No surface takes a basis yet (31).
+  id. No surface takes a basis yet: comments get one in 31, MCP, REST and the
+  CLI in 32. No `#<PR>` ref resolves yet (32), and GitHub is only read
+  (contents, users, the OAuth flow): nothing is written to it before 31.
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
-- A start lost with its launcher (30) counts, from the executor's mark on:
+- A start lost with its launcher (30), agents' choice open to the owner,
+  counts from the executor's mark on:
   a launcher killed between the mark and the spawn costs its seq a start
   that never ran. The double-crash window cannot be reached on the
   stand (no fault points); `recovery.rs` and `LocalExecutor`'s unit tests
@@ -205,9 +209,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   stand only its fake GitHub can change what the stack is
   (`SANDCASTLE_STACK_CHANGE`). No revocation of trust, and a trust record
   is never removed. `diff_url` links the component's content at its
-  commit, not a diff against approved content (31). Approvals only over
-  REST and the CLI (by comment: 31). The trust records share the Store with
-  everything else; the app-only trust area is 33.
+  commit, not a diff against approved content (33). Approvals only over
+  REST and the CLI (by comment: 33). The trust records share the Store with
+  everything else; the app-only trust area is 36.
 - Trust (20), agents' choices, confirmed by the owner (2026-12-06): the component's digest is
   SHA-256 over JSON of its role and its files' paths (relative to the
   entry directory) and contents, not their exec bits; the approval id is
@@ -320,7 +324,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   The CLI's `https` to an instance is unexercised (tests and the stand use
   plain `http` on loopback). When GitHub fails during the browser login,
   `login` fails as it should but the browser's loopback page gets an empty
-  answer: fix with GitHub (31). Agents' choices, open to the
+  answer: fix with real GitHub (34). Agents' choices, open to the
   owner: loopback is
   an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
   the CLI uses no proxy; a stored token with a refresh token is renewed 60 s
@@ -482,7 +486,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   already there on a used one).
 - The config (25), seen by QA: approving the current id again, or an empty
   id, answers with a confusing message: repair with approvals by comment
-  (31). Neither config history, rollback, a diff against the current config
+  (33). Neither config history, rollback, a diff against the current config
   nor a revocation of an approval exists.
 - Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
@@ -493,18 +497,25 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06 (after 30): about five milestones (31 to 35), more
-if some split.
+Forecast on 2026-12-06 (after 30): about eight milestones (31 to 38), more
+if some split. The GitHub App is cut in four.
 
-31. GitHub App: comments (approvals by comment too), mirroring, basis
-    resolution, refusals, the watermark, webhook redelivery; diff links
-    against approved content; real GitHub over TLS; the login page on a
-    GitHub failure; a pending config announced and approved by comment.
-32. MCP skills extension and the two skills.
-33. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
+31. Commands by comment on an issue of the stand's fake GitHub: `create`,
+    `destroy`, `status`, `list`; the issue as basis (name, binding); one reply
+    edited in place; signed webhooks, write access, bots and edits ignored.
+32. `#<PR>` refs and basis resolution (linked PRs, same-named branches),
+    fork PRs refused, a basis on MCP, REST and the CLI, mirroring to the
+    basis, `down` for a closed basis.
+33. `approve`, `approve-config` and `unlock` by comment, a pending config
+    announced by comment, diff links against approved content.
+34. The watermark against redelivered old commands, redelivery of failed
+    deliveries by the reconciler, real GitHub over TLS (App JWT, installation
+    tokens), the login page on a GitHub failure.
+35. MCP skills extension and the two skills.
+36. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
     `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
     remote build ending after its staging's removal must leave nothing
     behind.
-34. Long-lived infrastructure roots (§14).
-35. Release pipeline, documentation complete, the first `v*` release and
+37. Long-lived infrastructure roots (§14).
+38. Release pipeline, documentation complete, the first `v*` release and
     scenario 6. Open: the owner's go-ahead for the tag.
