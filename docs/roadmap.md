@@ -29,6 +29,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - [10: every note forecasts the milestones remaining](agents/decisions.md#L31)
 - [11: no single-token revocation or scopes; `allow` checked on every call](agents/decisions.md#L33)
 - [12: trust choices of 20 confirmed; the architect decides what is open](agents/decisions.md#L37)
+- [13: GitHub's CI failing where local runs pass is to be fixed](agents/decisions.md#L41)
 
 ## Done
 
@@ -68,19 +69,19 @@ numbers: a line of this roadmap that a decision bounds names its number.
 
 ## What still holds
 
-- Only `root`. The full CI is `./scripts/ci.sh` (703 tests, 22 s of tests, green after 33; budget 300 s); build loops tend to run raw Cargo instead: every task says so.
-- A cold build needs a C toolchain (AWS-LC); cold CI on a fresh GitHub runner is unverified.
-- The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until 38.
+- Only `root`. The full CI is `./scripts/ci.sh` (703 tests, 22 s of tests; budget 300 s); build loops tend to run raw Cargo instead: every task says so.
+- GitHub's `ci` (decision 13) was red on 2026-12-06 on every run where `Swatinem/rust-cache` restores `target/`: four stand tests read fake trees an earlier run left half there (`Fake::tree` in `target/tmp`); a cold runner is green (C toolchain included). Repair in 34; from then a milestone passes only with GitHub's `ci` of its commit green, cache restored.
+- The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until 39.
 - QA's headless Chromium often cannot start (host libraries): pages are checked over HTTP, their look unseen.
 - The stand runs `SANDCASTLE_TTL=2m`, expiry pass 30 s, 3 stagings; the TTL runs during approval waits; a task that needs QA to see expiry says so.
 - Published ports are reached as `host.docker.internal` (`SANDCASTLE_PUBLISH_HOST`).
 - Errors: an MCP code prefix, REST `{code, message}` per [REST's table](rest.md#errors); a refusal carries no request id.
-- A basis comes only from a comment on an issue; on PRs: 34; over MCP, REST and the CLI: 35. The stack follows its default branch whatever the basis; no surface names its ref.
-- Only `serve` publishes replies (one `serve` per Store); `reconcile` publishing, a claim across processes, redelivery of a delivery answered `github_unavailable`: 38.
+- A basis comes only from a comment on an issue; on PRs: 35; over MCP, REST and the CLI: 36. The stack follows its default branch whatever the basis; no surface names its ref.
+- Only `serve` publishes replies (one `serve` per Store); `reconcile` publishing, a claim across processes, redelivery of a delivery answered `github_unavailable`: 39.
 - One live `serve` per Store and data directory is assumed until leases cover receipts and the signing key.
 - A start lost with its launcher counts from the executor's mark; that window is held by tests only.
 - A local build dies with its execution; recovery rebuilds it.
-- Trust: no revocation, records never removed, sharing the Store (app-only area: 40); `diff_url` shows content, not a diff (37); approvals only over REST and the CLI (by comment: 37).
+- Trust: no revocation, records never removed, sharing the Store (app-only area: 41); `diff_url` shows content, not a diff (38); approvals only over REST and the CLI (by comment: 38).
 - `validate` checks nothing that needs the network (remote modules' contents, provider locks).
 - The choices of 20 confirmed by decision 12 are those [trust.md](trust.md) describes; the agents' choices of 21–33, reported in their issues and described in the system documents, stand until the owner corrects them.
 - `docs/system/overview.md` is in every prompt: keep it short (what Sandcastle is, the glossary); stand fixtures differ by a file, not a copied tree.
@@ -88,8 +89,8 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - Accepted leaks of removal: Store tombstones, sweep records of hand-moved tags, empty registry repositories, a removal line lost on a crash; a reclamation stops the stand's registry for seconds.
 - MCP sessions are lost when `serve` restarts; one unreproduced `wait_staging` hang is watched.
 - Tokens (decision 11): HS256, one hour, no key rotation; refresh families not revoked on reuse; pending authorizations in memory; metadata documents fetched uncached, private addresses not filtered.
-- The CLI's surface mark is attribution, not authority; its `https` is unexercised; `login`'s loopback page is empty on a GitHub failure (38).
-- The config has no history, rollback, diff or revocation; approving the current id again answers confusingly (repair with 37).
+- The CLI's surface mark is attribution, not authority; its `https` is unexercised; `login`'s loopback page is empty on a GitHub failure (39).
+- The config has no history, rollback, diff or revocation; approving the current id again answers confusingly (repair with 38).
 - A `tofu` shim first on `PATH` (the stand's mise) is what is recorded and replayed; `approve-config` into a closed pipe panics.
 - Configured `env` values show in import commands, `attention` and events to every account in `allow` (masking: decision 1); import covers `docker_container` only.
 - A reply lags `get` by about one pass (30–45 s on the stand) and may skip a state; an ended reply is never edited again.
@@ -99,14 +100,15 @@ numbers: a line of this roadmap that a decision bounds names its number.
 
 ## Ahead
 
-Forecast on 2026-12-07 (after 33): about nine milestones (34 to 42), more if some split.
+Forecast on 2026-12-07 (after 33): about ten milestones (34 to 43), more if some split.
 
-34. Commands by comment on pull requests, the PR as basis; composition from a PR basis by its head branch's name; the `#N` overflow repaired, a merged PR on the stand.
-35. A basis given over MCP, REST and the CLI (name from the basis); open PRs linked to the basis in the composition. Open: what links a PR to a basis.
-36. Mirroring a staging's status to a comment on its basis; `down` when the basis closes.
-37. `approve`, `approve-config` and `unlock` by comment, a pending config announced by comment, diff links against approved content.
-38. The watermark against redelivered old commands, redelivery of failed deliveries, replies published by `reconcile`, real GitHub over TLS (App JWT, installation tokens), the login page on a GitHub failure.
-39. MCP skills extension and the two skills.
-40. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on `fixmate-r0`; the trust area writable by the app only. Open: a remote build ending after its staging's removal leaves nothing behind.
-41. Long-lived infrastructure roots (§14).
-42. Release pipeline, documentation complete, the first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
+34. GitHub's CI green with a restored cache (decision 13); the `#N` overflow refused, a merged PR on the stand.
+35. Commands by comment on pull requests, the PR as basis; composition from a PR basis by its head branch's name.
+36. A basis given over MCP, REST and the CLI (name from the basis); open PRs linked to the basis in the composition. Open: what links a PR to a basis.
+37. Mirroring a staging's status to a comment on its basis; `down` when the basis closes.
+38. `approve`, `approve-config` and `unlock` by comment, a pending config announced by comment, diff links against approved content.
+39. The watermark against redelivered old commands, redelivery of failed deliveries, replies published by `reconcile`, real GitHub over TLS (App JWT, installation tokens), the login page on a GitHub failure.
+40. MCP skills extension and the two skills.
+41. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on `fixmate-r0`; the trust area writable by the app only. Open: a remote build ending after its staging's removal leaves nothing behind.
+42. Long-lived infrastructure roots (§14).
+43. Release pipeline, documentation complete, the first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.

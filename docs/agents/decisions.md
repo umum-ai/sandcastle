@@ -38,3 +38,5 @@ a retired number is not reused, and its line names what replaced it.
    confirmed. The program runs on without asking the owner (about ten hours
    from then): the architect decides what is open and notes each pick over
    its judgment in its note; questions wait for the owner's return.
+13. 2026-12-06: GitHub's CI fails on several tests that pass locally: the
+   tests are unstable, and are to be fixed.
