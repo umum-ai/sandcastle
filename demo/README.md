@@ -116,12 +116,13 @@ show how a staging behaves:
 | `slow-probe` | the service listens only after about 30s; the stack's hello probe waits up to 60s |
 | `pr-greeting` | the head branch of the pull request `#3`: `main` with the greeting `hello from pull request 3` |
 | `pr-closed` | the head branch of the closed pull request `#4`: `main` with the greeting `hello from closed pull request 4` |
+| `pr-merged` | the head branch of the merged pull request `#6`: `main` with the greeting `hello from merged pull request 6` |
 
 The slow refs otherwise behave like `main`: the staging ends `ready`.
 
 ### Pull requests of `demo/hello`
 
-The fake GitHub serves three pull requests of `demo/hello` on GitHub's
+The fake GitHub serves four pull requests of `demo/hello` on GitHub's
 route, `GET $SANDCASTLE_GITHUB_URL/repos/demo/hello/pulls/<n>`, numbered
 apart from its issues (1 and 2, whose numbers answer 404 there, as on
 GitHub): a ref `hello=#<n>` deploys the PR's head commit
@@ -132,6 +133,12 @@ GitHub): a ref `hello=#<n>` deploys the PR's head commit
 | `#3` | open | `pr-greeting` of `demo/hello` | ready, answering `hello from pull request 3` (or the greeting of its last push) |
 | `#4` | closed | `pr-closed` of `demo/hello` | ready at its last head, answering `hello from closed pull request 4` |
 | `#5` | open | `patch-1` of `demo-fork/hello`, a fork | refused `fork_pr`: fork PRs are not deployed |
+| `#6` | closed, `merged: true` | `pr-merged` of `demo/hello` | ready at its last head, answering `hello from merged pull request 6` |
+
+Any other number answers 404, and a `hello=#<n>` of it is refused
+`unresolved_ref`: `#<n> is no pull request of demo/hello`; so is a number
+too large for a PR (past `u64`, as `#99999999999999999999`), even if a
+branch had that name.
 
 A push to `#3`'s head, from a shell on the stand: a new commit on
 `pr-greeting`, its tree that of the head before with the greeting `hello from
@@ -1808,7 +1815,8 @@ starts on its own stand, as it says.
 
 The walk of `#<PR>` refs on [the stand's pull requests](#pull-requests-of-demohello),
 over the CLI, REST, MCP and by comment, numbered by the criteria of
-milestone 33. It runs on a stand started as `t3.json` starts it
+milestone 33; the blocks marked 34 (a number past `u64`, the merged `#6`)
+are milestone 34's. It runs on a stand started as `t3.json` starts it
 (`limits.ttl` 2m, `limits.stagings` 3); on a fresh one the first create
 waits for the approval of the stack and web's module, which `ready`
 gives at once. Each staging that stands alone is destroyed before the next
@@ -1929,7 +1937,34 @@ for n in 99 1; do
   c=$(post 2 "sandcastle create none-$n hello=#$n"); until_replied 2 "$c"; body 2 "$c"   # … (`unresolved_ref`)
   "$cli" status none-$n                           # not_found (exit 1)
 done
+
+# 34. a number past u64: refused as a number of no PR, never resolved as a branch,
+# on a never-used name and as an update of pr-closed; the stagings unchanged
+big=99999999999999999999
+before=$("$cli" list; "$cli" status pr-closed); rbefore=$(rest /stagings)
+for name in huge pr-closed; do
+  "$cli" create $name hello=#$big                 # unresolved_ref: #99999999999999999999 is no pull request of demo/hello (exit 1)
+  create $name "#$big"                            # {"code":"unresolved_ref","message":"#99999999999999999999 is no pull request of demo/hello"} 422
+  mcp create_staging '{"name": "'$name'", "overrides": {"hello": "#'$big'"}}' | grep -o 'unresolved_ref[^"]*'   # unresolved_ref: #99999999999999999999 is no pull request of demo/hello
+  c=$(post 2 "sandcastle create $name hello=#$big"); until_replied 2 "$c"; body 2 "$c"   # … #99999999999999999999 is no pull request of demo/hello (`unresolved_ref`)
+done
+[ "$("$cli" list; "$cli" status pr-closed)" = "$before" ] && [ "$(rest /stagings)" = "$rbefore" ] && echo unchanged
+"$cli" status huge                                # not_found (exit 1)
 "$cli" destroy pr-closed && "$cli" wait pr-closed # status: destroyed
+
+# 34. the merged #6: its last head, over the CLI and by comment
+curl -sS "$gh/repos/demo/hello/pulls/6" | jq -c '{state, merged, sha: .head.sha}'   # {"state":"closed","merged":true,"sha":"<$(pr_head 6)>"}
+"$cli" create pr-merged hello=#6 && "$cli" wait pr-merged   # status: ready
+"$cli" status pr-merged | pinned                  # requested: '#6' / sha: <$(pr_head 6)>
+"$cli" list | grep -A1 "requested: '#6'"          # requested: '#6' / sha: <the same>
+page pr-merged                                    # hello from merged pull request 6 / sha: <it>: not main's, not #4's
+"$cli" destroy pr-merged && "$cli" wait pr-merged # status: destroyed
+c6=$(post 1 'sandcastle create merged-comment hello=#6'); until_shows 1 "$c6" ready
+body 1 "$c6" | pinned                             # requested: '#6' / sha: <$(pr_head 6)>
+s6=$(post 1 'sandcastle status merged-comment'); until_replied 1 "$s6"
+body 1 "$s6" | pinned                             # the same
+curl -sS "$(body 1 "$c6" | sed -n 's/^  hello: \(http.*\)/\1/p')"   # hello from merged pull request 6 / sha: <it>
+"$cli" destroy merged-comment && "$cli" wait merged-comment   # status: destroyed
 
 # 16. a branch and a commit SHA, as before
 "$cli" create refs hello=feature && "$cli" wait refs   # status: ready

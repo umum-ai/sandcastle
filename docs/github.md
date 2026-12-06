@@ -14,9 +14,9 @@ comment come later (milestones 34 and 36). On the stand, GitHub is the fake GitH
 ## Pull request refs
 
 An explicit override `svc=#N`, `#` and a positive decimal number
-(`#[1-9][0-9]*`), names pull request N of the service's repository, on
-every surface where a ref is given (a create or update over MCP, REST, the
-CLI and by comment). Any other override (`#0`, `#03`, `#x`) is a branch or a
+(`#[1-9][0-9]*`), of any length, names pull request N of the service's
+repository, on every surface where a ref is given (a create or update over
+MCP, REST, the CLI and by comment), never a branch, even one of that name. Any other override (`#0`, `#03`, `#x`) is a branch or a
 commit SHA as before; a default branch is always a branch, even one named
 `#3`.
 
@@ -38,10 +38,12 @@ answers it again; by comment it is the reply's answer):
   compared by repository id, else by full name in any case (a repository
   configured as `Demo/Hello` is not a fork of `demo/hello`);
 - a number that names no PR of the repository (GitHub answers 404, also for
-  an issue's number), `unresolved_ref`: `#N is no pull request of <repo>`.
+  an issue's number), `unresolved_ref`: `#N is no pull request of <repo>`;
+  so is a number past `u64::MAX` (18446744073709551615): no PR has it,
+  GitHub is not asked, and it is never resolved as a branch.
 
-On the stand, `demo/hello`'s pull requests `#3`, `#4` (closed) and `#5` (a
-fork's), and a push to `#3`'s head:
+On the stand, `demo/hello`'s pull requests `#3`, `#4` (closed), `#5` (a
+fork's) and `#6` (merged), and a push to `#3`'s head:
 [demo/README.md](../demo/README.md#pull-requests-of-demohello).
 
 ## The webhook and its signature

@@ -112,7 +112,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `bound_elsewhere` | 409 | a create or destroy by comment from an issue other than the one the live staging is bound to; the message names that basis, nothing changes ([GitHub](github.md#binding)); answered in the reply, never over REST or MCP, whose commands carry no basis |
 | `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |
 | `stale_lock` | 409 | `unlock` while the record now on the state is gone, or has another id or generation (a replacement with the same id included; the backend is read at each call); nothing changes |
-| `unresolved_ref` | 422 | a ref names no branch or commit, or an override `#N` no pull request of the service's repository (an issue's number included) |
+| `unresolved_ref` | 422 | a ref names no branch or commit, or an override `#N` no pull request of the service's repository (an issue's number included, and a number past `u64`, never resolved as a branch) |
 | `fork_pr` | 422 | an override `#N` names a pull request whose head lives in a fork: fork PRs are not deployed ([GitHub](github.md#pull-request-refs)); nothing is admitted or changed |
 | `request_id_reused` | 422 | the request id was used for another command |
 | `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named in the message; the current config is unchanged |
