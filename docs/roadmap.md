@@ -295,7 +295,10 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   refused `no_config`, beside create and destroy; a pending config's
   problems are `validate`'s checks of the config alone (no checkouts, so
   neither the code's trust rules nor the stack contract); the tests' GitHub
-  double does not count the control repository's reads in its call count.
+  double does not count the control repository's reads in its call count;
+  on the stand, `SANDCASTLE_UNAPPROVED=1` makes `stack-up` approve nothing
+  (its `SANDCASTLE_TOKEN` empty), and `serve`'s log does not print the
+  pass's config lines (`sandcastle reconcile` does).
 - Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
   curl), a bundle's materialised service-module link (its metadata only),

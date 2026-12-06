@@ -377,3 +377,51 @@ async fn reads_a_file_at_a_commit_and_links_its_page() {
         .unwrap();
     assert_eq!(missing.status(), 404);
 }
+
+/// The pending config's link, as a reconciler pass reports it from the
+/// fake GitHub's control repository, opens the file's bytes at the reported
+/// commit, also after the default branch moved on to another config.
+#[tokio::test]
+async fn the_pending_configs_link_shows_its_bytes_at_its_commit_after_the_branch_moves_on() {
+    use sandcastle_core::{config::Settings, control, store::MemStore};
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = ("version: 1\nallow: [a]\n", "version: 1\nallow: [b]\n");
+    for (branch, text) in [("main", first), ("other", second)] {
+        let branch = dir.path().join("demo/control").join(branch);
+        std::fs::create_dir_all(&branch).unwrap();
+        std::fs::write(branch.join("sandcastle.yaml"), text).unwrap();
+    }
+    let branches = dir.path().join("default-branches");
+    std::fs::write(&branches, "demo/control main\n").unwrap();
+    let repos = Repos::load(dir.path())
+        .unwrap()
+        .with_default_branches(branches.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router(repos)).await.unwrap() });
+    let settings = Settings::from_yaml(&format!(
+        "version: 1\ncloud: {{adapter: local}}\npublic_url: http://x\ngithub: {{url: \"{base}\"}}\ncontrol: {{repo: demo/control, path: sandcastle.yaml}}\n"
+    ))
+    .unwrap();
+    let (store, github) = (MemStore::default(), HttpGitHub::new(&base));
+    let pending = async || {
+        control::read(&store, &github, &settings).await.unwrap();
+        control::configs(&store).unwrap().pending.unwrap()
+    };
+    let shown = pending().await;
+    let main = github.resolve("demo/control", "main").await.unwrap();
+    assert_eq!(Some(&shown.commit), main.as_ref());
+    assert_eq!(
+        shown.id,
+        sandcastle_core::config::config_id(first.as_bytes())
+    );
+    std::fs::write(&branches, "demo/control other\n").unwrap();
+    let moved = pending().await;
+    assert_ne!(moved.commit, shown.commit);
+    for (link, text) in [(&shown.link, first), (&moved.link, second)] {
+        let page = reqwest::get(link).await.unwrap();
+        assert_eq!(page.status(), 200, "{link}");
+        let page = page.text().await.unwrap();
+        assert!(page.contains(text.trim_end()), "{link}: {page}");
+    }
+}
