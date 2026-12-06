@@ -2628,7 +2628,10 @@ mod tests {
         assert_eq!(greeting(closed).await, "hello from closed pull request 4\n");
         // 6: merged, so closed, from the repository, a head of its own
         let (_, pr) = json_of(&app, "/repos/demo/hello/pulls/6").await;
-        assert_eq!((&pr["state"], &pr["merged"]), (&json!("closed"), &json!(true)));
+        assert_eq!(
+            (&pr["state"], &pr["merged"]),
+            (&json!("closed"), &json!(true))
+        );
         let merged = demo.resolve("demo/hello", "pr-merged").unwrap();
         assert_eq!(pr["head"]["sha"], merged.as_str());
         assert_eq!(pr["head"]["repo"], pr["base"]["repo"]);
@@ -2636,7 +2639,10 @@ mod tests {
         assert_eq!(greeting(merged).await, "hello from merged pull request 6\n");
         // 5: from a fork, its head repository another one
         let (_, pr) = json_of(&app, "/repos/demo/hello/pulls/5").await;
-        assert_eq!((&pr["state"], &pr["merged"]), (&json!("open"), &json!(false)));
+        assert_eq!(
+            (&pr["state"], &pr["merged"]),
+            (&json!("open"), &json!(false))
+        );
         assert_eq!(pr["head"]["repo"]["full_name"], "demo-fork/hello");
         assert_ne!(pr["head"]["repo"]["id"], pr["base"]["repo"]["id"]);
         assert_eq!(pr["head"]["sha"].as_str().unwrap().len(), 40);

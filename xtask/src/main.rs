@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Seek};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitCode, Stdio};
@@ -171,6 +171,8 @@ enum Capture {
 }
 
 /// Runs `cmd` under `deadline`; captured output goes to a temp file, so a chatty child never blocks.
+/// The file is new (never one an earlier process of the same pid left) and unlinked at once: it
+/// is read through its handle, and nothing of it outlives the run.
 fn run(
     cmd: &mut Command,
     capture: Capture,
@@ -178,26 +180,43 @@ fn run(
     clock: &dyn Clock,
 ) -> io::Result<(Outcome, String)> {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "xtask-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, SeqCst)
-    ));
+    let mut file = None;
     if capture != Capture::None {
-        let out = File::create(&path)?;
+        let out = loop {
+            let path = std::env::temp_dir().join(format!(
+                "xtask-{}-{}",
+                std::process::id(),
+                N.fetch_add(1, SeqCst)
+            ));
+            let opened = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path);
+            match opened {
+                Ok(out) => {
+                    fs::remove_file(&path)?;
+                    break out;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
         if capture == Capture::Both {
             cmd.stderr(out.try_clone()?);
         }
-        cmd.stdout(out);
+        cmd.stdout(out.try_clone()?);
+        file = Some(out);
     }
     let mut group = Group::spawn(cmd)?;
     let outcome = supervise(&mut group, deadline, clock, Duration::from_millis(20))?;
     drop(group);
-    let out = fs::read(&path)
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
-    let _ = fs::remove_file(&path);
-    Ok((outcome, out))
+    let mut out = Vec::new();
+    if let Some(mut file) = file {
+        file.seek(io::SeekFrom::Start(0))?;
+        file.read_to_end(&mut out)?;
+    }
+    Ok((outcome, String::from_utf8_lossy(&out).into_owned()))
 }
 
 fn cargo(args: &[&str]) -> Command {
@@ -558,6 +577,37 @@ mod tests {
         group.kill().unwrap();
         let mut rest = Vec::new();
         stdout.read_to_end(&mut rest).unwrap();
+    }
+
+    #[test]
+    fn captured_output_is_the_childs_own_and_no_file_of_it_remains() {
+        // the clock never reaches the deadline: the child's end decides
+        let clock = FakeClock(Cell::new(s(0)));
+        let shell = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            cmd
+        };
+        let both = run(
+            &mut shell("echo out; echo err >&2"),
+            Capture::Both,
+            s(60),
+            &clock,
+        );
+        assert_eq!(both.unwrap(), (Outcome::Passed, "out\nerr\n".into()));
+        let stdout = run(
+            &mut shell("echo out; exit 3"),
+            Capture::Stdout,
+            s(60),
+            &clock,
+        );
+        assert_eq!(stdout.unwrap(), (Outcome::Failed, "out\n".into()));
+        let mine = format!("xtask-{}-", std::process::id());
+        let left = fs::read_dir(std::env::temp_dir()).unwrap().filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with(&mine)
+        });
+        assert_eq!(left.count(), 0);
     }
 
     #[test]
