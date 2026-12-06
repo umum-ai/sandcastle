@@ -184,6 +184,8 @@ pub struct Pull {
     pub head: &'static str,
     /// `open` or `closed`.
     pub state: &'static str,
+    /// Whether it was merged (then `closed`).
+    pub merged: bool,
     /// The repository its head lives in, when that is a fork: its head
     /// branch is no branch the fake serves, and its SHA no commit.
     pub fork: Option<&'static str>,
@@ -191,14 +193,16 @@ pub struct Pull {
 
 /// The stand's pull requests of [`ISSUE_REPO`], numbered apart from its
 /// issues ([`ISSUES`]): 3 open, its head greeting differently from `main`;
-/// 4 closed, with a head of its own; 5 from a fork.
-pub const PULLS: [Pull; 3] = [
+/// 4 closed, with a head of its own; 5 from a fork; 6 merged, with a head of
+/// its own.
+pub const PULLS: [Pull; 4] = [
     Pull {
         repo: ISSUE_REPO,
         number: 3,
         title: "A new greeting",
         head: "pr-greeting",
         state: "open",
+        merged: false,
         fork: None,
     },
     Pull {
@@ -207,6 +211,7 @@ pub const PULLS: [Pull; 3] = [
         title: "A greeting that was never merged",
         head: "pr-closed",
         state: "closed",
+        merged: false,
         fork: None,
     },
     Pull {
@@ -215,7 +220,17 @@ pub const PULLS: [Pull; 3] = [
         title: "A greeting from a fork",
         head: "patch-1",
         state: "open",
+        merged: false,
         fork: Some("demo-fork/hello"),
+    },
+    Pull {
+        repo: ISSUE_REPO,
+        number: 6,
+        title: "A greeting that was merged",
+        head: "pr-merged",
+        state: "closed",
+        merged: true,
+        fork: None,
     },
 ];
 
@@ -460,7 +475,7 @@ async fn pull_request(
         "number": n,
         "state": pull.state,
         "title": pull.title,
-        "merged": false,
+        "merged": pull.merged,
         "head": {
             "label": label(head_repo, pull.head),
             "ref": pull.head,
@@ -2585,8 +2600,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let head = demo.resolve("demo/hello", "pr-greeting").unwrap();
         assert_eq!(
-            (pr["number"].as_u64(), &pr["state"]),
-            (Some(3), &json!("open"))
+            (pr["number"].as_u64(), &pr["state"], &pr["merged"]),
+            (Some(3), &json!("open"), &json!(false))
         );
         assert_eq!(pr["head"]["sha"], head.as_str());
         assert_eq!(pr["head"]["ref"], "pr-greeting");
@@ -2609,9 +2624,19 @@ mod tests {
         let closed = demo.resolve("demo/hello", "pr-closed").unwrap();
         assert_eq!(pr["head"]["sha"], closed.as_str());
         assert_eq!(pr["head"]["repo"], pr["base"]["repo"]);
+        assert_eq!(pr["merged"], false);
         assert_eq!(greeting(closed).await, "hello from closed pull request 4\n");
+        // 6: merged, so closed, from the repository, a head of its own
+        let (_, pr) = json_of(&app, "/repos/demo/hello/pulls/6").await;
+        assert_eq!((&pr["state"], &pr["merged"]), (&json!("closed"), &json!(true)));
+        let merged = demo.resolve("demo/hello", "pr-merged").unwrap();
+        assert_eq!(pr["head"]["sha"], merged.as_str());
+        assert_eq!(pr["head"]["repo"], pr["base"]["repo"]);
+        assert_eq!(pr["base"]["sha"], main.as_str());
+        assert_eq!(greeting(merged).await, "hello from merged pull request 6\n");
         // 5: from a fork, its head repository another one
         let (_, pr) = json_of(&app, "/repos/demo/hello/pulls/5").await;
+        assert_eq!((&pr["state"], &pr["merged"]), (&json!("open"), &json!(false)));
         assert_eq!(pr["head"]["repo"]["full_name"], "demo-fork/hello");
         assert_ne!(pr["head"]["repo"]["id"], pr["base"]["repo"]["id"]);
         assert_eq!(pr["head"]["sha"].as_str().unwrap().len(), 40);

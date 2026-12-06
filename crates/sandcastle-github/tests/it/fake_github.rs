@@ -607,12 +607,15 @@ async fn the_stands_prs_resolve_to_their_heads_and_the_fork_is_told() {
     let github = fake().await;
     let open = github.resolve("demo/hello", "pr-greeting").await.unwrap();
     let closed = github.resolve("demo/hello", "pr-closed").await.unwrap();
-    let (open, closed) = (open.unwrap(), closed.unwrap());
+    let merged = github.resolve("demo/hello", "pr-merged").await.unwrap();
+    let (open, closed, merged) = (open.unwrap(), closed.unwrap(), merged.unwrap());
     let pull = |n| github.pull_request("demo/hello", n);
     let same = |sha: String| Some(PullHead { sha, fork: false });
     assert_eq!(pull(3).await.unwrap(), same(open));
     // closed, still its last head
     assert_eq!(pull(4).await.unwrap(), same(closed));
+    // merged, its last head too
+    assert_eq!(pull(6).await.unwrap(), same(merged));
     assert!(pull(5).await.unwrap().unwrap().fork);
     // the issues' numbers and a number of nothing: no PR
     for n in [1, 2, 99] {

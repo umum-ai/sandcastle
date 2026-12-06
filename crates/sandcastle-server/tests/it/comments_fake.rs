@@ -184,3 +184,44 @@ async fn a_creates_reply_on_the_fake_is_edited_in_place_and_an_edit_refused_is_m
     assert!(ops.publish().await.is_empty());
     assert!(answers.try_recv().is_err());
 }
+
+/// The core's admission resolving refs over HTTP on the stand's fake:
+/// `hello=#6`, its merged PR, is pinned to the PR's head, as GitHub answers
+/// a merged PR (`state: closed`, `merged: true`) with its last head.
+#[tokio::test]
+async fn a_merged_pr_of_the_fake_is_pinned_to_its_head() {
+    use sandcastle_core::ops::Sender;
+    let github = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", github.local_addr().unwrap());
+    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+    let repos = Repos::load(&repos).unwrap();
+    let head = repos.resolve("demo/hello", "pr-merged").unwrap();
+    assert_ne!(Some(&head), repos.resolve("demo/hello", "main").as_ref());
+    let fake = router_with_app(repos, None, None);
+    tokio::spawn(async move { axum::serve(github, fake).await.unwrap() });
+
+    let h = Harness::new();
+    let ops = Ops::new(
+        h.settings.clone(),
+        h.store.clone(),
+        Arc::new(HttpGitHub::new(&base)),
+        h.executor.clone(),
+        h.images.clone(),
+        h.builder.clone(),
+        h.registry.clone(),
+        h.iac.clone(),
+        h.clock.clone(),
+        h.executor.process(),
+    );
+    let sender = Sender {
+        actor: "demo-agent",
+        surface: "api",
+        request_id: None,
+        basis: None,
+    };
+    let overrides = [("hello".to_owned(), "#6".to_owned())].into();
+    let handle = ops.create(&sender, "merged", &overrides).await.unwrap();
+    assert_eq!(handle.seq, 1);
+    let hello = &ops.get("merged").unwrap().composition["hello"];
+    assert_eq!((hello.requested.as_str(), &hello.sha), ("#6", &head));
+}
