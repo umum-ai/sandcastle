@@ -1915,6 +1915,8 @@ impl Converge {
 /// each module service's entry directory and closure files, at their paths
 /// in their repositories.
 struct Closures {
+    /// The stack's entry directory as the reader resolved it (`.` is `""`).
+    entry: String,
     stack: Vec<bundles::File>,
     modules: BTreeMap<String, (String, Vec<bundles::File>)>,
 }
@@ -2153,6 +2155,7 @@ impl Run<'_> {
             trust::digest(trust::STACK, &closure),
         )];
         let mut closures = Closures {
+            entry: closure.entry,
             stack: closure.files,
             modules: BTreeMap::new(),
         };
@@ -2634,7 +2637,6 @@ impl Run<'_> {
     /// it reports.
     async fn bundle(&self, built: Built, closures: Closures) -> anyhow::Result<Bundle> {
         let journal = &self.journal;
-        let stack = &journal.stack;
         let binary = self.configured_binary();
         let version = self.c.iac.version(&binary).await?;
         let refs = journal
@@ -2650,7 +2652,8 @@ impl Run<'_> {
             refs,
         };
         let env = self.c.config.env.clone();
-        let (files, path, modules) = bundles::layout(&stack.path, closures.stack, closures.modules);
+        let (files, path, modules) =
+            bundles::layout(&closures.entry, closures.stack, closures.modules);
         Ok(Bundle {
             files,
             path,

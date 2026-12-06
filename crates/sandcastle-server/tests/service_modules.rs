@@ -395,32 +395,37 @@ async fn the_bundle_holds_both_closures_and_links_each_module_beside_the_stack()
     );
 }
 
-/// A stack at its repository's root calls `../svc/<name>` too: the bundle
-/// puts it under a directory of its own.
+/// A stack at its repository's root calls `../svc/<name>` too, its path
+/// written `""` or `.`: the bundle puts it under a directory of its own,
+/// and the IaC reads the approved module through the link.
 #[tokio::test]
 async fn a_stack_at_the_repository_root_applies_with_its_service_module() {
-    let config = config(&[("web", "deploy/app")]).replace("path: stack}", "path: \"\"}");
-    let h = harness(&config);
-    let web = service(&h, "web", "main", "web-main", &module("main"));
-    let tree = Tree::from([
-        ("main.tf".into(), ("# the root stack\n".into(), false)),
-        ("svc.tf".into(), (calls("web"), false)),
-    ]);
-    let infra = sha("infra-root");
-    h.github.set_commit("demo/infra", "main", &infra, tree);
-    h.trust_stack(&infra);
-    h.trust_service("web", &web);
-    let ready = run(&h, "demo", json!({})).await;
-    assert_eq!(ready.status, Status::Ready, "{:?}", ready.error);
-    let bundle = good_bundle(&h, "demo", "demo-1");
-    assert_eq!(bundle.path, bundles::ROOT_STACK);
-    assert!(paths(&bundle).contains(&"stack/svc.tf"));
-    let applied = h.iac.applies.lock().unwrap()[0].clone();
-    assert!(applied.request.dir.ends_with("stack"));
-    assert_eq!(
-        applied.modules["../svc/web"]["main.tf"],
-        module("main")[0].1.as_bytes()
-    );
+    for root in ["\"\"", "."] {
+        let config =
+            config(&[("web", "deploy/app")]).replace("path: stack}", &format!("path: {root}}}"));
+        let h = harness(&config);
+        let web = service(&h, "web", "main", "web-main", &module("main"));
+        let tree = Tree::from([
+            ("main.tf".into(), ("# the root stack\n".into(), false)),
+            ("svc.tf".into(), (calls("web"), false)),
+        ]);
+        let infra = sha("infra-root");
+        h.github.set_commit("demo/infra", "main", &infra, tree);
+        h.trust_stack(&infra);
+        h.trust_service("web", &web);
+        let ready = run(&h, "demo", json!({})).await;
+        assert_eq!(ready.status, Status::Ready, "{root}: {:?}", ready.error);
+        let bundle = good_bundle(&h, "demo", "demo-1");
+        assert_eq!(bundle.path, bundles::ROOT_STACK, "{root}");
+        assert!(paths(&bundle).contains(&"stack/svc.tf"), "{root}");
+        let applied = h.iac.applies.lock().unwrap()[0].clone();
+        assert!(applied.request.dir.ends_with("stack"), "{root}");
+        assert_eq!(
+            applied.modules["../svc/web"]["main.tf"],
+            module("main")[0].1.as_bytes(),
+            "{root}"
+        );
+    }
 }
 
 /// `./../svc/helper` is not the literal call: it reads the stack's own
