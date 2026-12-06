@@ -81,7 +81,10 @@ the request id of another command (sent over MCP, REST or the CLI with that
 id) is refused `request_id_reused`, as a retry with another command is,
 changing neither command. A `destroy` of a destroyed staging is answered
 with its `destroyed` block, as on the other surfaces, and the journal keeps
-that block for its reply (below) even once a create replaced it.
+that block under the comment's id (`answered`) until its reply has taken
+it: the same comment admitted again (its receipt's answer lost) is
+answered with it even once a create made the name live, and destroys
+nothing; two such comments each keep their own.
 
 A reply quotes the command (`> sandcastle list`), then the answer as a YAML
 block or the reason in a sentence, and ends with the line `<!--
@@ -127,9 +130,11 @@ the receipts' pass, and the reply's pass reads its answer. Either way the
 command is admitted once, under its comment's id.
 
 The reply of a `create` or `destroy` is posted at admission, showing its
-seq converging (or the refusal): the execution of a seq a comment admitted
-is launched only once that first body is recorded, so a fast execution never
-passes it. Then the reply is edited in place, the same comment and
+seq converging (or the refusal): its first body is the block its admission
+wrote, so an execution that another pass launched meanwhile (the
+reconciler's, before the comment's admission had its answer) never passes
+it, and the execution the comment's own admission launches starts only once
+that first body is recorded. Then the reply is edited in place, the same comment and
 never a second one, by `serve`'s background pass as its seq moves on: each
 pass computes its body again from the seq's block and edits the comment
 when it changed, with no deadline of its own. A state that passed between

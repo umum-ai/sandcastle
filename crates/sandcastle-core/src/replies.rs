@@ -242,7 +242,7 @@ impl Ops {
             }
             // the reply holds its seq's end now: the journal need not
             if let Some((name, seq)) = progress.taken {
-                ops::release(store, &name, seq)?;
+                ops::release(store, &name, seq, id)?;
             }
             // launched only now, so the first body shows the seq under way
             if let Some(name) = progress.launch
@@ -261,7 +261,9 @@ impl Ops {
     /// stands. A command without a receipt, or with one still `received`,
     /// is admitted first ([`Ops::command`]), as its comment's: a refusal is
     /// its reply's end, as is a receipt of that id for another command
-    /// (`request_id_reused`). Then its seq's block: `superseded` (naming the seq
+    /// (`request_id_reused`). Then its seq's block: the one its admission
+    /// wrote, when admitted now; the end its destroy of a destroyed staging
+    /// was answered with; `superseded` (naming the seq
     /// after it) once a newer seq superseded it while it waited; the block
     /// the journal kept for it once it ended and a newer seq came; else the
     /// staging's current block, the end once it is `ready`, `failed` or
@@ -269,7 +271,7 @@ impl Ops {
     async fn progress(&self, reply: &Reply, command: Command) -> anyhow::Result<Progress> {
         let id = &reply.request_id;
         let store = &*self.store;
-        let mut launch = None;
+        let (mut launch, mut first) = (None, None);
         let answer = match receipts::read(store, id)? {
             Some((_, r)) if r.command != command => Answer::Refusal {
                 code: "request_id_reused".into(),
@@ -290,14 +292,14 @@ impl Ops {
                     basis: Some(&reply.basis),
                 };
                 match self.command(&sender, command, false).await {
-                    Ok((_, answer)) => {
+                    Ok((_, answer, admitted)) => {
                         if let Answer::Handle {
                             name,
                             status: Status::Converging,
                             ..
                         } = &answer
                         {
-                            launch = Some(name.clone());
+                            (launch, first) = (Some(name.clone()), admitted);
                         }
                         answer
                     }
@@ -324,7 +326,13 @@ impl Ops {
         let Some((_, journal)) = ops::read(store, &name)? else {
             anyhow::bail!("no staging {name}, which seq {seq} was admitted for");
         };
+        // admitted now: the first body is the admission's, however far an
+        // execution another pass launched has gone since
+        let first = first.map(|block| (block, false));
+        let answered = journal.answered.get(id).map(|block| (block.clone(), true));
         let (block, end) = match journal.kept.get(&seq) {
+            _ if first.is_some() => first.expect("admitted now"),
+            _ if answered.is_some() => answered.expect("answered"),
             _ if journal.superseded.contains(&seq) => (ops::superseded(&name, seq), true),
             Some(kept) => (kept.clone(), true),
             None if journal.result.seq == seq => {

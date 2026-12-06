@@ -663,8 +663,10 @@ async fn a_comment_with_the_request_id_of_another_command_is_refused_request_id_
 }
 
 /// A destroy by comment of a destroyed staging is answered with that end,
-/// which its reply keeps when its first write is lost and a create comes
-/// before the next pass.
+/// kept under the comment's id until its reply has it: a reply whose first
+/// write is lost, or whose receipt's answer is lost, shows it once a create
+/// came before the next pass, beside another such reply, and the comment
+/// admitted again destroys nothing.
 #[tokio::test]
 async fn a_destroy_by_comment_of_a_destroyed_staging_keeps_its_end_for_its_reply() {
     let mut h = Harness::new();
@@ -676,22 +678,59 @@ async fn a_destroy_by_comment_of_a_destroyed_staging_keeps_its_end_for_its_reply
     assert_eq!(h.run("hello-1", 2).await.status, Status::Destroyed);
     let destroyed = h.get("hello-1").await.unwrap();
     drop(h.store.hold(|key, value| {
-        key == "replies/3101" && String::from_utf8_lossy(value).contains("status: destroyed")
+        key == "receipts/3101" && String::from_utf8_lossy(value).contains("admitted")
     }));
     assert_eq!(comment(&h, 3101, 1, "sandcastle destroy").await, 202);
-    assert!(
-        h.comments.on(REPO, 1).is_empty(),
-        "its body was not recorded"
-    );
+    assert_eq!(h.receipt("3101")["state"], "received");
+    drop(h.store.hold(|key, value| {
+        key == "replies/3102" && String::from_utf8_lossy(value).contains("status: destroyed")
+    }));
+    assert_eq!(comment(&h, 3102, 1, "sandcastle destroy").await, 202);
+    assert_eq!(comment(&h, 3103, 1, "sandcastle destroy").await, 202);
+    assert_eq!(yaml(&reply(&h, 1, 3103)), destroyed);
+    assert_eq!(h.comments.on(REPO, 1).len(), 1, "the others not recorded");
     assert_eq!(h.seq("hello-1").await, 2, "no new seq");
     h.create("hello-1", json!({})).await.unwrap();
     assert_eq!(h.seq("hello-1").await, 3);
 
     h.restart();
     publish(&h).await;
-    assert_eq!(yaml(&reply(&h, 1, 3101)), destroyed);
-    assert!(record(&h, 3101).ended);
-    assert_eq!(journal(&h, "hello-1")["kept"], json!({}));
+    for id in [3101, 3102, 3103] {
+        assert_eq!(yaml(&reply(&h, 1, id)), destroyed, "{id}");
+        assert!(record(&h, id).ended);
+    }
+    assert_eq!(h.receipt("3101")["state"], "admitted");
+    assert_eq!(h.seq("hello-1").await, 3, "no destroy admitted");
+    assert_eq!(h.executor.starts().len(), 3);
+    assert_eq!(journal(&h, "hello-1")["answered"], json!({}));
+}
+
+/// The first reply shows the block its admission wrote, even when another
+/// pass launched the execution before the delivery took it and the seq
+/// already waits for approval: the pass then edits it to the wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_reply_is_its_admissions_though_another_pass_ran_the_seq_meanwhile() {
+    let h = Harness::new();
+    h.change_stack("infra-new");
+    let release = h.store.hold(|key, value| {
+        key == "receipts/3202" && String::from_utf8_lossy(value).contains("admitted")
+    });
+    let delivery = tokio::spawn({
+        let router = h.router.clone();
+        async move { deliver_to(router, &comment_event(3202, REPO, 1, "sandcastle create")).await }
+    });
+    h.store.entered.notified().await;
+    h.ops.reconcile("serve").await;
+    assert_eq!(h.executor.starts(), [("hello-1".into(), 1)]);
+    assert_eq!(h.run("hello-1", 1).await.status, Status::AwaitingApproval);
+    release.send(()).unwrap();
+    assert_eq!(delivery.await.unwrap(), 202);
+    let posted = reply(&h, 1, 3202);
+    assert_eq!(yaml(&posted)["status"], "converging");
+    publish(&h).await;
+    let waiting = reply(&h, 1, 3202);
+    assert_eq!(waiting.id, posted.id);
+    assert_eq!(yaml(&waiting)["status"], "awaiting_approval");
 }
 
 /// The first reply shows its seq under way, however fast the execution

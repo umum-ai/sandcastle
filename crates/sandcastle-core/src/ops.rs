@@ -111,16 +111,22 @@ fn update(
     }
 }
 
-/// Drops what the journal of `name` keeps for the reply of `seq` (its mark
-/// and its kept end), once the reply holds the seq's end itself.
-pub(crate) fn release(store: &dyn Store, name: &str, seq: u64) -> Result<(), StoreError> {
+/// Drops what the journal of `name` keeps for the reply to comment `id`
+/// of `seq` (the end its destroy of a destroyed staging was answered with,
+/// else the seq's mark and kept end), once the reply holds that end itself.
+pub(crate) fn release(store: &dyn Store, name: &str, seq: u64, id: &str) -> Result<(), StoreError> {
     let Some((_, journal)) = read(store, name)? else {
         return Ok(());
     };
-    if journal.commented.contains(&seq) || journal.kept.contains_key(&seq) {
+    let answered = journal.answered.contains_key(id);
+    if answered || journal.commented.contains(&seq) || journal.kept.contains_key(&seq) {
         update(store, name, |j| {
-            j.commented.remove(&seq);
-            j.kept.remove(&seq);
+            if answered {
+                j.answered.remove(id);
+            } else {
+                j.commented.remove(&seq);
+                j.kept.remove(&seq);
+            }
         })?;
     }
     Ok(())
@@ -939,12 +945,12 @@ impl Ops {
             basis: sender.basis.map(str::to_owned),
         };
         match self.command(sender, command, true).await? {
-            (request_id, Answer::Handle { name, seq, .. }) => Ok(Handle {
+            (request_id, Answer::Handle { name, seq, .. }, _) => Ok(Handle {
                 name,
                 seq,
                 request_id,
             }),
-            (_, Answer::Refusal { code, message }) => Err(OpError { code, message }),
+            (_, Answer::Refusal { code, message }, _) => Err(OpError { code, message }),
         }
     }
 
@@ -958,19 +964,20 @@ impl Ops {
             basis: sender.basis.map(str::to_owned),
         };
         match self.command(sender, command, true).await? {
-            (request_id, Answer::Handle { name, seq, status }) => Ok(DestroyHandle {
+            (request_id, Answer::Handle { name, seq, status }, _) => Ok(DestroyHandle {
                 name,
                 seq,
                 status,
                 request_id,
             }),
-            (_, Answer::Refusal { code, message }) => Err(OpError { code, message }),
+            (_, Answer::Refusal { code, message }, _) => Err(OpError { code, message }),
         }
     }
 
     /// Records the command's receipt before anything else, then settles it;
     /// a retry of its request id waits for an admission in progress. Returns
-    /// the request id and the receipt's answer. A malformed request id or one
+    /// the request id, the receipt's answer and, when this call admitted a
+    /// seq, the block its admission wrote. A malformed request id or one
     /// used for another command is refused, and nothing is written. Without
     /// `launch`, a staging left converging gets no execution here: the
     /// caller ensures it ([`Ops::ensure`]) once it has done what must come
@@ -980,7 +987,7 @@ impl Ops {
         sender: &Sender<'_>,
         command: Command,
         launch: bool,
-    ) -> Result<(String, Answer), OpError> {
+    ) -> Result<(String, Answer, Option<ResultBlock>), OpError> {
         self.config()?;
         let id = match sender.request_id {
             Some(id) if !valid_request_id(id) => {
@@ -1015,8 +1022,8 @@ impl Ops {
         }
         let mark = self.admitting.mark(&id).await;
         let by = format!("{} request {id}", sender.surface);
-        let (answer, _) = self.settle(&id, mark, &by, launch).await?;
-        Ok((id, answer))
+        let (answer, _, first) = self.settle(&id, mark, &by, launch).await?;
+        Ok((id, answer, first))
     }
 
     /// The answer of receipt `id`, under its mark: the stored one, or the
@@ -1038,13 +1045,13 @@ impl Ops {
         _mark: Mark<'_>,
         by: &str,
         launch: bool,
-    ) -> Result<(Answer, Option<String>), OpError> {
+    ) -> Result<(Answer, Option<String>, Option<ResultBlock>), OpError> {
         let store = &*self.store;
         let (generation, mut receipt) = loop {
             let (generation, mut receipt) = receipts::read(store, id)?
                 .ok_or_else(|| err("internal", format!("no receipt {id}")))?;
             if let Some(answer) = receipt.answer {
-                return Ok((answer, None));
+                return Ok((answer, None, None));
             }
             if receipt.admitter == self.me {
                 break (generation, receipt);
@@ -1065,19 +1072,25 @@ impl Ops {
                 .map(|(seq, _)| seq),
             false => None,
         };
-        let answer = match evidence {
-            Some(seq) => Answer::Handle {
-                name: name.clone(),
-                seq,
-                status: Status::Converging,
-            },
+        let (answer, first) = match evidence {
+            Some(seq) => {
+                let status = Status::Converging;
+                (
+                    Answer::Handle {
+                        name: name.clone(),
+                        seq,
+                        status,
+                    },
+                    None,
+                )
+            }
             None => match self
                 .admit_command(id, &receipt.actor, &receipt.command)
                 .await
             {
                 Ok(admitted) => admitted,
                 Err(e) if e.code == "internal" => return Err(e),
-                Err(OpError { code, message }) => Answer::Refusal { code, message },
+                Err(OpError { code, message }) => (Answer::Refusal { code, message }, None),
             },
         };
         receipt.state = match answer {
@@ -1085,10 +1098,11 @@ impl Ops {
             Answer::Refusal { .. } => State::Rejected,
         };
         receipt.answer = Some(answer.clone());
-        let answer = match receipts::put(store, id, &receipt, generation)? {
-            true => answer,
+        let (answer, first) = match receipts::put(store, id, &receipt, generation)? {
+            true => (answer, first),
             false => receipts::read(store, id)?
                 .and_then(|(_, r)| r.answer)
+                .map(|answer| (answer, None))
                 .ok_or_else(|| err("internal", format!("receipt {id} changed while settled")))?,
         };
         if let Answer::Handle {
@@ -1098,26 +1112,27 @@ impl Ops {
             && launch
         {
             let done = self.ensure(&name, by).await?;
-            return Ok((answer, done.map(|d| format!("{name} {d}"))));
+            return Ok((answer, done.map(|d| format!("{name} {d}")), first));
         }
-        Ok((answer, None))
+        Ok((answer, None, first))
     }
 
-    /// Admits the command of receipt `id`, sent by `actor`: its answer.
+    /// Admits the command of receipt `id`, sent by `actor`: its answer and,
+    /// when it admitted a seq now, the block its admission wrote.
     async fn admit_command(
         &self,
         id: &str,
         actor: &str,
         command: &Command,
-    ) -> Result<Answer, OpError> {
+    ) -> Result<(Answer, Option<ResultBlock>), OpError> {
         let name = command.name.clone();
         let basis = command.basis.as_deref();
         match command.op {
             Op::Up => {
                 let overrides = &command.overrides;
-                let seq = self.admit_up(id, actor, &name, overrides, basis).await?;
+                let (seq, block) = self.admit_up(id, actor, &name, overrides, basis).await?;
                 let status = Status::Converging;
-                Ok(Answer::Handle { name, seq, status })
+                Ok((Answer::Handle { name, seq, status }, block))
             }
             Op::Down => self.admit_down(id, actor, &name, basis),
         }
@@ -1160,7 +1175,7 @@ impl Ops {
                 continue;
             };
             match self.settle(id, mark, by, true).await {
-                Ok((answer, launched)) => {
+                Ok((answer, launched, _)) => {
                     done.push(match answer {
                         Answer::Handle { name, seq, .. } => {
                             format!("request {id}: admitted as {name} seq {seq}")
@@ -1180,8 +1195,8 @@ impl Ops {
     /// seq, admitted by receipt `id`: seq 1, the next seq of a destroyed one,
     /// or an update of a live one (latest wins), whose TTL starts again. A
     /// new or destroyed name takes a slot of `limits.stagings`. Returns the
-    /// seq; a receipt the journal already names (admitted by another
-    /// process meanwhile) keeps its seq. A staging that needs attention is
+    /// seq and the block written; a receipt the journal already names
+    /// (admitted by another process meanwhile) keeps its seq, with no block. A staging that needs attention is
     /// updated only by an approver ([`Ops::clears`]). A new incarnation is
     /// bound to `basis` (a comment's issue); an update keeps the basis the
     /// staging has, and a command by comment from another basis than the
@@ -1194,7 +1209,7 @@ impl Ops {
         name: &str,
         overrides: &BTreeMap<String, String>,
         basis: Option<&str>,
-    ) -> Result<u64, OpError> {
+    ) -> Result<(u64, Option<ResultBlock>), OpError> {
         if !valid_name(name) {
             return Err(err(
                 "invalid_name",
@@ -1240,10 +1255,10 @@ impl Ops {
 
         let created = self.clock.now();
         let expires = created + config.limits.ttl;
-        let seq = loop {
+        let block = loop {
             let prior = read(&*self.store, name)?;
             if let Some(seq) = prior.as_ref().and_then(|(_, p)| admitted(p, id)) {
-                return Ok(seq);
+                return Ok((seq, None));
             }
             if let Some((_, prior)) = &prior {
                 Self::binds(prior, basis)?;
@@ -1283,6 +1298,7 @@ impl Ops {
                 receipts: BTreeMap::new(),
                 commented: BTreeSet::new(),
                 kept: BTreeMap::new(),
+                answered: BTreeMap::new(),
                 created: 0,
                 ready: 0,
                 untrusted: Vec::new(),
@@ -1303,6 +1319,7 @@ impl Ops {
                     journal.superseded = prior.superseded;
                     journal.receipts = prior.receipts;
                     (journal.commented, journal.kept) = (prior.commented, prior.kept);
+                    journal.answered = prior.answered;
                     (journal.created, journal.ready) = (prior.created, prior.ready);
                 }
                 prior => {
@@ -1317,6 +1334,7 @@ impl Ops {
                         journal.superseded = prior.superseded;
                         journal.receipts = prior.receipts;
                         (journal.commented, journal.kept) = (prior.commented, prior.kept);
+                        journal.answered = prior.answered;
                     }
                 }
             }
@@ -1340,9 +1358,10 @@ impl Ops {
                 if let Some(old) = unclaimed {
                     supersede(&*self.store, &*self.clock, name, old, old + 1)?;
                 }
-                break journal.result.seq;
+                break journal.result;
             }
         };
+        let seq = block.seq;
         // The resolve came first: an execution may already have logged this
         // seq's steps or its supersession.
         let step = || "resolve".to_owned();
@@ -1369,7 +1388,7 @@ impl Ops {
                 },
             ],
         )?;
-        Ok(seq)
+        Ok((seq, Some(block)))
     }
 
     /// The reservations of `limits.stagings` and the record's generation.
@@ -1763,46 +1782,45 @@ impl Ops {
 
     /// Admits a `down` at the next seq of a live staging (latest wins: a
     /// converging seq is superseded by it), by receipt `id`; returns its
-    /// handle. A receipt the journal already names keeps its seq. A
-    /// destroyed one is answered as it is: nothing is written but, for a
-    /// comment, its end kept for the reply ([`Journal::keep`]). A staging that
-    /// needs attention is destroyed only by an approver ([`Ops::clears`]).
-    /// A command by comment from another basis than the one the staging is
-    /// bound to is refused ([`Ops::binds`]).
+    /// handle and the block it wrote. A receipt the journal already names
+    /// keeps its seq. A destroyed one is answered as it is: nothing is
+    /// written but, for a comment, that end under the comment's id
+    /// ([`Journal::answered`]), which answers the same comment again. A
+    /// staging that needs attention is destroyed only by an approver
+    /// ([`Ops::clears`]). A command by comment from another basis than the
+    /// one the staging is bound to is refused ([`Ops::binds`]).
     fn admit_down(
         &self,
         id: &str,
         actor: &str,
         name: &str,
         basis: Option<&str>,
-    ) -> Result<Answer, OpError> {
+    ) -> Result<(Answer, Option<ResultBlock>), OpError> {
         loop {
             let journal = valid_name(name).then(|| read(&*self.store, name));
             let Some((generation, mut journal)) = journal.transpose()?.flatten() else {
                 return Err(err("not_found", format!("no staging {name}")));
             };
-            let handle = |journal: &Journal| Answer::Handle {
+            let handle = |block: &ResultBlock| Answer::Handle {
                 name: name.into(),
-                seq: journal.result.seq,
-                status: journal.result.status,
+                seq: block.seq,
+                status: block.status,
             };
             if let Some(seq) = admitted(&journal, id) {
                 let status = Status::Converging;
                 let name = name.into();
-                return Ok(Answer::Handle { name, seq, status });
+                return Ok((Answer::Handle { name, seq, status }, None));
+            }
+            if let Some(ended) = journal.answered.get(id) {
+                return Ok((handle(ended), None));
             }
             if journal.result.status == Status::Destroyed {
-                let seq = journal.result.seq;
-                if basis.is_none() || journal.kept.contains_key(&seq) {
-                    return Ok(handle(&journal));
+                if basis.is_none() {
+                    return Ok((handle(&journal.result), None));
                 }
-                // a comment's destroy of a destroyed staging: its reply keeps
-                // this end even once a create replaced it before the pass.
-                // shortcut: one kept end per seq, taken by the first of two such
-                // replies; count them if a second reply's end is ever lost.
-                journal.kept.insert(seq, journal.result.clone());
+                journal.answered.insert(id.into(), journal.result.clone());
                 match put(&*self.store, name, &journal, generation)? {
-                    true => return Ok(handle(&journal)),
+                    true => return Ok((handle(&journal.result), None)),
                     false => continue,
                 }
             }
@@ -1820,7 +1838,7 @@ impl Ops {
                 if let Some(old) = unclaimed {
                     supersede(&*self.store, &*self.clock, name, old, old + 1)?;
                 }
-                return Ok(handle(&journal));
+                return Ok((handle(&journal.result), Some(journal.result)));
             }
         }
     }

@@ -437,6 +437,12 @@ pub struct Journal {
     /// `destroyed`) before a newer seq replaced it, kept for its reply
     /// until the reply has taken it.
     pub kept: BTreeMap<u64, ResultBlock>,
+    /// The end a comment's destroy of a destroyed staging was answered
+    /// with, by the comment's request id, until its reply has taken it:
+    /// the same comment admitted again (a lost receipt write) is answered
+    /// with it, even once a create made the name live, and each such reply
+    /// has its own.
+    pub answered: BTreeMap<String, ResultBlock>,
     /// The seq of the create that began the staging's incarnation (a name
     /// from a create to the destroy that ends it): what its builds made and
     /// its bundles are of that incarnation alone ([`incarnation`]).

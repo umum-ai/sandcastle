@@ -520,11 +520,14 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `commented`) until its reply took it. The receipts' `command` carries
   `basis`, so the same request id with another basis is another command:
   a comment whose id another surface used is refused `request_id_reused`.
-  The execution of a seq admitted by comment is launched after its reply's
-  first body is recorded (not inside the admission), so the first reply
-  always shows `converging`; a destroy by comment of a destroyed staging
-  keeps that block in `kept` for its reply (one per seq: two such replies
-  of one seq share it). The walk of demo/README.md signs its repeated
+  The first body of a reply whose seq its comment admitted is the block the
+  admission wrote (handed back by the admission, not read again), and the
+  execution the comment's admission launches starts after that body is
+  recorded, so the first reply always shows `converging`, even when the
+  reconciler's pass launched the seq first; a destroy by comment of a
+  destroyed staging keeps that block in the journal's `answered` under the
+  comment's id (one per comment) until its reply took it, and a lost
+  receipt answer admits it again from there, destroying nothing. The walk of demo/README.md signs its repeated
   delivery with `openssl dgst -hmac` and reads replies with `jq`.
 - Resources outside the state (29), seen by QA, open to the owner: the
   update after an import replaced the notice container (new id), and the
