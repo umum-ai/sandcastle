@@ -141,8 +141,9 @@ CONTROL_DIR="$STACK_DIR/control"
 # The configs of the control repository, each a branch holding only its
 # file, which config_change makes the default branch: main, the stand's;
 # no-agent, without demo-agent in allow; no-approver, without the approver
-# in allow; low-stagings, limits.stagings 1; missing-repo, without demo/site
-# (the service site's repository) in repos.
+# in allow; low-stagings, limits.stagings 1 (lower than the stand's only
+# when SANDCASTLE_STAGINGS is above 1: config_change refuses it otherwise);
+# missing-repo, without demo/site (the service site's repository) in repos.
 CONFIGS=(main no-agent no-approver low-stagings missing-repo)
 
 # The stand's config (stdout), the control repository's file of the config
@@ -397,6 +398,11 @@ config_change() { # [<config>]
   local v="${1:-main}"
   if (($# > 1)) || [[ ! " ${CONFIGS[*]} " == *" $v "* || ! -d "$CONTROL_DIR/$CONTROL_REPO/$v" ]]; then
     echo "config-change: give one of ${CONFIGS[*]} (default main): '$*'" >&2
+    return 2
+  fi
+  # a config no different from the stand's could never become pending
+  if [[ "$v" != main ]] && cmp -s "$CONTROL_DIR/$CONTROL_REPO/"{main,"$v"}"/$CONTROL_PATH"; then
+    echo "config-change: $v is the stand's own config: low-stagings lowers limits.stagings to 1 only on a stand whose SANDCASTLE_STAGINGS is above 1; the default branch is unchanged" >&2
     return 2
   fi
   default_branch config-change "$CONTROL_REPO" "$v" || return 1

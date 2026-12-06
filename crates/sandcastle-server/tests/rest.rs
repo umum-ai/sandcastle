@@ -631,7 +631,62 @@ async fn the_configs_are_seen_by_any_caller_and_approved_by_approvers_alone() {
     rest(&h, "GET", path, "")
         .await
         .error(405, "method_not_allowed");
+    // an approver outside `allow` sees and approves configs, and runs no
+    // staging operation
+    let outside = h.router_with(
+        &CONFIG.replace("allow: [demo-agent, second-agent]", "allow: [demo-agent]"),
+        KEY,
+    );
+    let reply = send_as(&outside, Some(&approver), "GET", "/v1/config", &[], "").await;
+    assert_eq!(ok(reply), json!({"current": null, "pending": null}));
+    let reply = send_as(&outside, Some(&approver), "POST", path, &[], "").await;
+    reply.error(404, "unknown_config");
+    for (method, path) in [("GET", "/v1/stagings"), ("POST", "/v1/stagings")] {
+        unauthorized(
+            &send_as(&outside, Some(&approver), method, path, &[], "").await,
+            method,
+        );
+    }
     assert_eq!(h.store.dump(), before);
+}
+
+/// The GitHub double reads the config file as GitHub does: the head of the
+/// control repository's default branch through `config::head`; a commit of
+/// the repository still after its branch moved on; nothing for a commit of
+/// another repository, an unknown commit or a missing file.
+#[tokio::test]
+async fn the_github_double_reads_the_control_file_at_its_commits() {
+    use sandcastle_core::{config, providers::GitHub};
+    let h = Harness::new();
+    let control = &h.settings.control;
+    let first = config::head(&*h.github, control).await.unwrap();
+    let text = String::from_utf8(first.bytes.clone()).unwrap();
+    assert_eq!(
+        config::Config::from_yaml(&text).unwrap().allow,
+        h.config.allow
+    );
+    let changed = text.replace("allow: [demo-agent, second-agent]", "allow: [demo-agent]");
+    assert_ne!(changed, text);
+    common::serve_config(&h.github, &h.settings, &changed);
+    let second = config::head(&*h.github, control).await.unwrap();
+    assert_ne!(second.commit, first.commit);
+    assert_eq!(second.bytes, changed.as_bytes());
+    let read = |repo: &'static str, sha: String, path: String| {
+        let github = h.github.clone();
+        async move { github.file(repo, &sha, &path).await.unwrap() }
+    };
+    let (repo, path) = ("demo/control", control.path.clone());
+    assert_eq!(control.repo, repo);
+    assert_eq!(
+        read(repo, first.commit.clone(), path.clone()).await,
+        Some(first.bytes)
+    );
+    assert_eq!(
+        read("demo/hello", first.commit.clone(), path.clone()).await,
+        None
+    );
+    assert_eq!(read(repo, sha("never-committed"), path).await, None);
+    assert_eq!(read(repo, first.commit, "nope.yaml".into()).await, None);
 }
 
 #[tokio::test]

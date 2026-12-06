@@ -115,17 +115,26 @@ impl Rest {
 /// The routes under `/v1`: `/health`, and every other path behind the
 /// bearer check (the fallback of unknown paths too).
 pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
+    let rest = Rest { ops };
+    // an approver outside `allow` still sees and approves configs
+    let config = Router::new()
+        .route("/config", get(configs))
+        .route("/config/{id}", axum::routing::post(approve_config))
+        .method_not_allowed_fallback(method_not_allowed)
+        .with_state(rest.clone())
+        .layer(middleware::from_fn_with_state(
+            auth.clone(),
+            auth::require_token_or_approver_v1,
+        ));
     let guarded = Router::new()
         .route("/stagings", get(list).post(create))
         .route("/stagings/{name}", get(read).delete(destroy))
         .route("/stagings/{name}/wait", get(wait))
         .route("/stagings/{name}/logs", get(logs))
         .route("/approvals/{id}", axum::routing::post(approve))
-        .route("/config", get(configs))
-        .route("/config/{id}", axum::routing::post(approve_config))
         .fallback(unknown_route)
         .method_not_allowed_fallback(method_not_allowed)
-        .with_state(Rest { ops })
+        .with_state(rest)
         .layer(middleware::from_fn_with_state(
             auth.clone(),
             auth::require_token_v1,
@@ -135,6 +144,7 @@ pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
         method_not_allowed.layer(middleware::from_fn_with_state(auth, auth::require_token_v1));
     Router::new()
         .route("/health", get(health).fallback(health_405))
+        .merge(config)
         .merge(guarded)
         .layer(middleware::from_fn(no_body_on_head))
 }

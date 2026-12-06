@@ -937,6 +937,40 @@ async fn a_waiting_approval_shows_in_status_wait_and_list_and_approve_is_the_app
 /// itself (from a `.tofu.json`): a change to that leaf only makes the next
 /// create wait, and `status` names all three directories, each linked at
 /// the new commit, as REST answers them.
+/// `config` prints the current and pending configs as REST answers them, as
+/// YAML; `approve-config` prints REST's refusal, exit 1: `not_approver` for
+/// demo-agent, `unknown_config` for an approver's id that was never pending.
+#[tokio::test]
+async fn config_prints_the_configs_and_approve_config_refuses_as_rest_does() {
+    let s = Stand::new().await;
+    s.login().await;
+    let configs = s.cli(&["config"]).await.yaml();
+    assert_eq!(configs, s.get("/config").await);
+    assert_eq!(configs, json!({"current": null, "pending": null}));
+
+    let id = "0123456789abcdef";
+    let path = format!("/config/{id}");
+    let refused = s.rest(None, "POST", &path, None, None).await;
+    assert_eq!(refused.0, 403, "{refused:?}");
+    assert_eq!(refused.1["code"], "not_approver");
+    s.cli(&["approve-config", id]).await.refused(&refused);
+
+    let dir = tempfile::tempdir().unwrap();
+    let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
+    let login = ["login", "--github-token"];
+    let out = s
+        .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
+        .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let approver = s.token_of(APPROVER).await;
+    let unknown = s.rest(Some(&approver), "POST", &path, None, None).await;
+    assert_eq!(unknown.0, 404, "{unknown:?}");
+    assert_eq!(unknown.1["code"], "unknown_config");
+    s.cli_with(&as_approver, "", &["approve-config", id])
+        .await
+        .refused(&unknown);
+}
+
 #[tokio::test]
 async fn a_change_to_a_leaf_module_waits_naming_every_directory_of_the_closure() {
     let s = Stand::new().await;

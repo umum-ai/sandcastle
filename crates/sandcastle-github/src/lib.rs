@@ -129,8 +129,9 @@ impl GitHub for HttpGitHub {
     }
 
     async fn file(&self, repo: &str, sha: &str, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        // `contents/{path}?ref={sha}`, raw: the file's bytes; 404 when it
-        // is not there
+        // `contents/{path}?ref={sha}`, raw: the file's bytes; 404 when
+        // nothing is there; a directory's listing comes as JSON whatever the
+        // raw media type asks, and is no file
         let mut url = reqwest::Url::parse(&self.base)?;
         url.path_segments_mut()
             .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
@@ -150,7 +151,18 @@ impl GitHub for HttpGitHub {
             .with_context(|| format!("GET {url}"))?;
         match response.status() {
             StatusCode::NOT_FOUND => Ok(None),
-            status if status.is_success() => Ok(Some(response.bytes().await?.to_vec())),
+            status if status.is_success() => {
+                let json = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.split(';').next())
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"));
+                match json {
+                    true => Ok(None),
+                    false => Ok(Some(response.bytes().await?.to_vec())),
+                }
+            }
             status => bail!("GET {url}: {status}"),
         }
     }

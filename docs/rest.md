@@ -9,7 +9,9 @@ Every route but `/v1/health` needs `Authorization: Bearer <Sandcastle access
 token>` (of either flow; never a GitHub token), and that check comes first:
 without a valid token any path, method or body under `/v1`, known or not, gets
 401 with the same `WWW-Authenticate: Bearer resource_metadata=…` challenge as
-`/mcp` and the error `unauthorized`. Links to full output in answers are
+`/mcp` and the error `unauthorized`. A valid token is one of an account in
+`allow`; on the two config routes an approver's passes too, in `allow` or not.
+Links to full output in answers are
 absolute under the config's `public_url`, made by the same code as MCP's
 (`sandcastle-server`'s `links.rs`).
 

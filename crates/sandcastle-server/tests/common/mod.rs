@@ -135,7 +135,8 @@ pub struct FakeGitHub {
     pub gates: Arc<Gates>,
     pub down: Mutex<Option<String>>,
     branches: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
-    commits: Mutex<Vec<String>>,
+    /// Every commit set: its repository and SHA.
+    commits: Mutex<Vec<(String, String)>>,
     /// Each commit's tree: path → contents and exec bit.
     trees: Mutex<BTreeMap<String, Tree>>,
     pub fetches: Mutex<Vec<(String, String)>>,
@@ -286,9 +287,9 @@ impl FakeGitHub {
     /// Points `branch` at the commit `sha` with the tree `tree`.
     pub fn set_commit(&self, repo: &str, branch: &str, sha: &str, tree: Tree) {
         let mut branches = self.branches.lock().unwrap();
-        let repo = branches.entry(repo.into()).or_default();
-        repo.insert(branch.into(), sha.into());
-        self.commits.lock().unwrap().push(sha.into());
+        let branches = branches.entry(repo.into()).or_default();
+        branches.insert(branch.into(), sha.into());
+        self.commits.lock().unwrap().push((repo.into(), sha.into()));
         self.trees.lock().unwrap().insert(sha.into(), tree);
     }
 
@@ -384,7 +385,13 @@ impl closure::Checkout for Trees<'_> {
         let Some(branches) = branches else {
             return Ok(None);
         };
-        let known = self.github.commits.lock().unwrap().iter().any(|c| c == sha);
+        let known = self
+            .github
+            .commits
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.1 == sha);
         if branches.get(sha).is_some_and(|b| b != sha) || !known {
             return Ok(None);
         }
@@ -546,7 +553,12 @@ impl GitHub for FakeGitHub {
         if let Some(sha) = branches.get(reference) {
             return Ok(Some(sha.clone()));
         }
-        let known = self.commits.lock().unwrap().iter().any(|c| c == reference);
+        let known = self
+            .commits
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.1 == reference);
         Ok(known.then(|| reference.to_owned()))
     }
 
@@ -570,15 +582,21 @@ impl GitHub for FakeGitHub {
         Ok(())
     }
 
-    /// The file `path` of the tree at a SHA; `None` when it has none.
-    async fn file(&self, _repo: &str, sha: &str, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    /// The file `path` of the tree at a commit of `repo` (any commit set
+    /// there, a branch's head or not); `None`, as GitHub's 404, when the
+    /// repository has no such commit or the tree no such file.
+    async fn file(&self, repo: &str, sha: &str, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
         *self.calls.lock().unwrap() += 1;
         if let Some(message) = self.down.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
+        let commits = self.commits.lock().unwrap();
+        if !commits.iter().any(|(r, c)| r == repo && c == sha) {
+            return Ok(None);
+        }
         let trees = self.trees.lock().unwrap();
-        let tree = trees.get(sha).ok_or_else(|| anyhow::anyhow!("404 {sha}"))?;
-        Ok(tree.get(path).map(|(text, _)| text.clone().into_bytes()))
+        let file = trees.get(sha).and_then(|tree| tree.get(path));
+        Ok(file.map(|(text, _)| text.clone().into_bytes()))
     }
 
     /// The account of a known token; GitHub refuses any other (401).

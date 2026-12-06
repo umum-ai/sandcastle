@@ -16,7 +16,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use sandcastle_core::{closure::Closure, staging::Status, trust};
+use sandcastle_core::{
+    closure::Closure,
+    staging::{Approval, ResultBlock, Status},
+    trust,
+};
 use serde_json::json;
 
 use handler::{FAKE, create, refused, stack_change, stand_harness};
@@ -362,6 +366,98 @@ async fn each_stand_ref_creates_as_demo_readme_states() {
         assert!(
             message.starts_with("the service web (demo/web): "),
             "{message}"
+        );
+    }
+}
+
+/// A create of the staging `walk` that waits for an approval: approved by
+/// the stand's approver, the same seq runs again to its end. The id it
+/// waited on and that end.
+async fn approved(h: &common::Harness, overrides: serde_json::Value) -> (Approval, ResultBlock) {
+    let waiting = create(h, overrides).await;
+    assert_eq!(waiting.status, Status::AwaitingApproval, "{waiting:?}");
+    let approval = waiting.approval.unwrap();
+    let (status, body) = h.approve_as(common::APPROVER, &approval.id).await;
+    assert_eq!(status, 200, "{body}");
+    (approval, h.run("walk", waiting.seq).await)
+}
+
+/// Every other fixed ref of the stand, created as `demo-agent` on the real
+/// handler and converge with the stand's config (builds, applies and probes
+/// the harness's doubles; the module refs of `demo/modules` are those the
+/// pinned stack refs above reach): the stack's refs that wait do so on
+/// ids of their own and, approved, reach the end the doubles give (ready;
+/// `read-outside` fails at apply, as demo/README.md states);
+/// `outside-change` needs no approval once `main` is approved; web's
+/// `module-change` waits on the service's component alone; every ref of
+/// web, hello and site resolves to the fake's SHA and passes trust.
+#[tokio::test]
+async fn each_other_stand_ref_creates_on_the_handler_and_converge() {
+    let h = stand_harness(&stand::yaml());
+    let mut ids = BTreeSet::new();
+    for r in ["main", "stack-comment", "module-change", "read-outside"] {
+        stack_change(&h, r);
+        let (approval, result) = approved(&h, json!({})).await;
+        assert!(ids.insert(approval.id), "{r}: the id of another ref");
+        match r {
+            "read-outside" => {
+                let error = result.error.unwrap();
+                assert_eq!(error.step, "apply", "{r}");
+                assert!(
+                    error
+                        .excerpt
+                        .contains(r#"no file exists at "../README.md""#),
+                    "{r}: {}",
+                    error.excerpt
+                );
+            }
+            _ => assert_eq!(result.status, Status::Ready, "{r}: {result:?}"),
+        }
+    }
+    stack_change(&h, "module-change");
+    let waiting = create(&h, json!({})).await;
+    assert_eq!(waiting.status, Status::Ready, "approved: {waiting:?}");
+    stack_change(&h, "outside-change");
+    let result = create(&h, json!({})).await;
+    assert_eq!(result.status, Status::Ready, "{result:?}");
+    assert_eq!(result.approval, None);
+
+    stack_change(&h, "main");
+    let (approval, result) = approved(&h, json!({"web": "module-change"})).await;
+    assert_eq!(result.status, Status::Ready, "{result:?}");
+    let components = &approval.components;
+    assert_eq!(components.len(), 1, "{components:?}");
+    let commit = FAKE.sha("demo/web", "module-change");
+    assert_eq!(
+        (components[0].repo.as_str(), components[0].path.as_str()),
+        ("demo/web", "deploy")
+    );
+    assert!(
+        components[0].directories[0].diff_url.contains(&commit),
+        "{components:?}"
+    );
+    let mut cases = vec![];
+    for (svc, repo) in [
+        ("web", "demo/web"),
+        ("hello", "demo/hello"),
+        ("site", "demo/site"),
+    ] {
+        for r in stand::refs(repo) {
+            let refused =
+                svc == "web" && ["remote-module", "escaping-module"].contains(&r.as_str());
+            if !refused {
+                cases.push((svc, repo, r));
+            }
+        }
+    }
+    for (svc, repo, r) in cases {
+        let result = create(&h, json!({svc: r})).await;
+        assert_eq!(result.status, Status::Ready, "{svc}={r}: {result:?}");
+        assert_eq!(result.approval, None, "{svc}={r}");
+        let pinned = &result.composition[svc];
+        assert_eq!(
+            (pinned.requested.as_str(), pinned.sha.clone()),
+            (r.as_str(), FAKE.sha(repo, &r))
         );
     }
 }

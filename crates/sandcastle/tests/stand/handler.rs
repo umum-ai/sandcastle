@@ -29,7 +29,8 @@ pub fn tree(repo: &str, r: &str) -> Tree {
 
 /// The harness on the instance settings `stack_settings` writes (its
 /// address the harness's) and the config `yaml` (its `allow` the harness's
-/// accounts, the rest the stand's: `repos`, the stack, the services), its
+/// accounts, `TF_VAR_instance` the harness's instance, the rest the
+/// stand's: `repos`, the stack, the services), its
 /// GitHub double serving every ref of `demo/repos` at the fake's own SHA,
 /// and `web`'s module at `main` trusted. `yaml` is the stand's config, or a
 /// copy of it changed.
@@ -55,6 +56,10 @@ pub fn stand_harness(yaml: &str) -> Harness {
     );
     let allow = format!("allow: [demo-agent, {}]", common::APPROVER);
     let config = replace(yaml, "allow:", allow);
+    // the stack's containers are the harness instance's, as its doubles look them up
+    let instance = format!("TF_VAR_instance: {:?}", "epic-a");
+    assert!(config.contains(&instance), "{config}");
+    let config = config.replace(&instance, "TF_VAR_instance: {instance}");
     let h = Harness::with_sources("test", Arc::default(), &settings, &config);
     let owners = Path::new(stand::ROOT).join("demo/repos/demo");
     for entry in std::fs::read_dir(owners).unwrap() {

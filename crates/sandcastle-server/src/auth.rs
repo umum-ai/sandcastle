@@ -96,8 +96,9 @@ impl Auth {
     }
 
     /// The account of a token this instance signed for itself, unexpired on
-    /// the injected clock, whose account `allow` still holds.
-    fn account(&self, token: &str) -> Option<String> {
+    /// the injected clock, whose account `allow` still holds (or, where
+    /// `approvers` admits them, that is an approver).
+    fn account(&self, token: &str, approvers: bool) -> Option<String> {
         let mut validation = Validation::new(Algorithm::HS256);
         // Expiry is judged on the injected clock below, not the system's.
         validation.validate_exp = false;
@@ -108,7 +109,9 @@ impl Auth {
             .ok()?
             .claims;
         let live = self.ops.clock.now().as_secs() < claims.exp;
-        (live && self.allowed(&claims.sub)).then_some(claims.sub)
+        let admitted =
+            self.allowed(&claims.sub) || (approvers && self.ops.approvers.contains(&claims.sub));
+        (live && admitted).then_some(claims.sub)
     }
 
     fn challenge(&self) -> Response {
@@ -128,14 +131,28 @@ impl Auth {
 /// handlers see its account. Anything else gets the 401 challenge and
 /// reaches nothing.
 pub async fn require_token(State(auth): State<Auth>, request: Request, next: Next) -> Response {
-    gate(&auth, request, next, |challenge| challenge).await
+    gate(&auth, false, request, next, |challenge| challenge).await
 }
 
 /// The same check in front of everything under `/v1` but `/v1/health`, known
 /// path or not: its 401 has the same challenge and the JSON error
 /// `unauthorized` (no body on HEAD, as every `/v1` answer).
 pub async fn require_token_v1(State(auth): State<Auth>, request: Request, next: Next) -> Response {
-    gate(&auth, request, next, |challenge| {
+    gate_v1(&auth, false, request, next).await
+}
+
+/// The same check, also passing an approver outside `allow`: in front of
+/// the config routes, which approvers use before any config is approved.
+pub async fn require_token_or_approver_v1(
+    State(auth): State<Auth>,
+    request: Request,
+    next: Next,
+) -> Response {
+    gate_v1(&auth, true, request, next).await
+}
+
+async fn gate_v1(auth: &Auth, approvers: bool, request: Request, next: Next) -> Response {
+    gate(auth, approvers, request, next, |challenge| {
         let mut response = crate::rest::refused(
             "unauthorized",
             "a valid Sandcastle access token is required: Authorization: Bearer <token>",
@@ -152,6 +169,7 @@ pub async fn require_token_v1(State(auth): State<Auth>, request: Request, next: 
 
 async fn gate(
     auth: &Auth,
+    approvers: bool,
     mut request: Request,
     next: Next,
     refused: impl FnOnce(Response) -> Response,
@@ -161,7 +179,7 @@ async fn gate(
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .and_then(|token| auth.account(token));
+        .and_then(|token| auth.account(token, approvers));
     match account {
         Some(account) => {
             request.extensions_mut().insert(Account(account));

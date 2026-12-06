@@ -20,9 +20,11 @@
 //!   every file under `path` at that ref with its contents; 404 when there
 //!   is none
 //! - `GET /repos/{owner}/{repo}/contents/{path}?ref={ref}` → the bytes of
-//!   the file `path` at that ref, raw (GitHub's
-//!   `application/vnd.github.raw+json`), whatever `Accept` asks; 404 when
-//!   no such file is there or the ref does not resolve
+//!   the file `path` at that ref, raw, when `Accept` asks for GitHub's
+//!   `application/vnd.github.raw+json` (or `…raw`); a directory there is,
+//!   as on GitHub, its listing `[{name, path, type}]` as `application/json`;
+//!   404 when nothing is there or the ref does not resolve. Without the raw
+//!   media type, 406: this fake serves no other representation
 //! - `GET /{owner}/{repo}/blob/{ref}/{path}` (GitHub's web page of a file at
 //!   a commit, the pending config's link) → an HTML page of that file's
 //!   contents; 404 when there is none
@@ -823,9 +825,23 @@ fn tree_page(repos: &Repos, owner: &str, repo: &str, reference: &str, path: &str
 /// The file `path` at `ref` (else the default branch), raw.
 async fn contents(
     State(repos): State<Arc<Repos>>,
+    headers: header::HeaderMap,
     UrlPath((owner, repo, path)): UrlPath<(String, String, String)>,
     Query(q): Query<Params>,
 ) -> Response {
+    let raw = headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|v| v.contains("application/vnd.github.raw"));
+    if !raw {
+        let message = "this fake serves contents only as application/vnd.github.raw+json";
+        return (
+            StatusCode::NOT_ACCEPTABLE,
+            Json(json!({"message": message})),
+        )
+            .into_response();
+    }
     let full_name = format!("{owner}/{repo}");
     if !repos.repos.contains_key(&full_name) {
         return not_found("Not Found");
@@ -834,17 +850,36 @@ async fn contents(
         .get("ref")
         .cloned()
         .unwrap_or_else(|| repos.default_branch(&full_name));
-    let file = repos
-        .find(&full_name, &reference)
-        .and_then(|b| b.files.get(path.trim_matches('/')).cloned());
-    match file {
-        Some(f) => (
+    let Some(b) = repos.find(&full_name, &reference) else {
+        return not_found("Not Found");
+    };
+    let path = path.trim_matches('/');
+    if let Some(f) = b.files.get(path) {
+        return (
             [(header::CONTENT_TYPE, "application/vnd.github.raw+json")],
-            f.contents,
+            f.contents.clone(),
         )
-            .into_response(),
-        None => not_found("Not Found"),
+            .into_response();
     }
+    // a directory: each entry right under it, a file or a directory
+    let mut entries = BTreeMap::new();
+    for p in b.files.keys() {
+        if let Some(rest) = p.strip_prefix(path).and_then(|r| r.strip_prefix('/')) {
+            let (name, kind) = match rest.split_once('/') {
+                Some((dir, _)) => (dir, "dir"),
+                None => (rest, "file"),
+            };
+            entries.insert(name.to_owned(), kind);
+        }
+    }
+    if entries.is_empty() {
+        return not_found("Not Found");
+    }
+    let listing: Vec<_> = entries
+        .into_iter()
+        .map(|(name, kind)| json!({"name": name, "path": format!("{path}/{name}"), "type": kind}))
+        .collect();
+    Json(listing).into_response()
 }
 
 /// The page of the file `path` at a ref, with its contents.

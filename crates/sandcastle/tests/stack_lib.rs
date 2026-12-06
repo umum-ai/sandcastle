@@ -1455,9 +1455,10 @@ echo "${DOCKER_CONTEXT:-$(sed -n 's/.*"currentContext":"\([^"]*\)".*/\1/p' "$DOC
         r#"echo "listening on ${*: -1}"; exec sleep 60"#
     ));
 
-    let (code, port, err) = s.up(&format!("{shell}; serve_fresh http://gh host reg:5000"));
+    let (code, port, err) = s.up(&format!("{shell}; serve_fresh http://gh reg:5000"));
     assert_eq!(code, 0, "{err}");
     assert!(port.parse::<u16>().is_ok(), "{port}");
+    assert_eq!(registry_of(&s), "reg:5000");
     let (code, _, err) = s.up(&format!(r#"{shell}; "$SANDCASTLE_RECONCILE""#));
     assert_eq!(code, 0, "{err}");
     let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
@@ -1533,9 +1534,10 @@ esac
         r#"echo "listening on ${*: -1}"; exec sleep 60"#
     ));
 
-    let (code, port, err) = s.up(&format!("{shell}; serve_fresh http://gh host reg:5000"));
+    let (code, port, err) = s.up(&format!("{shell}; serve_fresh http://gh reg:5000"));
     assert_eq!(code, 0, "{err}");
     assert!(port.parse::<u16>().is_ok(), "{port}");
+    assert_eq!(registry_of(&s), "reg:5000");
     let (code, _, err) = s.up(&format!(r#"{shell}; "$SANDCASTLE_RECONCILE""#));
     assert_eq!(code, 0, "{err}");
     let (code, tools, err) = s.lib(&format!(r#"{shell}; "$STACK_DIR/bin/tools" docker where"#));
@@ -1654,6 +1656,13 @@ fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
 }
 
 /// The value of `key` in the stand's stack.env, as printed.
+/// The registry of cloud.local in the settings serve_fresh wrote.
+fn registry_of(s: &Stand) -> String {
+    let settings = std::fs::read_to_string(s.dir().join("settings.yaml")).unwrap();
+    let settings = sandcastle_core::config::Settings::from_yaml(&settings).unwrap();
+    settings.local().unwrap().registry.clone().unwrap()
+}
+
 fn printed(s: &Stand, key: &str) -> String {
     let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
     env.lines()
@@ -2369,26 +2378,36 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
 /// it, read through the fake GitHub's own router: its default branch holds
 /// the stand's config (with the stand's limits); SANDCASTLE_CONFIG_CHANGE,
 /// copied as printed, switches it to each variant, which differs from the
-/// stand's by its one file in what its name says, and back; a config it
-/// does not know is refused, changing nothing.
+/// stand's by its one file in what its name says (keeping the stand's TTL
+/// and expiry interval), and back; a config it does not know is refused,
+/// changing nothing. Each read asks for the raw media type, as HttpGitHub
+/// does. On a stand of one staging, low-stagings would be the stand's own
+/// config: the switch to it is refused, saying why.
 #[tokio::test]
 async fn the_printed_config_change_switches_the_control_repositorys_config() {
     use axum::{body::Body, http::Request};
     use http_body_util::BodyExt;
     use sandcastle_core::config::Config;
     use sandcastle_local::fake_github::{Repos, router};
+    use std::time::Duration;
     use tower::ServiceExt;
 
     let s = Stand::new();
     let script = "source scripts/stack-lib.sh && check_limits && control_repo host";
-    let (code, _, err) = s.lib(&format!("SANDCASTLE_STAGINGS=3 bash -c '{script}'"));
+    let limits = "SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s";
+    let (code, _, err) = s.lib(&format!(
+        "env -u SANDCASTLE_STAGINGS {limits} bash -c '{script}'"
+    ));
     assert_eq!(code, 0, "{err}");
     let repos = Repos::load(&s.dir().join("control")).unwrap();
     let app = router(repos.with_default_branches(s.dir().join("default-branches")));
     let get = |path: String| {
         let app = app.clone();
         async move {
-            let request = Request::get(&path).body(Body::empty()).unwrap();
+            let request = Request::get(&path)
+                .header("accept", "application/vnd.github.raw+json")
+                .body(Body::empty())
+                .unwrap();
             let response = app.oneshot(request).await.unwrap();
             assert_eq!(response.status(), 200, "{path}");
             response.into_body().collect().await.unwrap().to_bytes()
@@ -2407,8 +2426,8 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
     assert_eq!(branch, "main");
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(stand.allow, ["demo-agent", "demo-approver"]);
-    assert_eq!(stand.limits.stagings, 3);
-    assert_eq!(stand.limits.ttl, std::time::Duration::from_secs(72 * 3600));
+    let stagings = stand.limits.stagings;
+    assert!(stagings > 1, "the stand's default limit, {stagings}");
 
     let command = printed(&s, "SANDCASTLE_CONFIG_CHANGE");
     let run = |args: &str| {
@@ -2422,8 +2441,8 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
             .code()
     };
     for (variant, allow, stagings, missing) in [
-        ("no-agent", &["demo-approver"][..], 3, false),
-        ("no-approver", &["demo-agent"][..], 3, false),
+        ("no-agent", &["demo-approver"][..], stagings, false),
+        ("no-approver", &["demo-agent"][..], stagings, false),
         (
             "low-stagings",
             &["demo-agent", "demo-approver"][..],
@@ -2433,7 +2452,7 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
         (
             "missing-repo",
             &["demo-agent", "demo-approver"][..],
-            3,
+            stagings,
             true,
         ),
     ] {
@@ -2442,6 +2461,9 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
         assert_eq!(branch, variant);
         assert_eq!(config.allow, allow, "{variant}");
         assert_eq!(config.limits.stagings, stagings, "{variant}");
+        assert_eq!(config.limits.ttl, Duration::from_secs(120), "{variant}");
+        let interval = config.limits.expiry_interval;
+        assert_eq!(interval, Duration::from_secs(30), "{variant}");
         assert_eq!(
             config.services.keys().collect::<Vec<_>>(),
             ["hello", "site", "web"]
@@ -2465,4 +2487,19 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
     let (branch, config, _) = head().await;
     assert_eq!(branch, "main");
     assert_eq!(config.allow, stand.allow);
+
+    // one staging: low-stagings is the stand's config, and is refused
+    let (code, _, err) =
+        s.lib("SANDCASTLE_STAGINGS=1 bash -c 'source scripts/stack-lib.sh && control_repo host'");
+    assert_eq!(code, 0, "{err}");
+    let out = Command::new("sh")
+        .args(["-c", &format!("{command} low-stagings")])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("above 1"), "{err}");
+    assert_eq!(head().await.0, "main");
 }

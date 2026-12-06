@@ -333,6 +333,33 @@ async fn reads_a_file_at_a_commit_and_links_its_page() {
         .await
         .unwrap();
     assert!(nested.is_some_and(|b| !b.is_empty()));
+    // a directory is no file: GitHub lists it as JSON even when asked raw
+    assert_eq!(
+        github.file("demo/infra", &infra, "stack").await.unwrap(),
+        None
+    );
+    let client = reqwest::Client::new();
+    let contents = format!("{base}/repos/demo/infra/contents/stack?ref={infra}");
+    let listing = client
+        .get(&contents)
+        .header("accept", "application/vnd.github.raw+json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(listing.status(), 200);
+    assert_eq!(listing.headers()["content-type"], "application/json");
+    let listing: serde_json::Value = listing.json().await.unwrap();
+    assert!(
+        listing
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["path"] == "stack/main.tf" && e["type"] == "file"),
+        "{listing}"
+    );
+    // no representation but raw is served
+    let plain = client.get(&contents).send().await.unwrap();
+    assert_eq!(plain.status(), 406);
 
     let github_settings = sandcastle_core::config::GitHub {
         url: base.clone(),
