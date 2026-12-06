@@ -83,12 +83,14 @@ impl From<StoreError> for OpError {
     }
 }
 
-/// The PR number of an override `#N` (`#[1-9][0-9]*`); `None` for any
-/// other ref, a branch or a commit SHA.
-fn pr_number(reference: &str) -> Option<u64> {
+/// The digits of a PR override `#N` (`#[1-9][0-9]*`), of any length; `None`
+/// for any other ref, a branch or a commit SHA.
+fn pr_number(reference: &str) -> Option<&str> {
     let digits = reference.strip_prefix('#')?;
-    let decimal = digits.bytes().all(|c| c.is_ascii_digit()) && !digits.starts_with('0');
-    decimal.then(|| digits.parse().ok()).flatten()
+    let decimal = !digits.is_empty()
+        && digits.bytes().all(|c| c.is_ascii_digit())
+        && !digits.starts_with('0');
+    decimal.then_some(digits)
 }
 
 pub(crate) fn read(store: &dyn Store, name: &str) -> Result<Option<(u64, Journal)>, StoreError> {
@@ -1248,7 +1250,7 @@ impl Ops {
         for (svc, service) in &config.services {
             let (requested, sha) = match overrides.get(svc) {
                 Some(reference) => match pr_number(reference) {
-                    Some(number) => (reference.clone(), self.pull(&service.repo, number).await?),
+                    Some(digits) => (reference.clone(), self.pull(&service.repo, digits).await?),
                     None => (
                         reference.clone(),
                         self.resolve(&service.repo, reference).await?,
@@ -2070,10 +2072,20 @@ impl Ops {
         }
     }
 
-    /// The head commit of pull request `number` of `repo`, whatever its
+    /// The head commit of pull request `#digits` of `repo`, whatever its
     /// state; a PR from a fork is refused `fork_pr` (PRD §6.2), a number no
-    /// PR has `unresolved_ref`.
-    async fn pull(&self, repo: &str, number: u64) -> Result<String, OpError> {
+    /// PR has `unresolved_ref`, as has one past `u64` (no PR's number), which
+    /// GitHub is never asked about.
+    async fn pull(&self, repo: &str, digits: &str) -> Result<String, OpError> {
+        let missing = || {
+            err(
+                "unresolved_ref",
+                format!("#{digits} is no pull request of {repo}"),
+            )
+        };
+        let Ok(number) = digits.parse() else {
+            return Err(missing());
+        };
         match self.github.pull_request(repo, number).await {
             Ok(Some(head)) if head.fork => Err(err(
                 "fork_pr",
@@ -2082,10 +2094,7 @@ impl Ops {
                 ),
             )),
             Ok(Some(head)) => Ok(head.sha),
-            Ok(None) => Err(err(
-                "unresolved_ref",
-                format!("#{number} is no pull request of {repo}"),
-            )),
+            Ok(None) => Err(missing()),
             Err(e) => Err(err("github", format!("{repo}#{number}: {e:#}"))),
         }
     }
@@ -3824,8 +3833,13 @@ mod tests {
 
     #[test]
     fn only_a_hash_and_a_positive_decimal_names_a_pr() {
-        assert_eq!(pr_number("#3"), Some(3));
-        assert_eq!(pr_number("#120"), Some(120));
+        assert_eq!(pr_number("#3"), Some("3"));
+        assert_eq!(pr_number("#120"), Some("120"));
+        // past u64 still a PR number, refused by `pull`, never a branch
+        assert_eq!(
+            pr_number("#99999999999999999999"),
+            Some("99999999999999999999")
+        );
         for other in [
             "#", "#0", "#03", "#3a", "#-3", "#+3", "3", "main", "#x", " #3",
         ] {

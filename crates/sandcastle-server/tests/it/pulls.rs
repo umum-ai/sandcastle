@@ -3,8 +3,8 @@
 //! requests: an override `#N` is resolved at admission to the head commit
 //! of PR N of the service's repository, fetched, built and shown as
 //! `requested: "#N"` with that SHA; an update with `#N` again resolves it
-//! again; a PR from a fork is refused `fork_pr`, a number of no PR
-//! `unresolved_ref`, and a refusal admits nothing, changes nothing and
+//! again; a PR from a fork is refused `fork_pr`, a number of no PR (one
+//! past `u64` too) `unresolved_ref`, and a refusal admits nothing, changes nothing and
 //! starts nothing. `list`'s entries carry the composition.
 
 use crate::common;
@@ -250,6 +250,20 @@ async fn a_pr_resolves_to_its_last_head_whatever_became_of_it() {
     }
 }
 
+/// Numbers past `u64::MAX`: twenty nines, and `u64::MAX + 1`.
+const PAST_U64: [&str; 2] = ["#99999999999999999999", "#18446744073709551616"];
+
+#[tokio::test]
+async fn u64_max_is_a_pr_number_resolved_to_its_head() {
+    let h = Harness::new();
+    let head = open_pr(&h, u64::MAX, "pr-max");
+    let since = mark(&h);
+    let r = "#18446744073709551615";
+    h.ready("max", json!({"hello": r})).await;
+    assert_eq!(hello(&block(h.get("max").await.unwrap())), pinned(r, &head));
+    built(&h, since, &head, "pr-max");
+}
+
 /// What a refusal must leave as it was: the Store but its receipts and
 /// replies, the executions started and the fetches.
 fn untouched(h: &Harness) -> impl Fn(&Harness) + use<> {
@@ -270,6 +284,11 @@ fn untouched(h: &Harness) -> impl Fn(&Harness) + use<> {
 async fn a_fork_pr_and_a_number_of_no_pr_are_refused_on_each_surface_changing_nothing() {
     let h = Harness::new();
     h.github.set_pull(HELLO, 5, &sha("fork-head"), true);
+    // past u64 no PR's number: refused as a missing PR, never resolved as
+    // the branch of that very name
+    for name in PAST_U64 {
+        h.github.set_branch(HELLO, name, &sha(name));
+    }
     let live = h.ready("live", json!({"hello": "feature"})).await;
     // 1 is the number of the issue the comments go to: no PR
     let refusals = [
@@ -287,6 +306,16 @@ async fn a_fork_pr_and_a_number_of_no_pr_are_refused_on_each_surface_changing_no
             "#1",
             "unresolved_ref",
             "#1 is no pull request of demo/hello",
+        ),
+        (
+            PAST_U64[0],
+            "unresolved_ref",
+            "#99999999999999999999 is no pull request of demo/hello",
+        ),
+        (
+            PAST_U64[1],
+            "unresolved_ref",
+            "#18446744073709551616 is no pull request of demo/hello",
         ),
     ];
     let mut id = 3200;

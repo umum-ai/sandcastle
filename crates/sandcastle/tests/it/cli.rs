@@ -880,6 +880,11 @@ async fn a_pr_ref_deploys_its_head_updates_to_its_moved_head_and_a_fork_or_no_pr
         sha
     };
     github.set_pull("demo/hello", 5, &common::sha("fork-head"), true);
+    // past u64 no PR's number, even where a branch has that very name
+    let past_u64 = ["#99999999999999999999", "#18446744073709551616"];
+    for name in past_u64 {
+        github.set_branch("demo/hello", name, &common::sha(name));
+    }
     let first = head("pr-3");
 
     assert_eq!(
@@ -914,6 +919,8 @@ async fn a_pr_ref_deploys_its_head_updates_to_its_moved_head_and_a_fork_or_no_pr
         ("#5", "fork_pr"),
         ("#99", "unresolved_ref"),
         ("#1", "unresolved_ref"),
+        (past_u64[0], "unresolved_ref"),
+        (past_u64[1], "unresolved_ref"),
     ] {
         for name in ["fresh", "demo"] {
             let rest = create(name, pr).await;
@@ -934,6 +941,11 @@ async fn a_pr_ref_deploys_its_head_updates_to_its_moved_head_and_a_fork_or_no_pr
             .starts_with("not_found: ")
     );
     assert_eq!(s.cli(&["status", "demo"]).await.yaml(), status);
+    assert_eq!(s.cli(&["list"]).await.yaml(), list);
+    for pr in ["#99", past_u64[0], past_u64[1]] {
+        let said = create("xx", pr).await.1["message"].clone();
+        assert_eq!(said, format!("{pr} is no pull request of demo/hello"));
+    }
     let message = create("xx", "#5").await.1["message"].clone();
     assert!(
         message
