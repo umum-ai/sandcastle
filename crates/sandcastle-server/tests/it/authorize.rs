@@ -251,7 +251,7 @@ async fn a_decline_a_refused_account_or_a_failure_upstream_ends_at_the_client_wi
     assert_eq!(*h.github.calls.lock().unwrap(), 0);
     // declined at GitHub
     let github = to_github(&mut b).await;
-    b.get(&h.github.deny(&github))
+    b.get(&common::FakeGitHub::deny(&github))
         .await
         .error_at_client("access_denied");
     // an account outside allow
@@ -463,7 +463,7 @@ async fn a_code_gives_one_token_replayed_or_presented_at_once() {
     for task in tasks {
         statuses.push(task.await.unwrap());
     }
-    statuses.sort();
+    statuses.sort_unstable();
     assert_eq!(statuses, [200, 400, 400, 400, 400, 400, 400, 400]);
 }
 

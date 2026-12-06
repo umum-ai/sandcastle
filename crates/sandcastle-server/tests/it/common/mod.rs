@@ -1,16 +1,16 @@
 //! The acceptance harness: the real MCP handler and core on an in-memory
 //! Store, a clock the test moves, the fault-injection points, and recording
-//! doubles for GitHub, the Executor (with liveness), the Builder, the IaC
+//! doubles for GitHub, the Executor (with liveness), the Builder, the `IaC`
 //! runner with its state backend, the migration jobs, the remnant check and
-//! the probes' targets, and the image store the sweeper untags. The IaC runner, the jobs, the remnant check,
+//! the probes' targets, and the image store the sweeper untags. The `IaC` runner, the jobs, the remnant check,
 //! the images and the targets share a Docker daemon double, which two harnesses (two instances) may share too. Each
 //! double does what its real counterpart is documented to do, and nothing more.
-#![allow(dead_code)] // the tests of each crate that includes it use part of it
 
 pub mod browser;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
 use sandcastle_core::{
-    binaries::{self, Binaries},
+    binaries::Binaries,
     clock::{Clock, ManualClock},
     closure::{self, Closure},
     config::{Config, Output, Settings},
@@ -31,9 +31,9 @@ use sandcastle_core::{
         ApplyRequest, Attempt, BuildRequest, Builder, Collected, Documents, Executor, GitHub,
         IacRunner, Image, Images, IssueComment, IssueComments, JobRun, Jobs, Labelled, Launch,
         Logged, Probe, ProbeResponse, Prober, PullHead, Recorder, Registry, Remnants, Scan,
-        StackOutput, StateBackend, StateLock, Took,
+        StackInputs, StackOutput, StateBackend, StateLock, Took,
     },
-    staging::{Component, Outside, ResultBlock, Status},
+    staging::{Component, Outside, ResultBlock},
     store::{MemStore, Store, StoreError, Versioned},
     trust::{self, Trust},
 };
@@ -77,9 +77,12 @@ pub const GITHUB_USERS: [(&str, &str); 3] = [
     ("gho_outsider_secret", "outsider"),
 ];
 
+/// What stands for the instance in a config or in settings, until replaced.
+pub const INSTANCE_MARK: &str = "{instance}";
+
 /// The config of instance `{instance}`: two services, a TTL of 2m, an
 /// expiry check every 30s and a limit of 3 live stagings, as on the stand.
-pub const CONFIG: &str = r#"
+pub const CONFIG: &str = r"
 version: 1
 allow: [demo-agent, second-agent]
 env: {TF_VAR_instance: {instance}, TF_VAR_host: localhost}
@@ -89,7 +92,7 @@ services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
   web: {repo: demo/web, build: {dockerfile: Dockerfile}}
 limits: {ttl: 2m, expiry_interval: 30s, stagings: 3}
-"#;
+";
 
 /// The instance settings of instance `{instance}`: reached at [`BASE`], two
 /// pre-registered clients, the control repository [`CONTROL_REPO`] whose
@@ -107,27 +110,11 @@ control: {repo: demo/control, path: sandcastle.yaml}
 
 /// The control repository of [`SETTINGS`] and the path of its config file.
 pub const CONTROL_REPO: &str = "demo/control";
-pub const CONTROL_PATH: &str = "sandcastle.yaml";
-
-/// [`CONFIG`] with a third service, `site`, built into an asset bundle from
-/// the stage `assets` with the build args `args` (a YAML map).
-pub fn assets_config(args: &str) -> String {
-    CONFIG.replace(
-        "limits:",
-        &format!(
-            "  site: {{repo: demo/site, build: {{dockerfile: Dockerfile, target: assets, output: assets, args: {args}}}}}\nlimits:"
-        ),
-    )
-}
-
 /// The registry the [`FakeRegistry`] answers as.
 pub const REGISTRY: &str = "registry.test:5000";
 
-pub const TTL: u64 = 120;
-pub const INTERVAL: u64 = 30;
-
 pub fn sha(seed: &str) -> String {
-    let hex: String = seed.bytes().map(|b| format!("{b:02x}")).collect();
+    let hex = hex(seed.as_bytes());
     format!("{hex:0<40}")[..40].into()
 }
 
@@ -142,12 +129,12 @@ type Pull = (String, bool, &'static str, String);
 pub struct FakeGitHub {
     pub gates: Arc<Gates>,
     pub down: Mutex<Option<String>>,
-    branches: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
+    pub branches: Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     /// The default branch of a repository, where it is not `main`.
-    defaults: Mutex<BTreeMap<String, String>>,
+    pub defaults: Mutex<BTreeMap<String, String>>,
     /// Each repository's pull requests: number → head SHA, whether the
     /// head lives in a fork, and its state (`open`, `closed`, `merged`).
-    pulls: Mutex<BTreeMap<(String, u64), Pull>>,
+    pub pulls: Mutex<BTreeMap<(String, u64), Pull>>,
     /// The branch lookups that fail (repository, branch), as when GitHub
     /// errors on that call alone.
     pub branch_fails: Mutex<BTreeSet<(String, String)>>,
@@ -198,7 +185,7 @@ pub struct FakeComments {
     /// While set, an edit is applied and its answer withheld (an error, as
     /// when GitHub's answer is lost).
     pub withhold: Mutex<bool>,
-    held: Mutex<Option<oneshot::Receiver<()>>>,
+    pub held: Mutex<Option<oneshot::Receiver<()>>>,
     /// Told when a held post waits.
     pub holding: Notify,
 }
@@ -215,15 +202,13 @@ impl FakeComments {
     /// The comments posted on `repo`'s issue `number`.
     pub fn on(&self, repo: &str, number: u64) -> Vec<IssueComment> {
         let posted = self.posted.lock().unwrap();
-        let on = posted.iter().filter(|(r, n, _)| r == repo && *n == number);
-        on.map(|(_, _, c)| c.clone()).collect()
-    }
-
-    /// Holds the next post until the sender is used or dropped.
-    pub fn hold(&self) -> oneshot::Sender<()> {
-        let (tx, rx) = oneshot::channel();
-        *self.held.lock().unwrap() = Some(rx);
-        tx
+        let on = posted
+            .iter()
+            .filter(|(r, n, _)| r == repo && *n == number)
+            .map(|(_, _, c)| c.clone())
+            .collect();
+        drop(posted);
+        on
     }
 }
 
@@ -268,6 +253,7 @@ impl IssueComments for FakeComments {
             body: body.into(),
         };
         posted.push((repo.into(), number, comment));
+        drop(posted);
         Ok(id)
     }
 
@@ -288,6 +274,7 @@ impl IssueComments for FakeComments {
             anyhow::bail!("{call}: 403 Forbidden");
         }
         comment.body = body.into();
+        drop(posted);
         if *self.withhold.lock().unwrap() {
             anyhow::bail!("{call}: no answer");
         }
@@ -297,6 +284,10 @@ impl IssueComments for FakeComments {
 
 /// What the fetch of a client's metadata document answers.
 #[derive(Debug, Clone)]
+#[allow(
+    dead_code,
+    reason = "only the server's tests construct its variants; the CLI's tests, which include this file, do not"
+)]
 pub enum Fetched {
     Body(Vec<u8>),
     Fails(String),
@@ -314,11 +305,7 @@ pub struct FakeDocuments {
     pub fetched: Mutex<Vec<String>>,
 }
 
-impl FakeDocuments {
-    pub fn serve(&self, url: &str, answer: Fetched) {
-        self.answers.lock().unwrap().insert(url.into(), answer);
-    }
-}
+impl FakeDocuments {}
 
 #[async_trait]
 impl Documents for FakeDocuments {
@@ -338,8 +325,6 @@ impl Documents for FakeDocuments {
 /// client secret (the secret stays in the adapter: the core never gets it).
 pub const GITHUB_WEB: &str = "https://github.test";
 pub const GITHUB_APP_ID: &str = "Iv23.test-app";
-pub const GITHUB_APP_SECRET: &str = "the-test-apps-client-secret-0123";
-
 /// What a code of the user authorization was issued for.
 #[derive(Debug, Clone)]
 pub struct Grant {
@@ -423,17 +408,12 @@ impl FakeGitHub {
 
     /// Points `branch` at the commit `sha` with the tree `tree`.
     pub fn set_commit(&self, repo: &str, branch: &str, sha: &str, tree: Tree) {
-        let mut branches = self.branches.lock().unwrap();
-        let branches = branches.entry(repo.into()).or_default();
+        let mut all = self.branches.lock().unwrap();
+        let branches = all.entry(repo.into()).or_default();
         branches.insert(branch.into(), sha.into());
         self.commits.lock().unwrap().push((repo.into(), sha.into()));
         self.trees.lock().unwrap().insert(sha.into(), tree);
-    }
-
-    /// Makes `branch` the default branch of `repo`.
-    pub fn set_default_branch(&self, repo: &str, branch: &str) {
-        let mut defaults = self.defaults.lock().unwrap();
-        defaults.insert(repo.into(), branch.into());
+        drop(all);
     }
 
     /// Opens pull request `number` of `repo`, or moves its head, to the
@@ -444,36 +424,12 @@ impl FakeGitHub {
         let branch = pulls.get(&key).map(|p| p.3.clone());
         let branch = branch.unwrap_or_else(|| format!("pull-{number}"));
         pulls.insert(key, (sha.into(), fork, "open", branch));
-    }
-
-    /// Opens pull request `number` of `repo` from its branch `branch`: its
-    /// head is that branch's commit, and follows the branch as it moves.
-    pub fn set_pull_from(&self, repo: &str, number: u64, branch: &str) {
-        let sha = self.branch(repo, branch);
-        let mut pulls = self.pulls.lock().unwrap();
-        pulls.insert((repo.into(), number), (sha, false, "open", branch.into()));
-    }
-
-    /// Ends pull request `number` of `repo` as `state` (`closed` or
-    /// `merged`), its head where it last was.
-    pub fn end_pull(&self, repo: &str, number: u64, state: &'static str) {
-        let mut pulls = self.pulls.lock().unwrap();
-        pulls.get_mut(&(repo.into(), number)).unwrap().2 = state;
+        drop(pulls);
     }
 
     /// The tree of the commit `sha`.
     pub fn tree(&self, sha: &str) -> Tree {
         self.trees.lock().unwrap()[sha].clone()
-    }
-
-    /// Deletes a branch; its commits stay.
-    pub fn remove_branch(&self, repo: &str, branch: &str) {
-        let mut branches = self.branches.lock().unwrap();
-        branches.get_mut(repo).unwrap().remove(branch);
-    }
-
-    pub fn branch(&self, repo: &str, branch: &str) -> String {
-        self.branches.lock().unwrap()[repo][branch].clone()
     }
 
     /// The person at GitHub's user authorization page `url` (one the double
@@ -494,21 +450,6 @@ impl FakeGitHub {
         let mut back = url::Url::parse(&params["redirect_uri"]).unwrap();
         back.query_pairs_mut()
             .append_pair("code", &code)
-            .append_pair("state", &params["state"]);
-        back.into()
-    }
-
-    /// The person cancels at `url`: back with `error=access_denied` and the
-    /// state, as GitHub sends it.
-    pub fn deny(&self, url: &str) -> String {
-        let params = query_of(url);
-        let mut back = url::Url::parse(&params["redirect_uri"]).unwrap();
-        back.query_pairs_mut()
-            .append_pair("error", "access_denied")
-            .append_pair(
-                "error_description",
-                "The user has denied your application access.",
-            )
             .append_pair("state", &params["state"]);
         back.into()
     }
@@ -609,17 +550,6 @@ pub fn service_closure(github: &FakeGitHub, config: &Config, svc: &str, sha: &st
     blocking(closure::service(dir.path(), module, &remotes, reader)).unwrap()
 }
 
-/// The digest of the stack component of the commit `sha`, as the trust
-/// check computes it.
-pub fn stack_digest(github: &FakeGitHub, config: &Config, sha: &str) -> String {
-    trust::digest(trust::STACK, &stack_closure(github, config, sha))
-}
-
-/// The digest of the module of the service `svc` at its commit `sha`.
-pub fn service_digest(github: &FakeGitHub, config: &Config, svc: &str, sha: &str) -> String {
-    trust::digest(trust::SERVICE, &service_closure(github, config, svc, sha))
-}
-
 fn record_trust(store: &dyn Store, role: &str, digest: &str, component: Component) {
     let trust = Trust {
         role: role.into(),
@@ -706,7 +636,8 @@ impl FakeGitHub {
 impl GitHub for FakeGitHub {
     async fn default_branch(&self, repo: &str) -> anyhow::Result<String> {
         self.count(repo);
-        if let Some(message) = self.down.lock().unwrap().clone() {
+        let down = self.down.lock().unwrap().clone();
+        if let Some(message) = down {
             anyhow::bail!(message);
         }
         anyhow::ensure!(
@@ -726,18 +657,22 @@ impl GitHub for FakeGitHub {
             .unwrap()
             .push((repo.to_owned(), format!("#{number}")));
         self.gates.pass("resolve", repo).await;
-        if let Some(message) = self.down.lock().unwrap().clone() {
+        let down = self.down.lock().unwrap().clone();
+        if let Some(message) = down {
             anyhow::bail!(message);
         }
         let pulls = self.pulls.lock().unwrap();
         let pull = pulls.get(&(repo.to_owned(), number)).cloned();
         let branches = self.branches.lock().unwrap();
-        Ok(pull.map(|(sha, fork, _state, branch)| {
+        let head = pull.map(|(sha, fork, _state, branch)| {
             // a same-repository head is its branch as it is now
             let tip = branches.get(repo).and_then(|b| b.get(&branch));
             let sha = tip.filter(|_| !fork).cloned().unwrap_or(sha);
             PullHead { sha, fork, branch }
-        }))
+        });
+        drop(pulls);
+        drop(branches);
+        Ok(head)
     }
 
     /// A branch only: never a commit SHA, nor a prefix of one.
@@ -746,7 +681,8 @@ impl GitHub for FakeGitHub {
         let asked = (repo.to_owned(), format!("branch {name}"));
         self.resolves.lock().unwrap().push(asked);
         self.gates.pass("resolve", repo).await;
-        if let Some(message) = self.down.lock().unwrap().clone() {
+        let down = self.down.lock().unwrap().clone();
+        if let Some(message) = down {
             anyhow::bail!(message);
         }
         let failing = (repo.to_owned(), name.to_owned());
@@ -754,7 +690,9 @@ impl GitHub for FakeGitHub {
             anyhow::bail!("502 Bad Gateway: GET {repo} branches/{name}");
         }
         let branches = self.branches.lock().unwrap();
-        Ok(branches.get(repo).and_then(|b| b.get(name)).cloned())
+        let found = branches.get(repo).and_then(|b| b.get(name)).cloned();
+        drop(branches);
+        Ok(found)
     }
 
     async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {
@@ -762,15 +700,18 @@ impl GitHub for FakeGitHub {
         let asked = (repo.to_owned(), reference.to_owned());
         self.resolves.lock().unwrap().push(asked);
         self.gates.pass("resolve", repo).await;
-        if let Some(message) = self.down.lock().unwrap().clone() {
+        let down = self.down.lock().unwrap().clone();
+        if let Some(message) = down {
             anyhow::bail!(message);
         }
         let branches = self.branches.lock().unwrap();
-        let Some(branches) = branches.get(repo) else {
+        let Some(tips) = branches.get(repo) else {
             return Ok(None);
         };
-        if let Some(sha) = branches.get(reference) {
-            return Ok(Some(sha.clone()));
+        let tip = tips.get(reference).cloned();
+        drop(branches);
+        if tip.is_some() {
+            return Ok(tip);
         }
         let known = self
             .commits
@@ -783,9 +724,10 @@ impl GitHub for FakeGitHub {
 
     /// Writes the tree at a SHA, each file with its exec bit.
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
-        self.count(repo);
         use std::os::unix::fs::PermissionsExt;
-        if let Some(message) = self.fetch_fails.lock().unwrap().clone() {
+        self.count(repo);
+        let fetch_fails = self.fetch_fails.lock().unwrap().clone();
+        if let Some(message) = fetch_fails {
             anyhow::bail!(message);
         }
         let tree = self.trees.lock().unwrap().get(sha).cloned();
@@ -808,7 +750,8 @@ impl GitHub for FakeGitHub {
         self.count(repo);
         // held as a slow answer of GitHub, after the commit was resolved
         self.gates.pass("file", repo).await;
-        if let Some(message) = self.down.lock().unwrap().clone() {
+        let down = self.down.lock().unwrap().clone();
+        if let Some(message) = down {
             anyhow::bail!(message);
         }
         let commits = self.commits.lock().unwrap();
@@ -817,14 +760,18 @@ impl GitHub for FakeGitHub {
         }
         let trees = self.trees.lock().unwrap();
         let file = trees.get(sha).and_then(|tree| tree.get(path));
-        Ok(file.map(|(text, _)| text.clone().into_bytes()))
+        let bytes = file.map(|(text, _)| text.clone().into_bytes());
+        drop(trees);
+        drop(commits);
+        Ok(bytes)
     }
 
     /// The account of a known token; GitHub refuses any other (401).
     async fn user(&self, token: &str) -> anyhow::Result<Option<String>> {
         *self.calls.lock().unwrap() += 1;
         self.asked.lock().unwrap().push(token.into());
-        if let Some(message) = self.down.lock().unwrap().clone() {
+        let down = self.down.lock().unwrap().clone();
+        if let Some(message) = down {
             anyhow::bail!(message);
         }
         let issued = self.user_tokens.lock().unwrap().get(token).cloned();
@@ -862,7 +809,8 @@ impl GitHub for FakeGitHub {
     ) -> anyhow::Result<String> {
         *self.calls.lock().unwrap() += 1;
         self.gates.pass("exchange_code", "").await;
-        if let Some(message) = self.down.lock().unwrap().clone() {
+        let down = self.down.lock().unwrap().clone();
+        if let Some(message) = down {
             anyhow::bail!(message);
         }
         let grant = self.codes.lock().unwrap().remove(code);
@@ -931,8 +879,12 @@ impl FakeExecutor {
 
     /// The id of the latest start of `name`.
     pub fn last(&self, name: &str) -> String {
-        let starts = self.starts.lock().unwrap();
-        let i = starts.iter().rposition(|(n, _)| n == name);
+        let i = self
+            .starts
+            .lock()
+            .unwrap()
+            .iter()
+            .rposition(|(n, _)| n == name);
         let i = i.unwrap_or_else(|| panic!("no execution of {name} was started"));
         self.ids.lock().unwrap()[i].clone()
     }
@@ -942,6 +894,7 @@ impl FakeExecutor {
         let mut n = self.processes.lock().unwrap();
         *n += 1;
         let id = format!("serve-{n}");
+        drop(n);
         self.alive.lock().unwrap().insert(id.clone());
         id
     }
@@ -960,29 +913,14 @@ impl FakeExecutor {
     pub fn lives(&self, id: &str) -> bool {
         self.alive.lock().unwrap().contains(id)
     }
-
-    /// Holds the next liveness check of `id`; sending on the returned
-    /// channel lets it answer.
-    pub fn hold_alive(&self, id: &str) -> oneshot::Sender<()> {
-        let (release, wait) = oneshot::channel();
-        *self.alive_hold.lock().unwrap() = Some((id.into(), wait));
-        release
-    }
-
-    /// Holds the next start of `name` at `seq`; sending on the returned
-    /// channel lets it return.
-    pub fn hold(&self, name: &str, seq: u64) -> oneshot::Sender<Result<(), String>> {
-        let (release, wait) = oneshot::channel();
-        *self.hold.lock().unwrap() = Some(((name.into(), seq), wait));
-        release
-    }
 }
 
 #[async_trait]
 impl Executor for FakeExecutor {
     async fn start(&self, name: &str, seq: u64, key: &str) -> anyhow::Result<String> {
         self.begun.lock().unwrap().insert(key.into());
-        if let Some(message) = self.fail.lock().unwrap().clone() {
+        let fail = self.fail.lock().unwrap().clone();
+        if let Some(message) = fail {
             anyhow::bail!(message);
         }
         let id = {
@@ -1017,11 +955,11 @@ impl Executor for FakeExecutor {
 
     async fn alive(&self, id: &str) -> anyhow::Result<bool> {
         let held = {
-            let mut hold = self.alive_hold.lock().unwrap();
-            match hold.take() {
+            let mut slot = self.alive_hold.lock().unwrap();
+            match slot.take() {
                 Some((held, wait)) if held == id => Some(wait),
                 other => {
-                    *hold = other;
+                    *slot = other;
                     None
                 }
             }
@@ -1037,8 +975,9 @@ impl Executor for FakeExecutor {
     }
 
     async fn launched(&self, key: &str) -> anyhow::Result<Launch> {
-        if let Some(id) = self.keys.lock().unwrap().get(key) {
-            return Ok(Launch::Execution(id.clone()));
+        let id = self.keys.lock().unwrap().get(key).cloned();
+        if let Some(id) = id {
+            return Ok(Launch::Execution(id));
         }
         let child = self.spawned.lock().unwrap().get(key).cloned();
         Ok(match child.filter(|id| self.lives(id)) {
@@ -1054,21 +993,12 @@ impl Executor for FakeExecutor {
 /// the real tool would be.
 #[derive(Default)]
 pub struct Gates {
-    holds: Mutex<BTreeMap<(String, String), oneshot::Receiver<()>>>,
+    pub holds: Mutex<BTreeMap<(String, String), oneshot::Receiver<()>>>,
     /// Signalled each time a held run starts waiting.
     pub entered: Notify,
 }
 
 impl Gates {
-    /// Holds the next run of `step` for `name`; sending on the returned
-    /// channel lets it go on.
-    pub fn hold(&self, step: &str, name: &str) -> oneshot::Sender<()> {
-        let (release, wait) = oneshot::channel();
-        let key = (step.to_owned(), name.to_owned());
-        self.holds.lock().unwrap().insert(key, wait);
-        release
-    }
-
     async fn pass(&self, step: &str, name: &str) {
         let key = (step.to_owned(), name.to_owned());
         let held = self.holds.lock().unwrap().remove(&key);
@@ -1087,10 +1017,10 @@ impl Gates {
 /// multi-thread runtime.
 #[derive(Default)]
 pub struct GatedStore {
-    inner: MemStore,
-    gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
-    delete_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
-    list_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+    pub inner: MemStore,
+    pub gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+    pub delete_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+    pub list_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
     pub entered: Notify,
 }
 
@@ -1099,49 +1029,6 @@ type PutFilter = Box<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
 impl GatedStore {
     pub fn dump(&self) -> BTreeMap<String, Versioned> {
         self.inner.dump()
-    }
-
-    /// Every record but the receipts, which every command writes first;
-    /// `config/current` by its value alone, since every pass that reads the
-    /// control repository writes it (its generation fences older reads).
-    pub fn records(&self) -> BTreeMap<String, Versioned> {
-        let mut records = self.inner.dump();
-        records.retain(|key, _| !key.starts_with("receipts/"));
-        if let Some(current) = records.get_mut(sandcastle_core::control::CURRENT) {
-            current.generation = 0;
-        }
-        records
-    }
-
-    /// Holds the next put for which `when(key, value)` holds.
-    pub fn hold(
-        &self,
-        when: impl Fn(&str, &[u8]) -> bool + Send + Sync + 'static,
-    ) -> std::sync::mpsc::Sender<()> {
-        let (release, wait) = std::sync::mpsc::channel();
-        *self.gate.lock().unwrap() = Some((Box::new(when), wait));
-        release
-    }
-
-    /// Holds the next delete of a key `when` accepts, as [`Self::hold`].
-    pub fn hold_delete(
-        &self,
-        when: impl Fn(&str) -> bool + Send + Sync + 'static,
-    ) -> std::sync::mpsc::Sender<()> {
-        let (release, wait) = std::sync::mpsc::channel();
-        *self.delete_gate.lock().unwrap() = Some((Box::new(move |k, _| when(k)), wait));
-        release
-    }
-
-    /// Holds the next list of a prefix `when` accepts, before it reads, as
-    /// [`Self::hold`]; dropping the sender fails the list.
-    pub fn hold_list(
-        &self,
-        when: impl Fn(&str) -> bool + Send + Sync + 'static,
-    ) -> std::sync::mpsc::Sender<()> {
-        let (release, wait) = std::sync::mpsc::channel();
-        *self.list_gate.lock().unwrap() = Some((Box::new(move |p, _| when(p)), wait));
-        release
     }
 
     /// Waits at `gate` when its filter accepts the write; `false` when the
@@ -1201,12 +1088,10 @@ impl Store for GatedStore {
     }
 }
 
-/// What a build saw: the request, the staging whose run directory held its
-/// context, and the image it makes of that context.
+/// What a build saw: the request, and the image it makes of its context.
 #[derive(Debug, Clone)]
 pub struct Built {
     pub request: BuildRequest,
-    pub staging: String,
     pub digest: String,
     pub greeting: String,
 }
@@ -1215,7 +1100,7 @@ pub struct Built {
 /// printing that output instead; with `launch` it cannot be started at all
 /// and prints nothing. The image's digest derives from the context it reads
 /// when the build starts (its files, the Dockerfile, target and args) and
-/// the instance label, as BuildKit's does: a key built again gives the same
+/// the instance label, as `BuildKit`'s does: a key built again gives the same
 /// ID; a greeting in `ids` gives the ID named there instead, so two keys can
 /// give one ID. The image answers with the context's `greeting.txt`, and is
 /// loaded into the Docker double when the build finishes, tagged with its
@@ -1248,52 +1133,17 @@ pub struct FakeBuilder {
 }
 
 impl FakeBuilder {
-    /// The attempts submitted with the greeting `greeting`.
-    pub fn of(&self, greeting: &str) -> Vec<Built> {
-        let builds = self.builds.lock().unwrap();
-        builds
-            .iter()
-            .filter(|b| b.greeting == greeting)
-            .cloned()
-            .collect()
-    }
-
     /// The greetings built, in order of submission.
     pub fn greetings(&self) -> Vec<String> {
         let builds = self.builds.lock().unwrap();
         builds.iter().map(|b| b.greeting.clone()).collect()
     }
 
-    /// The remote attempt `attempt`, still running, finishes: its image is
-    /// loaded, and its output held.
-    pub fn finish(&self, attempt: &str) -> String {
-        let built = self.built(attempt);
-        assert_eq!(self.attempts.lock().unwrap()[attempt], Attempt::Running);
-        self.finished(&built)
-    }
-
-    /// The builder no longer holds the output of the finished `attempt`.
-    pub fn forget_output(&self, attempt: &str) {
-        let mut attempts = self.attempts.lock().unwrap();
-        let Some(Attempt::Finished { output, .. }) = attempts.get_mut(attempt) else {
-            panic!("{attempt} is not finished");
-        };
-        *output = None;
-    }
-
-    fn built(&self, attempt: &str) -> Built {
-        let builds = self.builds.lock().unwrap();
-        let built = builds.iter().find(|b| b.request.attempt == attempt);
-        built
-            .unwrap_or_else(|| panic!("no attempt {attempt}"))
-            .clone()
-    }
-
     fn output(built: &Built) -> String {
         format!("#1 building {}#2 DONE {}\n", built.greeting, built.digest)
     }
 
-    fn finished(&self, built: &Built) -> String {
+    pub fn finished(&self, built: &Built) -> String {
         let output = Self::output(built);
         let tag = self.tag(&built.request.attempt);
         let docker = &self.docker;
@@ -1325,9 +1175,11 @@ impl Drop for Dies<'_> {
 #[async_trait]
 impl Builder for FakeBuilder {
     async fn build(&self, request: &BuildRequest) -> anyhow::Result<Logged<String>> {
-        if let Some(message) = self.launch.lock().unwrap().clone() {
+        let launch = self.launch.lock().unwrap().clone();
+        if let Some(message) = launch {
             anyhow::bail!(message);
         }
+        // the staging whose run directory holds the context: the build's gate is its
         let staging = request.context.strip_prefix(&self.work)?;
         let staging = staging
             .iter()
@@ -1342,7 +1194,6 @@ impl Builder for FakeBuilder {
         let ids = self.ids.lock().unwrap().get(&greeting).cloned();
         let built = Built {
             request: request.clone(),
-            staging: staging.clone(),
             digest: ids.unwrap_or_else(|| format!("sha256:{hash}")),
             greeting,
         };
@@ -1358,7 +1209,8 @@ impl Builder for FakeBuilder {
         tokio::task::yield_now().await;
         self.clock.advance(Duration::from_secs(5));
         dies.1 = None;
-        if let Some(output) = self.fail.lock().unwrap().clone() {
+        let fail = self.fail.lock().unwrap().clone();
+        if let Some(output) = fail {
             self.attempts
                 .lock()
                 .unwrap()
@@ -1424,22 +1276,6 @@ fn export(from: &Path, to: &Path, args: &BTreeMap<String, String>) -> anyhow::Re
     Ok(())
 }
 
-/// The quoted strings assigned to `key` in `text` (`key = "…"` in HCL,
-/// `"key": "…"` in JSON): a double's reading of a module's sources, not a
-/// parser.
-pub fn quoted_after(text: &str, key: &str) -> Vec<String> {
-    text.match_indices(key)
-        .filter_map(|(at, _)| {
-            let rest = text[at + key.len()..].trim_start_matches('"').trim_start();
-            let rest = rest
-                .strip_prefix(['=', ':'])?
-                .trim_start()
-                .strip_prefix('"')?;
-            Some(rest.split('"').next()?.to_owned())
-        })
-        .collect()
-}
-
 /// The path of `to` from the directory `from`, both canonical.
 pub fn relative(from: &Path, to: &Path) -> String {
     let (from, to): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
@@ -1453,7 +1289,7 @@ pub fn relative(from: &Path, to: &Path) -> String {
 
 /// The effective `source` of each `module` block of a directory's
 /// configuration files `found` (by path in it), as the executable `binary`
-/// (`tofu`, `terraform`) merges them: OpenTofu skips a `.tf` (`.tf.json`)
+/// (`tofu`, `terraform`) merges them: `OpenTofu` skips a `.tf` (`.tf.json`)
 /// beside a `.tofu` (`.tofu.json`) of the same name, Terraform reads no
 /// `.tofu` file; hidden files skipped, the primary files' blocks first, then
 /// the override files (`override.*`, `*_override.*`) in the order of their
@@ -1491,7 +1327,11 @@ fn effective_sources(
                 format!("Error: Invalid configuration in {name}: {e}\n"),
             )
         };
-        let blocks: Vec<(String, Option<String>)> = if name.ends_with(".json") {
+        let blocks: Vec<(String, Option<String>)> = if Path::new(name)
+            .extension()
+            .is_some_and(|e| e == "json")
+        // as tofu reads `*.tf.json`: case-sensitively
+        {
             // HCL's JSON syntax: the file, `module` and each label's block
             // are an object or an array of objects
             let objects = |v: &Value| match v {
@@ -1682,10 +1522,17 @@ pub fn empty_config() -> String {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut hex, b| {
+        write!(hex, "{b:02x}").unwrap();
+        hex
+    })
 }
 
 #[derive(Clone, Copy)]
+#[allow(
+    dead_code,
+    reason = "only the server's tests construct its variants; the CLI's tests, which include this file, do not"
+)]
 pub enum PushError {
     Lost,
     Refused,
@@ -1700,6 +1547,10 @@ pub enum Call {
     Pull,
 }
 
+#[allow(
+    dead_code,
+    reason = "only the server's tests construct its variants; the CLI's tests, which include this file, do not"
+)]
 pub enum Trap {
     /// Answered (and, for a delete, landed) this long after it was sent,
     /// on the clock.
@@ -1715,81 +1566,30 @@ impl FakeRegistry {
         Self {
             instance: instance.into(),
             clock,
-            repos: Default::default(),
-            contents: Default::default(),
-            down: Default::default(),
-            push_error: Default::default(),
-            pushes: Default::default(),
-            pulls: Default::default(),
-            log: Default::default(),
-            trap: Default::default(),
-            trapped: Default::default(),
-            stored: Default::default(),
-            stopped: Default::default(),
-            docker: Default::default(),
-            gate: Default::default(),
-            collecting: Default::default(),
-            collector_pause: Default::default(),
-            collector_paused: Default::default(),
-            unreadable: Default::default(),
-            fail_scan: Default::default(),
-            fail_free: Default::default(),
-            faults: Default::default(),
-            free_pause: Default::default(),
-            free_paused: Default::default(),
-            stops: Default::default(),
+            repos: Arc::default(),
+            contents: Mutex::default(),
+            down: Mutex::default(),
+            push_error: Mutex::default(),
+            pushes: Mutex::default(),
+            pulls: Mutex::default(),
+            log: Arc::default(),
+            trap: Mutex::default(),
+            trapped: Arc::default(),
+            stored: Arc::default(),
+            stopped: Mutex::default(),
+            docker: Mutex::default(),
+            gate: Mutex::default(),
+            collecting: Arc::default(),
+            collector_pause: Mutex::default(),
+            collector_paused: Arc::default(),
+            unreadable: Mutex::default(),
+            fail_scan: Mutex::default(),
+            fail_free: Mutex::default(),
+            faults: Mutex::default(),
+            free_pause: Mutex::default(),
+            free_paused: Arc::default(),
+            stops: Mutex::default(),
         }
-    }
-
-    /// Pauses the next collection once it holds the gate: sending on the
-    /// returned channel lets it go on.
-    pub fn pause_free(&self) -> oneshot::Sender<()> {
-        let (release, wait) = oneshot::channel();
-        *self.free_pause.lock().unwrap() = Some(wait);
-        release
-    }
-
-    /// Pauses the next collector before it reads anything: sending on the
-    /// returned channel (or dropping it) lets it go on.
-    pub fn pause_collector(&self) -> oneshot::Sender<()> {
-        let (release, wait) = oneshot::channel();
-        *self.collector_pause.lock().unwrap() = Some(wait);
-        release
-    }
-
-    /// Whether the storage holds the data of `digest`.
-    pub fn stores(&self, digest: &str) -> bool {
-        self.stored.lock().unwrap().contains_key(digest)
-    }
-
-    /// The bytes of the data of `digest`, as stored.
-    pub fn size(&self, digest: &str) -> u64 {
-        self.stored.lock().unwrap()[digest]
-    }
-
-    /// Links `digests` as blobs in the repository `inc` (a foreign one, say),
-    /// their data stored.
-    pub fn link(&self, inc: &str, digests: &[String]) {
-        let mut stored = self.stored.lock().unwrap();
-        for d in digests {
-            stored.entry(d.clone()).or_insert(1);
-        }
-        self.change(inc, |r| r.blobs.extend(digests.iter().cloned()));
-    }
-
-    /// Copies the artifact `digest` of `from` into the repository `to`, as
-    /// by hand: its manifest and both blobs linked there too.
-    pub fn copy(&self, from: &str, digest: &str, to: &str) {
-        let blobs = self.blobs_of(from, digest);
-        self.change(to, |r| {
-            r.blobs.extend(blobs.iter().cloned());
-            r.manifests.insert(digest.into(), blobs);
-        });
-    }
-
-    /// The docker double's record of collections.
-    pub fn docker(&self) -> Vec<String> {
-        self.docker.lock().unwrap().clone()
     }
 
     fn saw(&self, what: impl Into<String>) {
@@ -1854,6 +1654,7 @@ impl FakeRegistry {
             for d in scan.unlinked.keys() {
                 stored.remove(d);
             }
+            drop(stored);
             *collecting.lock().unwrap() = false;
             scan
         })
@@ -1862,18 +1663,6 @@ impl FakeRegistry {
     fn store_data(&self, digest: &str, bytes: usize) {
         let mut stored = self.stored.lock().unwrap();
         stored.insert(digest.into(), bytes as u64);
-    }
-
-    /// Traps the next `call`.
-    pub fn trap(&self, call: Call, trap: Trap) {
-        *self.trap.lock().unwrap() = Some((call, trap));
-    }
-
-    /// Pauses the next `call`: sending on the returned channel answers it.
-    pub fn pause(&self, call: Call) -> oneshot::Sender<()> {
-        let (release, wait) = oneshot::channel();
-        self.trap(call, Trap::Pause(wait));
-        release
     }
 
     fn trapped(&self, call: Call) -> Option<Trap> {
@@ -1887,24 +1676,6 @@ impl FakeRegistry {
         }
     }
 
-    /// The manifest deletes landed so far, as logged.
-    pub fn deletes(&self) -> Vec<String> {
-        let log = self.log.lock().unwrap();
-        let deletes = log
-            .iter()
-            .filter(|l| !l.starts_with("pushed ") && !l.contains(" blob "));
-        deletes.cloned().collect()
-    }
-
-    /// The blob deletes landed so far, as logged.
-    pub fn blob_deletes(&self) -> Vec<String> {
-        let log = self.log.lock().unwrap();
-        log.iter()
-            .filter(|l| l.contains(" blob "))
-            .cloned()
-            .collect()
-    }
-
     /// The repository of `inc`, as it is now.
     pub fn repo(&self, inc: &str) -> Repo {
         let repos = self.repos.lock().unwrap();
@@ -1914,16 +1685,6 @@ impl FakeRegistry {
     /// Whether the repository of `inc` holds the manifest `digest`.
     pub fn holds(&self, inc: &str, digest: &str) -> bool {
         self.repo(inc).manifests.contains_key(digest)
-    }
-
-    /// Whether the blob `digest` is fetchable in the repository of `inc`.
-    pub fn has_blob(&self, inc: &str, digest: &str) -> bool {
-        self.repo(inc).blobs.contains(digest)
-    }
-
-    /// The blobs, layer and config, the manifest `digest` of `inc` names.
-    pub fn blobs_of(&self, inc: &str, digest: &str) -> [String; 2] {
-        self.repo(inc).manifests[digest].clone()
     }
 
     /// The files of the artifact `digest` of `inc`, when it pulls whole.
@@ -1941,7 +1702,7 @@ impl FakeRegistry {
         self.repo(inc).tags.get(tag).cloned()
     }
 
-    fn refused(&self, what: String) -> anyhow::Result<()> {
+    fn refused(&self, what: &str) -> anyhow::Result<()> {
         if *self.down.lock().unwrap() || *self.stopped.lock().unwrap() {
             anyhow::bail!(
                 "{what} the registry {REGISTRY}: error sending request: Connection refused (os error 111)"
@@ -1994,7 +1755,7 @@ impl FakeRegistry {
         Ok(())
     }
 
-    fn change<T>(&self, inc: &str, change: impl FnOnce(&mut Repo) -> T) -> T {
+    pub fn change<T>(&self, inc: &str, change: impl FnOnce(&mut Repo) -> T) -> T {
         change(self.repos.lock().unwrap().entry(inc.into()).or_default())
     }
 }
@@ -2016,10 +1777,10 @@ impl Registry for FakeRegistry {
         let digest = format!("sha256:{}", hex(&sha2::Sha256::digest(&manifest)));
         let at = format!("pushing {} (tag {tag}) to", self.reference(inc, &digest));
         record(&[layer.clone(), config.clone()], &digest)?;
-        self.refused(at.clone())?;
+        self.refused(&at)?;
         let error = *self.push_error.lock().unwrap();
         let failed = |why: &str| Err(anyhow::anyhow!("{at} the registry {REGISTRY}: {why}"));
-        if let Some(PushError::Refused) = error {
+        if matches!(error, Some(PushError::Refused)) {
             return failed("500 Internal Server Error");
         }
         {
@@ -2030,7 +1791,7 @@ impl Registry for FakeRegistry {
         self.store_data(&layer, layer_bytes.len());
         self.store_data(&config, 2);
         self.change(inc, |r| r.blobs.extend([layer.clone(), config.clone()]));
-        if let Some(PushError::Interrupted) = error {
+        if matches!(error, Some(PushError::Interrupted)) {
             return failed("connection reset by peer");
         }
         self.store_data(&digest, manifest.len());
@@ -2041,21 +1802,21 @@ impl Registry for FakeRegistry {
         self.pushes.lock().unwrap().push(tag.into());
         self.log.lock().unwrap().push(format!("pushed {digest}"));
         tokio::task::yield_now().await;
-        if let Some(PushError::Lost) = error {
+        if matches!(error, Some(PushError::Lost)) {
             return failed("connection closed before message completed");
         }
         Ok(digest)
     }
 
     async fn find(&self, inc: &str, tag: &str) -> anyhow::Result<Option<String>> {
-        self.refused(format!("finding the tag {tag} in"))?;
+        self.refused(&format!("finding the tag {tag} in"))?;
         Ok(self.tagged(inc, tag))
     }
 
     async fn pull(&self, inc: &str, digest: &str, dest: &Path) -> anyhow::Result<()> {
         let at = format!("pulling {} from", self.reference(inc, digest));
-        self.refused(at.clone())?;
-        if let Some(Trap::Fail) = self.trapped(Call::Pull) {
+        self.refused(&at)?;
+        if matches!(self.trapped(Call::Pull), Some(Trap::Fail)) {
             anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error");
         }
         self.pulls.lock().unwrap().push(digest.into());
@@ -2076,14 +1837,16 @@ impl Registry for FakeRegistry {
     async fn delete(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
         let reference = self.reference(inc, digest);
         let at = format!("deleting {reference} from");
-        self.refused(at.clone())?;
+        self.refused(&at)?;
         let (inc, digest) = (inc.to_owned(), digest.to_owned());
         let repos = self.repos.clone();
         let change = move || {
             let mut repos = repos.lock().unwrap();
             let repo = repos.entry(inc).or_default();
             repo.tags.retain(|_, d| *d != digest);
-            repo.manifests.remove(&digest).is_some()
+            let removed = repo.manifests.remove(&digest).is_some();
+            drop(repos);
+            removed
         };
         self.land(Call::Delete, &at, change, reference).await
     }
@@ -2091,12 +1854,14 @@ impl Registry for FakeRegistry {
     async fn delete_blob(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
         let reference = self.reference(inc, digest);
         let at = format!("deleting the blob {reference} from");
-        self.refused(at.clone())?;
+        self.refused(&at)?;
         let (inc, digest) = (inc.to_owned(), digest.to_owned());
         let repos = self.repos.clone();
         let change = move || {
             let mut repos = repos.lock().unwrap();
-            repos.entry(inc).or_default().blobs.remove(&digest)
+            let removed = repos.entry(inc).or_default().blobs.remove(&digest);
+            drop(repos);
+            removed
         };
         self.land(Call::DeleteBlob, &at, change, format!("blob {reference}"))
             .await
@@ -2104,7 +1869,7 @@ impl Registry for FakeRegistry {
 
     async fn contains(&self, inc: &str, digest: &str) -> anyhow::Result<bool> {
         let at = format!("checking {} in", self.reference(inc, digest));
-        self.refused(at.clone())?;
+        self.refused(&at)?;
         let stops = *self.stops.lock().unwrap();
         match self.wait(Call::Contains) {
             Err(()) => anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error"),
@@ -2222,7 +1987,9 @@ impl FakeDocker {
     fn new_id(&self) -> String {
         let mut created = self.created.lock().unwrap();
         *created += 1;
-        format!("{:016x}", 0x5ca1_ab1e_0000_0000 + *created).repeat(4)
+        let id = format!("{:016x}", 0x5ca1_ab1e_0000_0000 + *created).repeat(4);
+        drop(created);
+        id
     }
 
     /// Loads an image under its ID.
@@ -2245,11 +2012,6 @@ impl FakeDocker {
     /// `docker tag`: `tag` names the image `id` (moved from another one).
     pub fn tag(&self, id: &str, tag: &str) {
         self.tags.lock().unwrap().insert(tag.into(), id.into());
-    }
-
-    /// Whether the daemon holds the image `id`.
-    pub fn holds(&self, id: &str) -> bool {
-        self.images.lock().unwrap().contains_key(id)
     }
 
     /// The tags of the image `id`.
@@ -2312,6 +2074,7 @@ impl FakeDocker {
         let mut ports = self.ports.lock().unwrap();
         let port = 49153 + *ports;
         *ports += 1;
+        drop(ports);
         let id = self.new_id();
         let mut containers = self.containers.lock().unwrap();
         containers.retain(|c| c.name != name);
@@ -2325,6 +2088,7 @@ impl FakeDocker {
             image: image.into(),
             port,
         });
+        drop(containers);
         Some(format!("http://localhost:{port}"))
     }
 
@@ -2349,20 +2113,9 @@ impl FakeDocker {
         self.labelled(staging, instance).iter().any(|c| c == name)
     }
 
-    pub fn remove(&self, name: &str) {
-        self.containers.lock().unwrap().retain(|c| c.name != name);
-    }
-
     /// `docker rm -f <id>`.
     pub fn remove_id(&self, id: &str) {
         self.containers.lock().unwrap().retain(|c| c.id != id);
-    }
-
-    /// `docker rename`: the container keeps its id.
-    pub fn rename(&self, name: &str, to: &str) {
-        let mut containers = self.containers.lock().unwrap();
-        let c = containers.iter_mut().find(|c| c.name == name).unwrap();
-        c.name = to.into();
     }
 
     /// The id of the container `name`.
@@ -2412,10 +2165,15 @@ impl FakeDocker {
             .trim_end_matches('/')
             .parse()
             .ok()?;
-        let containers = self.containers.lock().unwrap();
-        let c = containers.iter().find(|c| c.port == port)?;
-        let shows = self.shows.lock().unwrap();
-        let sha = shows.get(&c.service).unwrap_or(&c.sha);
+        let c = self
+            .containers
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| c.port == port)?
+            .clone();
+        let shown = self.shows.lock().unwrap().get(&c.service).cloned();
+        let sha = shown.unwrap_or(c.sha);
         let greeting = self.images.lock().unwrap()[&c.image].clone();
         Some(format!("{greeting}sha: {sha}\n"))
     }
@@ -2435,17 +2193,25 @@ pub struct Applied {
     /// The files of each local module the stack calls, transitively, as
     /// `tofu init` loads them: by the module's directory relative to the
     /// root module's (`../modules/web`), each file by its path in it.
+    #[allow(
+        dead_code,
+        reason = "only the server's tests read it; the CLI's, which include this file, do not"
+    )]
     pub modules: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
     /// The files of each `assets{svc}` directory, as the run found them.
+    #[allow(
+        dead_code,
+        reason = "only the server's tests read it; the CLI's, which include this file, do not"
+    )]
     pub assets: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
 }
 
-/// The IaC runner on the local backend, running the demo stack against the
+/// The `IaC` runner on the local backend, running the demo stack against the
 /// Docker double: apply runs one container per service, named and labelled
 /// from the staging name and the instance (`TF_VAR_instance` of its env),
 /// then creates each job of `jobs` as a stopped labelled container named the
 /// same way and declares it in `migrate`, and records each in
-/// `<state>/<name>.tfstate`, a state of format version 4 as OpenTofu writes
+/// `<state>/<name>.tfstate`, a state of format version 4 as `OpenTofu` writes
 /// it (each `docker_container` resource with its container's id); a
 /// container its state holds is replaced, the old one removed by its id;
 /// destroy removes the containers its state holds, by id, and empties it.
@@ -2510,7 +2276,7 @@ pub fn exe_of(binary: &str, version: &str, build: &str) -> Vec<u8> {
     format!("{binary} {version}\n{build}\n").into_bytes()
 }
 
-/// The release source of IaC binaries: its answer to each URL fetched (none:
+/// The release source of `IaC` binaries: its answer to each URL fetched (none:
 /// a 404, as GitHub answers for a release or file that does not exist);
 /// with `refused` every fetch fails as a refused connection, with `hang`
 /// none answers. `asked` records every URL fetched.
@@ -2522,38 +2288,7 @@ pub struct FakeReleases {
     pub asked: Mutex<Vec<String>>,
 }
 
-impl FakeReleases {
-    /// Publishes `tofu` `version` for `linux_amd64` under `source`: an
-    /// archive holding `exe`, and the release's SHA256SUMS listing `listed`
-    /// for it (`None`: the archive's own SHA-256). The archive's URL.
-    pub fn publish(&self, source: &str, version: &str, exe: &[u8], listed: Option<&str>) -> String {
-        self.publish_of("tofu", source, version, exe, listed)
-    }
-
-    /// The same for `binary`, laid out as its publisher lays it out
-    /// ([`binaries::urls`]), the archive holding `exe` as `binary`.
-    pub fn publish_of(
-        &self,
-        binary: &str,
-        source: &str,
-        version: &str,
-        exe: &[u8],
-        listed: Option<&str>,
-    ) -> String {
-        let (url, sums, file) = binaries::urls(binary, source, version, "linux_amd64");
-        let archive = binaries::zip(&[("LICENSE", b"MPL-2.0"), (binary, exe)]);
-        let sum = listed.map_or_else(|| binaries::sha256(&archive), str::to_owned);
-        let mut files = self.files.lock().unwrap();
-        files.insert(sums, format!("{sum}  {file}\n").into_bytes());
-        files.insert(url.clone(), archive);
-        url
-    }
-
-    /// The SHA-256 of the archive at `url`.
-    pub fn sha256(&self, url: &str) -> String {
-        binaries::sha256(&self.files.lock().unwrap()[url])
-    }
-}
+impl FakeReleases {}
 
 #[async_trait]
 impl sandcastle_core::providers::Fetch for FakeReleases {
@@ -2678,13 +2413,13 @@ impl FakeIac {
                 ),
             ));
         }
-        match self.init.lock().unwrap().clone() {
-            Some(message) => Err(tool_failed(
+        let init = self.init.lock().unwrap().clone();
+        init.map_or(Ok(()), |message| {
+            Err(tool_failed(
                 &failed,
                 format!("Initializing provider plugins...\n{message}\n"),
-            )),
-            None => Ok(()),
-        }
+            ))
+        })
     }
 
     fn saw(request: &ApplyRequest, binary: &str) -> anyhow::Result<Applied> {
@@ -2833,6 +2568,7 @@ impl FakeIac {
             holder: holder.into(),
         };
         self.locks.lock().unwrap().insert(name.into(), lock.clone());
+        drop(generations);
         lock
     }
 
@@ -2847,6 +2583,23 @@ impl FakeIac {
         self.locked_apply(request).await
     }
 
+    /// The image a service runs. An asset service runs a static server of
+    /// its uploaded files, which answers its page.
+    fn service_image(
+        &self,
+        inputs: &StackInputs,
+        svc: &str,
+        container: &str,
+    ) -> anyhow::Result<String> {
+        let Some(dir) = inputs.assets.get(svc) else {
+            return Ok(inputs.images[svc].clone());
+        };
+        let page = std::fs::read_to_string(Path::new(dir).join("index.html"))?;
+        let image = format!("static/{container}");
+        self.docker.load(&image, &page);
+        Ok(image)
+    }
+
     async fn locked_apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
         self.clock.advance(Duration::from_secs(7));
         let inputs = &request.inputs;
@@ -2858,7 +2611,7 @@ impl FakeIac {
                        address: String,
                        id: String|
          -> anyhow::Result<()> {
-            log.push_str(&format!("{address}: Creation complete\n"));
+            writeln!(log, "{address}: Creation complete").unwrap();
             state.retain(|(a, _)| *a != address);
             state.push((address, id));
             self.write_state(&inputs.name, state)
@@ -2879,33 +2632,26 @@ impl FakeIac {
             if held(&state, &address).is_none()
                 && self.docker.has(&container, &inputs.name, instance)
             {
-                log.push_str(&format!(
-                    "Error: Unable to create container: Error response from daemon: Conflict. The container name \"/{container}\" is already in use\n"
-                ));
+                writeln!(
+                    log,
+                    "Error: Unable to create container: Error response from daemon: Conflict. The container name \"/{container}\" is already in use"
+                )
+                .unwrap();
                 return Err(tool_failed(
                     &format!("{} apply failed", Self::which(request)),
                     log,
                 ));
             }
-            // An asset service runs a static server of its uploaded files,
-            // which answers its page.
-            let image = match inputs.assets.get(svc) {
-                Some(dir) => {
-                    let page = std::fs::read_to_string(Path::new(dir).join("index.html"))?;
-                    let image = format!("static/{container}");
-                    self.docker.load(&image, &page);
-                    image
-                }
-                None => inputs.images[svc].clone(),
-            };
-            let image = &image;
+            let image = &self.service_image(inputs, svc, &container)?;
             let Some(url) = self
                 .docker
                 .run(&container, &inputs.name, instance, svc, sha, image)
             else {
-                log.push_str(&format!(
-                    "Error: Unable to create container: No such image: {image}\n"
-                ));
+                writeln!(
+                    log,
+                    "Error: Unable to create container: No such image: {image}"
+                )
+                .unwrap();
                 return Err(tool_failed(
                     &format!("{} apply failed", Self::which(request)),
                     log,
@@ -2919,8 +2665,9 @@ impl FakeIac {
             add(&mut state, address, self.docker.id_of(&container))?;
             // The apply runs on: an execution killed now is killed mid-apply.
             tokio::task::yield_now().await;
-            if let Some(message) = self.fail.lock().unwrap().clone() {
-                log.push_str(&format!("{message}\n"));
+            let failing = self.fail.lock().unwrap().clone();
+            if let Some(message) = failing {
+                writeln!(log, "{message}").unwrap();
                 return Err(tool_failed(
                     &format!("{} apply failed", Self::which(request)),
                     log,
@@ -2934,7 +2681,8 @@ impl FakeIac {
             });
             output.urls.insert(svc.clone(), url);
         }
-        for job in self.jobs.lock().unwrap().clone() {
+        let jobs = self.jobs.lock().unwrap().clone();
+        for job in jobs {
             let container = Self::container(request, &job);
             let address = format!("docker_container.{job}");
             if let Some(id) = held(&state, &address) {
@@ -2968,7 +2716,7 @@ impl FakeIac {
         for (address, id) in self.resources(&request.inputs.name)? {
             if address.contains("docker_container.") {
                 self.docker.remove_id(&id);
-                log.push_str(&format!("{address}: Destruction complete\n"));
+                writeln!(log, "{address}: Destruction complete").unwrap();
             }
         }
         let left: Vec<(String, String)> = self
@@ -2979,8 +2727,9 @@ impl FakeIac {
             .map(|a| (a.clone(), "data".into()))
             .collect();
         self.write_state(&request.inputs.name, &left)?;
-        if let Some(message) = self.destroy_fails.lock().unwrap().clone() {
-            log.push_str(&format!("{message}\n"));
+        let failing = self.destroy_fails.lock().unwrap().clone();
+        if let Some(message) = failing {
+            writeln!(log, "{message}").unwrap();
             return Err(tool_failed(
                 &format!("{} destroy failed", Self::which(request)),
                 log,
@@ -2998,8 +2747,9 @@ impl StateBackend for FakeIac {
     }
 
     async fn take(&self, name: &str, holder: &str) -> anyhow::Result<Took> {
-        if let Some(found) = self.locks.lock().unwrap().get(name) {
-            return Ok(Took::Held(found.clone()));
+        let found = self.locks.lock().unwrap().get(name).cloned();
+        if let Some(found) = found {
+            return Ok(Took::Held(found));
         }
         Ok(Took::Mine(self.take(name, holder)))
     }
@@ -3014,6 +2764,7 @@ impl StateBackend for FakeIac {
             return Ok(false);
         }
         locks.remove(name);
+        drop(locks);
         Ok(true)
     }
 }
@@ -3032,7 +2783,7 @@ impl sandcastle_core::process::Launcher for NoRuns {
     }
 }
 
-/// The IaC runner as one execution runs it.
+/// The `IaC` runner as one execution runs it.
 pub struct IacAs {
     pub iac: Arc<FakeIac>,
 }
@@ -3096,16 +2847,7 @@ pub struct FakeJobs {
     pub outputs: Mutex<BTreeMap<String, (i32, String)>>,
 }
 
-impl FakeJobs {
-    pub fn jobs(&self) -> Vec<String> {
-        self.runs
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.0.clone())
-            .collect()
-    }
-}
+impl FakeJobs {}
 
 #[async_trait]
 impl Jobs for FakeJobs {
@@ -3164,12 +2906,7 @@ pub struct FakeTargets {
     pub hang: Mutex<bool>,
 }
 
-impl FakeTargets {
-    pub fn answer(&self, url: &str, status: u16, body: &str) {
-        let answer = (status, body.to_owned());
-        self.answers.lock().unwrap().insert(url.into(), answer);
-    }
-}
+impl FakeTargets {}
 
 #[async_trait]
 impl Prober for FakeTargets {
@@ -3179,11 +2916,9 @@ impl Prober for FakeTargets {
             std::future::pending::<()>().await;
         }
         self.clock.advance(*self.takes.lock().unwrap());
-        if let Some((status, body)) = self.answers.lock().unwrap().get(url) {
-            return Ok(ProbeResponse {
-                status: *status,
-                body: body.clone(),
-            });
+        let answer = self.answers.lock().unwrap().get(url).cloned();
+        if let Some((status, body)) = answer {
+            return Ok(ProbeResponse { status, body });
         }
         match self.docker.page(url) {
             Some(body) => Ok(ProbeResponse { status: 200, body }),
@@ -3215,15 +2950,14 @@ impl Images for FakeImages {
     }
 }
 
-/// Where a fresh daemon double publishes the first staging's services.
-pub const HELLO_URL: &str = "http://localhost:49153";
-pub const HELLO_PROBE: &str = "http://localhost:49153/";
-pub const WEB_URL: &str = "http://localhost:49154";
-
 pub struct Harness {
     pub instance: String,
     pub clock: Arc<ManualClock>,
     pub store: Arc<GatedStore>,
+    #[allow(
+        dead_code,
+        reason = "only the server's tests read it; the CLI's, which include this file, do not"
+    )]
     pub gates: Arc<Gates>,
     pub github: Arc<FakeGitHub>,
     pub executor: Arc<FakeExecutor>,
@@ -3293,6 +3027,89 @@ pub fn saying(said: &Arc<Mutex<Vec<String>>>) -> sandcastle_core::ops::Say {
     Arc::new(move |line| said.lock().unwrap().push(line.to_owned()))
 }
 
+/// The GitHub double of the harness: the demo repositories and their branches.
+fn demo_github(gates: &Arc<Gates>) -> Arc<FakeGitHub> {
+    let github = Arc::new(FakeGitHub {
+        gates: gates.clone(),
+        users: GITHUB_USERS
+            .iter()
+            .map(|(token, login)| (token.to_string(), login.to_string()))
+            .collect(),
+        ..Default::default()
+    });
+    for (repo, branch) in [
+        ("hello", "main"),
+        ("hello", "feature"),
+        ("web", "main"),
+        ("web", "feature"),
+        ("web", "broken"),
+        ("infra", "main"),
+    ] {
+        github.set_branch(
+            &format!("demo/{repo}"),
+            branch,
+            &sha(&format!("{repo}-{branch}")),
+        );
+    }
+    for branch in ["main", "second", "broken"] {
+        github.set_site(branch, &sha(&format!("site-{branch}")));
+    }
+    github
+}
+
+/// The builder double of the harness, working under `data`.
+fn demo_builder(
+    instance: &str,
+    clock: &Arc<ManualClock>,
+    gates: &Arc<Gates>,
+    docker: &Arc<FakeDocker>,
+    data: &Path,
+) -> Arc<FakeBuilder> {
+    Arc::new(FakeBuilder {
+        instance: instance.into(),
+        clock: clock.clone(),
+        gates: gates.clone(),
+        docker: docker.clone(),
+        work: data.join("work"),
+        builds: Mutex::default(),
+        attempts: Mutex::default(),
+        fail: Mutex::default(),
+        launch: Mutex::default(),
+        remote: Mutex::default(),
+        version: Mutex::new("fake-builder 1".into()),
+        finds: Mutex::default(),
+        ids: Mutex::default(),
+    })
+}
+
+/// The `IaC` double of the harness, keeping its state under `data`.
+fn demo_iac(
+    clock: &Arc<ManualClock>,
+    gates: &Arc<Gates>,
+    docker: &Arc<FakeDocker>,
+    data: &Path,
+) -> Arc<FakeIac> {
+    Arc::new(FakeIac {
+        clock: clock.clone(),
+        gates: gates.clone(),
+        docker: docker.clone(),
+        state_dir: data.join("state"),
+        applies: Mutex::default(),
+        destroys: Mutex::default(),
+        fail: Mutex::default(),
+        leave: Mutex::default(),
+        destroy_fails: Mutex::default(),
+        init: Mutex::default(),
+        invalid: Mutex::default(),
+        jobs: Mutex::new(vec!["hello_migrate".into()]),
+        locks: Mutex::default(),
+        generations: Mutex::default(),
+        relock: Mutex::default(),
+        invoked: Mutex::default(),
+        unrecorded: Mutex::default(),
+    })
+}
+
 impl Harness {
     /// Instance `test` on a Docker double of its own.
     pub fn new() -> Self {
@@ -3301,20 +3118,9 @@ impl Harness {
 
     /// `demo/hello` with `main` and `feature`, `demo/web` with `main`,
     /// `feature` and `broken`, `demo/infra` with `main`; the demo stack on
-    /// the IaC double runs each service in a container of `docker`.
+    /// the `IaC` double runs each service in a container of `docker`.
     pub fn with(instance: &str, docker: Arc<FakeDocker>) -> Self {
         Self::with_config(instance, docker, CONFIG)
-    }
-
-    /// A fresh instance `test`: the config `config` (`{instance}` replaced)
-    /// is the head of the control repository and nothing is approved (no
-    /// `config/current`, nothing pending yet).
-    pub fn fresh(config: &str) -> Self {
-        let h = Self::with_config("test", Arc::default(), config);
-        let current = sandcastle_core::control::CURRENT;
-        let generation = h.store.get(current).unwrap().unwrap().generation;
-        h.store.delete(current, generation).unwrap();
-        h
     }
 
     /// The same with the config `config` (`{instance}` replaced).
@@ -3332,37 +3138,13 @@ impl Harness {
         settings: &str,
         config: &str,
     ) -> Self {
-        let clock = Arc::new(ManualClock::new(Duration::from_secs(1_800_000_000)));
+        let clock = Arc::new(ManualClock::new(Duration::from_hours(500_000)));
         let gates = Arc::new(Gates::default());
-        let github = Arc::new(FakeGitHub {
-            gates: gates.clone(),
-            users: GITHUB_USERS
-                .iter()
-                .map(|(token, login)| (token.to_string(), login.to_string()))
-                .collect(),
-            ..Default::default()
-        });
-        for (repo, branch) in [
-            ("hello", "main"),
-            ("hello", "feature"),
-            ("web", "main"),
-            ("web", "feature"),
-            ("web", "broken"),
-            ("infra", "main"),
-        ] {
-            github.set_branch(
-                &format!("demo/{repo}"),
-                branch,
-                &sha(&format!("{repo}-{branch}")),
-            );
-        }
-        for branch in ["main", "second", "broken"] {
-            github.set_site(branch, &sha(&format!("site-{branch}")));
-        }
-        let settings = Settings::from_yaml(&settings.replace("{instance}", instance)).unwrap();
+        let github = demo_github(&gates);
+        let settings = Settings::from_yaml(&settings.replace(INSTANCE_MARK, instance)).unwrap();
         let settings = Arc::new(settings);
         let store = Arc::new(GatedStore::default());
-        let config = config.replace("{instance}", instance);
+        let config = config.replace(INSTANCE_MARK, instance);
         let config = serve_config(&github, &*store, &settings, &config);
         // The demo stack is trusted, as if approved once; the trust tests use
         // other stack content.
@@ -3373,7 +3155,7 @@ impl Harness {
             docker: docker.clone(),
             instance: instance.into(),
             gates: gates.clone(),
-            untagged: Default::default(),
+            untagged: Mutex::default(),
         });
         let registry = Arc::new(FakeRegistry::new(instance, clock.clone()));
         *registry.faults.lock().unwrap() = faults.clone();
@@ -3381,40 +3163,8 @@ impl Harness {
         let data = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(data.path().join("bin")).unwrap();
         std::fs::write(data.path().join("bin/tofu"), exe("1.13.11", "shipped")).unwrap();
-        let builder = Arc::new(FakeBuilder {
-            instance: instance.into(),
-            clock: clock.clone(),
-            gates: gates.clone(),
-            docker: docker.clone(),
-            work: data.path().join("work"),
-            builds: Default::default(),
-            attempts: Default::default(),
-            fail: Default::default(),
-            launch: Default::default(),
-            remote: Default::default(),
-            version: Mutex::new("fake-builder 1".into()),
-            finds: Default::default(),
-            ids: Default::default(),
-        });
-        let iac = Arc::new(FakeIac {
-            clock: clock.clone(),
-            gates: gates.clone(),
-            docker: docker.clone(),
-            state_dir: data.path().join("state"),
-            applies: Default::default(),
-            destroys: Default::default(),
-            fail: Default::default(),
-            leave: Default::default(),
-            destroy_fails: Default::default(),
-            init: Default::default(),
-            invalid: Default::default(),
-            jobs: Mutex::new(vec!["hello_migrate".into()]),
-            locks: Default::default(),
-            generations: Default::default(),
-            relock: Default::default(),
-            invoked: Default::default(),
-            unrecorded: Default::default(),
-        });
+        let builder = demo_builder(instance, &clock, &gates, &docker, data.path());
+        let iac = demo_iac(&clock, &gates, &docker, data.path());
         let ops = Ops::new(
             Providers {
                 settings: settings.clone(),
@@ -3442,10 +3192,10 @@ impl Harness {
         let targets = Arc::new(FakeTargets {
             clock: clock.clone(),
             docker: docker.clone(),
-            answers: Default::default(),
-            calls: Default::default(),
-            takes: Default::default(),
-            hang: Default::default(),
+            answers: Mutex::default(),
+            calls: Mutex::default(),
+            takes: Mutex::default(),
+            hang: Mutex::default(),
         });
         Self {
             instance: instance.into(),
@@ -3459,11 +3209,11 @@ impl Harness {
                 docker: docker.clone(),
                 targets: targets.clone(),
                 instance: instance.into(),
-                runs: Default::default(),
-                outputs: Default::default(),
+                runs: Mutex::default(),
+                outputs: Mutex::default(),
             }),
             iac,
-            releases: Default::default(),
+            releases: Arc::default(),
             targets,
             documents,
             comments,
@@ -3499,14 +3249,6 @@ impl Harness {
     pub fn trust_service(&self, svc: &str, sha: &str) {
         let (settings, config) = (&self.settings, &self.config);
         trust_service(&*self.store, &self.github, settings, config, svc, sha);
-    }
-
-    /// The config `config` (`{instance}` replaced) pushed and made current,
-    /// as if approved: the next admission and the executions started from
-    /// now on run on it.
-    pub fn reconfigure(&self, config: &str) {
-        let config = config.replace("{instance}", &self.instance);
-        serve_config(&self.github, &*self.store, &self.settings, &config);
     }
 
     /// The shipped `tofu` the instance finds.
@@ -3554,12 +3296,6 @@ impl Harness {
         }
     }
 
-    /// The execution of the latest start, whatever its staging.
-    pub fn converge(&self) -> Converge {
-        let ids = self.executor.ids.lock().unwrap();
-        self.converge_as(ids.last().expect("no execution was started"))
-    }
-
     /// Runs the execution of the latest start of `name` to its end; then its
     /// process is gone.
     pub async fn run(&self, name: &str, seq: u64) -> ResultBlock {
@@ -3567,22 +3303,6 @@ impl Harness {
         let result = self.converge_as(&id).run(name, seq).await;
         self.executor.kill(&id);
         result.unwrap()
-    }
-
-    /// Runs the execution of the latest start of `name` until it reaches the
-    /// fault-injection `point`, and kills it there, as SIGKILL would. Returns
-    /// its id.
-    pub async fn crash_at(&self, point: &str, name: &str, seq: u64) -> String {
-        let id = self.executor.last(name);
-        let reached = self.faults.arm(point);
-        let converge = self.converge_as(&id);
-        tokio::select! {
-            biased;
-            _ = reached => {}
-            r = converge.run(name, seq) => panic!("{name} ran to its end before {point}: {r:?}"),
-        }
-        self.executor.kill(&id);
-        id
     }
 
     /// Runs `launch` (a command's admission or a reconciler pass) until it
@@ -3611,24 +3331,6 @@ impl Harness {
         self.executor.kill(&self.executor.last(name));
     }
 
-    /// The execution of the latest start of `name`, run as a task of its
-    /// own (to its end; then its process is gone): its id and its task.
-    pub fn spawn_run(
-        &self,
-        name: &str,
-        seq: u64,
-    ) -> (String, tokio::task::JoinHandle<anyhow::Result<ResultBlock>>) {
-        let id = self.executor.last(name);
-        let (converge, executor) = (self.converge_as(&id), self.executor.clone());
-        let (name, dead) = (name.to_owned(), id.clone());
-        let task = tokio::spawn(async move {
-            let result = converge.run(&name, seq).await;
-            executor.kill(&dead);
-            result
-        });
-        (id, task)
-    }
-
     /// Runs `run` to its end, moving the clock a second on whenever a task
     /// sleeps on it (a waiting execution polls the Store on the clock).
     pub async fn driven<F: std::future::Future>(&self, run: F) -> F::Output {
@@ -3642,13 +3344,6 @@ impl Harness {
         }
     }
 
-    /// Starts the background work `serve` runs (the receipts pass at its
-    /// start, then the tick of receipts and expiry), on this harness's clock.
-    pub fn serve_background(&self) -> tokio::task::JoinHandle<()> {
-        let ops = self.ops.clone();
-        tokio::spawn(async move { ops.background().await })
-    }
-
     /// A new `serve` over the same Store, GitHub, Executor and clock: the
     /// harness's Ops and router are replaced, the old process is dead (its
     /// Ops live on only where a test kept them).
@@ -3656,16 +3351,6 @@ impl Harness {
         self.executor.kill(&self.ops.me);
         self.ops = Arc::new(self.new_ops());
         self.router = sandcastle_server::router(self.ops.clone(), KEY, None, Some(WEBHOOK_SECRET));
-    }
-
-    /// The router of a `serve` on the same Store, GitHub, Executor and clock
-    /// with the harness's settings, the config `config` (`{instance}`
-    /// replaced) made current for every `serve` of the Store, and the key
-    /// `key`; its lines go to `said` too.
-    pub fn router_with(&self, config: &str, key: &[u8]) -> Router {
-        let config = config.replace("{instance}", &self.instance);
-        serve_config(&self.github, &*self.store, &self.settings, &config);
-        self.router_from(&self.settings, key)
     }
 
     /// The router of a `serve` with the instance settings `settings`
@@ -3677,7 +3362,7 @@ impl Harness {
         self.router_from(&settings, key)
     }
 
-    fn router_from(&self, settings: &Settings, key: &[u8]) -> Router {
+    pub fn router_from(&self, settings: &Settings, key: &[u8]) -> Router {
         let ops = Ops::new(
             Providers {
                 settings: Arc::new(settings.clone()),
@@ -3729,31 +3414,6 @@ impl Harness {
         self.said.lock().unwrap().clone()
     }
 
-    /// With the background work sleeping: one interval passes, and the tick
-    /// runs and sleeps again.
-    pub async fn tick(&self) {
-        self.clock.until_sleeping(1).await;
-        self.advance(INTERVAL);
-        self.clock.until_sleeping(1).await;
-    }
-
-    /// Creates a staging and runs its execution to `ready`.
-    pub async fn ready(&self, name: &str, overrides: Value) -> ResultBlock {
-        let handle = self.create(name, overrides).await.unwrap();
-        let seq = handle["seq"].as_u64().unwrap();
-        let result = self.run(name, seq).await;
-        assert_eq!(result.status, Status::Ready, "{:?}", result.error);
-        result
-    }
-
-    /// Destroys a staging over MCP and runs the `down` to its end.
-    pub async fn destroyed(&self, name: &str) -> ResultBlock {
-        let handle = self.destroy(name).await.unwrap();
-        let seq = handle["seq"].as_u64().unwrap();
-        self.run(name, seq).await;
-        block(self.wait(name, seq, 0).await.unwrap())
-    }
-
     pub async fn send(&self, request: Request<Body>) -> (u16, String) {
         send(self.router.clone(), request).await
     }
@@ -3771,23 +3431,6 @@ impl Harness {
         .await
     }
 
-    /// A create with a request id, over MCP.
-    pub async fn create_with(
-        &self,
-        id: &str,
-        name: &str,
-        overrides: Value,
-    ) -> Result<Value, String> {
-        let arguments = json!({"name": name, "overrides": overrides, "request_id": id});
-        self.call("create_staging", arguments).await
-    }
-
-    /// A destroy with a request id, over MCP.
-    pub async fn destroy_with(&self, id: &str, name: &str) -> Result<Value, String> {
-        let arguments = json!({"name": name, "request_id": id});
-        self.call("destroy_staging", arguments).await
-    }
-
     /// The record `receipts/<id>`.
     pub fn receipt(&self, id: &str) -> Value {
         let record = &self.store.dump()[&format!("receipts/{id}")];
@@ -3796,32 +3439,6 @@ impl Harness {
 
     pub async fn get(&self, name: &str) -> Result<Value, String> {
         self.call("get_staging", json!({"name": name})).await
-    }
-
-    pub async fn destroy(&self, name: &str) -> Result<Value, String> {
-        self.call("destroy_staging", json!({"name": name})).await
-    }
-
-    pub async fn list(&self) -> Result<Value, String> {
-        self.call("list_stagings", json!({})).await
-    }
-
-    /// The current seq of a staging, from `get_staging`.
-    pub async fn seq(&self, name: &str) -> u64 {
-        block(self.get(name).await.unwrap()).seq
-    }
-
-    pub async fn wait(&self, name: &str, seq: u64, timeout: u64) -> Result<Value, String> {
-        self.call(
-            "wait_staging",
-            json!({"name": name, "seq": seq, "timeout_seconds": timeout}),
-        )
-        .await
-    }
-
-    pub async fn logs(&self, name: &str, seq: u64) -> Result<Value, String> {
-        self.call("get_staging_logs", json!({"name": name, "seq": seq}))
-            .await
     }
 
     /// `POST /v1/approvals/{id}` with a token of `login`: the status and
@@ -3842,26 +3459,6 @@ impl Harness {
         let commit = sha(seed);
         self.github.set_branch("demo/infra", "main", &commit);
         commit
-    }
-
-    /// GETs a link without a token: its status, content type and body.
-    pub async fn open(&self, link: &str) -> (u16, String, String) {
-        let path = link
-            .strip_prefix(BASE)
-            .unwrap_or_else(|| panic!("{link} is not under {BASE}"));
-        let request = Request::get(path).body(Body::empty()).unwrap();
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .map_or(String::new(), |v| v.to_str().unwrap().to_owned());
-        let body = response.into_body().collect().await.unwrap().to_bytes();
-        (
-            status,
-            content_type,
-            String::from_utf8(body.to_vec()).unwrap(),
-        )
     }
 
     pub fn advance(&self, secs: u64) {
@@ -3939,33 +3536,6 @@ pub fn mcp(token: Option<&str>, method: &str, params: Value) -> Request<Body> {
         request = request.header("authorization", format!("Bearer {token}"));
     }
     request.body(Body::from(body.to_string())).unwrap()
-}
-
-/// A handle without its request id, which the server made.
-pub fn without_id(mut handle: Value) -> Value {
-    handle.as_object_mut().unwrap().remove("request_id");
-    handle
-}
-
-pub fn block(value: Value) -> ResultBlock {
-    serde_json::from_value(value).unwrap()
-}
-
-/// Ticks the expiry check until the clock reaches `at`, asserting before each
-/// tick that `name` is still at `seq` and nothing else started.
-pub async fn ticks_until(h: &Harness, at: u64, name: &str, seq: u64) {
-    let starts = h.executor.starts().len();
-    while h.now().as_secs() < at {
-        assert_eq!(h.seq(name).await, seq);
-        assert_eq!(h.executor.starts().len(), starts);
-        h.tick().await;
-    }
-}
-
-/// The last event of a seq's events log.
-pub async fn last_event(h: &Harness, name: &str, seq: u64) -> Value {
-    let logs = h.logs(name, seq).await.unwrap();
-    logs["events"].as_array().unwrap().last().unwrap().clone()
 }
 
 /// An `issue_comment` `created` of comment `id` by demo-agent with `body` on
