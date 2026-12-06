@@ -261,9 +261,10 @@ every older read still in flight.
 `approve-config <id>`, over [REST](rest.md#calls) and [the CLI](cli.md)
 only, by an approver makes the pending config current: `config/current`
 holds its id, its commit and its content as approved, and every call,
-command and pass reads it from then on, as does every seq admitted after
-(each seq runs on the config it was admitted under, which its journal
-records: one running finishes on its config). It answers `{id,
+command and pass reads it from then on, as does every execution started
+after (a seq keeps the sources its pins were resolved against, which its
+journal records, and takes `env` and `iac` from the config current when
+its execution starts; one running finishes on its config). It answers `{id,
 commit}`. A config with problems is never made current. Refused, changing
 nothing: an account that is no approver, `not_approver`; the pending config
 while it has problems, `config_problems`, naming each; an id that was

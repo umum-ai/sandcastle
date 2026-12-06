@@ -294,9 +294,10 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   control read times out after 30 s on the clock (`READ_DEADLINE`); the
   journal records the approved config each seq was admitted under, and
   every execution of the seq (a first start, a restart, a handoff to it)
-  runs on that config, which its pins were resolved against (the PRD's
-  "the config it started on" read as the config current at the seq's
-  admission, so pins and service definitions never come from two configs);
+  takes the seq's sources (the stack, `repos`, the services) from it, so
+  pins and service definitions never come from two configs, and its
+  runtime settings (`env`, `iac`) from the config current when it starts
+  the seq, read before any step;
   `no_config` is 409, and while nothing is approved any live token of the
   instance passes the staging routes' bearer check, to be refused
   `no_config`; `get`, `list`, `wait` and `logs` count as staging operations

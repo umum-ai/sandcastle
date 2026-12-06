@@ -1887,6 +1887,12 @@ impl From<StagingError> for Stop {
 }
 
 impl Converge {
+    /// The approved config now (`None` while nothing is).
+    fn runtime(&self) -> anyhow::Result<Option<Config>> {
+        let current = crate::control::current(&*self.store)?;
+        Ok(current.map(|(_, c)| c.config()).transpose()?)
+    }
+
     /// The execution launched for `launched`: it takes the staging's lease
     /// (again without a write when it holds it already; it exits without
     /// work when another execution holds it) and converges the latest seq.
@@ -1899,10 +1905,13 @@ impl Converge {
     /// the top. The terminal status is written only while its seq is the
     /// latest, in the write that releases the lease.
     ///
-    /// Each seq runs on the config it was admitted under (the config current
-    /// then, recorded in the journal with its pins), to its end: a config
-    /// approved meanwhile applies to the seqs admitted after it, also when
-    /// this execution hands off to one of them.
+    /// Each seq's sources (the stack, `repos`, the services) are those of
+    /// the config it was admitted under, which its pins were resolved
+    /// against (recorded in the journal); its runtime settings (`env`,
+    /// `iac`) are those of the config current when this execution starts
+    /// the seq: at its own start, before any step, or at its handoff to a
+    /// newer seq. It finishes the seq on them; an apply replayed or a
+    /// destroy runs from its recorded bundle.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let store = &*self.store;
         let me = self.execution.as_str();
@@ -1930,6 +1939,8 @@ impl Converge {
             events::started(store, name, seq, start, &by, &rfc3339(self.clock.now()))?;
             break journal;
         };
+        // Read before any step: a config approved later applies to the next execution.
+        let mut runtime = (journal.result.seq, self.runtime()?);
         fault!(self.faults, "after-lease");
         let lost = || anyhow::anyhow!("staging {name}: another execution holds the lease");
         // The first seq whose log this execution has yet to end.
@@ -1938,8 +1949,14 @@ impl Converge {
             let seq = journal.result.seq;
             supersede(store, &*self.clock, name, from, seq)?;
             from = seq;
-            // The config the seq was admitted under, which its pins agree with.
-            let config = Arc::new(journal.config.config()?);
+            if runtime.0 != seq {
+                runtime = (seq, self.runtime()?);
+            }
+            let mut config = journal.config.config()?;
+            if let Some(now) = &runtime.1 {
+                (config.env, config.iac) = (now.env.clone(), now.iac.clone());
+            }
+            let config = Arc::new(config);
             if !self.enter(name, seq)? {
                 return Err(lost());
             }
@@ -2087,7 +2104,7 @@ struct Built {
 /// One run of a seq: the journal it started from and what its steps share.
 struct Run<'a> {
     c: &'a Converge,
-    /// The config the execution started on.
+    /// The seq's admitted sources with the runtime settings it started on.
     config: Arc<Config>,
     journal: Journal,
     work: PathBuf,

@@ -603,14 +603,7 @@ async fn expiry_tears_down_from_the_bundle_while_the_control_repository_is_unrea
 /// one on request and one by a reconciler pass past its TTL.
 #[tokio::test]
 async fn an_execution_runs_on_the_config_it_read_and_bundles_destroy_after_a_change() {
-    let env = |tag: &str| {
-        text(CONFIG).replace(
-            "TF_VAR_host: localhost}",
-            &format!("TF_VAR_host: localhost, TF_VAR_tag: {tag}}}"),
-        )
-    };
-    let tag =
-        |request: &sandcastle_core::providers::ApplyRequest| request.env["TF_VAR_tag"].clone();
+    let env = tagged;
     let h = Harness::with_config("test", Arc::default(), &env("a"));
     h.ready("old", json!({})).await;
     create(&h.router, &TOKEN, "demo", json!({})).await.ok();
@@ -649,12 +642,47 @@ async fn an_execution_runs_on_the_config_it_read_and_bundles_destroy_after_a_cha
     assert!(h.docker.labelled("old", "test").is_empty());
 }
 
+/// An execution that died under A before any step is replaced, once B is
+/// approved, by one that reads B at its start: its apply has B's IaC
+/// environment, with the pins and sources the seq was admitted with.
+#[tokio::test]
+async fn a_replacement_execution_runs_on_the_config_current_at_its_start() {
+    let h = Harness::with_config("test", Arc::default(), &tagged("a"));
+    create(&h.router, &TOKEN, "demo", json!({})).await.ok();
+    h.crash_at("after-lease", "demo", 1).await;
+    let b = tagged("b");
+    push_config(&h.github, &h.settings, &b);
+    pass(&h.ops).await;
+    approve(&h.router, &config_id(b.as_bytes())).await.ok();
+    // the pass launches the dead execution's replacement
+    pass(&h.ops).await;
+    let result = h.run("demo", 1).await;
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    let applies = h.iac.applies.lock().unwrap().clone();
+    assert_eq!(
+        applies.iter().map(|a| tag(&a.request)).collect::<Vec<_>>(),
+        ["b"]
+    );
+}
+
+/// The test config with `TF_VAR_tag: <tag>` in its IaC environment.
+fn tagged(tag: &str) -> String {
+    text(CONFIG).replace(
+        "TF_VAR_host: localhost}",
+        &format!("TF_VAR_host: localhost, TF_VAR_tag: {tag}}}"),
+    )
+}
+
+fn tag(request: &sandcastle_core::providers::ApplyRequest) -> String {
+    request.env["TF_VAR_tag"].clone()
+}
+
 /// An execution held on config A hands off to a newer seq admitted under
 /// B, which names a service only B has; C, without that service, is
-/// approved before the handoff: the seq still runs on B, the config its
+/// approved before the handoff: the seq keeps B's services, which its
 /// pins were resolved against, builds the new service and is `ready`.
 #[tokio::test]
-async fn a_newer_seq_runs_on_the_config_it_was_admitted_under() {
+async fn a_newer_seq_keeps_the_sources_it_was_admitted_under() {
     let h = Harness::new();
     h.github.set_branch("demo/api", "main", &sha("api-main"));
     create(&h.router, &TOKEN, "demo", json!({})).await.ok();

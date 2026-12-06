@@ -100,9 +100,12 @@ answered within 30 s on the clock has failed: it changes nothing, and the
 rest of the pass goes on. `approve-config` checks the pending config and
 promotes it in one write, conditional on the generation it read.
 A seq's journal records the config current at its admission, against
-which its pins were resolved; every execution of the seq runs on that
-config to its end, also when an execution hands off to it from an older
-seq after another config was approved.
+which its pins were resolved: every execution of the seq takes its sources
+(the stack, `repos`, the services) from it. Its runtime settings (`env`,
+`iac`) are those of the config current when an execution starts the seq,
+read before any step (at the execution's start, or at its handoff to a
+newer seq); it finishes the seq on them. An apply replayed and a destroy
+run from their recorded bundles.
 
 ## The gate
 

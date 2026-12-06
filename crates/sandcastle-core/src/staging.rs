@@ -324,8 +324,9 @@ pub struct Journal {
     /// whose trust records an approval writes.
     pub untrusted: Vec<Untrusted>,
     /// The approved config the current seq was admitted under: its pins were
-    /// resolved against it, and every execution of the seq runs on it, also
-    /// after another config is approved.
+    /// resolved against it, and every execution of the seq takes its sources
+    /// (stack, `repos`, services) from it; `env` and `iac` come from the
+    /// config current when the execution starts the seq.
     pub config: crate::control::Current,
 }
 
