@@ -150,8 +150,8 @@ impl Ops {
     }
 
     /// Posts the owed `reply`, its record at `generation`, and records the
-    /// reply comment's id. With `look`, a bot's comment of the issue ending
-    /// with its marker is recorded instead.
+    /// reply comment's id. With `look`, a comment of the issue by this bot
+    /// ending with its marker is recorded instead: another bot's never is.
     async fn post(&self, generation: u64, mut reply: Reply, look: bool) -> anyhow::Result<u64> {
         let comments = self.issue_comments()?;
         let (repo, number) = reply.issue()?;
@@ -162,7 +162,7 @@ impl Ops {
             let all = self.bounded(&what, comments.comments(repo, number)).await?;
             found = all
                 .into_iter()
-                .find(|c| c.bot && c.body.ends_with(&marker))
+                .find(|c| c.login == comments.login() && c.body.ends_with(&marker))
                 .map(|c| c.id);
         }
         let posted = match found {

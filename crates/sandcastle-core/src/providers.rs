@@ -457,6 +457,9 @@ pub struct IssueComment {
 /// Only `serve` has one. The core bounds each call on its clock.
 #[async_trait]
 pub trait IssueComments: Send + Sync {
+    /// The bot's own login: the author of every comment [`Self::post`]
+    /// writes, and of no other.
+    fn login(&self) -> &str;
     /// `login`'s permission on `repo` (`owner/name`), as GitHub's
     /// collaborator permission names it: `admin`, `write`, `read` or `none`.
     async fn permission(&self, repo: &str, login: &str) -> Result<String>;

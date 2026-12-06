@@ -155,7 +155,7 @@ cloud:
   adapter: local
   local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$3"), registry_container: $(q "$REGISTRY_NAME")}
 public_url: $(q "$(instance_url "$1")")
-github: {url: $(q "$2"), web: $(q "$2"), client_id: $(q "$APP_CLIENT_ID")}
+github: {url: $(q "$2"), web: $(q "$2"), client_id: $(q "$APP_CLIENT_ID"), bot: $(q "$BOT_LOGIN")}
 allow_http_client_ids: true
 clients:
   - {id: $DEMO_CLIENT, name: "Sandcastle demo client", redirect_uris: [$(q "$(redirect_uri "$2")")]}

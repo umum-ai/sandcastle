@@ -239,6 +239,7 @@ async fn main() -> anyhow::Result<()> {
             let bot_token = secret(&local.data, GITHUB_BOT_TOKEN)?;
             let github = &local.settings.github;
             let local_github_url = github.url.clone();
+            let bot_login = github.bot.clone();
             if let (Some(client_id), Some(app_secret)) =
                 (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
             {
@@ -255,7 +256,13 @@ async fn main() -> anyhow::Result<()> {
             let mut ops = ops.with_approvers(approvers);
             if let Some(token) = bot_token {
                 let github = HttpGitHub::new(&local_github_url);
-                ops = ops.with_comments(Arc::new(Bot { github, token }));
+                let login = bot_login
+                    .with_context(|| format!("{GITHUB_BOT_TOKEN} is there, github.bot is not"))?;
+                ops = ops.with_comments(Arc::new(Bot {
+                    github,
+                    token,
+                    login,
+                }));
             }
             let ops = Arc::new(ops);
             tokio::spawn({

@@ -38,6 +38,7 @@ async fn a_comment_on_the_fake_gets_the_bots_reply_whose_delivery_is_ignored() {
     let bot = Bot {
         github: HttpGitHub::new(&base),
         token: TOKEN.into(),
+        login: BOT_LOGIN.into(),
     };
     let ops = Arc::new(h.new_ops().with_comments(Arc::new(bot)));
     // every delivery's answer, as it is sent

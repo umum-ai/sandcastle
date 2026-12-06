@@ -2430,14 +2430,16 @@ fn the_changed_stack_differs_from_mains_in_one_file_by_a_comment() {
     assert_eq!(code(before), code(after));
 }
 
-/// The settings name the App's client id and GitHub's web base, both the
-/// fake GitHub's, and the two pre-registered clients with the demo page as
+/// The settings name the App's client id, its bot's login and GitHub's web
+/// base, all the fake GitHub's, and the two pre-registered clients with the demo page as
 /// their redirect URI.
 #[test]
 fn the_settings_name_the_app_and_the_two_demo_clients() {
     let c = settings();
     assert_eq!(c.github.client_id.as_deref(), Some("Iv23.sandcastle-stand"));
     assert_eq!(c.github.web.as_deref(), Some("http://gh"));
+    let bot = sandcastle_local::fake_github::BOT_LOGIN;
+    assert_eq!(c.github.bot.as_deref(), Some(bot));
     let clients: Vec<(&str, &[String])> = c
         .clients
         .iter()

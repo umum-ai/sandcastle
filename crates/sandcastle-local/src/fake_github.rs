@@ -1979,6 +1979,7 @@ mod tests {
             url: "http://api".into(),
             web: Some("http://gh/".into()),
             client_id: None,
+            bot: None,
         };
         let directory =
             sandcastle_core::staging::Directory::at(&github, "demo/infra", &main, "stack/");

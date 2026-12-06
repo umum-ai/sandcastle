@@ -353,6 +353,10 @@ pub struct GitHub {
     /// adapter's secret area, never of this file.
     #[serde(default)]
     pub client_id: Option<String>,
+    /// The login of the GitHub App's bot account (`<app-slug>[bot]`), the
+    /// author of Sandcastle's replies: required once `serve` has a bot token.
+    #[serde(default)]
+    pub bot: Option<String>,
 }
 
 /// A public OAuth client, pre-registered: its id, the name the consent page
@@ -555,6 +559,7 @@ mod tests {
             url: "http://api".into(),
             web: Some("https://gh.test/".into()),
             client_id: None,
+            bot: None,
         };
         let link = file_link(&github, "o/c", "abc", "dir/sand castle.yaml");
         assert_eq!(link, "https://gh.test/o/c/blob/abc/dir/sand%20castle.yaml");

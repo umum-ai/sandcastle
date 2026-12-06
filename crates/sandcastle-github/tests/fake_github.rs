@@ -365,6 +365,7 @@ async fn reads_a_file_at_a_commit_and_links_its_page() {
         url: base.clone(),
         web: None,
         client_id: None,
+        bot: None,
     };
     let link =
         sandcastle_core::config::file_link(&github_settings, "demo/hello", &main, "greeting.txt");
@@ -542,6 +543,7 @@ async fn the_bot_reads_permissions_and_posts_and_lists_comments_on_the_fake() {
     let bot = Bot {
         github: HttpGitHub::new(&base),
         token: TOKEN.into(),
+        login: BOT_LOGIN.into(),
     };
 
     for (login, permission) in ISSUE_REPO_PERMISSIONS {

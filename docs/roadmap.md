@@ -488,7 +488,10 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   bounded at 10 s on the clock; owed replies are posted after each pass of
   `serve`'s loop (every `limits.expiry_interval`), each found first among
   the issue's comments by its last line `<!-- sandcastle-reply: <id> -->`
-  so that a post whose answer was lost is not repeated; a reply longer
+  and its author, the bot account the settings name in `github.bot`
+  (required with a bot token: the login cannot be asked of GitHub with an
+  installation token), so that a post whose answer was lost is not
+  repeated and another bot's comment never stands for the reply; a reply longer
   than 60 000 characters is cut. The fake GitHub refuses the bot's writes
   503 while switched (`/_stand/comment-writes`), its permission API knows
   only `demo/hello`, and its demo bot is `demo-bot[bot]`.

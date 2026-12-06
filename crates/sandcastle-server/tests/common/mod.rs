@@ -164,6 +164,9 @@ pub struct FakeGitHub {
     pub issued: Mutex<Vec<String>>,
 }
 
+/// The login of [`FakeComments`]' bot.
+pub const BOT: &str = "sandcastle[bot]";
+
 /// GitHub's issue comments and collaborator permissions as the bot sees
 /// them: a permission per repository and login (`none` for any other), the
 /// comments posted, oldest first, and the switches a test turns: every
@@ -210,6 +213,10 @@ impl FakeComments {
 
 #[async_trait]
 impl IssueComments for FakeComments {
+    fn login(&self) -> &str {
+        BOT
+    }
+
     async fn permission(&self, repo: &str, login: &str) -> anyhow::Result<String> {
         if *self.permission_fails.lock().unwrap() {
             anyhow::bail!("GET /repos/{repo}/collaborators/{login}/permission: 502 Bad Gateway");
@@ -240,7 +247,7 @@ impl IssueComments for FakeComments {
         let id = 9_000_000 + posted.len() as u64;
         let comment = IssueComment {
             id,
-            login: "sandcastle[bot]".into(),
+            login: BOT.into(),
             bot: true,
             body: body.into(),
         };

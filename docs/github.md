@@ -75,12 +75,15 @@ once posted, the reply comment's id. The same delivery received again finds
 the record and is answered 204, nothing posted.
 
 `serve` posts the reply at once with the bot's token (the secret area's
-`github-bot-token`). A reply that could not be posted (GitHub refused it or
+`github-bot-token`), as the bot account the settings name in `github.bot`
+(`<app-slug>[bot]`; the stand's is `sandcastle-stand[bot]`): with the token
+and without `github.bot`, `serve` does not start. A reply that could not be posted (GitHub refused it or
 did not answer within 10 s, or `serve` stopped) stays owed, and `serve`'s
 background work posts it with no new delivery: at `serve`'s start and after
 each reconciler pass of its loop (every `limits.expiry_interval`). Before
-posting an owed reply the pass lists the issue's comments: a bot's comment
-ending with the reply's marker line is recorded as the reply instead of
+posting an owed reply the pass lists the issue's comments: a comment by
+that bot account (by login; another bot's never counts) ending with the
+reply's marker line is recorded as the reply instead of
 posting another (a post whose answer was lost). In one `serve`, the first
 attempt and the pass never post the same reply at once: each holds the
 reply's mark while it posts.

@@ -217,10 +217,16 @@ impl HttpGitHub {
 pub struct Bot {
     pub github: HttpGitHub,
     pub token: String,
+    /// The bot account's login (`<app-slug>[bot]`), the settings' `github.bot`.
+    pub login: String,
 }
 
 #[async_trait]
 impl IssueComments for Bot {
+    fn login(&self) -> &str {
+        &self.login
+    }
+
     async fn permission(&self, repo: &str, login: &str) -> anyhow::Result<String> {
         self.github.permission(&self.token, repo, login).await
     }
