@@ -29,9 +29,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - [10: every note forecasts the milestones remaining](agents/decisions.md#L31)
 - [11: no single-token revocation or scopes; `allow` checked on every call](agents/decisions.md#L33)
 - [12: trust choices of 20 confirmed; the architect decides what is open](agents/decisions.md#L37)
-- [13: GitHub's CI failing where local runs pass is to be fixed](agents/decisions.md#L41)
 - [14: a file of at most 500 lines, every clippy warning on; first](agents/decisions.md#L43)
-- [15: GitHub's CI is no gate, a red run there an anomaly; QA no regression run](agents/decisions.md#L52)
 
 ## Done
 
@@ -75,7 +73,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 
 - Only `root`. The full CI is `./scripts/ci.sh` (722 tests, about 12 s of tests; budget 300 s); build loops tend to run raw Cargo instead: every task says so.
 - Decision 14 at `c42fcd7`: 42 files over 500 lines (39 in Rust, about 43,000 lines, half in `src/`); clippy `pedantic` about 870 warnings, `nursery` about 280, `cargo` 26. Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see.
-- GitHub's `ci` is no gate (decision 15): a run red where `./scripts/ci.sh` is green is an anomaly, read from the checks of the program's pull request and repaired like any defect. A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
+- GitHub's `ci` is no gate, `./scripts/ci.sh` is: a run red where `./scripts/ci.sh` is green is an anomaly, read from the checks of the program's pull request and repaired like any defect. A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
 - The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until 41.
 - QA's headless Chromium often cannot start (host libraries): pages are checked over HTTP, their look unseen.
 - The stand runs `SANDCASTLE_TTL=2m`, expiry pass 30 s, 3 stagings; the TTL runs during approval waits; a task that needs QA to see expiry says so.

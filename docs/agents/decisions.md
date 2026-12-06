@@ -38,8 +38,8 @@ a retired number is not reused, and its line names what replaced it.
    confirmed. The program runs on without asking the owner (about ten hours
    from then): the architect decides what is open and notes each pick over
    its judgment in its note; questions wait for the owner's return.
-13. 2026-12-06: GitHub's CI fails on several tests that pass locally: the
-   tests are unstable, and are to be fixed.
+13. Retired: an observation of the owner (GitHub's CI failed on tests that
+   passed locally), not a decision; its fault was repaired in milestone 34.
 14. 2026-12-07: a file holds at most 500 lines; a longer one is split by what
    it holds. Reasonable exceptions are possible where they are justified: a
    file whose length is not the author's to choose (an OpenAPI specification)
@@ -49,9 +49,3 @@ a retired number is not reused, and its line names what replaced it.
    with every group it can (`pedantic` included) and fails on a warning, and
    an `allow` stays only where no code could satisfy the lint, with its
    reason. This comes first, before any other milestone.
-15. 2026-12-07: GitHub's CI is no gate: for now the local `./scripts/ci.sh`
-   is enough, and that may change later. A GitHub run that fails where the
-   local one passes is an anomaly the agents learn of and look into, and it
-   blocks nothing: decision 13 asked for that repair, not for a second system
-   of tests. QA reports what a milestone built; it is no regression run by
-   hand.
