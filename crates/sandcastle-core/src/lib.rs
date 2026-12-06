@@ -7,6 +7,7 @@ pub mod bundles;
 pub mod clock;
 pub mod closure;
 pub mod config;
+pub mod control;
 pub mod events;
 pub mod faults;
 pub mod logs;

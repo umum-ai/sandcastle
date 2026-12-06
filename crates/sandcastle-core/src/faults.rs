@@ -24,7 +24,10 @@
 //! its tool has started and waits (its first poll is pending). The
 //! acceptance tests' registry double stops a reclamation's collection at
 //! `reclaim-after-stop`, `reclaim-after-collect`, `reclaim-before-start` and
-//! `reclaim-after-start` through the same points.
+//! `reclaim-after-start` through the same points. In a config's approval,
+//! `config-approval-after-read` (the pending config read and judged, the
+//! promotion not written). A test may hold a run at a point
+//! ([`Faults::hold`]) and release it, instead of stopping it.
 
 /// Stops at the point if a test armed it: the code after it never runs.
 macro_rules! fault {
@@ -68,8 +71,12 @@ mod armed {
 
     use super::Faults;
 
+    /// Each armed point: whom to tell it was reached, and what releases a
+    /// run held there (none: it stops for good).
+    type Armed = (oneshot::Sender<()>, Option<oneshot::Receiver<()>>);
+
     #[derive(Default)]
-    pub struct Points(Mutex<BTreeMap<String, oneshot::Sender<()>>>);
+    pub struct Points(Mutex<BTreeMap<String, Armed>>);
 
     impl Faults {
         /// Points none is armed at yet, for a test to arm.
@@ -81,18 +88,38 @@ mod armed {
         /// good, and the receiver is told.
         pub fn arm(&self, point: &str) -> oneshot::Receiver<()> {
             let (reached, wait) = oneshot::channel();
-            self.0.0.lock().unwrap().insert(point.into(), reached);
+            self.0
+                .0
+                .lock()
+                .unwrap()
+                .insert(point.into(), (reached, None));
             wait
         }
 
-        fn take(&self, point: &str) -> Option<oneshot::Sender<()>> {
+        /// Arms `point` once to hold the next run that reaches it: the
+        /// receiver is told it was reached, and the run goes on once the
+        /// sender is used or dropped.
+        pub fn hold(&self, point: &str) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+            let (reached, wait) = oneshot::channel();
+            let (release, held) = oneshot::channel();
+            let armed = (reached, Some(held));
+            self.0.0.lock().unwrap().insert(point.into(), armed);
+            (wait, release)
+        }
+
+        fn take(&self, point: &str) -> Option<Armed> {
             self.0.0.lock().unwrap().remove(point)
         }
 
         pub async fn at(&self, point: &str) {
-            if let Some(reached) = self.take(point) {
+            if let Some((reached, held)) = self.take(point) {
                 let _ = reached.send(());
-                std::future::pending::<()>().await;
+                match held {
+                    Some(held) => {
+                        let _ = held.await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
             }
         }
 

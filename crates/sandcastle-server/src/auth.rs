@@ -77,8 +77,11 @@ impl Auth {
         &self.ops.settings.public_url
     }
 
+    /// Whether `account` may hold a token of this instance: the current
+    /// config's `allow` lists it, or it is an approver (who needs one to
+    /// approve, also while nothing is approved). Read at each use.
     pub(crate) fn allowed(&self, account: &str) -> bool {
-        self.ops.config.allow.iter().any(|a| a == account)
+        self.ops.allowed(account) || self.ops.approver(account)
     }
 
     pub(crate) fn issue(&self, account: &str) -> String {
@@ -96,8 +99,10 @@ impl Auth {
     }
 
     /// The account of a token this instance signed for itself, unexpired on
-    /// the injected clock, whose account `allow` still holds (or, where
-    /// `approvers` admits them, that is an approver).
+    /// the injected clock, whose account the current config's `allow` holds
+    /// (or, where `approvers` admits them, that is an approver). While
+    /// nothing is approved any such token passes, for the call to be
+    /// refused `no_config`.
     fn account(&self, token: &str, approvers: bool) -> Option<String> {
         let mut validation = Validation::new(Algorithm::HS256);
         // Expiry is judged on the injected clock below, not the system's.
@@ -109,8 +114,10 @@ impl Auth {
             .ok()?
             .claims;
         let live = self.ops.clock.now().as_secs() < claims.exp;
-        let admitted =
-            self.allowed(&claims.sub) || (approvers && self.ops.approvers.contains(&claims.sub));
+        let admitted = match approvers {
+            true => self.allowed(&claims.sub),
+            false => self.ops.allowed(&claims.sub) || matches!(self.ops.current(), Ok(None)),
+        };
         (live && admitted).then_some(claims.sub)
     }
 
@@ -142,7 +149,8 @@ pub async fn require_token_v1(State(auth): State<Auth>, request: Request, next: 
 }
 
 /// The same check, also passing an approver outside `allow`: in front of
-/// the config routes, which approvers use before any config is approved.
+/// the config routes and the approvals, which approvers use outside `allow`
+/// and before any config is approved.
 pub async fn require_token_or_approver_v1(
     State(auth): State<Auth>,
     request: Request,

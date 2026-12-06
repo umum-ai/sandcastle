@@ -116,10 +116,11 @@ impl Rest {
 /// bearer check (the fallback of unknown paths too).
 pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
     let rest = Rest { ops };
-    // an approver outside `allow` still sees and approves configs
+    // an approver outside `allow` still sees and approves configs and IaC
     let config = Router::new()
         .route("/config", get(configs))
         .route("/config/{id}", axum::routing::post(approve_config))
+        .route("/approvals/{id}", axum::routing::post(approve))
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(rest.clone())
         .layer(middleware::from_fn_with_state(
@@ -131,7 +132,6 @@ pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
         .route("/stagings/{name}", get(read).delete(destroy))
         .route("/stagings/{name}/wait", get(wait))
         .route("/stagings/{name}/logs", get(logs))
-        .route("/approvals/{id}", axum::routing::post(approve))
         .fallback(unknown_route)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(rest)

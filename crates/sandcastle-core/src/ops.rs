@@ -17,7 +17,8 @@ use crate::{
     bundles::{self, Bundle, IacBinary},
     clock::Clock,
     closure,
-    config::{Config, Configs, CurrentConfig, Output, Settings},
+    config::{Config, Configs, CurrentConfig, Limits, Output, Settings},
+    control,
     events::{self, Event, Found as AttemptFound, StagingLogs, What},
     faults::{Faults, during, fault},
     logs,
@@ -489,9 +490,6 @@ pub struct Sender<'a> {
 pub struct Ops {
     /// The instance settings, read at the start.
     pub settings: Arc<Settings>,
-    /// The config it runs on: the control repository's file at the head of
-    /// its default branch, read at the start.
-    pub config: Arc<Config>,
     pub store: Arc<dyn Store>,
     pub github: Arc<dyn GitHub>,
     pub executor: Arc<dyn Executor>,
@@ -514,6 +512,10 @@ pub struct Ops {
     /// The GitHub logins whose `approve` is accepted ([`APPROVERS`] of
     /// `serve`'s environment, never the config).
     pub approvers: Vec<String>,
+    /// The approved config last read, by the generation of its record.
+    config: Mutex<Option<(u64, Arc<Config>)>>,
+    /// Told of each config approval: it wakes a waiting background loop.
+    approved: tokio::sync::Notify,
     admitting: Admitting,
     launching: Launching,
 }
@@ -538,7 +540,6 @@ impl Ops {
     #[allow(clippy::too_many_arguments)] // one per provider, as `Converge`'s fields
     pub fn new(
         settings: Arc<Settings>,
-        config: Arc<Config>,
         store: Arc<dyn Store>,
         github: Arc<dyn GitHub>,
         executor: Arc<dyn Executor>,
@@ -550,7 +551,6 @@ impl Ops {
     ) -> Self {
         Self {
             settings,
-            config,
             store,
             github,
             executor,
@@ -563,6 +563,8 @@ impl Ops {
             me,
             say: Arc::new(|line| eprintln!("{line}")),
             approvers: Vec::new(),
+            config: Mutex::default(),
+            approved: tokio::sync::Notify::new(),
             admitting: Admitting::default(),
             launching: Launching::default(),
         }
@@ -591,17 +593,50 @@ impl Ops {
         Self { approvers, ..self }
     }
 
+    /// The approved config in effect now (`config/current`, read at each
+    /// call), `None` while nothing is approved.
+    pub fn current(&self) -> Result<Option<Arc<Config>>, OpError> {
+        let Some((generation, current)) = control::current(&*self.store)? else {
+            return Ok(None);
+        };
+        let mut cached = self.config.lock().unwrap();
+        if let Some((g, config)) = &*cached
+            && *g == generation
+        {
+            return Ok(Some(config.clone()));
+        }
+        let config = Arc::new(current.config()?);
+        *cached = Some((generation, config.clone()));
+        Ok(Some(config))
+    }
+
+    /// The approved config in effect now; every staging operation is
+    /// refused with `no_config` while nothing is approved.
+    pub fn config(&self) -> Result<Arc<Config>, OpError> {
+        self.current()?.ok_or_else(|| {
+            err(
+                "no_config",
+                "no config is approved yet: an approver approves the pending config (approve-config <id>)",
+            )
+        })
+    }
+
+    /// Whether `account` may run staging operations: the current config's
+    /// `allow` lists it (no one while nothing is approved).
+    pub fn allowed(&self, account: &str) -> bool {
+        let config = self.current().ok().flatten();
+        config.is_some_and(|c| c.allow.iter().any(|a| a == account))
+    }
+
+    /// Whether `account` is an approver of this instance.
+    pub fn approver(&self, account: &str) -> bool {
+        self.approvers.iter().any(|a| a == account)
+    }
+
     /// The views of the configs, for any authenticated caller (REST and the
     /// CLI, never MCP): the current config and the pending one.
-    ///
-    /// shortcut: the seam's stub, answering that nothing is approved and
-    /// nothing pending; the config's approval puts `config/current` and the
-    /// pending config of the Store behind it.
     pub fn configs(&self) -> Result<Configs, OpError> {
-        Ok(Configs {
-            current: None,
-            pending: None,
-        })
+        Ok(control::configs(&*self.store)?)
     }
 
     /// Approves the pending config `id` as `actor`, making it the current
@@ -609,22 +644,22 @@ impl Ops {
     /// unless `actor` is an approver; else with `config_problems` (each
     /// problem named) for the pending config when it has problems,
     /// `stale_config` for an id once pending and no longer, and
-    /// `unknown_config` for any other id. It answers the config it made
-    /// current.
-    ///
-    /// shortcut: the seam's stub, which knows no pending config: every id
-    /// of an approver is unknown.
+    /// `unknown_config` for any other id ([`control::approve`]). It answers
+    /// the config it made current, which applies from the next call, and
+    /// wakes a background loop waiting out its interval.
     pub async fn approve_config(&self, actor: &str, id: &str) -> Result<CurrentConfig, OpError> {
-        if !self.approvers.iter().any(|a| a == actor) {
+        if !self.approver(actor) {
             return Err(err(
                 "not_approver",
                 format!("{actor} is not an approver of this instance"),
             ));
         }
-        Err(err(
-            "unknown_config",
-            format!("{id} was never a pending config"),
-        ))
+        let current = control::approve(&*self.store, &self.faults, id).await?;
+        self.approved.notify_waiters();
+        Ok(CurrentConfig {
+            id: current.id,
+            commit: current.commit,
+        })
     }
 
     /// Approves the pending manifest `id` as `actor` (PRD §11.1): refused
@@ -636,7 +671,7 @@ impl Ops {
     /// launched as `approval <id> by <actor>`. An execution that writes its
     /// wait after this scan reads trust again and goes on by itself.
     pub async fn approve(&self, actor: &str, id: &str) -> Result<Approved, OpError> {
-        if !self.approvers.iter().any(|a| a == actor) {
+        if !self.approver(actor) {
             return Err(err(
                 "not_approver",
                 format!("{actor} is not an approver of this instance"),
@@ -746,6 +781,7 @@ impl Ops {
         sender: &Sender<'_>,
         command: Command,
     ) -> Result<(String, Answer), OpError> {
+        self.config()?;
         let id = match sender.request_id {
             Some(id) if !valid_request_id(id) => {
                 return Err(err(
@@ -922,9 +958,10 @@ impl Ops {
                 format!("{name:?} is not [a-z][a-z0-9-]*, 2-29 characters"),
             ));
         }
+        let config = self.config()?;
         if let Some(svc) = overrides
             .keys()
-            .find(|svc| !self.config.services.contains_key(*svc))
+            .find(|svc| !config.services.contains_key(*svc))
         {
             return Err(err(
                 "unknown_service",
@@ -933,7 +970,7 @@ impl Ops {
         }
         let started = self.clock.now();
         let mut composition = BTreeMap::new();
-        for (svc, service) in &self.config.services {
+        for (svc, service) in &config.services {
             let requested = match overrides.get(svc) {
                 Some(reference) => reference.clone(),
                 None => self.default_branch(&service.repo).await?,
@@ -941,7 +978,7 @@ impl Ops {
             let sha = self.resolve(&service.repo, &requested).await?;
             composition.insert(svc.clone(), Pinned { requested, sha });
         }
-        let stack = &self.config.stack;
+        let stack = &config.stack;
         let branch = self.default_branch(&stack.repo).await?;
         let stack = StackPin {
             repo: stack.repo.clone(),
@@ -950,7 +987,7 @@ impl Ops {
         };
 
         let created = self.clock.now();
-        let expires = created + self.config.limits.ttl;
+        let expires = created + config.limits.ttl;
         let seq = loop {
             let prior = read(&*self.store, name)?;
             if let Some(seq) = prior.as_ref().and_then(|(_, p)| admitted(p, id)) {
@@ -1096,7 +1133,7 @@ impl Ops {
     /// its name already has (this receipt's before a crash, or another
     /// request's for the same name) is shared, and counts once.
     fn reserve(&self, name: &str, seq: u64, id: &str) -> Result<(), OpError> {
-        let limit = self.config.limits.stagings;
+        let limit = self.config()?.limits.stagings;
         loop {
             let (generation, slots) = self.slots()?;
             // A stale request retrying never lowers a newer reservation of
@@ -1470,6 +1507,7 @@ impl Ops {
 
     /// The live stagings: every one not destroyed.
     pub fn list(&self) -> Result<Vec<Live>, OpError> {
+        self.config()?;
         let mut live = Vec::new();
         for key in self.store.list(JOURNALS)? {
             let Some((_, journal)) = read(&*self.store, &key[JOURNALS.len()..])? else {
@@ -1490,14 +1528,36 @@ impl Ops {
     }
 
     /// The background work `serve` runs (PRD §7.5): a reconciler pass at
-    /// its start and then every `limits.expiry_interval` on the clock.
-    /// Its log (stderr) gets the sweep's lines, and only those.
+    /// its start and then every `limits.expiry_interval` of the current
+    /// config on the clock (its default while nothing is approved; a
+    /// config's approval ends a wait, and the next one is the approved
+    /// config's). Its log (stderr) gets the sweep's lines, and only those.
     pub async fn background(&self) {
         loop {
             for line in self.pass("serve").await.1 {
                 eprintln!("{line}");
             }
-            self.clock.sleep(self.config.limits.expiry_interval).await;
+            loop {
+                let mut approved = pin!(self.approved.notified());
+                approved.as_mut().enable();
+                tokio::select! {
+                    () = self.clock.sleep(self.limits().expiry_interval) => break,
+                    () = approved => {}
+                }
+            }
+        }
+    }
+
+    /// The current config's limits, their defaults while nothing is
+    /// approved (or its record cannot be read).
+    fn limits(&self) -> Limits {
+        match self.current() {
+            Ok(Some(config)) => config.limits.clone(),
+            Ok(None) => Limits::default(),
+            Err(e) => {
+                eprintln!("the current config: {e}");
+                Limits::default()
+            }
         }
     }
 
@@ -1527,6 +1587,10 @@ impl Ops {
     /// lines its reclamation wrote.
     async fn pass(&self, by: &str) -> (Vec<String>, Vec<String>, usize) {
         let mut done = Vec::new();
+        match control::read(&*self.store, &*self.github, &self.settings).await {
+            Ok(line) => done.extend(line),
+            Err(e) => eprintln!("the control repository's config: {e:#}"),
+        }
         if let Err(e) = self.resume(by, &mut done).await {
             eprintln!("receipts: {e}");
         }
@@ -1537,7 +1601,7 @@ impl Ops {
             eprintln!("expiry check: {e}");
         }
         let mut swept = Vec::new();
-        let limits = &self.config.limits;
+        let limits = &self.limits();
         let sweeper = sweep::Sweeper {
             store: &*self.store,
             images: &*self.images,
@@ -1643,6 +1707,7 @@ impl Ops {
 
     /// The result block of the staging's latest seq.
     pub fn get(&self, name: &str) -> Result<ResultBlock, OpError> {
+        self.config()?;
         match read(&*self.store, name)? {
             Some((_, journal)) => Ok(journal.result),
             None => Err(err("not_found", format!("no staging {name}"))),
@@ -1651,6 +1716,7 @@ impl Ops {
 
     /// The events log of a seq of the staging, as far as its run has got.
     pub fn logs(&self, name: &str, seq: u64) -> Result<StagingLogs, OpError> {
+        self.config()?;
         let Some((_, journal)) = read(&*self.store, name)? else {
             return Err(err("not_found", format!("no staging {name}")));
         };
@@ -1688,6 +1754,7 @@ impl Ops {
         seq: u64,
         timeout_seconds: u64,
     ) -> Result<ResultBlock, OpError> {
+        self.config()?;
         if timeout_seconds > MAX_WAIT_SECONDS {
             return Err(err(
                 "invalid_timeout",
@@ -1763,7 +1830,6 @@ struct Kept {
 pub struct Converge {
     /// The instance settings (GitHub's web, for the components' links).
     pub settings: Arc<Settings>,
-    pub config: Arc<Config>,
     pub store: Arc<dyn Store>,
     pub github: Arc<dyn GitHub>,
     pub builder: Arc<dyn Builder>,
@@ -1814,9 +1880,15 @@ impl Converge {
     /// counts itself the first start of the newer one and converges it from
     /// the top. The terminal status is written only while its seq is the
     /// latest, in the write that releases the lease.
+    ///
+    /// It runs on the config current when it starts (`config/current`),
+    /// to its end: a config approved meanwhile applies to later executions.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let store = &*self.store;
         let me = self.execution.as_str();
+        let (_, current) = control::current(store)?
+            .ok_or_else(|| anyhow::anyhow!("staging {name}: no config is approved"))?;
+        let config = Arc::new(current.config()?);
         let mut journal = loop {
             let Some((generation, mut journal)) = read(store, name)? else {
                 anyhow::bail!("no staging {name}");
@@ -1854,6 +1926,7 @@ impl Converge {
             }
             let run = Run {
                 c: self,
+                config: config.clone(),
                 // A run's own directory: no build context is shared between
                 // executions or attempts, so no builder's cache of an earlier
                 // context at the same path (BuildKit keeps one per path) can
@@ -1995,6 +2068,8 @@ struct Built {
 /// One run of a seq: the journal it started from and what its steps share.
 struct Run<'a> {
     c: &'a Converge,
+    /// The config the execution started on.
+    config: Arc<Config>,
     journal: Journal,
     work: PathBuf,
     /// The links of the current step's tool runs.
@@ -2188,7 +2263,7 @@ impl Run<'_> {
     /// closure that cannot be approved, fails the run at the step `trust`;
     /// a service's refusal names the service and its repository first.
     async fn trusted(&self) -> Result<Closures, Stop> {
-        let config = &self.c.config;
+        let config = &self.config;
         let stack = &self.journal.stack;
         let fail = |e: anyhow::Error| Stop::Failed(self.failure("trust", &e));
         // checked before anything is fetched
@@ -2299,7 +2374,6 @@ impl Run<'_> {
         let mut keys = BTreeSet::new();
         for (svc, pinned) in &journal.result.composition {
             let service = self
-                .c
                 .config
                 .services
                 .get(svc)
@@ -2699,7 +2773,7 @@ impl Run<'_> {
 
     /// The IaC executable the config names.
     fn configured_binary(&self) -> String {
-        let iac = self.c.config.iac.as_ref();
+        let iac = self.config.iac.as_ref();
         iac.map_or("tofu", |i| i.binary.as_str()).to_owned()
     }
 
@@ -2723,7 +2797,7 @@ impl Run<'_> {
             assets: built.assets,
             refs,
         };
-        let env = self.c.config.env.clone();
+        let env = self.config.env.clone();
         let (files, path, modules, overrides) = bundles::layout(
             &closures.entry,
             closures.stack,

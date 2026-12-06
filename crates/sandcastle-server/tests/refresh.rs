@@ -174,6 +174,7 @@ async fn an_unknown_token_another_clients_or_an_account_out_of_allow_gets_invali
     assert_refused(&removed, &demo, CLIENT).await;
     assert_refused(&removed, &document, DOC).await;
     // back in allow, both are good
+    h.reconfigure(CONFIG);
     refreshed(&h.router, &demo, CLIENT).await;
     let (access, _) = refreshed(&h.router, &document, DOC).await;
     assert_eq!(mcp_status(&h.router, &access).await, 200);

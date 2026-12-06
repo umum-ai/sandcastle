@@ -599,7 +599,8 @@ async fn an_approval_is_the_approvers_and_only_of_an_id_a_staging_waits_on() {
 }
 
 /// The configs' views and approval behind the bearer check: `GET
-/// /v1/config` answers `{current, pending}` to any authenticated caller;
+/// /v1/config` answers `{current, pending}` to any authenticated caller
+/// (here the harness's config, approved, and nothing pending);
 /// `POST /v1/config/{id}` refuses an account that is no approver with
 /// `not_approver` (403) whatever the id, and an approver's id that was
 /// never pending with `unknown_config` (404), each changing nothing. (MCP
@@ -609,9 +610,15 @@ async fn the_configs_are_seen_by_any_caller_and_approved_by_approvers_alone() {
     let h = Harness::new();
     let before = h.store.dump();
     let approver = token_for(KEY, APPROVER, BASE, 4_000_000_000);
+    let current = |text: &str| {
+        let text = text.replace("{instance}", &h.instance);
+        let id = sandcastle_core::config::config_id(text.as_bytes());
+        let commit = sha(&format!("control-{id}"));
+        json!({"current": {"id": id, "commit": commit}, "pending": null})
+    };
     for token in [&*TOKEN, &approver] {
         let reply = send_as(&h.router, Some(token), "GET", "/v1/config", &[], "").await;
-        assert_eq!(ok(reply), json!({"current": null, "pending": null}));
+        assert_eq!(ok(reply), current(CONFIG));
     }
     let path = "/v1/config/0123456789abcdef";
     let message = rest(&h, "POST", path, "").await.error(403, "not_approver");
@@ -633,12 +640,12 @@ async fn the_configs_are_seen_by_any_caller_and_approved_by_approvers_alone() {
         .error(405, "method_not_allowed");
     // an approver outside `allow` sees and approves configs, and runs no
     // staging operation
-    let outside = h.router_with(
-        &CONFIG.replace("allow: [demo-agent, second-agent]", "allow: [demo-agent]"),
-        KEY,
-    );
+    assert_eq!(h.store.dump(), before);
+    let text = CONFIG.replace("allow: [demo-agent, second-agent]", "allow: [demo-agent]");
+    let outside = h.router_with(&text, KEY);
+    let before = h.store.dump();
     let reply = send_as(&outside, Some(&approver), "GET", "/v1/config", &[], "").await;
-    assert_eq!(ok(reply), json!({"current": null, "pending": null}));
+    assert_eq!(ok(reply), current(&text));
     let reply = send_as(&outside, Some(&approver), "POST", path, &[], "").await;
     reply.error(404, "unknown_config");
     for (method, path) in [("GET", "/v1/stagings"), ("POST", "/v1/stagings")] {
@@ -667,7 +674,7 @@ async fn the_github_double_reads_the_control_file_at_its_commits() {
     );
     let changed = text.replace("allow: [demo-agent, second-agent]", "allow: [demo-agent]");
     assert_ne!(changed, text);
-    common::serve_config(&h.github, &h.settings, &changed);
+    common::push_config(&h.github, &h.settings, &changed);
     let second = config::head(&*h.github, control).await.unwrap();
     assert_ne!(second.commit, first.commit);
     assert_eq!(second.bytes, changed.as_bytes());

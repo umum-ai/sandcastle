@@ -8,7 +8,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use sandcastle_core::{
     clock::SystemClock,
-    config::{Config, Settings, head},
+    config::Settings,
     faults::Faults,
     ops::{APPROVERS, Converge, Ops, approvers},
     process::Launcher,
@@ -41,8 +41,11 @@ enum Command {
     Client(sandcastle::cli::Command),
     /// Serve `/v1/health`, REST under `/v1`, the MCP server at `/mcp`, the
     /// token endpoint at `/oauth/token` and the browser flow at `/authorize`,
-    /// reached at the settings' `public_url`, on the config of the control
-    /// repository's head, read at its start (the GitHub App's client secret
+    /// reached at the settings' `public_url`, on the approved config
+    /// (`config/current` of the Store, read at each use: an approval applies
+    /// without a restart; with none, staging operations are refused) and
+    /// reading the control repository's config at each reconciler pass, the
+    /// first at its start (the GitHub App's client secret
     /// and the optional link password are read from the data directory's
     /// secret area; the approvers from SANDCASTLE_APPROVERS, GitHub logins
     /// separated by commas or spaces); resume the commands
@@ -56,8 +59,9 @@ enum Command {
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
     },
-    /// Run one reconciler pass against the instance settings and the config
-    /// of the control repository's head, and exit: resume
+    /// Run one reconciler pass against the instance settings and the
+    /// approved config, and exit: read the control repository's config
+    /// (pending when it differs from the approved one), resume
     /// the commands received and not admitted, start an execution for every
     /// staging whose latest seq converges without a live one, queue the
     /// expired ones' destroy, sweep what has been unreferenced for more than
@@ -104,7 +108,6 @@ enum Command {
 /// The parts of the local adapter `serve` and `converge` share.
 struct Local {
     settings: Arc<Settings>,
-    config: Arc<Config>,
     data: PathBuf,
     store: Arc<dyn Store>,
     github: Arc<dyn GitHub>,
@@ -112,12 +115,10 @@ struct Local {
 }
 
 impl Local {
-    /// The instance settings of `path`, and the config of the control
-    /// repository they name, read at the head of its default branch.
-    ///
-    /// shortcut: the seam's stub, running on the head as it is at the
-    /// start; the config's approval runs on `config/current` instead.
-    async fn load(path: &Path) -> anyhow::Result<Self> {
+    /// The instance settings of `path`. The config is not read here: every
+    /// use reads the approved one, `config/current` of the Store, and each
+    /// reconciler pass reads the control repository's file.
+    fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         // refused, naming the file, before anything of the data directory is opened
@@ -125,17 +126,11 @@ impl Local {
         let settings = Settings::from_yaml(&text).with_context(named)?;
         let data = PathBuf::from(&settings.local().with_context(named)?.data);
         let github: Arc<dyn GitHub> = Arc::new(HttpGitHub::new(&settings.github.url));
-        let control = &settings.control;
-        let named = || format!("the config {} of {}", control.path, control.repo);
-        let head = head(&*github, control).await.with_context(named)?;
-        let text = String::from_utf8(head.bytes).with_context(named)?;
-        let config = Config::from_yaml(&text).with_context(named)?;
         Ok(Self {
             store: Arc::new(FsStore::open(&data.join("store"))?),
             github,
             launcher: Arc::new(SystemLauncher),
             settings: Arc::new(settings),
-            config: Arc::new(config),
             data,
         })
     }
@@ -163,7 +158,6 @@ impl Local {
         };
         Ok(Ops::new(
             self.settings,
-            self.config,
             self.store,
             self.github,
             Arc::new(executor),
@@ -217,7 +211,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Serve { settings, listen } => {
             let settings = std::path::absolute(&settings)?;
-            let mut local = Local::load(&settings).await?;
+            let mut local = Local::load(&settings)?;
             let key = signing_key(&local.data)?;
             // Read once here; an unreadable, shared or empty file stops the start.
             let link_password = secret(&local.data, LINK_PASSWORD)?;
@@ -247,7 +241,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Reconcile { settings } => {
             let settings = std::path::absolute(&settings)?;
-            let ops = Local::load(&settings).await?.ops(settings)?;
+            let ops = Local::load(&settings)?.ops(settings)?;
             // A reclamation's lines are printed as they happen.
             let ops = ops.saying(Arc::new(|line| println!("{line}")));
             for line in sandcastle_server::reconcile(&ops).await {
@@ -262,7 +256,7 @@ async fn main() -> anyhow::Result<()> {
             launch: _,
         } => {
             let settings = std::path::absolute(&settings)?;
-            let local = Local::load(&settings).await?;
+            let local = Local::load(&settings)?;
             let executor = LocalExecutor {
                 launcher: local.launcher.clone(),
                 exe: std::env::current_exe().context("the path of this binary")?,
@@ -303,7 +297,6 @@ async fn main() -> anyhow::Result<()> {
                 }),
                 faults: Faults::default(),
                 settings: local.settings,
-                config: local.config,
                 store: local.store,
                 github: local.github,
             };

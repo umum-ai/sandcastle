@@ -144,7 +144,8 @@ pub struct FakeGitHub {
     pub resolves: Mutex<Vec<(String, String)>>,
     /// Every fetch fails with this message, as a dropped connection does.
     pub fetch_fails: Mutex<Option<String>>,
-    /// Every call made, answered or failed.
+    /// Every call made, answered or failed, but the reads of the control
+    /// repository's config, which every reconciler pass makes.
     pub calls: Mutex<usize>,
     /// The tokens `GET /user` answers for, and their accounts.
     pub users: BTreeMap<String, String>,
@@ -524,10 +525,18 @@ pub fn query_of(url: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+impl FakeGitHub {
+    fn count(&self, repo: &str) {
+        if repo != CONTROL_REPO {
+            *self.calls.lock().unwrap() += 1;
+        }
+    }
+}
+
 #[async_trait]
 impl GitHub for FakeGitHub {
     async fn default_branch(&self, repo: &str) -> anyhow::Result<String> {
-        *self.calls.lock().unwrap() += 1;
+        self.count(repo);
         if let Some(message) = self.down.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
@@ -539,7 +548,7 @@ impl GitHub for FakeGitHub {
     }
 
     async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {
-        *self.calls.lock().unwrap() += 1;
+        self.count(repo);
         let asked = (repo.to_owned(), reference.to_owned());
         self.resolves.lock().unwrap().push(asked);
         self.gates.pass("resolve", repo).await;
@@ -564,7 +573,7 @@ impl GitHub for FakeGitHub {
 
     /// Writes the tree at a SHA, each file with its exec bit.
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
-        *self.calls.lock().unwrap() += 1;
+        self.count(repo);
         use std::os::unix::fs::PermissionsExt;
         if let Some(message) = self.fetch_fails.lock().unwrap().clone() {
             anyhow::bail!(message);
@@ -586,7 +595,7 @@ impl GitHub for FakeGitHub {
     /// there, a branch's head or not); `None`, as GitHub's 404, when the
     /// repository has no such commit or the tree no such file.
     async fn file(&self, repo: &str, sha: &str, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        *self.calls.lock().unwrap() += 1;
+        self.count(repo);
         if let Some(message) = self.down.lock().unwrap().clone() {
             anyhow::bail!(message);
         }
@@ -2699,12 +2708,10 @@ pub struct Harness {
     pub documents: Arc<FakeDocuments>,
     /// The instance settings `serve` starts from.
     pub settings: Arc<Settings>,
-    /// The config `serve` runs on: the file of the control repository the
-    /// GitHub double serves at the head of its default branch.
+    /// The config the harness started on: the file of the control
+    /// repository the GitHub double serves at the head of its default
+    /// branch, approved (`config/current`).
     pub config: Arc<Config>,
-    /// The config the executions run with: `config` unless the test
-    /// [`Harness::reconfigure`]s them.
-    pub converge_config: Mutex<Arc<Config>>,
     pub faults: Faults,
     /// Every line a reclamation wrote, as it wrote it, of every Ops here.
     pub said: Arc<Mutex<Vec<String>>>,
@@ -2716,9 +2723,8 @@ pub struct Harness {
 
 /// The config `text` committed as the file of the control repository of
 /// `settings` at the head of its default branch, which the GitHub double then
-/// serves, and parsed as `serve` reads it at its start (the commit is named
-/// by the file's id).
-pub fn serve_config(github: &FakeGitHub, settings: &Settings, text: &str) -> Arc<Config> {
+/// serves (the commit is named by the file's id): that commit.
+pub fn push_config(github: &FakeGitHub, settings: &Settings, text: &str) -> String {
     let control = &settings.control;
     let commit = sha(&format!(
         "control-{}",
@@ -2726,6 +2732,24 @@ pub fn serve_config(github: &FakeGitHub, settings: &Settings, text: &str) -> Arc
     ));
     let tree = Tree::from([(control.path.clone(), (text.to_owned(), false))]);
     github.set_commit(&control.repo, "main", &commit, tree);
+    commit
+}
+
+/// The config `text` pushed ([`push_config`]) and made the current config
+/// of `store` as if approved; parsed.
+pub fn serve_config(
+    github: &FakeGitHub,
+    store: &dyn Store,
+    settings: &Settings,
+    text: &str,
+) -> Arc<Config> {
+    let commit = push_config(github, settings, text);
+    let current = sandcastle_core::control::Current {
+        id: sandcastle_core::config::config_id(text.as_bytes()),
+        commit,
+        content: text.into(),
+    };
+    sandcastle_core::control::make_current(store, &current).unwrap();
     Arc::new(Config::from_yaml(text).unwrap())
 }
 
@@ -2792,8 +2816,9 @@ impl Harness {
         }
         let settings = Settings::from_yaml(&settings.replace("{instance}", instance)).unwrap();
         let settings = Arc::new(settings);
-        let config = serve_config(&github, &settings, &config.replace("{instance}", instance));
         let store = Arc::new(GatedStore::default());
+        let config = config.replace("{instance}", instance);
+        let config = serve_config(&github, &*store, &settings, &config);
         // The demo stack is trusted, as if approved once; the trust tests use
         // other stack content.
         trust_stack(&*store, &github, &settings, &config, &sha("infra-main"));
@@ -2826,7 +2851,6 @@ impl Harness {
         });
         let ops = Ops::new(
             settings.clone(),
-            config.clone(),
             store.clone(),
             github.clone(),
             executor.clone(),
@@ -2893,7 +2917,6 @@ impl Harness {
             gates,
             github,
             executor,
-            converge_config: Mutex::new(config.clone()),
             settings,
             config,
             faults,
@@ -2921,11 +2944,12 @@ impl Harness {
         trust_service(&*self.store, &self.github, settings, config, svc, sha);
     }
 
-    /// The executions started from now on run with the config `config`
-    /// (`{instance}` replaced); admission keeps the harness's.
+    /// The config `config` (`{instance}` replaced) pushed and made current,
+    /// as if approved: the next admission and the executions started from
+    /// now on run on it.
     pub fn reconfigure(&self, config: &str) {
         let config = config.replace("{instance}", &self.instance);
-        *self.converge_config.lock().unwrap() = serve_config(&self.github, &self.settings, &config);
+        serve_config(&self.github, &*self.store, &self.settings, &config);
     }
 
     pub fn work(&self) -> PathBuf {
@@ -2937,7 +2961,6 @@ impl Harness {
     pub fn converge_as(&self, id: &str) -> Converge {
         Converge {
             settings: self.settings.clone(),
-            config: self.converge_config.lock().unwrap().clone(),
             store: self.store.clone(),
             github: self.github.clone(),
             builder: self.builder.clone(),
@@ -3041,24 +3064,26 @@ impl Harness {
 
     /// The router of a `serve` on the same Store, GitHub, Executor and clock
     /// with the harness's settings, the config `config` (`{instance}`
-    /// replaced) and the key `key`; its lines go to `said` too.
+    /// replaced) made current for every `serve` of the Store, and the key
+    /// `key`; its lines go to `said` too.
     pub fn router_with(&self, config: &str, key: &[u8]) -> Router {
-        self.router_from(&self.settings, config, key)
+        let config = config.replace("{instance}", &self.instance);
+        serve_config(&self.github, &*self.store, &self.settings, &config);
+        self.router_from(&self.settings, key)
     }
 
-    /// The same with the instance settings `settings` (`{instance}`
-    /// replaced) too.
+    /// The router of a `serve` with the instance settings `settings`
+    /// (`{instance}` replaced) and the key `key`, on the config current in
+    /// the Store.
     pub fn settings_with(&self, settings: &str, key: &[u8]) -> Router {
         let settings = settings.replace("{instance}", &self.instance);
         let settings = Settings::from_yaml(&settings).unwrap();
-        self.router_from(&settings, CONFIG, key)
+        self.router_from(&settings, key)
     }
 
-    fn router_from(&self, settings: &Settings, config: &str, key: &[u8]) -> Router {
-        let config = config.replace("{instance}", &self.instance);
+    fn router_from(&self, settings: &Settings, key: &[u8]) -> Router {
         let ops = Ops::new(
             Arc::new(settings.clone()),
-            serve_config(&self.github, settings, &config),
             self.store.clone(),
             self.github.clone(),
             self.executor.clone(),
@@ -3080,7 +3105,6 @@ impl Harness {
     pub fn new_ops(&self) -> Ops {
         let ops = Ops::new(
             self.settings.clone(),
-            self.config.clone(),
             self.store.clone(),
             self.github.clone(),
             self.executor.clone(),
