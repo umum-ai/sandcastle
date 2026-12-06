@@ -14,9 +14,9 @@ code first needs it.
 | Part | Area it owns |
 |---|---|
 | `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`), the fake GitHub of the stand, the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
-| `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
-| `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output |
-| `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, and the fetcher of clients' metadata documents |
+| `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the replies to commands by comment and their publishing ([github](github.md)), the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
+| `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output, GitHub's webhook and the commands by comment ([github](github.md)) |
+| `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, the bot's issue comments and collaborator permissions (`Bot`, with the installation's token), and the fetcher of clients' metadata documents |
 | `crates/sandcastle-iac` | running the stack with the bundle's binary, `tofu` or `terraform` (PRD §9.2), and the plugin cache of each run ([bundles](bundles.md#the-provider-plugin-cache)) |
 | `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the fake GitHub |
 | `xtask` | the runner of the gate (`xtask ci`) and its time budgets |
@@ -66,6 +66,14 @@ writes for each container outside it the import command an apply would run
 referenced by the journal so that a destroy runs from it once a container
 is imported; an approver's new update checks again. `get`, `wait`, `list` and `logs` read the Store.
 
+A comment on a GitHub issue reaches `serve` as a signed webhook delivery
+([github](github.md)). `serve` checks the signature, the comment and its
+author (`allow`, and the collaborator permission it reads from GitHub with
+the bot's token), answers `status` or `list` as `get` and `list` do, and
+writes the record of the command and its reply (`replies/<comment id>`)
+before it posts the reply with the bot's token. No command by comment is
+admitted yet: `create` and `destroy` are answered as not supported.
+
 ## The reconciler
 
 The reconciler is a pass of `serve`'s background loop and of `sandcastle
@@ -106,7 +114,10 @@ no seq restarts without bound. Each start's `execution_started` event names who 
 (`serve`, `sandcastle reconcile`, the request that admitted its seq);
 `sandcastle reconcile` prints one line per thing its pass did (a config
 made pending or withdrawn among them), or that there was nothing to do. The [sweeper and the removals](removal.md), then the
-[reclamation](reclaim.md), are steps of every pass.
+[reclamation](reclaim.md), are steps of every pass. After each pass of its
+loop, and so at its start, `serve` alone posts the replies to commands by
+comment still owed ([github](github.md#replies-and-how-they-are-published));
+`sandcastle reconcile` has no bot token and posts none.
 
 ## The config
 

@@ -140,6 +140,15 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     a launcher dead before the mark gets the same start again, uncounted.
     `FakeExecutor` keeps the mark, the child and the id record apart — passed
     QA (12/12; the window itself held by tests only), issue #75.
+31. First part: `sandcastle status [name]` and `sandcastle list` by comment
+    on the stand's fake GitHub ([github](github.md)): signed `issue_comment`
+    deliveries; edits, bots, other senders, pull requests, authors outside
+    `allow` or without write access (the collaborator permission) ignored,
+    nothing recorded; one reply per comment, recorded first
+    (`replies/<comment id>`, surface `comment`) and posted by `serve`, at
+    once or by its pass; the fake's issue pages, demo bot, permissions and
+    the switch of Sandcastle's comment writes. `create` and `destroy` by
+    comment, a reply edited in place: 31's second part.
 
 ## What still holds
 
@@ -177,9 +186,11 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of [REST's one table](rest.md#errors). A refusal carries no request
-  id. No surface takes a basis yet: comments get one in 31, MCP, REST and the
-  CLI in 32. No `#<PR>` ref resolves yet (32), and GitHub is only read
-  (contents, users, the OAuth flow): nothing is written to it before 31.
+  id. No staging takes a basis yet: `create` by comment gets one in 31's
+  second part, MCP, REST and the CLI in 32. No `#<PR>` ref resolves yet
+  (32). GitHub is now written to: `serve` posts reply comments with the
+  bot's token (31, first part), beside reading contents, users, the OAuth
+  flow and collaborator permissions.
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
@@ -467,6 +478,20 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `shlex` (already in the lock file) splits the command in its unit test.
   The stand's notice container is imported without its `upload`, so the
   update after the import may replace it.
+- Commands by comment (31, first part), agents' choices, open to the owner:
+  a command is the first word `sandcastle` of the body's first line
+  (leading whitespace aside), the rest of the body ignored; its record is
+  `replies/<comment id>`, apart from `receipts/` (one per create or
+  destroy), holding the reply's body computed when the command is taken;
+  the webhook answers a command 202, an ignored or repeated delivery 204, a
+  permission it cannot read 502 `github_unavailable`; GitHub's calls are
+  bounded at 10 s on the clock; owed replies are posted after each pass of
+  `serve`'s loop (every `limits.expiry_interval`), each found first among
+  the issue's comments by its last line `<!-- sandcastle-reply: <id> -->`
+  so that a post whose answer was lost is not repeated; a reply longer
+  than 60 000 characters is cut. The fake GitHub refuses the bot's writes
+  503 while switched (`/_stand/comment-writes`), its permission API knows
+  only `demo/hello`, and its demo bot is `demo-bot[bot]`.
 - Resources outside the state (29), seen by QA, open to the owner: the
   update after an import replaced the notice container (new id), and the
   recovery counts as done once it is ready with nothing outside the state;
@@ -500,9 +525,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 Forecast on 2026-12-06 (after 30): about eight milestones (31 to 38), more
 if some split. The GitHub App is cut in four.
 
-31. Commands by comment on an issue of the stand's fake GitHub: `create`,
-    `destroy`, `status`, `list`; the issue as basis (name, binding); one reply
-    edited in place; signed webhooks, write access, bots and edits ignored.
+31. Second part: `create` and `destroy` by comment on an issue of the
+    stand's fake GitHub; the issue as basis (name, binding); the reply
+    edited in place until the result block, `superseded` included.
 32. `#<PR>` refs and basis resolution (linked PRs, same-named branches),
     fork PRs refused, a basis on MCP, REST and the CLI, mirroring to the
     basis, `down` for a closed basis.

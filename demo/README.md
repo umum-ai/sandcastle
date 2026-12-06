@@ -1445,3 +1445,109 @@ EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
 curl -sS -u "any:$(cat "$SANDCASTLE_DATA_DIR/data/link-password")" "<a link>"  # its output
 rm "$SANDCASTLE_DATA_DIR/data/link-password"                # then the same restart
 ```
+
+## Commands by comment
+
+[Commands by comment](../docs/github.md) on the stand's fake GitHub: the
+demo repository `demo/hello` has two issues, `demo/hello#1` and
+`demo/hello#2`, whose pages `stack-up` prints (`SANDCASTLE_ISSUE_PAGE`,
+`SANDCASTLE_OTHER_ISSUE_PAGE`, `$SANDCASTLE_GITHUB_URL/demo/hello/issues/<n>`).
+A page shows the issue's comments (author, id, body), a form to post one as
+a chosen account, and the switch of Sandcastle's comment writes.
+
+The accounts, and what a command of each gets:
+
+| Account | `allow` | Permission on `demo/hello` | A `sandcastle list` gets |
+|---|---|---|---|
+| `demo-agent` | yes | `write` | a reply |
+| `demo-approver` | yes | `admin` | a reply |
+| `demo-reader` | yes | `read` | nothing (no write access) |
+| `demo-outsider` | no | `write` | nothing (not in `allow`) |
+| `demo-bot[bot]` (type Bot) | no | `none` | nothing (a bot) |
+| `sandcastle-stand[bot]` (type Bot) | no | `none` | nothing: Sandcastle's own bot, the author of its replies |
+
+Posting a comment: the page's form (pick the account, write the body,
+*Comment*), or `SANDCASTLE_COMMENT`, the script `stack-up` prints, with an
+account (`demo-agent`, `demo-outsider`, `demo-approver`, `demo-reader` or
+`sandcastle-stand[bot]`), the issue number and the body; it prints the
+comment's JSON, its `id` among it. `SANDCASTLE_POST_COMMENT` is its first
+example written out. The demo bot posts from the page's form, or with its
+token over GitHub's API:
+
+```sh
+"$SANDCASTLE_COMMENT" demo-agent 1 'sandcastle list'
+bot=ghs_fake_demo_bot_0123456789abcdefgh   # demo-bot[bot]'s token (BOTS of fake_github.rs)
+curl -sS -H "Authorization: Bearer $bot" \
+  -d '{"body":"sandcastle list"}' "$SANDCASTLE_GITHUB_URL/repos/demo/hello/issues/1/comments"
+```
+
+Editing a comment (its author's only): the script with `edit` and the
+comment's id, or GitHub's `PATCH /repos/demo/hello/issues/comments/<id>` with
+the author's token:
+
+```sh
+"$SANDCASTLE_COMMENT" demo-agent edit <comment-id> 'sandcastle list'
+curl -sS -X PATCH -H "Authorization: Bearer $SANDCASTLE_GITHUB_TOKEN" \
+  -d '{"body":"sandcastle list"}' "$SANDCASTLE_GITHUB_URL/repos/demo/hello/issues/comments/<comment-id>"
+```
+
+Every comment created or edited, the bot's included, is delivered to `serve`
+(`SANDCASTLE_WEBHOOK_URL`) as an `issue_comment` event, signed. The fake
+GitHub's log says each delivery's status: 202 for a command, 204 for a comment
+ignored (or delivered again), 401 for a bad signature, 502 when the
+permission could not be read.
+
+The switch of Sandcastle's comment writes: the page's button (*Refuse* or
+*Allow*, under "Sandcastle's comment writes: allowed" or "refused"), or by curl. While refused, the fake GitHub answers the bot's comment
+writes 503 and stores nothing; everyone else still posts, and permissions
+are still read:
+
+```sh
+curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"   # {"refused":true}
+curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"  # {"refused":false}
+curl -sS "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"                   # the state
+```
+
+### Each criterion on the stand
+
+On a stand from `stack-up`, with `cli="$SANDCASTLE_CLI"` and comments posted
+on `demo/hello#1` unless said; "a reply" is one comment by
+`sandcastle-stand[bot]` on the issue's page within a second or two, quoting
+the command and ending with `<!-- sandcastle-reply: <comment id> -->`.
+
+```sh
+c="$SANDCASTLE_COMMENT"
+"$cli" create demo; "$cli" wait demo          # a live staging, over the CLI (ready, or awaiting_approval on a fresh stand)
+"$c" demo-agent 1 'sandcastle list'             # one reply: stagings: [{name: demo, seq, status, …}], as "$cli" list shows them
+"$c" demo-agent 1 'sandcastle status demo'      # one reply: the result block, as "$cli" get demo (or GET /v1/stagings/demo)
+"$c" demo-agent 1 'sandcastle status'           # one reply: no staging hello-1 (not_found)
+"$c" demo-agent 1 'sandcastle frobnicate'       # one reply: `frobnicate` is not a command: …
+"$c" demo-agent 1 'sandcastle status a b'       # one reply: takes at most one name, not 2
+"$c" demo-agent 1 'sandcastle create'           # one reply: not supported yet; "$cli" list unchanged
+"$c" demo-outsider 1 'sandcastle list'          # no reply: not in allow
+"$c" demo-reader 1 'sandcastle list'            # no reply: no write access
+"$c" 'sandcastle-stand[bot]' 1 'sandcastle list' # no reply: a bot (as is demo-bot[bot] from the page)
+id=$("$c" demo-agent 1 'please list' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
+"$c" demo-agent edit "$id" 'sandcastle list'    # no reply: not a command, and an edit never is
+curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' \
+  -d '{"action":"created"}' "$SANDCASTLE_WEBHOOK_URL"                       # 401, no reply
+curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' \
+  -H 'X-Hub-Signature-256: sha256=0000000000000000000000000000000000000000000000000000000000000000' \
+  -d '{"action":"created"}' "$SANDCASTLE_WEBHOOK_URL"                       # 401, no reply
+
+# writes refused, then allowed: the reply comes by serve's pass, within limits.expiry_interval (30s)
+curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"
+"$c" demo-agent 1 'sandcastle list'             # no reply yet
+curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"   # exactly one reply within 30s
+
+# the same with a restart of serve between: posted at serve's start or its next pass
+curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"
+"$c" demo-agent 1 'sandcastle list'
+kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
+EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
+curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"   # exactly one reply within 30s
+```
+
+A comment delivered while `serve` itself is down is lost (no redelivery
+before milestone 34). The other walks of this document (MCP, REST, the CLI,
+approvals, expiry, destroy) are unchanged by commands by comment.
