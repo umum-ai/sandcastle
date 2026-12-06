@@ -37,7 +37,7 @@ pub struct Pull {
 /// The stand's pull requests of [`ISSUE_REPO`].
 ///
 /// The stand's pull requests of [`ISSUE_REPO`], numbered apart from its
-/// issues ([`ISSUES`]): 3 open, its head greeting differently from `main`;
+/// issues ([`ISSUES`](super::ISSUES)): 3 open, its head greeting differently from `main`;
 /// 4 closed, with a head of its own; 5 from a fork; 6 merged, with a head of
 /// its own.
 pub const PULLS: [Pull; 4] = [

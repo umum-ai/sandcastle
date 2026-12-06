@@ -1,6 +1,8 @@
 //! The issues' comments, their deliveries, the write switch and the pages.
 
-use super::*;
+use serde_json::json;
+
+use super::{super::issues::MERGED_AT, *};
 
 const BOT_TOKEN: &str = "the installation's token";
 

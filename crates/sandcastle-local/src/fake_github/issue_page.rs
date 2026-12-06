@@ -1,0 +1,106 @@
+//! The web pages of an issue and of a pull request, with their comments and
+//! a form that posts one.
+
+use std::{fmt::Write as _, sync::Arc};
+
+use axum::{
+    extract::{Form, Path as UrlPath, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+
+use super::{
+    BOTS, ISSUE_REPO, MAX_COMMENT_CHARS, USERS,
+    comments::{Comments, too_long},
+    escape,
+    issues::{issue_title, page_path, pull},
+    page::page,
+    request::{Params, RepoRef, base},
+};
+
+/// `GET /{owner}/{repo}/issues/{number}` and `…/pull/{number}`: the page of
+/// the issue or PR, its comments and a form to post one as a demo account.
+pub(super) async fn issue_page(
+    State(comments): State<Arc<Comments>>,
+    UrlPath((owner, repo, number)): RepoRef,
+) -> Response {
+    let Some((number, title)) = issue_title(&owner, &repo, &number) else {
+        return page(StatusCode::NOT_FOUND, "Not Found", "<p>No such issue.</p>");
+    };
+    let all = comments.posted.lock().unwrap();
+    let shown = all
+        .iter()
+        .filter(|c| c.number == number)
+        .fold(String::new(), |mut out, c| {
+            let _ = write!(
+                out,
+                "<li id=\"issuecomment-{id}\"><b class=\"author\">{}</b> <code class=\"id\">{id}</code><pre class=\"body\">{}</pre></li>",
+                escape(&c.login),
+                escape(&c.body),
+                id = c.id
+            );
+            out
+        });
+    drop(all);
+    let accounts = USERS
+        .iter()
+        .chain(&BOTS)
+        .fold(String::new(), |mut out, (login, _)| {
+            let _ = write!(out, "<option value=\"{login}\">{login}</option>");
+            out
+        });
+    let refused = comments.refused();
+    let (state, flipped) = if refused {
+        ("refused", "false")
+    } else {
+        ("allowed", "true")
+    };
+    let switch = format!(
+        "<p id=\"writes\">Sandcastle's comment writes: {state}</p><form method=\"post\" action=\"/_stand/comment-writes\"><input type=\"hidden\" name=\"refused\" value=\"{flipped}\"><input type=\"hidden\" name=\"back\" value=\"{}\"><button>{}</button></form>",
+        page_path(number),
+        if refused { "Allow" } else { "Refuse" }
+    );
+    let head = pull(number).map_or(String::new(), |p| {
+        format!("<p id=\"pull\">head {}, {}</p>", escape(p.head), p.state)
+    });
+    let body = format!(
+        "{switch}<p>{ISSUE_REPO}#{number}</p>{head}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><button>Comment</button></form>"
+    );
+    page(StatusCode::OK, &escape(title), &body)
+}
+
+/// The page's form: a comment as the chosen demo account, then back to the
+/// page.
+pub(super) async fn issue_post(
+    State(comments): State<Arc<Comments>>,
+    headers: header::HeaderMap,
+    UrlPath((owner, repo, number)): RepoRef,
+    Form(params): Form<Params>,
+) -> Response {
+    let Some((number, _)) = issue_title(&owner, &repo, &number) else {
+        return page(StatusCode::NOT_FOUND, "Not Found", "<p>No such issue.</p>");
+    };
+    let login = params
+        .get("login")
+        .filter(|l| USERS.iter().chain(&BOTS).any(|(u, _)| u == *l));
+    let (Some(login), Some(body)) = (login, params.get("body")) else {
+        return page(
+            StatusCode::BAD_REQUEST,
+            "Bad request",
+            "<p>A demo account and a body are needed.</p>",
+        );
+    };
+    if too_long(body) {
+        return page(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Body is too long",
+            &format!("<p>A comment is at most {MAX_COMMENT_CHARS} characters.</p>"),
+        );
+    }
+    comments.create(&base(&headers), number, login, body);
+    (
+        StatusCode::SEE_OTHER,
+        [(header::LOCATION, page_path(number))],
+    )
+        .into_response()
+}

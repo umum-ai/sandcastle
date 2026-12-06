@@ -20,7 +20,7 @@ pub const DEFAULT_BRANCH: &str = "main";
 /// The demo accounts and their GitHub tokens: `demo-agent` is the agent the
 /// stand allows, `demo-outsider` an account it does not, `demo-approver`
 /// the human it allows and names an approver, `demo-reader` an account it
-/// allows that has no write access to [`ISSUE_REPO`] (`stack-lib.sh` prints
+/// allows that has no write access to [`ISSUE_REPO`](super::ISSUE_REPO) (`stack-lib.sh` prints
 /// each).
 pub const USERS: [(&str, &str); 4] = [
     ("demo-agent", "gho_fake_demo_agent_0123456789abcdef"),

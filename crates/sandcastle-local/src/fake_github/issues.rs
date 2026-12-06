@@ -1,0 +1,79 @@
+//! The issues and pull requests the stand comments on, and the accounts and
+//! the installation that write their comments.
+
+use serde_json::json;
+
+use super::{PULLS, Pull, USERS};
+
+/// The demo repository whose issues the stand comments on, and its issues
+/// (number, title), each with a page `/{ISSUE_REPO}/issues/{number}`.
+pub const ISSUE_REPO: &str = "demo/hello";
+pub const ISSUES: [(u64, &str); 2] = [
+    (1, "Try Sandcastle from a comment"),
+    (2, "Another issue to comment on"),
+];
+/// When the merged PR was merged.
+pub(super) const MERGED_AT: &str = "2026-01-01T00:00:00Z";
+/// Sandcastle's bot account: the bot of the stand's GitHub App, author
+/// (`type: Bot`) of every comment written with its installation's token.
+pub const BOT_LOGIN: &str = "sandcastle-stand[bot]";
+const BOT_ID: u64 = 1000;
+/// Demo bots (`type: Bot`) and their tokens: accounts any demo user can post
+/// as, on the issue page or with the token.
+pub const BOTS: [(&str, &str); 1] = [("demo-bot[bot]", "ghs_fake_demo_bot_0123456789abcdefgh")];
+/// The demo account that opened the issues.
+pub(super) const ISSUE_AUTHOR: &str = "demo-approver";
+
+/// The App's installation on the demo repositories.
+///
+/// The App's installation on the demo repositories: the URL it delivers
+/// webhooks to, the secret it signs them with (`X-Hub-Signature-256`), and
+/// the installation's token, with which Sandcastle writes as [`BOT_LOGIN`].
+#[derive(Debug, Clone)]
+pub struct Installation {
+    pub webhook_url: String,
+    pub webhook_secret: String,
+    pub token: String,
+}
+
+/// A demo account or the bot as GitHub shows a user.
+pub(super) fn account(login: &str) -> serde_json::Value {
+    let id = USERS.iter().position(|(l, _)| *l == login).map_or_else(
+        || {
+            BOTS.iter()
+                .position(|(l, _)| *l == login)
+                .map_or(BOT_ID, |i| 2001 + i as u64)
+        },
+        |i| i as u64 + 1,
+    );
+    let kind = if login.ends_with("[bot]") {
+        "Bot"
+    } else {
+        "User"
+    };
+    json!({"login": login, "id": id, "type": kind})
+}
+
+/// The pull request of [`ISSUE_REPO`] numbered `number`.
+pub(super) fn pull(number: u64) -> Option<&'static Pull> {
+    PULLS.iter().find(|p| p.number == number)
+}
+
+/// The path of the page of the issue or PR `number` of [`ISSUE_REPO`].
+pub(super) fn page_path(number: u64) -> String {
+    let kind = if pull(number).is_some() {
+        "pull"
+    } else {
+        "issues"
+    };
+    format!("/{ISSUE_REPO}/{kind}/{number}")
+}
+
+/// The title of a known issue or PR of `owner/repo`.
+pub(super) fn issue_title(owner: &str, repo: &str, number: &str) -> Option<(u64, &'static str)> {
+    let number: u64 = number.parse().ok()?;
+    let issues = ISSUES.iter().copied();
+    let pulls = PULLS.iter().map(|p| (p.number, p.title));
+    let (_, title) = issues.chain(pulls).find(|(n, _)| *n == number)?;
+    (format!("{owner}/{repo}") == ISSUE_REPO).then_some((number, title))
+}
