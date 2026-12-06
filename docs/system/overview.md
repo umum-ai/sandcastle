@@ -98,6 +98,10 @@ stagings.
   ([auth](../auth.md#the-link-password)).
 - **mark**: the record of a removal in progress on a sweep record, naming what
   it saw ([removal](../removal.md#removing-an-image)).
+- **outside the state**: a container labelled with a staging and the
+  instance that no resource of the staging's IaC state is (matched by
+  container id); found before an apply, it ends the seq in `needs_attention`
+  ([PRD §10](../PRD.md#10-failure-and-restart-behaviour)).
 - **owed**, **eligible**, **unresolved**: digests whose stored bytes wait to be
   reclaimed, those with data stored and no link, and those whose links could
   not be read ([reclaim](../reclaim.md)).
