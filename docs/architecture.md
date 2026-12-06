@@ -2,7 +2,7 @@
 
 The parts of Sandcastle, the area each owns, which depends on which, and the
 path of a request through them; how each area works inside is in the document
-the [map](system/overview.md#the-documents) names for it.
+the [map](../CLAUDE.md#the-documents) names for it.
 
 ## The parts
 

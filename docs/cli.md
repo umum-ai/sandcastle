@@ -34,6 +34,9 @@ authorization, answer and refusals:
   `iac_downloaded` or `iac_reused`, and each start's `execution_started`,
   followed by `dead_holder` or `lost_start` for one that died
   ([rest](rest.md#calls)).
+
+## Output and exit codes
+
 - Output: the answer's JSON as YAML, its fields in the order the instance
   sends them (the result block in the form of PRD §6.6 with the fields it
   has: `basis`, the issue a comment created the staging from or null, and
@@ -49,6 +52,9 @@ authorization, answer and refusals:
   2. A staging's name `.` or `..`, which the URL would drop from the route,
   is refused as REST refuses a
   segment starting with `.` (`invalid_path`), before a request is sent.
+
+## `needs_attention` and `unlock`
+
 - `status`, `wait` and `list` print `attention` as REST answers it, of
   either cause: `lock`, or `outside_state` with its `resources` (`name`,
   `id`, `import`) and `message`; `wait` ends at once on `needs_attention`.
@@ -61,6 +67,9 @@ authorization, answer and refusals:
   approver is refused `approver_required` the same way, naming the cause
   as recorded (the lock, or the containers outside the state); what clears
   it: PRD §10.
+
+## `config` and `approve-config`
+
 - `config` works for any account logged in (in `allow`, or an approver) and
   `approve-config <id>` for approvers, `allow` or not; both work while no
   config is approved, when every staging command is refused (`no_config: no
@@ -70,6 +79,9 @@ authorization, answer and refusals:
   `config_problems` (each problem named), `stale_config` (pending once, no
   longer) or `unknown_config` (never pending). An approved config applies
   from the instance's next call.
+
+## The instance and its requests (`--url`, `SANDCASTLE_URL`, `Sandcastle-Surface`)
+
 - The instance is `--url`, else `SANDCASTLE_URL`, else the CLI says so. It
   is `https`, or plain `http` to a loopback address only (`127.0.0.0/8`,
   `[::1]`; not the name `localhost`), with no query, fragment or user;
@@ -83,6 +95,9 @@ authorization, answer and refusals:
   `Sandcastle-Surface: cli`, and a REST command so marked records the surface `cli` in its receipt; a REST call
   without it records `api`. The mark is attribution, not authority:
   anyone may send it.
+
+## `login`
+
 - `login --github-token` reads a GitHub token from standard input (never
   an argument), exchanges it at `POST /oauth/token` ([RFC 8693](auth.md#token-exchange)) and stores
   only the Sandcastle access token. `login` without it runs the browser
@@ -97,6 +112,9 @@ authorization, answer and refusals:
   and stores nothing. No GitHub token, code or refresh token is printed.
 - The built-in client `sandcastle-cli` that `login` runs as, and its
   redirect rule: [authentication](auth.md#the-built-in-client-sandcastle-cli).
+
+## The token store (`SANDCASTLE_TOKEN_DIR`, `SANDCASTLE_TOKEN`)
+
 - The token store: `SANDCASTLE_TOKEN_DIR`, else
   `$XDG_CONFIG_HOME/sandcastle/tokens`, else
   `$HOME/.config/sandcastle/tokens` (made `0700`). One file per instance
@@ -114,6 +132,8 @@ authorization, answer and refusals:
   `expires_at` to 0:
   `sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$SANDCASTLE_TOKEN_DIR"/*.json`
   (sed keeps the file's mode).
+
+## On the stand
 
 Each command on the stand:
 [demo/README.md](../demo/README.md#the-cli-on-the-stand); `unlock`:
