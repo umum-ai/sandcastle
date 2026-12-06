@@ -69,6 +69,6 @@ nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 # An `allow` or `expect` names why no code could satisfy its lint.
 allow_attributes_without_reason = "warn"
-# syn 2/3, base64 and getrandom come twice through the dependencies; no code of
-# the workspace can unify them.
+# Dependencies bring several crates in two versions (syn 2 and 3, base64,
+# getrandom, digest, …); no code of the workspace can unify them.
 multiple_crate_versions = "allow"

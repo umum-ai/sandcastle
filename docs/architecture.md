@@ -166,3 +166,28 @@ run from their recorded bundles.
 The `ci` script of `t3.json` (`./scripts/ci.sh`) runs fmt, clippy with
 warnings denied and the tests, within the budget of time; the GitHub workflow
 runs the same.
+
+### The lints
+
+Clippy's lints are configured once, in `[workspace.lints.clippy]` of the root
+`Cargo.toml` (decision 14): no `clippy.toml`, so every threshold is clippy's
+default, and the gate's clippy (`--workspace --all-targets -- -D warnings`)
+selects no lint of its own. A plain `cargo clippy --workspace --all-targets`
+reports the same lints, as warnings.
+
+- On: the groups `pedantic`, `nursery` and `cargo` (at a lower priority, so a
+  single lint named there overrides its group), and
+  `allow_attributes_without_reason`: an `allow` or `expect` without its
+  `reason` is a warning, which the gate fails on.
+- Off, each with its reason in the file: `restriction` as a whole (its lints
+  contradict each other and idiomatic Rust, and clippy advises against the
+  group), and `multiple_crate_versions` (dependencies bring several crates in two
+  versions, syn 2 and 3, base64, getrandom, digest among them, which no code
+  of the workspace can unify).
+
+A member takes them with `[lints] workspace = true`: `sandcastle-core`,
+`sandcastle-local`, `sandcastle-github`, `sandcastle-iac` and the `xtask` do,
+their `src/` and `tests/` alike. `sandcastle-server` and `sandcastle` do not
+yet, and get clippy's default lints only. In the members that take them, a
+warning is fixed in the code; an `allow` or `expect` stays only where no code
+could satisfy its lint, with a `reason` that says why.
