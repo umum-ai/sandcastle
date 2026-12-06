@@ -96,13 +96,17 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
     approval's `directories`, escapes and remote sources refused at
     `trust`), only the closure's files in a bundle — passed QA (11/11),
     issue #65.
+22. Service modules as components: `module` per service, read at the
+    service's ref, called by the stack as `../svc/<name>`, approved and
+    bundled; the remote-module message repaired — passed QA (13/13), issue
+    #66.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
-  the architect runs it at merge (after 21: 492 tests, full CI in 53 s with a
-  warm build, budget 300 s).
+  the architect runs it at merge (after 22: 513 tests, full CI in 45 s after a build, 14 s warm,
+  budget 300 s).
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`, but no
@@ -131,8 +135,10 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   milestone 25 (§9.2).
 - Trust (§11.1) covers the stack's local module closure, and a bundle holds
   only its files (21); a stack calling a remote module fails at the step
-  `trust` until remote modules come (23), and the config has no `repos`
-  list yet. Services have no `module` (22), the config is a
+  `trust` until remote modules come (23). The config's `repos` is read but
+  checks nothing: remote modules (23) and the stack's and services'
+  repositories (24, with `validate`). A service's `module` (22) is a
+  component of its own beside the stack's. The config is a
   local file of `serve`, not the control repository's `config/current`
   (24). Without a basis the stack
   follows its default branch, and no surface names the stack's ref: on the
@@ -241,21 +247,20 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   before it reaches the instance.
 - Seen by no QA yet: REST's `internal` and `github` 5xx answers, an expired
   token on REST, a browser's own prompt for the link password (checked with
-  curl). Check them when an environment allows.
+  curl), a bundle's materialised service-module link (its metadata only),
+  a stack calling a service without a module on the stand (no ref for it). Check them when an environment allows.
 - The demo templates `{name}` into the asset's build argument: reuse shows
   on an update or a same-name recreation only.
 
 ## Ahead
 
-Forecast on 2026-12-06: about ten milestones (22 to 31), more if some split.
+Forecast on 2026-12-06: about nine milestones (23 to 31), more if some split.
 
-22. Service modules as components: `module` per service, read at the
-    service's ref, called by the stack as `../svc/<name>`, approved and
-    bundled; the remote-module message repaired.
 23. Remote modules only from repositories the config lists (`repos`),
     pinned to a commit, in their component's digest and bundle.
 24. The config in the control repository (`config/current`),
-    `approve-config`, offline `validate`; the login page on a GitHub failure.
+    `approve-config`, offline `validate`, the stack's and services'
+    repositories checked against `repos`; the login page on a GitHub failure.
 25. IaC binaries other than the shipped one, downloaded with checksum
     verification (§9.2).
 26. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
