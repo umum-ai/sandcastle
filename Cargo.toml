@@ -50,3 +50,11 @@ thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
 tower = { version = "0.5", features = ["util"] }
 url = "2"
+
+# Debug info is most of a test binary, and each build keeps its own copy in
+# target/: line tables keep file:line in backtraces at a fraction of the size.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

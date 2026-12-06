@@ -24,7 +24,7 @@ sha2.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-# The acceptance harness of sandcastle-server (tests/common), shared by path:
+# The acceptance harness of sandcastle-server (tests/it/common), shared by path:
 # what it uses, and the fault-injection points it arms.
 sandcastle-core = { workspace = true, features = ["fault-injection"] }
 async-trait.workspace = true

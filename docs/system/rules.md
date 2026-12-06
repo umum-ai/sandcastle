@@ -35,6 +35,13 @@ session needs.
 - Rust edition 2024, `rust-version = "1.92"`; tools pinned in `mise.toml`.
   Docker and those tools are all a machine needs.
 - `ci` is clean: `cargo fmt --check`, clippy with `-D warnings`, the tests.
+- While you work, the tests run as `mise run test:unit -- <filter>` and
+  `mise run test:acceptance -- <filter>`: they build what the gate builds.
+  Any other selection (`cargo test -p`, other features, another profile) is
+  a second copy of the build in `target/` that nothing removes.
+- A crate's integration tests are one binary, `tests/it/main.rs`, with a
+  module per file: a new test file is a module there, never a file of its
+  own in `tests/`, which would link every dependency once more.
 
 ## No compatibility before a release
 

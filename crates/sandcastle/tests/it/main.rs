@@ -1,0 +1,14 @@
+//! The integration tests of this crate, one binary: each file is a module
+//! here, so the dependencies are linked once, not once per file.
+
+mod cli;
+#[path = "../../../sandcastle-server/tests/it/common/mod.rs"]
+mod common;
+mod demo_infra;
+mod demo_modules;
+#[path = "stand/handler.rs"]
+mod handler;
+mod stack_lib;
+mod stand;
+mod stand_build;
+mod validate;
