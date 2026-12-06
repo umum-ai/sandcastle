@@ -18,9 +18,7 @@ session needs.
 - A double does what the documentation of the real tool says, and nothing it
   does not.
 - No test's result depends on what an earlier run, a cache or another commit
-  left in `target/` (complete, partial or stale): what a test writes it
-  writes to a directory of its own process, never reused across runs
-  (decision 13).
+  left in `target/` (complete, partial or stale) (decision 13).
 - What only the assembled product shows is walked on the stand (`stack-up`),
   never in `ci`.
 - A test of recovery stops an execution at a named fault-injection point and
