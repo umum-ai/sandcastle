@@ -238,13 +238,35 @@ async fn the_command_is_recorded_under_the_comments_id_and_a_redelivery_gets_no_
 }
 
 #[tokio::test]
-async fn a_comment_that_is_no_command_of_an_allowed_writer_gets_nothing_and_records_nothing() {
+async fn no_command_of_an_allowed_writer_on_an_issue_or_a_pr_gets_a_reply_or_records_anything() {
     let h = Harness::new();
     // in allow, but no writer of demo/hello; a writer, but not in allow
     h.comments.permit(REPO, "second-agent", "read");
     h.comments.permit(REPO, "outsider", "write");
+    h.github.set_pull(REPO, 3, &common::sha("hello-pr"), false);
     let before = h.store.dump();
-    let good = event(401, REPO, 1, "sandcastle list");
+    let issue = event(401, REPO, 1, "sandcastle list");
+    // the same comment on a pull request, as GitHub marks it
+    let mut pull = event(402, REPO, 3, "sandcastle list");
+    pull["issue"]["pull_request"] = json!({"url": "http://github.test/repos/demo/hello/pulls/3"});
+    for good in [&issue, &pull] {
+        ignored(&h, good).await;
+    }
+    assert_eq!(h.store.dump(), before, "nothing recorded");
+    assert_eq!(*h.comments.posts.lock().unwrap(), 0, "no reply");
+
+    // the same comments, with everything allowed, are commands
+    *h.comments.permission_fails.lock().unwrap() = false;
+    assert_eq!(deliver(&h, &issue).await, 202);
+    one_reply(&h, 1, 401);
+    assert_eq!(deliver(&h, &pull).await, 202);
+    one_reply(&h, 3, 402);
+}
+
+/// Delivers what is no command of `good` (an allowed writer's command),
+/// each ignored, and `good` itself while its permission cannot be read.
+async fn ignored(h: &Harness, good: &Value) {
+    *h.comments.permission_fails.lock().unwrap() = false;
     let by = |login: &str| {
         let mut e = good.clone();
         e["comment"]["user"]["login"] = login.into();
@@ -268,30 +290,19 @@ async fn a_comment_that_is_no_command_of_an_allowed_writer_gets_nothing_and_reco
     cases.push(("no command", plain));
     cases.push(("not in allow", by("outsider")));
     cases.push(("no write access", by("second-agent")));
-    let mut pull = good.clone();
-    pull["issue"]["pull_request"] = json!({"url": "http://github.test/repos/demo/hello/pulls/1"});
-    cases.push(("on a pull request", pull));
     for (what, event) in &cases {
-        assert_eq!(deliver(&h, event).await, 204, "{what}");
+        assert_eq!(deliver(h, event).await, 204, "{what}");
     }
 
     // unsigned, or signed with another secret: refused
-    let body = serde_json::to_vec(&good).unwrap();
+    let body = serde_json::to_vec(good).unwrap();
     let other = signature(b"another secret", &body);
-    assert_eq!(deliver_raw(&h, &body, None).await, 401);
-    assert_eq!(deliver_raw(&h, &body, Some(&other)).await, 401);
+    assert_eq!(deliver_raw(h, &body, None).await, 401);
+    assert_eq!(deliver_raw(h, &body, Some(&other)).await, 401);
 
     // a permission that cannot be read: an error status
     *h.comments.permission_fails.lock().unwrap() = true;
-    assert_eq!(deliver(&h, &good).await, 502);
-
-    assert_eq!(h.store.dump(), before, "nothing recorded");
-    assert_eq!(*h.comments.posts.lock().unwrap(), 0, "no reply");
-
-    // the same comment, with everything allowed, is a command
-    *h.comments.permission_fails.lock().unwrap() = false;
-    assert_eq!(deliver(&h, &good).await, 202);
-    one_reply(&h, 1, 401);
+    assert_eq!(deliver(h, good).await, 502);
 }
 
 /// A delivery as GitHub sends it, byte for byte, with its signature computed

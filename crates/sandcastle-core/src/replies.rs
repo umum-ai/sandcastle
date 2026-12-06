@@ -204,6 +204,26 @@ impl Ops {
         }
     }
 
+    /// Whether pull request `number` of `repo`, the basis of a comment on
+    /// it, is a fork's: read before any answer to the comment. Refused
+    /// `github_unavailable` when it cannot be read (GitHub fails, does not
+    /// answer in [`GITHUB_ANSWER`], or has no such PR).
+    pub async fn fork(&self, repo: &str, number: u64) -> Result<bool, OpError> {
+        let what = format!("pull request {repo}#{number}");
+        let read = self.bounded(&what, self.github.pull_request(repo, number));
+        match read.await {
+            Ok(Some(head)) => Ok(head.fork),
+            Ok(None) => Err(OpError {
+                code: "github_unavailable".into(),
+                message: format!("{what}: GitHub has no such pull request"),
+            }),
+            Err(e) => Err(OpError {
+                code: "github_unavailable".into(),
+                message: format!("{e:#}"),
+            }),
+        }
+    }
+
     /// Records `reply` under its request id, then (a `create` or
     /// `destroy`) admits its command under the same id and computes its
     /// body, then posts it; `false` when a record of that id was there

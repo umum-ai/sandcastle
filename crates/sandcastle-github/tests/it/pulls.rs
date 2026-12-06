@@ -1,6 +1,6 @@
 //! `HttpGitHub::pull_request` against a double of GitHub's pulls API
 //! (`GET /repos/{owner}/{repo}/pulls/{n}`), served inside the test process:
-//! the head's SHA, and a fork told from the PR's base repository.
+//! the head's SHA and branch, and a fork told from the PR's base repository.
 
 use axum::{
     Json, Router,
@@ -65,6 +65,7 @@ async fn double() -> HttpGitHub {
 fn head(sha: char, fork: bool) -> Option<PullHead> {
     Some(PullHead {
         sha: sha.to_string().repeat(40),
+        branch: "topic".into(),
         fork,
     })
 }

@@ -610,15 +610,67 @@ async fn the_stands_prs_resolve_to_their_heads_and_the_fork_is_told() {
     let merged = github.resolve("demo/hello", "pr-merged").await.unwrap();
     let (open, closed, merged) = (open.unwrap(), closed.unwrap(), merged.unwrap());
     let pull = |n| github.pull_request("demo/hello", n);
-    let same = |sha: String| Some(PullHead { sha, fork: false });
-    assert_eq!(pull(3).await.unwrap(), same(open));
+    let same = |sha: String, branch: &str| {
+        let branch = branch.into();
+        Some(PullHead {
+            sha,
+            branch,
+            fork: false,
+        })
+    };
+    assert_eq!(pull(3).await.unwrap(), same(open, "pr-greeting"));
     // closed, still its last head
-    assert_eq!(pull(4).await.unwrap(), same(closed));
+    assert_eq!(pull(4).await.unwrap(), same(closed, "pr-closed"));
     // merged, its last head too
-    assert_eq!(pull(6).await.unwrap(), same(merged));
-    assert!(pull(5).await.unwrap().unwrap().fork);
+    assert_eq!(pull(6).await.unwrap(), same(merged, "pr-merged"));
+    let fork = pull(5).await.unwrap().unwrap();
+    assert!(fork.fork);
+    assert_eq!(fork.branch, "patch-1");
     // the issues' numbers and a number of nothing: no PR
     for n in [1, 2, 99] {
         assert_eq!(pull(n).await.unwrap(), None, "{n}");
     }
+}
+
+/// A branch is found by its name only, a name of hex digits too: never a
+/// commit's full SHA or a prefix of one, which `resolve` takes.
+#[tokio::test]
+async fn a_branch_is_found_by_its_name_alone_never_by_a_sha_or_its_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    for (branch, greeting) in [
+        ("main", "hello from main"),
+        ("decade12", "hello from decade12"),
+    ] {
+        let at = dir.path().join("demo/hello").join(branch);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("greeting.txt"), greeting).unwrap();
+    }
+    let app = router(Repos::load(dir.path()).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let github = HttpGitHub::new(&base);
+
+    let main = github.resolve("demo/hello", "main").await.unwrap().unwrap();
+    let hex = github.resolve("demo/hello", "decade12").await.unwrap();
+    assert_eq!(
+        github.branch("demo/hello", "main").await.unwrap(),
+        Some(main.clone())
+    );
+    assert_eq!(github.branch("demo/hello", "decade12").await.unwrap(), hex);
+    assert!(hex.is_some_and(|sha| sha != main));
+    // a commit's full SHA and its prefixes resolve as commits, never as branches
+    for sha in [&main[..], &main[..12], &main[..7]] {
+        assert_eq!(
+            github.resolve("demo/hello", sha).await.unwrap(),
+            Some(main.clone())
+        );
+        assert_eq!(
+            github.branch("demo/hello", sha).await.unwrap(),
+            None,
+            "{sha}"
+        );
+    }
+    assert_eq!(github.branch("demo/hello", "nope").await.unwrap(), None);
+    assert_eq!(github.branch("demo/nope", "main").await.unwrap(), None);
 }

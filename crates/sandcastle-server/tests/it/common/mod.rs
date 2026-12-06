@@ -131,8 +131,8 @@ pub fn sha(seed: &str) -> String {
     format!("{hex:0<40}")[..40].into()
 }
 
-/// A pull request of the double: head SHA, fork, state.
-type Pull = (String, bool, &'static str);
+/// A pull request of the double: head SHA, fork, state, head branch.
+type Pull = (String, bool, &'static str, String);
 
 /// GitHub: repositories with branches (default `main`) pointing at commits;
 /// a ref is a branch or a full SHA of a commit that exists. A resolve can be
@@ -148,6 +148,9 @@ pub struct FakeGitHub {
     /// Each repository's pull requests: number → head SHA, whether the
     /// head lives in a fork, and its state (`open`, `closed`, `merged`).
     pulls: Mutex<BTreeMap<(String, u64), Pull>>,
+    /// The branch lookups that fail (repository, branch), as when GitHub
+    /// errors on that call alone.
+    pub branch_fails: Mutex<BTreeSet<(String, String)>>,
     /// Every commit set: its repository and SHA.
     commits: Mutex<Vec<(String, String)>>,
     /// Each commit's tree: path → contents and exec bit.
@@ -437,7 +440,18 @@ impl FakeGitHub {
     /// commit `sha` (a fork's head need be no commit of `repo`).
     pub fn set_pull(&self, repo: &str, number: u64, sha: &str, fork: bool) {
         let mut pulls = self.pulls.lock().unwrap();
-        pulls.insert((repo.into(), number), (sha.into(), fork, "open"));
+        let key = (repo.to_owned(), number);
+        let branch = pulls.get(&key).map(|p| p.3.clone());
+        let branch = branch.unwrap_or_else(|| format!("pull-{number}"));
+        pulls.insert(key, (sha.into(), fork, "open", branch));
+    }
+
+    /// Opens pull request `number` of `repo` from its branch `branch`: its
+    /// head is that branch's commit, and follows the branch as it moves.
+    pub fn set_pull_from(&self, repo: &str, number: u64, branch: &str) {
+        let sha = self.branch(repo, branch);
+        let mut pulls = self.pulls.lock().unwrap();
+        pulls.insert((repo.into(), number), (sha, false, "open", branch.into()));
     }
 
     /// Ends pull request `number` of `repo` as `state` (`closed` or
@@ -717,7 +731,30 @@ impl GitHub for FakeGitHub {
         }
         let pulls = self.pulls.lock().unwrap();
         let pull = pulls.get(&(repo.to_owned(), number)).cloned();
-        Ok(pull.map(|(sha, fork, _state)| PullHead { sha, fork }))
+        let branches = self.branches.lock().unwrap();
+        Ok(pull.map(|(sha, fork, _state, branch)| {
+            // a same-repository head is its branch as it is now
+            let tip = branches.get(repo).and_then(|b| b.get(&branch));
+            let sha = tip.filter(|_| !fork).cloned().unwrap_or(sha);
+            PullHead { sha, fork, branch }
+        }))
+    }
+
+    /// A branch only: never a commit SHA, nor a prefix of one.
+    async fn branch(&self, repo: &str, name: &str) -> anyhow::Result<Option<String>> {
+        self.count(repo);
+        let asked = (repo.to_owned(), format!("branch {name}"));
+        self.resolves.lock().unwrap().push(asked);
+        self.gates.pass("resolve", repo).await;
+        if let Some(message) = self.down.lock().unwrap().clone() {
+            anyhow::bail!(message);
+        }
+        let failing = (repo.to_owned(), name.to_owned());
+        if self.branch_fails.lock().unwrap().contains(&failing) {
+            anyhow::bail!("502 Bad Gateway: GET {repo} branches/{name}");
+        }
+        let branches = self.branches.lock().unwrap();
+        Ok(branches.get(repo).and_then(|b| b.get(name)).cloned())
     }
 
     async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {

@@ -302,6 +302,21 @@ impl GitHub for HttpGitHub {
         }
     }
 
+    async fn branch(&self, repo: &str, name: &str) -> anyhow::Result<Option<String>> {
+        // `branches/{name}` finds only a branch: 404 for a SHA or anything else
+        let path = format!("{repo} branches/{name}");
+        let response = self.get(repo, &["branches", name]).await?;
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(None),
+            status if status.is_success() => {
+                let value: Value = serde_json::from_slice(&response.bytes().await?)?;
+                let sha = value["commit"]["sha"].as_str();
+                Ok(Some(sha.context("a branch without commit.sha")?.into()))
+            }
+            status => bail!("GET {path}: {status}"),
+        }
+    }
+
     async fn pull_request(&self, repo: &str, number: u64) -> anyhow::Result<Option<PullHead>> {
         // `pulls/{n}` of any state; 404 for a number of no PR (an issue's too)
         let number = number.to_string();
@@ -314,8 +329,11 @@ impl GitHub for HttpGitHub {
         };
         let sha = value["head"]["sha"].as_str();
         let sha = sha.with_context(|| format!("GET {path}: a PR without head.sha"))?;
+        let branch = value["head"]["ref"].as_str();
+        let branch = branch.with_context(|| format!("GET {path}: a PR without head.ref"))?;
         Ok(Some(PullHead {
             sha: sha.into(),
+            branch: branch.into(),
             fork: !same_repository(&value["head"]["repo"], &value["base"]["repo"]),
         }))
     }

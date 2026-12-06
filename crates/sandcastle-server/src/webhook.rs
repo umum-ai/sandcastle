@@ -5,14 +5,17 @@
 //! `{"code": "unauthorized", "message": …}` and nothing is recorded.
 //!
 //! A taken delivery is a command by comment only when it is an
-//! `issue_comment` `created` on an issue (not a pull request), sent by the
+//! `issue_comment` `created` on an issue or a pull request, sent by the
 //! comment's author, who is no bot, whose body starts with the word
 //! `sandcastle`, whose author is in `allow` and may write to the issue's
 //! repository (GitHub's collaborator permission `admin` or `write`). Any
 //! other is ignored (204), nothing recorded. A permission that cannot be
-//! read is answered 502 `github_unavailable`, nothing recorded. A command
-//! is recorded with its reply ([`sandcastle_core::replies`]) and answered
-//! 202; the reply is posted then, or later by `serve`'s pass.
+//! read is answered 502 `github_unavailable`, nothing recorded. On a pull
+//! request, the PR is read next: a fork's answers every command `fork_pr`
+//! and admits nothing; one that cannot be read is answered 502 as a
+//! permission is. A command is recorded with its reply
+//! ([`sandcastle_core::replies`]) and answered 202; the reply is posted
+//! then, or later by `serve`'s pass.
 
 use std::sync::Arc;
 
@@ -96,7 +99,6 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
     let line = comment.body.trim_start().lines().next().unwrap_or_default();
     let mut words = line.split_whitespace();
     let ignored = event.action != "created"
-        || event.issue.pull_request.is_some()
         || event.sender.login != *author
         || comment.user.kind == "Bot"
         || words.next() != Some("sandcastle")
@@ -106,11 +108,23 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
         return Ok(false);
     }
     let number = event.issue.number;
+    let pull = event.issue.pull_request.is_some();
+    // a fork's PR runs nothing, whatever the command
+    let fork = pull && ops.fork(repo, number).await?;
     let basis = format!("{repo}#{number}");
     let words: Vec<&str> = words.collect();
     let line = line.trim();
     let quoted = format!("> {}\n\n", shown(line));
-    let (body, staging) = match answer(ops, &words, repo, number, &basis) {
+    let asked = match fork {
+        true => Asked::Answer(yaml::<()>(Err(OpError {
+            code: "fork_pr".into(),
+            message: format!(
+                "{basis} is a pull request from a fork: commands by comment on fork PRs are not run"
+            ),
+        }))),
+        false => answer(ops, &words, repo, number, &basis, pull),
+    };
+    let (body, staging) = match asked {
         Asked::Answer(answer) => (quoted + &answer, None),
         Asked::Staging(command) => (quoted + "Admitting the command…", Some(command)),
     };
@@ -138,15 +152,21 @@ enum Asked {
 }
 
 /// The name a command by comment without one names: `<repo>-<number>`
-/// lowercased (`hello-1` for `demo/hello#1`).
+/// lowercased (`hello-1` for `demo/hello#1`), of an issue or a PR alike.
 fn default_name(repo: &str, number: u64) -> String {
     let name = repo.rsplit('/').next().unwrap_or(repo);
     format!("{name}-{number}").to_lowercase()
 }
 
 /// What the command `words` (after `sandcastle`) of a comment on `repo`'s
-/// issue `number` (`basis`) asks, its answer as Markdown.
-fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str) -> Asked {
+/// issue or (`pull`) pull request `number` (`basis`) asks, its answer as
+/// Markdown.
+fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str, pull: bool) -> Asked {
+    let this = if pull {
+        "This pull request"
+    } else {
+        "This issue"
+    };
     const COMMANDS: &str = "commands by comment are `sandcastle create [name] [svc=ref …]`, \
          `sandcastle destroy [name]`, `sandcastle status [name]` and `sandcastle list`";
     let not_a_name = |name: &str| {
@@ -164,7 +184,7 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str) -> As
             match valid_name(&name) {
                 true => Ok(name),
                 false => Err(Asked::Answer(format!(
-                    "This issue gives no valid staging name (`{}` is not one): name it, `sandcastle {verb} <name>`.",
+                    "{this} gives no valid staging name (`{}` is not one): name it, `sandcastle {verb} <name>`.",
                     shown(&name)
                 ))),
             }

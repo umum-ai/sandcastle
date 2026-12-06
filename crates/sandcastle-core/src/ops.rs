@@ -1164,7 +1164,7 @@ impl Ops {
             Some(bound) => Err(err(
                 "bound_elsewhere",
                 format!(
-                    "staging {} is bound to {bound} until it is destroyed: a comment on another issue cannot create or destroy it",
+                    "staging {} is bound to {bound} until it is destroyed: only a comment there may create or destroy it",
                     journal.result.name
                 ),
             )),
@@ -1246,6 +1246,12 @@ impl Ops {
             ));
         }
         let started = self.clock.now();
+        // a pull request as basis: its head branch, sought in each service's
+        // repository below; an issue (or no basis) has none
+        let head = match basis {
+            Some(basis) => self.head_branch(basis).await?,
+            None => None,
+        };
         let mut composition = BTreeMap::new();
         for (svc, service) in &config.services {
             let (requested, sha) = match overrides.get(svc) {
@@ -1257,11 +1263,14 @@ impl Ops {
                     ),
                 },
                 // a default branch is a branch, even one named like `#3`
-                None => {
-                    let branch = self.default_branch(&service.repo).await?;
-                    let sha = self.resolve(&service.repo, &branch).await?;
-                    (branch, sha)
-                }
+                None => match self.same_named(&service.repo, head.as_deref()).await? {
+                    Some(pinned) => pinned,
+                    None => {
+                        let branch = self.default_branch(&service.repo).await?;
+                        let sha = self.resolve(&service.repo, &branch).await?;
+                        (branch, sha)
+                    }
+                },
             };
             composition.insert(svc.clone(), Pinned { requested, sha });
         }
@@ -2069,6 +2078,44 @@ impl Ops {
                 format!("{reference} is no branch or commit of {repo}"),
             )),
             Err(e) => Err(err("github", format!("{repo}@{reference}: {e:#}"))),
+        }
+    }
+
+    /// The head branch of the basis `owner/repo#N` when it is a pull
+    /// request, whatever its state; `None` for an issue (GitHub has no PR of
+    /// its number). A fork's PR is refused `fork_pr`, as a comment on it is.
+    async fn head_branch(&self, basis: &str) -> Result<Option<String>, OpError> {
+        let parsed = basis.rsplit_once('#');
+        let Some((repo, number)) = parsed.and_then(|(r, n)| Some((r, n.parse::<u64>().ok()?)))
+        else {
+            return Ok(None);
+        };
+        match self.github.pull_request(repo, number).await {
+            Ok(Some(head)) if head.fork => Err(err(
+                "fork_pr",
+                format!("{basis} is a pull request from a fork: fork PRs are not deployed"),
+            )),
+            Ok(head) => Ok(head.map(|head| head.branch)),
+            Err(e) => Err(err("github", format!("{basis}: {e:#}"))),
+        }
+    }
+
+    /// The branch `branch` of `repo` and its SHA, when `repo` has a branch of
+    /// that name (only a branch: a name of hex digits is never taken as a
+    /// commit); `None` without a name or when there is no such branch. A
+    /// lookup that fails is refused `github`, never taken for a missing
+    /// branch.
+    async fn same_named(
+        &self,
+        repo: &str,
+        branch: Option<&str>,
+    ) -> Result<Option<(String, String)>, OpError> {
+        let Some(branch) = branch else {
+            return Ok(None);
+        };
+        match self.github.branch(repo, branch).await {
+            Ok(sha) => Ok(sha.map(|sha| (branch.to_owned(), sha))),
+            Err(e) => Err(err("github", format!("{repo} branch {branch}: {e:#}"))),
         }
     }
 

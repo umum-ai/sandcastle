@@ -27,6 +27,8 @@ pub struct Logged<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullHead {
     pub sha: String,
+    /// The name of its head branch (`head.ref`), in the head's repository.
+    pub branch: String,
     /// The head lives in a fork: its repository is not the PR's base
     /// repository, or GitHub no longer has it (`head.repo` null).
     pub fork: bool,
@@ -38,6 +40,11 @@ pub trait GitHub: Send + Sync {
     async fn default_branch(&self, repo: &str) -> Result<String>;
     /// The commit SHA of a branch or a SHA; `None` when it does not resolve.
     async fn resolve(&self, repo: &str, reference: &str) -> Result<Option<String>>;
+    /// The commit SHA of the branch `name` of `repo` (GitHub's `GET
+    /// /repos/{repo}/branches/{name}`): only a branch, never a commit SHA or
+    /// a prefix of one, even of hex digits; `None` when `repo` has no such
+    /// branch, an error when GitHub fails.
+    async fn branch(&self, repo: &str, name: &str) -> Result<Option<String>>;
     /// The head of pull request `number` of `repo`, whatever its state
     /// (GitHub's `GET /repos/{repo}/pulls/{number}`): its last head commit
     /// and whether that head lives in another repository (a fork); `None`
