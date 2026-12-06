@@ -27,18 +27,26 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   closure, every directory that a `module` call's local source (`./…`,
   `../…`, resolved against the calling directory) names in the entry
   directory and, transitively, in the directories so reached. The calls
-  are read from the OpenTofu files directly in each such directory
-  (`*.tf`, `*.tofu` as HCL, `*.tf.json`, `*.tofu.json` as JSON); the
+  are read from every OpenTofu file directly in each such directory
+  (`*.tf`, `*.tofu` as HCL, `*.tf.json`, `*.tofu.json` as JSON); each
+  `module` block with a `source` is an edge, even one OpenTofu would not
+  load (a `.tf` shadowed by its `.tofu`), so the closure only ever holds
+  more than is loaded, never less; a block in an override file
+  (`override.*`, `*_override.*`) may lack `source`, inheriting it. The
   component's files are every regular file under each of its directories
   (the entry directory's provider lock file included). Its digest is
   SHA-256 over the role, each file's path in the repository and contents,
   and the edges (calling directory, source as written, directory reached);
   nothing else of the repository enters it, so a change outside the
-  closure leaves it trusted. The fetch fails the seq at the step `trust`,
-  its message naming the file and the source, for a closure that cannot
-  be approved: a local source that leaves the repository or names no
-  directory of it, an OpenTofu file that does not parse or whose `module`
-  call has no literal string `source`, and any other source (registry,
+  closure leaves it trusted. The fetch fails the seq at the step `trust`
+  for a closure that cannot be approved, its message naming the file by
+  its path in the repository and the source (for a file of a module, the
+  call that reached it too): a local source that leaves the repository or
+  names no directory of it; an OpenTofu file that does not parse (with
+  the parser's diagnostic); a `source` that is not a plain string (an
+  expression, or a string holding a template sequence `${` or `%{`, in
+  either syntax), or a `module` block outside an override file without
+  one; and any other source (registry,
   git, URL: remote modules are not supported yet). It is trusted when the
   Store has
   `trust/<digest>` (the component, the approval and its approver); no
@@ -48,10 +56,9 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   fetch) and checks it: untrusted, it builds, applies and probes nothing
   and ends the seq at `awaiting_approval`, releasing its lease in the same
   write; the block then carries `approval: {id, components: [{repo, path,
-  diff_url, directories: [{path, diff_url}]}]}` (else `approval: null`;
-  `path` and its `diff_url` are the entry directory, `directories` every
-  directory of the closure, the entry directory included, sorted by
-  path), the id 16 hex of the SHA-256 of
+  directories: [{path, diff_url}]}]}` (else `approval: null`; `path` is
+  the entry directory, `directories` every directory of the closure, the
+  entry directory included, sorted by path), the id 16 hex of the SHA-256 of
   the pending manifest (the untrusted components' digests), so stagings
   waiting on the same content share it, and `diff_url`
   `<github.web>/<owner>/<repo>/tree/<sha>/<path>` (each segment
@@ -513,7 +520,7 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   URL, the token directory `SANDCASTLE_APPROVER_CLI_TOKENS`, no
   `SANDCASTLE_TOKEN`) and `SANDCASTLE_APPROVER_LOGIN` (that CLI's `login
   --github-token` with the approver's GitHub token). The fake GitHub
-  answers a component's `diff_url`, `<github.web>/<owner>/<repo>/tree/<sha>/<path>`,
+  answers a directory's `diff_url`, `<github.web>/<owner>/<repo>/tree/<sha>/<path>`,
   with a page listing that directory's files at that commit with their
   contents, and names as a repository's default branch the one its file of
   default branches (`$SANDCASTLE_DATA_DIR/default-branches`, read at every
@@ -553,7 +560,7 @@ as MCP's (`sandcastle-server`'s `links.rs`).
 | `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal, current at the timeout, or `superseded` at once |
 | `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
 | `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, expires_at}]}` |
-| `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, diff_url}], restarted: [{name, seq}]}` |
+| `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, directories: [{path, diff_url}]}], restarted: [{name, seq}]}` |
 
 Approvers are the GitHub logins of `SANDCASTLE_APPROVERS` in `serve`'s
 environment (separated by commas or whitespace; unset: none), never of the
