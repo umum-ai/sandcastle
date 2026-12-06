@@ -433,7 +433,8 @@ async fn the_pending_configs_link_shows_its_bytes_at_its_commit_after_the_branch
 
 /// A reply comment: posted with the installation's token it is authored by
 /// the bot, and its delivery, signed over its bytes with the secret, reads as
-/// an `issue_comment` `created` by an author of type `Bot`.
+/// an `issue_comment` `created` by an author of type `Bot`; the stand serves
+/// those bytes again.
 #[tokio::test]
 async fn a_comment_written_with_the_bots_token_is_the_bots_and_delivered_signed() {
     use axum::{body::Bytes, http::HeaderMap, routing::post};
@@ -484,6 +485,14 @@ async fn a_comment_written_with_the_bots_token_is_the_bots_and_delivered_signed(
     assert_eq!(event.comment.user.login, BOT_LOGIN);
     assert_eq!(event.comment.user.kind, "Bot");
     assert_eq!(event.sender, event.comment.user);
+
+    // the stand keeps the exact bytes sent, for a walk that sends them again
+    let kept = reqwest::get(format!("{base}/_stand/deliveries/{id}"))
+        .await
+        .unwrap();
+    assert_eq!(kept.bytes().await.unwrap(), body);
+    let none = reqwest::get(format!("{base}/_stand/deliveries/1")).await;
+    assert_eq!(none.unwrap().status(), 404);
 
     // any other token writes nothing
     let refused = github.comment("not a token", ISSUE_REPO, 1, "x").await;

@@ -328,18 +328,17 @@ impl Ops {
         };
         // admitted now: the first body is the admission's, however far an
         // execution another pass launched has gone since
-        let first = first.map(|block| (block, false));
-        let answered = journal.answered.get(id).map(|block| (block.clone(), true));
-        let (block, end) = match journal.kept.get(&seq) {
-            _ if first.is_some() => first.expect("admitted now"),
-            _ if answered.is_some() => answered.expect("answered"),
+        let answered = journal.answered.get(id).cloned();
+        let (block, end) = match (first, answered, journal.kept.get(&seq)) {
+            (Some(first), _, _) => (first, false),
+            (None, Some(answered), _) => (answered, true),
             _ if journal.superseded.contains(&seq) => (ops::superseded(&name, seq), true),
-            Some(kept) => (kept.clone(), true),
-            None if journal.result.seq == seq => {
+            (None, None, Some(kept)) => (kept.clone(), true),
+            (None, None, None) if journal.result.seq == seq => {
                 let end = !journal.result.status.waits();
                 (journal.result, end)
             }
-            None => {
+            (None, None, None) => {
                 return Ok(ended(format!(
                     "Staging {name} seq {seq} ended before seq {}, and its result was not kept.",
                     journal.result.seq

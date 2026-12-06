@@ -80,6 +80,9 @@
 //!   switches it: while refused, Sandcastle's bot (the installation's token)
 //!   creating or editing a comment is answered 503, nothing stored or
 //!   delivered; the issue pages show it and a button flips it
+//! - `GET /_stand/deliveries/{comment_id}` → the exact bytes of the
+//!   comment's last delivery (404 when none was sent), for a walk that
+//!   sends the same delivery again
 //! - with an [`Installation`], each comment created or edited is delivered
 //!   in the background to its webhook URL as GitHub delivers an
 //!   `issue_comment` event (`created`, `edited` with `changes.body.from`):
@@ -544,6 +547,7 @@ pub fn router_with_app(
         comments: Mutex::default(),
         next_id: (start.as_millis() as u64).into(),
         writes_refused: false.into(),
+        deliveries: Mutex::default(),
         http: reqwest::Client::new(),
     });
     let comments = Router::new()
@@ -560,6 +564,7 @@ pub fn router_with_app(
             get(permission),
         )
         .route("/_stand/comment-writes", get(writes).post(switch_writes))
+        .route("/_stand/deliveries/{comment_id}", get(delivery))
         .route(
             "/{owner}/{repo}/issues/{number}",
             get(issue_page).post(issue_post),
@@ -1131,6 +1136,8 @@ struct Comments {
     next_id: std::sync::atomic::AtomicU64,
     /// Whether the installation's token's comment writes are refused (503).
     writes_refused: std::sync::atomic::AtomicBool,
+    /// Each comment's last delivery, the exact bytes sent.
+    deliveries: Mutex<std::collections::HashMap<u64, Vec<u8>>>,
     http: reqwest::Client,
 }
 
@@ -1294,6 +1301,9 @@ impl Comments {
             payload["changes"] = json!({"body": {"from": from}});
         }
         let body = serde_json::to_vec(&payload).expect("JSON");
+        let mut deliveries = self.deliveries.lock().unwrap();
+        deliveries.insert(comment.id, body.clone());
+        drop(deliveries);
         let signed =
             sandcastle_core::webhook::signature(installation.webhook_secret.as_bytes(), &body);
         let guid = random_hex(32);
@@ -1406,6 +1416,22 @@ async fn permission(
 /// refused.
 async fn writes(State(comments): State<Arc<Comments>>) -> Response {
     Json(json!({"refused": comments.refused()})).into_response()
+}
+
+/// `GET /_stand/deliveries/{comment_id}`: the exact bytes of the last
+/// delivery of the comment's event, 404 when none was sent.
+async fn delivery(
+    State(comments): State<Arc<Comments>>,
+    UrlPath(comment_id): UrlPath<u64>,
+) -> Response {
+    let deliveries = comments.deliveries.lock().unwrap();
+    match deliveries.get(&comment_id) {
+        Some(body) => ([(header::CONTENT_TYPE, "application/json")], body.clone()).into_response(),
+        None => {
+            let message = format!("no delivery of comment {comment_id}");
+            (StatusCode::NOT_FOUND, Json(json!({"message": message}))).into_response()
+        }
+    }
 }
 
 /// `POST /_stand/comment-writes`: the form `refused=true|false` switches the

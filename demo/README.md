@@ -1511,6 +1511,10 @@ curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"  # {"re
 curl -sS "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"                   # the state
 ```
 
+The fake GitHub keeps each comment's last delivery, the exact bytes it
+sent: `GET $SANDCASTLE_GITHUB_URL/_stand/deliveries/<comment id>` (404 when
+none was sent), which block 21 below signs and sends again.
+
 ### Each criterion on the stand
 
 The walk of commands by comment, `create` and `destroy` included, numbered
@@ -1529,7 +1533,11 @@ it may skip a state that passed between two passes, and it ends at its seq's
 result as `get` shows it. Each block starts with its own create or update of
 the staging it uses, so that it fits the 2-minute TTL (but block 19, which
 waits for the expiry), and moves on by the states it observes, never by a
-fixed delay; `until_shows` gives up after 150s and says what it saw.
+fixed delay; `until_shows` gives up after 150s and says what it saw. Blocks
+1–4 run one after another without a pause: `hello-1`'s TTL runs from its
+create, through its wait for approval. `bound <issue>` is the setup of the
+blocks that need `hello-1` live and bound to that issue: a create by comment
+from it, an update while it is live, a new create once it expired.
 
 ```sh
 eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
@@ -1547,6 +1555,7 @@ body() { replies "$1" "$2" | jq -r '.[0].body'; }   # the reply: the command quo
 field() { body "$1" "$2" | sed -n "s/^$3: //p" | head -1; }   # field <issue> <comment id> <key>: a top-level field of the reply's block
 until_replied() { until [ "$(replies "$1" "$2" | jq length)" = 1 ]; do sleep 1; done; }
 until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "the reply to $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; sleep 2; done; }
+bound() { local i; i=$(post "$1" 'sandcastle create hello-1'); until_shows "$1" "$i" ready; }   # bound <issue>: hello-1 live, bound to demo/hello#<issue>
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }   # the approval id a staging waits on
 auth() { printf 'Authorization: Bearer %s' "$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"; }
 rest() { curl -sS "$SANDCASTLE_REST_URL$1" -H "$(auth)"; }
@@ -1602,25 +1611,30 @@ rest /stagings/plain | jq .basis                  # null
 mcp get_staging '{"name": "plain"}' | grep -o 'basis[^,]*'          # basis…null
 
 # 7. an update from its issue: its own reply ends ready with the new composition, the basis kept
+bound 1
 c7=$(post 1 'sandcastle create hello-1 hello=feature'); until_shows 1 "$c7" ready
 body 1 "$c7"        # seq: <the next>, composition: {hello: {ref: feature, …}, …}, basis: demo/hello#1
 
 # 8. a create naming it from demo/hello#2: refused naming demo/hello#1, nothing changed
+bound 1
 before=$("$cli" status hello-1)
 c8=$(post 2 'sandcastle create hello-1'); until_replied 2 "$c8"
 body 2 "$c8"        # > sandcastle create hello-1 / staging hello-1 is bound to demo/hello#1 until it is destroyed: a comment on another issue cannot create or destroy it (`bound_elsewhere`)
 [ "$("$cli" status hello-1)" = "$before" ] && echo unchanged
 
 # 9. a destroy naming it from demo/hello#2: the same
+bound 1; before=$("$cli" status hello-1)
 c9=$(post 2 'sandcastle destroy hello-1'); until_replied 2 "$c9"
 body 2 "$c9"        # … bound to demo/hello#1 … (`bound_elsewhere`)
 [ "$("$cli" status hello-1)" = "$before" ] && echo unchanged
 
 # 10. an update over the CLI (or REST) is admitted; the basis stays
+bound 1
 "$cli" create hello-1 hello=main && "$cli" wait hello-1   # status: ready
 "$cli" status hello-1 | grep '^basis'             # basis: demo/hello#1
 
 # 11. a bare destroy from its issue
+bound 1
 c11=$(post 1 'sandcastle destroy'); until_shows 1 "$c11" destroyed
 "$cli" status hello-1 | grep '^status'            # status: destroyed
 
@@ -1629,6 +1643,7 @@ c12=$(post 2 'sandcastle create hello-1'); until_shows 2 "$c12" ready
 field 2 "$c12" basis                              # demo/hello#2
 
 # 13. a destroy over the CLI (or REST) of a staging bound to an issue
+bound 2                                           # hello-1 bound to demo/hello#2
 "$cli" destroy hello-1 && "$cli" wait hello-1     # status: destroyed
 
 # 14. a create by comment of a live staging without a basis: admitted, it stays unbound
@@ -1638,6 +1653,7 @@ field 1 "$c14" basis                              # null
 "$cli" status plain | grep '^basis'               # basis: null
 
 # 15. a destroy by comment of it
+"$cli" create plain && "$cli" wait plain          # status: ready, basis: null (an update, or a new create once it expired)
 c15=$(post 1 'sandcastle destroy plain'); until_shows 1 "$c15" destroyed
 field 1 "$c15" basis                              # null
 
@@ -1687,10 +1703,13 @@ rid 2 "$c20"                                      # $r20: the same comment
 # 21. the same delivery again: the same payload and comment id, signed with the stand's webhook secret
 c21=$(post 2 'sandcastle create hello-1'); until_replied 2 "$c21"
 seq=$("$cli" status hello-1 | sed -n 's/^seq: //p'); n=$(comments 2 | jq length)
-payload=$(comments 2 | jq -c --argjson id "$c21" '.[] | select(.id == $id) | {action: "created", issue: {number: 2, state: "open"}, comment: ., repository: {full_name: "demo/hello", name: "hello"}, sender: .user}')
-sig=$(printf %s "$payload" | openssl dgst -sha256 -hmac "$(cat "$SANDCASTLE_DATA_DIR/data/github-webhook-secret")" | sed 's/^.*= //')
+d=$(mktemp)
+curl -sS -o "$d" "$SANDCASTLE_GITHUB_URL/_stand/deliveries/$c21"   # the exact bytes the fake GitHub sent for $c21
+jq -c '{action, issue: .issue.number, comment: .comment.id, sender: .sender.login, installation: .installation.id}' "$d"
+#   {"action":"created","issue":2,"comment":<c21>,"sender":"demo-agent","installation":1}: the whole event, every field as sent
+sig=$(openssl dgst -sha256 -hmac "$(cat "$SANDCASTLE_DATA_DIR/data/github-webhook-secret")" "$d" | sed 's/^.*= //')
 curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' -H 'Content-Type: application/json' \
-  -H "X-Hub-Signature-256: sha256=$sig" --data-binary "$payload" "$SANDCASTLE_WEBHOOK_URL"   # 204
+  -H "X-Hub-Signature-256: sha256=$sig" --data-binary @"$d" "$SANDCASTLE_WEBHOOK_URL"   # 204
 "$cli" status hello-1 | sed -n 's/^seq: //p'     # $seq: no new seq
 comments 2 | jq length                            # $n: no new comment
 
@@ -1703,8 +1722,8 @@ done
 "$cli" status demo                                # not_found (exit 1): nothing admitted
 ```
 
-Blocks 23 and 24 are the first part's walk, on `hello-1`, live since block
-21 (update it first if it expired): every comment it ignores changes nothing
+Blocks 23 and 24 are the first part's walk, on `hello-1`, which their first
+line makes live (bound to `demo/hello#2`): every comment it ignores changes nothing
 and gets no reply, and `status` and `list` answer as before. "A reply" is
 one comment by `sandcastle-stand[bot]` on the issue's page within a second
 or two, quoting the command and ending with `<!-- sandcastle-reply:
@@ -1712,7 +1731,7 @@ or two, quoting the command and ending with `<!-- sandcastle-reply:
 
 ```sh
 c="$SANDCASTLE_COMMENT"
-"$cli" create hello-1 && "$cli" wait hello-1     # live (an update keeps its basis)
+bound 2                                         # hello-1 live: an update from demo/hello#2, or a new create once it expired
 # 24. status and list
 "$c" demo-agent 1 'sandcastle list'             # one reply: stagings: [{name: hello-1, seq, status, …}], as "$cli" list shows them
 "$c" demo-agent 1 'sandcastle status hello-1'   # one reply: the result block, as "$cli" status hello-1 (or GET /v1/stagings/hello-1)
