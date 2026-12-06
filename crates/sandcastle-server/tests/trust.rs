@@ -300,7 +300,8 @@ async fn an_execution_whose_wait_lands_after_an_approval_goes_on_by_itself() {
     assert_eq!(status, 200, "{approved}");
     assert_eq!(approved["restarted"], json!([{"name": "aa", "seq": 1}]));
     release.send(()).unwrap();
-    let result = h.driven(bb).await.unwrap().unwrap();
+    // bb reads trust again and goes on: nothing it waits on reads the clock
+    let result = bb.await.unwrap().unwrap();
     assert_eq!(
         (result.seq, result.status),
         (1, Status::Ready),
