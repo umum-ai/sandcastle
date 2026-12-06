@@ -121,10 +121,18 @@
 #   "$SANDCASTLE_STACK_CHANGE" demo/web main; it holds through restarts of
 #   the fake GitHub; demo/README.md walks them)
 #   SANDCASTLE_CONFIG_CHANGE (the path of a script, run as copied, with one
-#   of main, no-agent, no-approver, low-stagings, missing-repo, main by
+#   of main, no-agent, no-approver, low-stagings, missing-repo, tofu-older,
+#   tofu-missing, tofu-tampered, kubectl, latest, main by
 #   default: makes that branch of the control repository demo/control, its
 #   file sandcastle.yaml, the default one, so the next reconciler pass reads
 #   that config; see below)
+#   SANDCASTLE_IAC_SOURCE (the path of a script, run as copied, with one of
+#   official, tampered, silent or an http(s) URL: points settings.yaml's
+#   iac_releases, where executions download an IaC binary other than the
+#   shipped tofu, at OpenTofu's GitHub releases, the fake GitHub's tampered
+#   source (archives that do not match the checksums it publishes), its
+#   silent one (never answers) or that URL; the next execution reads it,
+#   with no restart; see below)
 #   On a fresh stand the first create waits on one approval id listing two
 #   components: the stack (demo/infra, stack) then web's module (demo/web,
 #   deploy); a pending approval is approved within the 2-minute TTL.
@@ -158,10 +166,13 @@
 # sandcastle.yaml), which the fake GitHub serves from the stand's directory
 # (control/); SANDCASTLE_CONFIG_CHANGE switches it among the stand's (main)
 # and its variants: no-agent (demo-agent out of allow), no-approver (the
-# approver out of allow), low-stagings (limits.stagings 1) and missing-repo
-# (demo/site out of repos), e.g.
+# approver out of allow), low-stagings (limits.stagings 1), missing-repo
+# (demo/site out of repos), tofu-older (tofu 1.12.13, downloaded),
+# tofu-missing (tofu 0.0.1, never released), tofu-tampered (tofu 1.11.14,
+# for the tampered source), kubectl and latest (problems: never approved), e.g.
 #   "$SANDCASTLE_CONFIG_CHANGE" no-agent
 #   "$SANDCASTLE_CONFIG_CHANGE"            # back to the stand's
+#   "$SANDCASTLE_IAC_SOURCE" tampered       # then official, the default
 # Only an approved config is in effect, and serve starts with none: on a
 # fresh stand, once serve answers, stack-up approves the first config as an
 # approver does on any instance, through the CLI: SANDCASTLE_APPROVER_CLI's

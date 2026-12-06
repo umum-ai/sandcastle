@@ -29,6 +29,11 @@
 //!   a commit, the pending config's link) → an HTML page of that file's
 //!   contents; 404 when there is none
 //!
+//! - `GET /tampered-releases/v{version}/{file}`: a release source of IaC
+//!   binaries laid out as OpenTofu's (an instance's `iac_releases`) whose
+//!   archives do not match the checksums it publishes ([`tampered`]);
+//!   `GET /silent-releases/{…}` never answers
+//!
 //! - `GET /user` with `Authorization: Bearer <token>` (or `token <token>`)
 //!   → `{login, id, type}` of the demo account [`USERS`] gives that token;
 //!   any other token, or none, → 401 `{message: "Bad credentials"}`
@@ -435,6 +440,38 @@ async fn client_document(headers: header::HeaderMap, UrlPath(name): UrlPath<Stri
         .unwrap_or_else(|| not_found("Not Found"))
 }
 
+/// The tampered release source's file `file` of the release `v<version>`:
+/// its `tofu_<version>_SHA256SUMS` publishes, for each platform's
+/// `tofu_<version>_<os>_<arch>.zip`, the SHA-256 of one archive, and that
+/// archive's URL answers another (its executable altered); `None` for any
+/// other file.
+pub fn tampered(version: &str, file: &str) -> Option<Vec<u8>> {
+    use sandcastle_core::binaries::{sha256, zip};
+    let archive =
+        |exe: &str| zip(&[("tofu", format!("#!/bin/sh\n# {exe} {version}\n").as_bytes())]);
+    const PLATFORMS: [&str; 4] = ["linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64"];
+    let name = |platform: &str| format!("tofu_{version}_{platform}.zip");
+    if file == format!("tofu_{version}_SHA256SUMS") {
+        let published = sha256(&archive("tofu"));
+        let lines = PLATFORMS.map(|p| format!("{published}  {}\n", name(p)));
+        return Some(lines.concat().into_bytes());
+    }
+    PLATFORMS
+        .iter()
+        .any(|p| file == name(p))
+        .then(|| archive("tampered"))
+}
+
+async fn tampered_release(UrlPath((tag, file)): UrlPath<(String, String)>) -> Response {
+    let found = tag
+        .strip_prefix('v')
+        .and_then(|version| tampered(version, &file));
+    match found {
+        Some(bytes) => bytes.into_response(),
+        None => not_found("Not Found"),
+    }
+}
+
 pub fn router(repos: Repos) -> Router {
     router_with_app(repos, None)
 }
@@ -470,6 +507,8 @@ pub fn router_with_app(repos: Repos, app: Option<App>) -> Router {
             "/codeload/{owner}/{repo}/legacy.tar.gz/{reference}",
             get(download),
         )
+        .route("/tampered-releases/{tag}/{file}", get(tampered_release))
+        .route("/silent-releases/{*rest}", get(std::future::pending::<()>))
         .with_state(Arc::new(repos))
         .merge(oauth)
 }

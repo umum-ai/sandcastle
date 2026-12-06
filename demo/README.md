@@ -573,6 +573,92 @@ the stand](#validate-on-the-stand) walks it on the stand's file (`main`,
 which passes) and on the broken one (`missing-repo`, without `demo/site` in
 `repos`).
 
+## The IaC binary on the stand
+
+The stand's `tofu` (mise.toml's 1.13.11, the first on `serve`'s `PATH`) is the
+shipped binary: the stand's config names it, and nothing is downloaded. A
+config naming another version makes the next execution download it from the
+release source, `iac_releases` in `settings.yaml` (OpenTofu's GitHub releases
+by default), verify the archive against the release's `SHA256SUMS` and keep
+the executable as `$SANDCASTLE_DATA_DIR/data/iac/tofu/<version>/<sha256>`
+([bundles](../docs/bundles.md#the-iac-binary)). `"$SANDCASTLE_IAC_SOURCE"
+tampered|silent|official|<url>` points `iac_releases` elsewhere; the next
+execution reads it, `serve` not restarted. The tampered source is the fake
+GitHub's (`<github>/tampered-releases`): its archives do not match the
+checksums it serves. The silent one (`<github>/silent-releases`) never
+answers: a fetch fails after its bound, 120 s.
+
+This walk is the only place where Sandcastle makes an HTTPS call to a real
+service (`github.com`, then its release storage): `ci` replaces the fetch
+with a double. Run it on a fresh stand, after [the config's
+walk](#the-config-on-the-stand) or on its own (log in as there):
+
+```sh
+cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"
+pending() { "$acli" config | sed -n "/^pending:/,\$ s/^  id: '\{0,1\}\([0-9a-f]*\).*/\1/p"; }
+approve() { "$SANDCASTLE_CONFIG_CHANGE" "$@" && "$SANDCASTLE_RECONCILE" && "$acli" approve-config "$(pending)"; }
+iac() { "$cli" logs "$1" ${2:+--seq "$2"} | grep -A4 'iac_'; }                 # a seq's download or reuse
+bundle_iac() { grep -o '"iac":{[^}]*}' "$SANDCASTLE_DATA_DIR/data/store/bundles/$1/$2"; }
+digest() { "$cli" logs "$1" --seq "$2" | sed -n 's/^ *bundle: //p'; }
+kept() { find "$SANDCASTLE_DATA_DIR/data/iac" -type f | while read -r f; do echo "$f $(sha256sum <"$f" | cut -d' ' -f1)"; done; }
+# 1. the stand's config: shipped tofu, no download
+"$cli" create base && "$cli" wait base     # ready (after the first approval, as in the walk of each case)
+iac base                                   # nothing: no iac_ event
+# 2. an earlier release, approved with no restart of serve
+"$cli" create before && "$cli" wait before   # ready under 1.13.11, before the switch (criterion 6)
+approve tofu-older
+"$cli" create one && "$cli" wait one       # ready
+iac one                                    # iac_downloaded: binary tofu, version 1.12.13,
+                                           #   url https://github.com/opentofu/opentofu/releases/download/v1.12.13/tofu_1.12.13_linux_amd64.zip,
+                                           #   checksum: the archive's SHA-256 as tofu_1.12.13_SHA256SUMS publishes it
+bundle_iac one-1 "$(digest one 1)"         # "iac":{"binary":"tofu","version":"1.12.13","checksum":"<c>"}
+kept                                       # …/iac/tofu/1.12.13/<c> <c>: the name is the bytes' SHA-256
+# 3. reuse: an update (or a second staging) downloads nothing
+"$cli" create one && "$cli" wait one && iac one 2   # iac_reused: tofu, 1.12.13, checksum <c>
+# 4. the kept copy removed: the destroy downloads it again, from the same bundle
+rm "$SANDCASTLE_DATA_DIR"/data/iac/tofu/1.12.13/*
+"$cli" destroy one && "$cli" wait one      # destroyed
+iac one 3; digest one 3                    # iac_downloaded; destroy_bundle: seq 2's digest
+kept                                       # …/1.12.13/<c> <c> again
+# 5. the kept copy's bytes altered: a new download, no reuse
+"$cli" create two && "$cli" wait two       # reuses
+f="$(ls "$SANDCASTLE_DATA_DIR"/data/iac/tofu/1.12.13/*)"; chmod u+w "$f"; echo altered >>"$f"
+"$cli" destroy two && "$cli" wait two && iac two 2   # destroyed; iac_downloaded, no iac_reused
+kept                                       # name and SHA-256 agree again
+# 6. the staging created under 1.13.11 is destroyed with it, within the TTL
+"$cli" destroy before && "$cli" wait before && iac before 2   # destroyed; nothing: the shipped tofu
+bundle_iac before-1 "$(digest before 1)"   # "version":"1.13.11"
+# 7. the tampered source, a version not kept: fails at iac, nothing kept, nothing planned
+"$SANDCASTLE_IAC_SOURCE" tampered
+approve tofu-tampered
+"$cli" create bad && "$cli" wait bad       # failed (exit 1): step iac: tofu 1.11.14: the archive <github>/tampered-releases/v1.11.14/tofu_1.11.14_linux_amd64.zip
+                                           #   has the SHA-256 <received>, and its release publishes <published>; nothing of it is kept or run
+ls "$SANDCASTLE_DATA_DIR/data/iac/tofu"    # 1.12.13 alone
+"$cli" logs bad | grep -c 'step: apply'   # 0
+"$cli" destroy bad && "$cli" wait bad      # destroyed: nothing resolved, no IaC command
+"$SANDCASTLE_IAC_SOURCE" official
+# 8. a version OpenTofu never released, approved: fails at iac naming the URL
+approve tofu-missing
+"$cli" create none && "$cli" wait none     # failed: step iac: tofu 0.0.1: downloading https://github.com/opentofu/opentofu/releases/download/v0.0.1/tofu_0.0.1_SHA256SUMS failed: … 404 Not Found
+"$cli" destroy none && "$cli" wait none    # destroyed
+# 9. a source that does not answer: fails at iac after 120 s
+"$SANDCASTLE_IAC_SOURCE" silent
+approve tofu-tampered                      # still current: no change; else as in 7
+"$cli" create mute && "$cli" wait mute     # failed after about 120 s: step iac: tofu 1.11.14: <github>/silent-releases/v1.11.14/tofu_1.11.14_SHA256SUMS did not answer within 120s
+"$cli" destroy mute && "$cli" wait mute
+"$SANDCASTLE_IAC_SOURCE" official
+# 10, 11. kubectl and latest: problems of the pending config, never approved
+for c in kubectl latest; do
+  "$SANDCASTLE_CONFIG_CHANGE" "$c" && "$SANDCASTLE_RECONCILE"
+  "$acli" config                           # pending: problems: ["iac.binary: \"kubectl\" …"] / ["iac.version: \"latest\" …"]
+  "$acli" approve-config "$(pending)"      # config_problems: … (exit 1)
+  "$SANDCASTLE_BIN" validate --config "$SANDCASTLE_DATA_DIR/control/demo/control/$c/sandcastle.yaml"
+  # the same problem first, after the file's name, then the checkouts not given (exit 1;
+  # with --checkout as in "`validate` on the stand", that problem alone)
+done
+approve                                    # back to the stand's
+```
+
 ## `validate` on the stand
 
 [`sandcastle validate`](../docs/cli.md#validate) checks the stand's config

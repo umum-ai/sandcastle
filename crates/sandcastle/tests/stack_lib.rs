@@ -2521,6 +2521,12 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         "no-approver",
         "low-stagings",
         "missing-repo",
+        "tofu-older",
+        "tofu-missing",
+        "tofu-tampered",
+        "kubectl",
+        "latest",
+        "\"$SANDCASTLE_IAC_SOURCE\" tampered",
         "/tree/<sha>/<path>",
         "http://127.0.0.1:1/clients/demo.json",
         "refresh/",
@@ -2670,4 +2676,98 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("above 1"), "{err}");
     assert_eq!(head().await.0, "main");
+}
+
+/// The configs of the IaC binary: each parses with the `iac` or the problem
+/// it is there to show.
+#[test]
+fn the_iac_configs_name_their_versions_or_their_problems() {
+    for (variant, iac, problem) in [
+        ("main", Some(("tofu", "1.13.11")), None),
+        ("tofu-older", Some(("tofu", "1.12.13")), None),
+        ("tofu-missing", Some(("tofu", "0.0.1")), None),
+        ("tofu-tampered", Some(("tofu", "1.11.14")), None),
+        ("kubectl", None, Some("iac.binary: \"kubectl\"")),
+        ("latest", None, Some("iac.version: \"latest\"")),
+    ] {
+        let text = lib_out(&format!("stack_control host {variant}"), &[]);
+        let (config, problems) = sandcastle_core::config::Config::parse(&text).unwrap();
+        match problem {
+            None => assert_eq!(problems, Vec::<String>::new(), "{variant}"),
+            Some(problem) => {
+                assert_eq!(problems.len(), 1, "{variant}: {problems:?}");
+                assert!(problems[0].starts_with(problem), "{problems:?}");
+            }
+        }
+        let named = config
+            .iac
+            .as_ref()
+            .map(|i| (i.binary.as_str(), i.version.as_str()));
+        if let Some(iac) = iac {
+            assert_eq!(named, Some(iac), "{variant}");
+        }
+    }
+}
+
+/// The settings the stand writes name OpenTofu's releases; SANDCASTLE_IAC_SOURCE,
+/// copied as printed, points them at the fake GitHub's tampered or silent
+/// source, at a URL, and back, keeping every other line; anything else is
+/// refused, changing nothing.
+#[test]
+fn the_printed_iac_source_points_the_settings_at_a_release_source() {
+    let s = Stand::new();
+    let (code, _, err) =
+        s.lib(r#"stack_settings 4242 http://127.0.0.1:1 reg:5000 >"$STACK_DIR/settings.yaml""#);
+    assert_eq!(code, 0, "{err}");
+    let read = || {
+        let text = std::fs::read_to_string(s.dir().join("settings.yaml")).unwrap();
+        sandcastle_core::config::Settings::from_yaml(&text).unwrap()
+    };
+    let official = "https://github.com/opentofu/opentofu/releases/download";
+    assert_eq!(read().iac_releases, official);
+    let command = printed(&s, "SANDCASTLE_IAC_SOURCE");
+    let run = |args: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{command} {args}")])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap()
+            .code()
+    };
+    for (arg, url) in [
+        ("tampered", "http://127.0.0.1:1/tampered-releases"),
+        ("silent", "http://127.0.0.1:1/silent-releases"),
+        ("http://10.0.0.9:7/r", "http://10.0.0.9:7/r"),
+        ("official", official),
+    ] {
+        assert_eq!(run(arg), Some(0), "{arg}");
+        let settings = read();
+        assert_eq!(settings.iac_releases, url, "{arg}");
+        assert_eq!(settings.control.repo, "demo/control");
+        assert_eq!(settings.public_url, "http://127.0.0.1:4242");
+    }
+    for wrong in ["", "nosuch", "ftp://x", "'http://a b'", "official tampered"] {
+        assert_eq!(run(wrong), Some(2), "{wrong}");
+        assert_eq!(read().iac_releases, official, "{wrong}");
+    }
+}
+
+/// The fake GitHub's tampered release source: what its SHA256SUMS publishes
+/// for each platform's archive is not the SHA-256 of the archive it serves,
+/// so the product's download refuses it; other files are not there.
+#[test]
+fn the_tampered_sources_archives_do_not_match_the_checksums_it_serves() {
+    use sandcastle_core::binaries;
+    use sandcastle_local::fake_github::tampered;
+
+    let sums = String::from_utf8(tampered("1.11.14", "tofu_1.11.14_SHA256SUMS").unwrap()).unwrap();
+    for platform in ["linux_amd64", "linux_arm64", "darwin_arm64"] {
+        let (_, _, file) = binaries::urls("http://gh/tampered-releases", "1.11.14", platform);
+        let published = binaries::published(&sums, &file).unwrap();
+        let served = tampered("1.11.14", &file).unwrap();
+        assert_ne!(binaries::sha256(&served), published, "{platform}");
+    }
+    assert_eq!(tampered("1.11.14", "tofu_1.11.14_windows_amd64.exe"), None);
 }
