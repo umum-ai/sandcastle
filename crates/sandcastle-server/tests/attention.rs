@@ -243,8 +243,7 @@ async fn a_dead_execution_stopped_mid_apply_is_released_and_its_pending_bundle_r
         .as_array()
         .unwrap()
         .iter()
-        .filter(|e| e["event"] == "apply_bundle")
-        .last()
+        .rfind(|e| e["event"] == "apply_bundle")
         .unwrap()
         .clone();
     assert_eq!(
