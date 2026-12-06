@@ -1167,3 +1167,104 @@ async fn the_approval_names_the_stack_and_the_service_module_and_approve_restart
         (&json!(1), &json!("ready"))
     );
 }
+
+/// A foreign lock on a staging's state: `status`, `wait` and `list` show
+/// `needs_attention` with the lock's id and holder as REST answers them,
+/// `wait` exits 1; `unlock` prints REST's refusal for a non-approver, a
+/// wrong id, a record replaced and a staging waiting on no lock, and the
+/// approver's `unlock` with the lock's id prints what REST answers and the
+/// seq converges.
+#[tokio::test]
+async fn a_foreign_lock_shows_in_status_wait_and_list_and_unlock_is_the_approvers() {
+    let s = Stand::new().await;
+    s.login().await;
+    s.cli(&["create", "demo"]).await.yaml();
+    s.h.run("demo", 1).await;
+    let other = s.h.iac.take("demo", "operator@laptop");
+    assert_eq!(
+        s.cli(&["create", "demo", "web=feature"]).await.yaml()["seq"],
+        2
+    );
+    s.h.run("demo", 2).await;
+    let status = s.cli(&["status", "demo"]).await.yaml();
+    assert_eq!(status, s.get("/stagings/demo").await);
+    assert_eq!(status["status"], "needs_attention");
+    assert_eq!(
+        status["attention"],
+        json!({"cause": "lock", "lock": {"id": other.id, "holder": "operator@laptop"}})
+    );
+    let wait = s.cli(&["wait", "demo"]).await;
+    assert_eq!(wait.code, 1, "{wait:?}");
+    assert_eq!(serde_yaml::from_str::<Value>(&wait.stdout).unwrap(), status);
+    let list = s.cli(&["list"]).await.yaml();
+    assert_eq!(list, s.get("/stagings").await);
+    assert_eq!(list["stagings"][0]["attention"], status["attention"]);
+
+    let path = format!("/stagings/demo/unlock/{}", other.id);
+    let refused = s.rest(None, "POST", &path, None, None).await;
+    assert_eq!(refused.0, 403, "{refused:?}");
+    s.cli(&["unlock", "demo", &other.id])
+        .await
+        .refused(&refused);
+
+    let dir = tempfile::tempdir().unwrap();
+    let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
+    let login = ["login", "--github-token"];
+    let out = s
+        .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
+        .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let approver = s.token_of(APPROVER).await;
+    let rest_as = |path: String| {
+        let approver = approver.clone();
+        let s = &s;
+        async move { s.rest(Some(&approver), "POST", &path, None, None).await }
+    };
+    // a wrong id
+    let wrong = rest_as("/stagings/demo/unlock/0123456789abcdef".into()).await;
+    assert_eq!(
+        (wrong.0, wrong.1["code"].as_str()),
+        (409, Some("wrong_lock"))
+    );
+    s.cli_with(&as_approver, "", &["unlock", "demo", "0123456789abcdef"])
+        .await
+        .refused(&wrong);
+    // the record replaced by one with the same id: another generation
+    let kept = s.h.iac.locks.lock().unwrap()["demo"].clone();
+    s.h.iac.write_lock("demo", &other.id, "operator@laptop");
+    let stale = rest_as(path.clone()).await;
+    assert_eq!(
+        (stale.0, stale.1["code"].as_str()),
+        (409, Some("stale_lock"))
+    );
+    s.cli_with(&as_approver, "", &["unlock", "demo", &other.id])
+        .await
+        .refused(&stale);
+    assert_eq!(s.get("/stagings/demo").await, status);
+    // the record as it was: the approver's unlock goes on
+    s.h.iac.locks.lock().unwrap().insert("demo".into(), kept);
+    let unlocked = s
+        .cli_with(&as_approver, "", &["unlock", "demo", &other.id])
+        .await
+        .yaml();
+    assert_eq!(
+        unlocked,
+        json!({"name": "demo", "seq": 2, "lock": {"id": other.id, "holder": "operator@laptop"}})
+    );
+    s.h.run("demo", 2).await;
+    let wait = s.cli(&["wait", "demo"]).await;
+    assert_eq!(wait.code, 0, "{wait:?}");
+    assert_eq!(
+        serde_yaml::from_str::<Value>(&wait.stdout).unwrap()["status"],
+        "ready"
+    );
+    // a staging waiting on no lock
+    let none = rest_as(path.clone()).await;
+    assert_eq!(
+        (none.0, none.1["code"].as_str()),
+        (409, Some("not_waiting_on_lock"))
+    );
+    s.cli_with(&as_approver, "", &["unlock", "demo", &other.id])
+        .await
+        .refused(&none);
+}
