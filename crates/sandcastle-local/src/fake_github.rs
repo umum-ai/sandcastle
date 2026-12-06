@@ -29,9 +29,11 @@
 //!   a commit, the pending config's link) → an HTML page of that file's
 //!   contents; 404 when there is none
 //!
-//! - `GET /tampered-releases/v{version}/{file}`: a release source of IaC
-//!   binaries laid out as OpenTofu's (an instance's `iac_releases`) whose
-//!   archives do not match the checksums it publishes ([`tampered`]);
+//! - `GET /tampered-releases/{tag}/{file}`: a release source of IaC
+//!   binaries laid out as OpenTofu's (tag `v<version>`, files `tofu_…`; an
+//!   instance's `iac_releases`) and as Terraform's (tag `<version>`, files
+//!   `terraform_…`; its `terraform_releases`) whose archives do not match
+//!   the checksums it publishes ([`tampered`]);
 //!   `GET /silent-releases/{…}` never answers
 //!
 //! - `GET /user` with `Authorization: Bearer <token>` (or `token <token>`)
@@ -440,19 +442,27 @@ async fn client_document(headers: header::HeaderMap, UrlPath(name): UrlPath<Stri
         .unwrap_or_else(|| not_found("Not Found"))
 }
 
-/// The tampered release source's file `file` of the release `v<version>`:
-/// its `tofu_<version>_SHA256SUMS` publishes, for each platform's
-/// `tofu_<version>_<os>_<arch>.zip`, the SHA-256 of one archive, and that
-/// archive's URL answers another (its executable altered); `None` for any
-/// other file.
-pub fn tampered(version: &str, file: &str) -> Option<Vec<u8>> {
+/// The tampered release source's file `file` of the release tagged `tag`,
+/// in the layout of the binary the file names: OpenTofu's (tag
+/// `v<version>`, `tofu_<version>_…`) or Terraform's (tag `<version>`,
+/// `terraform_<version>_…`). Its `…_SHA256SUMS` publishes, for each
+/// platform's `…_<os>_<arch>.zip`, the SHA-256 of one archive, and that
+/// archive's URL answers another (its executable altered); the archive
+/// holds an executable named `tofu` or `terraform`. `None` for any other
+/// file, or one under the other layout's tag.
+pub fn tampered(tag: &str, file: &str) -> Option<Vec<u8>> {
     use sandcastle_core::binaries::{sha256, zip};
+    let (binary, version) = if file.starts_with("terraform_") {
+        ("terraform", tag)
+    } else {
+        ("tofu", tag.strip_prefix('v')?)
+    };
     let archive =
-        |exe: &str| zip(&[("tofu", format!("#!/bin/sh\n# {exe} {version}\n").as_bytes())]);
+        |exe: &str| zip(&[(binary, format!("#!/bin/sh\n# {exe} {version}\n").as_bytes())]);
     const PLATFORMS: [&str; 4] = ["linux_amd64", "linux_arm64", "darwin_amd64", "darwin_arm64"];
-    let name = |platform: &str| format!("tofu_{version}_{platform}.zip");
-    if file == format!("tofu_{version}_SHA256SUMS") {
-        let published = sha256(&archive("tofu"));
+    let name = |platform: &str| format!("{binary}_{version}_{platform}.zip");
+    if file == format!("{binary}_{version}_SHA256SUMS") {
+        let published = sha256(&archive(binary));
         let lines = PLATFORMS.map(|p| format!("{published}  {}\n", name(p)));
         return Some(lines.concat().into_bytes());
     }
@@ -463,10 +473,7 @@ pub fn tampered(version: &str, file: &str) -> Option<Vec<u8>> {
 }
 
 async fn tampered_release(UrlPath((tag, file)): UrlPath<(String, String)>) -> Response {
-    let found = tag
-        .strip_prefix('v')
-        .and_then(|version| tampered(version, &file));
-    match found {
+    match tampered(&tag, &file) {
         Some(bytes) => bytes.into_response(),
         None => not_found("Not Found"),
     }

@@ -123,7 +123,9 @@ authorize_url() { # serve-port github-url verifier [client-id]
 # EPIC_ID, its data directory, the address of the stand's registry
 # (registry_up), serve's URL, the fake GitHub with the stand's App, the demo
 # clients, the control repository with the path of its config file, and the
-# release source of IaC binaries (default IAC_OFFICIAL; iac_source changes it).
+# release sources of IaC binaries (iac_releases, OpenTofu's, default
+# IAC_OFFICIAL; terraform_releases, Terraform's, default TERRAFORM_OFFICIAL;
+# iac_source changes both).
 stack_settings() { # serve-port github-url registry [iac-releases]
   cat <<YAML
 version: 1
@@ -138,26 +140,31 @@ clients:
   - {id: $OTHER_CLIENT, name: "Sandcastle second demo client", redirect_uris: [$(q "$(redirect_uri "$2")")]}
 control: {repo: $CONTROL_REPO, path: $CONTROL_PATH}
 iac_releases: $(q "${4:-$IAC_OFFICIAL}")
+terraform_releases: $(q "$TERRAFORM_OFFICIAL")
 YAML
 }
 
 # OpenTofu's official releases, where the stand's executions download an IaC
 # binary other than the shipped tofu (mise.toml's) by default.
 IAC_OFFICIAL=https://github.com/opentofu/opentofu/releases/download
+# HashiCorp's, where they are for Terraform.
+TERRAFORM_OFFICIAL=https://releases.hashicorp.com/terraform
 
 # Points the instance at the release source <source> its executions download
-# IaC binaries from: settings.yaml's iac_releases, which each execution reads
-# at its start (serve needs no restart). official: OpenTofu's GitHub
-# releases; tampered: the fake GitHub's, whose archives do not match the
+# IaC binaries from: settings.yaml's iac_releases (OpenTofu's) and
+# terraform_releases (Terraform's) both, which each execution reads at its
+# start (serve needs no restart). official: OpenTofu's GitHub releases and
+# HashiCorp's; tampered: the fake GitHub's, whose archives do not match the
 # checksums it publishes; silent: the fake GitHub's, which never answers; or
-# any http(s) URL under which v<version>/<file> lies.
+# any http(s) URL under which each binary's layout (v<version>/tofu_<file>,
+# <version>/terraform_<file>) lies.
 iac_source() { # official|tampered|silent|<url>
-  local url tmp settings="$STACK_DIR/settings.yaml"
+  local url tf tmp settings="$STACK_DIR/settings.yaml"
   case "${1-}" in
-    official) url="$IAC_OFFICIAL" ;;
-    tampered) url="$SANDCASTLE_GITHUB_URL/tampered-releases" ;;
-    silent) url="$SANDCASTLE_GITHUB_URL/silent-releases" ;;
-    http://* | https://*) url="$1" ;;
+    official) url="$IAC_OFFICIAL" tf="$TERRAFORM_OFFICIAL" ;;
+    tampered) url="$SANDCASTLE_GITHUB_URL/tampered-releases" tf="$url" ;;
+    silent) url="$SANDCASTLE_GITHUB_URL/silent-releases" tf="$url" ;;
+    http://* | https://*) url="$1" tf="$1" ;;
     *) echo "iac-source: give official, tampered, silent or an http(s) URL: '$*'" >&2; return 2 ;;
   esac
   if (($# != 1)) || [[ "$url" == *[[:space:]]* || "$url" == *[\"\'\\]* ]]; then
@@ -165,13 +172,14 @@ iac_source() { # official|tampered|silent|<url>
     return 2
   fi
   tmp="$(mktemp "$settings.XXXXXX")" || return 1
-  if ! { grep -v '^iac_releases:' "$settings" && echo "iac_releases: \"$url\""; } >"$tmp" ||
+  if ! { grep -Ev '^(iac_releases|terraform_releases):' "$settings" &&
+    echo "iac_releases: \"$url\"" && echo "terraform_releases: \"$tf\""; } >"$tmp" ||
     ! mv -fT "$tmp" "$settings"; then
     rm -f "$tmp"
     echo "iac-source: could not write $settings; the source is unchanged" >&2
     return 1
   fi
-  echo "iac-source: the next execution downloads IaC binaries from $url" >&2
+  echo "iac-source: the next execution downloads OpenTofu from $url and Terraform from $tf" >&2
 }
 
 # The stand's control repository, served by the fake GitHub from
@@ -189,12 +197,19 @@ CONTROL_DIR="$STACK_DIR/control"
 # tofu-older, tofu at OpenTofu's earlier release IAC_OLDER (downloaded);
 # tofu-missing, tofu at IAC_MISSING, a version OpenTofu never released;
 # tofu-tampered, tofu at IAC_TAMPERED, a version no other config names (so
-# not yet kept when the tampered source serves it); kubectl, binary kubectl;
-# latest, version latest (those two are problems: never approved).
-CONFIGS=(main no-agent no-approver low-stagings missing-repo tofu-older tofu-missing tofu-tampered kubectl latest)
+# not yet kept when the tampered source serves it); terraform, Terraform at
+# IAC_TERRAFORM (a current release, downloaded from HashiCorp's);
+# terraform-missing, Terraform at IAC_TERRAFORM_MISSING, a version HashiCorp
+# never released; terraform-tampered, Terraform at IAC_TERRAFORM_TAMPERED, a
+# version no other config names; kubectl, binary kubectl; latest, version
+# latest (those two are problems: never approved).
+CONFIGS=(main no-agent no-approver low-stagings missing-repo tofu-older tofu-missing tofu-tampered terraform terraform-missing terraform-tampered kubectl latest)
 IAC_OLDER=1.12.13
 IAC_MISSING=0.0.1
 IAC_TAMPERED=1.11.14
+IAC_TERRAFORM=1.17.3
+IAC_TERRAFORM_MISSING=0.0.1
+IAC_TERRAFORM_TAMPERED=1.17.2
 
 # The stand's config (stdout), the control repository's file of the config
 # <variant> (default main): the demo project (hello and web images, the
@@ -213,6 +228,9 @@ stack_control() { # publish-host [variant]
     tofu-older) iac="{binary: tofu, version: $IAC_OLDER}" ;;
     tofu-missing) iac="{binary: tofu, version: $IAC_MISSING}" ;;
     tofu-tampered) iac="{binary: tofu, version: $IAC_TAMPERED}" ;;
+    terraform) iac="{binary: terraform, version: $IAC_TERRAFORM}" ;;
+    terraform-missing) iac="{binary: terraform, version: $IAC_TERRAFORM_MISSING}" ;;
+    terraform-tampered) iac="{binary: terraform, version: $IAC_TERRAFORM_TAMPERED}" ;;
     kubectl) iac="{binary: kubectl, version: 1.31.0}" ;;
     latest) iac="{binary: tofu, version: latest}" ;;
     *) echo "no config ${2}: one of ${CONFIGS[*]}" >&2; return 2 ;;

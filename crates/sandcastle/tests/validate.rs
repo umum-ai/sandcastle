@@ -623,3 +623,45 @@ async fn an_iac_of_another_binary_or_no_releases_version_is_a_problem() {
         validate_stand(&config, "main", "main").await.clean();
     }
 }
+
+/// The files a binary reads decide what `validate` follows: the fixture
+/// `tf-module`'s `stack/calls.tf` calls `../modules/tf-only`, which only
+/// Terraform reads (OpenTofu reads `calls.tofu` in its place). Without that
+/// directory, a config of Terraform reports the call; the stand's, of
+/// OpenTofu, is clean; the whole checkout passes under both.
+#[tokio::test]
+async fn a_module_call_only_terraform_reads_is_a_problem_only_under_terraform() {
+    let dir = tempfile::tempdir().unwrap();
+    let stands = "iac: {binary: tofu, version: 1.13.11}";
+    let terraform = config_file(dir.path(), |y| {
+        replaced(&y, stands, "iac: {binary: terraform, version: 1.17.3}")
+    });
+    let opentofu = dir.path().join("opentofu.yaml");
+    std::fs::write(&opentofu, stand::yaml()).unwrap();
+    let web = FAKE.tree(WEB, "main");
+
+    let whole = checkout(&files(INFRA, "tf-module", &[]));
+    let without = checkout(&files(
+        INFRA,
+        "tf-module",
+        &[("modules/tf-only/main.tf", None)],
+    ));
+    for config in [&terraform, &opentofu] {
+        validate(config, &[(INFRA, whole.path()), (WEB, &web)])
+            .await
+            .clean();
+    }
+    validate(&opentofu, &[(INFRA, without.path()), (WEB, &web)])
+        .await
+        .clean();
+    let found = validate(&terraform, &[(INFRA, without.path()), (WEB, &web)])
+        .await
+        .problem();
+    for part in [
+        "stack/calls.tf",
+        "module \"tf_only\"",
+        "\"../modules/tf-only\", which names no directory of the repository",
+    ] {
+        assert!(found.contains(part), "{part}: {found}");
+    }
+}

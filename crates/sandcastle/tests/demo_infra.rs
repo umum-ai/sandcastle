@@ -18,6 +18,7 @@ use std::{
 
 use sandcastle_core::{
     closure::Closure,
+    config::Config,
     staging::{Approval, ResultBlock, Status},
     trust,
 };
@@ -51,7 +52,7 @@ fn differ(a: &str, b: &str) -> Vec<String> {
         .collect()
 }
 
-const REFS: [&str; 12] = [
+const REFS: [&str; 13] = [
     "main",
     "stack-comment",
     "module-change",
@@ -64,6 +65,7 @@ const REFS: [&str; 12] = [
     "remote-unlisted",
     "remote-registry",
     "remote-other-host",
+    "tf-module",
 ];
 
 /// The refs the trust check refuses.
@@ -154,6 +156,33 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
         differ("remote-pinned", "remote-pin-change"),
         ["modules/notice/banner.tf"]
     );
+    // tf-module: a module call only Terraform reads (calls.tf, which
+    // OpenTofu leaves for calls.tofu), so its closure and digest follow
+    // the config's binary; main, with no OpenTofu file, gives one digest
+    let terraform = Config::from_yaml(&stand::variant("terraform")).unwrap();
+    let (tofu, tf) = (&config, &terraform);
+    let of = |c: &sandcastle_core::config::Config, r: &str| stand::stack(c, &FAKE, r).unwrap();
+    let paths = |c: &Closure| -> Vec<String> { c.files.iter().map(|f| f.path.clone()).collect() };
+    assert_eq!(differ("main", "tf-module").len(), 3);
+    let (under_tofu, under_terraform) = (of(tofu, "tf-module"), of(tf, "tf-module"));
+    assert_eq!(under_tofu.directories, ["modules/notice", "stack"]);
+    let has = |c: &Closure, p: &str| paths(c).iter().any(|f| f == p);
+    assert!(has(&under_tofu, "stack/calls.tf") && has(&under_tofu, "stack/calls.tofu"));
+    assert!(!has(&under_tofu, "modules/tf-only/main.tf"));
+    assert_eq!(
+        under_terraform.directories,
+        ["modules/notice", "modules/tf-only", "stack"]
+    );
+    assert!(has(&under_terraform, "stack/calls.tf"));
+    assert!(has(&under_terraform, "modules/tf-only/main.tf"));
+    assert!(
+        paths(&under_terraform)
+            .iter()
+            .all(|f| !f.ends_with(".tofu"))
+    );
+    let digest_of = |c: &Closure| trust::digest(trust::STACK, c);
+    assert_ne!(digest_of(&under_tofu), digest_of(&under_terraform));
+    assert_eq!(digest_of(&of(tofu, "main")), digest_of(&of(tf, "main")));
     // the unlisted ref's repository is not in repos
     let unlisted = String::from_utf8(files("remote-unlisted")["stack/remote.tf"].clone()).unwrap();
     assert!(
@@ -228,8 +257,8 @@ fn every_pinned_sha_is_a_commit_of_the_module_repository() {
     assert!(pinned >= 4, "{pinned}");
 }
 
-/// The provider addresses a directory's `.tf` files declare in
-/// `required_providers`, and whether it has a `docker_*` resource.
+/// The provider sources (`kreuzwerker/docker`) a directory's `.tf` files
+/// declare in `required_providers`, and whether it has a `docker_*` resource.
 fn providers(dir: &Path) -> (BTreeSet<String>, bool) {
     let (mut declared, mut docker) = (BTreeSet::new(), false);
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -254,7 +283,7 @@ fn providers(dir: &Path) -> (BTreeSet<String>, bool) {
                                 let hcl::Expression::String(source) = value else {
                                     panic!("{path:?}: {value:?}");
                                 };
-                                declared.insert(format!("registry.opentofu.org/{source}"));
+                                declared.insert(source.clone());
                             }
                         }
                     }
@@ -271,7 +300,8 @@ fn providers(dir: &Path) -> (BTreeSet<String>, bool) {
 }
 
 /// In every ref, the stack's lock file pins every provider a directory of
-/// the closure requires, and each directory with a Docker resource declares
+/// the closure requires, under OpenTofu's registry and under Terraform's
+/// (one version, one constraints and one set of hashes each), and each directory with a Docker resource declares
 /// the Docker provider itself.
 #[test]
 fn every_closure_directory_uses_only_providers_the_stacks_lock_file_pins() {
@@ -280,11 +310,27 @@ fn every_closure_directory_uses_only_providers_the_stacks_lock_file_pins() {
             std::fs::read_to_string(FAKE.tree("demo/infra", r).join("stack/.terraform.lock.hcl"))
                 .unwrap();
         let lock = hcl::parse(&lock).unwrap();
-        let pinned: BTreeSet<String> = lock
+        let locked: BTreeMap<String, String> = lock
             .blocks()
             .filter(|b| b.identifier.as_str() == "provider")
-            .map(|b| b.labels[0].as_str().to_owned())
+            .map(|b| {
+                (
+                    b.labels[0].as_str().to_owned(),
+                    hcl::to_string(&b.body).unwrap(),
+                )
+            })
             .collect();
+        // both registries' blocks of one provider say the same
+        let mut pinned = BTreeSet::new();
+        for (address, body) in &locked {
+            let Some(source) = address.strip_prefix("registry.opentofu.org/") else {
+                continue;
+            };
+            let terraform = format!("registry.terraform.io/{source}");
+            assert_eq!(locked.get(&terraform), Some(body), "{r}: {address}");
+            pinned.insert(source.to_owned());
+        }
+        assert_eq!(locked.len(), 2 * pinned.len(), "{r}: {locked:?}");
         // a ref refused at trust has no closure: its directories as main's;
         // a remote module's in its repository at the pinned commit
         let closure = closure_of(r).unwrap_or_else(|_| closure_of("main").unwrap());
@@ -302,10 +348,7 @@ fn every_closure_directory_uses_only_providers_the_stacks_lock_file_pins() {
                 "{r}: {dir:?}: {declared:?} {pinned:?}"
             );
             if docker {
-                assert!(
-                    declared.contains("registry.opentofu.org/kreuzwerker/docker"),
-                    "{r}: {dir:?}"
-                );
+                assert!(declared.contains("kreuzwerker/docker"), "{r}: {dir:?}");
             }
         }
     }

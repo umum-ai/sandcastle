@@ -2524,6 +2524,7 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         "tofu-older",
         "tofu-missing",
         "tofu-tampered",
+        "terraform-tampered",
         "kubectl",
         "latest",
         "\"$SANDCASTLE_IAC_SOURCE\" tampered",
@@ -2687,6 +2688,9 @@ fn the_iac_configs_name_their_versions_or_their_problems() {
         ("tofu-older", Some(("tofu", "1.12.13")), None),
         ("tofu-missing", Some(("tofu", "0.0.1")), None),
         ("tofu-tampered", Some(("tofu", "1.11.14")), None),
+        ("terraform", Some(("terraform", "1.17.3")), None),
+        ("terraform-missing", Some(("terraform", "0.0.1")), None),
+        ("terraform-tampered", Some(("terraform", "1.17.2")), None),
         ("kubectl", None, Some("iac.binary: \"kubectl\"")),
         ("latest", None, Some("iac.version: \"latest\"")),
     ] {
@@ -2709,10 +2713,10 @@ fn the_iac_configs_name_their_versions_or_their_problems() {
     }
 }
 
-/// The settings the stand writes name OpenTofu's releases; SANDCASTLE_IAC_SOURCE,
-/// copied as printed, points them at the fake GitHub's tampered or silent
-/// source, at a URL, and back, keeping every other line; anything else is
-/// refused, changing nothing.
+/// The settings the stand writes name OpenTofu's and HashiCorp's releases;
+/// SANDCASTLE_IAC_SOURCE, copied as printed, points both at the fake
+/// GitHub's tampered or silent source, at a URL, and back, keeping every
+/// other line; anything else is refused, changing nothing.
 #[test]
 fn the_printed_iac_source_points_the_settings_at_a_release_source() {
     let s = Stand::new();
@@ -2724,7 +2728,9 @@ fn the_printed_iac_source_points_the_settings_at_a_release_source() {
         sandcastle_core::config::Settings::from_yaml(&text).unwrap()
     };
     let official = "https://github.com/opentofu/opentofu/releases/download";
+    let hashicorp = "https://releases.hashicorp.com/terraform";
     assert_eq!(read().iac_releases, official);
+    assert_eq!(read().terraform_releases, hashicorp);
     let command = printed(&s, "SANDCASTLE_IAC_SOURCE");
     let run = |args: &str| {
         Command::new("sh")
@@ -2736,39 +2742,70 @@ fn the_printed_iac_source_points_the_settings_at_a_release_source() {
             .unwrap()
             .code()
     };
-    for (arg, url) in [
-        ("tampered", "http://127.0.0.1:1/tampered-releases"),
-        ("silent", "http://127.0.0.1:1/silent-releases"),
-        ("http://10.0.0.9:7/r", "http://10.0.0.9:7/r"),
-        ("official", official),
+    for (arg, tofu, terraform) in [
+        (
+            "tampered",
+            "http://127.0.0.1:1/tampered-releases",
+            "http://127.0.0.1:1/tampered-releases",
+        ),
+        (
+            "silent",
+            "http://127.0.0.1:1/silent-releases",
+            "http://127.0.0.1:1/silent-releases",
+        ),
+        (
+            "http://10.0.0.9:7/r",
+            "http://10.0.0.9:7/r",
+            "http://10.0.0.9:7/r",
+        ),
+        ("official", official, hashicorp),
     ] {
         assert_eq!(run(arg), Some(0), "{arg}");
         let settings = read();
-        assert_eq!(settings.iac_releases, url, "{arg}");
+        assert_eq!(settings.iac_releases, tofu, "{arg}");
+        assert_eq!(settings.terraform_releases, terraform, "{arg}");
         assert_eq!(settings.control.repo, "demo/control");
         assert_eq!(settings.public_url, "http://127.0.0.1:4242");
     }
     for wrong in ["", "nosuch", "ftp://x", "'http://a b'", "official tampered"] {
         assert_eq!(run(wrong), Some(2), "{wrong}");
         assert_eq!(read().iac_releases, official, "{wrong}");
+        assert_eq!(read().terraform_releases, hashicorp, "{wrong}");
     }
 }
 
-/// The fake GitHub's tampered release source: what its SHA256SUMS publishes
-/// for each platform's archive is not the SHA-256 of the archive it serves,
-/// so the product's download refuses it; other files are not there.
+/// The fake GitHub's tampered release source, in OpenTofu's layout (tag
+/// `v<version>`, `tofu_…`) and Terraform's (tag `<version>`, `terraform_…`):
+/// what its SHA256SUMS publishes for each platform's archive is not the
+/// SHA-256 of the archive it serves, so the product's download refuses it;
+/// other files, and a file under the other layout's tag, are not there.
 #[test]
 fn the_tampered_sources_archives_do_not_match_the_checksums_it_serves() {
     use sandcastle_core::binaries;
     use sandcastle_local::fake_github::tampered;
 
-    let sums = String::from_utf8(tampered("1.11.14", "tofu_1.11.14_SHA256SUMS").unwrap()).unwrap();
-    for platform in ["linux_amd64", "linux_arm64", "darwin_arm64"] {
-        let (_, _, file) =
-            binaries::urls("tofu", "http://gh/tampered-releases", "1.11.14", platform);
-        let published = binaries::published(&sums, &file).unwrap();
-        let served = tampered("1.11.14", &file).unwrap();
-        assert_ne!(binaries::sha256(&served), published, "{platform}");
+    for (binary, version, tag) in [
+        ("tofu", "1.11.14", "v1.11.14"),
+        ("terraform", "1.17.2", "1.17.2"),
+    ] {
+        let source = "http://gh/tampered-releases";
+        let (_, sums, _) = binaries::urls(binary, source, version, "linux_amd64");
+        let sums = sums.rsplit('/').next().unwrap().to_owned();
+        assert_eq!(sums, format!("{binary}_{version}_SHA256SUMS"));
+        let published = String::from_utf8(tampered(tag, &sums).unwrap()).unwrap();
+        for platform in ["linux_amd64", "linux_arm64", "darwin_arm64"] {
+            let (zip, _, file) = binaries::urls(binary, source, version, platform);
+            assert!(zip.contains(&format!("/{tag}/{file}")), "{zip}");
+            let published = binaries::published(&published, &file).unwrap();
+            let served = tampered(tag, &file).unwrap();
+            assert_ne!(binaries::sha256(&served), published, "{binary} {platform}");
+        }
+        assert_eq!(
+            tampered(tag, &format!("{binary}_{version}_windows_amd64.exe")),
+            None
+        );
     }
-    assert_eq!(tampered("1.11.14", "tofu_1.11.14_windows_amd64.exe"), None);
+    // the other layout's tag finds nothing
+    assert_eq!(tampered("1.11.14", "tofu_1.11.14_SHA256SUMS"), None);
+    assert_eq!(tampered("v1.17.2", "terraform_1.17.2_SHA256SUMS"), None);
 }
