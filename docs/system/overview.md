@@ -118,8 +118,8 @@ stagings.
 - **service module**: the directory `module: <path>` of a service, a component
   of its own that the stack calls as `../svc/<name>`
   ([trust](../trust.md#a-services-module)).
-- **shipped binary**: the `tofu` the instance runs when the config names no
-  other binary or version; never downloaded ([bundles](../bundles.md)).
+- **shipped binary**: the `tofu` the instance finds on its host, run when the
+  config names no other binary or version ([bundles](../bundles.md)).
 - **stack**: the adopter's OpenTofu code; its entry directory is `stack.path`
   in `stack.repo`.
 - **stand**: the local instance `stack-up` starts with the fake GitHub and the
