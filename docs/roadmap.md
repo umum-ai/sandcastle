@@ -116,20 +116,25 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     events `iac_downloaded` and `iac_reused`; the config's `iac` checked
     offline; the intermittent IaC approval test repaired — passed QA
     (17/17), issue #71. Terraform left out: milestone 27.
+27. Terraform from HashiCorp's releases (setting `terraform_releases`),
+    downloaded, verified and kept as OpenTofu is; trust, bundles and offline
+    validation following the binary's files; a private provider cache per
+    Terraform execution; deployed, updated, destroyed and expired on the
+    stand — passed QA (19/19), issue #72.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog and budgets go
   unexercised, and a failing test binary hides the ones after it); the
-  architect runs it at merge (after 26: 590 tests, 79 s with a partial
+  architect runs it at merge (after 27: 606 tests, 85 s with a partial
   rebuild, budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`; the
-  first HTTPS call to a real service is the download of an IaC binary from
-  OpenTofu's GitHub releases (`HttpFetch`, a GET following redirects), and
-  it runs only on the stand (`demo/README.md`, "The IaC binary on the
+  only HTTPS calls to a real service are the downloads of an IaC binary from
+  OpenTofu's GitHub releases or HashiCorp's (`HttpFetch`, a GET following
+  redirects), and they run only on the stand (`demo/README.md`, "The IaC binary on the
   stand"): `ci` replaces the fetch with a double. GitHub's API and a
   client's metadata document over HTTPS are still unexercised.
 - The intermittent failure of
@@ -367,7 +372,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   amd64 and arm64 and Darwin arm64 (not Darwin amd64); OpenTofu before 1.10
   shares the provider cache with no guard of its own; a download event
   names the archive's checksum, a bundle and `iac_reused` the executable's.
-- Terraform (27, built, not yet through QA): downloaded and kept as
+- Terraform (27), agents' choices, open to the owner: downloaded and kept as
   OpenTofu's are, never stood in for by the shipped `tofu` (a Terraform
   config at its version downloads Terraform); a bundle's binary names and
   drives its teardown and replay (events, messages, cache); each Terraform
@@ -385,7 +390,10 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `stack/calls.tofu` does not; `demo/README.md` walks them. The
   stand's lock file pins the Docker provider under both registries with one
   version and set of hashes (whether HashiCorp's registry serves the same
-  hashes is seen only on the stand).
+  hashes is seen only on the stand). An approval lists directories and
+  `diff_url` links, not the files the binary selected (those are seen in
+  the bundle): a file list is the owner's to ask for. QA ran on Linux arm64
+  and did not inspect the concurrent executions' cache directories.
 - IaC binaries (26), seen by QA: a `tofu` first on `PATH` that is a shim
   (mise's) has the shim's checksum recorded and run on replay, so the
   version it resolves to then is the shim's, not the bundle's; the stand's
@@ -405,11 +413,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06: about seven milestones (27 to 33), more if some split.
+Forecast on 2026-12-06: about six milestones (28 to 33), more if some split.
 
-27. The rest of 26: Terraform from HashiCorp's releases through the same
-    runner, trust following the files it reads, its own provider cache,
-    deployed and destroyed on the stand.
 28. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
 29. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links

@@ -611,9 +611,10 @@ stand](#terraform-on-the-stand).
 
 ### OpenTofu on the stand
 
-This walk is the only place where Sandcastle makes an HTTPS call to a real
-service (`github.com`, then its release storage): `ci` replaces the fetch
-with a double. Run it on a fresh stand, after [the config's
+This walk and [Terraform's](#terraform-on-the-stand) are the only places
+where Sandcastle makes an HTTPS call to a real service (`github.com`, then
+its release storage; `releases.hashicorp.com` for Terraform): `ci` replaces
+the fetch with a double. Run it on a fresh stand, after [the config's
 walk](#the-config-on-the-stand) or on its own (log in as there):
 
 ```sh
