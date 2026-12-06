@@ -127,14 +127,18 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     passed QA (16/16; the older stand walks only partly re-run), issue #73.
     Resources outside the state left out: milestone 29; the double-crash
     gap: milestone 30.
+29. Labelled containers outside the IaC state: create, update and replay
+    stop in `needs_attention` (`outside_state`) with the import command on
+    every surface and in events; import or removal and an approver's update
+    recover — passed QA (32/32, the older stand walks re-run), issue #74.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog and budgets go
   unexercised, and a failing test binary hides the ones after it); the
-  architect runs it at merge (after 28: 628 tests, 85 s with a partial
-  rebuild, budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
+  architect runs it at merge (after 29: 641 tests, 97 s, green;
+  budget 300 s). A task says so: the full CI is `./scripts/ci.sh`.
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
 - reqwest has rustls through feature unification with `oci-client`; the
@@ -170,14 +174,14 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
-- A double crash (launcher and child before either records the child) still
-  counts the start, so a seq whose starts keep dying this way ends `failed`
-  after three: milestone 30. To settle there: the counting boundary against
-  the rule that a start counts when launched (a launcher dying between its
-  intent record and the spawn leaves the same trace); `FakeExecutor`
-  records the key inside `start`, so its acceptance test passes with the
-  defect present: `LocalExecutor` must be exercised with a controlled
-  `Launcher`.
+- A double crash (launcher and child dead before either records the child,
+  `LocalExecutor`'s `launches/<key>` not yet renamed into place) leaves no
+  trace: the pass takes it for a claim never launched and launches it again
+  as the same start, so such a seq is never counted towards `failed`:
+  milestone 30. A claim whose launcher died before its launch began is
+  launched again as the same start (`recovery.rs`, by design).
+  `FakeExecutor` records the key inside `start`, so its acceptance test
+  passes with the defect present.
 - A local build dies with its execution; recovery rebuilds it.
 - Trust (§11.1) covers the stack's local module closure, and a bundle holds
   only its files (21), and remote modules pinned to a commit of a
@@ -428,9 +432,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `needs_attention`, `unlocked` and `lock_released`; the fault points
   `after-lock`, `mid-destroy` and `after-unlock`. A non-approver's refusal is decided from the journal before
   any ref is resolved, so after a lock removed by hand it still names the
-  recorded lock (its wording repaired in 29). QA of 28 did not re-run the
-  walks of other IaC versions, remote modules, the config, the link
-  password, GitHub down and validate: re-run in 29.
+  recorded lock (its wording repaired in 29).
 - Resources outside the state (29), agents' choices, open to the owner: the
   check runs under the apply's lock within the step `apply` (its start and
   end events come before `needs_attention`), after the bundle's assets are
@@ -456,6 +458,17 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   `shlex` (already in the lock file) splits the command in its unit test.
   The stand's notice container is imported without its `upload`, so the
   update after the import may replace it.
+- Resources outside the state (29), seen by QA, open to the owner: the
+  update after an import replaced the notice container (new id), and the
+  recovery counts as done once it is ready with nothing outside the state;
+  the configured `env` values are printed in import commands, `attention`
+  and events, visible to every account in `allow`, MCP agents included
+  (masking: `env_secrets`, later); a failed `docker ps` fails the apply.
+  The import command cannot carry an `env` key starting with `-` or holding
+  `=`; `demo/README.md`'s IaC helper word-splits wrongly under zsh (bash
+  works); an import with a downloaded binary, other resource types than
+  `docker_container`, address inference and a check before a destroy are
+  not built or not seen.
 - IaC binaries (26), seen by QA: a `tofu` first on `PATH` that is a shim
   (mise's) has the shim's checksum recorded and run on replay, so the
   version it resolves to then is the shim's, not the bundle's; the stand's
@@ -475,10 +488,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06 (after 28): about seven milestones (29 to 35), more if
+Forecast on 2026-12-06 (after 29): about six milestones (30 to 35), more if
 some split.
 
-29. Ambiguous outcomes: labelled resources outside the IaC state.
 30. Ambiguous outcomes: the double-crash gap of the three-start count.
 31. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links
