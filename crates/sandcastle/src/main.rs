@@ -11,7 +11,7 @@ use sandcastle_core::{
     clock::SystemClock,
     config::Settings,
     faults::Faults,
-    ops::{APPROVERS, Converge, Ops, approvers},
+    ops::{APPROVERS, Converge, Ops, Providers, approvers},
     process::Launcher,
     providers::GitHub,
     store::Store,
@@ -172,17 +172,19 @@ impl Local {
             instance: self.instance(),
         };
         Ok(Ops::new(
-            self.settings,
-            self.store,
-            self.github,
-            Arc::new(executor),
-            Arc::new(images),
-            Arc::new(builder),
-            Arc::new(registry),
-            Arc::new(LocalState {
-                state_dir: self.data.join("state"),
-            }),
-            Arc::new(SystemClock),
+            Providers {
+                settings: self.settings,
+                store: self.store,
+                github: self.github,
+                executor: Arc::new(executor),
+                images: Arc::new(images),
+                builder: Arc::new(builder),
+                registry: Arc::new(registry),
+                state: Arc::new(LocalState {
+                    state_dir: self.data.join("state"),
+                }),
+                clock: Arc::new(SystemClock),
+            },
             identity(std::process::id())?,
         ))
     }

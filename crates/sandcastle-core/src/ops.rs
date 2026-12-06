@@ -238,6 +238,151 @@ fn no_config() -> OpError {
     )
 }
 
+/// The journal of seq `0` of `name`, `Destroyed`, before an admission sets
+/// what it carries over from the prior one.
+fn fresh_journal(
+    name: &str,
+    basis: Option<&str>,
+    composition: &BTreeMap<String, Pinned>,
+    stack: &StackPin,
+    expires: Duration,
+    approved: &Current,
+) -> Journal {
+    Journal {
+        result: ResultBlock {
+            version: RESULT_VERSION.into(),
+            name: name.into(),
+            seq: 0,
+            status: Status::Destroyed,
+            superseded_by: None,
+            basis: basis.map(str::to_owned),
+            composition: composition.clone(),
+            urls: BTreeMap::new(),
+            phases: BTreeMap::new(),
+            builds: BTreeMap::new(),
+            error: None,
+            approval: None,
+            attention: None,
+            expires_at: rfc3339(expires),
+        },
+        op: Op::Up,
+        stack: stack.clone(),
+        expires,
+        expired: false,
+        bundles: Vec::new(),
+        good: None,
+        lease: None,
+        pending: None,
+        locker: None,
+        foreign: None,
+        unlocked: None,
+        superseded: BTreeSet::new(),
+        receipts: BTreeMap::new(),
+        commented: BTreeSet::new(),
+        kept: BTreeMap::new(),
+        answered: BTreeMap::new(),
+        created: 0,
+        ready: 0,
+        untrusted: Vec::new(),
+        config: approved.clone(),
+    }
+}
+
+/// The start of `lease` and how it `ended`, logged in its seq: a dead
+/// holder's or a lost start's; a start never launched logs nothing.
+fn log_ended(
+    store: &dyn Store,
+    name: &str,
+    lease: &Lease,
+    ended: &Ended,
+    at: &str,
+) -> Result<(), OpError> {
+    let start = lease.start;
+    let what = match ended {
+        Ended::Dead(holder) => What::DeadHolder {
+            start,
+            holder: holder.clone(),
+        },
+        Ended::Lost => What::LostStart { start },
+        Ended::Unlaunched => return Ok(()),
+    };
+    events::started(store, name, lease.seq, start, &lease.by, at)?;
+    events::once(store, name, lease.seq, what, at)?;
+    Ok(())
+}
+
+/// What `ensure` found of the lease of the current `seq`, for its line.
+fn found(ended: Option<&(Lease, Ended)>, seq: u64) -> String {
+    match ended {
+        None => "no execution holds it".to_owned(),
+        Some((lease, holder)) => {
+            let of = match lease.seq == seq {
+                true => format!("start {}", lease.start),
+                false => format!("start {} of seq {}", lease.start, lease.seq),
+            };
+            match holder {
+                Ended::Dead(holder) => format!("holder {holder} of {of} is dead"),
+                Ended::Lost => format!("{of} was lost before anyone recorded it"),
+                Ended::Unlaunched => format!("{of} was never launched"),
+            }
+        }
+    }
+}
+
+/// What `seq` waits on, an approval or an approver's attention, logged.
+fn log_wait(
+    store: &dyn Store,
+    name: &str,
+    seq: u64,
+    waiting: Option<&Waiting>,
+    attention: Option<&Attention>,
+    at: &str,
+) -> Result<(), StoreError> {
+    let what = match (waiting, attention) {
+        (Some(w), _) => What::AwaitingApproval(w.approval.clone()),
+        (_, Some(a)) => What::NeedsAttention(a.clone()),
+        _ => return Ok(()),
+    };
+    events::append(
+        store,
+        name,
+        seq,
+        &[Event {
+            at: at.to_owned(),
+            what,
+        }],
+    )
+}
+
+/// The event of a claim of `holder`'s `attempt` taken over, with what was
+/// `found` of it and what the taker does next.
+fn claim_taken(
+    svc: &str,
+    key: &str,
+    attempt: &str,
+    holder: &str,
+    output: Output,
+    found: &Attempt,
+) -> What {
+    let artifact = match output {
+        Output::Image => "image",
+        Output::Assets => "asset bundle",
+    };
+    let (kind, then) = match found {
+        Attempt::Running => (AttemptFound::Running, "waits for it".to_owned()),
+        Attempt::Finished { .. } => (AttemptFound::Finished, format!("indexes its {artifact}")),
+        Attempt::Absent => (AttemptFound::Absent, "builds again".to_owned()),
+    };
+    What::ClaimTaken {
+        service: svc.into(),
+        key: key.into(),
+        attempt: attempt.into(),
+        holder: holder.into(),
+        found: kind,
+        then,
+    }
+}
+
 fn secs(d: Duration) -> u64 {
     d.as_secs()
 }
@@ -628,20 +773,33 @@ pub fn approvers(value: &str) -> Vec<String> {
 /// A writer of lines, called as each event happens.
 pub type Say = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// What [`Ops::new`] builds on: one provider each, as `Converge`'s fields.
+pub struct Providers {
+    pub settings: Arc<Settings>,
+    pub store: Arc<dyn Store>,
+    pub github: Arc<dyn GitHub>,
+    pub executor: Arc<dyn Executor>,
+    pub images: Arc<dyn Images>,
+    pub builder: Arc<dyn Builder>,
+    pub registry: Arc<dyn Registry>,
+    pub state: Arc<dyn StateBackend>,
+    pub clock: Arc<dyn Clock>,
+}
+
 impl Ops {
-    #[allow(clippy::too_many_arguments)] // one per provider, as `Converge`'s fields
-    pub fn new(
-        settings: Arc<Settings>,
-        store: Arc<dyn Store>,
-        github: Arc<dyn GitHub>,
-        executor: Arc<dyn Executor>,
-        images: Arc<dyn Images>,
-        builder: Arc<dyn Builder>,
-        registry: Arc<dyn Registry>,
-        state: Arc<dyn StateBackend>,
-        clock: Arc<dyn Clock>,
-        me: String,
-    ) -> Self {
+    /// The operations over `providers`, as the process `me`.
+    pub fn new(providers: Providers, me: String) -> Self {
+        let Providers {
+            settings,
+            store,
+            github,
+            executor,
+            images,
+            builder,
+            registry,
+            state,
+            clock,
+        } = providers;
         Self {
             settings,
             store,
@@ -1252,42 +1410,7 @@ impl Ops {
             ));
         }
         let started = self.clock.now();
-        // a pull request as basis: its head branch, sought in each service's
-        // repository below; an issue (or no basis) has none, and GitHub is
-        // not asked
-        let head = match basis {
-            Some(basis) if pull => self.head_branch(basis).await?,
-            _ => None,
-        };
-        let mut composition = BTreeMap::new();
-        for (svc, service) in &config.services {
-            let (requested, sha) = match overrides.get(svc) {
-                Some(reference) => match pr_number(reference) {
-                    Some(digits) => (reference.clone(), self.pull(&service.repo, digits).await?),
-                    None => (
-                        reference.clone(),
-                        self.resolve(&service.repo, reference).await?,
-                    ),
-                },
-                // a default branch is a branch, even one named like `#3`
-                None => match self.same_named(&service.repo, head.as_deref()).await? {
-                    Some(pinned) => pinned,
-                    None => {
-                        let branch = self.default_branch(&service.repo).await?;
-                        let sha = self.resolve(&service.repo, &branch).await?;
-                        (branch, sha)
-                    }
-                },
-            };
-            composition.insert(svc.clone(), Pinned { requested, sha });
-        }
-        let stack = &config.stack;
-        let branch = self.default_branch(&stack.repo).await?;
-        let stack = StackPin {
-            repo: stack.repo.clone(),
-            path: stack.path.clone(),
-            sha: self.resolve(&stack.repo, &branch).await?,
-        };
+        let (composition, stack) = self.pin_all(&config, overrides, basis, pull).await?;
 
         let created = self.clock.now();
         let expires = created + config.limits.ttl;
@@ -1302,44 +1425,7 @@ impl Ops {
             }
             let generation = prior.as_ref().map_or(0, |(g, _)| *g);
             let ended = prior.as_ref().map(|(_, p)| p.result.clone());
-            let mut journal = Journal {
-                result: ResultBlock {
-                    version: RESULT_VERSION.into(),
-                    name: name.into(),
-                    seq: 0,
-                    status: Status::Destroyed,
-                    superseded_by: None,
-                    basis: basis.map(str::to_owned),
-                    composition: composition.clone(),
-                    urls: BTreeMap::new(),
-                    phases: BTreeMap::new(),
-                    builds: BTreeMap::new(),
-                    error: None,
-                    approval: None,
-                    attention: None,
-                    expires_at: rfc3339(expires),
-                },
-                op: Op::Up,
-                stack: stack.clone(),
-                expires,
-                expired: false,
-                bundles: Vec::new(),
-                good: None,
-                lease: None,
-                pending: None,
-                locker: None,
-                foreign: None,
-                unlocked: None,
-                superseded: BTreeSet::new(),
-                receipts: BTreeMap::new(),
-                commented: BTreeSet::new(),
-                kept: BTreeMap::new(),
-                answered: BTreeMap::new(),
-                created: 0,
-                ready: 0,
-                untrusted: Vec::new(),
-                config: approved.clone(),
-            };
+            let mut journal = fresh_journal(name, basis, &composition, &stack, expires, &approved);
             match prior {
                 Some((_, prior)) if prior.result.status != Status::Destroyed => {
                     // An update: what is deployed stays until this seq replaces it.
@@ -1398,6 +1484,68 @@ impl Ops {
             }
         };
         let seq = block.seq;
+        self.log_resolve(name, seq, started, created)?;
+        Ok((seq, Some(block)))
+    }
+
+    /// Each service's ref resolved to a SHA, `overrides` first, else the
+    /// branch named as `basis`'s head (a pull request's, with `pull`), else
+    /// its default branch; and the stack at its default branch.
+    async fn pin_all(
+        &self,
+        config: &Config,
+        overrides: &BTreeMap<String, String>,
+        basis: Option<&str>,
+        pull: bool,
+    ) -> Result<(BTreeMap<String, Pinned>, StackPin), OpError> {
+        // a pull request as basis: its head branch, sought in each service's
+        // repository below; an issue (or no basis) has none, and GitHub is
+        // not asked
+        let head = match basis {
+            Some(basis) if pull => self.head_branch(basis).await?,
+            _ => None,
+        };
+        let mut composition = BTreeMap::new();
+        for (svc, service) in &config.services {
+            let (requested, sha) = match overrides.get(svc) {
+                Some(reference) => match pr_number(reference) {
+                    Some(digits) => (reference.clone(), self.pull(&service.repo, digits).await?),
+                    None => (
+                        reference.clone(),
+                        self.resolve(&service.repo, reference).await?,
+                    ),
+                },
+                // a default branch is a branch, even one named like `#3`
+                None => match self.same_named(&service.repo, head.as_deref()).await? {
+                    Some(pinned) => pinned,
+                    None => {
+                        let branch = self.default_branch(&service.repo).await?;
+                        let sha = self.resolve(&service.repo, &branch).await?;
+                        (branch, sha)
+                    }
+                },
+            };
+            composition.insert(svc.clone(), Pinned { requested, sha });
+        }
+        let stack = &config.stack;
+        let branch = self.default_branch(&stack.repo).await?;
+        let stack = StackPin {
+            repo: stack.repo.clone(),
+            path: stack.path.clone(),
+            sha: self.resolve(&stack.repo, &branch).await?,
+        };
+        Ok((composition, stack))
+    }
+
+    /// The resolve of `name`'s `seq`, from `started` to `created`, as the
+    /// first events of its log.
+    fn log_resolve(
+        &self,
+        name: &str,
+        seq: u64,
+        started: Duration,
+        created: Duration,
+    ) -> Result<(), OpError> {
         // The resolve came first: an execution may already have logged this
         // seq's steps or its supersession.
         let step = || "resolve".to_owned();
@@ -1424,7 +1572,7 @@ impl Ops {
                 },
             ],
         )?;
-        Ok((seq, Some(block)))
+        Ok(())
     }
 
     /// The reservations of `limits.stagings` and the record's generation.
@@ -1607,19 +1755,7 @@ impl Ops {
             // the evidence, to the next one, which logs what is missing.
             // A lost start is logged the same way: its start, then its end.
             if let Some((lease, how)) = &ended {
-                let start = lease.start;
-                let what = match how {
-                    Ended::Dead(holder) => Some(What::DeadHolder {
-                        start,
-                        holder: holder.clone(),
-                    }),
-                    Ended::Lost => Some(What::LostStart { start }),
-                    Ended::Unlaunched => None,
-                };
-                if let Some(what) = what {
-                    events::started(store, name, lease.seq, start, &lease.by, &at)?;
-                    events::once(store, name, lease.seq, what, &at)?;
-                }
+                log_ended(store, name, lease, how, &at)?;
             }
             let start = match &ended {
                 Some((lease, how)) if lease.seq == seq => {
@@ -1627,20 +1763,7 @@ impl Ops {
                 }
                 _ => 1,
             };
-            let found = match &ended {
-                None => "no execution holds it".to_owned(),
-                Some((lease, holder)) => {
-                    let of = match lease.seq == seq {
-                        true => format!("start {}", lease.start),
-                        false => format!("start {} of seq {}", lease.start, lease.seq),
-                    };
-                    match holder {
-                        Ended::Dead(holder) => format!("holder {holder} of {of} is dead"),
-                        Ended::Lost => format!("{of} was lost before anyone recorded it"),
-                        Ended::Unlaunched => format!("{of} was never launched"),
-                    }
-                }
-            };
+            let found = found(ended.as_ref(), seq);
             if start > MAX_STARTS {
                 let failed = Err(StagingError {
                     step: "start".into(),
@@ -2359,6 +2482,24 @@ enum Why {
     Outside(Vec<Outside>),
 }
 
+impl Why {
+    /// The attention of the result block.
+    fn attention(self) -> Attention {
+        match self {
+            Self::Lock(lock) => Attention {
+                cause: Cause::Lock,
+                lock: Some(HeldLock {
+                    id: lock.id,
+                    holder: lock.holder,
+                }),
+                resources: Vec::new(),
+                message: None,
+            },
+            Self::Outside(resources) => Attention::outside(resources),
+        }
+    }
+}
+
 impl From<StagingError> for Stop {
     fn from(e: StagingError) -> Self {
         Stop::Failed(e)
@@ -2394,30 +2535,7 @@ impl Converge {
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let store = &*self.store;
         let me = self.execution.as_str();
-        let mut journal = loop {
-            let Some((generation, mut journal)) = read(store, name)? else {
-                anyhow::bail!("no staging {name}");
-            };
-            let Some(lease) = journal.lease.as_mut() else {
-                anyhow::bail!("staging {name}: no execution of seq {launched} was launched");
-            };
-            let (seq, start, by) = (lease.seq, lease.start, lease.by.clone());
-            match &lease.holder {
-                Some(holder) if holder == me => {}
-                Some(holder) => {
-                    anyhow::bail!("staging {name}: the execution {holder} holds the lease")
-                }
-                None => {
-                    lease.holder = Some(me.into());
-                    if !put(store, name, &journal, generation)? {
-                        continue;
-                    }
-                }
-            }
-            // Its launcher recorded it and may have died before logging it.
-            events::started(store, name, seq, start, &by, &rfc3339(self.clock.now()))?;
-            break journal;
-        };
+        let mut journal = self.hold(name, launched)?;
         // Read once, before any step, and kept across handoffs to newer seqs:
         // a config approved later applies to the next execution.
         let runtime = self.runtime()?;
@@ -2482,28 +2600,9 @@ impl Converge {
                 Some(Why::Lock(lock)) => Some(lock.clone()),
                 _ => None,
             };
-            let attention = why.map(|w| match w {
-                Why::Lock(lock) => Attention {
-                    cause: Cause::Lock,
-                    lock: Some(HeldLock {
-                        id: lock.id,
-                        holder: lock.holder,
-                    }),
-                    resources: Vec::new(),
-                    message: None,
-                },
-                Why::Outside(resources) => Attention::outside(resources),
-            });
+            let attention = why.map(Why::attention);
             // Before the write: what it waits on precedes a restart.
-            let what = match (&waiting, &attention) {
-                (Some(w), _) => Some(What::AwaitingApproval(w.approval.clone())),
-                (_, Some(a)) => Some(What::NeedsAttention(a.clone())),
-                _ => None,
-            };
-            if let Some(what) = what {
-                let at = at.clone();
-                events::append(store, name, seq, &[Event { at, what }])?;
-            }
+            log_wait(store, name, seq, waiting.as_ref(), attention.as_ref(), &at)?;
             let mark = |j: &mut Journal| {
                 if let Some(w) = &waiting {
                     j.result.approval = Some(w.approval.clone());
@@ -2541,6 +2640,37 @@ impl Converge {
                 Finish::Lost => return Err(lost()),
             }
         }
+    }
+
+    /// The journal of `name` with this execution holding the lease of its
+    /// start `launched`, recorded and its start logged.
+    fn hold(&self, name: &str, launched: u64) -> anyhow::Result<Journal> {
+        let store = &*self.store;
+        let me = self.execution.as_str();
+        Ok(loop {
+            let Some((generation, mut journal)) = read(store, name)? else {
+                anyhow::bail!("no staging {name}");
+            };
+            let Some(lease) = journal.lease.as_mut() else {
+                anyhow::bail!("staging {name}: no execution of seq {launched} was launched");
+            };
+            let (seq, start, by) = (lease.seq, lease.start, lease.by.clone());
+            match &lease.holder {
+                Some(holder) if holder == me => {}
+                Some(holder) => {
+                    anyhow::bail!("staging {name}: the execution {holder} holds the lease")
+                }
+                None => {
+                    lease.holder = Some(me.into());
+                    if !put(store, name, &journal, generation)? {
+                        continue;
+                    }
+                }
+            }
+            // Its launcher recorded it and may have died before logging it.
+            events::started(store, name, seq, start, &by, &rfc3339(self.clock.now()))?;
+            break journal;
+        })
     }
 
     /// Counts this execution, which holds the lease, as the first start of
@@ -3017,6 +3147,35 @@ impl Run<'_> {
         }
     }
 
+    /// The build of the entry `entry_key` read at `generation`, when it is
+    /// built and its artifact is held for this incarnation's reuse.
+    async fn reuse(
+        &self,
+        entry_key: &str,
+        generation: u64,
+        entry: &Entry,
+        output: Output,
+    ) -> anyhow::Result<Option<ImageBuild>> {
+        let Entry::Built { digest, link, from } = entry else {
+            return Ok(None);
+        };
+        let bound = Take::Reuse(entry_key, generation);
+        let reused = match output {
+            Output::Image => {
+                let record = sweep::image_key(&self.inc(), digest);
+                sweep::hold(&*self.c.store, &record, digest, &self.me(), bound)? == Held::Taken
+            }
+            Output::Assets => self.hold_asset(digest, bound).await?,
+        };
+        Ok(reused.then(|| ImageBuild {
+            digest: digest.clone(),
+            reference: None,
+            built: *from == self.me(),
+            from: from.clone(),
+            link: link.clone(),
+        }))
+    }
+
     /// The image or asset bundle of the build key `key`. A `builds/<key>` entry an
     /// execution wrote after a successful build is a hit. A miss (no entry,
     /// or a failed one) is claimed create-if-absent, conditional on the
@@ -3047,36 +3206,18 @@ impl Run<'_> {
             // an asset the registry no longer holds) is taken as absent:
             // claimed over at the generation read, so that the removal loses
             // it, and built.
-            if let Some(Entry::Built { digest, link, from }) = &entry {
-                let bound = Take::Reuse(&entry_key, generation);
-                let reused = match request.output {
-                    Output::Image => {
-                        let record = sweep::image_key(&inc, digest);
-                        sweep::hold(store, &record, digest, &self.me(), bound)? == Held::Taken
-                    }
-                    Output::Assets => self.hold_asset(digest, bound).await?,
-                };
-                if reused {
-                    return Ok(ImageBuild {
-                        digest: digest.clone(),
-                        reference: None,
-                        built: *from == self.me(),
-                        from: from.clone(),
-                        link: link.clone(),
-                    });
-                }
+            if let Some(entry) = &entry
+                && let Some(reused) = self
+                    .reuse(&entry_key, generation, entry, request.output)
+                    .await?
+            {
+                return Ok(reused);
             }
             let (attempt, from, holder) = match entry {
                 // (a `Removing` entry is of a destroyed incarnation, never this one)
                 None
                 | Some(Entry::Failed { .. } | Entry::Built { .. } | Entry::Removing { .. }) => {
-                    request.attempt = builds::attempt_id()?;
-                    let claim = Entry::Claimed {
-                        execution: c.execution.clone(),
-                        attempt: request.attempt.clone(),
-                        from: self.me(),
-                        output: request.output,
-                    };
+                    let claim = self.fresh_claim(&mut request)?;
                     let Some(generation) = builds::write(store, &entry_key, &claim, generation)?
                     else {
                         continue;
@@ -3115,25 +3256,7 @@ impl Run<'_> {
             };
             let output = request.output;
             let mut found = self.find(output, &attempt).await?;
-            let artifact = match output {
-                Output::Image => "image",
-                Output::Assets => "asset bundle",
-            };
-            let (kind, then) = match &found {
-                Attempt::Running => (AttemptFound::Running, "waits for it".to_owned()),
-                Attempt::Finished { .. } => {
-                    (AttemptFound::Finished, format!("indexes its {artifact}"))
-                }
-                Attempt::Absent => (AttemptFound::Absent, "builds again".to_owned()),
-            };
-            self.event(What::ClaimTaken {
-                service: svc.into(),
-                key: key.into(),
-                attempt: attempt.clone(),
-                holder: holder.clone(),
-                found: kind,
-                then,
-            })?;
+            self.event(claim_taken(svc, key, &attempt, &holder, output, &found))?;
             while found == Attempt::Running {
                 c.clock.sleep(POLL).await;
                 found = self.find(output, &attempt).await?;
@@ -3159,19 +3282,24 @@ impl Run<'_> {
                 let link = self.keep(&log)?;
                 return Ok(self.index(&entry_key, generation, digest, link, from)?);
             }
-            request.attempt = builds::attempt_id()?;
-            let claim = Entry::Claimed {
-                execution: c.execution.clone(),
-                attempt: request.attempt.clone(),
-                from: self.me(),
-                output: request.output,
-            };
+            let claim = self.fresh_claim(&mut request)?;
             let Some(claimed) = builds::write(store, &entry_key, &claim, generation)? else {
                 continue;
             };
             generation = claimed;
             return self.submit(svc, &entry_key, generation, &request).await;
         }
+    }
+
+    /// This execution's claim of a new attempt, which `request` builds.
+    fn fresh_claim(&self, request: &mut BuildRequest) -> anyhow::Result<Entry> {
+        request.attempt = builds::attempt_id()?;
+        Ok(Entry::Claimed {
+            execution: self.c.execution.clone(),
+            attempt: request.attempt.clone(),
+            from: self.me(),
+            output: request.output,
+        })
     }
 
     /// The attempt `attempt` found by its tag: an image's by the builder, an

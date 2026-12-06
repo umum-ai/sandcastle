@@ -13,7 +13,12 @@ use std::{path::PathBuf, sync::Arc};
 use axum::{body::Body, extract::Request, http::StatusCode, middleware::Next};
 use common::{Harness, KEY, WEBHOOK_SECRET};
 use http_body_util::BodyExt;
-use sandcastle_core::{ops::Ops, replies, staging::Status, store::Store};
+use sandcastle_core::{
+    ops::{Ops, Providers},
+    replies,
+    staging::Status,
+    store::Store,
+};
 use sandcastle_github::{Bot, HttpGitHub};
 use sandcastle_local::fake_github::{BOT_LOGIN, Installation, Repos, USERS, router_with_app};
 use tower::ServiceExt;
@@ -201,15 +206,17 @@ async fn a_merged_pr_of_the_fake_is_pinned_to_its_head() {
 
     let h = Harness::new();
     let ops = Ops::new(
-        h.settings.clone(),
-        h.store.clone(),
-        Arc::new(HttpGitHub::new(&base)),
-        h.executor.clone(),
-        h.images.clone(),
-        h.builder.clone(),
-        h.registry.clone(),
-        h.iac.clone(),
-        h.clock.clone(),
+        Providers {
+            settings: h.settings.clone(),
+            store: h.store.clone(),
+            github: Arc::new(HttpGitHub::new(&base)),
+            executor: h.executor.clone(),
+            images: h.images.clone(),
+            builder: h.builder.clone(),
+            registry: h.registry.clone(),
+            state: h.iac.clone(),
+            clock: h.clock.clone(),
+        },
         h.executor.process(),
     );
     let ops = Arc::new(ops);

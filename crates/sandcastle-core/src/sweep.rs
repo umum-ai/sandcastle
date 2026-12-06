@@ -874,6 +874,43 @@ impl Sweeper<'_> {
         Ok(false)
     }
 
+    /// The first steps of an asset's removal: the mark, then its entries
+    /// deleted at the generations read (unless a remover is past them).
+    /// The asset's digest and its removal, `None` when it stays.
+    async fn mark_asset(
+        &self,
+        key: &str,
+        of: &Of<'_>,
+        stored: Option<&BTreeSet<String>>,
+        entries: &mut Option<Entries>,
+    ) -> anyhow::Result<Option<(String, Removal)>> {
+        let store = self.store;
+        let refs = of.refs(|l| &l.assets);
+        let judged = judge(store, key, refs, self.now, self.grace)?;
+        let Some((generation, mut record)) = judged else {
+            return Ok(None);
+        };
+        let digest = record.artifact.clone();
+        if record.removing.is_none() && !stored.is_some_and(|s| !s.contains(&digest)) {
+            return Ok(None);
+        }
+        let found = entries_of(store, entries, of.inc, &digest)?;
+        if !mark(store, key, generation, &mut record, BTreeSet::new(), || {
+            Ok(found)
+        })? {
+            return Ok(None);
+        }
+        fault!(self.faults, "sweep-after-mark");
+        let removal = record.removing.clone().expect("marked");
+        if record.deleting.is_none() {
+            for (entry, at) in &removal.keys {
+                delete(store, entry, *at)?;
+            }
+            fault!(self.faults, "sweep-after-entries");
+        }
+        Ok(Some((digest, removal)))
+    }
+
     /// An asset due is removed in this order, each step resumable by a later
     /// pass: the mark; its entries deleted at the generations read; the
     /// record set *deleting*, naming this pass's process, while no hold
@@ -890,29 +927,9 @@ impl Sweeper<'_> {
         done: &mut Vec<String>,
     ) -> anyhow::Result<()> {
         let (store, inc) = (self.store, of.inc);
-        let refs = of.refs(|l| &l.assets);
-        let judged = judge(store, key, refs, self.now, self.grace)?;
-        let Some((generation, mut record)) = judged else {
+        let Some((digest, removal)) = self.mark_asset(key, of, stored, entries).await? else {
             return Ok(());
         };
-        let digest = record.artifact.clone();
-        if record.removing.is_none() && !stored.is_some_and(|s| !s.contains(&digest)) {
-            return Ok(());
-        }
-        let found = entries_of(store, entries, inc, &digest)?;
-        if !mark(store, key, generation, &mut record, BTreeSet::new(), || {
-            Ok(found)
-        })? {
-            return Ok(());
-        }
-        fault!(self.faults, "sweep-after-mark");
-        let removal = record.removing.clone().expect("marked");
-        if record.deleting.is_none() {
-            for (entry, at) in &removal.keys {
-                delete(store, entry, *at)?;
-            }
-            fault!(self.faults, "sweep-after-entries");
-        }
         loop {
             let Some((generation, mut record)) = read(store, key)? else {
                 return Ok(());

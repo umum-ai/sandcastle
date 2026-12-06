@@ -25,7 +25,7 @@ use sandcastle_core::{
     closure::{self, Closure},
     config::{Config, Output, Settings},
     faults::Faults,
-    ops::{Converge, Ops},
+    ops::{Converge, Ops, Providers},
     process::{Cmd, ToolFailed},
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Collected, Documents, Executor, GitHub,
@@ -3416,15 +3416,17 @@ impl Harness {
             unrecorded: Default::default(),
         });
         let ops = Ops::new(
-            settings.clone(),
-            store.clone(),
-            github.clone(),
-            executor.clone(),
-            images.clone(),
-            builder.clone(),
-            registry.clone(),
-            iac.clone(),
-            clock.clone(),
+            Providers {
+                settings: settings.clone(),
+                store: store.clone(),
+                github: github.clone(),
+                executor: executor.clone(),
+                images: images.clone(),
+                builder: builder.clone(),
+                registry: registry.clone(),
+                state: iac.clone(),
+                clock: clock.clone(),
+            },
             executor.process(),
         );
         let documents = Arc::new(FakeDocuments::default());
@@ -3677,15 +3679,17 @@ impl Harness {
 
     fn router_from(&self, settings: &Settings, key: &[u8]) -> Router {
         let ops = Ops::new(
-            Arc::new(settings.clone()),
-            self.store.clone(),
-            self.github.clone(),
-            self.executor.clone(),
-            self.images.clone(),
-            self.builder.clone(),
-            self.registry.clone(),
-            self.iac.clone(),
-            self.clock.clone(),
+            Providers {
+                settings: Arc::new(settings.clone()),
+                store: self.store.clone(),
+                github: self.github.clone(),
+                executor: self.executor.clone(),
+                images: self.images.clone(),
+                builder: self.builder.clone(),
+                registry: self.registry.clone(),
+                state: self.iac.clone(),
+                clock: self.clock.clone(),
+            },
             self.executor.process(),
         );
         let ops = ops
@@ -3700,15 +3704,17 @@ impl Harness {
     /// Executor and clock, with the same fault-injection points.
     pub fn new_ops(&self) -> Ops {
         let ops = Ops::new(
-            self.settings.clone(),
-            self.store.clone(),
-            self.github.clone(),
-            self.executor.clone(),
-            self.images.clone(),
-            self.builder.clone(),
-            self.registry.clone(),
-            self.iac.clone(),
-            self.clock.clone(),
+            Providers {
+                settings: self.settings.clone(),
+                store: self.store.clone(),
+                github: self.github.clone(),
+                executor: self.executor.clone(),
+                images: self.images.clone(),
+                builder: self.builder.clone(),
+                registry: self.registry.clone(),
+                state: self.iac.clone(),
+                clock: self.clock.clone(),
+            },
             self.executor.process(),
         );
         ops.with_faults(self.faults.clone())
