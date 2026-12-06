@@ -185,12 +185,11 @@ async fn a_creates_reply_on_the_fake_is_edited_in_place_and_an_edit_refused_is_m
     assert!(answers.try_recv().is_err());
 }
 
-/// The core's admission resolving refs over HTTP on the stand's fake:
-/// `hello=#6`, its merged PR, is pinned to the PR's head, as GitHub answers
-/// a merged PR (`state: closed`, `merged: true`) with its last head.
+/// A create over MCP, its admission resolving refs over HTTP on the stand's
+/// fake: `hello=#6`, its merged PR, is pinned to the PR's head, as GitHub
+/// answers a merged PR (`state: closed`, `merged: true`) with its last head.
 #[tokio::test]
 async fn a_merged_pr_of_the_fake_is_pinned_to_its_head() {
-    use sandcastle_core::ops::Sender;
     let github = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", github.local_addr().unwrap());
     let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
@@ -213,15 +212,13 @@ async fn a_merged_pr_of_the_fake_is_pinned_to_its_head() {
         h.clock.clone(),
         h.executor.process(),
     );
-    let sender = Sender {
-        actor: "demo-agent",
-        surface: "api",
-        request_id: None,
-        basis: None,
-    };
-    let overrides = [("hello".to_owned(), "#6".to_owned())].into();
-    let handle = ops.create(&sender, "merged", &overrides).await.unwrap();
-    assert_eq!(handle.seq, 1);
+    let ops = Arc::new(ops);
+    let router = sandcastle_server::router(ops.clone(), KEY, None, None);
+    let arguments = serde_json::json!({"name": "merged", "overrides": {"hello": "#6"}});
+    let handle = common::call(router, "create_staging", arguments)
+        .await
+        .unwrap();
+    assert_eq!(handle["seq"], 1);
     let hello = &ops.get("merged").unwrap().composition["hello"];
     assert_eq!((hello.requested.as_str(), &hello.sha), ("#6", &head));
 }
