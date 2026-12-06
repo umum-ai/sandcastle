@@ -17,7 +17,7 @@ use crate::{
     bundles::{self, Bundle, IacBinary},
     clock::Clock,
     closure,
-    config::{Config, Output},
+    config::{Config, Configs, CurrentConfig, Output, Settings},
     events::{self, Event, Found as AttemptFound, StagingLogs, What},
     faults::{Faults, during, fault},
     logs,
@@ -487,6 +487,10 @@ pub struct Sender<'a> {
 
 /// What `serve` does: admit commands and read the records.
 pub struct Ops {
+    /// The instance settings, read at the start.
+    pub settings: Arc<Settings>,
+    /// The config it runs on: the control repository's file at the head of
+    /// its default branch, read at the start.
     pub config: Arc<Config>,
     pub store: Arc<dyn Store>,
     pub github: Arc<dyn GitHub>,
@@ -533,6 +537,7 @@ pub type Say = Arc<dyn Fn(&str) + Send + Sync>;
 impl Ops {
     #[allow(clippy::too_many_arguments)] // one per provider, as `Converge`'s fields
     pub fn new(
+        settings: Arc<Settings>,
         config: Arc<Config>,
         store: Arc<dyn Store>,
         github: Arc<dyn GitHub>,
@@ -544,6 +549,7 @@ impl Ops {
         me: String,
     ) -> Self {
         Self {
+            settings,
             config,
             store,
             github,
@@ -583,6 +589,42 @@ impl Ops {
     /// The same, accepting `approve` from `approvers` (GitHub logins).
     pub fn with_approvers(self, approvers: Vec<String>) -> Self {
         Self { approvers, ..self }
+    }
+
+    /// The views of the configs, for any authenticated caller (REST and the
+    /// CLI, never MCP): the current config and the pending one.
+    ///
+    /// shortcut: the seam's stub, answering that nothing is approved and
+    /// nothing pending; the config's approval puts `config/current` and the
+    /// pending config of the Store behind it.
+    pub fn configs(&self) -> Result<Configs, OpError> {
+        Ok(Configs {
+            current: None,
+            pending: None,
+        })
+    }
+
+    /// Approves the pending config `id` as `actor`, making it the current
+    /// config (REST and the CLI, never MCP): refused with `not_approver`
+    /// unless `actor` is an approver; else with `config_problems` (each
+    /// problem named) for the pending config when it has problems,
+    /// `stale_config` for an id once pending and no longer, and
+    /// `unknown_config` for any other id. It answers the config it made
+    /// current.
+    ///
+    /// shortcut: the seam's stub, which knows no pending config: every id
+    /// of an approver is unknown.
+    pub async fn approve_config(&self, actor: &str, id: &str) -> Result<CurrentConfig, OpError> {
+        if !self.approvers.iter().any(|a| a == actor) {
+            return Err(err(
+                "not_approver",
+                format!("{actor} is not an approver of this instance"),
+            ));
+        }
+        Err(err(
+            "unknown_config",
+            format!("{id} was never a pending config"),
+        ))
     }
 
     /// Approves the pending manifest `id` as `actor` (PRD §11.1): refused
@@ -1719,6 +1761,8 @@ struct Kept {
 /// probe, record the terminal status. It never resolves a ref: it works from
 /// the SHAs recorded at admission.
 pub struct Converge {
+    /// The instance settings (GitHub's web, for the components' links).
+    pub settings: Arc<Settings>,
     pub config: Arc<Config>,
     pub store: Arc<dyn Store>,
     pub github: Arc<dyn GitHub>,
@@ -2165,7 +2209,7 @@ impl Run<'_> {
             closure::stack(&root, &stack.path, &config.modules(), &remotes).await
         };
         let closure = read.await.map_err(fail)?;
-        let github = &config.github;
+        let github = &self.c.settings.github;
         let mut components = vec![(
             trust::STACK,
             Component::at(

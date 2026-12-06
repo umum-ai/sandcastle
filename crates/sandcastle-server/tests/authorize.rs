@@ -6,7 +6,9 @@
 mod common;
 
 use axum::{body::Body, http::Request};
-use common::{BASE, CONFIG, GITHUB_APP_SECRET, Harness, KEY, browser::*, call_as, query_of, send};
+use common::{
+    BASE, CONFIG, GITHUB_APP_SECRET, Harness, KEY, SETTINGS, browser::*, call_as, query_of, send,
+};
 use sandcastle_core::pkce::s256;
 use serde_json::{Value, json};
 
@@ -85,8 +87,8 @@ async fn the_demo_client_gets_a_code_with_its_state_and_the_code_an_access_token
 #[tokio::test]
 async fn under_a_path_prefix_the_consent_form_posts_to_the_advertised_endpoint() {
     let h = Harness::new();
-    let prefixed = h.router_with(
-        &CONFIG.replace(
+    let prefixed = h.settings_with(
+        &SETTINGS.replace(
             "http://sandcastle.test:8080/",
             "https://example.com/sandcastle",
         ),
@@ -344,8 +346,8 @@ async fn the_cookie_is_http_only_and_lax_secure_only_on_https_and_the_pages_refu
     let again = consent(&mut b).await;
     assert_eq!(again.cookie.unwrap().split(';').next(), Some(attributes[0]));
 
-    let https = h.router_with(
-        &CONFIG.replace("http://sandcastle.test:8080/", "https://sandcastle.test/"),
+    let https = h.settings_with(
+        &SETTINGS.replace("http://sandcastle.test:8080/", "https://sandcastle.test/"),
         KEY,
     );
     let page = Browser::new(&https)
@@ -538,7 +540,7 @@ async fn no_github_code_user_token_or_client_secret_is_answered_said_or_stored()
 async fn the_clis_client_id_takes_its_loopback_callback_on_any_port_without_config() {
     use sandcastle_server::CLI_CLIENT_ID;
     let h = Harness::new();
-    assert!(!h.config.clients.iter().any(|c| c.id == CLI_CLIENT_ID));
+    assert!(!h.settings.clients.iter().any(|c| c.id == CLI_CLIENT_ID));
     for redirect in [
         "http://127.0.0.1:49152/callback",
         "http://127.0.0.1:8/callback",

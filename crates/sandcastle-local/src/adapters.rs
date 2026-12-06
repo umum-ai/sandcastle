@@ -27,7 +27,8 @@ pub struct LocalExecutor {
     /// The running binary (`std::env::current_exe()`): stack-down finds
     /// every process of the instance by its path.
     pub exe: PathBuf,
-    pub config: PathBuf,
+    /// The instance settings file the execution starts from.
+    pub settings: PathBuf,
     /// Each execution logs to `<logs>/<name>-<seq>.log`.
     pub logs: PathBuf,
 }
@@ -36,8 +37,8 @@ impl LocalExecutor {
     pub fn command(&self, name: &str, seq: u64, key: &str) -> Cmd {
         Cmd::new(&self.exe).args([
             "converge".into(),
-            "--config".into(),
-            self.config.display().to_string(),
+            "--settings".into(),
+            self.settings.display().to_string(),
             "--name".into(),
             name.into(),
             "--seq".into(),
@@ -677,7 +678,7 @@ mod tests {
         let executor = LocalExecutor {
             launcher: ways.clone(),
             exe: "/state/epic-a/bin/sandcastle".into(),
-            config: "/state/epic-a/config.yaml".into(),
+            settings: "/state/epic-a/settings.yaml".into(),
             logs: logs.path().into(),
         };
         let id = executor.start("demo", 1, "demo.1.1.k").await.unwrap();
@@ -1132,11 +1133,11 @@ mod tests {
     }
 
     #[test]
-    fn the_converge_argv_names_the_config_and_the_staging() {
+    fn the_converge_argv_names_the_settings_and_the_staging() {
         let executor = LocalExecutor {
             launcher: Arc::new(Never),
             exe: "/state/epic-a/bin/sandcastle".into(),
-            config: "/state/epic-a/config.yaml".into(),
+            settings: "/state/epic-a/settings.yaml".into(),
             logs: "/state/epic-a/data/logs".into(),
         };
         let cmd = executor.command("demo", 1, "demo.1.1.k");
@@ -1145,8 +1146,8 @@ mod tests {
             cmd.args,
             [
                 "converge",
-                "--config",
-                "/state/epic-a/config.yaml",
+                "--settings",
+                "/state/epic-a/settings.yaml",
                 "--name",
                 "demo",
                 "--seq",

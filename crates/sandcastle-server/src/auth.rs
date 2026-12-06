@@ -74,7 +74,7 @@ impl Auth {
     }
 
     pub(crate) fn url(&self) -> &str {
-        &self.ops.config.public_url
+        &self.ops.settings.public_url
     }
 
     pub(crate) fn allowed(&self, account: &str) -> bool {

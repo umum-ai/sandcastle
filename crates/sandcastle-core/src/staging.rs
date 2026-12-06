@@ -217,7 +217,7 @@ impl Directory {
 }
 
 /// `segment` with every byte but RFC 3986's unreserved ones as `%XX`.
-fn encode_segment(segment: &str) -> String {
+pub(crate) fn encode_segment(segment: &str) -> String {
     segment
         .bytes()
         .map(|b| match b {

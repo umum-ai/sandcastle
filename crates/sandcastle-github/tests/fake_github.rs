@@ -298,3 +298,55 @@ async fn the_user_authorization_gives_a_code_that_the_app_exchanges_once_for_a_u
             .is_err()
     );
 }
+
+/// A file at a commit, read raw through the contents API, as the config of
+/// the control repository is read; a missing file, or a ref that does not
+/// resolve, is `None`. The file's page at that commit (the pending config's
+/// link) shows its content.
+#[tokio::test]
+async fn reads_a_file_at_a_commit_and_links_its_page() {
+    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+    let app = router(Repos::load(&repos).unwrap());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let github = HttpGitHub::new(&base);
+    let main = github.resolve("demo/hello", "main").await.unwrap().unwrap();
+    let feature = github.resolve("demo/hello", "feature").await.unwrap();
+    let read = |sha: String, path: &'static str| {
+        let github = &github;
+        async move { github.file("demo/hello", &sha, path).await.unwrap() }
+    };
+    assert_eq!(
+        read(main.clone(), "greeting.txt").await.as_deref(),
+        Some(&b"hello from main\n"[..])
+    );
+    assert_eq!(
+        read(feature.unwrap(), "greeting.txt").await.as_deref(),
+        Some(&b"hello from feature\n"[..])
+    );
+    assert_eq!(read(main.clone(), "nope.txt").await, None);
+    assert_eq!(read("0".repeat(40), "greeting.txt").await, None);
+    let infra = github.resolve("demo/infra", "main").await.unwrap().unwrap();
+    let nested = github
+        .file("demo/infra", &infra, "stack/main.tf")
+        .await
+        .unwrap();
+    assert!(nested.is_some_and(|b| !b.is_empty()));
+
+    let github_settings = sandcastle_core::config::GitHub {
+        url: base.clone(),
+        web: None,
+        client_id: None,
+    };
+    let link =
+        sandcastle_core::config::file_link(&github_settings, "demo/hello", &main, "greeting.txt");
+    let page = reqwest::get(&link).await.unwrap();
+    assert_eq!(page.status(), 200, "{link}");
+    let page = page.text().await.unwrap();
+    assert!(page.contains("hello from main"), "{page}");
+    let missing = reqwest::get(link.replace("greeting", "nope"))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), 404);
+}

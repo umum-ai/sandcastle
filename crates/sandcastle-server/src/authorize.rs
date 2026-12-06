@@ -105,7 +105,7 @@ impl Auth {
     }
 
     fn client(&self, id: &str) -> Option<&Client> {
-        self.ops.config.clients.iter().find(|c| c.id == id)
+        self.ops.settings.clients.iter().find(|c| c.id == id)
     }
 
     /// The client `id` as the consent page shows it (its name, and what
@@ -152,7 +152,7 @@ impl Auth {
             self.say(&format!("client metadata document {url}: {why}"));
             Err(why)
         };
-        if url.starts_with("http://") && !self.ops.config.allow_http_client_ids {
+        if url.starts_with("http://") && !self.ops.settings.allow_http_client_ids {
             return refuse("this Sandcastle accepts only https:// client ids".into());
         }
         let Some(host) = url::Url::parse(url)

@@ -19,6 +19,13 @@
 //!   directory at a commit, a component's `diff_url`) → an HTML page listing
 //!   every file under `path` at that ref with its contents; 404 when there
 //!   is none
+//! - `GET /repos/{owner}/{repo}/contents/{path}?ref={ref}` → the bytes of
+//!   the file `path` at that ref, raw (GitHub's
+//!   `application/vnd.github.raw+json`), whatever `Accept` asks; 404 when
+//!   no such file is there or the ref does not resolve
+//! - `GET /{owner}/{repo}/blob/{ref}/{path}` (GitHub's web page of a file at
+//!   a commit, the pending config's link) → an HTML page of that file's
+//!   contents; 404 when there is none
 //!
 //! - `GET /user` with `Authorization: Bearer <token>` (or `token <token>`)
 //!   → `{login, id, type}` of the demo account [`USERS`] gives that token;
@@ -145,6 +152,18 @@ impl Repos {
             derived: Mutex::default(),
             default_branches: None,
         })
+    }
+
+    /// The repositories of `self` and of `other` together (a stand serves
+    /// `demo/repos` and its generated control repository); a repository in
+    /// both is refused.
+    pub fn with(mut self, other: Repos) -> anyhow::Result<Self> {
+        for (name, branches) in other.repos {
+            if self.repos.insert(name.clone(), branches).is_some() {
+                bail!("{name} is in more than one directory of repositories");
+            }
+        }
+        Ok(self)
     }
 
     /// The same, the default branch of a repository read at every request
@@ -440,6 +459,8 @@ pub fn router_with_app(repos: Repos, app: Option<App>) -> Router {
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
         .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
+        .route("/repos/{owner}/{repo}/contents/{*path}", get(contents))
+        .route("/{owner}/{repo}/blob/{reference}/{*path}", get(blob))
         .route("/{owner}/{repo}/tree/{reference}", get(tree_root))
         .route("/{owner}/{repo}/tree/{reference}/", get(tree_root))
         .route("/{owner}/{repo}/tree/{reference}/{*path}", get(tree))
@@ -797,6 +818,54 @@ fn tree_page(repos: &Repos, owner: &str, repo: &str, reference: &str, path: &str
     }
     let title = format!("{full_name} at {}: {}", b.sha, escape(&dir));
     page(StatusCode::OK, &title, &files)
+}
+
+/// The file `path` at `ref` (else the default branch), raw.
+async fn contents(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, path)): UrlPath<(String, String, String)>,
+    Query(q): Query<Params>,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
+    if !repos.repos.contains_key(&full_name) {
+        return not_found("Not Found");
+    }
+    let reference = q
+        .get("ref")
+        .cloned()
+        .unwrap_or_else(|| repos.default_branch(&full_name));
+    let file = repos
+        .find(&full_name, &reference)
+        .and_then(|b| b.files.get(path.trim_matches('/')).cloned());
+    match file {
+        Some(f) => (
+            [(header::CONTENT_TYPE, "application/vnd.github.raw+json")],
+            f.contents,
+        )
+            .into_response(),
+        None => not_found("Not Found"),
+    }
+}
+
+/// The page of the file `path` at a ref, with its contents.
+async fn blob(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo, reference, path)): UrlPath<(String, String, String, String)>,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
+    let path = path.trim_matches('/');
+    let found = repos
+        .repos
+        .contains_key(&full_name)
+        .then(|| repos.find(&full_name, &reference))
+        .flatten()
+        .and_then(|b| Some((b.files.get(path)?.contents.clone(), b.sha)));
+    let Some((contents, sha)) = found else {
+        return not_found("Not Found");
+    };
+    let title = format!("{full_name} at {sha}: {}", escape(path));
+    let body = format!("<pre>{}</pre>", escape(&String::from_utf8_lossy(&contents)));
+    page(StatusCode::OK, &title, &body)
 }
 
 async fn branch(

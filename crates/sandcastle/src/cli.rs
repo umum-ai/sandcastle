@@ -1,6 +1,7 @@
 //! The command-line client (PRD §6.4): `validate` offline (its own module),
 //! and `login`, `create`, `destroy`,
-//! `status`, `wait`, `logs`, `list` and `approve` against an instance, each command the
+//! `status`, `wait`, `logs`, `list`, `approve`, `config` and `approve-config`
+//! against an instance, each command the
 //! REST route of the same operation (`docs/rest.md`) with
 //! its answer printed as YAML in the server's order of fields, and a refusal
 //! as `<code>: <message>` on standard error.
@@ -165,11 +166,26 @@ pub enum Command {
         instance: Instance,
         id: String,
     },
-    /// Check a config and the code it points to offline, as `serve` and a
-    /// create's step `trust` would: no instance, token or network. Prints
+    /// The instance's configs: the current one (its id and the control
+    /// repository's commit it came from; null while nothing is approved)
+    /// and the pending one (its id, commit, the link to its content and its
+    /// problems; null when there is none).
+    Config {
+        #[command(flatten)]
+        instance: Instance,
+    },
+    /// Approve the pending config (approvers only), by its id as `config`
+    /// shows it: it becomes the current config.
+    ApproveConfig {
+        #[command(flatten)]
+        instance: Instance,
+        id: String,
+    },
+    /// Check a config and the code it points to offline, as its approval and
+    /// a create's step `trust` would: no instance, token or network. Prints
     /// what it checked, or every problem and exits 1.
     Validate {
-        /// The config file, in the form `serve` reads (PRD §12).
+        /// The config file, the control repository's (PRD §12).
         #[arg(long)]
         config: PathBuf,
         /// A local checkout of a repository: of the stack's, and of each
@@ -346,6 +362,14 @@ impl Command {
             Self::Approve { instance, id } => {
                 let at = At::new(&instance, cx)?;
                 at.rest(cx, Call::new(M::POST, &["approvals", &id])).await?
+            }
+            Self::Config { instance } => {
+                let at = At::new(&instance, cx)?;
+                at.rest(cx, Call::new(M::GET, &["config"])).await?
+            }
+            Self::ApproveConfig { instance, id } => {
+                let at = At::new(&instance, cx)?;
+                at.rest(cx, Call::new(M::POST, &["config", &id])).await?
             }
             Self::Validate { config, checkout } => {
                 let (out, err) = (&mut *cx.stdout, &mut *cx.stderr);

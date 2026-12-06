@@ -310,7 +310,7 @@ fn every_closure_directory_uses_only_providers_the_stacks_lock_file_pins() {
 const INFRA: &str = "## The stack: `demo/infra`";
 const WEB: &str = "## The service module: `demo/web`";
 
-/// The stand's refs as a create meets them: the config `stack_config`
+/// The stand's refs as a create meets them: the config `stack_control`
 /// writes and every ref's tree and SHA as the fake GitHub serves them, on
 /// the real handler and converge (no tofu, no stand). Each pinned ref
 /// waits for an approval listing its `demo/modules` commit under the
@@ -319,7 +319,7 @@ const WEB: &str = "## The service module: `demo/web`";
 #[tokio::test]
 async fn each_stand_ref_creates_as_demo_readme_states() {
     let h = stand_harness(&stand::yaml());
-    let web = h.config.github.web.clone().unwrap();
+    let web = h.settings.github.web.clone().unwrap();
     let mut ids = BTreeSet::new();
     for (r, at) in [
         ("remote-pinned", "main"),

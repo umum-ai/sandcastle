@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts a local sandcastle instance for EPIC_ID in the background: `serve` on
 # the local adapter and a fake GitHub serving demo/repos, each on a free port,
-# recorded in the instance's directory (serve's is its URL, config.yaml's
+# recorded in the instance's directory (serve's is its URL, settings.yaml's
 # public_url: the issuer and audience of its tokens). Returns once the fake
 # GitHub serves demo/hello, /v1/health answers and /mcp answers a call without
 # a token with its 401 challenge, within 60s, and prints (stdout, one
@@ -44,7 +44,7 @@
 #   SANDCASTLE_GITHUB_URL, SANDCASTLE_DATA_DIR,
 #   SANDCASTLE_TTL, SANDCASTLE_EXPIRY_INTERVAL, SANDCASTLE_STAGINGS,
 #   SANDCASTLE_RECONCILE (the path of a script: one reconciler pass of this
-#   instance's binary against its config.yaml, with the PATH serve has and the
+#   instance's binary against its settings.yaml, with the PATH serve has and the
 #   variables that choose docker's daemon and buildx's builder; it runs as
 #   copied, from any directory and shell, and as `"$SANDCASTLE_RECONCILE"` or
 #   `eval "$SANDCASTLE_RECONCILE"`: a path that needs no quoting, a link
@@ -53,7 +53,7 @@
 #   copied: stop the fake GitHub alone, and start it again on the same address
 #   serving the same refs; serve, the data and the running stagings stay),
 #   SANDCASTLE_REGISTRY (host:port of the stand's OCI registry, plain HTTP,
-#   no authentication; config.yaml's cloud.local.registry),
+#   no authentication; settings.yaml's cloud.local.registry),
 #   SANDCASTLE_REGISTRY_CONTAINER (its container: `docker stop` it to make the
 #   registry fail; stack-up starts it again on its address, holding the
 #   registry gate <container>-gate, and leaves it to a reclamation of the
@@ -118,6 +118,11 @@
 #   remote-module (failed at trust). `main` switches back, e.g.
 #   "$SANDCASTLE_STACK_CHANGE" demo/web main; it holds through restarts of
 #   the fake GitHub; demo/README.md walks them)
+#   SANDCASTLE_CONFIG_CHANGE (the path of a script, run as copied, with one
+#   of main, no-agent, no-approver, low-stagings, missing-repo, main by
+#   default: makes that branch of the control repository demo/control, its
+#   file sandcastle.yaml, the default one, so the next reconciler pass reads
+#   that config; see below)
 #   On a fresh stand the first create waits on one approval id listing two
 #   components: the stack (demo/infra, stack) then web's module (demo/web,
 #   deploy); a pending approval is approved within the 2-minute TTL.
@@ -129,7 +134,7 @@
 #   "$SANDCASTLE_DATA_DIR/bin/tools" docker run --rm \
 #     --volumes-from "$SANDCASTLE_REGISTRY_CONTAINER:ro" --entrypoint du \
 #     registry:3.0.0 -sb /var/lib/registry/docker/registry/v2/blobs
-# config.yaml allows plain http client ids (allow_http_client_ids), for the
+# settings.yaml allows plain http client ids (allow_http_client_ids), for the
 # fake GitHub's documents. Beside the document client's, the fake GitHub
 # serves one wrong document per refusal, each refused at /authorize with
 # Sandcastle's error page and no redirect when given as client_id (with the
@@ -142,22 +147,23 @@
 #   $SANDCASTLE_GITHUB_URL/clients/secret-auth.json       (auth method client_secret_basic)
 # and http://127.0.0.1:1/clients/demo.json is a document URL that cannot be
 # reached (nothing listens there).
-# config.yaml pre-registers a second client, demo-other-client, with the
+# settings.yaml pre-registers a second client, demo-other-client, with the
 # same redirect URI: only to check that a code is bound to its client (a code
 # of demo-client presented with client_id=demo-other-client is refused).
 # The fake GitHub's user authorization page offers demo-agent (allowed),
 # demo-outsider (not) and demo-approver (allowed, the approver), and a cancel.
-# Taking demo-agent out of allow, and putting it back, so that the restart of
-# serve by stack-up keeps it (the restart reads config.yaml as it is):
-#   sed -i 's/^allow: \[demo-agent, demo-approver\]$/allow: [demo-approver]/' "$SANDCASTLE_DATA_DIR/config.yaml"
-#   kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
-#   EPIC_ID=$SANDCASTLE_EPIC_ID ./scripts/stack-up.sh          # starts serve again
-# and back the same way with
-#   sed -i 's/^allow: \[demo-approver\]$/allow: [demo-agent, demo-approver]/' "$SANDCASTLE_DATA_DIR/config.yaml"
+# The config is the control repository's (demo/control, its file
+# sandcastle.yaml), which the fake GitHub serves from the stand's directory
+# (control/); SANDCASTLE_CONFIG_CHANGE switches it among the stand's (main)
+# and its variants: no-agent (demo-agent out of allow), no-approver (the
+# approver out of allow), low-stagings (limits.stagings 1) and missing-repo
+# (demo/site out of repos), e.g.
+#   "$SANDCASTLE_CONFIG_CHANGE" no-agent
+#   "$SANDCASTLE_CONFIG_CHANGE"            # back to the stand's
 # The GitHub App's client secret is a file of serve's secret area, beside the
 # signing key and outside the Store:
 # $SANDCASTLE_DATA_DIR/data/github-app-client-secret (to search for, not a
-# leak itself; config.yaml names only the App's client id). Where to search
+# leak itself; settings.yaml names only the App's client id). Where to search
 # for a leaked GitHub user token (prefix ghu_), upstream code (prefix
 # fakecode_), a Sandcastle code or refresh token seen in the walk (grep -F
 # for its value; the Store keeps a refresh token only as the SHA-256 in the
@@ -175,8 +181,8 @@
 #   rm "$SANDCASTLE_DATA_DIR/data/link-password"
 # Where to search for a leak of it, or of the Basic credential sent with it
 # (its base64 form, e.g. printf 'any:%s' "$(cat …/link-password)" | base64):
-# serve's log, config.yaml, the Store and serve's environment, e.g.
-#   grep -rF -f "$SANDCASTLE_DATA_DIR/data/link-password" "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/config.yaml" "$SANDCASTLE_DATA_DIR/data/store"
+# serve's log, settings.yaml, the Store and serve's environment, e.g.
+#   grep -rF -f "$SANDCASTLE_DATA_DIR/data/link-password" "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/settings.yaml" "$SANDCASTLE_DATA_DIR/data/store"
 #   tr '\0' '\n' </proc/"$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"/environ | grep -F -f "$SANDCASTLE_DATA_DIR/data/link-password"
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs (not the
 # registry's: that is where its loopback-published port answers here);
@@ -257,6 +263,7 @@ fi
 deadline=$((SECONDS + 60))
 TEARDOWN=1 # a failed start removes what it started
 app_secret || fail "could not make the GitHub App's client secret"
+control_repo "$PUBLISH_HOST" || fail "could not write the control repository of $EPIC_ID"
 GITHUB_PORT="$(github_launch 127.0.0.1:0)"
 GITHUB_URL="http://127.0.0.1:$GITHUB_PORT"
 REGISTRY_PORT="$(registry_up)" || fail "the registry of $EPIC_ID did not start"
@@ -265,6 +272,6 @@ until REGISTRY="$(registry_address "$REGISTRY_PORT")"; do
   pause
 done
 
-SERVE_PORT="$(serve_fresh "$GITHUB_URL" "$PUBLISH_HOST" "$REGISTRY")"
+SERVE_PORT="$(serve_fresh "$GITHUB_URL" "$REGISTRY")"
 fresh_env "$SERVE_PORT" "$GITHUB_URL" "$REGISTRY" >"$STACK_DIR/stack.env"
 cat "$STACK_DIR/stack.env"

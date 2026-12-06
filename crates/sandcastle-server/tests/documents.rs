@@ -7,7 +7,7 @@
 mod common;
 
 use axum::Router;
-use common::{CONFIG, Fetched, Harness, KEY, browser::*};
+use common::{Fetched, Harness, KEY, SETTINGS, browser::*};
 use serde_json::{Value, json};
 
 /// The document client's id, on another host than its redirect URI.
@@ -116,13 +116,13 @@ async fn a_document_clients_code_is_refused_to_a_pre_registered_client() {
 #[tokio::test]
 async fn an_https_id_the_config_lists_takes_the_document_path() {
     let h = serving(Fetched::Body(document(json!({}))));
-    let listed = CONFIG.replace(
+    let listed = SETTINGS.replace(
         "clients:\n",
         &format!(
             "clients:\n  - {{id: \"{DOC}\", name: Listed name, redirect_uris: [\"{REDIRECT}\"]}}\n"
         ),
     );
-    let router = h.router_with(&listed, KEY);
+    let router = h.settings_with(&listed, KEY);
     let (page, _) = approved(&h, &router, DOC).await;
     assert!(page.body.contains("Doc &lt;app&gt;"), "{}", page.body);
     assert!(!page.body.contains("Listed name"), "{}", page.body);
@@ -139,13 +139,13 @@ async fn an_https_id_the_config_lists_takes_the_document_path() {
 async fn a_pre_registered_id_with_a_colon_is_looked_up_in_the_config() {
     let h = Harness::new();
     let urn = "urn:example:app";
-    let listed = CONFIG.replace(
+    let listed = SETTINGS.replace(
         "clients:\n",
         &format!(
             "clients:\n  - {{id: \"{urn}\", name: The URN app, redirect_uris: [\"{REDIRECT}\"]}}\n"
         ),
     );
-    let router = h.router_with(&listed, KEY);
+    let router = h.settings_with(&listed, KEY);
     let (page, body) = approved(&h, &router, urn).await;
     assert!(page.body.contains("The URN app"), "{}", page.body);
     assert!(body["refresh_token"].is_string(), "{body}");
@@ -249,8 +249,8 @@ async fn a_plain_http_id_is_refused_unless_the_config_allows_it() {
     page.error_page();
     assert!(page.body.contains("only https://"), "{}", page.body);
     assert!(h.documents.fetched.lock().unwrap().is_empty());
-    let allowed = h.router_with(
-        &CONFIG.replace("clients:\n", "allow_http_client_ids: true\nclients:\n"),
+    let allowed = h.settings_with(
+        &SETTINGS.replace("clients:\n", "allow_http_client_ids: true\nclients:\n"),
         KEY,
     );
     approved(&h, &allowed, http).await;

@@ -12,6 +12,10 @@
 //! - `GET /v1/stagings/{name}/logs?seq=N` → events log
 //! - `POST /v1/approvals/{id}` → what was approved and restarted (approvers
 //!   only; never over MCP)
+//! - `GET /v1/config` → `{"current": {id, commit} | null, "pending": {id,
+//!   commit, link, problems} | null}` (never over MCP)
+//! - `POST /v1/config/{id}` → the config made current, `{id, commit}`
+//!   (approvers only; never over MCP)
 //!
 //! `Idempotency-Key` on create and destroy is the command's request id; a
 //! command marked by the CLI (`Sandcastle-Surface: cli`) records the surface
@@ -33,6 +37,7 @@ use axum::{
     routing::get,
 };
 use sandcastle_core::{
+    config::{Configs, CurrentConfig},
     events::StagingLogs,
     ops::{OpError, Ops, Sender},
     staging::{Approved, DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock},
@@ -50,10 +55,16 @@ pub(crate) fn status(code: &str) -> StatusCode {
         | "invalid_body" | "invalid_query" | "invalid_path" => StatusCode::BAD_REQUEST,
         "unauthorized" => StatusCode::UNAUTHORIZED,
         "not_approver" => StatusCode::FORBIDDEN,
-        "not_found" | "unknown_route" | "unknown_approval" => StatusCode::NOT_FOUND,
+        "not_found" | "unknown_route" | "unknown_approval" | "unknown_config" => {
+            StatusCode::NOT_FOUND
+        }
         "method_not_allowed" => StatusCode::METHOD_NOT_ALLOWED,
-        "staging_limit" | "admission_in_progress" => StatusCode::CONFLICT,
-        "unresolved_ref" | "request_id_reused" => StatusCode::UNPROCESSABLE_ENTITY,
+        "staging_limit" | "admission_in_progress" | "stale_config" | "no_config" => {
+            StatusCode::CONFLICT
+        }
+        "unresolved_ref" | "request_id_reused" | "config_problems" => {
+            StatusCode::UNPROCESSABLE_ENTITY
+        }
         "github" => StatusCode::BAD_GATEWAY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -97,7 +108,7 @@ struct Rest {
 
 impl Rest {
     fn base(&self) -> &str {
-        &self.ops.config.public_url
+        &self.ops.settings.public_url
     }
 }
 
@@ -110,6 +121,8 @@ pub(crate) fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
         .route("/stagings/{name}/wait", get(wait))
         .route("/stagings/{name}/logs", get(logs))
         .route("/approvals/{id}", axum::routing::post(approve))
+        .route("/config", get(configs))
+        .route("/config/{id}", axum::routing::post(approve_config))
         .fallback(unknown_route)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(Rest { ops })
@@ -308,6 +321,25 @@ async fn approve(
     };
     let Path(id) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
     Ok(Json(rest.ops.approve(&actor, &id).await?))
+}
+
+/// The current and the pending config, for any authenticated caller.
+async fn configs(State(rest): State<Rest>) -> Answer<Configs> {
+    Ok(Json(rest.ops.configs()?))
+}
+
+/// Approves the pending config `id` as the account of the request; its
+/// body, if any, is ignored.
+async fn approve_config(
+    State(rest): State<Rest>,
+    account: Option<Extension<Account>>,
+    path: Result<Path<String>, PathRejection>,
+) -> Answer<CurrentConfig> {
+    let Some(Extension(Account(actor))) = account else {
+        return Err(refusal("internal", "the request has no account"));
+    };
+    let Path(id) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
+    Ok(Json(rest.ops.approve_config(&actor, &id).await?))
 }
 
 #[cfg(test)]

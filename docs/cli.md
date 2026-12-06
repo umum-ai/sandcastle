@@ -19,6 +19,8 @@ authorization, answer and refusals:
 | `logs <name> [--seq N]` | `GET /v1/stagings/{name}/logs` | `{name, seq, events}`, with the links to full output |
 | `list` | `GET /v1/stagings` | the live stagings |
 | `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted |
+| `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none) |
+| `approve-config <id>` | `POST /v1/config/{id}` | the config made current, `{id, commit}` (approvers only) |
 
 - `--request-id` is sent as `Idempotency-Key`: the same command sent again
   answers the first answer and admits nothing. `wait` and `logs` without
@@ -91,18 +93,19 @@ Each command on the stand:
 
 `sandcastle validate --config <file> --checkout <owner>/<repo>=<dir> …`
 checks a config and the code a create would trust, with no instance, token,
-network or Store. `--config` is a file in the form `serve` reads (PRD §12).
+network or Store. `--config` is the config file, the control repository's
+(PRD §12; not the instance settings).
 `--checkout` is repeated: a local checkout of the stack's repository, and of
 each repository of a service that has a `module`; no other is asked for
 (one given for another repository is not read).
 
-It checks, as `serve` and a create's step `trust` would
+It checks, as a config's approval and a create's step `trust` would
 ([trust](trust.md#checking-offline-sandcastle-validate)):
 
 - the config: that it parses (when it does not, that is the only problem,
   as nothing else can be checked), each check `Config::from_yaml` makes
   (the stack's and every service's repository listed in `repos`, an asset
-  build's target), and what `serve` needs at its start (`cloud.local`);
+  build's target);
 - the trust rules, with the code a create runs at `trust`, on the stack's
   entry directory with its closure and on each service's module directory
   with its closure; a remote module's source is checked (its form, host,
@@ -142,7 +145,7 @@ Output: on a clean input, standard output says what was checked and `no
 problems`, exit 0:
 
 ```text
-checked the config config.yaml
+checked the config sandcastle.yaml
 checked the stack demo/infra, directory stack: its closure and the stack contract
 checked the service web's module demo/web, directory deploy: its closure
 no problems

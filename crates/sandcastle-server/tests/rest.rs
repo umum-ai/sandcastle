@@ -598,6 +598,42 @@ async fn an_approval_is_the_approvers_and_only_of_an_id_a_staging_waits_on() {
     assert_eq!(h.store.dump(), before);
 }
 
+/// The configs' views and approval behind the bearer check: `GET
+/// /v1/config` answers `{current, pending}` to any authenticated caller;
+/// `POST /v1/config/{id}` refuses an account that is no approver with
+/// `not_approver` (403) whatever the id, and an approver's id that was
+/// never pending with `unknown_config` (404), each changing nothing. (MCP
+/// lists its six tools alone: surface.rs.)
+#[tokio::test]
+async fn the_configs_are_seen_by_any_caller_and_approved_by_approvers_alone() {
+    let h = Harness::new();
+    let before = h.store.dump();
+    let approver = token_for(KEY, APPROVER, BASE, 4_000_000_000);
+    for token in [&*TOKEN, &approver] {
+        let reply = send_as(&h.router, Some(token), "GET", "/v1/config", &[], "").await;
+        assert_eq!(ok(reply), json!({"current": null, "pending": null}));
+    }
+    let path = "/v1/config/0123456789abcdef";
+    let message = rest(&h, "POST", path, "").await.error(403, "not_approver");
+    assert!(
+        message.contains("demo-agent is not an approver"),
+        "{message}"
+    );
+    let reply = send_as(&h.router, Some(&approver), "POST", path, &[], "").await;
+    let message = reply.error(404, "unknown_config");
+    assert!(message.contains("0123456789abcdef"), "{message}");
+    for (method, path) in [("GET", "/v1/config"), ("POST", path)] {
+        unauthorized(
+            &send_as(&h.router, None, method, path, &[], "").await,
+            method,
+        );
+    }
+    rest(&h, "GET", path, "")
+        .await
+        .error(405, "method_not_allowed");
+    assert_eq!(h.store.dump(), before);
+}
+
 #[tokio::test]
 async fn without_a_valid_token_every_v1_path_but_health_gets_the_challenge() {
     let h = Harness::new();

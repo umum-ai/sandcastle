@@ -31,6 +31,11 @@ pub trait GitHub: Send + Sync {
     async fn resolve(&self, repo: &str, reference: &str) -> Result<Option<String>>;
     /// Writes the tree of `repo` at `sha` into the empty directory `dest`.
     async fn fetch(&self, repo: &str, sha: &str, dest: &std::path::Path) -> Result<()>;
+    /// The bytes of the file `path` (relative to the root, `/`-separated)
+    /// of `repo` at the commit `sha`; `None` when no such file is there
+    /// (GitHub's contents API, raw). It reads the control repository's
+    /// config ([`crate::config::head`]).
+    async fn file(&self, repo: &str, sha: &str, path: &str) -> Result<Option<Vec<u8>>>;
     /// The login of the account the GitHub token `token` names (`GET
     /// /user`); `None` when GitHub refuses the token. The token goes only
     /// into the request to GitHub: never into an error or a log.

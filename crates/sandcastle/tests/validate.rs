@@ -1,7 +1,7 @@
 //! `sandcastle validate` (docs/cli.md) in the test's process, through the
 //! CLI's own parse (`cli::run`), offline: no GitHub double is given to it,
 //! no process of the product is started. Its inputs are the stand's config
-//! (as `stack_config` writes it) or a copy of it changed, and checkouts of
+//! (as `stack_control` writes it) or a copy of it changed, and checkouts of
 //! the fake GitHub's trees or of copies of them changed. Where a refusal is
 //! a create's, its text is compared with the message a create of the same
 //! content gets at `trust` on the real handler (the stand's harness).
@@ -347,8 +347,7 @@ async fn reads_stay_inside_the_checkout() {
 
 /// The config: one that does not parse is the one problem; the stack's or
 /// a service's repository outside `repos` is refused with the text
-/// `Config::from_yaml` refuses with; no `cloud.local` fails the check
-/// `serve` makes at its start.
+/// `Config::from_yaml` refuses with, the stand's broken config among them.
 #[tokio::test]
 async fn config_problems_name_the_file_and_the_repository() {
     let dir = tempfile::tempdir().unwrap();
@@ -368,20 +367,12 @@ async fn config_problems_name_the_file_and_the_repository() {
         assert_eq!(problem, format!("{}: {refusal}", config.display()));
     }
 
-    let config = config_file(dir.path(), |y| {
-        let local = y
-            .lines()
-            .find(|l| l.starts_with("  local: "))
-            .unwrap()
-            .to_owned();
-        replaced(&y, &format!("{local}\n"), "")
-    });
-    let text = std::fs::read_to_string(&config).unwrap();
-    let refusal = Config::from_yaml(&text).unwrap().local().unwrap_err();
+    // the stand's broken config, the control repository's missing-repo
+    let config = config_file(dir.path(), |_| stand::variant("missing-repo"));
     let problem = validate_stand(&config, "main", "main").await.problem();
-    assert_eq!(problem, format!("{}: {refusal:#}", config.display()));
+    let expected = "repos does not list demo/site (the service site's): ";
     assert!(
-        problem.ends_with("the config has no cloud.local"),
+        problem.starts_with(&format!("{}: {expected}", config.display())),
         "{problem}"
     );
 

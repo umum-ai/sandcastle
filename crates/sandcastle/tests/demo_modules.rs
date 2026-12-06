@@ -1,5 +1,5 @@
 //! The demo's service module, read as a create's trust check reads it (no
-//! tofu): the services of the config `stack_config` writes that have a
+//! tofu): the services of the config `stack_control` writes that have a
 //! `module`, at each ref of their repository and of the stack's.
 
 mod stand;

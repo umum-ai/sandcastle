@@ -8,7 +8,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use sandcastle_core::{
     clock::SystemClock,
-    config::Config,
+    config::{Config, Settings, head},
     faults::Faults,
     ops::{APPROVERS, Converge, Ops, approvers},
     process::Launcher,
@@ -41,33 +41,36 @@ enum Command {
     Client(sandcastle::cli::Command),
     /// Serve `/v1/health`, REST under `/v1`, the MCP server at `/mcp`, the
     /// token endpoint at `/oauth/token` and the browser flow at `/authorize`,
-    /// reached at the config's `public_url` (the GitHub App's client secret
+    /// reached at the settings' `public_url`, on the config of the control
+    /// repository's head, read at its start (the GitHub App's client secret
     /// and the optional link password are read from the data directory's
     /// secret area; the approvers from SANDCASTLE_APPROVERS, GitHub logins
     /// separated by commas or spaces); resume the commands
     /// received and not admitted at its start, and again with the expiry
     /// check every `limits.expiry_interval`.
     Serve {
-        /// The instance config file (PRD §12).
+        /// The instance settings file; the config is the control
+        /// repository's file they name (PRD §12).
         #[arg(long)]
-        config: PathBuf,
+        settings: PathBuf,
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: SocketAddr,
     },
-    /// Run one reconciler pass against the instance config and exit: resume
+    /// Run one reconciler pass against the instance settings and the config
+    /// of the control repository's head, and exit: resume
     /// the commands received and not admitted, start an execution for every
     /// staging whose latest seq converges without a live one, queue the
     /// expired ones' destroy, sweep what has been unreferenced for more than
     /// twice `limits.ttl`. The executions it starts outlive it.
     Reconcile {
         #[arg(long)]
-        config: PathBuf,
+        settings: PathBuf,
     },
     /// Run one staging's execution: build, apply, migrate, probe (started by
     /// `serve`).
     Converge {
         #[arg(long)]
-        config: PathBuf,
+        settings: PathBuf,
         #[arg(long)]
         name: String,
         #[arg(long)]
@@ -82,8 +85,9 @@ enum Command {
     /// client id and the file of its client secret (read at the start).
     #[command(hide = true)]
     FakeGithub {
-        #[arg(long)]
-        repos: PathBuf,
+        /// A directory of repositories; repeated, each holds others.
+        #[arg(long, required = true)]
+        repos: Vec<PathBuf>,
         #[arg(long)]
         listen: SocketAddr,
         #[arg(long, requires = "client_secret_file")]
@@ -99,6 +103,7 @@ enum Command {
 
 /// The parts of the local adapter `serve` and `converge` share.
 struct Local {
+    settings: Arc<Settings>,
     config: Arc<Config>,
     data: PathBuf,
     store: Arc<dyn Store>,
@@ -107,29 +112,41 @@ struct Local {
 }
 
 impl Local {
-    fn load(path: &Path) -> anyhow::Result<Self> {
+    /// The instance settings of `path`, and the config of the control
+    /// repository they name, read at the head of its default branch.
+    ///
+    /// shortcut: the seam's stub, running on the head as it is at the
+    /// start; the config's approval runs on `config/current` instead.
+    async fn load(path: &Path) -> anyhow::Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         // refused, naming the file, before anything of the data directory is opened
-        let named = || format!("the config {}", path.display());
+        let named = || format!("the instance settings {}", path.display());
+        let settings = Settings::from_yaml(&text).with_context(named)?;
+        let data = PathBuf::from(&settings.local().with_context(named)?.data);
+        let github: Arc<dyn GitHub> = Arc::new(HttpGitHub::new(&settings.github.url));
+        let control = &settings.control;
+        let named = || format!("the config {} of {}", control.path, control.repo);
+        let head = head(&*github, control).await.with_context(named)?;
+        let text = String::from_utf8(head.bytes).with_context(named)?;
         let config = Config::from_yaml(&text).with_context(named)?;
-        let data = PathBuf::from(&config.local().with_context(named)?.data);
         Ok(Self {
             store: Arc::new(FsStore::open(&data.join("store"))?),
-            github: Arc::new(HttpGitHub::new(&config.github.url)),
+            github,
             launcher: Arc::new(SystemLauncher),
+            settings: Arc::new(settings),
             config: Arc::new(config),
             data,
         })
     }
 
     /// The Ops of `serve` and `sandcastle reconcile`: executions are this
-    /// binary's `converge` on the same config.
-    fn ops(self, config: PathBuf) -> anyhow::Result<Ops> {
+    /// binary's `converge` on the same settings.
+    fn ops(self, settings: PathBuf) -> anyhow::Result<Ops> {
         let executor = LocalExecutor {
             launcher: self.launcher.clone(),
             exe: std::env::current_exe().context("the path of this binary")?,
-            config,
+            settings,
             logs: self.data.join("logs"),
         };
         let images = DockerImages {
@@ -145,6 +162,7 @@ impl Local {
             instance: self.instance(),
         };
         Ok(Ops::new(
+            self.settings,
             self.config,
             self.store,
             self.github,
@@ -158,10 +176,10 @@ impl Local {
     }
 
     /// The local `Registry`, with the gate of `cloud.local.registry_container`
-    /// when the config names one.
+    /// when the settings name one.
     fn oci_registry(&self) -> OciRegistry {
         let mut registry = OciRegistry::new(self.registry(), &self.instance());
-        let local = self.config.cloud.local.as_ref();
+        let local = self.settings.cloud.local.as_ref();
         registry.gate = local
             .and_then(|l| l.registry_container.clone())
             .map(|container| RegistryGate {
@@ -174,14 +192,14 @@ impl Local {
         registry
     }
 
-    /// `cloud.local.registry`, if the config names one.
+    /// `cloud.local.registry`, if the settings name one.
     fn registry(&self) -> Option<String> {
-        let local = self.config.cloud.local.as_ref();
+        let local = self.settings.cloud.local.as_ref();
         local.and_then(|l| l.registry.clone())
     }
 
     fn instance(&self) -> String {
-        self.config
+        self.settings
             .cloud
             .local
             .as_ref()
@@ -197,13 +215,13 @@ async fn main() -> anyhow::Result<()> {
             let code = sandcastle::cli::execute(command, sandcastle::cli::Context::process()).await;
             std::process::exit(code);
         }
-        Command::Serve { config, listen } => {
-            let config = std::path::absolute(&config)?;
-            let mut local = Local::load(&config)?;
+        Command::Serve { settings, listen } => {
+            let settings = std::path::absolute(&settings)?;
+            let mut local = Local::load(&settings).await?;
             let key = signing_key(&local.data)?;
             // Read once here; an unreadable, shared or empty file stops the start.
             let link_password = secret(&local.data, LINK_PASSWORD)?;
-            let github = &local.config.github;
+            let github = &local.settings.github;
             if let (Some(client_id), Some(app_secret)) =
                 (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
             {
@@ -216,7 +234,7 @@ async fn main() -> anyhow::Result<()> {
                 Err(std::env::VarError::NotPresent) => Vec::new(),
                 v => approvers(&v.with_context(|| format!("reading {APPROVERS}"))?),
             };
-            let ops = local.ops(config)?.with_documents(documents);
+            let ops = local.ops(settings)?.with_documents(documents);
             let ops = Arc::new(ops.with_approvers(approvers));
             tokio::spawn({
                 let ops = ops.clone();
@@ -227,9 +245,9 @@ async fn main() -> anyhow::Result<()> {
                 listen,
             )
         }
-        Command::Reconcile { config } => {
-            let config = std::path::absolute(&config)?;
-            let ops = Local::load(&config)?.ops(config)?;
+        Command::Reconcile { settings } => {
+            let settings = std::path::absolute(&settings)?;
+            let ops = Local::load(&settings).await?.ops(settings)?;
             // A reclamation's lines are printed as they happen.
             let ops = ops.saying(Arc::new(|line| println!("{line}")));
             for line in sandcastle_server::reconcile(&ops).await {
@@ -238,17 +256,17 @@ async fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Command::Converge {
-            config,
+            settings,
             name,
             seq,
             launch: _,
         } => {
-            let config = std::path::absolute(&config)?;
-            let local = Local::load(&config)?;
+            let settings = std::path::absolute(&settings)?;
+            let local = Local::load(&settings).await?;
             let executor = LocalExecutor {
                 launcher: local.launcher.clone(),
                 exe: std::env::current_exe().context("the path of this binary")?,
-                config: config.clone(),
+                settings: settings.clone(),
                 logs: local.data.join("logs"),
             };
             let instance = local.instance();
@@ -284,6 +302,7 @@ async fn main() -> anyhow::Result<()> {
                     state_dir: local.data.join("state"),
                 }),
                 faults: Faults::default(),
+                settings: local.settings,
                 config: local.config,
                 store: local.store,
                 github: local.github,
@@ -300,7 +319,12 @@ async fn main() -> anyhow::Result<()> {
             default_branches,
         } => {
             use sandcastle_local::fake_github::{App, Repos, router_with_app};
-            let mut repos = Repos::load(&repos)?;
+            let mut dirs = repos.iter();
+            let first = dirs.next().context("a directory of repositories")?;
+            let mut repos = Repos::load(first)?;
+            for dir in dirs {
+                repos = repos.with(Repos::load(dir)?)?;
+            }
             if let Some(file) = default_branches {
                 repos = repos.with_default_branches(file);
             }

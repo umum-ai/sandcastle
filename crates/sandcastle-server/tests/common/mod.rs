@@ -22,7 +22,7 @@ use http_body_util::BodyExt;
 use sandcastle_core::{
     clock::{Clock, ManualClock},
     closure::{self, Closure},
-    config::{Config, Output},
+    config::{Config, Output, Settings},
     faults::Faults,
     ops::{Converge, Ops},
     process::ToolFailed,
@@ -76,13 +76,7 @@ pub const GITHUB_USERS: [(&str, &str); 3] = [
 /// expiry check every 30s and a limit of 3 live stagings, as on the stand.
 pub const CONFIG: &str = r#"
 version: 1
-cloud: {adapter: local, local: {instance: {instance}, data: /nonexistent}}
-public_url: "http://sandcastle.test:8080/"
 allow: [demo-agent, second-agent]
-github: {url: "http://127.0.0.1:1"}
-clients:
-  - {id: demo-client, name: "Demo <client> & co", redirect_uris: ["http://client.test/callback?app=1", "http://client.test/other"]}
-  - {id: other-client, name: Other client, redirect_uris: ["http://client.test/callback?app=1"]}
 env: {TF_VAR_instance: {instance}, TF_VAR_host: localhost}
 repos: [demo/infra, demo/hello, demo/web, demo/site]
 stack: {repo: demo/infra, path: stack}
@@ -91,6 +85,24 @@ services:
   web: {repo: demo/web, build: {dockerfile: Dockerfile}}
 limits: {ttl: 2m, expiry_interval: 30s, stagings: 3}
 "#;
+
+/// The instance settings of instance `{instance}`: reached at [`BASE`], two
+/// pre-registered clients, the control repository [`CONTROL_REPO`] whose
+/// file [`CONTROL_PATH`] the GitHub double serves the config as.
+pub const SETTINGS: &str = r#"
+version: 1
+cloud: {adapter: local, local: {instance: {instance}, data: /nonexistent}}
+public_url: "http://sandcastle.test:8080/"
+github: {url: "http://127.0.0.1:1"}
+clients:
+  - {id: demo-client, name: "Demo <client> & co", redirect_uris: ["http://client.test/callback?app=1", "http://client.test/other"]}
+  - {id: other-client, name: Other client, redirect_uris: ["http://client.test/callback?app=1"]}
+control: {repo: demo/control, path: sandcastle.yaml}
+"#;
+
+/// The control repository of [`SETTINGS`] and the path of its config file.
+pub const CONTROL_REPO: &str = "demo/control";
+pub const CONTROL_PATH: &str = "sandcastle.yaml";
 
 /// [`CONFIG`] with a third service, `site`, built into an asset bundle from
 /// the stage `assets` with the build args `args` (a YAML map).
@@ -442,18 +454,25 @@ fn record_trust(store: &dyn Store, role: &str, digest: &str, component: Componen
     trust::record(store, digest, &trust).unwrap();
 }
 
-/// Writes the trust record of the config's stack content at `sha`.
-pub fn trust_stack(store: &dyn Store, github: &FakeGitHub, config: &Config, sha: &str) {
+/// Writes the trust record of the config's stack content at `sha`, linked
+/// at the settings' GitHub.
+pub fn trust_stack(
+    store: &dyn Store,
+    github: &FakeGitHub,
+    settings: &Settings,
+    config: &Config,
+    sha: &str,
+) {
     let closure = stack_closure(github, config, sha);
     let stack = &config.stack;
     let component = Component::at(
-        &config.github,
+        &settings.github,
         &stack.repo,
         sha,
         &stack.path,
         &closure.directories,
     )
-    .with_remotes(&config.github, &closure.remotes);
+    .with_remotes(&settings.github, &closure.remotes);
     record_trust(
         store,
         trust::STACK,
@@ -466,6 +485,7 @@ pub fn trust_stack(store: &dyn Store, github: &FakeGitHub, config: &Config, sha:
 pub fn trust_service(
     store: &dyn Store,
     github: &FakeGitHub,
+    settings: &Settings,
     config: &Config,
     svc: &str,
     sha: &str,
@@ -473,13 +493,13 @@ pub fn trust_service(
     let closure = service_closure(github, config, svc, sha);
     let repo = &config.services[svc].repo;
     let component = Component::at(
-        &config.github,
+        &settings.github,
         repo,
         sha,
         &closure.entry,
         &closure.directories,
     )
-    .with_remotes(&config.github, &closure.remotes);
+    .with_remotes(&settings.github, &closure.remotes);
     record_trust(
         store,
         trust::SERVICE,
@@ -548,6 +568,17 @@ impl GitHub for FakeGitHub {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode))?;
         }
         Ok(())
+    }
+
+    /// The file `path` of the tree at a SHA; `None` when it has none.
+    async fn file(&self, _repo: &str, sha: &str, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        *self.calls.lock().unwrap() += 1;
+        if let Some(message) = self.down.lock().unwrap().clone() {
+            anyhow::bail!(message);
+        }
+        let trees = self.trees.lock().unwrap();
+        let tree = trees.get(sha).ok_or_else(|| anyhow::anyhow!("404 {sha}"))?;
+        Ok(tree.get(path).map(|(text, _)| text.clone().into_bytes()))
     }
 
     /// The account of a known token; GitHub refuses any other (401).
@@ -2648,6 +2679,10 @@ pub struct Harness {
     pub images: Arc<FakeImages>,
     pub targets: Arc<FakeTargets>,
     pub documents: Arc<FakeDocuments>,
+    /// The instance settings `serve` starts from.
+    pub settings: Arc<Settings>,
+    /// The config `serve` runs on: the file of the control repository the
+    /// GitHub double serves at the head of its default branch.
     pub config: Arc<Config>,
     /// The config the executions run with: `config` unless the test
     /// [`Harness::reconfigure`]s them.
@@ -2659,6 +2694,21 @@ pub struct Harness {
     pub router: Router,
     /// The data directory: `work/` and `state/`.
     pub data: tempfile::TempDir,
+}
+
+/// The config `text` committed as the file of the control repository of
+/// `settings` at the head of its default branch, which the GitHub double then
+/// serves, and parsed as `serve` reads it at its start (the commit is named
+/// by the file's id).
+pub fn serve_config(github: &FakeGitHub, settings: &Settings, text: &str) -> Arc<Config> {
+    let control = &settings.control;
+    let commit = sha(&format!(
+        "control-{}",
+        sandcastle_core::config::config_id(text.as_bytes())
+    ));
+    let tree = Tree::from([(control.path.clone(), (text.to_owned(), false))]);
+    github.set_commit(&control.repo, "main", &commit, tree);
+    Arc::new(Config::from_yaml(text).unwrap())
 }
 
 /// A writer of lines into `said`.
@@ -2682,6 +2732,19 @@ impl Harness {
 
     /// The same with the config `config` (`{instance}` replaced).
     pub fn with_config(instance: &str, docker: Arc<FakeDocker>, config: &str) -> Self {
+        Self::with_sources(instance, docker, SETTINGS, config)
+    }
+
+    /// The same with the instance settings `settings` and the config
+    /// `config` (`{instance}` replaced in both): the config is the file of
+    /// the settings' control repository at its default branch, which the
+    /// GitHub double serves, read as `serve` reads it at its start.
+    pub fn with_sources(
+        instance: &str,
+        docker: Arc<FakeDocker>,
+        settings: &str,
+        config: &str,
+    ) -> Self {
         let clock = Arc::new(ManualClock::new(Duration::from_secs(1_800_000_000)));
         let gates = Arc::new(Gates::default());
         let github = Arc::new(FakeGitHub {
@@ -2709,12 +2772,13 @@ impl Harness {
         for branch in ["main", "second", "broken"] {
             github.set_site(branch, &sha(&format!("site-{branch}")));
         }
-        let config = Config::from_yaml(&config.replace("{instance}", instance)).unwrap();
-        let config = Arc::new(config);
+        let settings = Settings::from_yaml(&settings.replace("{instance}", instance)).unwrap();
+        let settings = Arc::new(settings);
+        let config = serve_config(&github, &settings, &config.replace("{instance}", instance));
         let store = Arc::new(GatedStore::default());
         // The demo stack is trusted, as if approved once; the trust tests use
         // other stack content.
-        trust_stack(&*store, &github, &config, &sha("infra-main"));
+        trust_stack(&*store, &github, &settings, &config, &sha("infra-main"));
         let executor = Arc::new(FakeExecutor::default());
         let faults = Faults::new();
         let images = Arc::new(FakeImages {
@@ -2743,6 +2807,7 @@ impl Harness {
             ids: Default::default(),
         });
         let ops = Ops::new(
+            settings.clone(),
             config.clone(),
             store.clone(),
             github.clone(),
@@ -2811,6 +2876,7 @@ impl Harness {
             github,
             executor,
             converge_config: Mutex::new(config.clone()),
+            settings,
             config,
             faults,
             said,
@@ -2821,20 +2887,27 @@ impl Harness {
     /// Trusts the stack content of the commit `sha` of `demo/infra`, as an
     /// approval of it would.
     pub fn trust_stack(&self, sha: &str) {
-        trust_stack(&*self.store, &self.github, &self.config, sha);
+        trust_stack(
+            &*self.store,
+            &self.github,
+            &self.settings,
+            &self.config,
+            sha,
+        );
     }
 
     /// Trusts the module of the service `svc` at its commit `sha`, as an
     /// approval of it would.
     pub fn trust_service(&self, svc: &str, sha: &str) {
-        trust_service(&*self.store, &self.github, &self.config, svc, sha);
+        let (settings, config) = (&self.settings, &self.config);
+        trust_service(&*self.store, &self.github, settings, config, svc, sha);
     }
 
     /// The executions started from now on run with the config `config`
     /// (`{instance}` replaced); admission keeps the harness's.
     pub fn reconfigure(&self, config: &str) {
-        let config = Config::from_yaml(&config.replace("{instance}", &self.instance)).unwrap();
-        *self.converge_config.lock().unwrap() = Arc::new(config);
+        let config = config.replace("{instance}", &self.instance);
+        *self.converge_config.lock().unwrap() = serve_config(&self.github, &self.settings, &config);
     }
 
     pub fn work(&self) -> PathBuf {
@@ -2845,6 +2918,7 @@ impl Harness {
     /// process.
     pub fn converge_as(&self, id: &str) -> Converge {
         Converge {
+            settings: self.settings.clone(),
             config: self.converge_config.lock().unwrap().clone(),
             store: self.store.clone(),
             github: self.github.clone(),
@@ -2948,12 +3022,25 @@ impl Harness {
     }
 
     /// The router of a `serve` on the same Store, GitHub, Executor and clock
-    /// with the config `config` (`{instance}` replaced) and the key `key`;
-    /// its lines go to `said` too.
+    /// with the harness's settings, the config `config` (`{instance}`
+    /// replaced) and the key `key`; its lines go to `said` too.
     pub fn router_with(&self, config: &str, key: &[u8]) -> Router {
-        let config = Config::from_yaml(&config.replace("{instance}", &self.instance)).unwrap();
+        self.router_from(&self.settings, config, key)
+    }
+
+    /// The same with the instance settings `settings` (`{instance}`
+    /// replaced) too.
+    pub fn settings_with(&self, settings: &str, key: &[u8]) -> Router {
+        let settings = settings.replace("{instance}", &self.instance);
+        let settings = Settings::from_yaml(&settings).unwrap();
+        self.router_from(&settings, CONFIG, key)
+    }
+
+    fn router_from(&self, settings: &Settings, config: &str, key: &[u8]) -> Router {
+        let config = config.replace("{instance}", &self.instance);
         let ops = Ops::new(
-            Arc::new(config),
+            Arc::new(settings.clone()),
+            serve_config(&self.github, settings, &config),
             self.store.clone(),
             self.github.clone(),
             self.executor.clone(),
@@ -2974,6 +3061,7 @@ impl Harness {
     /// Executor and clock, with the same fault-injection points.
     pub fn new_ops(&self) -> Ops {
         let ops = Ops::new(
+            self.settings.clone(),
             self.config.clone(),
             self.store.clone(),
             self.github.clone(),

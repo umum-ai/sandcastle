@@ -1,5 +1,5 @@
-//! `sandcastle validate` (PRD §6.4, `docs/cli.md`): a config file in the form
-//! `serve` reads and local checkouts of the repositories whose code a create
+//! `sandcastle validate` (PRD §6.4, `docs/cli.md`): a config file, the
+//! control repository's, and local checkouts of the repositories whose code a create
 //! reads at its step `trust` (the stack's, and each service's that has a
 //! `module`), checked with no instance, token, network or Store. Every
 //! problem is reported, in this order:
@@ -71,9 +71,6 @@ async fn problems(path: &Path, checkouts: &[String]) -> (Vec<String>, Vec<String
         Err(e) => return (vec![format!("{file}: {e}")], vec![]),
     };
     let mut problems: Vec<_> = found.iter().map(|p| format!("{file}: {p}")).collect();
-    if let Err(e) = config.local() {
-        problems.push(format!("{file}: {e:#}"));
-    }
     let mut dirs = BTreeMap::new();
     for given in checkouts {
         match given.split_once('=') {

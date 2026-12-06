@@ -76,7 +76,7 @@ fn the_cleanup_of_one_id_selects_none_of_another() {
     assert!(matches("a", &bin("a")));
     for other in ["a-2", "b", "aa"] {
         assert!(
-            !matches("a", &format!("{} serve --config x", bin(other))),
+            !matches("a", &format!("{} serve --settings x", bin(other))),
             "{other}"
         );
     }
@@ -85,13 +85,27 @@ fn the_cleanup_of_one_id_selects_none_of_another() {
     assert_ne!(derived(Some("a"))[1], derived(Some("a-2"))[1]);
 }
 
-/// The config `stack_config` writes, parsed as `serve` parses it.
+/// The config `stack_control` writes, parsed as `serve` parses it.
 fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
+    let text = lib_out("stack_control host", env);
+    sandcastle_core::config::Config::from_yaml(&text).unwrap()
+}
+
+/// The instance settings `stack_settings` writes, parsed as `serve` parses
+/// them.
+fn settings() -> sandcastle_core::config::Settings {
+    let text = lib_out("stack_settings 4242 http://gh reg:5000", &[]);
+    sandcastle_core::config::Settings::from_yaml(&text).unwrap()
+}
+
+/// The output of `script` after `stack-lib.sh` for the instance `epic-a`,
+/// with the default limits but those `env` sets; it holds no token.
+fn lib_out(script: &str, env: &[(&str, &str)]) -> String {
     let mut bash = Command::new("bash");
     bash.arg("-c")
-        .arg(
-            "source scripts/stack-lib.sh; check_limits && stack_config 4242 http://gh host reg:5000",
-        )
+        .arg(format!(
+            "source scripts/stack-lib.sh; check_limits && {script}"
+        ))
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", "/state")
         .env("EPIC_ID", "epic-a")
@@ -107,7 +121,7 @@ fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
     );
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(!text.contains("tokens"), "{text}");
-    sandcastle_core::config::Config::from_yaml(&text).unwrap()
+    text
 }
 
 #[test]
@@ -125,9 +139,17 @@ fn the_config_gives_web_its_module_directory() {
 fn the_config_holds_the_three_services_and_the_limits() {
     use std::time::Duration;
     let c = config(&[]);
+    let settings = settings();
     // serve's URL is the tokens' issuer and audience; demo-agent and the
     // approver are allowed (the approvers are in serve's environment)
-    assert_eq!(c.public_url, "http://127.0.0.1:4242");
+    assert_eq!(settings.public_url, "http://127.0.0.1:4242");
+    assert_eq!(
+        (
+            settings.control.repo.as_str(),
+            settings.control.path.as_str()
+        ),
+        ("demo/control", "sandcastle.yaml")
+    );
     assert_eq!(c.allow, ["demo-agent", "demo-approver"]);
     assert_eq!(
         c.services.keys().collect::<Vec<_>>(),
@@ -148,7 +170,7 @@ fn the_config_holds_the_three_services_and_the_limits() {
     assert_eq!(site.output, sandcastle_core::config::Output::Assets);
     assert_eq!(site.target.as_deref(), Some("assets"));
     assert_eq!(site.args_for("demo-1")["STAGING"], "demo-1");
-    let local = c.cloud.local.unwrap();
+    let local = settings.cloud.local.unwrap();
     assert_eq!(local.instance, "epic-a");
     assert_eq!(local.registry.as_deref(), Some("reg:5000"));
     assert_eq!(
@@ -217,7 +239,7 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
         }
     }
 
-    let config = in_entry("stack_config 8080 http://gh host reg:5000");
+    let config = in_entry("stack_control host");
     let c = sandcastle_core::config::Config::from_yaml(&config).unwrap();
     assert_eq!(c.limits.ttl, std::time::Duration::from_secs(120));
     assert_eq!(c.limits.expiry_interval, std::time::Duration::from_secs(30));
@@ -265,7 +287,7 @@ fn stack_up_prints_the_limits_in_effect() {
 
 /// SANDCASTLE_RECONCILE, copied as printed, or run as a path or with `eval`
 /// once the printed values are evaluated, runs the stand's own binary with its
-/// config.yaml and serve's tool environment: the PATH stack-up had (where
+/// settings.yaml and serve's tool environment: the PATH stack-up had (where
 /// serve's executions find buildx, tofu and docker) with its relative
 /// entries made absolute, and the variables that choose Docker's daemon and
 /// configuration: a relative config directory made absolute, the named
@@ -380,8 +402,8 @@ fn stack_env_prints_the_reconcile_command_of_the_stand() {
                 dir.to_str().unwrap(),
                 "buildx found",
                 "reconcile",
-                "--config",
-                stand.join("config.yaml").to_str().unwrap(),
+                "--settings",
+                stand.join("settings.yaml").to_str().unwrap(),
             ],
             "{shell}: {line}"
         );
@@ -453,7 +475,7 @@ impl Stand {
         for sub in ["bin", "logs", "data"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
-        std::fs::write(dir.join("config.yaml"), "version: 1\n").unwrap();
+        std::fs::write(dir.join("settings.yaml"), "version: 1\n").unwrap();
         let (code, _, err) = stand.lib(&format!(
             r#"stack_scripts && stack_env {serve} {github} tok 127.0.0.1:4243 >"$STACK_DIR/stack.env""#
         ));
@@ -626,16 +648,16 @@ fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and
     );
     assert_eq!(code, 0, "{err}");
     let ran = |cmd: &str| std::fs::read_to_string(s.dir().join(format!("bin/sandcastle.{cmd}")));
-    let config = s.dir().join("config.yaml");
-    let config = config.to_str().unwrap();
+    let settings = s.dir().join("settings.yaml");
+    let settings = settings.to_str().unwrap();
     assert_eq!(
         ran("serve").unwrap().lines().collect::<Vec<_>>(),
         [
             "unix:///saved.sock",
             "demo-approver",
             "serve",
-            "--config",
-            config,
+            "--settings",
+            settings,
             "--listen",
             "127.0.0.1:4242"
         ]
@@ -646,8 +668,8 @@ fn a_restart_starts_serve_on_the_saved_port_with_the_stands_config_and_tools_and
             "unix:///saved.sock",
             "unset",
             "reconcile",
-            "--config",
-            config
+            "--settings",
+            settings
         ]
     );
     // the restart appends to serve's log: the earlier lines stay
@@ -746,6 +768,8 @@ fn the_printed_github_stop_and_start_restart_the_fake_github_on_its_address_keep
             "fake-github",
             "--repos",
             repos.to_str().unwrap(),
+            "--repos",
+            s.dir().join("control").to_str().unwrap(),
             "--client-id",
             "Iv23.sandcastle-stand",
             "--client-secret-file",
@@ -1638,18 +1662,18 @@ fn printed(s: &Stand, key: &str) -> String {
         .to_owned()
 }
 
-/// A fresh start's serve listens on the port its config.yaml names as
+/// A fresh start's serve listens on the port its settings.yaml names as
 /// public_url, the URL stack_env prints.
 #[test]
 fn the_listen_address_the_public_url_and_the_printed_instance_url_agree() {
     let s = Stand::new();
     s.bin(r#"printf '%s\n' "$@" >"$0.$1"; echo "listening on ${*: -1}"; exec sleep 60"#);
-    let (code, port, err) = s.up("serve_fresh http://127.0.0.1:1 host reg:5000");
+    let (code, port, err) = s.up("serve_fresh http://127.0.0.1:1 reg:5000");
     assert_eq!(code, 0, "{err}");
     let url = format!("http://127.0.0.1:{port}");
-    let config = std::fs::read_to_string(s.dir().join("config.yaml")).unwrap();
-    let config = sandcastle_core::config::Config::from_yaml(&config).unwrap();
-    assert_eq!(config.public_url, url);
+    let settings = std::fs::read_to_string(s.dir().join("settings.yaml")).unwrap();
+    let settings = sandcastle_core::config::Settings::from_yaml(&settings).unwrap();
+    assert_eq!(settings.public_url, url);
     let ran = std::fs::read_to_string(s.dir().join("bin/sandcastle.serve")).unwrap();
     assert!(
         ran.ends_with(&format!("--listen\n127.0.0.1:{port}\n")),
@@ -2200,12 +2224,12 @@ fn the_changed_stack_differs_from_mains_in_one_file_by_a_comment() {
     assert_eq!(code(before), code(after));
 }
 
-/// The config names the App's client id and GitHub's web base, both the fake
-/// GitHub's, and the two pre-registered clients with the demo page as their
-/// redirect URI.
+/// The settings name the App's client id and GitHub's web base, both the
+/// fake GitHub's, and the two pre-registered clients with the demo page as
+/// their redirect URI.
 #[test]
-fn the_config_names_the_app_and_the_two_demo_clients() {
-    let c = config(&[]);
+fn the_settings_name_the_app_and_the_two_demo_clients() {
+    let c = settings();
     assert_eq!(c.github.client_id.as_deref(), Some("Iv23.sandcastle-stand"));
     assert_eq!(c.github.web.as_deref(), Some("http://gh"));
     let clients: Vec<(&str, &[String])> = c
@@ -2225,7 +2249,7 @@ fn the_config_names_the_app_and_the_two_demo_clients() {
 /// The App's client secret is made once, readable only by its owner, in the
 /// secret area of serve's data directory; the fake GitHub is given its file
 /// at a fresh start (before serve), at github-start and at a restore, and the
-/// secret is in no output, not in config.yaml or stack.env, and not in
+/// secret is in no output, not in settings.yaml or stack.env, and not in
 /// serve's environment.
 #[test]
 fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
@@ -2266,14 +2290,14 @@ fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
     s.spawn("serve", "exec sleep 60");
     run(&s, "github_stop; restore");
     assert_eq!(given(), secret.repeat(3));
-    // serve, fresh: neither its config nor its environment has the secret
-    run(&s, "serve_fresh http://127.0.0.1:1 host reg:5000");
+    // serve, fresh: neither its settings nor its environment has the secret
+    run(&s, "serve_fresh http://127.0.0.1:1 reg:5000");
     let serve_env = std::fs::read_to_string(s.dir().join("bin/sandcastle.env.serve")).unwrap();
-    let config = std::fs::read_to_string(s.dir().join("config.yaml")).unwrap();
+    let config = std::fs::read_to_string(s.dir().join("settings.yaml")).unwrap();
     let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
     for (what, text) in [
         ("serve's environment", &serve_env),
-        ("config.yaml", &config),
+        ("settings.yaml", &config),
         ("stack.env", &env),
     ]
     .into_iter()
@@ -2289,8 +2313,8 @@ fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
 
 /// The header of stack-up.sh names the browser flow's printed values, the
 /// second client, the leak search's places and prefixes and the secret's
-/// file; its commands that take demo-agent out of `allow` and put it back
-/// do so on the config.yaml stack_config writes.
+/// file, and how to switch the control repository's config among the
+/// stand's and each of its variants.
 #[test]
 fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_leaks() {
     use sandcastle_local::fake_github::{CODE_PREFIX, TOKEN_PREFIX};
@@ -2316,6 +2340,10 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         "SANDCASTLE_APPROVER_LOGIN",
         "\"$SANDCASTLE_APPROVER_CLI\" approve <id>",
         "SANDCASTLE_STACK_CHANGE",
+        "\"$SANDCASTLE_CONFIG_CHANGE\" no-agent",
+        "no-approver",
+        "low-stagings",
+        "missing-repo",
         "/tree/<sha>/<path>",
         "http://127.0.0.1:1/clients/demo.json",
         "refresh/",
@@ -2334,27 +2362,107 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         let url = format!("$SANDCASTLE_GITHUB_URL{path}");
         assert!(text.contains(&url), "{url} in the header");
     }
-    let seds: Vec<&str> = header
-        .iter()
-        .filter_map(|l| l.strip_prefix("#   sed -i "))
-        .collect();
-    assert_eq!(seds.len(), 2, "{text}");
-    let dir = tempfile::tempdir().unwrap();
-    let (code, yaml) = lib(Some("a"), "stack_config 1 http://gh host reg:5000");
-    assert_eq!(code, 0);
-    std::fs::write(dir.path().join("config.yaml"), yaml).unwrap();
-    let allow = |sed: &str| {
-        let out = Command::new("bash")
-            .args(["-c", &format!("sed -i {sed}")])
-            .env("SANDCASTLE_DATA_DIR", dir.path())
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{sed}");
-        let text = std::fs::read_to_string(dir.path().join("config.yaml")).unwrap();
-        sandcastle_core::config::Config::from_yaml(&text)
-            .unwrap()
-            .allow
+    assert!(!text.contains("sed -i"), "{text}");
+}
+
+/// The stand's control repository, generated before the fake GitHub loads
+/// it, read through the fake GitHub's own router: its default branch holds
+/// the stand's config (with the stand's limits); SANDCASTLE_CONFIG_CHANGE,
+/// copied as printed, switches it to each variant, which differs from the
+/// stand's by its one file in what its name says, and back; a config it
+/// does not know is refused, changing nothing.
+#[tokio::test]
+async fn the_printed_config_change_switches_the_control_repositorys_config() {
+    use axum::{body::Body, http::Request};
+    use http_body_util::BodyExt;
+    use sandcastle_core::config::Config;
+    use sandcastle_local::fake_github::{Repos, router};
+    use tower::ServiceExt;
+
+    let s = Stand::new();
+    let script = "source scripts/stack-lib.sh && check_limits && control_repo host";
+    let (code, _, err) = s.lib(&format!("SANDCASTLE_STAGINGS=3 bash -c '{script}'"));
+    assert_eq!(code, 0, "{err}");
+    let repos = Repos::load(&s.dir().join("control")).unwrap();
+    let app = router(repos.with_default_branches(s.dir().join("default-branches")));
+    let get = |path: String| {
+        let app = app.clone();
+        async move {
+            let request = Request::get(&path).body(Body::empty()).unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            response.into_body().collect().await.unwrap().to_bytes()
+        }
     };
-    assert_eq!(allow(seds[0]), ["demo-approver"]);
-    assert_eq!(allow(seds[1]), ["demo-agent", "demo-approver"]);
+    let head = async || {
+        let repo: serde_json::Value =
+            serde_json::from_slice(&get("/repos/demo/control".into()).await).unwrap();
+        let branch = repo["default_branch"].as_str().unwrap().to_owned();
+        let path = format!("/repos/demo/control/contents/sandcastle.yaml?ref={branch}");
+        let text = String::from_utf8(get(path).await.to_vec()).unwrap();
+        let (config, problems) = Config::parse(&text).unwrap();
+        (branch, config, problems)
+    };
+    let (branch, stand, problems) = head().await;
+    assert_eq!(branch, "main");
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(stand.allow, ["demo-agent", "demo-approver"]);
+    assert_eq!(stand.limits.stagings, 3);
+    assert_eq!(stand.limits.ttl, std::time::Duration::from_secs(72 * 3600));
+
+    let command = printed(&s, "SANDCASTLE_CONFIG_CHANGE");
+    let run = |args: &str| {
+        Command::new("sh")
+            .args(["-c", &format!("{command} {args}")])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap()
+            .code()
+    };
+    for (variant, allow, stagings, missing) in [
+        ("no-agent", &["demo-approver"][..], 3, false),
+        ("no-approver", &["demo-agent"][..], 3, false),
+        (
+            "low-stagings",
+            &["demo-agent", "demo-approver"][..],
+            1,
+            false,
+        ),
+        (
+            "missing-repo",
+            &["demo-agent", "demo-approver"][..],
+            3,
+            true,
+        ),
+    ] {
+        assert_eq!(run(variant), Some(0), "{variant}");
+        let (branch, config, problems) = head().await;
+        assert_eq!(branch, variant);
+        assert_eq!(config.allow, allow, "{variant}");
+        assert_eq!(config.limits.stagings, stagings, "{variant}");
+        assert_eq!(
+            config.services.keys().collect::<Vec<_>>(),
+            ["hello", "site", "web"]
+        );
+        match missing {
+            true => {
+                assert_eq!(problems.len(), 1, "{problems:?}");
+                assert!(
+                    problems[0].starts_with("repos does not list demo/site (the service site's)"),
+                    "{problems:?}"
+                );
+            }
+            false => assert!(problems.is_empty(), "{variant}: {problems:?}"),
+        }
+    }
+    for wrong in ["nosuch", "main extra", "../main"] {
+        assert_eq!(run(wrong), Some(2), "{wrong}");
+    }
+    assert_eq!(head().await.0, "missing-repo");
+    assert_eq!(run(""), Some(0));
+    let (branch, config, _) = head().await;
+    assert_eq!(branch, "main");
+    assert_eq!(config.allow, stand.allow);
 }

@@ -128,6 +128,33 @@ impl GitHub for HttpGitHub {
         unpack(&bytes, dest).with_context(|| format!("unpacking {repo}@{sha}"))
     }
 
+    async fn file(&self, repo: &str, sha: &str, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        // `contents/{path}?ref={sha}`, raw: the file's bytes; 404 when it
+        // is not there
+        let mut url = reqwest::Url::parse(&self.base)?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
+            .pop_if_empty()
+            .push("repos")
+            .extend(repo.splitn(2, '/'))
+            .push("contents")
+            .extend(path.split('/').filter(|s| !s.is_empty()));
+        url.query_pairs_mut().append_pair("ref", sha);
+        let response = self
+            .client
+            .get(url.clone())
+            .header("accept", "application/vnd.github.raw+json")
+            .header("user-agent", "sandcastle")
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(None),
+            status if status.is_success() => Ok(Some(response.bytes().await?.to_vec())),
+            status => bail!("GET {url}: {status}"),
+        }
+    }
+
     async fn user(&self, token: &str) -> anyhow::Result<Option<String>> {
         let url = format!("{}/user", self.base);
         // The errors name the URL and the status, never the token or GitHub's body.

@@ -19,7 +19,7 @@ use std::{
 };
 
 use axum::Router;
-use common::{CONFIG, Harness, KEY, browser::Browser, query_of};
+use common::{CONFIG, Harness, KEY, SETTINGS, browser::Browser, query_of};
 use sandcastle::cli::{Context, TOKEN_DIR, run};
 use serde_json::{Value, json};
 
@@ -116,7 +116,7 @@ fn http() -> reqwest::Client {
 
 /// An instance of the harness served at `url` (its config's `public_url`).
 fn instance(h: &Harness, url: &str, key: &[u8]) -> Router {
-    h.router_with(&CONFIG.replace("http://sandcastle.test:8080/", url), key)
+    h.settings_with(&SETTINGS.replace("http://sandcastle.test:8080/", url), key)
 }
 
 /// The harness, its router served on a loopback listener, and a token

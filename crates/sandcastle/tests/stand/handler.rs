@@ -27,27 +27,35 @@ pub fn tree(repo: &str, r: &str) -> Tree {
     files.map(|(p, b)| (p, (text(b), false))).collect()
 }
 
-/// The harness on the config `stack_config` writes (its address and
-/// accounts the harness's, the rest the stand's: `repos`, the stack, the
-/// services, GitHub's web address), its GitHub double serving every ref of
-/// `demo/repos` at the fake's own SHA, and `web`'s module at `main`
-/// trusted. `yaml` is the stand's config, or a copy of it changed.
+/// The harness on the instance settings `stack_settings` writes (its
+/// address the harness's) and the config `yaml` (its `allow` the harness's
+/// accounts, the rest the stand's: `repos`, the stack, the services), its
+/// GitHub double serving every ref of `demo/repos` at the fake's own SHA,
+/// and `web`'s module at `main` trusted. `yaml` is the stand's config, or a
+/// copy of it changed.
 pub fn stand_harness(yaml: &str) -> Harness {
-    let mut replaced = 0;
-    let lines = yaml.lines().map(|line| {
-        if line.starts_with("public_url:") {
-            replaced += 1;
-            format!("public_url: \"{}/\"", common::BASE)
-        } else if line.starts_with("allow:") {
-            replaced += 1;
-            format!("allow: [demo-agent, {}]", common::APPROVER)
-        } else {
-            line.to_owned()
-        }
-    });
-    let yaml = lines.collect::<Vec<_>>().join("\n");
-    assert_eq!(replaced, 2, "{yaml}");
-    let h = Harness::with_config("test", Arc::default(), &yaml);
+    let replace = |text: &str, key: &str, line: String| {
+        let mut replaced = 0;
+        let lines = text.lines().map(|l| match l.starts_with(key) {
+            true => {
+                replaced += 1;
+                line.clone()
+            }
+            false => l.to_owned(),
+        });
+        let text = lines.collect::<Vec<_>>().join("\n");
+        assert_eq!(replaced, 1, "{text}");
+        text
+    };
+    let settings = stand::settings();
+    let settings = replace(
+        &settings,
+        "public_url:",
+        format!("public_url: \"{}/\"", common::BASE),
+    );
+    let allow = format!("allow: [demo-agent, {}]", common::APPROVER);
+    let config = replace(yaml, "allow:", allow);
+    let h = Harness::with_sources("test", Arc::default(), &settings, &config);
     let owners = Path::new(stand::ROOT).join("demo/repos/demo");
     for entry in std::fs::read_dir(owners).unwrap() {
         let repo = format!("demo/{}", entry.unwrap().file_name().to_str().unwrap());

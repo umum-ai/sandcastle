@@ -1,6 +1,6 @@
 //! The stand's demo repositories (`demo/repos`) as a create's trust check
-//! reads them: the config `stack_config` writes, parsed as `serve` parses
-//! it, and each ref's tree and SHA as the stand's fake GitHub serves them
+//! reads them: the config `stack_control` writes (and the instance settings
+//! `stack_settings` writes), parsed as `serve` parses them, and each ref's tree and SHA as the stand's fake GitHub serves them
 //! (its own loader: a derived ref is its base's tree plus its own files),
 //! with no process of the product started.
 
@@ -21,10 +21,14 @@ use sandcastle_local::fake_github::Repos;
 
 pub const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 
-static YAML: LazyLock<String> = LazyLock::new(|| {
+/// The output of `stack-lib.sh`'s `script` for the instance `epic-a`, with
+/// the default limits.
+fn lib(script: &str) -> String {
     let out = Command::new("bash")
         .arg("-c")
-        .arg("source scripts/stack-lib.sh; check_limits && stack_config 4242 http://gh host reg:5000")
+        .arg(format!(
+            "source scripts/stack-lib.sh; check_limits && {script}"
+        ))
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", "/state")
         .env("EPIC_ID", "epic-a")
@@ -39,18 +43,34 @@ static YAML: LazyLock<String> = LazyLock::new(|| {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap()
-});
+}
+
+static YAML: LazyLock<String> = LazyLock::new(|| lib("stack_control host"));
+
+static SETTINGS: LazyLock<String> = LazyLock::new(|| lib("stack_settings 4242 http://gh reg:5000"));
 
 static CONFIG: LazyLock<Config> = LazyLock::new(|| Config::from_yaml(&YAML).unwrap());
 
-/// The config `stack_config` writes, parsed as `serve` parses it.
+/// The stand's config, the control repository's file `stack_control`
+/// writes, parsed as `serve` parses it.
 pub fn config() -> Config {
     CONFIG.clone()
 }
 
-/// The config `stack_config` writes, as it writes it.
+/// The stand's config as `stack_control` writes it.
 pub fn yaml() -> String {
     YAML.clone()
+}
+
+/// The config `variant` of the stand's control repository, as
+/// `stack_control` writes it.
+pub fn variant(variant: &str) -> String {
+    lib(&format!("stack_control host {variant}"))
+}
+
+/// The stand's instance settings as `stack_settings` writes them.
+pub fn settings() -> String {
+    SETTINGS.clone()
 }
 
 /// The refs of `repo` (`owner/name`), sorted: the directories of

@@ -1,22 +1,35 @@
-//! The instance config (PRD §12), read from a local file in this milestone.
+//! The instance's two sources (PRD §12): its *instance settings*
+//! ([`Settings`]), a local file `serve`, `reconcile` and `converge` start
+//! from, and the adopter's *config* ([`Config`]), one file in the control
+//! repository the settings name, read through [`providers::GitHub`] at the head of its
+//! default branch ([`head`]).
+//!
+//! The settings hold what the instance needs to run: `cloud` (the adapter,
+//! and for the local one its instance, data directory, registry and
+//! registry container), `public_url`, `github`, `clients`,
+//! `allow_http_client_ids` and `control` (the control repository and the
+//! config file's path in it). The approvers stay in `SANDCASTLE_APPROVERS`.
+//! The config holds `allow`, `limits`, `repos`, `env`, `iac`, `stack` and
+//! `services`.
 
 use std::{collections::BTreeMap, time::Duration};
 
 use anyhow::{Context, bail};
-use serde::{Deserialize, Deserializer};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest, Sha256};
 
+use crate::{bundles::hex, providers};
+
+/// The instance settings: a local file, written at install.
 #[derive(Debug, Clone, Deserialize)]
-pub struct Config {
+pub struct Settings {
     pub version: u32,
     pub cloud: Cloud,
-    #[serde(default)]
-    pub iac: Option<Iac>,
     /// The instance's public URL (no trailing `/`): the issuer and audience
     /// of its access tokens, and the prefix of the links it answers.
     #[serde(deserialize_with = "url")]
     pub public_url: String,
-    /// GitHub accounts that may call the instance, checked on every call.
-    pub allow: Vec<String>,
     pub github: GitHub,
     /// The OAuth clients pre-registered for the authorization code flow
     /// (PRD §11.2), looked up by any client id that is not an `http://` or
@@ -27,6 +40,42 @@ pub struct Config {
     /// document (the stand's); else only `https://` ones are fetched.
     #[serde(default)]
     pub allow_http_client_ids: bool,
+    /// Where the config is: the control repository and the file's path in it.
+    pub control: Control,
+}
+
+/// The control repository (`owner/name`) and the path of the config file in
+/// it, read at the head of its default branch.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Control {
+    pub repo: String,
+    pub path: String,
+}
+
+impl Settings {
+    /// The settings of `text`; a refusal does not name the file.
+    pub fn from_yaml(text: &str) -> Result<Self, serde_yaml::Error> {
+        serde_yaml::from_str(text)
+    }
+
+    /// What `serve` needs of the settings beyond their parse, checked at its
+    /// start before it opens anything: `cloud.local`, the local adapter's.
+    pub fn local(&self) -> anyhow::Result<&LocalCloud> {
+        self.cloud
+            .local
+            .as_ref()
+            .context("the instance settings have no cloud.local")
+    }
+}
+
+/// The adopter's config (PRD §12): one file in the control repository.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Config {
+    pub version: u32,
+    #[serde(default)]
+    pub iac: Option<Iac>,
+    /// GitHub accounts that may run staging operations, checked on every call.
+    pub allow: Vec<String>,
     #[serde(default)]
     pub repos: Vec<String>,
     /// Passed to the IaC run as its environment (`TF_VAR_…`).
@@ -36,6 +85,89 @@ pub struct Config {
     pub services: BTreeMap<String, Service>,
     #[serde(default)]
     pub limits: Limits,
+}
+
+/// The id of a config: the first 16 hex of the SHA-256 of the file's bytes,
+/// in the manner of trust's approval id.
+pub fn config_id(bytes: &[u8]) -> String {
+    hex::encode(&Sha256::digest(bytes))[..16].to_owned()
+}
+
+/// The config file at the head of the control repository's default branch:
+/// the commit it was read at and the file's bytes as they are there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Head {
+    pub commit: String,
+    pub bytes: Vec<u8>,
+}
+
+impl Head {
+    /// The config id of these bytes ([`config_id`]).
+    pub fn id(&self) -> String {
+        config_id(&self.bytes)
+    }
+}
+
+/// Reads the config file of `control` at the head of the control
+/// repository's default branch through `github`: its default branch, the
+/// commit that branch points at, the file at that commit. An error names
+/// the repository and, when it is missing, the file.
+pub async fn head(github: &dyn providers::GitHub, control: &Control) -> anyhow::Result<Head> {
+    let repo = &control.repo;
+    let branch = github.default_branch(repo).await?;
+    let commit = github
+        .resolve(repo, &branch)
+        .await?
+        .with_context(|| format!("the default branch {branch} of {repo} names no commit"))?;
+    let bytes = github
+        .file(repo, &commit, &control.path)
+        .await?
+        .with_context(|| format!("{repo} has no file {} at {commit}", control.path))?;
+    Ok(Head { commit, bytes })
+}
+
+/// The current config, as the views show it: its id and the control
+/// repository's commit it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CurrentConfig {
+    pub id: String,
+    pub commit: String,
+}
+
+/// The pending config: the control repository's file when it differs from
+/// the current config. Its id, its commit, a link to the file's content at
+/// that commit on GitHub's web, and every problem `sandcastle validate`
+/// reports on it as a config (none: it can be approved).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PendingConfig {
+    pub id: String,
+    pub commit: String,
+    pub link: String,
+    pub problems: Vec<String>,
+}
+
+/// The views of the configs (`GET /v1/config`, `sandcastle config`): the
+/// current one (`None` while nothing is approved) and the pending one
+/// (`None` when the file is the current config's).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Configs {
+    pub current: Option<CurrentConfig>,
+    pub pending: Option<PendingConfig>,
+}
+
+/// The link to the file `path` of `repo` at `commit` on GitHub's web
+/// (`github.web`, else `github.url`), each segment percent-encoded.
+pub fn file_link(github: &GitHub, repo: &str, commit: &str, path: &str) -> String {
+    let web = github.web.as_deref().unwrap_or(&github.url);
+    let segments: String = path
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .map(|s| format!("/{}", crate::staging::encode_segment(s)))
+        .collect();
+    format!(
+        "{}/{repo}/blob/{commit}{segments}",
+        web.trim_end_matches('/')
+    )
 }
 
 /// PRD §12 `limits`; durations are written as `72h`, `2m`, `30s`.
@@ -280,7 +412,8 @@ impl Config {
     }
 
     /// The config of `text`, as `serve`, `reconcile`, `converge` and every
-    /// test harness read it: refused on any problem [`Config::parse`] finds.
+    /// test harness read the control repository's file: refused on any
+    /// problem [`Config::parse`] finds.
     /// A refusal does not name the file; whoever read it adds its path.
     pub fn from_yaml(text: &str) -> Result<Self, serde_yaml::Error> {
         let (config, problems) = Self::parse(text)?;
@@ -324,31 +457,44 @@ impl Config {
         }
         Ok((config, problems))
     }
-
-    /// What `serve` needs of the config beyond its parse, checked at its
-    /// start before it opens anything, and by `sandcastle validate`:
-    /// `cloud.local`, the local adapter's.
-    pub fn local(&self) -> anyhow::Result<&LocalCloud> {
-        self.cloud
-            .local
-            .as_ref()
-            .context("the config has no cloud.local")
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const MINIMAL: &str = "version: 1\ncloud: {adapter: local}\npublic_url: http://x/\nallow: []\ngithub: {url: x}\nrepos: [a/b, a/w, a/s]\nstack: {repo: a/b, path: s}\nservices: {}\n";
+    const MINIMAL: &str = "version: 1\nallow: []\nrepos: [a/b, a/w, a/s]\nstack: {repo: a/b, path: s}\nservices: {}\n";
+    const SETTINGS: &str = "version: 1\ncloud: {adapter: local}\npublic_url: http://x/\ngithub: {url: x}\ncontrol: {repo: a/c, path: sandcastle.yaml}\n";
 
     #[test]
     fn the_public_url_is_an_http_url_kept_without_its_trailing_slash() {
-        assert_eq!(Config::from_yaml(MINIMAL).unwrap().public_url, "http://x");
+        let settings = Settings::from_yaml(SETTINGS).unwrap();
+        assert_eq!(settings.public_url, "http://x");
+        assert_eq!(settings.control.repo, "a/c");
         for bad in ["public_url: x\n", "public_url: ftp://x\n", ""] {
-            let text = MINIMAL.replace("public_url: http://x/\n", bad);
-            assert!(Config::from_yaml(&text).is_err(), "{bad}");
+            let text = SETTINGS.replace("public_url: http://x/\n", bad);
+            assert!(Settings::from_yaml(&text).is_err(), "{bad}");
         }
+        let refusal = settings.local().unwrap_err().to_string();
+        assert_eq!(refusal, "the instance settings have no cloud.local");
+    }
+
+    #[test]
+    fn a_config_id_is_16_hex_of_the_sha256_of_the_files_bytes() {
+        // printf 'version: 1\n' | sha256sum
+        assert_eq!(config_id(b"version: 1\n"), "09bfcc6a14b83e21");
+        let head = Head {
+            commit: "c".into(),
+            bytes: b"version: 1\n".to_vec(),
+        };
+        assert_eq!(head.id(), config_id(&head.bytes));
+        let github = GitHub {
+            url: "http://api".into(),
+            web: Some("https://gh.test/".into()),
+            client_id: None,
+        };
+        let link = file_link(&github, "o/c", "abc", "dir/sand castle.yaml");
+        assert_eq!(link, "https://gh.test/o/c/blob/abc/dir/sand%20castle.yaml");
     }
 
     #[test]

@@ -38,11 +38,18 @@ cancel), its token endpoint (client id and secret, PKCE verifier,
 codes `fakecode_…`) and the demo client's redirect page, which shows the code
 and state, or the error. `stack-up` makes the App's client secret once per
 stand in the secret area of `serve`'s data directory, where `serve` and the
-fake GitHub read it at every start; nothing prints it. The config
-pre-registers a second client, `demo-other-client`, with the same redirect
-URI, to check that a code is bound to its client. Its header says how to take
-an account out of `allow` and back across a restart of `serve` by `stack-up`,
-where the wrong documents are and which document URL cannot be reached
+fake GitHub read it at every start; nothing prints it. The instance
+settings (`settings.yaml`) pre-register a second client, `demo-other-client`,
+with the same redirect URI, to check that a code is bound to its client. The
+config is the control repository's (`demo/control`, its file
+`sandcastle.yaml`), which `stack-up` generates under the stand's directory
+(`control/`) before the fake GitHub first loads it: one branch per config,
+each holding only its file, `main` the stand's; `SANDCASTLE_CONFIG_CHANGE`,
+run as copied with one of `no-agent` (demo-agent out of `allow`),
+`no-approver` (the approver out of `allow`), `low-stagings`
+(`limits.stagings` 1) and `missing-repo` (`demo/site` out of `repos`), or
+with none for `main`, makes that branch the default one. Its header says
+how to switch the config, where the wrong documents are and which document URL cannot be reached
 (`http://127.0.0.1:1/clients/demo.json`), and where to search for leaked
 GitHub tokens, codes, refresh tokens or the secret.
 
@@ -448,13 +455,15 @@ prints the same values.
 ## `validate` on the stand
 
 [`sandcastle validate`](../docs/cli.md#validate) checks the stand's config
-and checkouts of `demo/infra` and `demo/web` (the stack's repository and the
+(the control repository's file, as `stack-up` generated it under
+`$SANDCASTLE_DATA_DIR/control/demo/control/<config>/sandcastle.yaml`) and
+checkouts of `demo/infra` and `demo/web` (the stack's repository and the
 one service with a `module`) offline. Each ref's checkout is taken from the
 fake GitHub's tarball, which serves a derived ref (`.base`) whole; nothing
 else needs it:
 
 ```sh
-co="$(mktemp -d)" config="$SANDCASTLE_DATA_DIR/config.yaml"
+co="$(mktemp -d)" config="$SANDCASTLE_DATA_DIR/control/demo/control/main/sandcastle.yaml"
 take() { # <owner>/<repo> <ref>: its checkout in $co/<owner>/<repo>/<ref>
   mkdir -p "$co/$1/$2"
   curl -sSfL "$SANDCASTLE_GITHUB_URL/repos/$1/tarball/$2" | tar xz --strip-components=1 -C "$co/$1/$2"
@@ -475,7 +484,7 @@ refs() { # every ref's case of the tables above
 }
 refs
 # main, remote-pinned (its module not fetched) and remote-pin-change: on standard output
-#   checked the config <data dir>/config.yaml
+#   checked the config <data dir>/control/demo/control/main/sandcastle.yaml
 #   checked the stack demo/infra, directory stack: its closure and the stack contract
 #   checked the service web's module demo/web, directory deploy: its closure
 #   no problems
@@ -484,33 +493,27 @@ refs
 # message the tables above give a create of it at the step trust (web's after
 # "the service web (demo/web): "), e.g. for escaping-module
 #   - stack/escaping.tf: module "escaping" has the source "../../outside", which leaves the repository
-#   1 problem in <data dir>/config.yaml and its checkouts
+#   1 problem in <data dir>/control/demo/control/main/sandcastle.yaml and its checkouts
 #   exit 1
 ```
 
-The config without a repository in `repos`: the stack's (`demo/infra`) and
-a service's without a module (`demo/hello`). `validate` reports it naming the
-file and the repository, and `serve` on the same file refuses to start with
-the same message, before it opens anything (the copies keep the stand's data
-directory, which stays untouched; the stand goes on):
+The config without a repository in `repos`: the stack's (`demo/infra`), a
+service's without a module (`demo/hello`), and the control repository's
+broken config `missing-repo`, without the service `site`'s (`demo/site`).
+`validate` reports it naming the file and the repository:
 
 ```sh
 sed 's|^repos: \[demo/infra, |repos: [|' "$config" > "$co/no-infra.yaml"
 sed 's|^repos: \[demo/infra, demo/hello, |repos: [demo/infra, |' "$config" > "$co/no-hello.yaml"
-for c in no-infra no-hello; do
+cp "$SANDCASTLE_DATA_DIR/control/demo/control/missing-repo/sandcastle.yaml" "$co/missing-repo.yaml"
+for c in no-infra no-hello missing-repo; do
   v "$co/demo/infra/main" "$co/demo/web/main" "$co/$c.yaml"
-  "$SANDCASTLE_BIN" serve --config "$co/$c.yaml" --listen 127.0.0.1:0; echo "exit $?"
 done
 #   - <co>/no-infra.yaml: repos does not list demo/infra (the stack's): it lists every repository Sandcastle may fetch, the stack's and each service's included
 #   1 problem in <co>/no-infra.yaml and its checkouts
 #   exit 1
-#   Error: the config <co>/no-infra.yaml
-#
-#   Caused by:
-#       repos does not list demo/infra (the stack's): it lists every repository Sandcastle may fetch, the stack's and each service's included
-#   exit 1
 # the same for no-hello.yaml: repos does not list demo/hello (the service hello's): …
-curl -sS "$SANDCASTLE_HEALTH_URL"   # the stand answers as before
+# and for missing-repo.yaml: repos does not list demo/site (the service site's): …
 ```
 
 Copies of `main`'s checkout breaking the stack contract (PRD §9.1) or calling
@@ -530,7 +533,7 @@ for d in no-output no-refs svc-calls; do v "$co/$d" "$co/demo/web/main"; done
 #   exit 1   (name, images and assets the same way)
 #   - stack/svc.tf: module "a" has the source "../svc/nope", and no service nope exists
 #   - stack/svc.tf: module "b" has the source "../svc/hello", and the service hello has no module
-#   2 problems in <data dir>/config.yaml and its checkouts
+#   2 problems in <data dir>/control/demo/control/main/sandcastle.yaml and its checkouts
 #   exit 1
 ```
 
@@ -578,8 +581,8 @@ Asset bundles go to the stand's OCI registry: one container per `EPIC_ID`
 (`SANDCASTLE_REGISTRY_CONTAINER`, image `registry:3.0.0`), labelled with the
 instance, its data on a volume of the same name and label. `stack-up` prints
 its address (`SANDCASTLE_REGISTRY`, `host:port`, plain HTTP, no
-authentication; `serve` and every execution read it from `config.yaml`'s
-`cloud.local.registry`) and a script that asks it for an artifact by the full
+authentication; `serve` and every execution read it from the instance
+settings' (`settings.yaml`) `cloud.local.registry`) and a script that asks it for an artifact by the full
 reference an event names:
 
 ```sh

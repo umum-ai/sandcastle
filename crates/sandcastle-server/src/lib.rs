@@ -75,7 +75,7 @@ pub async fn reconcile(ops: &Ops) -> Vec<String> {
 pub fn router(ops: Arc<Ops>, key: &[u8], link_password: Option<&str>) -> Router {
     let auth = auth::Auth::new(ops.clone(), key);
     let v1 = rest::router(ops.clone(), auth.clone());
-    let tools = Tools::new(ops.clone(), &ops.config.public_url);
+    let tools = Tools::new(ops.clone(), &ops.settings.public_url);
     let mcp: StreamableHttpService<Tools, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Default::default(),
