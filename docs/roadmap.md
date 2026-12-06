@@ -40,6 +40,10 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   scopes for now: a token lives its hour, and access ends by removing the
   account from `allow`, checked on every call. A token exchange by an account
   not in `allow` gets an OAuth error, not a token.
+- 2026-12-06: the agents' choices of milestone 20 (trust, below) are
+  confirmed. The program runs on without asking the owner (about ten hours
+  from then): the architect decides what is open and notes each pick over
+  its judgment in its note; questions wait for the owner's return.
 
 ## Done
 
@@ -88,12 +92,16 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
     (never MCP), the restart of waiting stagings on the same seq; the
     stand's approver, `diff_url` page and stack change — passed QA (25/25),
     issue #64.
+21. The stack's local module closure in its component (digest, the
+    approval's `directories`, escapes and remote sources refused at
+    `trust`), only the closure's files in a bundle — passed QA (11/11),
+    issue #65.
 
 ## What still holds
 
 - Only `root`: one repository. The loop and its reviews tend to run raw
   Cargo, not `./scripts/ci.sh` (so its per-test watchdog goes unexercised);
-  the architect runs it at merge (after 20: 478 tests, full CI in 49 s with a
+  the architect runs it at merge (after 21: 492 tests, full CI in 53 s with a
   warm build, budget 300 s).
 - A cold build needs a C toolchain (rustls uses AWS-LC). Cold CI on a fresh
   GitHub runner is unverified.
@@ -110,30 +118,31 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 - Errors over MCP are a code prefixed to the message text (`OpError` codes of
   `sandcastle-core::ops`); over REST they are JSON `{code, message}` under
   the HTTP status of the overview's one table. A refusal carries no request
-  id. No surface takes a basis yet (26).
+  id. No surface takes a basis yet (27).
 - Links to full output are capability URLs; an optional link password (one
   per instance, HTTP Basic, any user name) guards them when set. No
   per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
 - A double crash (launcher and child before either records the child) can
-  reuse a start number and escape the three-start count: milestone 25.
+  reuse a start number and escape the three-start count: milestone 26.
 - A local build dies with its execution; recovery rebuilds it.
 - A bundle records the IaC binary's name and version, not its checksum:
-  milestone 24 (§9.2).
+  milestone 25 (§9.2).
 - Trust (§11.1) covers the stack's local module closure, and a bundle holds
   only its files (21); a stack calling a remote module fails at the step
-  `trust` until remote modules come (22). Services have no `module` (22), the config is a
+  `trust` until remote modules come (23), and the config has no `repos`
+  list yet. Services have no `module` (22), the config is a
   local file of `serve`, not the control repository's `config/current`
-  (23). Without a basis the stack
+  (24). Without a basis the stack
   follows its default branch, and no surface names the stack's ref: on the
   stand only its fake GitHub can change what the stack is
   (`SANDCASTLE_STACK_CHANGE`). No revocation of trust, and a trust record
   is never removed. `diff_url` links the component's content at its
-  commit, not a diff against approved content (26). Approvals only over
-  REST and the CLI (by comment: 26). The trust records share the Store with
-  everything else; the app-only trust area is 28.
-- Trust (20), agents' choices, open to the owner: the component's digest is
+  commit, not a diff against approved content (27). Approvals only over
+  REST and the CLI (by comment: 27). The trust records share the Store with
+  everything else; the app-only trust area is 29.
+- Trust (20), agents' choices, confirmed by the owner (2026-12-06): the component's digest is
   SHA-256 over JSON of its role and its files' paths (relative to the
   entry directory) and contents, not their exec bits; the approval id is
   the first 16 hex of SHA-256 over the JSON array of the untrusted
@@ -167,10 +176,15 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   first call (breadth first) that reached its directory; module
   directories' own test files are not read. The stand's notice module
   serves its page with the stack's busybox image (passed in as a variable).
-- QA (20): `stack-up` prints the approver's variables, not the approver's
-  login and approve command lines (those are in its header and the
-  overview); the stand's two-minute TTL makes an approval walk
-  time-sensitive.
+- QA (20, 21): `stack-up` prints the approver's variables, not the
+  approver's login and approve command lines (those are in its header and
+  the overview). The stand's two-minute TTL can expire a staging while it
+  waits for approval: an approval walk is time-sensitive. A failed seq
+  stays live and holds its slot of `limits.stagings` until destroyed or
+  expired. A bundle's digest differs between stagings of the same content
+  (its inputs name the staging). The IaC test double differs from OpenTofu
+  for `\` in sources and ignored files: the closure's unit tests hold
+  those. The message for a remote module source ends mid-sentence (22).
 - A milestone that changes what every create goes through (trust does) makes
   every existing test and stand walk that creates a staging meet it: plan
   that churn into the milestone, it is not free.
@@ -199,7 +213,7 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
   The CLI's `https` to an instance is unexercised (tests and the stand use
   plain `http` on loopback). When GitHub fails during the browser login,
   `login` fails as it should but the browser's loopback page gets an empty
-  answer: fix with the config work (23). Agents' choices, open to the
+  answer: fix with the config work (24). Agents' choices, open to the
   owner: loopback is
   an address literal (`127.0.0.0/8`, `[::1]`), not the name `localhost`;
   the CLI uses no proxy; a stored token with a refresh token is renewed 60 s
@@ -218,25 +232,26 @@ infrastructure roots. What is built and how: [system overview](system/overview.m
 
 ## Ahead
 
-Forecast on 2026-12-06: about ten milestones (21 to 30), more if some split.
+Forecast on 2026-12-06: about ten milestones (22 to 31), more if some split.
 
-21. The stack's local module closure in its component (digest, approval
-    view, escapes refused) and only the approved files in a bundle.
-22. Service modules as components (`module` per service, `../svc/<name>`
-    in the bundle); remote modules only from listed repositories, pinned.
-23. The config in the control repository (`config/current`),
+22. Service modules as components: `module` per service, read at the
+    service's ref, called by the stack as `../svc/<name>`, approved and
+    bundled; the remote-module message repaired.
+23. Remote modules only from repositories the config lists (`repos`),
+    pinned to a commit, in their component's digest and bundle.
+24. The config in the control repository (`config/current`),
     `approve-config`, offline `validate`; the login page on a GitHub failure.
-24. IaC binaries other than the shipped one, downloaded with checksum
+25. IaC binaries other than the shipped one, downloaded with checksum
     verification (§9.2).
-25. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
-26. GitHub App: comments (approvals by comment too), mirroring, basis
+26. Ambiguous outcomes: `needs_attention`, `unlock`, the double-crash gap.
+27. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links
     against approved content; real GitHub over TLS.
-27. MCP skills extension and the two skills.
-28. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
+28. MCP skills extension and the two skills.
+29. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on
     `fixmate-r0`; the trust area writable by the app only (IAM). Open: a
     remote build ending after its staging's removal must leave nothing
     behind.
-29. Long-lived infrastructure roots (§14).
-30. Release pipeline, documentation complete, the first `v*` release and
+30. Long-lived infrastructure roots (§14).
+31. Release pipeline, documentation complete, the first `v*` release and
     scenario 6. Open: the owner's go-ahead for the tag.
