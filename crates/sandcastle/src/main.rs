@@ -16,7 +16,7 @@ use sandcastle_core::{
     providers::GitHub,
     store::Store,
 };
-use sandcastle_github::{HttpDocuments, HttpGitHub};
+use sandcastle_github::{Bot, HttpDocuments, HttpGitHub};
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
     adapters::{
@@ -222,8 +222,7 @@ impl Local {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // `_bot_token` lives as long as `serve` does, for its GitHub writes.
-    let (router, listen, _bot_token) = match Cli::parse().command {
+    let (router, listen) = match Cli::parse().command {
         Command::Client(command) => {
             let code = sandcastle::cli::execute(command, sandcastle::cli::Context::process()).await;
             std::process::exit(code);
@@ -235,10 +234,11 @@ async fn main() -> anyhow::Result<()> {
             // Read once here; an unreadable, shared or empty file stops the start.
             let link_password = secret(&local.data, LINK_PASSWORD)?;
             let webhook_secret = secret(&local.data, GITHUB_WEBHOOK_SECRET)?;
-            // shortcut: held for serve's lifetime, not used yet; the GitHub
-            // writes of commands by comment (milestone 31) take it.
+            // The bot's token: commands by comment read permissions and
+            // write replies with it; without one every command is answered 502.
             let bot_token = secret(&local.data, GITHUB_BOT_TOKEN)?;
             let github = &local.settings.github;
+            let local_github_url = github.url.clone();
             if let (Some(client_id), Some(app_secret)) =
                 (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
             {
@@ -252,7 +252,12 @@ async fn main() -> anyhow::Result<()> {
                 v => approvers(&v.with_context(|| format!("reading {APPROVERS}"))?),
             };
             let ops = local.ops(settings)?.with_documents(documents);
-            let ops = Arc::new(ops.with_approvers(approvers));
+            let mut ops = ops.with_approvers(approvers);
+            if let Some(token) = bot_token {
+                let github = HttpGitHub::new(&local_github_url);
+                ops = ops.with_comments(Arc::new(Bot { github, token }));
+            }
+            let ops = Arc::new(ops);
             tokio::spawn({
                 let ops = ops.clone();
                 async move { ops.background().await }
@@ -265,7 +270,6 @@ async fn main() -> anyhow::Result<()> {
                     webhook_secret.as_deref(),
                 ),
                 listen,
-                bot_token,
             )
         }
         Command::Reconcile { settings } => {
@@ -383,7 +387,7 @@ async fn main() -> anyhow::Result<()> {
                 }),
                 _ => None,
             };
-            (router_with_app(repos, app, installation), listen, None)
+            (router_with_app(repos, app, installation), listen)
         }
     };
     let listener = tokio::net::TcpListener::bind(listen)

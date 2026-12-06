@@ -26,8 +26,8 @@ use crate::{
     process::ToolFailed,
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Documents, Executor, GitHub, IacRunner,
-        Images, Jobs, Launch as Launched, NoDocuments, Probe, Prober, Registry, Remnants,
-        StackInputs, StackOutput, StateBackend, StateLock, Took,
+        Images, IssueComments, Jobs, Launch as Launched, NoDocuments, Probe, Prober, Registry,
+        Remnants, StackInputs, StackOutput, StateBackend, StateLock, Took,
     },
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
     reclaim,
@@ -434,12 +434,12 @@ fn supersede(
 /// future, also one dropped mid-way (the client gone): the tick then admits
 /// the receipt.
 #[derive(Default)]
-struct Admitting {
+pub(crate) struct Admitting {
     ids: Mutex<BTreeSet<String>>,
     released: tokio::sync::Notify,
 }
 
-struct Mark<'a>(&'a Admitting, String);
+pub(crate) struct Mark<'a>(&'a Admitting, String);
 
 impl Drop for Mark<'_> {
     fn drop(&mut self) {
@@ -449,13 +449,13 @@ impl Drop for Mark<'_> {
 }
 
 impl Admitting {
-    fn try_mark(&self, id: &str) -> Option<Mark<'_>> {
+    pub(crate) fn try_mark(&self, id: &str) -> Option<Mark<'_>> {
         let mut ids = self.ids.lock().unwrap();
         ids.insert(id.to_owned()).then(|| Mark(self, id.to_owned()))
     }
 
     /// Waits while another admitter holds the mark of `id`.
-    async fn mark(&self, id: &str) -> Mark<'_> {
+    pub(crate) async fn mark(&self, id: &str) -> Mark<'_> {
         loop {
             let mut released = pin!(self.released.notified());
             released.as_mut().enable();
@@ -570,6 +570,11 @@ pub struct Ops {
     approved: tokio::sync::Notify,
     admitting: Admitting,
     launching: Launching,
+    /// GitHub's issue comments as the bot: `serve`'s alone, which reads
+    /// permissions and writes replies with them ([`crate::replies`]).
+    pub comments: Option<Arc<dyn IssueComments>>,
+    /// The replies being posted now in this process, by request id.
+    pub(crate) replying: Admitting,
 }
 
 /// The variable of `serve`'s environment that names the approvers: GitHub
@@ -621,6 +626,8 @@ impl Ops {
             approved: tokio::sync::Notify::new(),
             admitting: Admitting::default(),
             launching: Launching::default(),
+            comments: None,
+            replying: Admitting::default(),
         }
     }
 
@@ -1756,10 +1763,15 @@ impl Ops {
     /// its start and then every `limits.expiry_interval` of the current
     /// config on the clock (its default while nothing is approved; a
     /// config's approval ends a wait, and the next one is the approved
-    /// config's). Its log (stderr) gets the sweep's lines, and only those.
+    /// config's), each followed by the replies still owed posted
+    /// ([`Ops::publish`]). Its log (stderr) gets the sweep's lines and the
+    /// replies posted.
     pub async fn background(&self) {
         loop {
             for line in self.pass("serve").await.1 {
+                eprintln!("{line}");
+            }
+            for line in self.publish().await {
                 eprintln!("{line}");
             }
             loop {

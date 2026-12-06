@@ -2,9 +2,10 @@
 //! API (default branch, ref → SHA, the tree at a SHA), and the account a
 //! caller's GitHub token names, and the GitHub App's user authorization (the
 //! upstream leg of the browser flow). This milestone talks to the fake GitHub
-//! of the local stack, over plain HTTP; only `user` and `comment` (an issue
-//! comment, with the bot's token) send a token, and only `exchange_code` the
-//! App's client secret.
+//! of the local stack, over plain HTTP; only `user` and the bot's calls
+//! ([`Bot`]: an issue's comments, a new comment, a collaborator's
+//! permission, with the installation's token) send a token, and only
+//! `exchange_code` the App's client secret.
 
 mod documents;
 
@@ -13,7 +14,7 @@ use std::path::{Component, Path};
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::StatusCode;
-use sandcastle_core::providers::GitHub;
+use sandcastle_core::providers::{GitHub, IssueComment, IssueComments};
 use serde_json::Value;
 
 pub use documents::HttpDocuments;
@@ -126,6 +127,110 @@ impl HttpGitHub {
         }
         let value: Value = serde_json::from_slice(&response.bytes().await?)?;
         value["id"].as_u64().context("a comment without id")
+    }
+}
+
+impl HttpGitHub {
+    /// `login`'s collaborator permission on `repo` (`admin`, `write`,
+    /// `read` or `none`), read with `token`.
+    pub async fn permission(&self, token: &str, repo: &str, login: &str) -> anyhow::Result<String> {
+        let value = self
+            .read(token, repo, &["collaborators", login, "permission"], &[])
+            .await?;
+        let permission = value["permission"].as_str();
+        permission
+            .map(str::to_owned)
+            .context("a permission without permission")
+    }
+
+    /// Every comment of `repo`'s issue `number`, oldest first, read with
+    /// `token` a page of 100 at a time.
+    pub async fn comments(
+        &self,
+        token: &str,
+        repo: &str,
+        number: u64,
+    ) -> anyhow::Result<Vec<IssueComment>> {
+        let mut all = Vec::new();
+        for page in 1.. {
+            let number = number.to_string();
+            let page = page.to_string();
+            let query = [("per_page", "100"), ("page", page.as_str())];
+            let value = self
+                .read(token, repo, &["issues", &number, "comments"], &query)
+                .await?;
+            let listed = value.as_array().context("comments that are no list")?;
+            for c in listed {
+                all.push(IssueComment {
+                    id: c["id"].as_u64().context("a comment without id")?,
+                    login: c["user"]["login"].as_str().unwrap_or_default().into(),
+                    bot: c["user"]["type"] == "Bot",
+                    body: c["body"].as_str().unwrap_or_default().into(),
+                });
+            }
+            if listed.len() < 100 {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// GETs `/repos/{repo}/{rest...}?{query}` as JSON with `token`. The
+    /// errors name the URL and the status, never the token.
+    async fn read(
+        &self,
+        token: &str,
+        repo: &str,
+        rest: &[&str],
+        query: &[(&str, &str)],
+    ) -> anyhow::Result<Value> {
+        let mut url = reqwest::Url::parse(&self.base)?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
+            .pop_if_empty()
+            .push("repos")
+            .extend(repo.splitn(2, '/'))
+            .extend(rest);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        let response = self
+            .client
+            .get(url.clone())
+            .bearer_auth(token)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", API_VERSION)
+            .header("user-agent", "sandcastle")
+            .send()
+            .await
+            .with_context(|| format!("GET {url}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            bail!("GET {url}: {status}");
+        }
+        Ok(serde_json::from_slice(&response.bytes().await?)?)
+    }
+}
+
+/// GitHub's issue comments as the GitHub App's bot: [`HttpGitHub`] with the
+/// installation's token (`serve`'s).
+pub struct Bot {
+    pub github: HttpGitHub,
+    pub token: String,
+}
+
+#[async_trait]
+impl IssueComments for Bot {
+    async fn permission(&self, repo: &str, login: &str) -> anyhow::Result<String> {
+        self.github.permission(&self.token, repo, login).await
+    }
+
+    async fn comments(&self, repo: &str, number: u64) -> anyhow::Result<Vec<IssueComment>> {
+        self.github.comments(&self.token, repo, number).await
+    }
+
+    async fn post(&self, repo: &str, number: u64, body: &str) -> anyhow::Result<u64> {
+        self.github.comment(&self.token, repo, number, body).await
     }
 }
 

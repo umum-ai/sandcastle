@@ -440,3 +440,30 @@ impl Documents for NoDocuments {
         anyhow::bail!("this instance fetches no client metadata documents")
     }
 }
+
+/// A comment of an issue, as GitHub lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueComment {
+    pub id: u64,
+    /// Its author's login.
+    pub login: String,
+    /// Whether its author is of type `Bot`.
+    pub bot: bool,
+    pub body: String,
+}
+
+/// GitHub's issue comments and collaborator permissions, as the GitHub App's
+/// bot (its installation's token): what commands by comment read and write.
+/// Only `serve` has one. The core bounds each call on its clock.
+#[async_trait]
+pub trait IssueComments: Send + Sync {
+    /// `login`'s permission on `repo` (`owner/name`), as GitHub's
+    /// collaborator permission names it: `admin`, `write`, `read` or `none`.
+    async fn permission(&self, repo: &str, login: &str) -> Result<String>;
+    /// Every comment of `repo`'s issue `number`, oldest first.
+    async fn comments(&self, repo: &str, number: u64) -> Result<Vec<IssueComment>>;
+    /// Posts `body` as a new comment on `repo`'s issue `number`, authored by
+    /// the bot; its id. An error may still have left the comment posted (no
+    /// answer came).
+    async fn post(&self, repo: &str, number: u64, body: &str) -> Result<u64>;
+}

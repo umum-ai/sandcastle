@@ -29,8 +29,9 @@ use sandcastle_core::{
     process::{Cmd, ToolFailed},
     providers::{
         ApplyRequest, Attempt, BuildRequest, Builder, Collected, Documents, Executor, GitHub,
-        IacRunner, Image, Images, JobRun, Jobs, Labelled, Launch, Logged, Probe, ProbeResponse,
-        Prober, Recorder, Registry, Remnants, Scan, StackOutput, StateBackend, StateLock, Took,
+        IacRunner, Image, Images, IssueComment, IssueComments, JobRun, Jobs, Labelled, Launch,
+        Logged, Probe, ProbeResponse, Prober, Recorder, Registry, Remnants, Scan, StackOutput,
+        StateBackend, StateLock, Took,
     },
     staging::{Component, Outside, ResultBlock, Status},
     store::{MemStore, Store, StoreError, Versioned},
@@ -161,6 +162,91 @@ pub struct FakeGitHub {
     pub user_tokens: Mutex<BTreeMap<String, String>>,
     /// Every code and user token the double issued.
     pub issued: Mutex<Vec<String>>,
+}
+
+/// GitHub's issue comments and collaborator permissions as the bot sees
+/// them: a permission per repository and login (`none` for any other), the
+/// comments posted, oldest first, and the switches a test turns: every
+/// permission read fails, every post is refused, the next post waits for the
+/// test.
+#[derive(Default)]
+pub struct FakeComments {
+    /// `"{repo} {login}"` → `admin`, `write`, `read` or `none`.
+    pub permissions: Mutex<BTreeMap<String, String>>,
+    pub permission_fails: Mutex<bool>,
+    /// Every comment posted: its repository, its issue and itself.
+    pub posted: Mutex<Vec<(String, u64, IssueComment)>>,
+    pub refuse: Mutex<bool>,
+    /// Every post asked, refused or not.
+    pub posts: Mutex<usize>,
+    held: Mutex<Option<oneshot::Receiver<()>>>,
+    /// Told when a held post waits.
+    pub holding: Notify,
+}
+
+impl FakeComments {
+    pub fn permit(&self, repo: &str, login: &str, permission: &str) {
+        let key = format!("{repo} {login}");
+        self.permissions
+            .lock()
+            .unwrap()
+            .insert(key, permission.into());
+    }
+
+    /// The comments posted on `repo`'s issue `number`.
+    pub fn on(&self, repo: &str, number: u64) -> Vec<IssueComment> {
+        let posted = self.posted.lock().unwrap();
+        let on = posted.iter().filter(|(r, n, _)| r == repo && *n == number);
+        on.map(|(_, _, c)| c.clone()).collect()
+    }
+
+    /// Holds the next post until the sender is used or dropped.
+    pub fn hold(&self) -> oneshot::Sender<()> {
+        let (tx, rx) = oneshot::channel();
+        *self.held.lock().unwrap() = Some(rx);
+        tx
+    }
+}
+
+#[async_trait]
+impl IssueComments for FakeComments {
+    async fn permission(&self, repo: &str, login: &str) -> anyhow::Result<String> {
+        if *self.permission_fails.lock().unwrap() {
+            anyhow::bail!("GET /repos/{repo}/collaborators/{login}/permission: 502 Bad Gateway");
+        }
+        let key = format!("{repo} {login}");
+        let permissions = self.permissions.lock().unwrap();
+        Ok(permissions
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| "none".into()))
+    }
+
+    async fn comments(&self, repo: &str, number: u64) -> anyhow::Result<Vec<IssueComment>> {
+        Ok(self.on(repo, number))
+    }
+
+    async fn post(&self, repo: &str, number: u64, body: &str) -> anyhow::Result<u64> {
+        *self.posts.lock().unwrap() += 1;
+        let held = self.held.lock().unwrap().take();
+        if let Some(held) = held {
+            self.holding.notify_one();
+            let _ = held.await;
+        }
+        if *self.refuse.lock().unwrap() {
+            anyhow::bail!("POST /repos/{repo}/issues/{number}/comments: 503 Service Unavailable");
+        }
+        let mut posted = self.posted.lock().unwrap();
+        let id = 9_000_000 + posted.len() as u64;
+        let comment = IssueComment {
+            id,
+            login: "sandcastle[bot]".into(),
+            bot: true,
+            body: body.into(),
+        };
+        posted.push((repo.into(), number, comment));
+        Ok(id)
+    }
 }
 
 /// What the fetch of a client's metadata document answers.
@@ -3032,6 +3118,9 @@ pub struct Harness {
     pub images: Arc<FakeImages>,
     pub targets: Arc<FakeTargets>,
     pub documents: Arc<FakeDocuments>,
+    /// GitHub's comments and permissions as `serve`'s bot reads and writes
+    /// them; demo-agent and second-agent may write to `demo/hello`.
+    pub comments: Arc<FakeComments>,
     /// The instance settings `serve` starts from.
     pub settings: Arc<Settings>,
     /// The config the harness started on: the file of the control
@@ -3221,9 +3310,13 @@ impl Harness {
             executor.process(),
         );
         let documents = Arc::new(FakeDocuments::default());
+        let comments = Arc::new(FakeComments::default());
+        comments.permit("demo/hello", "demo-agent", "write");
+        comments.permit("demo/hello", "second-agent", "admin");
         let ops = ops
             .with_faults(faults.clone())
             .with_documents(documents.clone())
+            .with_comments(comments.clone())
             .with_approvers(vec![APPROVER.into()]);
         let ops = Arc::new(ops.saying(saying(&said)));
         let targets = Arc::new(FakeTargets {
@@ -3253,6 +3346,7 @@ impl Harness {
             releases: Default::default(),
             targets,
             documents,
+            comments,
             docker,
             images,
             clock,
@@ -3478,6 +3572,7 @@ impl Harness {
         );
         let ops = ops
             .with_documents(self.documents.clone())
+            .with_comments(self.comments.clone())
             .with_approvers(vec![APPROVER.into()])
             .saying(saying(&self.said));
         sandcastle_server::router(Arc::new(ops), key, None, Some(WEBHOOK_SECRET))
@@ -3500,6 +3595,7 @@ impl Harness {
         );
         ops.with_faults(self.faults.clone())
             .with_documents(self.documents.clone())
+            .with_comments(self.comments.clone())
             .with_approvers(vec![APPROVER.into()])
             .saying(saying(&self.said))
     }

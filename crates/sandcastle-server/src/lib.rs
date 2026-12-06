@@ -37,7 +37,7 @@ use subtle::ConstantTimeEq;
 pub use mcp::{
     CreateStaging, DestroyStaging, GetStaging, GetStagingLogs, Stagings, Tools, WaitStaging,
 };
-pub use webhook::WEBHOOK_PATH;
+pub use webhook::{COMMENT_SURFACE, WEBHOOK_PATH};
 
 /// The client id every instance knows as the Sandcastle CLI's, with nothing
 /// in its config: `/authorize` accepts for it only a loopback redirect URI
@@ -118,7 +118,7 @@ pub fn router(
         .route(
             "/logs/{name}/{seq}/{id}",
             get(output).with_state(Output {
-                ops,
+                ops: ops.clone(),
                 password: link_password.map(|p| Sha256::digest(p).into()),
             }),
         )
@@ -126,6 +126,7 @@ pub fn router(
             WEBHOOK_PATH,
             post(webhook::delivery).with_state(webhook::Webhook {
                 secret: webhook_secret.map(Arc::from),
+                ops,
             }),
         )
 }
