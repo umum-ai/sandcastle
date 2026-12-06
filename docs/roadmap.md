@@ -208,10 +208,12 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   for `\` in sources and ignored files: the closure's unit tests hold
   those. The message for a remote module source ends mid-sentence (22).
 - Milestone 23's first attempt (issue #67) was cancelled with nothing merged:
-  its round-2 coder died because its prompt passed 120,000 characters (much
-  of its diff was the whole demo stack copied per stand ref), then a T3
-  restart ended the run. Its unreviewed work stays on `epic/ddb874a1`. Keep a
-  round's diff small: stand fixtures differ by a file, not by a copied tree.
+  its round-2 coder died because its prompt passed 120,000 characters (the
+  prompt carries no diff: `docs/system/overview.md`, in every prompt, was then
+  72,000 characters; it is now the map and the glossary), then a T3 restart
+  ended the run. Its round-1 work, reviewed 8/10, stays on `epic/ddb874a1`.
+  Keep `overview.md` small; stand fixtures differ by a file, not by a copied
+  tree.
 - A milestone that changes what every create goes through (trust does) makes
   every existing test and stand walk that creates a staging meet it: plan
   that churn into the milestone, it is not free.
