@@ -120,9 +120,8 @@ stagings.
   ([trust](../trust.md#a-services-module)).
 - **shipped binary**: the `tofu` the instance finds on its host, run when the
   config names no other binary or version ([bundles](../bundles.md)).
-- **stack**: the adopter's OpenTofu or Terraform code, run by the config's
-  IaC binary; its entry directory is `stack.path`
-  in `stack.repo`.
+- **stack**: the adopter's OpenTofu or Terraform code; its entry directory
+  is `stack.path` in `stack.repo`.
 - **stand**: the local instance `stack-up` starts with the fake GitHub and the
   demo project ([demo/README.md](../../demo/README.md)).
 - **staging**: a named throwaway environment composed of chosen refs.
