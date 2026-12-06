@@ -241,10 +241,13 @@ async fn registry() -> (String, Shared) {
     (address, double)
 }
 
-/// An address nobody listens on.
+/// An address no registry answers on.
 fn dead_address() -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().to_string()
+    let address = listener.local_addr().unwrap().to_string();
+    // Held, so no other test's server can take the port; each connection is closed unanswered.
+    std::thread::spawn(move || listener.incoming().for_each(drop));
+    address
 }
 
 /// Every file under `dir`: its path, its bytes.
