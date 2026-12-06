@@ -45,8 +45,12 @@ block outside an override file without one (saying so). A source that is
 not local is checked as [a remote module](#remote-modules). Before anything
 of the stack is read, its configured directory must stay inside the
 repository and be one of its directories reached through no symbolic link
-(`the stack's directory <path> leaves the repository` / `is not a directory
-of the repository`); the entry directory's `tests/` is read only when it is
+(`the stack's directory <path> is absolute; it is a directory of the
+repository` / `leaves the repository` / `is not a directory of the
+repository`). Every path, configured or a local source, is walked as the
+file system walks it: each component it enters, before a `..` too, must be
+a directory and no link, so `link/../stack` is refused where the link's
+target is outside. The entry directory's `tests/` is read only when it is
 such a directory too, and a link there (or anywhere in a closure's
 directories) is refused by the closure's walk as a file that is not a
 regular one (`the stack holds stack/tests, which is not a regular file`),

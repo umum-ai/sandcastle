@@ -248,17 +248,19 @@ pub async fn stack_problems(
 /// `root`, checked before anything of it is read: inside the repository,
 /// reached through no symbolic link.
 fn entry_dir(root: &Path, entry: &str) -> anyhow::Result<String> {
-    let dir = resolve("", entry).ok_or_else(|| {
-        from_config(format!(
-            "the stack's directory {entry} leaves the repository"
-        ))
-    })?;
-    if !is_directory(root, &dir) {
+    if entry.starts_with('/') {
         return Err(from_config(format!(
-            "the stack's directory {dir} is not a directory of the repository"
+            "the stack's directory {entry} is absolute; it is a directory of the repository"
         )));
     }
-    Ok(dir)
+    walk(root, "", entry).map_err(|w| match w {
+        Walk::Leaves => from_config(format!(
+            "the stack's directory {entry} leaves the repository"
+        )),
+        Walk::NoDirectory => from_config(format!(
+            "the stack's directory {entry} is not a directory of the repository"
+        )),
+    })
 }
 
 async fn stack_reading(
@@ -321,16 +323,14 @@ async fn service_reading(
             "the module path \"{module}\" is absolute; it is a directory of the repository"
         )));
     }
-    let entry = resolve("", module.trim_end_matches('/')).ok_or_else(|| {
-        from_config(format!(
+    let entry = walk(root, "", module).map_err(|w| match w {
+        Walk::Leaves => from_config(format!(
             "the module path \"{module}\" leaves the repository"
-        ))
-    })?;
-    if !is_directory(root, &entry) {
-        return Err(from_config(format!(
+        )),
+        Walk::NoDirectory => from_config(format!(
             "the module path \"{module}\" names no directory of the repository"
-        )));
-    }
+        )),
+    })?;
     read(root, &entry, None, remotes, all).await
 }
 
@@ -513,16 +513,15 @@ async fn read(
                 let local = source.replace('\\', "/");
                 let is_local = local.starts_with("./") || local.starts_with("../");
                 let target = if is_local {
-                    let Some(target) = resolve(dir, &local) else {
-                        refused!(refuse(format!(
+                    let target = match walk(&base, dir, &local) {
+                        Ok(target) => target,
+                        Err(Walk::Leaves) => refused!(refuse(format!(
                             "has the source \"{source}\", which leaves the repository"
-                        )))
-                    };
-                    if !is_directory(&base, &target) {
-                        refused!(refuse(format!(
+                        ))),
+                        Err(Walk::NoDirectory) => refused!(refuse(format!(
                             "has the source \"{source}\", which names no directory of the repository"
-                        )))
-                    }
+                        ))),
+                    };
                     Place {
                         pin: place.pin.clone(),
                         dir: target,
@@ -565,15 +564,14 @@ async fn read(
                         };
                         roots.insert(pin.clone(), at);
                     }
-                    let Some(target) = resolve("", &selected) else {
-                        refused!(leaves())
-                    };
-                    if !is_directory(&roots[&pin], &target) {
-                        refused!(refuse(format!(
+                    let target = match walk(&roots[&pin], "", &selected) {
+                        Ok(target) => target,
+                        Err(Walk::Leaves) => refused!(leaves()),
+                        Err(Walk::NoDirectory) => refused!(refuse(format!(
                             "has the source \"{source}\": its directory \"{selected}\" names no directory of {} at {}",
                             pin.repo, pin.sha
-                        )))
-                    }
+                        ))),
+                    };
                     Place {
                         pin: Some(pin),
                         dir: target,
@@ -681,6 +679,39 @@ fn resolve(dir: &str, source: &str) -> Option<String> {
         }
     }
     Some(path.join("/"))
+}
+
+/// Why [`walk`] refuses a path.
+enum Walk {
+    /// `..` past the repository's root.
+    Leaves,
+    /// A component is no directory, or a symbolic link.
+    NoDirectory,
+}
+
+/// `path` from the directory `dir` of the checkout at `root`, as the file
+/// system walks it, before anything there is read: it must not leave the
+/// repository, and each component it enters, before a `..` too, must be a
+/// directory and no symbolic link (`link/..` would be the link target's
+/// parent, outside perhaps).
+fn walk(root: &Path, dir: &str, path: &str) -> Result<String, Walk> {
+    resolve(dir, path).ok_or(Walk::Leaves)?;
+    let mut at: Vec<&str> = dir.split('/').filter(|s| !s.is_empty()).collect();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                at.pop();
+            }
+            s => {
+                at.push(s);
+                if !is_directory(root, &at.join("/")) {
+                    return Err(Walk::NoDirectory);
+                }
+            }
+        }
+    }
+    Ok(at.join("/"))
 }
 
 /// Whether `dir` is a directory of the checkout, reached through no
@@ -846,7 +877,11 @@ fn declarations(text: &str, json: bool) -> anyhow::Result<Vec<(String, String)>>
             for kind in KINDS {
                 for blocks in all(body, kind) {
                     for labels in bodies(blocks, kind)? {
-                        out.extend(labels.iter().map(|(name, _)| (kind.into(), name.clone())));
+                        // a label declares a block only with a body: `[]` is none
+                        let declared = labels
+                            .iter()
+                            .filter(|(_, v)| matches!(bodies(v, kind), Ok(b) if !b.is_empty()));
+                        out.extend(declared.map(|(name, _)| (kind.into(), name.clone())));
                     }
                 }
             }

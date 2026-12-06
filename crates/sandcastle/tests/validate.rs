@@ -303,6 +303,41 @@ async fn reads_stay_inside_the_checkout() {
     );
     assert_eq!(checked.problem(), expected);
 
+    // absolute, though `stack` is a directory of the checkout
+    let config = config_file(dir.path(), |y| {
+        replaced(&y, "path: stack}", "path: /stack}")
+    });
+    let checked = validate(&config, &[(INFRA, &repo), (WEB, &web)]).await;
+    let expected = format!(
+        "{}: the stack's directory /stack is absolute; it is a directory of the repository",
+        config.display()
+    );
+    assert_eq!(checked.problem(), expected);
+
+    // `link/..` is the parent of the link's target, outside: the stack's
+    // directory and a service's module path through it are refused
+    std::os::unix::fs::symlink(&outside, repo.join("link")).unwrap();
+    let web_copy = checkout(&files(WEB, "main", &[]));
+    std::os::unix::fs::symlink(&outside, web_copy.path().join("link")).unwrap();
+    let config = config_file(dir.path(), |y| {
+        let y = replaced(&y, "path: stack}", "path: link/../stack}");
+        replaced(&y, "module: deploy}", "module: link/../deploy}")
+    });
+    let checked = validate(&config, &[(INFRA, &repo), (WEB, web_copy.path())]).await;
+    let file = config.display();
+    assert_eq!(
+        checked.problems(),
+        [
+            format!(
+                "{file}: the stack's directory link/../stack is not a directory of the repository"
+            ),
+            format!(
+                "{file}: the service web (demo/web): the module path \"link/../deploy\" names no directory of the repository"
+            ),
+        ]
+    );
+    std::fs::remove_file(repo.join("link")).unwrap();
+
     let config = config_file(dir.path(), |y| y);
     std::os::unix::fs::symlink(&outside, repo.join("stack/tests")).unwrap();
     let checked = validate(&config, &[(INFRA, &repo), (WEB, &web)]).await;
@@ -454,19 +489,29 @@ async fn the_stack_contract_and_the_calls_of_service_modules() {
     let edits = only_json(&json);
     let edits: Vec<_> = edits.iter().map(|(p, t)| (*p, t.as_deref())).collect();
     check(&edits).await.clean();
-    for (kind, name) in [("variable", "refs"), ("output", "sandcastle")] {
-        let mut json = json.clone();
-        match kind {
+    let wanted = ["name", "images", "assets", "refs"].map(|v| ("variable", v));
+    for (kind, name) in wanted.into_iter().chain([("output", "sandcastle")]) {
+        // removed, or given as an empty array of bodies: no block
+        let removed = |json: &mut serde_json::Value| match kind {
             "variable" => json[kind].as_object_mut().unwrap().remove(name),
             _ => json[kind][0].as_object_mut().unwrap().remove(name),
         };
-        let edits = only_json(&json);
-        let edits: Vec<_> = edits.iter().map(|(p, t)| (*p, t.as_deref())).collect();
-        assert_eq!(
-            check(&edits).await.problem(),
-            contract("stack", kind, name),
-            "json {name}"
-        );
+        let mut gone = json.clone();
+        removed(&mut gone);
+        let mut empty = json.clone();
+        match kind {
+            "variable" => empty[kind][name] = json!([]),
+            _ => empty[kind][0][name] = json!([]),
+        }
+        for json in [gone, empty] {
+            let edits = only_json(&json);
+            let edits: Vec<_> = edits.iter().map(|(p, t)| (*p, t.as_deref())).collect();
+            assert_eq!(
+                check(&edits).await.problem(),
+                contract("stack", kind, name),
+                "json {name}: {json}"
+            );
+        }
     }
 
     // ../svc/<name> of no service, and of a service without a module
