@@ -148,6 +148,8 @@ use axum::{
 use serde_json::json;
 use sha1::{Digest, Sha1};
 
+mod commits;
+mod contents;
 mod documents;
 mod oauth;
 mod page;
@@ -159,12 +161,14 @@ pub use oauth::{App, CODE_PREFIX, TOKEN_PREFIX};
 pub use page::escape;
 pub use tampered::tampered;
 
+use commits::{branch, commit, download, repository, tarball};
+use contents::{blob, contents, tree, tree_root};
 use documents::client_document;
 use oauth::{
     Oauth, access_token, authorize_decision, authorize_page, demo_callback, random_hex, user,
 };
 use page::page;
-use request::{Params, Repo, RepoRef, base, not_found, presented};
+use request::{Params, RepoRef, base, not_found, presented};
 use tampered::tampered_release;
 
 pub const DEFAULT_BRANCH: &str = "main";
@@ -752,222 +756,6 @@ pub fn router_with_app(
         .with_state(Arc::new(repos))
         .merge(oauth)
         .merge(comments)
-}
-
-fn no_commit(reference: &str) -> Response {
-    let message = format!("No commit found for SHA: {reference}");
-    (
-        StatusCode::UNPROCESSABLE_ENTITY,
-        Json(json!({"message": message})),
-    )
-        .into_response()
-}
-
-async fn repository(State(repos): State<Arc<Repos>>, UrlPath((owner, repo)): Repo) -> Response {
-    if !repos.by_name.contains_key(&format!("{owner}/{repo}")) {
-        return not_found("Not Found");
-    }
-    Json(json!({
-        "full_name": format!("{owner}/{repo}"),
-        "name": repo,
-        "default_branch": repos.default_branch(&format!("{owner}/{repo}")),
-    }))
-    .into_response()
-}
-
-/// The files under `path` at a ref, listed with their contents.
-async fn tree(
-    State(repos): State<Arc<Repos>>,
-    UrlPath((owner, repo, reference, path)): UrlPath<(String, String, String, String)>,
-) -> Response {
-    tree_page(&repos, &owner, &repo, &reference, &path)
-}
-
-/// The repository's root: every file of the commit.
-async fn tree_root(
-    State(repos): State<Arc<Repos>>,
-    UrlPath((owner, repo, reference)): RepoRef,
-) -> Response {
-    tree_page(&repos, &owner, &repo, &reference, "")
-}
-
-fn tree_page(repos: &Repos, owner: &str, repo: &str, reference: &str, path: &str) -> Response {
-    let full_name = format!("{owner}/{repo}");
-    if !repos.by_name.contains_key(&full_name) {
-        return not_found("Not Found");
-    }
-    let Some(b) = repos.find(&full_name, reference) else {
-        return not_found("Not Found");
-    };
-    let dir = match path.trim_matches('/') {
-        "" => String::new(),
-        p => format!("{p}/"),
-    };
-    let files = b.files.iter().filter(|(p, _)| p.starts_with(&dir)).fold(
-        String::new(),
-        |mut out, (p, f)| {
-            let text = String::from_utf8_lossy(&f.contents);
-            let _ = write!(
-                out,
-                "<h2>{}</h2><pre>{}</pre>",
-                escape(&p[dir.len()..]),
-                escape(&text)
-            );
-            out
-        },
-    );
-    if files.is_empty() {
-        return not_found("Not Found");
-    }
-    let title = format!("{full_name} at {}: {}", b.sha, escape(&dir));
-    page(StatusCode::OK, &title, &files)
-}
-
-/// The file `path` at `ref` (else the default branch), raw.
-async fn contents(
-    State(repos): State<Arc<Repos>>,
-    headers: header::HeaderMap,
-    UrlPath((owner, repo, path)): UrlPath<(String, String, String)>,
-    Query(q): Query<Params>,
-) -> Response {
-    let raw = headers
-        .get_all(header::ACCEPT)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.contains("application/vnd.github.raw"));
-    if !raw {
-        let message = "this fake serves contents only as application/vnd.github.raw+json";
-        return (
-            StatusCode::NOT_ACCEPTABLE,
-            Json(json!({"message": message})),
-        )
-            .into_response();
-    }
-    let full_name = format!("{owner}/{repo}");
-    if !repos.by_name.contains_key(&full_name) {
-        return not_found("Not Found");
-    }
-    let reference = q
-        .get("ref")
-        .cloned()
-        .unwrap_or_else(|| repos.default_branch(&full_name));
-    let Some(b) = repos.find(&full_name, &reference) else {
-        return not_found("Not Found");
-    };
-    let path = path.trim_matches('/');
-    if let Some(f) = b.files.get(path) {
-        return (
-            [(header::CONTENT_TYPE, "application/vnd.github.raw+json")],
-            f.contents.clone(),
-        )
-            .into_response();
-    }
-    // a directory: each entry right under it, a file or a directory
-    let mut entries = BTreeMap::new();
-    for p in b.files.keys() {
-        if let Some(rest) = p.strip_prefix(path).and_then(|r| r.strip_prefix('/')) {
-            let (name, kind) = match rest.split_once('/') {
-                Some((dir, _)) => (dir, "dir"),
-                None => (rest, "file"),
-            };
-            entries.insert(name.to_owned(), kind);
-        }
-    }
-    if entries.is_empty() {
-        return not_found("Not Found");
-    }
-    let listing: Vec<_> = entries
-        .into_iter()
-        .map(|(name, kind)| json!({"name": name, "path": format!("{path}/{name}"), "type": kind}))
-        .collect();
-    Json(listing).into_response()
-}
-
-/// The page of the file `path` at a ref, with its contents.
-async fn blob(
-    State(repos): State<Arc<Repos>>,
-    UrlPath((owner, repo, reference, path)): UrlPath<(String, String, String, String)>,
-) -> Response {
-    let full_name = format!("{owner}/{repo}");
-    let path = path.trim_matches('/');
-    let found = repos
-        .by_name
-        .contains_key(&full_name)
-        .then(|| repos.find(&full_name, &reference))
-        .flatten()
-        .and_then(|b| Some((b.files.get(path)?.contents.clone(), b.sha)));
-    let Some((contents, sha)) = found else {
-        return not_found("Not Found");
-    };
-    let title = format!("{full_name} at {sha}: {}", escape(path));
-    let body = format!("<pre>{}</pre>", escape(&String::from_utf8_lossy(&contents)));
-    page(StatusCode::OK, &title, &body)
-}
-
-async fn branch(
-    State(repos): State<Arc<Repos>>,
-    UrlPath((owner, repo, name)): RepoRef,
-) -> Response {
-    let full_name = format!("{owner}/{repo}");
-    if !repos.by_name.contains_key(&full_name) {
-        return not_found("Not Found");
-    }
-    match repos.branch(&full_name, &name) {
-        Some(b) => Json(json!({"name": name, "commit": {"sha": b.sha}})).into_response(),
-        None => not_found("Branch not found"),
-    }
-}
-
-async fn commit(
-    State(repos): State<Arc<Repos>>,
-    UrlPath((owner, repo, reference)): RepoRef,
-) -> Response {
-    let full_name = format!("{owner}/{repo}");
-    if !repos.by_name.contains_key(&full_name) {
-        return not_found("Not Found");
-    }
-    match repos.find(&full_name, &reference) {
-        Some(b) => Json(json!({"sha": b.sha})).into_response(),
-        None => no_commit(&reference),
-    }
-}
-
-async fn tarball(
-    State(repos): State<Arc<Repos>>,
-    UrlPath((owner, repo, reference)): RepoRef,
-) -> Response {
-    if !repos.by_name.contains_key(&format!("{owner}/{repo}")) {
-        return not_found("Not Found");
-    }
-    let location = format!("/codeload/{owner}/{repo}/legacy.tar.gz/{reference}");
-    (StatusCode::FOUND, [(header::LOCATION, location)]).into_response()
-}
-
-async fn download(
-    State(repos): State<Arc<Repos>>,
-    UrlPath((owner, repo, reference)): RepoRef,
-) -> Response {
-    let full_name = format!("{owner}/{repo}");
-    let Some(b) = repos.find(&full_name, &reference) else {
-        return not_found("Not Found");
-    };
-    match tar_gz(&format!("{owner}-{repo}-{}", &b.sha[..7]), &b.files) {
-        Ok(bytes) => ([(header::CONTENT_TYPE, "application/x-gzip")], bytes).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
-    }
-}
-
-fn tar_gz(top: &str, files: &BTreeMap<String, File>) -> std::io::Result<Vec<u8>> {
-    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    let mut tar = tar::Builder::new(gz);
-    for (path, file) in files {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(file.contents.len() as u64);
-        header.set_mode(if file.exec { 0o755 } else { 0o644 });
-        let contents = file.contents.as_slice();
-        tar.append_data(&mut header, format!("{top}/{path}"), contents)?;
-    }
-    tar.into_inner()?.finish()
 }
 
 /// The demo repository whose issues the stand comments on, and its issues
