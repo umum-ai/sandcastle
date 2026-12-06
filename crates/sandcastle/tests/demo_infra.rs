@@ -1,49 +1,35 @@
 //! The stand's stack repository, `demo/repos/demo/infra`: each ref's tree
 //! read by the product's closure and digest, as a create's trust check
-//! reads it (no tofu). Each ref shows one case of the stand's walk
-//! (demo/README.md).
+//! reads it on the stand (the stand's config, each ref's tree and the
+//! remote modules of `demo/modules` as the fake GitHub serves them, at its
+//! SHAs; no tofu). Each ref shows one case of the stand's walk
+//! (demo/README.md), with the outcome it states.
+
+mod stand;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 
-use sandcastle_core::{
-    closure::{self, Closure},
-    trust,
-};
+use sandcastle_core::{closure::Closure, trust};
 
-fn infra(r: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../demo/repos/demo/infra")
-        .join(r)
-}
+static FAKE: LazyLock<Fake> = LazyLock::new(Fake::load);
+use stand::Fake;
 
 fn closure_of(r: &str) -> anyhow::Result<Closure> {
-    // the stack calls the web service's own module: `web` has one
-    closure::stack(&infra(r), "stack", &BTreeMap::from([("web".into(), true)]))
+    stand::stack(&stand::config(), &FAKE, r)
 }
 
 fn digest(r: &str) -> String {
     trust::digest(trust::STACK, &closure_of(r).unwrap())
 }
 
-/// Every file of a ref's tree, by its path in the repository.
+/// Every file of a ref's tree as the fake serves it, by its path in the
+/// repository.
 fn files(r: &str) -> BTreeMap<String, Vec<u8>> {
-    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(root, &path, out);
-            } else {
-                let name = path.strip_prefix(root).unwrap().display().to_string();
-                out.insert(name, std::fs::read(&path).unwrap());
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(&infra(r), &infra(r), &mut out);
-    out
+    FAKE.files("demo/infra", r)
 }
 
 /// The paths whose files differ between two refs (added, removed or
@@ -58,7 +44,7 @@ fn differ(a: &str, b: &str) -> Vec<String> {
         .collect()
 }
 
-const REFS: [&str; 7] = [
+const REFS: [&str; 12] = [
     "main",
     "stack-comment",
     "module-change",
@@ -66,14 +52,25 @@ const REFS: [&str; 7] = [
     "remote-module",
     "escaping-module",
     "read-outside",
+    "remote-pinned",
+    "remote-pin-change",
+    "remote-unlisted",
+    "remote-registry",
+    "remote-other-host",
+];
+
+/// The refs the trust check refuses.
+const REFUSED: [&str; 5] = [
+    "remote-module",
+    "escaping-module",
+    "remote-unlisted",
+    "remote-registry",
+    "remote-other-host",
 ];
 
 #[test]
 fn every_ref_of_the_stack_repository_shows_its_case() {
-    let mut refs: Vec<_> = std::fs::read_dir(infra(""))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
+    let mut refs = stand::refs("demo/infra");
     refs.sort();
     let mut expected = REFS.to_vec();
     expected.sort();
@@ -82,6 +79,7 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
     // main: the stack and its module outside it, and nothing else
     let main = closure_of("main").unwrap();
     assert_eq!(main.directories, ["modules/notice", "stack"]);
+    assert!(main.remotes.is_empty());
     let paths: Vec<_> = main.files.iter().map(|f| f.path.as_str()).collect();
     assert!(files("main").contains_key("README.md"));
     assert!(!paths.contains(&"README.md"), "{paths:?}");
@@ -117,16 +115,59 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
     assert!(!changed.iter().any(inside), "{changed:?}");
     assert_eq!(digest("outside-change"), digest("main"));
 
-    // the refs that cannot be approved, naming the file and the source
-    let refused = |r: &str| format!("{:#}", closure_of(r).unwrap_err());
-    let remote = refused("remote-module");
-    assert!(
-        remote.starts_with(
-            "stack/remote.tf: module \"remote\" has the source \"git::https://github.com/demo/modules.git//notice?ref=v1\": remote modules"
-        ),
-        "{remote}"
+    // the remote module, pinned: demo/modules' banner at the fake's commit
+    // of its main, then of banner-change, called from modules/notice; each
+    // a digest of its own, so each create waits for an approval of it
+    let config = stand::config();
+    assert!(config.repos.contains(&"demo/modules".to_owned()));
+    for (r, at) in [
+        ("remote-pinned", "main"),
+        ("remote-pin-change", "banner-change"),
+    ] {
+        // the ref holds only the files it changes; the fake serves the rest
+        assert!(stand::refs("demo/infra").contains(&r.to_owned()));
+        let closure = closure_of(r).unwrap();
+        let remote = &closure.remotes[..];
+        assert_eq!(remote.len(), 1, "{r}");
+        assert_eq!(remote[0].repo, "demo/modules");
+        assert_eq!(remote[0].sha, FAKE.sha("demo/modules", at), "{r}");
+        assert_eq!(remote[0].directories, ["banner"]);
+        let paths: Vec<_> = remote[0].files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["banner/main.tf"], "{r}");
+        let call = &closure.calls[..];
+        assert_eq!(call.len(), 1, "{r}");
+        assert_eq!(
+            (call[0].from.dir.as_str(), call[0].block.as_str()),
+            ("modules/notice", "banner")
+        );
+        assert_ne!(digest(r), digest("main"), "{r}");
+    }
+    assert_ne!(digest("remote-pinned"), digest("remote-pin-change"));
+    assert_eq!(
+        differ("remote-pinned", "remote-pin-change"),
+        ["modules/notice/banner.tf"]
     );
-    assert!(remote.contains("not supported yet"), "{remote}");
+    // the unlisted ref's repository is not in repos
+    let unlisted = String::from_utf8(files("remote-unlisted")["stack/remote.tf"].clone()).unwrap();
+    assert!(
+        unlisted.contains("github.com/demo/unlisted//"),
+        "{unlisted}"
+    );
+    assert!(!config.repos.contains(&"demo/unlisted".to_owned()));
+
+    // the refs that cannot be approved: each message, naming the file, the
+    // block and the source, is the one demo/README.md states
+    let readme = stand::readme();
+    for r in REFUSED {
+        let message = format!("{:#}", closure_of(r).unwrap_err());
+        assert!(readme.contains(&format!("`{message}`")), "{r}: {message}");
+    }
+    let refused = |r: &str| format!("{:#}", closure_of(r).unwrap_err());
+    assert!(
+        refused("remote-module").starts_with(
+            "stack/remote.tf: module \"remote\" has the source \"git::https://github.com/demo/modules.git//notice?ref=v1\": its ref must be a full commit SHA"
+        )
+    );
     let escaping = refused("escaping-module");
     assert_eq!(
         escaping,
@@ -154,6 +195,32 @@ fn every_ref_of_the_stack_repository_shows_its_case() {
     assert!(all.contains_key("README.md"));
     assert!(closure.files.iter().all(|f| f.path != "README.md"));
     assert_ne!(digest("read-outside"), digest("main"));
+}
+
+/// Every SHA a ref of the stack pins (`?ref=<40 hex>`) is the fake
+/// GitHub's own SHA of a ref of `demo/modules`.
+#[test]
+fn every_pinned_sha_is_a_commit_of_the_module_repository() {
+    let commits: BTreeSet<_> = stand::refs("demo/modules")
+        .iter()
+        .map(|r| FAKE.sha("demo/modules", r))
+        .collect();
+    let mut pinned = 0;
+    for r in REFS {
+        for (path, text) in files(r) {
+            let text = String::from_utf8_lossy(&text);
+            for sha in text
+                .split("?ref=")
+                .skip(1)
+                .map(|t| t.split('"').next().unwrap())
+                .filter(|sha| sha.len() == 40)
+            {
+                pinned += 1;
+                assert!(commits.contains(sha), "{r}/{path}: {sha}");
+            }
+        }
+    }
+    assert!(pinned >= 4, "{pinned}");
 }
 
 /// The provider addresses a directory's `.tf` files declare in
@@ -204,28 +271,35 @@ fn providers(dir: &Path) -> (BTreeSet<String>, bool) {
 #[test]
 fn every_closure_directory_uses_only_providers_the_stacks_lock_file_pins() {
     for r in REFS {
-        let lock = std::fs::read_to_string(infra(r).join("stack/.terraform.lock.hcl")).unwrap();
+        let lock =
+            std::fs::read_to_string(FAKE.tree("demo/infra", r).join("stack/.terraform.lock.hcl"))
+                .unwrap();
         let lock = hcl::parse(&lock).unwrap();
         let pinned: BTreeSet<String> = lock
             .blocks()
             .filter(|b| b.identifier.as_str() == "provider")
             .map(|b| b.labels[0].as_str().to_owned())
             .collect();
-        // a ref refused at trust has no closure: its directories as main's
-        let directories = match closure_of(r) {
-            Ok(c) => c.directories,
-            Err(_) => closure_of("main").unwrap().directories,
-        };
+        // a ref refused at trust has no closure: its directories as main's;
+        // a remote module's in its repository at the pinned commit
+        let closure = closure_of(r).unwrap_or_else(|_| closure_of("main").unwrap());
+        let root = FAKE.tree("demo/infra", r);
+        let mut directories: Vec<PathBuf> =
+            closure.directories.iter().map(|d| root.join(d)).collect();
+        for remote in &closure.remotes {
+            let root = FAKE.tree(&remote.repo, &remote.sha);
+            directories.extend(remote.directories.iter().map(|d| root.join(d)));
+        }
         for dir in directories {
-            let (declared, docker) = providers(&infra(r).join(&dir));
+            let (declared, docker) = providers(&dir);
             assert!(
                 declared.is_subset(&pinned),
-                "{r}/{dir}: {declared:?} {pinned:?}"
+                "{r}: {dir:?}: {declared:?} {pinned:?}"
             );
             if docker {
                 assert!(
                     declared.contains("registry.opentofu.org/kreuzwerker/docker"),
-                    "{r}/{dir}"
+                    "{r}: {dir:?}"
                 );
             }
         }

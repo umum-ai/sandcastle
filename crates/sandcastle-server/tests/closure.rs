@@ -256,30 +256,30 @@ async fn a_closure_that_cannot_be_approved_fails_at_trust_naming_the_file_and_th
         ),
         (
             with(&[("stack/x.tf", call("hashicorp/consul/aws"))]),
-            vec!["stack/x.tf: module \"x\" has the source \"hashicorp/consul/aws\": remote modules".into()],
+            vec!["stack/x.tf: module \"x\" has the source \"hashicorp/consul/aws\": only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted".into()],
         ),
         (
             with(&[("stack/x.tf", call("git::https://example.com/m.git"))]),
-            vec!["stack/x.tf: module \"x\" has the source \"git::https://example.com/m.git\": remote modules".into()],
+            vec!["stack/x.tf: module \"x\" has the source \"git::https://example.com/m.git\": only a local source".into()],
         ),
         (
             with(&[("stack/x.tf", call("https://example.com/m.zip"))]),
-            vec!["\"https://example.com/m.zip\": remote modules (registry, git, URL) are not supported yet".into()],
+            vec!["\"https://example.com/m.zip\": only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted: git::https://github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA> or github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA>".into()],
         ),
         (
             with(&[("stack/x.tf.json", r#"[{"module": [{"x": [{"source": "hashicorp/consul/aws"}]}]}]"#.into())]),
-            vec!["stack/x.tf.json: module \"x\" has the source \"hashicorp/consul/aws\": remote".into()],
+            vec!["stack/x.tf.json: module \"x\" has the source \"hashicorp/consul/aws\": only".into()],
         ),
         (
             with(&[("app/main.tofu.json", r#"[{"module": [{"y": {"source": "git::https://example.com/m.git"}}]}]"#.into())]),
-            vec![format!("app/main.tofu.json {reached}: module \"y\" has the source \"git::https://example.com/m.git\": remote")],
+            vec![format!("app/main.tofu.json {reached}: module \"y\" has the source \"git::https://example.com/m.git\": only")],
         ),
         (
             with(&[(
                 "stack/tests/main.tftest.hcl",
                 "run \"plan\" {\n  module {\n    source = \"git::https://example.com/m.git\"\n  }\n}\n".into(),
             )]),
-            vec!["stack/tests/main.tftest.hcl: the module of run \"plan\" has the source \"git::https://example.com/m.git\": remote".into()],
+            vec!["stack/tests/main.tftest.hcl: the module of run \"plan\" has the source \"git::https://example.com/m.git\": a test file's module must be local (./…, ../…)".into()],
         ),
     ];
     for (i, (tree, says)) in cases.into_iter().enumerate() {

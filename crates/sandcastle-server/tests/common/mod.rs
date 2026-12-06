@@ -126,6 +126,8 @@ pub struct FakeGitHub {
     /// Each commit's tree: path → contents and exec bit.
     trees: Mutex<BTreeMap<String, Tree>>,
     pub fetches: Mutex<Vec<(String, String)>>,
+    /// Every resolve asked: the repository and the ref.
+    pub resolves: Mutex<Vec<(String, String)>>,
     /// Every fetch fails with this message, as a dropped connection does.
     pub fetch_fails: Mutex<Option<String>>,
     /// Every call made, answered or failed.
@@ -341,17 +343,80 @@ pub fn checkout(github: &FakeGitHub, sha: &str) -> tempfile::TempDir {
     dir
 }
 
-/// The local module closure of the config's stack of the commit `sha`, as
-/// the trust check reads it from the fetched tree.
+/// `f` run to its end on a runtime of its own, so a synchronous helper
+/// can read a closure from within a test's runtime.
+pub fn blocking<T: Send>(f: impl std::future::Future<Output = T> + Send) -> T {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.unwrap().block_on(f)
+        })
+        .join()
+        .unwrap()
+    })
+}
+
+/// The remote modules' trees as the trust check fetches them (a commit
+/// counts when the double resolves it to itself), written under `dir`;
+/// it counts no call of the double.
+pub struct Trees<'a> {
+    pub github: &'a FakeGitHub,
+    pub dir: &'a Path,
+}
+
+#[async_trait]
+impl closure::Checkout for Trees<'_> {
+    async fn checkout(&self, repo: &str, sha: &str) -> anyhow::Result<Option<PathBuf>> {
+        let branches = self.github.branches.lock().unwrap().get(repo).cloned();
+        let Some(branches) = branches else {
+            return Ok(None);
+        };
+        let known = self.github.commits.lock().unwrap().iter().any(|c| c == sha);
+        if branches.get(sha).is_some_and(|b| b != sha) || !known {
+            return Ok(None);
+        }
+        let dest = self.dir.join(repo).join(sha);
+        for (path, (contents, _)) in self.github.tree(sha) {
+            let file = dest.join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, contents)?;
+        }
+        Ok(Some(dest))
+    }
+}
+
+/// The module closure of the config's stack of the commit `sha`, as the
+/// trust check reads it from the fetched tree, with its remote modules.
 pub fn stack_closure(github: &FakeGitHub, config: &Config, sha: &str) -> Closure {
     let dir = checkout(github, sha);
-    closure::stack(dir.path(), &config.stack.path, &config.modules()).unwrap()
+    let remote = tempfile::tempdir().unwrap();
+    let trees = Trees {
+        github,
+        dir: remote.path(),
+    };
+    let remotes = closure::Remotes {
+        repos: &config.repos,
+        checkout: &trees,
+    };
+    let modules = config.modules();
+    let read = closure::stack(dir.path(), &config.stack.path, &modules, &remotes);
+    blocking(read).unwrap()
 }
 
 /// The closure of the module of the service `svc` at its commit `sha`.
 pub fn service_closure(github: &FakeGitHub, config: &Config, svc: &str, sha: &str) -> Closure {
     let module = config.services[svc].module.as_deref().expect("a module");
-    closure::service(checkout(github, sha).path(), module).unwrap()
+    let dir = checkout(github, sha);
+    let remote = tempfile::tempdir().unwrap();
+    let trees = Trees {
+        github,
+        dir: remote.path(),
+    };
+    let remotes = closure::Remotes {
+        repos: &config.repos,
+        checkout: &trees,
+    };
+    blocking(closure::service(dir.path(), module, &remotes)).unwrap()
 }
 
 /// The digest of the stack component of the commit `sha`, as the trust
@@ -386,7 +451,8 @@ pub fn trust_stack(store: &dyn Store, github: &FakeGitHub, config: &Config, sha:
         sha,
         &stack.path,
         &closure.directories,
-    );
+    )
+    .with_remotes(&config.github, &closure.remotes);
     record_trust(
         store,
         trust::STACK,
@@ -411,7 +477,8 @@ pub fn trust_service(
         sha,
         &closure.entry,
         &closure.directories,
-    );
+    )
+    .with_remotes(&config.github, &closure.remotes);
     record_trust(
         store,
         trust::SERVICE,
@@ -445,6 +512,8 @@ impl GitHub for FakeGitHub {
 
     async fn resolve(&self, repo: &str, reference: &str) -> anyhow::Result<Option<String>> {
         *self.calls.lock().unwrap() += 1;
+        let asked = (repo.to_owned(), reference.to_owned());
+        self.resolves.lock().unwrap().push(asked);
         self.gates.pass("resolve", repo).await;
         if let Some(message) = self.down.lock().unwrap().clone() {
             anyhow::bail!(message);
@@ -1076,6 +1145,71 @@ pub fn relative(from: &Path, to: &Path) -> String {
         .iter()
         .map(|c| c.as_os_str().to_string_lossy().into_owned());
     up.chain(down).collect::<Vec<_>>().join("/")
+}
+
+/// The effective `source` of each `module` block of a directory's
+/// configuration files `found` (by path in it), as OpenTofu merges them: a
+/// `.tf` (`.tf.json`) beside a `.tofu` (`.tofu.json`) of the same name and
+/// hidden files skipped, the primary files' blocks first, then the override
+/// files (`override.*`, `*_override.*`) in the order of their names, a
+/// `source` of a block there replacing the block's, the last winning.
+fn effective_sources(
+    found: &BTreeMap<String, Vec<u8>>,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let extensions = [".tofu.json", ".tf.json", ".tofu", ".tf"];
+    let configuration = |name: &String| -> Option<(String, String)> {
+        let ext = extensions.iter().find(|e| name.ends_with(*e))?;
+        let tofu = format!(
+            "{}{}",
+            &name[..name.len() - ext.len()],
+            ext.replace(".tf", ".tofu")
+        );
+        let shadowed = tofu != *name && found.contains_key(&tofu);
+        let read = !name.contains('/') && !name.starts_with('.') && !shadowed;
+        read.then(|| (name.clone(), name[..name.len() - ext.len()].to_owned()))
+    };
+    let files: Vec<_> = found.keys().filter_map(configuration).collect();
+    let is_override = |base: &str| base == "override" || base.ends_with("_override");
+    let primary = files.iter().filter(|(_, base)| !is_override(base));
+    let overrides = files.iter().filter(|(_, base)| is_override(base));
+    let mut sources = BTreeMap::new();
+    for (name, _) in primary.chain(overrides) {
+        let text = String::from_utf8_lossy(&found[name]);
+        let invalid = |e: &dyn std::fmt::Display| {
+            tool_failed(
+                "tofu init failed",
+                format!("Error: Invalid configuration in {name}: {e}\n"),
+            )
+        };
+        let blocks: Vec<(String, Option<String>)> = if name.ends_with(".json") {
+            let value: Value = serde_json::from_str(&text).map_err(|e| invalid(&e))?;
+            let modules = value["module"].as_object().cloned().unwrap_or_default();
+            modules
+                .into_iter()
+                .map(|(label, b)| (label, b["source"].as_str().map(str::to_owned)))
+                .collect()
+        } else {
+            let body = hcl::parse(&text).map_err(|e| invalid(&e))?;
+            body.blocks()
+                .filter(|b| b.identifier.as_str() == "module")
+                .map(|b| {
+                    let label = b.labels.first().map(|l| l.as_str().to_owned());
+                    let source = b.body.attributes().find(|a| a.key.as_str() == "source");
+                    let source = source.and_then(|a| match &a.expr {
+                        hcl::Expression::String(s) => Some(s.clone()),
+                        _ => None,
+                    });
+                    (label.unwrap_or_default(), source)
+                })
+                .collect()
+        };
+        for (label, source) in blocks {
+            if let Some(source) = source {
+                sources.insert(label, source.replace('\\', "/"));
+            }
+        }
+    }
+    Ok(sources)
 }
 
 /// `path` with its `.` segments dropped and each `..` taking the segment
@@ -2058,26 +2192,20 @@ impl FakeIac {
                 .map_err(|e| unreadable(&e))?;
             let found = self::files(&real).map_err(|e| unreadable(&e))?;
             let at = relative(&root, &real);
-            for (name, text) in &found {
-                let configuration = [".tf", ".tofu", ".tf.json", ".tofu.json"];
-                if name.contains('/') || !configuration.iter().any(|e| name.ends_with(e)) {
-                    continue;
-                }
-                // tofu skips a `.tf` (`.tf.json`) beside a `.tofu` (`.tofu.json`)
-                let tofu = name.replace(".tf.json", ".tofu.json");
-                let tofu = tofu
-                    .strip_suffix(".tf")
-                    .map_or(tofu.clone(), |s| format!("{s}.tofu"));
-                if tofu != *name && found.contains_key(&tofu) {
-                    continue;
-                }
-                for source in quoted_after(&String::from_utf8_lossy(text), "source") {
-                    if source.starts_with("./") || source.starts_with("../") {
-                        let called = lexical(&format!("{at}/{source}"));
-                        if !modules.contains_key(&called) && !todo.contains(&called) {
-                            todo.push(called);
-                        }
+            for (label, source) in effective_sources(&found)? {
+                if source.starts_with("./") || source.starts_with("../") {
+                    let called = lexical(&format!("{at}/{source}"));
+                    if !modules.contains_key(&called) && !todo.contains(&called) {
+                        todo.push(called);
                     }
+                } else {
+                    // tofu init downloads any other source: the run has no network
+                    return Err(tool_failed(
+                        "tofu init failed",
+                        format!(
+                            "Initializing modules...\n\nError: Failed to download module\n\nCould not download module \"{label}\" source code from \"{source}\": dial tcp: lookup github.com: no such host\n"
+                        ),
+                    ));
                 }
             }
             if !dir.is_empty() {

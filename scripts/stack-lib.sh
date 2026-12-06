@@ -130,7 +130,7 @@ allow_http_client_ids: true
 clients:
   - {id: $DEMO_CLIENT, name: "Sandcastle demo client", redirect_uris: [$(q "$(redirect_uri "$2")")]}
   - {id: $OTHER_CLIENT, name: "Sandcastle second demo client", redirect_uris: [$(q "$(redirect_uri "$2")")]}
-repos: [demo/infra, demo/hello, demo/web, demo/site]
+repos: [demo/infra, demo/hello, demo/web, demo/site, demo/modules]
 env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$3")}
 stack: {repo: demo/infra, path: stack}
 services:
@@ -298,9 +298,11 @@ approver_login() {
 # in either order: the repository (one with a `/`, default demo/infra) and the
 # ref; the ref is required for any repository but demo/infra, whose default is
 # stack-comment (its stack is main's with one comment more; module-change,
-# outside-change, remote-module, escaping-module and read-outside are each one
-# case of the stack's closure, and main is the way back; demo/README.md). Only
-# that repository's line of the file is replaced, the others stay.
+# outside-change, remote-module, escaping-module, read-outside and the
+# remote-* refs are each one case of the stack's closure, and main is the way
+# back; demo/README.md). demo/modules, the module repository remote-pinned and
+# remote-pin-change call, has main and banner-change. Only that repository's
+# line of the file is replaced, the others stay.
 STACK_REPO=demo/infra
 stack_change() { # [<owner>/<repo>] [<ref>]
   local repo="" ref="" a tmp
@@ -317,7 +319,7 @@ stack_change() { # [<owner>/<repo>] [<ref>]
   [[ "$repo" != "$STACK_REPO" ]] || ref="${ref:-stack-comment}"
   if (($# > 2)) || [[ ! "$repo" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$ ||
     ! "$ref" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ || ! -d "$ROOT/demo/repos/$repo/$ref" ]]; then
-    echo "stack-change: give [<owner>/<repo>] [<ref>], a ref that is a directory of demo/repos/<owner>/<repo> (the ref is required but for demo/infra, default stack-comment; demo/infra has main, stack-comment, module-change, outside-change, remote-module, escaping-module, read-outside): '$*'" >&2
+    echo "stack-change: give [<owner>/<repo>] [<ref>], a ref that is a directory of demo/repos/<owner>/<repo> (the ref is required but for demo/infra, default stack-comment; demo/infra has main, stack-comment, module-change, outside-change, remote-module, escaping-module, read-outside, remote-pinned, remote-pin-change, remote-unlisted, remote-registry, remote-other-host; demo/modules has main, banner-change): '$*'" >&2
     return 2
   fi
   # a temporary file of its own beside the file, renamed over it (never into a

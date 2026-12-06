@@ -27,15 +27,28 @@ pub fn trust_key(digest: &str) -> String {
 
 /// The digest of the component of `role` with the closure `closure`:
 /// SHA-256 over the role, each file's path in the repository and contents,
-/// and the edges (calling directory, source as written, directory
-/// reached), 64 lowercase hex. Nothing else of the repository counts.
+/// the edges (calling directory, source as written, directory reached) and
+/// each remote module's repository, commit and files (path in that
+/// repository and contents), 64 lowercase hex. Nothing else of any
+/// repository counts.
 pub fn digest(role: &str, closure: &Closure) -> String {
-    let files: Vec<_> = closure
-        .files
+    let files = |files: &[crate::bundles::File]| -> Vec<_> {
+        files
+            .iter()
+            .map(|f| (f.path.clone(), hex::encode(&f.bytes)))
+            .collect()
+    };
+    let remotes: Vec<_> = closure
+        .remotes
         .iter()
-        .map(|f| (f.path.as_str(), hex::encode(&f.bytes)))
+        .map(|r| serde_json::json!({"repo": r.repo, "commit": r.sha, "files": files(&r.files)}))
         .collect();
-    let content = serde_json::json!({"role": role, "files": files, "edges": closure.edges});
+    let content = serde_json::json!({
+        "role": role,
+        "files": files(&closure.files),
+        "edges": closure.edges,
+        "remotes": remotes,
+    });
     hex::encode(&Sha256::digest(content.to_string()))
 }
 
@@ -88,27 +101,27 @@ mod tests {
     /// The digest covers each file's contents and path in the closure, the
     /// lock file included, the edges and the role; a file outside the
     /// closure does not count.
-    #[test]
-    fn a_components_digest_covers_its_closures_files_edges_and_role() {
+    #[tokio::test]
+    async fn a_components_digest_covers_its_closures_files_edges_and_role() {
         let main = [
             ("stack/main.tf", "module \"m\" { source = \"../m\" }"),
             ("stack/.terraform.lock.hcl", "lock 1"),
             ("m/main.tf", "# m"),
             ("README.md", "hello"),
         ];
-        let of = |files: &[(&str, &str)]| {
+        async fn of(files: &[(&str, &str)]) -> (String, String) {
             let root = tempfile::tempdir().unwrap();
             write(root.path(), files);
-            let closure = crate::closure::of(root.path(), "stack").unwrap();
+            let closure = crate::closure::of(root.path(), "stack").await.unwrap();
             (digest(STACK, &closure), digest("module", &closure))
-        };
-        let base = of(&main).0;
-        assert_eq!(base, of(&main).0);
-        assert_ne!(base, of(&main).1);
-        let changed = |i: usize, file: (&'static str, &'static str)| {
+        }
+        let base = of(&main).await.0;
+        assert_eq!(base, of(&main).await.0);
+        assert_ne!(base, of(&main).await.1);
+        let changed = async |i: usize, file: (&'static str, &'static str)| {
             let mut files = main.to_vec();
             files[i] = file;
-            of(&files).0
+            of(&files).await.0
         };
         assert_ne!(
             base,
@@ -116,18 +129,22 @@ mod tests {
                 0,
                 ("stack/main.tf", "module \"m\" { source = \"../m\" } # x")
             )
+            .await
         );
-        assert_ne!(base, changed(1, ("stack/.terraform.lock.hcl", "lock 2")));
-        assert_ne!(base, changed(2, ("m/main.tf", "# m changed")));
-        assert_ne!(base, changed(2, ("m/other.tf", "# m")));
-        assert_eq!(base, changed(3, ("README.md", "changed")));
-        assert_eq!(base, changed(3, ("other/main.tf", "resource {}")));
+        assert_ne!(
+            base,
+            changed(1, ("stack/.terraform.lock.hcl", "lock 2")).await
+        );
+        assert_ne!(base, changed(2, ("m/main.tf", "# m changed")).await);
+        assert_ne!(base, changed(2, ("m/other.tf", "# m")).await);
+        assert_eq!(base, changed(3, ("README.md", "changed")).await);
+        assert_eq!(base, changed(3, ("other/main.tf", "resource {}")).await);
         // the same files reached by another source as written
         let mut moved = main.to_vec();
         moved[0] = ("stack/main.tf", "module \"m\" { source = \"./../m\" }");
         let root = tempfile::tempdir().unwrap();
         write(root.path(), &moved);
-        let mut closure = crate::closure::of(root.path(), "stack").unwrap();
+        let mut closure = crate::closure::of(root.path(), "stack").await.unwrap();
         let before = digest(STACK, &closure);
         closure.edges[0].1 = "../m".into();
         assert_ne!(before, digest(STACK, &closure));

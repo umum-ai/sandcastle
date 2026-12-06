@@ -2,40 +2,12 @@
 //! tofu): the services of the config `stack_config` writes that have a
 //! `module`, at each ref of their repository and of the stack's.
 
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    process::Command,
-};
+mod stand;
 
-use sandcastle_core::{
-    closure::{self, Closure},
-    config::Config,
-    trust,
-};
+use std::{collections::BTreeSet, path::Path};
 
-const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-
-/// The config `stack_config` writes, parsed as `serve` parses it.
-fn config() -> Config {
-    let out = Command::new("bash")
-        .arg("-c")
-        .arg("source scripts/stack-lib.sh; check_limits && stack_config 4242 http://gh host reg:5000")
-        .current_dir(ROOT)
-        .env("XDG_STATE_HOME", "/state")
-        .env("EPIC_ID", "epic-a")
-        .env_remove("SANDCASTLE_TTL")
-        .env_remove("SANDCASTLE_EXPIRY_INTERVAL")
-        .env_remove("SANDCASTLE_STAGINGS")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    Config::from_yaml(&String::from_utf8(out.stdout).unwrap()).unwrap()
-}
+use sandcastle_core::{closure::Closure, config::Config, trust};
+use stand::{config, refs};
 
 /// The services with a module: (name, repo directory of demo/repos, module).
 fn with_module(c: &Config) -> Vec<(String, String, String)> {
@@ -47,25 +19,12 @@ fn with_module(c: &Config) -> Vec<(String, String, String)> {
     modules
 }
 
-fn refs(repo: &str) -> Vec<String> {
-    let dir = Path::new(ROOT).join("demo/repos").join(repo);
-    let mut refs: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    refs.sort();
-    refs
-}
-
-fn dir(repo: &str, r: &str) -> PathBuf {
-    Path::new(ROOT).join("demo/repos").join(repo).join(r)
-}
-
-/// The refs that are meant to be refused at trust.
+/// The refs of a service's repository that are meant to be refused at
+/// trust.
 const REFUSED: [&str; 2] = ["remote-module", "escaping-module"];
 
 fn service_closure(repo: &str, r: &str, module: &str) -> anyhow::Result<Closure> {
-    closure::service(&dir(repo, r), module)
+    stand::service(&config(), &stand::Fake::load(), repo, r, module)
 }
 
 fn digest(repo: &str, r: &str, module: &str) -> String {
@@ -92,9 +51,17 @@ fn each_ref_of_a_service_with_a_module_shows_its_case() {
         let remote = refused("remote-module");
         assert!(
             remote.contains("remote.tf")
-                && remote.contains("git::https://github.com/demo/modules.git//page?ref=v1"),
+                && remote.contains("git::https://github.com/demo/modules.git//page?ref=v1")
+                && remote.contains("its ref must be a full commit SHA"),
             "{remote}"
         );
+        // each refusal, prefixed by the service and its repository, is
+        // the message demo/README.md states
+        let readme = stand::readme();
+        for r in REFUSED {
+            let message = format!("the service {name} ({repo}): {}", refused(r));
+            assert!(readme.contains(&format!("`{message}`")), "{message}");
+        }
     }
 }
 
@@ -138,7 +105,9 @@ fn required(dir: &Path) -> BTreeSet<String> {
 #[test]
 fn a_service_module_uses_only_providers_the_stacks_lock_file_pins() {
     let c = config();
-    let lock = dir(&c.stack.repo, "main")
+    let fake = stand::Fake::load();
+    let lock = fake
+        .tree(&c.stack.repo, "main")
         .join(&c.stack.path)
         .join(".terraform.lock.hcl");
     let lock = hcl::parse(&std::fs::read_to_string(lock).unwrap()).unwrap();
@@ -155,7 +124,7 @@ fn a_service_module_uses_only_providers_the_stacks_lock_file_pins() {
                 continue;
             }
             for d in closure.unwrap().directories {
-                let declared = required(&dir(&repo, &r).join(&d));
+                let declared = required(&fake.tree(&repo, &r).join(&d));
                 assert!(
                     declared.is_subset(&pinned),
                     "{name}@{r}/{d}: {declared:?} {pinned:?}"
@@ -172,9 +141,11 @@ fn a_service_module_uses_only_providers_the_stacks_lock_file_pins() {
 fn the_stack_calls_each_service_module_at_every_approvable_ref() {
     let c = config();
     let modules = with_module(&c);
+    let fake = stand::Fake::load();
     for r in refs(&c.stack.repo) {
-        let closure = closure::stack(&dir(&c.stack.repo, &r), &c.stack.path, &c.modules());
-        if REFUSED.contains(&r.as_str()) {
+        let closure = stand::stack(&c, &fake, &r);
+        let refused = ["remote-unlisted", "remote-registry", "remote-other-host"];
+        if REFUSED.contains(&r.as_str()) || refused.contains(&r.as_str()) {
             assert!(closure.is_err(), "{r}");
             continue;
         }

@@ -44,6 +44,12 @@
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
+//! A branch directory holding a file `.base` derives from the branch that
+//! file names (its first line): its tree is that branch's tree with the
+//! directory's own files (all but `.base`) added or replacing theirs, and
+//! its SHA is the same SHA-1 of the resulting tree, so a ref of the demo
+//! holds only the files it changes.
+//!
 //! A file's exec bit is kept: in its commit's SHA and in the tarball's mode.
 //! A repository with a `slow-build` branch also serves, on request, any
 //! branch `slow-build-<x>` (`<x>` of `[a-z0-9-]`, from a letter or digit): the
@@ -112,12 +118,21 @@ impl Repos {
         for owner in subdirs(dir)? {
             for repo in subdirs(&dir.join(&owner))? {
                 let full_name = format!("{owner}/{repo}");
-                let mut branches = BTreeMap::new();
+                let mut trees = BTreeMap::new();
                 for branch in subdirs(&dir.join(&owner).join(&repo))? {
                     let mut files = BTreeMap::new();
                     read_tree(&dir.join(&owner).join(&repo).join(&branch), "", &mut files)?;
-                    let sha = commit_sha(&full_name, &branch, &files);
-                    branches.insert(branch, Branch { sha, files });
+                    let base = files.remove(BASE).map(|f| {
+                        let text = String::from_utf8_lossy(&f.contents).into_owned();
+                        text.lines().next().unwrap_or_default().trim().to_owned()
+                    });
+                    trees.insert(branch, (base, files));
+                }
+                let mut branches = BTreeMap::new();
+                for branch in trees.keys() {
+                    let files = based(&full_name, &trees, branch, 0)?;
+                    let sha = commit_sha(&full_name, branch, &files);
+                    branches.insert(branch.clone(), Branch { sha, files });
                 }
                 if !branches.contains_key(DEFAULT_BRANCH) {
                     bail!("{full_name} has no branch {DEFAULT_BRANCH}");
@@ -158,6 +173,19 @@ impl Repos {
             .map(|(_, branch)| branch.to_owned())
             .last()
             .unwrap_or_else(|| DEFAULT_BRANCH.into())
+    }
+
+    /// The tree a ref of `owner/repo` resolves to, as its tarball serves
+    /// it: each file's path and contents.
+    pub fn tree(&self, full_name: &str, reference: &str) -> Option<BTreeMap<String, Vec<u8>>> {
+        let branch = self.find(full_name, reference)?;
+        Some(
+            branch
+                .files
+                .into_iter()
+                .map(|(p, f)| (p, f.contents))
+                .collect(),
+        )
     }
 
     /// The SHA a ref of `owner/repo` resolves to.
@@ -224,6 +252,31 @@ fn derive(full_name: &str, branches: &BTreeMap<String, Branch>, reference: &str)
     );
     let sha = commit_sha(full_name, reference, &files);
     Some(Branch { sha, files })
+}
+
+/// The file of a branch directory naming the branch it derives from.
+const BASE: &str = ".base";
+
+/// The files of `branch` among `trees` (each with its base, if any, and its
+/// own files): its base's, recursively, with its own over them.
+fn based(
+    full_name: &str,
+    trees: &BTreeMap<String, (Option<String>, BTreeMap<String, File>)>,
+    branch: &str,
+    depth: usize,
+) -> anyhow::Result<BTreeMap<String, File>> {
+    let Some((base, own)) = trees.get(branch) else {
+        bail!("{full_name}: no branch {branch} to derive from");
+    };
+    if depth > trees.len() {
+        bail!("{full_name}: the bases of {branch} form a cycle");
+    }
+    let mut files = match base {
+        Some(base) => based(full_name, trees, base, depth + 1)?,
+        None => BTreeMap::new(),
+    };
+    files.extend(own.clone());
+    Ok(files)
 }
 
 fn subdirs(dir: &Path) -> anyhow::Result<Vec<String>> {
@@ -1377,6 +1430,63 @@ mod tests {
             files.insert(path, (mode, text));
         }
         files
+    }
+
+    #[tokio::test]
+    async fn a_derived_ref_is_its_bases_tree_with_its_own_files_under_a_sha_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join("o/r").join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write("main/a.txt", "a\n");
+        write("main/d/b.txt", "b\n");
+        write("one/.base", "main\n");
+        write("one/d/b.txt", "b of one\n");
+        write("one/c.txt", "c\n");
+        write("two/.base", "one\n");
+        write("two/a.txt", "a of two\n");
+        let repos = Repos::load(dir.path()).unwrap();
+        let sha = |r: &str| repos.resolve("o/r", r).unwrap();
+        let (main, one, two) = (sha("main"), sha("one"), sha("two"));
+        assert!(main != one && one != two && main != two);
+        let app = router(repos);
+        let text = |files: &BTreeMap<String, (u32, String)>| -> Vec<(String, String)> {
+            files
+                .iter()
+                .map(|(p, (_, t))| (p.clone(), t.clone()))
+                .collect()
+        };
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(p, t)| ((*p).into(), (*t).into()))
+                .collect()
+        };
+        // served by its SHA: the base's files with its own over them, no .base
+        assert_eq!(
+            text(&tarball(app.clone(), "o/r", &one).await),
+            pairs(&[
+                ("a.txt", "a\n"),
+                ("c.txt", "c\n"),
+                ("d/b.txt", "b of one\n")
+            ])
+        );
+        assert_eq!(
+            text(&tarball(app.clone(), "o/r", &two).await),
+            pairs(&[
+                ("a.txt", "a of two\n"),
+                ("c.txt", "c\n"),
+                ("d/b.txt", "b of one\n")
+            ])
+        );
+        assert_eq!(
+            text(&tarball(app, "o/r", &main).await),
+            pairs(&[("a.txt", "a\n"), ("d/b.txt", "b\n")])
+        );
+        // a base that is no branch: the load fails
+        write("bad/.base", "nowhere\n");
+        assert!(Repos::load(dir.path()).is_err());
     }
 
     #[tokio::test]

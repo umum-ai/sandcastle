@@ -27,5 +27,6 @@ anyhow.workspace = true
 async-trait.workspace = true
 http-body-util.workspace = true
 sandcastle-local.workspace = true
+hcl-rs.workspace = true
 tempfile.workspace = true
 tower.workspace = true

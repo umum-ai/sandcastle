@@ -1919,6 +1919,26 @@ struct Closures {
     entry: String,
     stack: Vec<bundles::File>,
     modules: BTreeMap<String, (String, Vec<bundles::File>)>,
+    /// The remote modules every component reaches, and their calls.
+    remotes: bundles::Remotes,
+}
+
+impl Closures {
+    /// Adds the remote modules and calls of the closure of `owner` (`None`
+    /// the stack, else a service).
+    fn reach(&mut self, owner: Option<&str>, closure: &closure::Closure) {
+        for r in &closure.remotes {
+            let pin = closure::Pin {
+                repo: r.repo.clone(),
+                sha: r.sha.clone(),
+            };
+            let files = self.remotes.files.entry(pin).or_default();
+            files.extend(r.files.iter().map(|f| (f.path.clone(), f.clone())));
+        }
+        let calls = closure.calls.iter().cloned();
+        let owner = owner.map(str::to_owned);
+        self.remotes.calls.extend(calls.map(|c| (owner.clone(), c)));
+    }
 }
 
 /// What a build gave the stack: each service's image, or its asset bundle,
@@ -2137,9 +2157,17 @@ impl Run<'_> {
             }
         }
         let root = self.work.join("stack");
+        let fetch = closure::Fetch {
+            github: &*self.c.github,
+            dir: self.work.join("remote"),
+        };
+        let remotes = closure::Remotes {
+            repos: &config.repos,
+            checkout: &fetch,
+        };
         let read = async {
             self.fetch(&stack.repo, &stack.sha, &root).await?;
-            closure::stack(&root, &stack.path, &config.modules())
+            closure::stack(&root, &stack.path, &config.modules(), &remotes).await
         };
         let closure = read.await.map_err(fail)?;
         let github = &config.github;
@@ -2151,14 +2179,17 @@ impl Run<'_> {
                 &stack.sha,
                 &stack.path,
                 &closure.directories,
-            ),
+            )
+            .with_remotes(github, &closure.remotes),
             trust::digest(trust::STACK, &closure),
         )];
         let mut closures = Closures {
-            entry: closure.entry,
-            stack: closure.files,
+            entry: closure.entry.clone(),
+            stack: closure.files.clone(),
             modules: BTreeMap::new(),
+            remotes: bundles::Remotes::default(),
         };
+        closures.reach(None, &closure);
         let composition = &self.journal.result.composition;
         for (name, service) in &config.services {
             let Some(module) = &service.module else {
@@ -2172,15 +2203,17 @@ impl Run<'_> {
             let root = self.work.join("svc").join(name);
             let read = async {
                 self.fetch(repo, sha, &root).await?;
-                closure::service(&root, module)
+                closure::service(&root, module, &remotes).await
             };
             let closure = read
                 .await
                 .map_err(|e| fail(e.context(format!("the service {name} ({repo})"))))?;
             let entry = closure.entry.clone();
             let digest = trust::digest(trust::SERVICE, &closure);
-            let component = Component::at(github, repo, sha, &entry, &closure.directories);
+            let component = Component::at(github, repo, sha, &entry, &closure.directories)
+                .with_remotes(github, &closure.remotes);
             components.push((trust::SERVICE, component, digest));
+            closures.reach(Some(name), &closure);
             closures
                 .modules
                 .insert(name.clone(), (entry, closure.files));
@@ -2652,12 +2685,17 @@ impl Run<'_> {
             refs,
         };
         let env = self.c.config.env.clone();
-        let (files, path, modules) =
-            bundles::layout(&closures.entry, closures.stack, closures.modules);
+        let (files, path, modules, overrides) = bundles::layout(
+            &closures.entry,
+            closures.stack,
+            closures.modules,
+            closures.remotes,
+        );
         Ok(Bundle {
             files,
             path,
             modules,
+            overrides,
             inputs,
             env,
             iac: IacBinary { binary, version },

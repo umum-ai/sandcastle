@@ -33,6 +33,14 @@ pub struct Bundle {
     /// service's name: materialised, `<parent of path>/svc/<name>` is a
     /// link to it, which is the stack's call `../svc/<name>`.
     pub modules: BTreeMap<String, String>,
+    /// Each directory among `files` with a `module` block whose source is
+    /// remote, by the block's name, with the directory of the remote
+    /// module's copy among `files`: materialised, each such directory gets
+    /// an override file of Sandcastle's own pointing those blocks at their
+    /// copies (OpenTofu downloads nothing). Derived from approved sources
+    /// only, and not a file of the bundle.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, BTreeMap<String, String>>,
     pub inputs: StackInputs,
     /// The environment the IaC run was given.
     pub env: BTreeMap<String, String>,
@@ -92,8 +100,61 @@ impl Bundle {
             std::fs::create_dir_all(dest.join(&svc))?;
             std::os::unix::fs::symlink(format!("{up}{entry}"), link)?;
         }
+        for (dir, blocks) in &self.overrides {
+            let module: serde_json::Map<_, _> = blocks
+                .iter()
+                .map(|(block, to)| {
+                    let source = serde_json::json!({ "source": relative(dir, to) });
+                    (block.clone(), source)
+                })
+                .collect();
+            let file = serde_json::json!({ "module": module });
+            let name = self.override_name(dir);
+            std::fs::write(dest.join(dir_prefix(dir) + &name), file.to_string())?;
+        }
         Ok(dest.join(&self.path))
     }
+
+    /// The name of Sandcastle's override file in the directory `dir`: free
+    /// there and sorting after every override file of it, since OpenTofu
+    /// merges them in the order of their names and the last wins.
+    fn override_name(&self, dir: &str) -> String {
+        let last = self
+            .files
+            .iter()
+            .filter_map(|f| f.path.strip_prefix(&dir_prefix(dir)))
+            .filter(|name| !name.contains('/') && !crate::closure::ignored(name))
+            .filter(|name| {
+                crate::closure::extension(name).is_some_and(|e| !e.contains("test"))
+                    && crate::closure::is_override(name)
+            })
+            .max();
+        let ours = "sandcastle_override.tf.json".to_owned();
+        match last {
+            // `<stem>_…` sorts after `<stem>.<extension>`, the last one
+            Some(last) if *last >= *ours => {
+                let ext = crate::closure::extension(last).unwrap_or_default();
+                format!("{}_{ours}", &last[..last.len() - ext.len()])
+            }
+            _ => ours,
+        }
+    }
+}
+
+/// The local source that names the directory `to` from the directory
+/// `from`, both relative to the bundle's root.
+fn relative(from: &str, to: &str) -> String {
+    let split = |p: &str| -> Vec<String> {
+        p.split('/')
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (from, to) = (split(from), split(to));
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let up = "../".repeat(from.len() - common);
+    let up = if up.is_empty() { "./".to_owned() } else { up };
+    format!("{up}{}", to[common..].join("/"))
 }
 
 /// The root module's directory of a bundle whose stack is at its
@@ -114,18 +175,41 @@ fn dir_prefix(dir: &str) -> String {
     }
 }
 
-/// The files, root module directory and module entries of a bundle (PRD
-/// §9.4): the stack's closure `stack` of its directory `path` at its
-/// repository paths (under [`ROOT_STACK`] for a stack at the root), and
+/// The remote modules of a bundle's components: each repository at a
+/// commit with its files (by path in that repository), and each call of
+/// one, by the component that makes it (`None` the stack, else the
+/// service's name).
+#[derive(Debug, Default)]
+pub struct Remotes {
+    pub files: BTreeMap<crate::closure::Pin, BTreeMap<String, File>>,
+    pub calls: Vec<(Option<String>, crate::closure::RemoteCall)>,
+}
+
+/// A bundle's files, root module directory, module service entries and
+/// overrides ([`Bundle`]).
+pub type Layout = (
+    Vec<File>,
+    String,
+    BTreeMap<String, String>,
+    BTreeMap<String, BTreeMap<String, String>>,
+);
+
+/// The files, root module directory, module entries and overrides of a
+/// bundle (PRD §9.4): the stack's closure `stack` of its directory `path`
+/// at its repository paths (under [`ROOT_STACK`] for a stack at the root),
 /// each module service's closure (its entry directory and files) at its
 /// repository paths under `<area>/<name>/`, where `<area>` is the first of
 /// `sandcastle-modules`, `sandcastle-modules-2`, … that no stack file and
-/// no link occupies.
+/// no link occupies, and each remote module's files as fetched under
+/// `<remote area>/<owner>/<repo>/<commit>/`, the first of
+/// `sandcastle-remote`, `sandcastle-remote-2`, … that none of those
+/// occupies.
 pub fn layout(
     path: &str,
     stack: Vec<File>,
     modules: BTreeMap<String, (String, Vec<File>)>,
-) -> (Vec<File>, String, BTreeMap<String, String>) {
+    remotes: Remotes,
+) -> Layout {
     let path = path.trim_matches('/');
     let (root, mut files) = if path.is_empty() {
         let files = stack
@@ -149,25 +233,55 @@ pub fn layout(
         })
         .find(|a| !taken.contains(a))
         .expect("a free name");
+    taken.insert(area.clone());
+    let remote_area = (1..)
+        .map(|n| match n {
+            1 => "sandcastle-remote".to_owned(),
+            n => format!("sandcastle-remote-{n}"),
+        })
+        .find(|a| !taken.contains(a))
+        .expect("a free name");
+    let join = |at: String, dir: &str| {
+        let dir = dir.trim_matches('/');
+        if dir.is_empty() {
+            at
+        } else {
+            format!("{at}/{dir}")
+        }
+    };
     let mut entries = BTreeMap::new();
     for (name, (entry, module)) in modules {
         let at = format!("{area}/{name}");
-        let entry = entry.trim_matches('/');
-        entries.insert(
-            name,
-            if entry.is_empty() {
-                at.clone()
-            } else {
-                format!("{at}/{entry}")
-            },
-        );
+        entries.insert(name, join(at.clone(), &entry));
         files.extend(module.into_iter().map(|f| File {
             path: format!("{at}/{}", f.path),
             ..f
         }));
     }
+    let pinned = |pin: &crate::closure::Pin| format!("{remote_area}/{}/{}", pin.repo, pin.sha);
+    for (pin, remote) in remotes.files {
+        let at = pinned(&pin);
+        files.extend(remote.into_values().map(|f| File {
+            path: format!("{at}/{}", f.path),
+            ..f
+        }));
+    }
+    let mut overrides: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (owner, call) in remotes.calls {
+        let place = |p: &crate::closure::Place| match (&p.pin, &owner) {
+            (Some(pin), _) => join(pinned(pin), &p.dir),
+            (None, Some(name)) => join(format!("{area}/{name}"), &p.dir),
+            (None, None) if path.is_empty() => join(ROOT_STACK.to_owned(), &p.dir),
+            (None, None) => p.dir.clone(),
+        };
+        let to = place(&call.to);
+        overrides
+            .entry(place(&call.from))
+            .or_default()
+            .insert(call.block, to);
+    }
     files.sort_by(|a, b| a.path.cmp(&b.path));
-    (files, root, entries)
+    (files, root, entries, overrides)
 }
 
 /// Every regular file under `dir`, by `prefix` and its path there; a
@@ -285,6 +399,7 @@ mod tests {
             ],
             path: "stack".into(),
             modules: BTreeMap::new(),
+            overrides: BTreeMap::new(),
             inputs: StackInputs {
                 name: "demo".into(),
                 images: BTreeMap::new(),
@@ -334,7 +449,8 @@ mod tests {
             ),
         )]);
         let stack = vec![file("infra/stack/main.tf"), file("sandcastle-modules/x.tf")];
-        let (files, path, entries) = layout("infra/stack", stack, modules.clone());
+        let (files, path, entries, _) =
+            layout("infra/stack", stack, modules.clone(), Remotes::default());
         assert_eq!(path, "infra/stack");
         assert_eq!(entries["web"], "sandcastle-modules-2/web/deploy/app");
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
@@ -347,10 +463,11 @@ mod tests {
                 "sandcastle-modules/x.tf",
             ]
         );
-        let bundle = |files, path, modules| Bundle {
+        let bundle = |(files, path, modules, overrides)| Bundle {
             files,
             path,
             modules,
+            overrides,
             inputs: StackInputs {
                 name: "demo".into(),
                 images: BTreeMap::new(),
@@ -364,7 +481,7 @@ mod tests {
             },
         };
         let dir = tempfile_dir();
-        let root = bundle(files, path, entries)
+        let root = bundle((files, path, entries, BTreeMap::new()))
             .materialise(&dir.join("a"))
             .unwrap();
         let read = |p: &str| std::fs::read_to_string(root.join(p)).unwrap();
@@ -373,10 +490,11 @@ mod tests {
             read("../svc/web/../shared/main.tf"),
             "deploy/shared/main.tf"
         );
-        let (files, path, entries) = layout("", vec![file("main.tf")], modules);
+        let (files, path, entries, _) =
+            layout("", vec![file("main.tf")], modules, Remotes::default());
         assert_eq!(path, ROOT_STACK);
         assert_eq!(entries["web"], "sandcastle-modules/web/deploy/app");
-        let root = bundle(files, path, entries)
+        let root = bundle((files, path, entries, BTreeMap::new()))
             .materialise(&dir.join("b"))
             .unwrap();
         assert_eq!(read_at(&root, "main.tf"), "main.tf");

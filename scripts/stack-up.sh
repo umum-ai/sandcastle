@@ -104,7 +104,13 @@
 #   changes only the module the stack calls (modules/notice), outside-change
 #   only a file outside the stack's closure, remote-module and
 #   escaping-module call a module the stack's trust refuses, read-outside
-#   reads a file outside the closure. For demo/web, whose deploy/ is the
+#   reads a file outside the closure; remote-pinned and remote-pin-change
+#   call the remote module banner of demo/modules pinned to a commit (its
+#   text on the page at urls.notice), remote-unlisted, remote-registry and
+#   remote-other-host a remote source the trust refuses. demo/modules (in the
+#   config's repos) has main and banner-change (its text changed: "a commit
+#   pushed to the branch", once it is the default branch). A ref with a file
+#   .base is that ref's tree plus its own files. For demo/web, whose deploy/ is the
 #   module of the service web (a component of its own, called by the stack as
 #   ../svc/web, its page at urls.web_module): main, feature (only code
 #   changed: no approval), broken (its probe fails), module-change (only the

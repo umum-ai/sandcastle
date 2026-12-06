@@ -473,7 +473,7 @@ async fn the_stacks_call_of_a_service_without_a_module_is_refused() {
         refused(&h, json!({})).await,
         "stack/svc.tf: module \"hello_module\" has the source \"../svc/hello\", and the service hello has no module"
     );
-    // the stack's remote source: a whole sentence
+    // the stack's source of another host: what is accepted
     stack(
         &h,
         "infra-remote",
@@ -484,7 +484,7 @@ async fn the_stacks_call_of_a_service_without_a_module_is_refused() {
     );
     assert_eq!(
         refused(&h, json!({})).await,
-        "stack/svc.tf: module \"r\" has the source \"git::https://e.com/m\": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…)."
+        "stack/svc.tf: module \"r\" has the source \"git::https://e.com/m\": only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted: git::https://github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA> or github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA>"
     );
 }
 
@@ -539,7 +539,7 @@ async fn a_service_modules_escaping_remote_or_non_plain_source_is_refused_naming
         (
             "remote",
             "\"git::https://e.com/m\"",
-            "has the source \"git::https://e.com/m\": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…).",
+            "has the source \"git::https://e.com/m\": only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted: git::https://github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA> or github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA>",
         ),
         (
             "expression",
@@ -587,12 +587,29 @@ async fn a_stack_file_at_a_services_place_is_refused() {
 }
 
 /// Destroy, expiry and the replay of a dead apply run from the stored
-/// bundle, the service's module included, with GitHub answering nothing.
+/// bundle, the service's module and a pinned remote module included, with
+/// GitHub answering nothing.
 #[tokio::test]
 async fn destroy_expiry_and_replay_run_offline_with_the_service_module() {
-    let h = harness(&config(&[("web", "deploy/app")]));
+    let config =
+        config(&[("web", "deploy/app")]).replace("stack:", "repos: [demo/modules]\nstack:");
+    let h = harness(&config);
     let web = service(&h, "web", "main", "web-main", &module("main"));
-    let infra = stack(&h, "infra-calls", &[("stack/svc.tf", &calls("web"))]);
+    let remote = sha("modules-one");
+    let notice = Tree::from([("notice/main.tf".into(), ("# notice\n".into(), false))]);
+    h.github.set_commit("demo/modules", "main", &remote, notice);
+    let source = format!("git::https://github.com/demo/modules.git//notice?ref={remote}");
+    let infra = stack(
+        &h,
+        "infra-calls",
+        &[
+            ("stack/svc.tf", &calls("web")),
+            (
+                "stack/remote.tf",
+                &format!("module \"notice\" {{\n  source = \"{source}\"\n}}\n"),
+            ),
+        ],
+    );
     h.trust_stack(&infra);
     h.trust_service("web", &web);
     let _expiry = h.serve_background();
@@ -602,8 +619,12 @@ async fn destroy_expiry_and_replay_run_offline_with_the_service_module() {
     assert_eq!(run(&h, "bb", json!({})).await.status, Status::Ready);
     h.create("cc", json!({})).await.unwrap();
     h.crash_at("after-pending", "cc", 1).await;
-    // the service's branch moves to a commit GitHub no longer serves
+    // the service's and the remote module's branches move to commits
+    // GitHub no longer serves
     h.github.set_branch("demo/web", "main", &sha("web-gone"));
+    let gone = Tree::from([("notice/main.tf".into(), ("# gone\n".into(), false))]);
+    h.github
+        .set_commit("demo/modules", "main", &sha("modules-gone"), gone);
     *h.github.down.lock().unwrap() = Some("connection refused".into());
     *h.github.fetch_fails.lock().unwrap() = Some("connection refused".into());
     let calls = *h.github.calls.lock().unwrap();
@@ -615,6 +636,8 @@ async fn destroy_expiry_and_replay_run_offline_with_the_service_module() {
         destroy.modules["../svc/web"]["main.tf"],
         module("main")[0].1.as_bytes()
     );
+    let copy = format!("../sandcastle-remote/demo/modules/{remote}/notice");
+    assert_eq!(destroy.modules[&copy]["main.tf"], b"# notice\n");
     sandcastle_server::reconcile(&h.ops).await;
     let replayed = h.run("cc", 1).await;
     assert_eq!(replayed.status, Status::Ready, "{:?}", replayed.error);

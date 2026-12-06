@@ -10,28 +10,138 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-use crate::bundles::{self, File};
+use crate::{
+    bundles::{self, File},
+    providers::GitHub,
+};
 
 /// A call `(calling directory, source as written, directory reached)`,
 /// directories relative to the repository's root, `/`-separated (`""` the
-/// root itself).
+/// root itself); a directory of a remote module as its [`Place`] shows it.
 pub type Edge = (String, String, String);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Closure {
     /// The entry directory, as the reader resolved it (`""` the root).
     pub entry: String,
-    /// Every directory, the entry directory included, sorted.
+    /// Every directory of the component's own repository, the entry
+    /// directory included, sorted.
     pub directories: Vec<String>,
-    /// Every call with a local source, sorted, once each.
+    /// Every call with a local or a remote source, sorted, once each.
     pub edges: Vec<Edge>,
-    /// Every regular file under each directory, by its path in the
-    /// repository, sorted, once each.
+    /// Every regular file under each directory of its own repository, by
+    /// its path in the repository, sorted, once each.
+    pub files: Vec<File>,
+    /// The remote modules reached, by repository and commit, sorted.
+    pub remotes: Vec<Remote>,
+    /// Every `module` block with a remote source, by its directory and
+    /// name, and the directory it reached: what the bundle's generated
+    /// override files point at its copy.
+    pub calls: Vec<RemoteCall>,
+}
+
+/// A GitHub repository at a commit (40 lowercase hex).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Pin {
+    pub repo: String,
+    pub sha: String,
+}
+
+/// A directory of a closure: of the component's own repository (no pin)
+/// or of a remote module's repository at its commit.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Place {
+    pub pin: Option<Pin>,
+    pub dir: String,
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.pin {
+            None => f.write_str(&self.dir),
+            Some(Pin { repo, sha }) => write!(f, "{repo}@{sha}//{}", self.dir),
+        }
+    }
+}
+
+/// What a closure holds of one remote repository at one commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Remote {
+    pub repo: String,
+    pub sha: String,
+    /// Every directory reached in it, sorted.
+    pub directories: Vec<String>,
+    /// Every regular file under each, by its path in that repository.
     pub files: Vec<File>,
 }
+
+/// A `module` block `block` of the directory `from` whose source is
+/// remote, and the directory of the remote module it reached.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RemoteCall {
+    pub from: Place,
+    pub block: String,
+    pub to: Place,
+}
+
+/// Fetches the remote modules' repositories.
+#[async_trait::async_trait]
+pub trait Checkout: Send + Sync {
+    /// The tree of `repo` at the commit `sha` (40 lowercase hex) checked
+    /// out in a directory; `None` when `sha` is no commit of `repo`.
+    async fn checkout(&self, repo: &str, sha: &str) -> anyhow::Result<Option<PathBuf>>;
+}
+
+/// The [`Checkout`] through Sandcastle's GitHub client: `sha` counts only
+/// when GitHub resolves it to itself (a branch named with 40 hex digits
+/// never stands in for a commit), and the tree is fetched by it into
+/// `dir/<owner>/<repo>/<sha>`.
+pub struct Fetch<'a> {
+    pub github: &'a dyn GitHub,
+    pub dir: PathBuf,
+}
+
+#[async_trait::async_trait]
+impl Checkout for Fetch<'_> {
+    async fn checkout(&self, repo: &str, sha: &str) -> anyhow::Result<Option<PathBuf>> {
+        if self.github.resolve(repo, sha).await?.as_deref() != Some(sha) {
+            return Ok(None);
+        }
+        let dest = self.dir.join(repo).join(sha);
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest)?;
+        }
+        std::fs::create_dir_all(&dest)?;
+        self.github.fetch(repo, sha, &dest).await?;
+        Ok(Some(dest))
+    }
+}
+
+/// What a closure may reach beyond its repository: the config's `repos`
+/// (compared exactly as written there) and how they are fetched.
+pub struct Remotes<'a> {
+    pub repos: &'a [String],
+    pub checkout: &'a dyn Checkout,
+}
+
+/// No repository listed: every remote source is refused before a fetch.
+struct Nothing;
+
+#[async_trait::async_trait]
+impl Checkout for Nothing {
+    async fn checkout(&self, repo: &str, _: &str) -> anyhow::Result<Option<PathBuf>> {
+        anyhow::bail!("{repo} is not fetched here")
+    }
+}
+
+/// No remote module: the config lists no repository.
+pub const NO_REMOTES: Remotes<'static> = Remotes {
+    repos: &[],
+    checkout: &Nothing,
+};
 
 /// The call that reached a module's directory, for the messages about its
 /// files.
@@ -54,9 +164,10 @@ impl std::fmt::Display for Call {
 }
 
 /// A `module` block as read from a file: its name (as a message shows
-/// it) and its `source`.
+/// it), its label (`None` in a test file's `run` block) and its `source`.
 struct Block {
     module: String,
+    label: Option<String>,
     source: Source,
 }
 
@@ -68,9 +179,9 @@ enum Source {
 }
 
 /// The closure of the stack's directory `entry` of the repository checked
-/// out at `root`, calling no service's module.
-pub fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
-    stack(root, entry, &BTreeMap::new())
+/// out at `root`, calling no service's module and no remote one.
+pub async fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
+    stack(root, entry, &BTreeMap::new(), &NO_REMOTES).await
 }
 
 /// The closure of the stack's directory `entry` of the repository checked
@@ -82,18 +193,19 @@ pub fn of(root: &Path, entry: &str) -> anyhow::Result<Closure> {
 /// that name has a module. Each module service's place,
 /// `<parent of entry>/svc/<name>`, is the bundle's link to its module: a
 /// file of the closure at it, under it or at `<parent of entry>/svc` is
-/// refused.
-pub fn stack(
+/// refused. Remote modules are fetched through `remotes`.
+pub async fn stack(
     root: &Path,
     entry: &str,
     services: &BTreeMap<String, bool>,
+    remotes: &Remotes<'_>,
 ) -> anyhow::Result<Closure> {
     let entry = normalize(entry);
     anyhow::ensure!(
         is_directory(root, &entry),
         "the stack's directory {entry} is not a directory of the repository"
     );
-    let closure = read(root, &entry, Some(services))?;
+    let closure = read(root, &entry, Some(services), remotes).await?;
     if !entry.is_empty() {
         let svc = format!("{}svc", prefix(parent(&entry)));
         for (name, _) in services.iter().filter(|(_, module)| **module) {
@@ -116,7 +228,7 @@ pub fn stack(
 /// repository checked out at `root`: never a root module, so no test file
 /// is read for calls. A refusal names the module path or the file, never
 /// the service, which its caller adds.
-pub fn service(root: &Path, module: &str) -> anyhow::Result<Closure> {
+pub async fn service(root: &Path, module: &str, remotes: &Remotes<'_>) -> anyhow::Result<Closure> {
     anyhow::ensure!(
         !module.starts_with('/'),
         "the module path \"{module}\" is absolute; it is a directory of the repository"
@@ -127,7 +239,7 @@ pub fn service(root: &Path, module: &str) -> anyhow::Result<Closure> {
         is_directory(root, &entry),
         "the module path \"{module}\" names no directory of the repository"
     );
-    read(root, &entry, None)
+    read(root, &entry, None, remotes).await
 }
 
 /// The directory `dir` is in, `""` for the root.
@@ -140,34 +252,110 @@ pub fn one_component(name: &str) -> bool {
     !(name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\'))
 }
 
+/// What the refusal of a source that is neither local nor recognised says
+/// is accepted.
+const ACCEPTED: &str = "only a local source (./…, ../…) or a GitHub git source pinned to a full commit SHA is accepted: git::https://github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA> or github.com/<owner>/<repo>[.git][//<dir>]?ref=<commit SHA>";
+
+/// A GitHub git source, `git::https://github.com/<owner>/<repo>[.git]`
+/// or `github.com/<owner>/<repo>[.git]`, then `//<dir>` (none: the
+/// repository's root) and any query; checked in order: recognised, its
+/// repository in `repos`, its query exactly `ref=<40 hex digits>`. The
+/// pin (lowercased) and the directory as written; else why not, as the
+/// end of a refusal after `has the source "<source>"`.
+fn github_source(source: &str, repos: &[String]) -> Result<(Pin, String), String> {
+    let not = || format!(": {ACCEPTED}");
+    let rest = source
+        .strip_prefix("git::https://github.com/")
+        .or_else(|| source.strip_prefix("github.com/"))
+        .ok_or_else(not)?;
+    let (path, query) = match rest.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (rest, None),
+    };
+    let (repo, dir) = path.split_once("//").unwrap_or((path, ""));
+    let (owner, name) = repo.split_once('/').ok_or_else(not)?;
+    let name = name.strip_suffix(".git").unwrap_or(name);
+    let valid = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    if !(valid(owner) && valid(name)) {
+        return Err(not());
+    }
+    let repo = format!("{owner}/{name}");
+    if !repos.contains(&repo) {
+        return Err(format!(
+            ": the repository {repo} is not in repos, so no module is fetched from it"
+        ));
+    }
+    let sha = query
+        .and_then(|q| q.strip_prefix("ref="))
+        .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            ": its ref must be a full commit SHA (?ref=<40 hex digits> and no other parameter), not a branch, a tag or a short SHA".to_owned()
+        })?;
+    let sha = sha.to_ascii_lowercase();
+    Ok((Pin { repo, sha }, dir.to_owned()))
+}
+
 /// The closure from `entry`; `stack`: the stack's, with its services (its
 /// test files read, its `../svc/<name>` calls kept).
-fn read(
+async fn read(
     root: &Path,
     entry: &str,
     stack: Option<&BTreeMap<String, bool>>,
+    remotes: &Remotes<'_>,
 ) -> anyhow::Result<Closure> {
-    let entry = entry.to_owned();
-    let mut reached: BTreeMap<String, Option<Call>> = BTreeMap::new();
+    let own = Place {
+        pin: None,
+        dir: entry.to_owned(),
+    };
+    let mut roots: BTreeMap<Pin, PathBuf> = BTreeMap::new();
+    let mut reached: BTreeMap<Place, Option<Call>> = BTreeMap::new();
     let mut edges = BTreeSet::new();
-    let mut queue = VecDeque::from([(entry.clone(), None::<Call>)]);
-    reached.insert(entry.clone(), None);
-    while let Some((dir, by)) = queue.pop_front() {
-        let files = tofu_files(root, &dir, stack.is_some() && dir == entry)?;
-        for (path, test) in files {
+    let mut calls = BTreeSet::new();
+    let mut queue = VecDeque::from([(own.clone(), None::<Call>)]);
+    reached.insert(own.clone(), None);
+    while let Some((place, by)) = queue.pop_front() {
+        let base = match &place.pin {
+            None => root.to_path_buf(),
+            Some(pin) => roots[pin].clone(),
+        };
+        let dir = &place.dir;
+        // a file of a remote module names its repository
+        let named = |path: &str| match &place.pin {
+            None => path.to_owned(),
+            Some(pin) => format!("{path} of {}", pin.repo),
+        };
+        let mut read_files = Vec::new();
+        for (path, test) in tofu_files(&base, dir, stack.is_some() && place == own)? {
             // a module's file is named with the call that reached it
             let file = match &by {
-                Some(call) => format!("{path} ({call})"),
-                None => path.clone(),
+                Some(call) => format!("{} ({call})", named(&path)),
+                None => named(&path),
             };
-            let blocks = read_blocks(root, &path, test).map_err(|e| {
+            let blocks = read_blocks(&base, &path, test).map_err(|e| {
                 let diagnostic = format!("{e:#}");
                 anyhow::anyhow!(
                     "{file} cannot be read as OpenTofu: {}",
                     diagnostic.trim_start()
                 )
             })?;
-            for Block { module, source } in blocks {
+            read_files.push((path, file, test, blocks));
+        }
+        // each block's sources as declared, in the order OpenTofu merges
+        // them: (from an override file, its directory if remote)
+        let mut declared: BTreeMap<String, Vec<(bool, Option<Place>)>> = BTreeMap::new();
+        for (path, file, test, blocks) in read_files {
+            for Block {
+                module,
+                label,
+                source,
+            } in blocks
+            {
                 let refuse = |why: String| anyhow::anyhow!("{file}: {module} {why}");
                 let source = match source {
                     Source::Plain(s) if s.contains("${") || s.contains("%{") => {
@@ -188,12 +376,18 @@ fn read(
                 // in a file of the entry directory
                 let service = source
                     .strip_prefix("../svc/")
-                    .filter(|name| dir == entry && parent(&path) == entry && one_component(name));
+                    .filter(|name| place == own && parent(&path) == own.dir && one_component(name));
                 if let (Some(services), Some(name)) = (stack, service) {
                     match services.get(name) {
                         Some(true) => {
                             let reached = format!("service:{name}");
                             edges.insert((dir.clone(), source.clone(), reached));
+                            if let Some(label) = label {
+                                declared
+                                    .entry(label)
+                                    .or_default()
+                                    .push((is_override(&path), None));
+                            }
                             continue;
                         }
                         Some(false) => {
@@ -208,52 +402,139 @@ fn read(
                         }
                     }
                 }
+                let call = |source: &str| Call {
+                    module: module.clone(),
+                    file: named(&path),
+                    source: source.to_owned(),
+                };
                 // OpenTofu reads `\` in a local source as `/`, on every platform
                 let local = source.replace('\\', "/");
-                if !(local.starts_with("./") || local.starts_with("../")) {
-                    return Err(refuse(format!(
-                        "has the source \"{source}\": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…)."
-                    )));
+                let is_local = local.starts_with("./") || local.starts_with("../");
+                let target = if is_local {
+                    let target = resolve(dir, &local).ok_or_else(|| {
+                        refuse(format!(
+                            "has the source \"{source}\", which leaves the repository"
+                        ))
+                    })?;
+                    if !is_directory(&base, &target) {
+                        return Err(refuse(format!(
+                            "has the source \"{source}\", which names no directory of the repository"
+                        )));
+                    }
+                    Place {
+                        pin: place.pin.clone(),
+                        dir: target,
+                    }
+                } else {
+                    // a test file's call is downloaded by `tofu init`: no
+                    // override of Sandcastle's can point it at a copy
+                    if test || label.is_none() {
+                        return Err(refuse(format!(
+                            "has the source \"{source}\": a test file's module must be local (./…, ../…)"
+                        )));
+                    }
+                    let (pin, selected) = github_source(&source, remotes.repos)
+                        .map_err(|why| refuse(format!("has the source \"{source}\"{why}")))?;
+                    if !roots.contains_key(&pin) {
+                        let fetched = remotes.checkout.checkout(&pin.repo, &pin.sha).await;
+                        let fetched = fetched
+                            .map_err(|e| refuse(format!("has the source \"{source}\": {e:#}")))?;
+                        let Some(at) = fetched else {
+                            return Err(refuse(format!(
+                                "has the source \"{source}\": the commit {} does not exist in {}",
+                                pin.sha, pin.repo
+                            )));
+                        };
+                        roots.insert(pin.clone(), at);
+                    }
+                    let target = resolve("", &selected).ok_or_else(|| {
+                        refuse(format!(
+                            "has the source \"{source}\": its directory \"{selected}\" leaves the repository {}",
+                            pin.repo
+                        ))
+                    })?;
+                    if !is_directory(&roots[&pin], &target) {
+                        return Err(refuse(format!(
+                            "has the source \"{source}\": its directory \"{selected}\" names no directory of {} at {}",
+                            pin.repo, pin.sha
+                        )));
+                    }
+                    Place {
+                        pin: Some(pin),
+                        dir: target,
+                    }
+                };
+                if let Some(label) = label.filter(|_| !test) {
+                    let remote = (!is_local).then(|| target.clone());
+                    let set = (is_override(&path), remote);
+                    declared.entry(label).or_default().push(set);
                 }
-                let target = resolve(&dir, &local).ok_or_else(|| {
-                    refuse(format!(
-                        "has the source \"{source}\", which leaves the repository"
-                    ))
-                })?;
-                if !is_directory(root, &target) {
-                    return Err(refuse(format!(
-                        "has the source \"{source}\", which names no directory of the repository"
-                    )));
-                }
-                edges.insert((dir.clone(), source.clone(), target.clone()));
+                edges.insert((place.to_string(), source.clone(), target.to_string()));
                 if !reached.contains_key(&target) {
-                    let call = Call {
-                        module: module.clone(),
-                        file: path.clone(),
-                        source,
-                    };
-                    reached.insert(target.clone(), Some(call.clone()));
-                    queue.push_back((target, Some(call)));
+                    reached.insert(target.clone(), Some(call(&source)));
+                    queue.push_back((target, Some(call(&source))));
                 }
+            }
+        }
+        // every declared source is in the closure; the one OpenTofu takes
+        // (the last override file's by name, else the primary file's) is
+        // what the bundle's override points at its copy when it is remote
+        for (block, sets) in declared {
+            let last = sets.iter().rev().find(|(o, _)| *o);
+            let effective = last.or_else(|| sets.iter().find(|(o, _)| !o));
+            if let Some((_, Some(to))) = effective {
+                calls.insert(RemoteCall {
+                    from: place.clone(),
+                    block,
+                    to: to.clone(),
+                });
             }
         }
     }
     let mut files = BTreeMap::new();
-    for dir in reached.keys() {
+    let mut remote: BTreeMap<Pin, (Vec<String>, BTreeMap<String, File>)> = BTreeMap::new();
+    for place in reached.keys() {
         let mut found = Vec::new();
-        let owner = if stack.is_some() {
-            "the stack"
-        } else {
-            "the module"
+        let dir = &place.dir;
+        let into = match &place.pin {
+            None => {
+                let owner = if stack.is_some() {
+                    "the stack"
+                } else {
+                    "the module"
+                };
+                bundles::walk(&root.join(dir), &prefix(dir), &mut found, owner)?;
+                &mut files
+            }
+            Some(pin) => {
+                let owner = format!("{} at {}", pin.repo, pin.sha);
+                bundles::walk(&roots[pin].join(dir), &prefix(dir), &mut found, &owner)?;
+                let (dirs, files) = remote.entry(pin.clone()).or_default();
+                dirs.push(dir.clone());
+                files
+            }
         };
-        bundles::walk(&root.join(dir), &prefix(dir), &mut found, owner)?;
-        files.extend(found.into_iter().map(|f| (f.path.clone(), f)));
+        into.extend(found.into_iter().map(|f| (f.path.clone(), f)));
     }
     Ok(Closure {
-        entry,
-        directories: reached.into_keys().collect(),
+        entry: entry.to_owned(),
+        directories: reached
+            .keys()
+            .filter(|p| p.pin.is_none())
+            .map(|p| p.dir.clone())
+            .collect(),
         edges: edges.into_iter().collect(),
         files: files.into_values().collect(),
+        remotes: remote
+            .into_iter()
+            .map(|(Pin { repo, sha }, (directories, files))| Remote {
+                repo,
+                sha,
+                directories,
+                files: files.into_values().collect(),
+            })
+            .collect(),
+        calls: calls.into_iter().collect(),
     })
 }
 
@@ -337,7 +618,7 @@ const EXTENSIONS: [&str; 8] = [
     ".tofutest.json",
 ];
 
-fn extension(name: &str) -> Option<&'static str> {
+pub(crate) fn extension(name: &str) -> Option<&'static str> {
     EXTENSIONS.into_iter().find(|e| name.ends_with(e))
 }
 
@@ -346,7 +627,7 @@ fn is_test(ext: &str) -> bool {
 }
 
 /// OpenTofu's `IsIgnoredFile`: hidden files and editors' backups.
-fn ignored(name: &str) -> bool {
+pub(crate) fn ignored(name: &str) -> bool {
     name.starts_with('.') || name.ends_with('~') || (name.starts_with('#') && name.ends_with('#'))
 }
 
@@ -389,7 +670,7 @@ fn tofu_files(root: &Path, dir: &str, tests: bool) -> anyhow::Result<Vec<(String
 
 /// `override.*` and `*_override.*`, the name without its extension, whose
 /// blocks may lack a `source`.
-fn is_override(file: &str) -> bool {
+pub(crate) fn is_override(file: &str) -> bool {
     let name = file.rsplit('/').next().unwrap_or(file);
     let base = extension(name).map_or(name, |e| &name[..name.len() - e.len()]);
     base == "override" || base.ends_with("_override")
@@ -419,7 +700,7 @@ fn one_source(name: &str, mut sources: impl Iterator<Item = Source>) -> anyhow::
 
 fn hcl_blocks(text: &str, test: bool) -> anyhow::Result<Vec<Block>> {
     let body = hcl::parse(text)?;
-    let module = |b: &hcl::Block, name: String| {
+    let module = |b: &hcl::Block, name: String, label: Option<String>| {
         let sources = b
             .body
             .attributes()
@@ -431,6 +712,7 @@ fn hcl_blocks(text: &str, test: bool) -> anyhow::Result<Vec<Block>> {
         Ok::<_, anyhow::Error>(Block {
             source: one_source(&name, sources)?,
             module: name,
+            label,
         })
     };
     let label = |b: &hcl::Block| b.labels.first().map(|l| l.as_str().to_owned());
@@ -438,8 +720,8 @@ fn hcl_blocks(text: &str, test: bool) -> anyhow::Result<Vec<Block>> {
     for b in body.blocks() {
         match b.identifier.as_str() {
             "module" => {
-                let name = format!("module \"{}\"", label(b).unwrap_or_default());
-                blocks.push(module(b, name)?);
+                let label = label(b).unwrap_or_default();
+                blocks.push(module(b, format!("module \"{label}\""), Some(label))?);
             }
             "run" if test => {
                 let run = label(b).unwrap_or_default();
@@ -448,7 +730,7 @@ fn hcl_blocks(text: &str, test: bool) -> anyhow::Result<Vec<Block>> {
                     .blocks()
                     .filter(|m| m.identifier.as_str() == "module")
                 {
-                    blocks.push(module(m, format!("the module of run \"{run}\""))?);
+                    blocks.push(module(m, format!("the module of run \"{run}\""), None)?);
                 }
             }
             _ => {}
@@ -561,7 +843,7 @@ fn all<'v>(body: &'v Members, key: &'v str) -> impl Iterator<Item = &'v Json> {
 }
 
 fn json_blocks(root: &Json, test: bool) -> anyhow::Result<Vec<Block>> {
-    let module = |body: &Members, name: String| {
+    let module = |body: &Members, name: String, label: Option<&str>| {
         let sources = all(body, "source").map(|v| match v {
             Json::String(s) => Source::Plain(s.clone()),
             e => Source::Expression(e.to_string()),
@@ -569,6 +851,7 @@ fn json_blocks(root: &Json, test: bool) -> anyhow::Result<Vec<Block>> {
         Ok::<_, anyhow::Error>(Block {
             source: one_source(&name, sources)?,
             module: name,
+            label: label.map(str::to_owned),
         })
     };
     let mut blocks = Vec::new();
@@ -577,7 +860,7 @@ fn json_blocks(root: &Json, test: bool) -> anyhow::Result<Vec<Block>> {
             for labels in bodies(modules, "\"module\"")? {
                 for (name, value) in labels {
                     for b in bodies(value, &format!("module \"{name}\""))? {
-                        blocks.push(module(b, format!("module \"{name}\""))?);
+                        blocks.push(module(b, format!("module \"{name}\""), Some(name))?);
                     }
                 }
             }
@@ -589,7 +872,7 @@ fn json_blocks(root: &Json, test: bool) -> anyhow::Result<Vec<Block>> {
                         let name = format!("the module of run \"{run}\"");
                         for modules in all(b, "module") {
                             for m in bodies(modules, &name)? {
-                                blocks.push(module(m, name.clone())?);
+                                blocks.push(module(m, name.clone(), None)?);
                             }
                         }
                     }
@@ -614,8 +897,13 @@ mod tests {
         root
     }
 
+    fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        runtime.unwrap().block_on(f)
+    }
+
     fn closure(files: &[(&str, &str)]) -> anyhow::Result<Closure> {
-        of(tree(files).path(), "stack")
+        block(of(tree(files).path(), "stack"))
     }
 
     fn refused(files: &[(&str, &str)]) -> String {
@@ -635,7 +923,14 @@ mod tests {
                 ("infra/svc/helper/main.tf", "# the stack's own"),
             ])
         };
-        let of = |call: &str| stack(files(call).path(), "infra/stack", &services);
+        let of = |call: &str| {
+            block(stack(
+                files(call).path(),
+                "infra/stack",
+                &services,
+                &NO_REMOTES,
+            ))
+        };
         let c = of("../svc/web").unwrap();
         assert_eq!(c.directories, ["infra/stack"]);
         let edge = (
@@ -662,11 +957,20 @@ mod tests {
         );
         // a stack at the root calls ../svc/<name>; other escapes stay refused
         let root = tree(&[("main.tf", "module \"m\" { source = \"../svc/web\" }")]);
-        assert_eq!(stack(root.path(), "", &services).unwrap().edges.len(), 1);
+        assert_eq!(
+            block(stack(root.path(), "", &services, &NO_REMOTES))
+                .unwrap()
+                .edges
+                .len(),
+            1
+        );
         let root = tree(&[("main.tf", "module \"m\" { source = \"../svc/web/x\" }")]);
         assert!(
-            format!("{:#}", stack(root.path(), "", &services).unwrap_err())
-                .ends_with("which leaves the repository")
+            format!(
+                "{:#}",
+                block(stack(root.path(), "", &services, &NO_REMOTES)).unwrap_err()
+            )
+            .ends_with("which leaves the repository")
         );
     }
 
@@ -684,11 +988,16 @@ mod tests {
             ("deploy/shared/main.tf", ""),
             ("README.md", ""),
         ]);
-        let c = service(root.path(), "./deploy/app/").unwrap();
+        let c = block(service(root.path(), "./deploy/app/", &NO_REMOTES)).unwrap();
         assert_eq!(c.entry, "deploy/app");
         assert_eq!(c.directories, ["deploy/app", "deploy/shared"]);
         assert_eq!(c.files.len(), 3);
-        let refused = |path: &str| format!("{:#}", service(root.path(), path).unwrap_err());
+        let refused = |path: &str| {
+            format!(
+                "{:#}",
+                block(service(root.path(), path, &NO_REMOTES)).unwrap_err()
+            )
+        };
         assert!(refused("/deploy").contains("\"/deploy\" is absolute"));
         assert!(refused("../deploy").ends_with("\"../deploy\" leaves the repository"));
         assert!(refused("nowhere").ends_with("names no directory of the repository"));
@@ -926,9 +1235,9 @@ mod tests {
                 "stack/main.tf",
                 &format!("module \"x\" {{ source = \"{source}\" }}"),
             );
-            assert!(
-                message.ends_with(&format!("\"{source}\": remote modules (registry, git, URL) are not supported yet; use a local source (./…, ../…).")),
-                "{message}"
+            assert_eq!(
+                message,
+                format!("stack/main.tf: module \"x\" has the source \"{source}\": {ACCEPTED}")
             );
         }
         let message = one(
@@ -937,7 +1246,7 @@ mod tests {
         );
         assert!(
             message.starts_with(
-                "stack/a.tf.json: module \"x\" has the source \"git::https://e.com/m\": remote"
+                "stack/a.tf.json: module \"x\" has the source \"git::https://e.com/m\": only a local source"
             ),
             "{message}"
         );
@@ -945,9 +1254,70 @@ mod tests {
             "stack/tests/a.tftest.hcl",
             "run \"r\" {\n  module {\n    source = \"git::https://e.com/m\"\n  }\n}\n",
         );
-        assert!(
-            message.starts_with("stack/tests/a.tftest.hcl: the module of run \"r\" has the source"),
-            "{message}"
+        assert_eq!(
+            message,
+            "stack/tests/a.tftest.hcl: the module of run \"r\" has the source \"git::https://e.com/m\": a test file's module must be local (./…, ../…)"
         );
+    }
+
+    #[test]
+    fn a_github_source_is_recognised_listed_and_pinned_in_this_order() {
+        let repos = ["demo/modules".to_owned()];
+        let sha = "0123456789abcdef0123456789ABCDEF01234567";
+        let pin = |dir: &str| {
+            let sha = sha.to_ascii_lowercase();
+            let repo = "demo/modules".to_owned();
+            Ok((Pin { repo, sha }, dir.to_owned()))
+        };
+        let of = |s: &str| github_source(s, &repos);
+        for (source, dir) in [
+            (
+                format!("git::https://github.com/demo/modules.git//notice?ref={sha}"),
+                "notice",
+            ),
+            (
+                format!("git::https://github.com/demo/modules?ref={sha}"),
+                "",
+            ),
+            (format!("github.com/demo/modules//a/b?ref={sha}"), "a/b"),
+            (format!("github.com/demo/modules.git?ref={sha}"), ""),
+        ] {
+            assert_eq!(of(&source), pin(dir), "{source}");
+        }
+        let accepted = format!(": {ACCEPTED}");
+        for source in [
+            "hashicorp/consul/aws",
+            "git::https://gitlab.com/demo/modules.git?ref=x",
+            "git::ssh://git@github.com/demo/modules.git",
+            "https://github.com/demo/modules/archive/main.zip",
+            "s3::https://s3.amazonaws.com/b/m.zip",
+            "github.com/demo",
+            "github.com/../modules",
+            "github.com/demo/.git",
+        ] {
+            assert_eq!(of(source), Err(accepted.clone()), "{source}");
+        }
+        assert_eq!(
+            of("github.com/demo/Modules?ref=v1"),
+            Err(
+                ": the repository demo/Modules is not in repos, so no module is fetched from it"
+                    .into()
+            )
+        );
+        for query in [
+            "",
+            "?ref=v1",
+            "?ref=main",
+            "?ref=0123456",
+            &format!("?ref={sha}&depth=1"),
+            &format!("?depth=1&ref={sha}"),
+            &format!("?ref={sha}0"),
+        ] {
+            let message = of(&format!("github.com/demo/modules{query}")).unwrap_err();
+            assert!(
+                message.contains("must be a full commit SHA"),
+                "{query}: {message}"
+            );
+        }
     }
 }

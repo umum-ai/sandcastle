@@ -135,7 +135,13 @@ fn the_config_holds_the_three_services_and_the_limits() {
     );
     assert_eq!(
         c.repos,
-        ["demo/infra", "demo/hello", "demo/web", "demo/site"]
+        [
+            "demo/infra",
+            "demo/hello",
+            "demo/web",
+            "demo/site",
+            "demo/modules"
+        ]
     );
     // the site is an asset bundle of its `assets` stage, keyed per staging
     let site = &c.services["site"].build;

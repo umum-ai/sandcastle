@@ -1001,17 +1001,24 @@ async fn a_change_to_a_leaf_module_waits_naming_every_directory_of_the_closure()
     );
 }
 
-/// A service with a module, called by the stack as `../svc/web`: the first
-/// create waits on both components, `status` shows both as REST answers
-/// them, and the approver's `approve` restarts the same seq.
+/// A service with a module, called by the stack as `../svc/web`, and a
+/// remote module pinned by the stack: the first create waits on both
+/// components, `status` shows both (the remote module under the stack's) as
+/// REST answers them, and the approver's `approve` restarts the same seq.
 #[tokio::test]
 async fn the_approval_names_the_stack_and_the_service_module_and_approve_restarts_the_seq() {
-    let config = CONFIG.replace(
-        "web: {repo: demo/web,",
-        "web: {repo: demo/web, module: deploy,",
-    );
+    let config = CONFIG
+        .replace(
+            "web: {repo: demo/web,",
+            "web: {repo: demo/web, module: deploy,",
+        )
+        .replace("stack:", "repos: [demo/modules]\nstack:");
     let h = Harness::with_config("test", std::sync::Arc::default(), &config);
     let file = |text: &str| (text.to_owned(), false);
+    let banner = common::sha("modules-banner");
+    let modules = common::Tree::from([("banner/main.tf".into(), file("# the banner\n"))]);
+    h.github
+        .set_commit("demo/modules", "main", &banner, modules);
     let web = common::sha("web-module");
     h.github.set_branch("demo/web", "main", &web);
     let mut tree = h.github.tree(&web);
@@ -1022,6 +1029,10 @@ async fn the_approval_names_the_stack_and_the_service_module_and_approve_restart
     let mut tree = h.github.tree(&infra);
     let call = "module \"web_module\" {\n  source = \"../svc/web\"\n}\n";
     tree.insert("stack/svc.tf".into(), file(call));
+    let remote = format!(
+        "module \"banner\" {{\n  source = \"git::https://github.com/demo/modules.git//banner?ref={banner}\"\n}}\n"
+    );
+    tree.insert("stack/banner.tf".into(), file(&remote));
     h.github.set_commit("demo/infra", "main", &infra, tree);
     let s = Stand::with(h).await;
     s.login().await;
@@ -1035,7 +1046,9 @@ async fn the_approval_names_the_stack_and_the_service_module_and_approve_restart
         status["approval"]["components"],
         json!([
             {"repo": "demo/infra", "path": "stack", "directories": [
-                link("demo/infra", &infra, "modules/web"), link("demo/infra", &infra, "stack")]},
+                link("demo/infra", &infra, "modules/web"), link("demo/infra", &infra, "stack")],
+             "remote_modules": [{"repo": "demo/modules", "commit": banner, "path": "banner",
+                "diff_url": format!("http://127.0.0.1:1/demo/modules/tree/{banner}/banner")}]},
             {"repo": "demo/web", "path": "deploy", "directories": [link("demo/web", &web, "deploy")]},
         ])
     );

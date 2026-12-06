@@ -126,6 +126,21 @@ pub struct Component {
     pub repo: String,
     pub path: String,
     pub directories: Vec<Directory>,
+    /// Each directory of a remote module the component reaches (its
+    /// repository at the pinned commit), sorted by repository, commit and
+    /// path; absent when it reaches none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_modules: Vec<RemoteModule>,
+}
+
+/// A directory of a remote module: its repository, the commit it is
+/// pinned to, its path there and a link to it at that commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoteModule {
+    pub repo: String,
+    pub commit: String,
+    pub path: String,
+    pub diff_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -154,7 +169,29 @@ impl Component {
             repo: repo.to_owned(),
             path: path.trim_matches('/').to_owned(),
             directories,
+            remote_modules: Vec::new(),
         }
+    }
+
+    /// The same, listing each directory of the remote modules `remotes`
+    /// (a closure's), linked as its own directories are.
+    pub fn with_remotes(
+        mut self,
+        github: &crate::config::GitHub,
+        remotes: &[crate::closure::Remote],
+    ) -> Self {
+        for r in remotes {
+            for d in &r.directories {
+                let Directory { path, diff_url } = Directory::at(github, &r.repo, &r.sha, d);
+                self.remote_modules.push(RemoteModule {
+                    repo: r.repo.clone(),
+                    commit: r.sha.clone(),
+                    path,
+                    diff_url,
+                });
+            }
+        }
+        self
     }
 }
 
