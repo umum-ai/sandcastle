@@ -488,3 +488,31 @@ async fn a_comment_written_with_the_bots_token_is_the_bots_and_delivered_signed(
     let refused = github.comment("not a token", ISSUE_REPO, 1, "x").await;
     assert!(refused.unwrap_err().to_string().contains("401"));
 }
+
+/// The comment write pins the REST API version it was built against.
+#[tokio::test]
+async fn a_comment_write_pins_the_api_version() {
+    use axum::{Json, http::HeaderMap, routing::post};
+    use sandcastle_github::API_VERSION;
+
+    let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let app = axum::Router::new().route(
+        "/repos/demo/hello/issues/1/comments",
+        post(move |headers: HeaderMap| async move {
+            sent.send(headers).unwrap();
+            Json(serde_json::json!({ "id": 7 }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let id = HttpGitHub::new(&base)
+        .comment("t", "demo/hello", 1, "x")
+        .await
+        .unwrap();
+    assert_eq!(id, 7);
+    let headers = received.recv().await.unwrap();
+    assert_eq!(headers["x-github-api-version"], API_VERSION);
+    assert_eq!(headers["accept"], "application/vnd.github+json");
+}

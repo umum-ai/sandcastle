@@ -18,6 +18,10 @@ use serde_json::Value;
 
 pub use documents::HttpDocuments;
 
+/// The REST API version whose request and error contract the writes rely on,
+/// sent as `X-GitHub-Api-Version`.
+pub const API_VERSION: &str = "2022-11-28";
+
 pub struct HttpGitHub {
     base: String,
     // Follows redirects by default: the tarball answers with one.
@@ -109,6 +113,7 @@ impl HttpGitHub {
             .post(&url)
             .bearer_auth(token)
             .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", API_VERSION)
             .header("user-agent", "sandcastle")
             .header("content-type", "application/json")
             .body(serde_json::json!({ "body": body }).to_string())
