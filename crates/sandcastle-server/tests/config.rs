@@ -680,16 +680,18 @@ fn tag(request: &sandcastle_core::providers::ApplyRequest) -> String {
 /// An execution held on config A hands off to a newer seq admitted under
 /// B, which names a service only B has; C, without that service, is
 /// approved before the handoff: the seq keeps B's services, which its
-/// pins were resolved against, builds the new service and is `ready`.
+/// pins were resolved against, builds the new service and is `ready`,
+/// while its apply keeps A's IaC environment, which the execution read at
+/// its start.
 #[tokio::test]
 async fn a_newer_seq_keeps_the_sources_it_was_admitted_under() {
-    let h = Harness::new();
+    let h = Harness::with_config("test", Arc::default(), &tagged("a"));
     h.github.set_branch("demo/api", "main", &sha("api-main"));
     create(&h.router, &TOKEN, "demo", json!({})).await.ok();
     let (reached, release) = h.faults.hold("after-lease");
     let (_, run) = h.spawn_run("demo", 1);
     reached.await.unwrap();
-    let b = text(CONFIG)
+    let b = tagged("b")
         .replace("demo/site]", "demo/site, demo/api]")
         .replace(
             "limits:",
@@ -700,7 +702,7 @@ async fn a_newer_seq_keeps_the_sources_it_was_admitted_under() {
     approve(&h.router, &config_id(b.as_bytes())).await.ok();
     let update = create(&h.router, &TOKEN, "demo", json!({"api": "main"})).await;
     assert_eq!(update.ok()["seq"], 2);
-    let c = changed("stagings: 3", "stagings: 2");
+    let c = tagged("c").replace("stagings: 3", "stagings: 2");
     push_config(&h.github, &h.settings, &c);
     pass(&h.ops).await;
     approve(&h.router, &config_id(c.as_bytes())).await.ok();
@@ -720,6 +722,11 @@ async fn a_newer_seq_keeps_the_sources_it_was_admitted_under() {
             .iter()
             .any(|c| c.to_string_lossy().starts_with("api-")),
         "{built:?}"
+    );
+    let applies = h.iac.applies.lock().unwrap().clone();
+    assert_eq!(
+        applies.iter().map(|a| tag(&a.request)).collect::<Vec<_>>(),
+        ["a"]
     );
 }
 

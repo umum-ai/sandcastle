@@ -296,8 +296,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   every execution of the seq (a first start, a restart, a handoff to it)
   takes the seq's sources (the stack, `repos`, the services) from it, so
   pins and service definitions never come from two configs, and its
-  runtime settings (`env`, `iac`) from the config current when it starts
-  the seq, read before any step;
+  runtime settings (`env`, `iac`) from the config current when the
+  execution starts, read once before any step and kept across its
+  handoffs to newer seqs;
   `no_config` is 409, and while nothing is approved any live token of the
   instance passes the staging routes' bearer check, to be refused
   `no_config`; `get`, `list`, `wait` and `logs` count as staging operations

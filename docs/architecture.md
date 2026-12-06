@@ -102,9 +102,9 @@ promotes it in one write, conditional on the generation it read.
 A seq's journal records the config current at its admission, against
 which its pins were resolved: every execution of the seq takes its sources
 (the stack, `repos`, the services) from it. Its runtime settings (`env`,
-`iac`) are those of the config current when an execution starts the seq,
-read before any step (at the execution's start, or at its handoff to a
-newer seq); it finishes the seq on them. An apply replayed and a destroy
+`iac`) are those of the config current when the execution starts, read
+once before any step and kept across its handoffs to newer seqs; it
+finishes on them, and a later execution reads the config current then. An apply replayed and a destroy
 run from their recorded bundles.
 
 ## The gate

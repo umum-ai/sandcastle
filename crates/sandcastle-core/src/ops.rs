@@ -1908,10 +1908,10 @@ impl Converge {
     /// Each seq's sources (the stack, `repos`, the services) are those of
     /// the config it was admitted under, which its pins were resolved
     /// against (recorded in the journal); its runtime settings (`env`,
-    /// `iac`) are those of the config current when this execution starts
-    /// the seq: at its own start, before any step, or at its handoff to a
-    /// newer seq. It finishes the seq on them; an apply replayed or a
-    /// destroy runs from its recorded bundle.
+    /// `iac`) are those of the config current when this execution starts,
+    /// read once before any step and kept across its handoffs to newer
+    /// seqs: it finishes on them. An apply replayed or a destroy runs from
+    /// its recorded bundle.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let store = &*self.store;
         let me = self.execution.as_str();
@@ -1939,8 +1939,9 @@ impl Converge {
             events::started(store, name, seq, start, &by, &rfc3339(self.clock.now()))?;
             break journal;
         };
-        // Read before any step: a config approved later applies to the next execution.
-        let mut runtime = (journal.result.seq, self.runtime()?);
+        // Read once, before any step, and kept across handoffs to newer seqs:
+        // a config approved later applies to the next execution.
+        let runtime = self.runtime()?;
         fault!(self.faults, "after-lease");
         let lost = || anyhow::anyhow!("staging {name}: another execution holds the lease");
         // The first seq whose log this execution has yet to end.
@@ -1949,11 +1950,8 @@ impl Converge {
             let seq = journal.result.seq;
             supersede(store, &*self.clock, name, from, seq)?;
             from = seq;
-            if runtime.0 != seq {
-                runtime = (seq, self.runtime()?);
-            }
             let mut config = journal.config.config()?;
-            if let Some(now) = &runtime.1 {
+            if let Some(now) = &runtime {
                 (config.env, config.iac) = (now.env.clone(), now.iac.clone());
             }
             let config = Arc::new(config);

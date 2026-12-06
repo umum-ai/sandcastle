@@ -326,7 +326,7 @@ pub struct Journal {
     /// The approved config the current seq was admitted under: its pins were
     /// resolved against it, and every execution of the seq takes its sources
     /// (stack, `repos`, services) from it; `env` and `iac` come from the
-    /// config current when the execution starts the seq.
+    /// config current when the execution starts, kept across its handoffs.
     pub config: crate::control::Current,
 }
 
