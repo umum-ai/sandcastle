@@ -646,3 +646,99 @@ async fn no_edit_touches_a_comment_that_is_not_the_bots_recorded_reply() {
     assert_eq!(still, [forged]);
     assert!(block(h.get("hello-1").await.unwrap()).status == Status::Ready);
 }
+
+/// A comment whose id is a request id another surface used for another
+/// command takes nothing of that command: it is refused as over REST.
+#[tokio::test]
+async fn a_comment_with_the_request_id_of_another_command_is_refused_request_id_reused() {
+    let h = Harness::new();
+    h.create_with("3001", "plain", json!({})).await.unwrap();
+    let plain = journal(&h, "plain");
+    assert_eq!(comment(&h, 3001, 1, "sandcastle create").await, 202);
+    let body = reply(&h, 1, 3001).body;
+    assert!(body.contains("(`request_id_reused`)"), "{body}");
+    assert!(record(&h, 3001).ended);
+    assert_eq!(journal(&h, "plain"), plain);
+    assert!(!h.store.dump().contains_key("journal/hello-1"));
+}
+
+/// A destroy by comment of a destroyed staging is answered with that end,
+/// which its reply keeps when its first write is lost and a create comes
+/// before the next pass.
+#[tokio::test]
+async fn a_destroy_by_comment_of_a_destroyed_staging_keeps_its_end_for_its_reply() {
+    let mut h = Harness::new();
+    h.create("hello-1", json!({})).await.unwrap();
+    h.run("hello-1", 1).await;
+    h.call("destroy_staging", json!({"name": "hello-1"}))
+        .await
+        .unwrap();
+    assert_eq!(h.run("hello-1", 2).await.status, Status::Destroyed);
+    let destroyed = h.get("hello-1").await.unwrap();
+    drop(h.store.hold(|key, value| {
+        key == "replies/3101" && String::from_utf8_lossy(value).contains("status: destroyed")
+    }));
+    assert_eq!(comment(&h, 3101, 1, "sandcastle destroy").await, 202);
+    assert!(
+        h.comments.on(REPO, 1).is_empty(),
+        "its body was not recorded"
+    );
+    assert_eq!(h.seq("hello-1").await, 2, "no new seq");
+    h.create("hello-1", json!({})).await.unwrap();
+    assert_eq!(h.seq("hello-1").await, 3);
+
+    h.restart();
+    publish(&h).await;
+    assert_eq!(yaml(&reply(&h, 1, 3101)), destroyed);
+    assert!(record(&h, 3101).ended);
+    assert_eq!(journal(&h, "hello-1")["kept"], json!({}));
+}
+
+/// The first reply shows its seq under way, however fast the execution
+/// launched at its admission runs: the launch waits for the body.
+#[tokio::test]
+async fn the_first_reply_shows_its_seq_converging_and_the_pass_shows_the_wait() {
+    let h = Harness::new();
+    h.change_stack("infra-new");
+    let (reached, release) = h.faults.hold("after-launch");
+    let delivery = tokio::spawn({
+        let router = h.router.clone();
+        async move { deliver_to(router, &comment_event(3201, REPO, 1, "sandcastle create")).await }
+    });
+    reached.await.unwrap();
+    assert_eq!(h.run("hello-1", 1).await.status, Status::AwaitingApproval);
+    release.send(()).unwrap();
+    assert_eq!(delivery.await.unwrap(), 202);
+    let posted = reply(&h, 1, 3201);
+    assert_eq!(yaml(&posted)["status"], "converging");
+    publish(&h).await;
+    let waiting = reply(&h, 1, 3201);
+    assert_eq!(waiting.id, posted.id);
+    assert_eq!(yaml(&waiting)["status"], "awaiting_approval");
+}
+
+/// A reply found by its marker after a post whose record was lost is
+/// recorded before any edit, so that an edit refused then stays owed on
+/// that comment alone.
+#[tokio::test]
+async fn a_reply_found_by_its_marker_is_recorded_before_it_is_edited() {
+    let h = Harness::new();
+    drop(h.store.hold(|key, value| {
+        key == "replies/3301" && String::from_utf8_lossy(value).contains("\"shown\":true")
+    }));
+    assert_eq!(comment(&h, 3301, 1, "sandcastle create").await, 202);
+    let posted = reply(&h, 1, 3301);
+    assert_eq!(record(&h, 3301).comment, None, "the post's record lost");
+    assert_eq!(h.run("hello-1", 1).await.status, Status::Ready);
+    *h.comments.refuse.lock().unwrap() = true;
+    assert!(publish(&h).await.is_empty());
+    let owed = record(&h, 3301);
+    assert_eq!((owed.comment, owed.shown), (Some(posted.id), false));
+
+    *h.comments.refuse.lock().unwrap() = false;
+    h.advance(INTERVAL);
+    publish(&h).await;
+    assert_eq!(yaml(&reply(&h, 1, 3301))["status"], "ready");
+    assert!(edited(&h).iter().all(|c| *c == posted.id));
+    assert_eq!(h.comments.on(REPO, 1).len(), 1);
+}

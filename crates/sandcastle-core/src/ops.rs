@@ -938,7 +938,7 @@ impl Ops {
             overrides: overrides.clone(),
             basis: sender.basis.map(str::to_owned),
         };
-        match self.command(sender, command).await? {
+        match self.command(sender, command, true).await? {
             (request_id, Answer::Handle { name, seq, .. }) => Ok(Handle {
                 name,
                 seq,
@@ -957,7 +957,7 @@ impl Ops {
             overrides: BTreeMap::new(),
             basis: sender.basis.map(str::to_owned),
         };
-        match self.command(sender, command).await? {
+        match self.command(sender, command, true).await? {
             (request_id, Answer::Handle { name, seq, status }) => Ok(DestroyHandle {
                 name,
                 seq,
@@ -971,11 +971,15 @@ impl Ops {
     /// Records the command's receipt before anything else, then settles it;
     /// a retry of its request id waits for an admission in progress. Returns
     /// the request id and the receipt's answer. A malformed request id or one
-    /// used for another command is refused, and nothing is written.
+    /// used for another command is refused, and nothing is written. Without
+    /// `launch`, a staging left converging gets no execution here: the
+    /// caller ensures it ([`Ops::ensure`]) once it has done what must come
+    /// first (a reply's body taken while its seq is still converging).
     pub(crate) async fn command(
         &self,
         sender: &Sender<'_>,
         command: Command,
+        launch: bool,
     ) -> Result<(String, Answer), OpError> {
         self.config()?;
         let id = match sender.request_id {
@@ -1011,7 +1015,7 @@ impl Ops {
         }
         let mark = self.admitting.mark(&id).await;
         let by = format!("{} request {id}", sender.surface);
-        let (answer, _) = self.settle(&id, mark, &by).await?;
+        let (answer, _) = self.settle(&id, mark, &by, launch).await?;
         Ok((id, answer))
     }
 
@@ -1025,14 +1029,15 @@ impl Ops {
     /// (`sandcastle reconcile` beside `serve`) stored its answer first, that
     /// answer stands. Another process's receipt is settled only once that
     /// admitter is dead, after taking it over: while it lives it alone
-    /// decides (`admission_in_progress`). A staging left converging gets an
-    /// execution if no live one holds its lease, launched as `by`; what that
+    /// decides (`admission_in_progress`). With `launch`, a staging left
+    /// converging gets an execution if no live one holds its lease, launched as `by`; what that
     /// did is returned beside the answer ([`Ops::ensure`]).
     async fn settle(
         &self,
         id: &str,
         _mark: Mark<'_>,
         by: &str,
+        launch: bool,
     ) -> Result<(Answer, Option<String>), OpError> {
         let store = &*self.store;
         let (generation, mut receipt) = loop {
@@ -1090,6 +1095,7 @@ impl Ops {
             status: Status::Converging,
             ..
         } = answer
+            && launch
         {
             let done = self.ensure(&name, by).await?;
             return Ok((answer, done.map(|d| format!("{name} {d}"))));
@@ -1153,7 +1159,7 @@ impl Ops {
             let Some(mark) = pending.then(|| self.admitting.try_mark(id)).flatten() else {
                 continue;
             };
-            match self.settle(id, mark, by).await {
+            match self.settle(id, mark, by, true).await {
                 Ok((answer, launched)) => {
                     done.push(match answer {
                         Answer::Handle { name, seq, .. } => {
@@ -1495,7 +1501,7 @@ impl Ops {
     /// launcher. Returns what it did, as a line of `sandcastle reconcile`'s
     /// output (`seq 1: holder … of start 1 is dead; launched start 2`), or
     /// `None` when there was nothing to do.
-    async fn ensure(&self, name: &str, by: &str) -> Result<Option<String>, OpError> {
+    pub(crate) async fn ensure(&self, name: &str, by: &str) -> Result<Option<String>, OpError> {
         let store = &*self.store;
         loop {
             let Some((generation, mut journal)) = read(store, name)? else {
@@ -1758,7 +1764,8 @@ impl Ops {
     /// Admits a `down` at the next seq of a live staging (latest wins: a
     /// converging seq is superseded by it), by receipt `id`; returns its
     /// handle. A receipt the journal already names keeps its seq. A
-    /// destroyed one is answered as it is: nothing is written. A staging that
+    /// destroyed one is answered as it is: nothing is written but, for a
+    /// comment, its end kept for the reply ([`Journal::keep`]). A staging that
     /// needs attention is destroyed only by an approver ([`Ops::clears`]).
     /// A command by comment from another basis than the one the staging is
     /// bound to is refused ([`Ops::binds`]).
@@ -1785,7 +1792,19 @@ impl Ops {
                 return Ok(Answer::Handle { name, seq, status });
             }
             if journal.result.status == Status::Destroyed {
-                return Ok(handle(&journal));
+                let seq = journal.result.seq;
+                if basis.is_none() || journal.kept.contains_key(&seq) {
+                    return Ok(handle(&journal));
+                }
+                // a comment's destroy of a destroyed staging: its reply keeps
+                // this end even once a create replaced it before the pass.
+                // shortcut: one kept end per seq, taken by the first of two such
+                // replies; count them if a second reply's end is ever lost.
+                journal.kept.insert(seq, journal.result.clone());
+                match put(&*self.store, name, &journal, generation)? {
+                    true => return Ok(handle(&journal)),
+                    false => continue,
+                }
             }
             Self::binds(&journal, basis)?;
             self.clears(&journal, actor)?;

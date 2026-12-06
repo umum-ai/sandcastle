@@ -31,7 +31,8 @@ use crate::{
     faults::fault,
     ops::{self, OpError, Ops, Sender},
     providers::IssueComments,
-    receipts::{self, Answer, Command},
+    receipts::{self, Answer, Command, Receipt},
+    staging::Status,
     store::{Store, StoreError},
 };
 
@@ -152,6 +153,9 @@ struct Progress {
     body: String,
     ended: bool,
     taken: Option<(String, u64)>,
+    /// The staging admitted now, still converging: its execution is
+    /// launched once the body (its admission's) is recorded.
+    launch: Option<String>,
 }
 
 impl Ops {
@@ -240,6 +244,12 @@ impl Ops {
             if let Some((name, seq)) = progress.taken {
                 ops::release(store, &name, seq)?;
             }
+            // launched only now, so the first body shows the seq under way
+            if let Some(name) = progress.launch
+                && let Err(e) = self.ensure(&name, &format!("comment request {id}")).await
+            {
+                eprintln!("the reply to comment {id}: {name}: {e}");
+            }
         }
         if reply.shown {
             return Ok(None);
@@ -250,7 +260,8 @@ impl Ops {
     /// Where the seq of the `create` or `destroy` `command` of `reply`
     /// stands. A command without a receipt, or with one still `received`,
     /// is admitted first ([`Ops::command`]), as its comment's: a refusal is
-    /// its reply's end. Then its seq's block: `superseded` (naming the seq
+    /// its reply's end, as is a receipt of that id for another command
+    /// (`request_id_reused`). Then its seq's block: `superseded` (naming the seq
     /// after it) once a newer seq superseded it while it waited; the block
     /// the journal kept for it once it ended and a newer seq came; else the
     /// staging's current block, the end once it is `ready`, `failed` or
@@ -258,17 +269,38 @@ impl Ops {
     async fn progress(&self, reply: &Reply, command: Command) -> anyhow::Result<Progress> {
         let id = &reply.request_id;
         let store = &*self.store;
-        let answer = match receipts::read(store, id)?.and_then(|(_, r)| r.answer) {
-            Some(answer) => answer,
-            None => {
+        let mut launch = None;
+        let answer = match receipts::read(store, id)? {
+            Some((_, r)) if r.command != command => Answer::Refusal {
+                code: "request_id_reused".into(),
+                message: format!("request id {id} was used for another command"),
+            },
+            Some((
+                _,
+                Receipt {
+                    answer: Some(answer),
+                    ..
+                },
+            )) => answer,
+            _ => {
                 let sender = Sender {
                     actor: &reply.actor,
                     surface: &reply.surface,
                     request_id: Some(id),
                     basis: Some(&reply.basis),
                 };
-                match self.command(&sender, command).await {
-                    Ok((_, answer)) => answer,
+                match self.command(&sender, command, false).await {
+                    Ok((_, answer)) => {
+                        if let Answer::Handle {
+                            name,
+                            status: Status::Converging,
+                            ..
+                        } = &answer
+                        {
+                            launch = Some(name.clone());
+                        }
+                        answer
+                    }
                     Err(e) if matches!(e.code.as_str(), "internal" | "admission_in_progress") => {
                         anyhow::bail!("its admission: {e}")
                     }
@@ -281,6 +313,7 @@ impl Ops {
             body: quoted.clone() + &body,
             ended: true,
             taken: None,
+            launch: None,
         };
         let (name, seq) = match answer {
             Answer::Refusal { code, message } => {
@@ -310,6 +343,7 @@ impl Ops {
             body: quoted + &yaml(Ok(block)),
             ended: end,
             taken: end.then_some((name, seq)),
+            launch,
         })
     }
 
@@ -321,7 +355,12 @@ impl Ops {
     /// (another bot's never is); a recorded one that already shows the body
     /// (an edit whose answer was lost) is not edited again, and one that is
     /// not this bot's comment in the issue is not edited at all.
-    async fn show(&self, generation: u64, mut reply: Reply, look: bool) -> anyhow::Result<String> {
+    async fn show(
+        &self,
+        mut generation: u64,
+        mut reply: Reply,
+        look: bool,
+    ) -> anyhow::Result<String> {
         let comments = self.issue_comments()?;
         let (repo, number) = reply.issue()?;
         let repo = repo.to_owned();
@@ -341,7 +380,13 @@ impl Ops {
                     }
             });
             match (ours, reply.comment) {
-                (Some(c), _) => (reply.comment, shows) = (Some(c.id), Some(c.body)),
+                (Some(c), Some(_)) => shows = Some(c.body),
+                // recorded before any edit, so that edits go to it alone
+                (Some(c), None) => {
+                    (reply.comment, shows) = (Some(c.id), Some(c.body));
+                    generation = put(&*self.store, &reply, generation)?
+                        .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
+                }
                 (None, Some(recorded)) => anyhow::bail!(
                     "its comment {recorded} is not the bot's comment in {}",
                     reply.basis
