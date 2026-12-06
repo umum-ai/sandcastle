@@ -133,7 +133,8 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     recover — passed QA (32/32, the older stand walks re-run), issue #74.
 30. The double-crash gap of the three-start count: a launch begins when the
     executor durably marks it before the spawn (`LocalExecutor`: an empty
-    `launches/<key>`, synced, the id renamed over it after the spawn);
+    `launches/<key>`, synced with its directory entries, the id renamed
+    over it after the spawn);
     `Executor::launched` tells an execution, a lost launch and one never
     begun; a lost start counts as a dead one and is logged `lost_start`;
     a launcher dead before the mark gets the same start again, uncounted.
@@ -183,9 +184,7 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   signing key's first start) until leases cover them.
 - A start lost with its launcher (30) counts, from the executor's mark on:
   a launcher killed between the mark and the spawn costs its seq a start
-  that never ran. The mark is synced but its directory is not, so a host
-  crash right after it may still drop the mark (the start then launched
-  again, uncounted). The double-crash window cannot be reached on the
+  that never ran. The double-crash window cannot be reached on the
   stand (no fault points); `recovery.rs` and `LocalExecutor`'s unit tests
   hold it.
 - A local build dies with its execution; recovery rebuilds it.

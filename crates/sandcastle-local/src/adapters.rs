@@ -1,7 +1,10 @@
 //! The local Executor, Builder, migration jobs, Prober, remnant check, image
 //! store and state backend ([`crate::state`]).
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use sandcastle_core::{
@@ -19,7 +22,8 @@ use crate::process;
 /// `sandcastle reconcile`), which it outlives; an execution's id is its
 /// process id with its start time ([`process::identity`]). Each launch is
 /// recorded under `<logs>/launches/<key>`: first, before the spawn, as an
-/// empty file synced to disk (the mark: the launch has begun, see
+/// empty file synced to disk with its directory entries, `launches` and
+/// any directory created for it included (the mark: the launch has begun, see
 /// [`Executor::start`]); after the spawn, the id is written to `<key>.tmp`
 /// and renamed over the mark. So a launch is found by its key also once its
 /// execution is dead; its key is in its argv (`--launch`) too, where
@@ -57,8 +61,10 @@ impl LocalExecutor {
 impl Executor for LocalExecutor {
     async fn start(&self, name: &str, seq: u64, key: &str) -> anyhow::Result<String> {
         let launches = self.logs.join("launches");
-        std::fs::create_dir_all(&launches)?;
+        create_dir_synced(&launches)?;
         std::fs::File::create(launches.join(key))?.sync_all()?;
+        // The mark's entry: only once it is on disk has the launch begun.
+        sync_dir(&launches)?;
         let log = self.logs.join(format!("{name}-{seq}.log"));
         let id = self
             .launcher
@@ -67,8 +73,13 @@ impl Executor for LocalExecutor {
         // Published whole by a rename: a launcher killed mid-write leaves
         // the mark and a `.tmp`, never a record with part of an id.
         let tmp = launches.join(format!("{key}.tmp"));
-        std::fs::write(&tmp, &id)?;
+        let mut file = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut file, id.as_bytes())?;
+        file.sync_all()?;
+        // The rename swaps one entry for another: a host crash leaves the
+        // mark or the record, and either counts the start.
         std::fs::rename(&tmp, launches.join(key))?;
+        sync_dir(&launches)?;
         Ok(id)
     }
 
@@ -90,6 +101,29 @@ impl Executor for LocalExecutor {
             None => Launch::NotBegun,
         })
     }
+}
+
+/// Creates `dir` and its missing ancestors, each entry synced in its parent
+/// (a synced file alone does not make its new directory entry durable).
+fn create_dir_synced(dir: &Path) -> std::io::Result<()> {
+    let parent = match dir.parent() {
+        None => return Ok(()),
+        Some(p) if p.as_os_str().is_empty() => Path::new("."),
+        Some(p) => p,
+    };
+    if !dir.is_dir() {
+        create_dir_synced(parent)?;
+        match std::fs::create_dir(dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+    }
+    // Also when it exists: its creator may have died before this sync.
+    sync_dir(parent)
+}
+
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
 }
 
 /// Builds with standalone `buildx` against the local Docker daemon and loads
@@ -1259,18 +1293,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_launch_is_marked_before_its_spawn_and_costs_its_start_from_then_on() {
-        let logs = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        // not there yet: the first start creates it with `launches`
+        let logs = &data.path().join("data/logs");
         // nothing in `launches` for the key: killed before the mark
-        let never = executor(Arc::new(Never), logs.path());
+        let never = executor(Arc::new(Never), logs);
         assert_eq!(
             never.launched("demo.1.1.k").await.unwrap(),
             Launch::NotBegun
         );
         let killed = Arc::new(KilledAtSpawn {
-            logs: logs.path().into(),
+            logs: logs.clone(),
             seen: Default::default(),
         });
-        let e = executor(killed.clone(), logs.path())
+        let e = executor(killed.clone(), logs)
             .start("demo", 1, "demo.1.1.k")
             .await
             .unwrap_err();

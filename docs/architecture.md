@@ -90,8 +90,10 @@ launch, and a claim without a holder is left alone while its launcher lives,
 whatever else is found. Once the launcher is dead, the pass asks the
 `Executor` what became of the key. The launch begins when the executor
 durably marks the key, before the spawn: the local executor writes an empty
-`<logs>/launches/<key>` and syncs it, spawns `converge` with `--launch <key>`
-in its argv, then writes the id to `<key>.tmp` and renames it over the mark.
+`<logs>/launches/<key>` and syncs it and its directory entries (`launches`
+and any directory created for it), spawns `converge` with `--launch <key>`
+in its argv, then writes the id to `<key>.tmp`, syncs it and renames it over
+the mark, so a host crash leaves the mark or the record, never neither.
 So the pass finds one of three things. An execution (by its record, or a
 live process by its argv): alive, it is recorded in the lease and not
 doubled; dead, its start is counted (`dead_holder`). A mark and no execution
