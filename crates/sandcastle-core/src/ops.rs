@@ -1942,7 +1942,11 @@ impl Ops {
             ));
         }
         let deadline = self.clock.now() + Duration::from_secs(timeout_seconds);
+        let mut changes = self.store.changes();
         loop {
+            if let Some(changes) = &mut changes {
+                changes.borrow_and_update();
+            }
             let journal = read(&*self.store, name)?;
             let Some((_, journal)) = journal.filter(|(_, j)| (1..=j.result.seq).contains(&seq))
             else {
@@ -1982,7 +1986,19 @@ impl Ops {
             if result.status.is_terminal() || now >= deadline {
                 return Ok(result);
             }
-            self.clock.sleep(POLL.min(deadline - now)).await;
+            // a write the Store tells of ends the sleep early
+            let changed = async {
+                match &mut changes {
+                    Some(changes) => {
+                        let _ = changes.changed().await;
+                    }
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                () = self.clock.sleep(POLL.min(deadline - now)) => {}
+                () = changed => {}
+            }
         }
     }
 }

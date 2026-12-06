@@ -4,6 +4,8 @@
 
 use std::{collections::BTreeMap, sync::Mutex};
 
+use tokio::sync::watch;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Versioned {
     /// Starts at 1 and grows with each write; a key deleted and written
@@ -53,11 +55,16 @@ pub trait Store: Send + Sync {
     fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError>;
     /// Every key that starts with `prefix`, sorted.
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError>;
+    /// Marked changed after each write or delete, where the Store can tell
+    /// (the in-memory one); a waiter that has none polls on its clock.
+    fn changes(&self) -> Option<watch::Receiver<()>> {
+        None
+    }
 }
 
 /// The in-memory Store of the acceptance tests.
 #[derive(Default)]
-pub struct MemStore(Mutex<Records>);
+pub struct MemStore(Mutex<Records>, watch::Sender<()>);
 
 #[derive(Default)]
 struct Records {
@@ -91,6 +98,7 @@ impl Store for MemStore {
         records
             .live
             .insert(key.into(), Versioned { generation, value });
+        self.1.send_replace(());
         Ok(generation)
     }
 
@@ -101,6 +109,7 @@ impl Store for MemStore {
             Some(r) if r.generation == if_generation => {
                 records.live.remove(key);
                 records.gone.insert(key.into(), if_generation);
+                self.1.send_replace(());
                 Ok(())
             }
             _ => Err(StoreError::Conflict(key.into())),
@@ -115,6 +124,10 @@ impl Store for MemStore {
             .filter(|k| k.starts_with(prefix))
             .cloned()
             .collect())
+    }
+
+    fn changes(&self) -> Option<watch::Receiver<()>> {
+        Some(self.1.subscribe())
     }
 }
 

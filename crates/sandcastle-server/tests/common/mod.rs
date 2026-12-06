@@ -964,6 +964,10 @@ impl Store for GatedStore {
         }
         self.inner.list(prefix)
     }
+
+    fn changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.inner.changes()
+    }
 }
 
 /// What a build saw: the request, the staging whose run directory held its

@@ -8,6 +8,8 @@
 //!   makes an apply fail as a tool error;
 //! - `<name>.lock`: the record, one JSON object `{"id": …, "holder": …}`,
 //!   present only while someone holds the lock;
+//! - `<name>.lock.new`: a record being written; a take publishes it by
+//!   renaming it to `<name>.lock`, so the record appears whole or not at all;
 //! - `<name>.guard`: an empty file whose exclusive `flock` serialises every
 //!   take, release and read of the record (as `flock(1)` takes it, so a
 //!   person writes or removes the record by hand under the same guard). The
@@ -114,6 +116,18 @@ fn generation(meta: &fs::Metadata) -> u64 {
     u64::from_le_bytes(digest[..8].try_into().expect("8 bytes"))
 }
 
+/// Writes a new record for `holder` beside `path`, not yet published, and
+/// returns where.
+fn draft(path: &Path, holder: &str) -> anyhow::Result<PathBuf> {
+    let draft = path.with_extension("lock.new");
+    let record = serde_json::json!({"id": random_id()?, "holder": holder});
+    let mut file =
+        fs::File::create(&draft).with_context(|| format!("creating {}", draft.display()))?;
+    writeln!(file, "{record}").with_context(|| format!("writing {}", draft.display()))?;
+    file.sync_all()?;
+    Ok(draft)
+}
+
 /// 16 hex of the system's random source.
 fn random_id() -> anyhow::Result<String> {
     let mut bytes = [0u8; 8];
@@ -132,15 +146,11 @@ impl StateBackend for LocalState {
             if let Some(found) = read(path)? {
                 return Ok(Took::Held(found));
             }
-            let record = serde_json::json!({"id": random_id()?, "holder": holder});
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .with_context(|| format!("creating {}", path.display()))?;
-            writeln!(file, "{record}").with_context(|| format!("writing {}", path.display()))?;
-            file.sync_all()?;
-            drop(file);
+            let draft = draft(path, holder)?;
+            // the rename publishes the whole record at once: an execution
+            // killed before it leaves no record, only a draft the next take
+            // overwrites
+            fs::rename(&draft, path).with_context(|| format!("publishing {}", path.display()))?;
             let taken = read(path)?.context("the record just written")?;
             Ok(Took::Mine(taken))
         })
@@ -245,6 +255,21 @@ mod tests {
         assert_eq!(a.lock("demo").await.unwrap(), Some(replaced.clone()));
         assert!(a.release("demo", replaced.generation).await.unwrap());
         assert_eq!(b.lock("demo").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_take_stopped_before_publication_leaves_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (handle(dir.path()), handle(dir.path()));
+        // the first take stops after its draft, before the rename
+        a.guarded("demo", |path| draft(path, "exec-1")).unwrap();
+        assert!(!a.record("demo").exists());
+        assert_eq!(b.lock("demo").await.unwrap(), None);
+        let Took::Mine(taken) = b.take("demo", "exec-2").await.unwrap() else {
+            panic!("taken")
+        };
+        assert_eq!(taken.holder, "exec-2");
+        assert_eq!(a.lock("demo").await.unwrap(), Some(taken));
     }
 
     #[tokio::test]

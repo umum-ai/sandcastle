@@ -164,18 +164,27 @@ async fn a_foreign_lock_ends_a_destroy_in_needs_attention_and_nothing_is_destroy
 }
 
 #[tokio::test]
-async fn a_wait_with_a_timeout_returns_the_lock_at_once_once_the_seq_needs_attention() {
+async fn a_pending_wait_with_a_timeout_returns_the_lock_as_soon_as_the_seq_needs_attention() {
     let h = Harness::new();
-    let (other, _) = locked_update(&h).await;
+    h.ready("demo", json!({})).await;
+    let other = h.iac.take("demo", OPERATOR);
+    assert_eq!(h.destroy("demo").await.unwrap()["seq"], 2);
     let now = h.now();
-    let waited = block(h.wait("demo", 2, 900).await.unwrap());
+    let mcp_wait = async { block(h.wait("demo", 2, 900).await.unwrap()) };
+    let path = "/stagings/demo/wait?seq=2&timeout_seconds=900";
+    let rest_wait = rest(&h, "demo-agent", "GET", path, None);
+    // both waits read `converging` and sleep; then the destroy meets the lock
+    let run = async {
+        h.clock.until_sleeping(2).await;
+        h.run("demo", 2).await
+    };
+    let (waited, (status, rested), result) = tokio::join!(mcp_wait, rest_wait, run);
+    assert_eq!(result.status, Status::NeedsAttention);
     assert_eq!(waited.status, Status::NeedsAttention);
     assert_eq!(waited.attention.unwrap().lock.unwrap().id, other.id);
-    let path = "/stagings/demo/wait?seq=2&timeout_seconds=900";
-    let (status, rest_wait) = rest(&h, "demo-agent", "GET", path, None).await;
     assert_eq!(
-        (status, rest_wait["status"].as_str()),
-        (200, Some("needs_attention"))
+        (status, &rested["attention"]),
+        (200, &attention(&other))
     );
     assert_eq!(h.now(), now);
 }
