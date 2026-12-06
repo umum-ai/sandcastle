@@ -27,6 +27,7 @@ sandcastle-core = { workspace = true, features = ["fault-injection"] }
 anyhow.workspace = true
 async-trait.workspace = true
 http-body-util.workspace = true
+sandcastle-github.workspace = true
 sandcastle-iac.workspace = true
 sandcastle-local.workspace = true
 hcl-rs.workspace = true

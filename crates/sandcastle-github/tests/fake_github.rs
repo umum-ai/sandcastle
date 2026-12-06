@@ -516,3 +516,76 @@ async fn a_comment_write_pins_the_api_version() {
     assert_eq!(headers["x-github-api-version"], API_VERSION);
     assert_eq!(headers["accept"], "application/vnd.github+json");
 }
+
+/// The bot's calls against the fake GitHub: each demo account's
+/// permission, a reply posted and listed back as the bot's, the comments
+/// read past one page, and a write refused while the stand's switch is on.
+#[tokio::test]
+async fn the_bot_reads_permissions_and_posts_and_lists_comments_on_the_fake() {
+    use sandcastle_core::providers::IssueComments;
+    use sandcastle_github::Bot;
+    use sandcastle_local::fake_github::{
+        BOT_LOGIN, ISSUE_REPO, ISSUE_REPO_PERMISSIONS, Installation, router_with_app,
+    };
+
+    const TOKEN: &str = "the bot's token";
+    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+    let installation = Installation {
+        webhook_url: "http://127.0.0.1:9/github/webhook".into(),
+        webhook_secret: "the secret".into(),
+        token: TOKEN.into(),
+    };
+    let app = router_with_app(Repos::load(&repos).unwrap(), None, Some(installation));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let bot = Bot {
+        github: HttpGitHub::new(&base),
+        token: TOKEN.into(),
+    };
+
+    for (login, permission) in ISSUE_REPO_PERMISSIONS {
+        assert_eq!(bot.permission(ISSUE_REPO, login).await.unwrap(), permission);
+    }
+    assert_eq!(bot.permission(ISSUE_REPO, BOT_LOGIN).await.unwrap(), "none");
+    let error = format!(
+        "{:#}",
+        bot.permission(ISSUE_REPO, "nobody").await.unwrap_err()
+    );
+    assert!(error.contains("404") && !error.contains(TOKEN), "{error}");
+
+    let id = bot.post(ISSUE_REPO, 2, "a reply").await.unwrap();
+    let [reply] = bot
+        .comments(ISSUE_REPO, 2)
+        .await
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!((reply.id, reply.bot), (id, true));
+    assert_eq!(
+        (reply.login.as_str(), reply.body.as_str()),
+        (BOT_LOGIN, "a reply")
+    );
+
+    for n in 0..104 {
+        bot.post(ISSUE_REPO, 2, &format!("{n}")).await.unwrap();
+    }
+    let all = bot.comments(ISSUE_REPO, 2).await.unwrap();
+    assert_eq!(all.len(), 105);
+    assert_eq!(all[104].body, "103");
+
+    let switch = |refused: &'static str| {
+        let url = format!("{base}/_stand/comment-writes");
+        async move {
+            let form = [("refused", refused)];
+            let answer = reqwest::Client::new().post(url).form(&form).send().await;
+            assert_eq!(answer.unwrap().status(), 200);
+        }
+    };
+    switch("true").await;
+    let refused = bot.post(ISSUE_REPO, 2, "x").await.unwrap_err().to_string();
+    assert!(refused.contains("503"), "{refused}");
+    switch("false").await;
+    bot.post(ISSUE_REPO, 2, "x").await.unwrap();
+    assert_eq!(bot.comments(ISSUE_REPO, 2).await.unwrap().len(), 106);
+}

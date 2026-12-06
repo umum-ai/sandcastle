@@ -68,7 +68,18 @@
 //!   /repos/{owner}/{repo}/issues/comments/{comment_id}` (`{"body"}`) edits
 //!   one, its author only; `GET /{owner}/{repo}/issues/{number}` is the
 //!   issue's page, its comments and a form that posts one as a chosen demo
-//!   account
+//!   account or a demo bot ([`BOTS`], `type: Bot`); the list takes GitHub's
+//!   `per_page` (default 30, at most 100) and `page` (from 1)
+//! - `GET /repos/{owner}/{repo}/collaborators/{username}/permission` →
+//!   `{permission, role_name, user}` of [`ISSUE_REPO`]'s collaborators
+//!   ([`ISSUE_REPO_PERMISSIONS`]; `none` for the bots), 404 for any other
+//!   login or repository, 401 without a token the fake knows (the
+//!   installation's, a demo account's or a demo bot's)
+//! - `GET /_stand/comment-writes` → `{refused}`; `POST` of the form
+//!   `refused=true|false` (and optionally `back`, a local path to 303 to)
+//!   switches it: while refused, Sandcastle's bot (the installation's token)
+//!   creating or editing a comment is answered 503, nothing stored or
+//!   delivered; the issue pages show it and a button flips it
 //! - with an [`Installation`], each comment created or edited is delivered
 //!   in the background to its webhook URL as GitHub delivers an
 //!   `issue_comment` event (`created`, `edited` with `changes.body.from`):
@@ -517,7 +528,9 @@ pub fn router(repos: Repos) -> Router {
 }
 
 /// The fake GitHub with the user authorization of `app`, and with
-/// `installation` the deliveries of its issues' comments and the bot.
+/// `installation` the deliveries of its issues' comments and the bot. Its
+/// comments' routes include the collaborator permission read and the
+/// `/_stand/comment-writes` switch (see the module's documentation).
 pub fn router_with_app(
     repos: Repos,
     app: Option<App>,
@@ -530,6 +543,7 @@ pub fn router_with_app(
         installation,
         comments: Mutex::default(),
         next_id: (start.as_millis() as u64).into(),
+        writes_refused: false.into(),
         http: reqwest::Client::new(),
     });
     let comments = Router::new()
@@ -541,6 +555,11 @@ pub fn router_with_app(
             "/repos/{owner}/{repo}/issues/comments/{comment_id}",
             axum::routing::patch(edit_comment),
         )
+        .route(
+            "/repos/{owner}/{repo}/collaborators/{username}/permission",
+            get(permission),
+        )
+        .route("/_stand/comment-writes", get(writes).post(switch_writes))
         .route(
             "/{owner}/{repo}/issues/{number}",
             get(issue_page).post(issue_post),
@@ -1084,6 +1103,9 @@ pub const ISSUES: [(u64, &str); 2] = [
 /// (`type: Bot`) of every comment written with its installation's token.
 pub const BOT_LOGIN: &str = "sandcastle-stand[bot]";
 const BOT_ID: u64 = 1000;
+/// Demo bots (`type: Bot`) and their tokens: accounts any demo user can post
+/// as, on the issue page or with the token.
+pub const BOTS: [(&str, &str); 1] = [("demo-bot[bot]", "ghs_fake_demo_bot_0123456789abcdefgh")];
 /// The demo account that opened the issues.
 const ISSUE_AUTHOR: &str = "demo-approver";
 
@@ -1107,6 +1129,8 @@ struct Comments {
     /// restarted fake never gives an id again (a receipt's request id);
     /// keep comments on disk if a walk needs them across a restart.
     next_id: std::sync::atomic::AtomicU64,
+    /// Whether the installation's token's comment writes are refused (503).
+    writes_refused: std::sync::atomic::AtomicBool,
     http: reqwest::Client,
 }
 
@@ -1146,7 +1170,10 @@ fn base(headers: &header::HeaderMap) -> String {
 fn account(login: &str) -> serde_json::Value {
     let id = match USERS.iter().position(|(l, _)| *l == login) {
         Some(i) => i as u64 + 1,
-        None => BOT_ID,
+        None => match BOTS.iter().position(|(l, _)| *l == login) {
+            Some(i) => 2001 + i as u64,
+            None => BOT_ID,
+        },
     };
     let kind = if login.ends_with("[bot]") {
         "Bot"
@@ -1179,15 +1206,25 @@ fn issue_title(owner: &str, repo: &str, number: &str) -> Option<(u64, &'static s
 
 impl Comments {
     /// The author of a comment written with the request's token: a demo
-    /// account's, or the installation's (the bot). shortcut: the user
+    /// account's or bot's, or the installation's (the bot). shortcut: the user
     /// tokens the authorization issues (`ghu_`) write no comments.
     fn author(&self, headers: &header::HeaderMap) -> Option<String> {
         let token = presented(headers);
         if self.installation.as_ref().is_some_and(|i| i.token == token) {
             return Some(BOT_LOGIN.into());
         }
-        let user = USERS.iter().find(|(_, t)| *t == token);
+        let user = USERS.iter().chain(&BOTS).find(|(_, t)| *t == token);
         user.map(|(login, _)| login.to_string())
+    }
+
+    fn refused(&self) -> bool {
+        self.writes_refused
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether `login`, the bot of the installation, is refused its writes.
+    fn refuses(&self, login: &str) -> bool {
+        login == BOT_LOGIN && self.refused()
     }
 
     fn create(&self, base: &str, number: u64, login: &str, body: &str) -> Comment {
@@ -1327,6 +1364,72 @@ fn bad_credentials() -> Response {
         .into_response()
 }
 
+fn unavailable() -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"message": "Service Unavailable"})),
+    )
+        .into_response()
+}
+
+/// `GET /repos/{owner}/{repo}/collaborators/{username}/permission`: the
+/// permission of a login on [`ISSUE_REPO`], for any token the fake knows.
+async fn permission(
+    State(comments): State<Arc<Comments>>,
+    headers: header::HeaderMap,
+    UrlPath((owner, repo, login)): RepoRef,
+) -> Response {
+    if comments.author(&headers).is_none() {
+        return bad_credentials();
+    }
+    let bot = login == BOT_LOGIN || BOTS.iter().any(|(b, _)| *b == login);
+    let known = ISSUE_REPO_PERMISSIONS.iter().find(|(l, _)| *l == login);
+    let permission = match known {
+        Some((_, permission)) => permission,
+        None if bot => "none",
+        None => return not_found("Not Found"),
+    };
+    if format!("{owner}/{repo}") != ISSUE_REPO {
+        return not_found("Not Found");
+    }
+    let user = account(&login);
+    Json(json!({"permission": permission, "role_name": permission, "user": user})).into_response()
+}
+
+/// `GET /_stand/comment-writes`: whether the bot's comment writes are
+/// refused.
+async fn writes(State(comments): State<Arc<Comments>>) -> Response {
+    Json(json!({"refused": comments.refused()})).into_response()
+}
+
+/// `POST /_stand/comment-writes`: the form `refused=true|false` switches the
+/// refusal; with a local `back`, 303 there, else the state as JSON.
+async fn switch_writes(
+    State(comments): State<Arc<Comments>>,
+    Form(params): Form<Params>,
+) -> Response {
+    let refused = match params.get("refused").map(String::as_str) {
+        Some("true") => true,
+        Some("false") => false,
+        _ => {
+            let message = "refused must be true or false";
+            return (StatusCode::BAD_REQUEST, Json(json!({"message": message}))).into_response();
+        }
+    };
+    comments
+        .writes_refused
+        .store(refused, std::sync::atomic::Ordering::SeqCst);
+    // a local path only: no other site, and `/\` is `//` to a browser
+    match params.get("back") {
+        Some(back)
+            if back.starts_with('/') && !back.starts_with("//") && !back.starts_with("/\\") =>
+        {
+            (StatusCode::SEE_OTHER, [(header::LOCATION, back.clone())]).into_response()
+        }
+        _ => Json(json!({"refused": refused})).into_response(),
+    }
+}
+
 /// `POST /repos/{owner}/{repo}/issues/{number}/comments`.
 async fn create_comment(
     State(comments): State<Arc<Comments>>,
@@ -1337,6 +1440,9 @@ async fn create_comment(
     let Some(login) = comments.author(&headers) else {
         return bad_credentials();
     };
+    if comments.refuses(&login) {
+        return unavailable();
+    }
     let Some((number, _)) = issue_title(&owner, &repo, &number) else {
         return not_found("Not Found");
     };
@@ -1349,13 +1455,19 @@ async fn create_comment(
     (StatusCode::CREATED, Json(comment_json(&base, &comment))).into_response()
 }
 
-/// `GET /repos/{owner}/{repo}/issues/{number}/comments`: all of them,
-/// oldest first.
+/// `GET /repos/{owner}/{repo}/issues/{number}/comments`: a page of them,
+/// oldest first (`per_page`, default 30, at most 100; `page` from 1).
 async fn list_comments(
     State(comments): State<Arc<Comments>>,
     headers: header::HeaderMap,
     UrlPath((owner, repo, number)): RepoRef,
+    Query(params): Query<Params>,
 ) -> Response {
+    let number_of = |name: &str, default: usize| {
+        let given = params.get(name).and_then(|v| v.parse::<usize>().ok());
+        given.filter(|n| *n > 0).unwrap_or(default)
+    };
+    let (per_page, page) = (number_of("per_page", 30).min(100), number_of("page", 1));
     let Some((number, _)) = issue_title(&owner, &repo, &number) else {
         return not_found("Not Found");
     };
@@ -1364,6 +1476,8 @@ async fn list_comments(
     let listed: Vec<_> = all
         .iter()
         .filter(|c| c.number == number)
+        .skip((page - 1).saturating_mul(per_page))
+        .take(per_page)
         .map(|c| comment_json(&base, c))
         .collect();
     Json(listed).into_response()
@@ -1381,6 +1495,9 @@ async fn edit_comment(
     let Some(login) = comments.author(&headers) else {
         return bad_credentials();
     };
+    if comments.refuses(&login) {
+        return unavailable();
+    }
     let body = match comment_body(&request) {
         Ok(body) => body,
         Err(refusal) => return refusal,
@@ -1433,10 +1550,21 @@ async fn issue_page(
         .collect();
     let accounts: String = USERS
         .iter()
+        .chain(&BOTS)
         .map(|(login, _)| format!("<option value=\"{login}\">{login}</option>"))
         .collect();
+    let refused = comments.refused();
+    let (state, flipped) = if refused {
+        ("refused", "false")
+    } else {
+        ("allowed", "true")
+    };
+    let switch = format!(
+        "<p id=\"writes\">Sandcastle's comment writes: {state}</p><form method=\"post\" action=\"/_stand/comment-writes\"><input type=\"hidden\" name=\"refused\" value=\"{flipped}\"><input type=\"hidden\" name=\"back\" value=\"/{ISSUE_REPO}/issues/{number}\"><button>{}</button></form>",
+        if refused { "Allow" } else { "Refuse" }
+    );
     let body = format!(
-        "<p>{ISSUE_REPO}#{number}</p><ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><button>Comment</button></form>"
+        "{switch}<p>{ISSUE_REPO}#{number}</p><ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><button>Comment</button></form>"
     );
     page(StatusCode::OK, &escape(title), &body)
 }
@@ -1454,7 +1582,7 @@ async fn issue_post(
     };
     let login = params
         .get("login")
-        .filter(|l| USERS.iter().any(|(u, _)| u == *l));
+        .filter(|l| USERS.iter().chain(&BOTS).any(|(u, _)| u == *l));
     let (Some(login), Some(body)) = (login, params.get("body")) else {
         return page(
             StatusCode::BAD_REQUEST,
@@ -2201,5 +2329,195 @@ mod tests {
                 "{repo} {reference}"
             );
         }
+    }
+
+    const BOT_TOKEN: &str = "the installation's token";
+
+    /// The fake with an installation whose deliveries go nowhere (a failed
+    /// delivery is only logged).
+    fn installed() -> Router {
+        let installation = Installation {
+            webhook_url: "http://127.0.0.1:9/github/webhook".into(),
+            webhook_secret: "the secret".into(),
+            token: BOT_TOKEN.into(),
+        };
+        router_with_app(demo(), None, Some(installation))
+    }
+
+    fn api(method: &str, path: &str, token: &str) -> axum::http::request::Builder {
+        axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+    }
+
+    const COMMENTS: &str = "/repos/demo/hello/issues/1/comments";
+
+    async fn listed(router: &Router, query: &str) -> Vec<serde_json::Value> {
+        let path = format!("{COMMENTS}{query}");
+        let (status, _, body) = call(router, api("GET", &path, USERS[0].1), "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    async fn create(router: &Router, token: &str, body: &str) -> (StatusCode, serde_json::Value) {
+        let json = json!({ "body": body }).to_string();
+        let (status, _, answer) = call(router, api("POST", COMMENTS, token), &json).await;
+        (status, serde_json::from_str(&answer).unwrap())
+    }
+
+    #[tokio::test]
+    async fn comments_are_created_listed_in_pages_and_edited_by_their_author_alone() {
+        let router = installed();
+        let (status, comment) = create(&router, USERS[0].1, "first").await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(comment["user"]["login"], "demo-agent");
+        assert_eq!(comment["user"]["type"], "User");
+        let id = comment["id"].as_u64().unwrap();
+        assert_eq!(listed(&router, "").await, [comment.clone()]);
+
+        let edit = |token: &'static str, body: &'static str| {
+            let router = router.clone();
+            async move {
+                let path = format!("/repos/demo/hello/issues/comments/{id}");
+                let json = json!({ "body": body }).to_string();
+                call(&router, api("PATCH", &path, token), &json).await.0
+            }
+        };
+        assert_eq!(edit(USERS[1].1, "theirs").await, StatusCode::FORBIDDEN);
+        assert_eq!(edit("not a token", "x").await, StatusCode::UNAUTHORIZED);
+        assert_eq!(edit(USERS[0].1, "edited").await, StatusCode::OK);
+        assert_eq!(listed(&router, "").await[0]["body"], "edited");
+        assert_eq!(
+            create(&router, "not a token", "x").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        for n in 2..=35 {
+            create(&router, USERS[0].1, &format!("comment {n}")).await;
+        }
+        let page = |q: &'static str| {
+            let router = router.clone();
+            async move { listed(&router, q).await }
+        };
+        assert_eq!(page("").await.len(), 30);
+        let second = page("?page=2").await;
+        assert_eq!(second.len(), 5);
+        assert_eq!(second[4]["body"], "comment 35");
+        assert_eq!(page("?per_page=100").await.len(), 35);
+        assert_eq!(page("?per_page=500&page=1").await.len(), 35);
+        assert_eq!(page("?per_page=10&page=4").await[0]["body"], "comment 31");
+        assert!(page("?page=3").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_installations_comments_are_the_bots_and_the_demo_bot_posts_as_a_bot() {
+        let router = installed();
+        let (_, by_bot) = create(&router, BOT_TOKEN, "a reply").await;
+        assert_eq!(by_bot["user"]["login"], BOT_LOGIN);
+        assert_eq!(by_bot["user"]["type"], "Bot");
+        let (status, by_demo_bot) = create(&router, BOTS[0].1, "a bot's").await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(by_demo_bot["user"]["login"], "demo-bot[bot]");
+        assert_eq!(by_demo_bot["user"]["type"], "Bot");
+        assert_ne!(by_demo_bot["user"]["id"], by_bot["user"]["id"]);
+
+        // the page offers the demo bot, and posts as it
+        let page = String::from_utf8(get_from(router.clone(), "/demo/hello/issues/1").await.1);
+        assert!(page.unwrap().contains("<option value=\"demo-bot[bot]\">"));
+        let form = "login=demo-bot%5Bbot%5D&body=from+the+page";
+        let posted = call(&router, post("/demo/hello/issues/1"), form).await;
+        assert_eq!(posted.0, StatusCode::SEE_OTHER);
+        let last = listed(&router, "").await.pop().unwrap();
+        assert_eq!(
+            (&last["body"], &last["user"]["type"]),
+            (&json!("from the page"), &json!("Bot"))
+        );
+        assert_eq!(last["user"]["login"], "demo-bot[bot]");
+    }
+
+    #[tokio::test]
+    async fn each_demo_account_has_its_permission_on_the_issues_repository() {
+        let router = installed();
+        let read = |login: &str, repo: &str, token: &str| {
+            let path = format!("/repos/{repo}/collaborators/{login}/permission");
+            let request = api("GET", &path, token);
+            let router = router.clone();
+            async move { call(&router, request, "").await }
+        };
+        for (login, permission) in ISSUE_REPO_PERMISSIONS {
+            let (status, _, body) = read(login, ISSUE_REPO, BOT_TOKEN).await;
+            assert_eq!(status, StatusCode::OK, "{login}");
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body["permission"], permission, "{login}");
+            assert_eq!(body["user"]["login"], login);
+        }
+        for bot in [BOT_LOGIN, BOTS[0].0] {
+            let (status, _, body) = read(bot, ISSUE_REPO, USERS[0].1).await;
+            assert_eq!(status, StatusCode::OK, "{bot}");
+            assert!(body.contains(r#""permission":"none""#), "{body}");
+        }
+        assert_eq!(
+            read("nobody", ISSUE_REPO, BOT_TOKEN).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            read("demo-agent", "demo/web", BOT_TOKEN).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            read("demo-agent", ISSUE_REPO, "nope").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn the_switch_refuses_the_bots_comment_writes_until_switched_back() {
+        let router = installed();
+        let (_, reply) = create(&router, BOT_TOKEN, "a reply").await;
+        let switch = |form: &'static str| {
+            let router = router.clone();
+            async move { call(&router, post("/_stand/comment-writes"), form).await }
+        };
+        let state = || async { get_from(router.clone(), "/_stand/comment-writes").await.1 };
+        assert_eq!(state().await, br#"{"refused":false}"#);
+        assert_eq!(switch("refused=maybe").await.0, StatusCode::BAD_REQUEST);
+
+        let (status, _, body) = switch("refused=true").await;
+        assert_eq!(
+            (status, body.as_str()),
+            (StatusCode::OK, r#"{"refused":true}"#)
+        );
+        assert_eq!(state().await, br#"{"refused":true}"#);
+        let page = get_from(router.clone(), "/demo/hello/issues/1").await.1;
+        let page = String::from_utf8(page).unwrap();
+        assert!(page.contains("comment writes: refused"), "{page}");
+        let before = listed(&router, "").await;
+        assert_eq!(
+            create(&router, BOT_TOKEN, "refused").await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        let path = format!("/repos/demo/hello/issues/comments/{}", reply["id"]);
+        let edit = call(&router, api("PATCH", &path, BOT_TOKEN), r#"{"body":"x"}"#).await;
+        assert_eq!(edit.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(listed(&router, "").await, before, "nothing stored");
+        // only Sandcastle's writes are refused
+        assert_eq!(
+            create(&router, USERS[0].1, "mine").await.0,
+            StatusCode::CREATED
+        );
+
+        let (status, location, _) = switch("refused=false&back=%2Fdemo%2Fhello%2Fissues%2F1").await;
+        assert_eq!(
+            (status, location.as_str()),
+            (StatusCode::SEE_OTHER, "/demo/hello/issues/1")
+        );
+        let elsewhere = switch("refused=false&back=%2F%2Fevil.test").await;
+        assert_eq!(elsewhere.0, StatusCode::OK);
+        assert_eq!(
+            create(&router, BOT_TOKEN, "back").await.0,
+            StatusCode::CREATED
+        );
     }
 }
