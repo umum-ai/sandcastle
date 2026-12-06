@@ -27,12 +27,19 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   closure, every directory that a `module` call's local source (`./…`,
   `../…`, resolved against the calling directory) names in the entry
   directory and, transitively, in the directories so reached. The calls
-  are read from every OpenTofu file directly in each such directory
-  (`*.tf`, `*.tofu` as HCL, `*.tf.json`, `*.tofu.json` as JSON); each
-  `module` block with a `source` is an edge, even one OpenTofu would not
-  load (a `.tf` shadowed by its `.tofu`), so the closure only ever holds
-  more than is loaded, never less; a block in an override file
-  (`override.*`, `*_override.*`) may lack `source`, inheriting it. The
+  are read from the OpenTofu files directly in each such directory
+  (`*.tf`, `*.tofu` as HCL, `*.tf.json`, `*.tofu.json` as JSON; a `.tf`
+  or `.tf.json` file with a `.tofu` or `.tofu.json` file of the same name
+  is not read, as OpenTofu skips it) and, for the entry directory, from
+  the test files `tofu init` reads (`*.tftest.hcl`, `*.tofutest.hcl` and
+  their `.json` forms, in it and in its `tests/`), where a `module` block
+  inside a `run` block is a call too. A JSON file is read in every form
+  HCL's JSON syntax allows (an object or an array at each level); a form
+  the reader does not recognise is refused, never skipped. Each `module`
+  block with a `source` is an edge; a block in an override file
+  (`override.*`, `*_override.*`) may lack `source`, inheriting it, and
+  one with a `source` is an edge as well (both sources stay in the
+  closure). The
   component's files are every regular file under each of its directories
   (the entry directory's provider lock file included). Its digest is
   SHA-256 over the role, each file's path in the repository and contents,
@@ -40,13 +47,14 @@ the product must be is `docs/PRD.md`; what is built and what comes next is
   nothing else of the repository enters it, so a change outside the
   closure leaves it trusted. The fetch fails the seq at the step `trust`
   for a closure that cannot be approved, its message naming the file by
-  its path in the repository and the source (for a file of a module, the
-  call that reached it too): a local source that leaves the repository or
-  names no directory of it; an OpenTofu file that does not parse (with
-  the parser's diagnostic); a `source` that is not a plain string (an
-  expression, or a string holding a template sequence `${` or `%{`, in
-  either syntax), or a `module` block outside an override file without
-  one; and any other source (registry,
+  its path in the repository, the offending source when there is one,
+  and, for a file of a module, the call that reached it: a local source
+  that leaves the repository or names no directory of it; an OpenTofu
+  file that cannot be read as one (with the parser's diagnostic); a
+  `source` that is not a plain string (an expression, or a string holding
+  a template sequence `${` or `%{`, in either syntax), or a `module` block
+  outside an override file without one (saying so); and any other source
+  (registry,
   git, URL: remote modules are not supported yet). It is trusted when the
   Store has
   `trust/<digest>` (the component, the approval and its approver); no
