@@ -1,7 +1,7 @@
 //! The fake GitHub's unit tests, by what they test, and the helpers they
 //! share.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use axum::body::Body;
 use http_body_util::BodyExt;

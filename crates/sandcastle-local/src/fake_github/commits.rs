@@ -12,7 +12,8 @@ use axum::{
 use serde_json::json;
 
 use super::{
-    File, Repos,
+    Repos,
+    repos::File,
     request::{Repo, RepoRef, not_found},
 };
 

@@ -1,5 +1,7 @@
 //! Trees, contents and tarballs of the repositories and their refs.
 
+use std::{collections::BTreeMap, fs};
+
 use super::*;
 
 async fn redirect(path: &str) -> (StatusCode, String) {
