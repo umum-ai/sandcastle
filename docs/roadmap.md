@@ -131,6 +131,13 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
     stop in `needs_attention` (`outside_state`) with the import command on
     every surface and in events; import or removal and an approver's update
     recover — passed QA (32/32, the older stand walks re-run), issue #74.
+30. The double-crash gap of the three-start count: a launch begins when the
+    executor durably marks it before the spawn (`LocalExecutor`: an empty
+    `launches/<key>`, synced, the id renamed over it after the spawn);
+    `Executor::launched` tells an execution, a lost launch and one never
+    begun; a lost start counts as a dead one and is logged `lost_start`;
+    a launcher dead before the mark gets the same start again, uncounted.
+    `FakeExecutor` keeps the mark, the child and the id record apart.
 
 ## What still holds
 
@@ -174,14 +181,13 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   per-user passwords.
 - One live `serve` per Store and data directory is assumed (receipts, the
   signing key's first start) until leases cover them.
-- A double crash (launcher and child dead before either records the child,
-  `LocalExecutor`'s `launches/<key>` not yet renamed into place) leaves no
-  trace: the pass takes it for a claim never launched and launches it again
-  as the same start, so such a seq is never counted towards `failed`:
-  milestone 30. A claim whose launcher died before its launch began is
-  launched again as the same start (`recovery.rs`, by design).
-  `FakeExecutor` records the key inside `start`, so its acceptance test
-  passes with the defect present.
+- A start lost with its launcher (30) counts, from the executor's mark on:
+  a launcher killed between the mark and the spawn costs its seq a start
+  that never ran. The mark is synced but its directory is not, so a host
+  crash right after it may still drop the mark (the start then launched
+  again, uncounted). The double-crash window cannot be reached on the
+  stand (no fault points); `recovery.rs` and `LocalExecutor`'s unit tests
+  hold it.
 - A local build dies with its execution; recovery rebuilds it.
 - Trust (§11.1) covers the stack's local module closure, and a bundle holds
   only its files (21), and remote modules pinned to a commit of a
@@ -488,10 +494,9 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 
 ## Ahead
 
-Forecast on 2026-12-06 (after 29): about six milestones (30 to 35), more if
-some split.
+Forecast on 2026-12-06 (after 30): about five milestones (31 to 35), more
+if some split.
 
-30. Ambiguous outcomes: the double-crash gap of the three-start count.
 31. GitHub App: comments (approvals by comment too), mirroring, basis
     resolution, refusals, the watermark, webhook redelivery; diff links
     against approved content; real GitHub over TLS; the login page on a

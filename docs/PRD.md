@@ -336,7 +336,10 @@ Read the control repository's config (§12: a change becomes the pending
 config); redeliver failed GitHub webhook deliveries from the App's delivery log; resume
 receipts stuck in `received`; start an execution for every journal with
 `desired.seq ≠ observed.seq` and no live lease holder (three starts per seq,
-then `failed`); queue `down` for expired TTLs and closed bases (once); publish
+then `failed`; a start counts from the moment the executor durably marks its
+launch as begun, before the spawn, so a start whose launcher and execution
+both died before either recorded the execution counts too, while a claim
+whose launcher died before the mark is launched again as the same start); queue `down` for expired TTLs and closed bases (once); publish
 unpublished replies; remove everything a destroyed staging built (at once);
 sweep a live staging's unreferenced artifacts older than twice the TTL.
 A staging in `needs_attention` is never resumed, restarted or expired, even
@@ -471,7 +474,7 @@ stated otherwise.
 | …during probes or reporting | Repeated; replies re-rendered from the journal. |
 | A failed apply | Does not wedge the staging: the next command applies its own bundle; the failed bundle remains a destroy source until a later apply succeeds. |
 | A new release mid-deploy | The running execution finishes on its image; the next converges from the current state. The journal schema only grows; destroy uses the bundle's binary version. |
-| Repeated crashes | Three starts for one seq → `failed`, reported. A new command retries. |
+| Repeated crashes | Three starts for one seq → `failed` at `start`, reported. A new command retries. A start lost with its launcher (the launch marked as begun, no execution recorded and none alive) counts as a dead one and is logged (`lost_start`); a claim whose launch never began does not count. |
 | Truly ambiguous outcome | `needs_attention` with what to inspect (`attention`, §6.6); cleared by `unlock` or by a new update or destroy from an approver. The reconciler never resumes, restarts or expires it. A lock of an unknown writer, and a labelled container outside the state, are such outcomes (below). |
 
 **The state lock.** An execution holds the staging's IaC state lock around

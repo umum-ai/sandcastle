@@ -82,7 +82,25 @@ whose desired seq is not reached and whose lease holder is dead (the
 `Executor` tells, also for an execution an earlier `serve` launched; it never
 restarts a seq in `needs_attention`, even when its cause is gone). A start
 is counted when it is launched; when the third start of one seq dies, the seq
-ends `failed`. Each start's `execution_started` event names who launched it
+ends `failed` at the step `start` ("the execution of seq N crashed again and
+again: …").
+
+A launcher claims the lease (its `launcher`, `key`, `start`) before the
+launch, and a claim without a holder is left alone while its launcher lives,
+whatever else is found. Once the launcher is dead, the pass asks the
+`Executor` what became of the key. The launch begins when the executor
+durably marks the key, before the spawn: the local executor writes an empty
+`<logs>/launches/<key>` and syncs it, spawns `converge` with `--launch <key>`
+in its argv, then writes the id to `<key>.tmp` and renames it over the mark.
+So the pass finds one of three things. An execution (by its record, or a
+live process by its argv): alive, it is recorded in the lease and not
+doubled; dead, its start is counted (`dead_holder`). A mark and no execution
+alive or recorded (the launcher died after the mark, the child dead or
+never spawned): the start is lost and counted as a dead one, logged as
+`execution_started` then `lost_start`. No mark (the launcher died after its
+claim and before the mark): the launch never began and the same start is
+claimed again, uncounted. So a launcher crash may cost a seq one start, and
+no seq restarts without bound. Each start's `execution_started` event names who launched it
 (`serve`, `sandcastle reconcile`, the request that admitted its seq);
 `sandcastle reconcile` prints one line per thing its pass did (a config
 made pending or withdrawn among them), or that there was nothing to do. The [sweeper and the removals](removal.md), then the

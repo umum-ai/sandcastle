@@ -30,8 +30,10 @@ authorization, answer and refusals:
   the default; the instance waits it on its clock and answers the block,
   terminal or current, or `superseded` at once.
 - `logs` prints the events as REST answers them: the steps (`iac` among
-  them, where the IaC binary is resolved) and the IaC binary's
-  `iac_downloaded` or `iac_reused` ([rest](rest.md#calls)).
+  them, where the IaC binary is resolved), the IaC binary's
+  `iac_downloaded` or `iac_reused`, and each start's `execution_started`,
+  followed by `dead_holder` or `lost_start` for one that died
+  ([rest](rest.md#calls)).
 - Output: the answer's JSON as YAML, its fields in the order the instance
   sends them (the result block in the form of PRD §6.6 with the fields it
   has: no basis or digest), on standard output. A

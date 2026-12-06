@@ -51,7 +51,11 @@ for each bundle it runs. Besides the steps' events, a run logs among others
 `apply_bundle`, `destroy_bundle`, `asset_pushed`, `asset_pulled`, and the IaC
 binary's `iac_downloaded` (`binary`, `version`, `url`, `checksum`: the
 archive's published SHA-256) or `iac_reused` (`binary`, `version`,
-`checksum`: the executable's) ([bundles](bundles.md#the-iac-binary)). Around
+`checksum`: the executable's) ([bundles](bundles.md#the-iac-binary)). Each
+start of an execution logs `execution_started` (`start`, `by`); one that
+died ends with `dead_holder` (`start`, `holder`), or with `lost_start`
+(`start`) when its launcher died with it before anyone recorded it
+([architecture](architecture.md#the-reconciler)). Around
 the state's lock ([bundles](bundles.md#the-state-lock)) it logs
 `lock_released` (`lock`, `generation`, `holder`: a dead execution's record, or
 the one an approver unlocked, deleted), `needs_attention` (the `attention`
