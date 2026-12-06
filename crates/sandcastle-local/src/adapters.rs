@@ -460,13 +460,30 @@ impl Fetch for HttpFetch {
     }
 }
 
-/// The executable `name` the instance finds: the first file of that name in
-/// a directory of `PATH`, as a launcher finds it.
+/// The executable `name` the instance finds: the first executable file of
+/// that name in a directory of `PATH`, as a launcher finds it (one without
+/// the execute permission is passed over), made absolute so that it still
+/// runs from the directory a command changes to.
 pub fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+    find_in(&std::env::var_os("PATH")?, name)
+}
+
+fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
         .map(|dir| dir.join(name))
-        .find(|file| file.is_file())
+        .find(|file| executable(file))
+        .and_then(|file| std::path::absolute(file).ok())
+}
+
+#[cfg(unix)]
+fn executable(file: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(file: &std::path::Path) -> bool {
+    file.is_file()
 }
 
 #[cfg(test)]
@@ -475,6 +492,33 @@ mod tests {
 
     use super::*;
     use sandcastle_core::process::{Output, ToolFailed};
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shipped_tofu_is_the_first_executable_on_path_made_absolute() {
+        use std::os::unix::fs::PermissionsExt;
+        let (plain, exe) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(plain.path().join("tofu"), "not executable").unwrap();
+        let tofu = exe.path().join("tofu");
+        std::fs::write(&tofu, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tofu, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // the executable's directory as a relative entry, as `PATH` may hold
+        let up: PathBuf = std::env::current_dir()
+            .unwrap()
+            .components()
+            .skip(1)
+            .map(|_| "..")
+            .collect();
+        let relative = up.join(exe.path().strip_prefix("/").unwrap());
+        let path = std::env::join_paths([plain.path(), relative.as_path()]).unwrap();
+        let found = find_in(&path, "tofu").unwrap();
+        assert!(found.is_absolute(), "{}", found.display());
+        assert_eq!(found.canonicalize().unwrap(), tofu.canonicalize().unwrap());
+        assert_eq!(
+            find_in(&std::env::join_paths([plain.path()]).unwrap(), "tofu"),
+            None
+        );
+    }
 
     struct Never;
 

@@ -337,12 +337,16 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
   shows up to one pass late; the local adapter's settings (`cloud.local`)
   are the instance's.
 - IaC binaries (26), agents' choices, open to the owner: the shipped binary
-  is the first `tofu` on `serve`'s and `converge`'s `PATH`, run by that path;
+  is the first executable `tofu` on `serve`'s and `converge`'s `PATH` (a
+  file without the execute permission passed over, as a launcher does),
+  run by that path made absolute;
   a kept binary is the file `<data>/iac/<binary>/<version>/<checksum>`,
   written under another name and renamed there, so executions of separate
   processes need no lock (two downloading at once both download, and one
-  copy stays), and a kept file whose bytes do not hash to its name is
-  removed; the sums file is fetched before the archive, so a missing
+  copy stays), and a kept file whose bytes do not hash to its name is not
+  run and never unlinked: the download renames the verified bytes over it,
+  so an execution that read it damaged cannot remove the copy another one
+  just verified; the sums file is fetched before the archive, so a missing
   release names the sums file's URL; each fetch is bounded at 120 s on the
   clock (`FETCH_BOUND`); the archive is the `.zip`, read by the product's
   own reader of its central directory (stored or deflated, through
