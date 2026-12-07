@@ -28,8 +28,9 @@ Not built yet, each refusing by name (`sandcastle-gcp`'s `Missing`: "the
 (Artifact Registry's assets: an `assets` build is refused naming the
 `Registry`, a reconciler pass's reclamation fails naming it) and `Jobs`
 (migrations). Recovery with no manual action is built and held on the
-doubles ([below](#recovery)); the contract tests come next
-([roadmap](roadmap.md)).
+doubles ([below](#recovery)); what the adapter assumes of Google's APIs
+is checked by the contract tests against a real project, run on request
+([below](#the-contract-tests)).
 
 ## Processes and executions
 
@@ -212,13 +213,14 @@ deletes the tag by its name, and refuses one outside
 `<images_repository>/build:`; a tag already gone is `false`. Deleting a
 tag leaves its version, so the sweep then deletes the version, never with
 `force` (which would take every tag on it): Artifact Registry refuses to
-delete a version a tag still names (400 `FAILED_PRECONDITION`), and a
-version kept so, by a tag that is not Sandcastle's, stays; that is done,
+delete a version a tag still names (its operation ends in
+`FAILED_PRECONDITION`), and a version kept so, by a tag that is not Sandcastle's, stays; that is done,
 not an error. A version already gone is done too. The delete is a
 long-running operation, read every second by the clock until done. Any
-other failure leaves the removal outstanding for a later pass. Not yet
-checked against Google (the contract tests): the 400's status for a
-tagged version, and whether the operation is ever not done at once.
+other failure leaves the removal outstanding for a later pass. Google
+accepts the delete of a version a tag still names and ends its operation
+in `FAILED_PRECONDITION` (the contract tests, [below](#the-contract-tests)),
+which is done too; the operation is not done in its first answer.
 
 ### Remnants
 
@@ -297,6 +299,47 @@ nonsequential generations and lists in pages. `sandcastle`'s acceptance
 tests run `serve` and `converge` on them, with a double of `tofu` on the
 `gcs` backend whose native lock is the storage double's object. No test
 talks to Google.
+
+## The contract tests
+
+What the adapter assumes of Google's APIs is checked against a real
+project by the contract tests: the example `contract` of `sandcastle-gcp`
+(`crates/sandcastle-gcp/examples/contract`). The gate builds and lints it
+(`cargo test` builds examples, clippy's `--all-targets` lints them) and
+never runs it, whatever `SANDCASTLE_GCP_TEST_PROJECT` says: it is no test
+target, and the xtask refuses a workspace where it would be one
+(`xtask/src/contract.rs`). One command runs it: `mise run contract --
+[point…]` (`scripts/contract.sh`), every point when none is named, in
+`SANDCASTLE_GCP_TEST_PROJECT` (region `SANDCASTLE_GCP_TEST_REGION`, else
+`europe-west1`), with the `authorized_user` ADC file of
+`GOOGLE_APPLICATION_CREDENTIALS` (by default the one `gcloud` keeps for its
+active account). It runs the gate's own build of the example, and keeps its
+log at `docs/contract/<UTC time>-<commit>.log`, the first line naming the
+commit it ran on; the log is committed with the verdicts below.
+
+Each of the eight points gives a verdict, `true` when Google answers as
+the adapter assumed, `false` when it does not, or breaks with none (the
+suite's fault, or an answer not to be had): a point that gave its verdict
+is not run again; one that broke is repaired and run again alone. All the
+suite makes carries the prefix `sc-contract` (a Cloud Run job, an Artifact
+Registry repository, a bucket); a run begins by removing what an earlier
+broken run left under it and ends by removing all of it, then lists what
+is left, which must be nothing (its cleanup held on the doubles by
+`tests/it/contract.rs`). Its Cloud Build builds push nothing and stay in
+the build history, which keeps every build.
+
+The verdicts, on `fixmate-r0`:
+
+| Point | Verdict | Run | What Google answered; the repair |
+|---|---|---|---|
+| the `Execution` in the metadata of `jobs.run`'s operation | true | 2026-12-07 | `metadata` of `@type` `…run.v2.Execution`, its `name` `…/jobs/<job>/executions/<job>-<5 chars>` |
+| the overridden `args` in `Execution.template` | true | 2026-12-07 | `template.containers[0].args` the override's; the adapter's lookup of a launch by `--launch <key>` found the execution |
+| `CLOUD_RUN_EXECUTION` being the short name | POINT3 | POINT3RUN | POINT3SEEN |
+| `builds.list`'s filter `tags="…"` | true | 2026-12-07 | the build of that tag, and no build for another tag |
+| `init -lock=false` | true | 2026-12-07 | `tofu init` on the `gcs` backend succeeded |
+| an override file's backend where the stack declares none | true | 2026-12-07 | `apply` wrote the state as the bucket's object `<prefix>/default.tfstate`, no local `terraform.tfstate` |
+| deleting a tagged version answers 400 `FAILED_PRECONDITION` | false | 2026-12-07 | the delete is accepted (200, an operation not done); the operation ends with the error 9 (`FAILED_PRECONDITION`, "Cannot delete version … because it is tagged."), the version and its tags kept. Repaired: the adapter takes that operation's end as done (it already did: its codes 9 and 5), its 400 branch removed, the double answers as Google (`tests/it/images.rs`) |
+| a version delete's operation done at once | false | 2026-12-07 | not done in its first answer, in each of 3 deletes: the adapter reads the operation every second until done, as it did; nothing to repair |
 
 ## The settings
 
