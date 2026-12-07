@@ -134,6 +134,15 @@ struct FakeGithubArgs {
     /// read at every request (else every default branch is `main`).
     #[arg(long)]
     default_branches: Option<PathBuf>,
+    /// The Google Cloud stand's mode: a file of the stand's credential, the
+    /// password of HTTP Basic (any user name) its `/_stand/` routes and its
+    /// sign-in and comment forms then require.
+    #[arg(long, requires = "tokens_file")]
+    stand_credential_file: Option<PathBuf>,
+    /// With the stand's credential: a file of the demo accounts' tokens,
+    /// `<login> <token>` per line, in place of the fixed ones.
+    #[arg(long, requires = "stand_credential_file")]
+    tokens_file: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -290,6 +299,10 @@ fn read_secret(file: &Path) -> anyhow::Result<String> {
 /// `fake-github`: the router of a fake GitHub over the repositories in
 /// `args`.
 fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
+    // Roadmap 46 builds this mode next; until then it refuses to start open.
+    if args.stand_credential_file.is_some() {
+        anyhow::bail!("fake-github: the stand's credential and its tokens are not built yet");
+    }
     let mut dirs = args.repos.iter();
     let first = dirs.next().context("a directory of repositories")?;
     let mut repos = Repos::load(first)?;
