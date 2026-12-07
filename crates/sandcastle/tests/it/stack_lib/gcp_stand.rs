@@ -49,6 +49,8 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
     assert_eq!(
         curl,
         [
+            // the spend's vCPU-seconds and GiB-seconds
+            "https://monitoring.googleapis.com/v3/projects/fixmate-r0/timeSeries".to_owned(),
             "https://monitoring.googleapis.com/v3/projects/fixmate-r0/timeSeries".to_owned(),
             format!("{GITHUB_URL}/repos/demo/hello"),
             format!("{serve}/v1/health"),
@@ -187,7 +189,7 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
     let account = "sc-e4edd498-github@fixmate-r0.iam.gserviceaccount.com";
     let mut calls = vec![
         format!(
-            "builds submit {src} {P} --config={src}/bootstrap/gcp/cloudbuild.yaml --gcs-source-staging-dir=gs://{}/source",
+            "builds submit {src} {P} --region=global --config={src}/bootstrap/gcp/cloudbuild.yaml --gcs-source-staging-dir=gs://{}/source --format=json",
             output("source_bucket"),
             src = dir.join("src").display()
         ),

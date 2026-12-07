@@ -139,16 +139,17 @@ crane_() {
     printf '{"auths":{%s:{"auth":"%s"}}}' "$(j "${repo%%/*}")" "$(printf 'oauth2accesstoken:%s' "$GOOGLE_OAUTH_ACCESS_TOKEN" | base64 -w0)" \
       >"$GCP_DIR/docker/config.json" && DOCKER_CONFIG="$GCP_DIR/docker" crane "$@"
 }
-built=reused
+built=reused submitted=""
 if ! d="$(digest)" || [[ -z "$d" ]]; then
   if [[ -s "$kept/index.json" ]]; then
     say "pushing $repo/sandcastle:$tag from $kept"
     crane_ push "$kept" "$repo/sandcastle:$tag" >&2 || die "could not push $kept"
   else
     say "building $repo/sandcastle:$tag on Cloud Build"
-    gcloud builds submit "$SRC" "${P[@]}" --config="$SRC/bootstrap/gcp/cloudbuild.yaml" \
-      --gcs-source-staging-dir="gs://$source_bucket/source" \
-      --substitutions="_IMAGE=$repo/sandcastle:$tag,_BUILDER=$builder" >&2 || die "the image's build failed"
+    # its Build on stdout once it ends: the build's id and duration
+    submitted="$(gcloud builds submit "$SRC" "${P[@]}" --region=global --config="$SRC/bootstrap/gcp/cloudbuild.yaml" \
+      --gcs-source-staging-dir="gs://$source_bucket/source" --format=json \
+      --substitutions="_IMAGE=$repo/sandcastle:$tag,_BUILDER=$builder")" || die "the image's build failed"
     built=built
   fi
   d="$(digest)" && [[ -n "$d" ]] || die "no digest of $repo/sandcastle:$tag"
@@ -158,7 +159,7 @@ if [[ ! -s "$kept/index.json" ]]; then
   rm -rf "$kept.partial" && mkdir -p "$GCP_IMAGES" && crane_ pull --format=oci "$image" "$kept.partial" >&2 &&
     mv -T "$kept.partial" "$kept" || die "could not keep $image under $kept"
 fi
-read -r build_id build_duration < <(gcp_image_build "$repo/sandcastle:$tag" "$kept") || die "could not read the build of $image"
+read -r build_id build_duration < <(gcp_image_build "$repo/sandcastle:$tag" "$kept" "$submitted") || die "could not read the build of $image"
 say "the image $image was $built; its Cloud Build build $build_id took $build_duration"
 # The images of other inputs go after two weeks unused, but the last of
 # each key (GCP_IMAGES/last/<project>/<key>, which outlives the teardown).

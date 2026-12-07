@@ -105,20 +105,33 @@ gcp_tag() { # dir
   } | sha256sum | sed 's/^\(.\{16\}\).*/src-\1/')
 }
 
+# `<id> <duration>` of a Cloud Build Build (stdin, its JSON: one build, or
+# a list whose first is it), the duration in seconds such as 431s; nothing
+# when it lacks an id, a start or a finish.
+gcp_build_record() {
+  jq -r 'def t: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+    if type == "array" then .[0] else . end | select(.id and .startTime and .finishTime)
+    | "\(.id) \((.finishTime | t) - (.startTime | t))s"' 2>/dev/null
+}
+
 # The Cloud Build build that made the image <image:tag> (stdout, `<id>
-# <duration>`, the duration in seconds such as 431s): Cloud Build's history
-# by the image's tag, which outlives the teardown of its repository, then
-# recorded as <kept>/build beside the image kept on the host; else that
-# record (an image another key built, pushed from the host); else `unknown
-# unknown`. Nonzero when the history cannot be read.
-gcp_image_build() { # image:tag kept-dir
-  local found id start finish
-  found="$(gcloud builds list --project="$GCP_PROJECT" --filter="status=SUCCESS AND images:\"$1\"" \
-    --sort-by=~createTime --limit=1 --format='value(id,startTime,finishTime)')" || return 1
-  IFS=$'\t' read -r id start finish <<<"$found"
-  if [[ -n "$id" && -n "$start" && -n "$finish" ]]; then
-    start="$(date -u -d "$start" +%s)" && finish="$(date -u -d "$finish" +%s)" || return 1
-    echo "$id $((finish - start))s" | tee "$2/build"
+# <duration>`), recorded as <kept>/build beside the image kept on the host:
+# this start's own submission when it built it (<build-json>, what `gcloud
+# builds submit --format=json` returns once the build ends); else Cloud
+# Build's history by the image's tag (global builds), which outlives the
+# teardown of its repository; else, the history unread or silent (an image
+# another key built, pushed from the host), that record; else `unknown
+# unknown`.
+gcp_image_build() { # image:tag kept-dir [build-json]
+  local found
+  if [[ -n "${3:-}" ]]; then
+    found="$(gcp_build_record <<<"$3")"
+  else
+    found="$(gcloud builds list --project="$GCP_PROJECT" --region=global --filter="status=SUCCESS AND images:\"$1\"" \
+      --sort-by=~createTime --limit=1 --format=json | gcp_build_record)" || found=""
+  fi
+  if [[ -n "$found" ]]; then
+    echo "$found" | tee "$2/build"
   elif [[ -s "$2/build" ]]; then
     cat "$2/build"
   else

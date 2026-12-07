@@ -1,19 +1,19 @@
 //! The project's spend as the stand measures it (`stack-lib/gcp-spend.sh`),
 //! with the shims of `gcp_shims`: the billing export read with `bq`, the
 //! usage it does not cover yet estimated from Cloud Monitoring (`curl`) and
-//! Cloud Build's history (`gcloud`) at Google's published prices, and the
-//! refusals before either stand starts.
+//! Cloud Build's history (`gcloud`) at Google's published prices, each hour
+//! counted once, and the refusals before either stand starts.
 
 use super::gcp::A;
 use super::gcp_shims::Shims;
 use super::gcp_stand::APIS;
 
-/// 2026-12-07T09:00:00Z, the end of the last hour the billing data covers.
-const COVERED: &str = "1796634000";
+/// 2026-12-07T09:00:00Z and 10:00, hours of usage.
+const NINE: &str = "1796634000";
+const TEN: &str = "1796637600";
 
-/// Shims whose billing export holds `billed` dollars, covering Cloud Run and
-/// Cloud Build up to `COVERED`.
-fn billed(billed: &str) -> Shims {
+/// Shims whose billing export holds `rows` (`<currency>,<service>,<hour>,<billed>`).
+fn billed(rows: &str) -> Shims {
     let shims = Shims::new("ya29.t");
     shims.answer("apis", APIS);
     shims.answer(
@@ -25,11 +25,15 @@ fn billed(billed: &str) -> Shims {
         "bq-tables-billing",
         r#"[{"tableReference":{"tableId":"gcp_billing_export_resource_v1_0123AB_456789_ABCDEF"}},{"tableReference":{"tableId":"gcp_billing_export_v1_0123AB_456789_ABCDEF"}}]"#,
     );
-    shims.answer(
-        "bq-query",
-        &format!("currency,billed,run,build\nUSD,{billed},{COVERED},{COVERED}\n"),
-    );
+    shims.answer("bq-query", &format!("currency,service,hour,billed\n{rows}"));
     shims
+}
+
+/// Cloud Monitoring's answer of one hourly sum starting at `start`.
+fn hour(start: &str, value: &str) -> String {
+    format!(
+        r#"{{"timeSeries":[{{"points":[{{"interval":{{"startTime":"{start}","endTime":"2026-12-07T23:00:00Z"}},"value":{value}}}]}}]}}"#
+    )
 }
 
 /// Runs `script` after the stand's libraries with the limit `limit`: its
@@ -48,7 +52,7 @@ fn spend(shims: &Shims, limit: &str, script: &str) -> (i32, String) {
 
 #[test]
 fn the_billed_spend_is_printed_against_ten_dollars() {
-    let shims = billed("2.5");
+    let shims = billed("USD,other,0,2.5\n");
     let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
     assert_eq!(code, 0, "{err}");
     assert_eq!(
@@ -60,97 +64,160 @@ fn the_billed_spend_is_printed_against_ten_dollars() {
         bq.contains("FROM `fixmate-r0.billing.gcp_billing_export_v1_0123AB_456789_ABCDEF` WHERE project.id = 'fixmate-r0'"),
         "{bq}"
     );
-    // the estimate covers what the billing data does not, from its end on
+    // the estimate covers all since milestone 46, at each size's vCPU and GiB
     let curl = shims.log("curl");
     assert!(
-        curl.contains("interval.startTime=2026-12-07T09:00:00Z"),
+        curl.contains("interval.startTime=2026-12-07T00:00:00Z"),
         "{curl}"
     );
-    assert!(curl.contains("billable_instance_time"), "{curl}");
+    for metric in ["cpu/allocation_time", "memory/allocation_time"] {
+        assert!(curl.contains(metric), "{curl}");
+    }
+    // Cloud Build's global history and the stand's region's, each by name
+    let gcloud = shims.log("gcloud");
+    for region in ["--region=global", "--region=europe-west1"] {
+        assert!(gcloud.contains(region), "{gcloud}");
+    }
 }
 
-/// Billed below the limit, the usage it does not cover yet takes the spend
-/// over: Cloud Run's instance time and the builds' minutes after the end
-/// of the billing data, each counted once.
+/// Google exports usage late and in no order: a later build's charge has
+/// arrived and an earlier one's has not. Only the missing build (and the
+/// hour the billing data holds less of than the estimate) is estimated, and
+/// takes the spend over the limit; each hour is counted once.
 #[test]
 fn uncovered_recent_usage_takes_a_billed_spend_over_the_limit() {
-    let shims = billed("3.5");
-    // 20,000 instance-seconds: $0.58
+    let shims = billed(&format!(
+        "USD,other,0,3.00\nUSD,build,{TEN},0.20\nUSD,run,{NINE},0.10\n"
+    ));
+    // 9:00, 10,000 vCPU-s and 20,000 GiB-s: $0.29, more than the $0.10 billed
     shims.answer(
         "monitoring",
-        r#"{"timeSeries":[{"points":[{"value":{"doubleValue":20000}}]}]}"#,
+        &hour("2026-12-07T09:00:00Z", r#"{"doubleValue":10000}"#),
     );
-    // E2_HIGHCPU_32 for 90 s: 2 minutes, $0.128; one billed before the end
+    shims.answer(
+        "monitoring-memory",
+        &hour("2026-12-07T09:00:00.000Z", r#"{"int64Value":"20000"}"#),
+    );
+    // E2_HIGHCPU_32: at 10:00 for 90 s ($0.128, billed $0.20), at 8:00 for
+    // 30 minutes ($1.92, not billed yet)
     shims.answer(
         "builds",
-        "2026-12-07T10:00:00Z\t2026-12-07T10:01:30Z\tE2_HIGHCPU_32\n\
-         2026-12-07T08:00:00Z\t2026-12-07T08:30:00Z\tE2_HIGHCPU_32\n",
+        r#"[{"startTime":"2026-12-07T10:00:00.5Z","finishTime":"2026-12-07T10:01:30.5Z","options":{"machineType":"E2_HIGHCPU_32"}},
+            {"startTime":"2026-12-07T08:00:00Z","finishTime":"2026-12-07T08:30:00Z","options":{"machineType":"E2_HIGHCPU_32"}},
+            {"createTime":"2026-12-07T08:00:00Z"}]"#,
     );
-    // the default machine for 9.5 minutes ($0.06), one across the end (5
-    // minutes after it: $0.03), one queued
-    shims.answer(
-        "builds-regional",
-        "2026-12-07T10:00:00Z\t2026-12-07T10:09:30Z\t\n\
-         2026-12-07T08:50:00Z\t2026-12-07T09:05:00Z\tUNSPECIFIED\n\
-         \t\t\n",
-    );
-    let (code, err) = spend(&shims, "4", "gcp_spend_check gcp-up");
+    let (code, err) = spend(&shims, "5", "gcp_spend_check gcp-up");
     assert_eq!(code, 3, "{err}");
     assert!(
-        err.contains("so far is $4.30 of the limit $4.00 ($0.80 of it estimated at Google's published prices; source: billing+estimate)"),
+        err.contains("so far is $5.41 of the limit $5.00 ($2.21 of it estimated at Google's published prices; source: billing+estimate)"),
         "{err}"
     );
     assert!(err.ends_with("nothing started"), "{err}");
 }
 
 /// Without billing data the whole spend is the estimate since milestone
-/// 46, said so.
+/// 46, said so: Cloud Run's vCPU and GiB, and the builds of the global
+/// history and of the stand's region, each history its own.
 #[test]
 fn without_billing_data_the_spend_is_an_estimate_and_says_so() {
     let shims = Shims::new("ya29.t");
     shims.answer(
         "monitoring",
-        r#"{"timeSeries":[{"points":[{"value":{"int64Value":"1000"}}]}]}"#,
+        &hour("2026-12-07T08:00:00Z", r#"{"int64Value":"1000"}"#),
+    );
+    shims.answer(
+        "monitoring-memory",
+        &hour("2026-12-07T08:00:00Z", r#"{"doubleValue":2000}"#),
+    );
+    // the default machine for 10 minutes ($0.06); E2_HIGHCPU_8 for 10 ($0.16)
+    shims.answer(
+        "builds",
+        r#"[{"startTime":"2026-12-07T10:00:00Z","finishTime":"2026-12-07T10:10:00Z"}]"#,
+    );
+    shims.answer(
+        "builds-regional",
+        r#"[{"startTime":"2026-12-07T10:00:00Z","finishTime":"2026-12-07T10:10:00Z","options":{"machineType":"E2_HIGHCPU_8"}}]"#,
     );
     let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-down");
     assert_eq!(code, 0, "{err}");
     assert_eq!(
         err,
-        "gcp-down: the spend of fixmate-r0 so far is $0.03 of the limit $10.00 ($0.03 of it estimated at Google's published prices; source: estimate)"
-    );
-    let curl = shims.log("curl");
-    assert!(
-        curl.contains("interval.startTime=2026-12-07T00:00:00Z"),
-        "{curl}"
+        "gcp-down: the spend of fixmate-r0 so far is $0.25 of the limit $10.00 ($0.25 of it estimated at Google's published prices; source: estimate)"
     );
 }
 
-/// A spend that cannot be measured refuses: never read as $0.
+/// An instance above 1 vCPU / 2 GiB (4 vCPU, 16 GiB, an hour) is priced at
+/// its size: $0.3456 and $0.144.
+#[test]
+fn a_larger_size_is_priced_at_its_size() {
+    let shims = Shims::new("ya29.t");
+    shims.answer(
+        "monitoring",
+        &hour("2026-12-07T08:00:00Z", r#"{"doubleValue":14400}"#),
+    );
+    shims.answer(
+        "monitoring-memory",
+        &hour("2026-12-07T08:00:00Z", r#"{"doubleValue":57600}"#),
+    );
+    let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("so far is $0.49 of the limit"), "{err}");
+}
+
+/// A build still running, with an explicit machine type and no finish, is
+/// counted until now (more than $10 of E2_HIGHCPU_32 since 2026-12-07 00:30),
+/// never taken for an unmeasurable history.
+#[test]
+fn a_running_build_counts_until_now() {
+    let shims = Shims::new("ya29.t");
+    shims.answer(
+        "builds-regional",
+        r#"[{"startTime":"2026-12-07T00:30:00Z","options":{"machineType":"E2_HIGHCPU_32"}}]"#,
+    );
+    let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("source: estimate)"), "{err}");
+    assert!(!err.contains("could not be measured"), "{err}");
+}
+
+/// A spend that cannot be measured refuses: never read as $0. Cloud
+/// Monitoring failing or answering in part, the history failing.
 #[test]
 fn an_unmeasurable_spend_refuses_and_is_never_zero() {
     let monitoring = |shims: &Shims| {
         std::fs::write(shims.dir.path().join("monitoring-fails"), "").unwrap();
     };
     let history = |shims: &Shims| shims.fail("builds list *");
-    for (billing, broken) in [
-        (false, monitoring as fn(&Shims)),
-        (false, history),
-        (true, monitoring),
-        (true, history),
-    ] {
-        let shims = if billing {
-            billed("1")
-        } else {
-            Shims::new("ya29.t")
-        };
-        broken(&shims);
-        let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
-        assert_eq!(code, 3, "{err}");
-        assert!(
-            err.contains("gcp-up: the spend of fixmate-r0 could not be measured"),
-            "{err}"
+    let errors = |shims: &Shims| {
+        shims.answer(
+            "monitoring",
+            r#"{"executionErrors":[{"code":13,"message":"internal"}]}"#,
         );
-        assert!(!err.contains("so far is $"), "{err}");
+    };
+    let unreachable = |shims: &Shims| {
+        shims.answer(
+            "monitoring-memory",
+            r#"{"timeSeries":[],"unreachable":["projects/fixmate-r0"]}"#,
+        );
+    };
+    let paged = |shims: &Shims| shims.answer("monitoring", r#"{"nextPageToken":"p2"}"#);
+    let broken: [fn(&Shims); 5] = [monitoring, history, errors, unreachable, paged];
+    for billing in [false, true] {
+        for break_it in broken {
+            let shims = if billing {
+                billed("USD,other,0,1\n")
+            } else {
+                Shims::new("ya29.t")
+            };
+            break_it(&shims);
+            let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
+            assert_eq!(code, 3, "{err}");
+            assert!(
+                err.contains("gcp-up: the spend of fixmate-r0 could not be measured"),
+                "{err}"
+            );
+            assert!(!err.contains("so far is $"), "{err}");
+        }
     }
 }
 
@@ -160,7 +227,7 @@ fn an_unmeasurable_spend_refuses_and_is_never_zero() {
 #[test]
 fn a_reached_limit_starts_neither_stand() {
     for script in ["scripts/stack-up.sh", "scripts/gcp-up.sh"] {
-        let shims = billed("4.2");
+        let shims = billed("USD,other,0,4.2\n");
         let (code, out, err) = shims.run(
             A,
             Some("fixmate-r0"),

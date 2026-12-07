@@ -39,20 +39,26 @@ part (`scripts/stack-lib/gcp-spend.sh`). The billing data is the Cloud
 Billing export to BigQuery: the table `SANDCASTLE_GCP_BILLING_TABLE`
 (`<project>.<dataset>.<table>`) when set, else the first standard usage
 cost export (`gcp_billing_export_v1_*`) in a dataset of the project, read
-with `bq`: the project's cost with its credits, and the end of the last
-hour it covers of Cloud Run and of Cloud Build. The estimate counts what
-ran after that end (since milestone 46's first stand, 2026-12-07, without
-billing data), so that each charge is counted once: Cloud Run's billable
-instance time from Cloud Monitoring
-(`run.googleapis.com/container/billable_instance_time`, every service and
-job; its last three minutes not yet visible) at $0.000029 an
-instance-second (1 vCPU and 2 GiB, the largest size the stand ran), and
-each build of Cloud Build's history (global and the region) by its minutes,
-rounded up, at its machine's build-minute price ($0.006 the default,
-$0.016 `E2_HIGHCPU_8`, $0.064 `E2_HIGHCPU_32`); free tiers are not
-deducted and the estimate is rounded up to the cent: it errs high. Storage,
-Artifact Registry, Secret Manager, Scheduler and logging, cents at most,
-are not estimated. A failed read of Monitoring or of the build history is a
+with `bq`: the project's cost with its credits, Cloud Run's and Cloud
+Build's since milestone 46's first stand (2026-12-07) by the hour their
+usage starts in, the rest as a whole. The estimate covers all of Cloud Run
+and Cloud Build since that day: Cloud Run's vCPU-seconds and GiB-seconds
+from Cloud Monitoring (`run.googleapis.com/container/cpu/allocation_time`
+and `.../memory/allocation_time` of every service and job, so each at its
+own size; their last minutes not yet visible) at the request-based
+$0.000024 and $0.0000025, and each build of Cloud Build's history (the
+global one and the region's, each named) by its minutes, rounded up, at its
+machine's build-minute price ($0.006 the default, $0.016 `E2_HIGHCPU_8`,
+$0.064 `E2_HIGHCPU_32`), a running build until now. Each hour of each of
+the two counts once, the larger of what the billing data holds of it and
+the estimate: Google exports usage late and in no order, so an hour it
+holds nothing of, or less than the estimate, is the estimate's, whatever
+later hour it holds already. Free tiers are not deducted and the estimate
+is rounded up to the cent: it errs high. Storage, Artifact Registry,
+Secret Manager, Scheduler and logging, cents at most, are not estimated
+(the billing data counts them once it has them). A failed read of the
+build history, or of Monitoring or an answer of it in part
+(`executionErrors`, `unreachable`, a next page), is a
 spend that cannot be measured. The stand's TTL (its config's
 `limits.ttl`) is 45 minutes unless `SANDCASTLE_TTL` is set, so that one
 start serves a whole walk, its expiry included; the `stack-up` entry of
@@ -161,10 +167,12 @@ by hand) and
 `_IMAGE_BUILD` (`built` by this start, or `reused`: found in the repository
 or pushed from the host), `_IMAGE_BUILD_ID` and `_IMAGE_BUILD_DURATION`
 (the Cloud Build build that made it, its duration in seconds such as
-`431s`, Cloud Build's own start to finish: from its history by the image's
-tag, which outlives a teardown, and then recorded as `build` in the image's
-layout kept on the host, which says it when the history does not, as for an
-image another key built; `unknown` when no record of it is left); and the deployed sizes
+`431s`, Cloud Build's own start to finish: from the Build `gcloud builds
+submit --region=global` returns when this start built it, else from the
+global history by the image's tag, which outlives a teardown; either is
+recorded as `build` in the image's layout kept on the host, which says it
+when the history cannot be read or holds nothing of it, as for an image
+another key built; `unknown` when no record of it is left); and the deployed sizes
 `SANDCASTLE_GCP_<SIZE>` of each name above. Its stderr says the spend
 first, then the image's build and the sizes.
 

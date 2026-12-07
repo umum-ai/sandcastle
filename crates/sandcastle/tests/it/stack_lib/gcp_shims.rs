@@ -49,7 +49,9 @@ case "$*" in
   # the image's build by its tag, in the history that outlives a teardown
   'builds list '*'images:'*)
     for a; do [[ "$a" != --filter=* ]] || image="${a#*images:\"}"; done
-    awk -F'\t' -v i="${image%\"}" '$1 == i {l = $2 "\t" $3 "\t" $4} END {if (l != "") print l}' "$D/history" 2>/dev/null ;;
+    awk -F'\t' -v i="${image%\"}" '$1 == i {l = "{\"id\":\"" $2 "\",\"startTime\":\"" $3 "\",\"finishTime\":\"" $4 "\"}"}
+      END {print "[" l "]"}' "$D/history" 2>/dev/null || echo '[]' ;;
+  'builds list '*--region=global*) answer builds ;;
   'builds list '*--region=*) answer builds-regional ;;
   # serve runs no reconciler: only a pass of the reconcile job finds the seeded config
   'run jobs execute '*) touch "$D/reconciled-$EPIC_ID" ;;
@@ -67,7 +69,9 @@ case "$*" in
     mkdir -p "$D/ar/${ref%%/*}" && echo "sha256:$(echo "$image $RANDOM$RANDOM" | sha256sum | cut -c1-64)" >"$D/ar/$ref"
     # its record in Cloud Build's history: 431 s long
     n=$(($(wc -l <"$D/history" 2>/dev/null || echo 0) + 1))
-    printf '%s\tbuild-%s\t2026-12-07T10:00:00.123Z\t2026-12-07T10:07:11.123Z\n' "$image" "$n" >>"$D/history" ;;
+    printf '%s\tbuild-%s\t2026-12-07T10:00:00.123Z\t2026-12-07T10:07:11.123Z\n' "$image" "$n" >>"$D/history"
+    # the Build, once it ended (`--format=json`)
+    printf '{"id":"build-%s","status":"SUCCESS","startTime":"2026-12-07T10:00:00.123Z","finishTime":"2026-12-07T10:07:11.123Z"}\n' "$n" ;;
 esac
 exit 0
 "#;
@@ -94,7 +98,7 @@ esac
 
 /// `bq ls` (the project's datasets, a dataset's tables) and `bq query`
 /// answer `answers/bq-datasets`, `answers/bq-tables-<dataset>` and
-/// `answers/bq-query` (`--format=csv`: a header, then the row), failing
+/// `answers/bq-query` (`--format=csv`: a header, then the rows), failing
 /// where there is none, as with no billing export or no right to read it.
 const BQ: &str = r#"
 echo "$*" >>"$D/bq.log"
@@ -118,7 +122,10 @@ case "${*: -1}" in
   */v1/config) [[ -f "$D/reconciled-$EPIC_ID" ]] || { touch "$D/config-before-a-pass"; exit 22; }
     echo '{"current":null,"pending":{"id":"0123456789abcdef","commit":"c0","link":"l","problems":[]}}' ;;
   */v1/config/*) echo '{"id":"0123456789abcdef","commit":"c0"}' ;;
-  https://monitoring.googleapis.com/*) [[ ! -f "$D/monitoring-fails" ]] || exit 22; cat "$D/answers/monitoring" 2>/dev/null || echo '{}' ;;
+  # the vCPU-seconds of `answers/monitoring`, the GiB-seconds of `answers/monitoring-memory`
+  https://monitoring.googleapis.com/*) [[ ! -f "$D/monitoring-fails" ]] || exit 22
+    m=monitoring; [[ "$*" != *memory/allocation_time* ]] || m=monitoring-memory
+    cat "$D/answers/$m" 2>/dev/null || echo '{}' ;;
 esac
 "#;
 

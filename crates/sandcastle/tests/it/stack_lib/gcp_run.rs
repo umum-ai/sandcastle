@@ -387,6 +387,32 @@ fn the_images_build_is_said_and_its_reuse_after_a_teardown() {
     assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
 }
 
+/// The build's provenance needs no history: with every lookup of Cloud
+/// Build's history by tag failing, the first start says the build from its
+/// own submission and keeps it beside the image; after a teardown the next
+/// start says the reuse with that build, and nothing is built twice.
+#[test]
+fn the_images_build_is_said_without_the_history() {
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    shims.fail("builds list *images:*");
+    for expected in ["built", "reused"] {
+        let (code, out, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-up.sh");
+        assert_eq!(code, 0, "{err}");
+        let printed = env(&shims, &out);
+        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD"], expected);
+        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_ID"], "build-1");
+        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_DURATION"], "431s");
+        let repository =
+            "projects/fixmate-r0/locations/europe-west1/repositories/sc-e4edd498-instance";
+        shims.answer("repositories", &format!("{repository}\t{A}\n"));
+        shims.live();
+        let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
+        assert_eq!(code, 0, "{err}");
+    }
+    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
+}
+
 /// serve runs no reconciler on gcp: gcp-up runs the reconcile job once
 /// after deploying and waits for it, before it asks for the seeded config.
 #[test]
