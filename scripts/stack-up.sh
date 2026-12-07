@@ -277,8 +277,8 @@
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
 # limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
 # SANDCASTLE_STAGINGS sets limits.stagings (a positive number; unset: 6).
-# The `stack-up` entry of t3.json runs it with 30s and 3 and no TTL (the
-# Google Cloud stand's is then 20m, stack-lib/gcp.sh); the local walks set 30m.
+# The `stack-up` entry of t3.json runs it with 30s and 3 and no TTL (72h, the
+# Google Cloud stand's too); the local walks set 30m.
 # The registry's content is on a volume: it lives as long as the stand, through
 # restarts of serve and of the registry's container. serve's log
 # (logs/serve.log under SANDCASTLE_DATA_DIR) is appended to, never overwritten.

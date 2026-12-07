@@ -54,10 +54,6 @@ GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$GCP_PROJECT/$EPIC
 # Its last/<project>/<key> names the tag a key started last, kept beyond the
 # two weeks after which an image unused goes.
 GCP_IMAGES="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp-images"
-# The stand's TTL (its config's limits.ttl): 20 minutes when SANDCASTLE_TTL
-# is unset, so that one start serves a whole walk, its expiry included,
-# within QA's hour (demo/gcp.md's timeline).
-TTL="${SANDCASTLE_TTL-20m}"
 
 # The sizes the stand deploys, each SANDCASTLE_GCP_<SIZE> of GCP_SIZES when
 # set, as Cloud Run takes them (a CPU such as 1, 2 or 1000m; a memory such as

@@ -71,7 +71,7 @@ fn gcp_up_prints_the_spend_the_jobs_the_build_and_the_sizes() {
     let dir = shims.stand("fixmate-r0", A);
     let image = read(dir.join("image"));
     let expected = [
-        ("SANDCASTLE_GCP_TTL", "20m"),
+        ("SANDCASTLE_GCP_TTL", "72h"),
         ("SANDCASTLE_GCP_RECONCILE_JOB", output("reconcile_job")),
         ("SANDCASTLE_GCP_SCHEDULER_JOB", output("scheduler_job")),
         ("SANDCASTLE_GCP_CONVERGE_JOB", output("converge_job")),
@@ -218,7 +218,7 @@ fn the_spend_refuses_at_the_limit_and_when_it_cannot_be_measured() {
 }
 
 #[test]
-fn the_stands_ttl_is_20_minutes_unless_set() {
+fn the_stands_ttl_is_the_local_stands() {
     let shims = Shims::new("ya29.t");
     let ttl = |set: &str| {
         let script = format!(
@@ -228,7 +228,7 @@ fn the_stands_ttl_is_20_minutes_unless_set() {
         assert_eq!(code, 0, "{err}");
         out
     };
-    assert_eq!(ttl("unset SANDCASTLE_TTL;"), r#"ttl: "20m""#);
+    assert_eq!(ttl("unset SANDCASTLE_TTL;"), r#"ttl: "72h""#);
     assert_eq!(ttl("export SANDCASTLE_TTL=2m;"), r#"ttl: "2m""#);
 }
 

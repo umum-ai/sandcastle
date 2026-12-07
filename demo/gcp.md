@@ -72,10 +72,8 @@ Secret Manager, Scheduler and logging, cents at most, are not estimated
 build history, or of Monitoring or an answer of it in part
 (`executionErrors`, `unreachable`, a next page), is a
 spend that cannot be measured. The stand's TTL (its config's
-`limits.ttl`) is 20 minutes unless `SANDCASTLE_TTL` is set, so that one
-start serves a whole walk, its expiry included, within an hour (the
-walk's timeline below; 45 minutes did not fit); the `stack-up` entry of
-`t3.json` sets none. Each size is `SANDCASTLE_GCP_<SIZE>`, unset for its
+`limits.ttl`) is the local stand's, `SANDCASTLE_TTL` or 72h: QA waits for
+no expiry (decision 19). Each size is `SANDCASTLE_GCP_<SIZE>`, unset for its
 default: `SERVE_CPU` / `SERVE_MEMORY` (1 / 512Mi), `RECONCILE_CPU` /
 `RECONCILE_MEMORY` (1 / 512Mi), `CONVERGE_CPU` / `CONVERGE_MEMORY` (1 /
 1Gi), `GITHUB_CPU` / `GITHUB_MEMORY` (1 / 512Mi, the fake GitHub); to
@@ -263,13 +261,8 @@ gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # noth
 gcloud run services list --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --filter='metadata.labels.sandcastle=walk' --format='value(metadata.name)'   # nothing
 ```
 
-The epic's criteria, by line: 1 the create, its approval and `ready` with
-the URL that answers; 2 the executions and `gcloud builds describe` (the
-service's image is `<images>/build@<digest>`: `gcloud run services
-describe`); 3 the lock object during the apply, the state alone after;
-4 the build link in the result and in `logs`; 5 the destroy, the empty
-prefix and no labelled service; 6 `/_stand/tokens`; 7 the inventory below.
-A destroy mints no token: `/_stand/tokens` shows none for its execution.
+The service's image is `<images>/build@<digest>` (`gcloud run services
+describe`). A destroy mints no token: `/_stand/tokens` shows none for its execution.
 A process's identity (`process.<hex>`) and its record are in the Store
 (`gcloud storage ls "gs://$SANDCASTLE_GCP_STORE_BUCKET/processes/"`), each
 launch's record at `launches/<key>`, naming its execution.
@@ -327,8 +320,3 @@ count when a listing failed.
 they are written here, on the shims of `gcloud` and `curl`: up, down, up,
 down with one build and a count of `0` after each teardown, a disabled API
 counted as empty, a failed listing ending it with no count.
-
-## Milestone 48's walk
-
-The walk of milestone 48's criteria from one start, on a timeline that
-fits an hour: [gcp-walk.md](gcp-walk.md).

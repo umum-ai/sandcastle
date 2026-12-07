@@ -23,6 +23,12 @@ session needs.
   the stand (`stack-up`), never in `ci`.
 - QA reports what a milestone built, on the stand; it is no regression run.
   What earlier milestones built is held by `ci`, and is not walked again.
+- QA is a fast live smoke test (decision 19): it tries on the stand only what
+  could break live, and never waits in real time for the product's timers
+  (a TTL, the tick, scaling to zero, retries, token lifetimes); acceptance
+  tests hold those on the clock. At most it runs a pass by hand and reads
+  what it did, or reads a configuration. Nothing on the stand is tuned for
+  a timer to fire during QA, and no walk by hand is kept as a script.
 - GitHub's `ci` runs the same gate and is no second one: a run red there
   where `./scripts/ci.sh` is green is an anomaly to repair.
 - A test of recovery stops an execution at a named fault-injection point and

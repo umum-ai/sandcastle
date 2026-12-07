@@ -63,3 +63,18 @@ a retired number is not reused, and its line names what replaced it.
    одобряю, бюджет 10$, стенд - по сути доказательство того, что деплой
    работает и утилита живет в реальной жизни, для этой цели тебе уже дан
    залогиненный gcloud с достаточными правами»).
+19. 2026-12-08: QA on the stand is a live smoke test of what the milestone
+   just built: all of it put together on a real stand, to find early what
+   breaks there. It is expensive, so it is done as fast as possible. The
+   criteria are a shopping list, not a checklist: QA tries on the stand only
+   what could break live, and the acceptance tests (later the end-to-end
+   tests) hold the rest. QA never waits in real time for the program's own
+   timers (a TTL's expiry, the scheduled tick, `serve` scaling to zero after
+   idle, retries, backoffs, token lifetimes): acceptance tests hold them on
+   doubles and a controlled clock. On the stand QA at most runs a pass by
+   hand (`gcloud run jobs execute … --wait`) and reads what it did, or reads
+   a configuration (the Scheduler job's `*/5`, `minScale` 0). Nothing on the
+   stand (its TTL, its intervals) is tuned so that a walk can watch a timer
+   fire, and the repository keeps no script of a walk by hand. This replaces
+   48's choices of a Google Cloud stand's TTL (45, then 20 minutes) and of a
+   walk on a 50-minute timeline.
