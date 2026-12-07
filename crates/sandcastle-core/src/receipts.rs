@@ -26,9 +26,9 @@ pub struct Command {
     pub op: Op,
     pub name: String,
     pub overrides: BTreeMap<String, String>,
-    /// The issue or pull request (`owner/repo#N`) of a command by comment;
-    /// none on the other surfaces.
-    pub basis: Option<String>,
+    /// The issue or pull request the command names: a comment's own, or one
+    /// given over MCP, REST or the CLI; none without one.
+    pub basis: Option<crate::basis::Basis>,
     /// The basis is a pull request (the delivery said so): only then is
     /// GitHub asked for its head branch at admission.
     pub pull: bool,

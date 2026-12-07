@@ -130,7 +130,7 @@ impl Tools {
     ) -> Result<Json<Handle>, String> {
         let sender = Self::sender(&parts, request_id.as_deref())?;
         self.ops
-            .create(&sender, &name, &overrides)
+            .create(&sender, Some(&name), &overrides)
             .await
             .map(Json)
             .map_err(|e| e.to_string())

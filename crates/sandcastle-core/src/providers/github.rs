@@ -32,6 +32,12 @@ pub trait GitHub: Send + Sync {
     /// and whether that head lives in another repository (a fork); `None`
     /// when `repo` has no such PR (an issue's number answers 404 there).
     async fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullHead>>;
+    /// Whether `number` of `repo` is a pull request or an issue (GitHub's
+    /// `GET /repos/{repo}/issues/{number}`, which answers for both, a PR
+    /// with its `pull_request`): `Some(true)` for a PR, `Some(false)` for an
+    /// issue, `None` when GitHub shows neither (404: no such number, or a
+    /// repository it does not show), an error when GitHub fails.
+    async fn issue(&self, repo: &str, number: u64) -> Result<Option<bool>>;
     /// Writes the tree of `repo` at `sha` into the empty directory `dest`.
     async fn fetch(&self, repo: &str, sha: &str, dest: &std::path::Path) -> Result<()>;
     /// The bytes of the file `path` (relative to the root, `/`-separated)

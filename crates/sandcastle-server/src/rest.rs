@@ -4,7 +4,8 @@
 //! unknown path or method. Every refusal is `{"code": …, "message": …}` under
 //! the status of [`status`]; HEAD answers carry no body.
 //!
-//! - `POST /v1/stagings` `{"name", "overrides"?}` → handle (create)
+//! - `POST /v1/stagings` `{"name"?, "overrides"?, "basis"?}` → handle
+//!   (create; the name may be left out when a basis `owner/repo#N` is given)
 //! - `GET /v1/stagings` → `{"stagings": [...]}` (list)
 //! - `GET /v1/stagings/{name}` → result block (get)
 //! - `DELETE /v1/stagings/{name}` → handle (destroy)
@@ -54,7 +55,9 @@ use crate::{Account, SURFACE_HEADER, Stagings, auth, links};
 pub fn status(code: &str) -> StatusCode {
     match code {
         "invalid_name" | "unknown_service" | "invalid_request_id" | "invalid_timeout"
-        | "invalid_body" | "invalid_query" | "invalid_path" => StatusCode::BAD_REQUEST,
+        | "invalid_body" | "invalid_query" | "invalid_path" | "invalid_basis" => {
+            StatusCode::BAD_REQUEST
+        }
         "unauthorized" => StatusCode::UNAUTHORIZED,
         "not_approver" => StatusCode::FORBIDDEN,
         "not_found" | "unknown_route" | "unknown_approval" | "unknown_config" => {
@@ -70,9 +73,8 @@ pub fn status(code: &str) -> StatusCode {
         | "not_waiting_on_lock"
         | "wrong_lock"
         | "stale_lock" => StatusCode::CONFLICT,
-        "unresolved_ref" | "fork_pr" | "request_id_reused" | "config_problems" => {
-            StatusCode::UNPROCESSABLE_ENTITY
-        }
+        "unresolved_ref" | "fork_pr" | "request_id_reused" | "config_problems"
+        | "unknown_basis" => StatusCode::UNPROCESSABLE_ENTITY,
         "github" => StatusCode::BAD_GATEWAY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -191,9 +193,10 @@ async fn method_not_allowed(method: Method) -> Refusal {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateBody {
-    name: String,
+    name: Option<String>,
     #[serde(default)]
     overrides: BTreeMap<String, String>,
+    basis: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -240,6 +243,7 @@ fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, Refusal> {
 fn sender<'a>(
     account: Option<&'a Extension<Account>>,
     headers: &'a HeaderMap,
+    basis: Option<&'a str>,
 ) -> Result<Sender<'a>, Refusal> {
     let Some(Extension(Account(actor))) = account else {
         return Err(refusal("internal", "the request has no account"));
@@ -265,7 +269,7 @@ fn sender<'a>(
         actor,
         surface: if cli { "cli" } else { "api" },
         request_id,
-        basis: None,
+        basis,
     })
 }
 
@@ -277,18 +281,29 @@ async fn create(
 ) -> Answer<Handle> {
     let body = body.map_err(|e| refusal("invalid_body", e.body_text()))?;
     // an object only: serde would take a JSON array as the fields in order
-    let CreateBody { name, overrides } = serde_json::from_slice(&body)
+    let CreateBody {
+        name,
+        overrides,
+        basis,
+    } = serde_json::from_slice(&body)
         .and_then(|map: serde_json::Map<String, serde_json::Value>| {
             serde_json::from_value(map.into())
         })
         .map_err(|e| {
             refusal(
                 "invalid_body",
-                format!("the body is not {{\"name\": …, \"overrides\": {{…}}}}: {e}"),
+                format!("the body is not {{\"name\": …, \"overrides\": {{…}}, \"basis\": …}}: {e}"),
             )
         })?;
-    let sender = sender(account.as_ref(), &headers)?;
-    Ok(Json(rest.ops.create(&sender, &name, &overrides).await?))
+    if name.is_none() && basis.is_none() {
+        return Err(refusal(
+            "invalid_body",
+            "the body names the staging (\"name\"), or gives a basis (\"basis\") to take the name from",
+        ));
+    }
+    let sender = sender(account.as_ref(), &headers, basis.as_deref())?;
+    let created = rest.ops.create(&sender, name.as_deref(), &overrides);
+    Ok(Json(created.await?))
 }
 
 async fn destroy(
@@ -298,7 +313,7 @@ async fn destroy(
     path: Result<Path<String>, PathRejection>,
 ) -> Answer<DestroyHandle> {
     let name = name(path)?;
-    let sender = sender(account.as_ref(), &headers)?;
+    let sender = sender(account.as_ref(), &headers, None)?;
     Ok(Json(rest.ops.destroy(&sender, &name).await?))
 }
 

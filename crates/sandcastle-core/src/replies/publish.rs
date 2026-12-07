@@ -3,9 +3,10 @@
 use crate::{
     faults::fault,
     ops::{self, OpError, Ops},
+    store::{Store, StoreError},
 };
 
-use super::{REPLIES, Reply, marker, put, read, same};
+use super::{COMMENT, REPLIES, Reply, marker, put, read, same};
 
 impl Ops {
     /// Records `reply` under its request id, then (a `create` or
@@ -18,7 +19,7 @@ impl Ops {
     ///
     /// An `OpError` when the Store fails.
     pub async fn reply(&self, reply: Reply) -> Result<bool, OpError> {
-        let id = reply.request_id.clone();
+        let id = reply.key();
         let _mark = self.replying.mark(&id).await;
         if put(&*self.store, &reply, 0)?.is_none() {
             return Ok(false);
@@ -35,7 +36,7 @@ impl Ops {
     /// its seq ([`Ops::progress`]) and recorded when it changed; then a body
     /// the comment does not show yet is posted or edited ([`Ops::show`]).
     /// The line of what it wrote, if anything.
-    async fn advance(&self, id: &str, look: bool) -> anyhow::Result<Option<String>> {
+    pub(super) async fn advance(&self, id: &str, look: bool) -> anyhow::Result<Option<String>> {
         let store = &*self.store;
         let Some((mut generation, mut reply)) = read(store, id)? else {
             return Ok(None);
@@ -44,13 +45,19 @@ impl Ops {
             let progress = self.progress(&reply, command).await?;
             if progress.body != reply.body || progress.ended {
                 reply.shown &= progress.body == reply.body;
+                // a refused command given over another surface writes no
+                // comment: its answer is the refusal
+                reply.shown |= progress.refused && reply.surface != COMMENT;
                 (reply.body, reply.ended) = (progress.body, progress.ended);
                 generation = put(store, &reply, generation)?
                     .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
             }
-            // the reply holds its seq's end now: the journal need not
-            if let Some((name, seq)) = progress.taken {
-                ops::release(store, &name, seq, id)?;
+            // the reply holds its seq's end now: the journal need not, once
+            // the other reply following the same receipt holds it too
+            if let Some((name, seq)) = progress.taken
+                && !sibling_owes(store, &reply)?
+            {
+                ops::release(store, &name, seq, &reply.request_id)?;
             }
             // launched only now, so the first body shows the seq under way
             if let Some(name) = progress.launch
@@ -80,10 +87,9 @@ impl Ops {
         look: bool,
     ) -> anyhow::Result<String> {
         let comments = self.issue_comments()?;
-        let (repo, number) = reply.issue()?;
-        let repo = repo.to_owned();
-        let repo = repo.as_str();
-        let id = reply.request_id.clone();
+        let issue = reply.issue()?;
+        let (repo, number) = (issue.repo.as_str(), issue.number);
+        let id = reply.key();
         let marker = marker(&id);
         let body = format!("{}\n\n{marker}", reply.body);
         let mut shows = None;
@@ -165,4 +171,25 @@ impl Ops {
         }
         done
     }
+}
+
+/// Whether the other record of `reply`'s request id still waits for its
+/// seq's end: a comment's id and a request id given over another surface
+/// share the receipts' namespace, so a comment and a command given with a
+/// basis may follow one seq, each in its own record ([`Reply::key`]). The
+/// one of the two that ends last releases the end: each writes its own end
+/// before it reads the other's, so one of them sees both.
+// shortcut: a sibling that has not moved on yet and is then refused (another
+// command under that id) leaves the end kept in the journal; drop it there
+// if such collisions ever turn up outside tests.
+fn sibling_owes(store: &dyn Store, reply: &Reply) -> Result<bool, StoreError> {
+    let other = Reply {
+        surface: if reply.surface == COMMENT {
+            "api".into()
+        } else {
+            COMMENT.into()
+        },
+        ..reply.clone()
+    };
+    Ok(read(store, &other.key())?.is_some_and(|(_, r)| !r.ended && r.staging.is_some()))
 }

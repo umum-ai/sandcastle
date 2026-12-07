@@ -76,7 +76,10 @@
 //!
 //! - the issues [`ISSUES`] and the pull requests [`PULLS`] of [`ISSUE_REPO`]
 //!   (a PR is an issue to the comments API, as on GitHub) and their
-//!   comments, in memory:
+//!   comments, in memory: `GET /repos/{owner}/{repo}/issues/{number}` →
+//!   the issue `{number, title, state, html_url, user}`, or a PR the same
+//!   with `pull_request` (`url`, `html_url`, `merged_at`), as GitHub's
+//!   issues API answers both; 404 for any other number;
 //!   `POST /repos/{owner}/{repo}/issues/{number}/comments` (`{"body"}`) →
 //!   201 and the comment `{id, node_id, url, html_url, issue_url, body,
 //!   user: {login, id, type}, created_at, updated_at}`, authored by the
@@ -240,6 +243,7 @@ pub fn router_with_app(
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
         .route("/repos/{owner}/{repo}/pulls/{number}", get(pull_request))
+        .route("/repos/{owner}/{repo}/issues/{number}", get(issues::issue))
         .route(
             "/_stand/repos/{owner}/{repo}/pulls/{number}/push",
             axum::routing::post(push),

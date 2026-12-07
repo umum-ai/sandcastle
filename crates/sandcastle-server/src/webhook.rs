@@ -43,7 +43,7 @@ use crate::{links, mcp::Stagings};
 pub const WEBHOOK_PATH: &str = "/github/webhook";
 
 /// The surface a command by comment records.
-pub const COMMENT_SURFACE: &str = "comment";
+pub const COMMENT_SURFACE: &str = sandcastle_core::replies::COMMENT;
 
 /// The webhook secret, when the instance has one, and the core.
 #[derive(Clone)]
@@ -119,7 +119,7 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
             ),
         })))
     } else {
-        answer(ops, &words, repo, number, &basis, pull)
+        answer(ops, &words, repo, number, pull)
     };
     let (body, staging) = match asked {
         Asked::Answer(answer) => (quoted + &answer, None),
@@ -148,17 +148,10 @@ enum Asked {
     Staging(Command),
 }
 
-/// The name a command by comment without one names: `<repo>-<number>`
-/// lowercased (`hello-1` for `demo/hello#1`), of an issue or a PR alike.
-fn default_name(repo: &str, number: u64) -> String {
-    let name = repo.rsplit('/').next().unwrap_or(repo);
-    format!("{name}-{number}").to_lowercase()
-}
-
 /// What the command `words` (after `sandcastle`) of a comment on `repo`'s
-/// issue or (`pull`) pull request `number` (`basis`) asks, its answer as
+/// issue or (`pull`) pull request `number` asks, its answer as
 /// Markdown.
-fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str, pull: bool) -> Asked {
+fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, pull: bool) -> Asked {
     const COMMANDS: &str = "commands by comment are `sandcastle create [name] [svc=ref …]`, \
          `sandcastle destroy [name]`, `sandcastle status [name]` and `sandcastle list`";
     let this = if pull {
@@ -177,7 +170,7 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str, pull:
         Some(name) if valid_name(name) => Ok(name.to_owned()),
         Some(name) => Err(Asked::Answer(not_a_name(name))),
         None => {
-            let name = default_name(repo, number);
+            let name = sandcastle_core::basis::name(repo, number);
             if valid_name(&name) {
                 Ok(name)
             } else {
@@ -201,7 +194,10 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, basis: &str, pull:
             op,
             name,
             overrides,
-            basis: Some(basis.to_owned()),
+            basis: Some(sandcastle_core::basis::Basis {
+                repo: repo.into(),
+                number,
+            }),
             pull,
         }),
         Err(asked) => asked,

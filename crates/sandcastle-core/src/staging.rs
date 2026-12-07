@@ -80,9 +80,10 @@ pub struct ResultBlock {
     /// With `superseded`: the seq whose admission superseded this one (the
     /// next admitted seq), and every field below is empty. Otherwise null.
     pub superseded_by: Option<u64>,
-    /// The issue (`owner/repo#N`) a comment created the staging's
-    /// incarnation from, which binds it until it is destroyed; null when
-    /// none (and with `superseded`).
+    /// The issue or pull request (`owner/repo#N`) the command that created
+    /// the staging's incarnation named (by comment, or given over MCP, REST
+    /// or the CLI), which binds it until it is destroyed; null when none
+    /// (and with `superseded`).
     pub basis: Option<String>,
     /// Service → requested ref and its SHA.
     pub composition: BTreeMap<String, Pinned>,

@@ -20,6 +20,7 @@ use crate::{
 
 use guards::{Admitting, Launching};
 
+pub(crate) use commands::request_id;
 pub use converge::{Converge, superseded};
 pub use errors::OpError;
 pub(crate) use journal::{read, release};
@@ -60,8 +61,9 @@ pub struct Sender<'a> {
     pub surface: &'a str,
     /// The client's request id; without one the server makes one.
     pub request_id: Option<&'a str>,
-    /// The issue (`owner/repo#N`) of a command by comment; none on the
-    /// other surfaces.
+    /// The issue or pull request (`owner/repo#N`) the command names: a
+    /// comment's own, or one given over MCP, REST or the CLI (parsed by
+    /// [`Ops::create`] and [`Ops::destroy`]); none without one.
     pub basis: Option<&'a str>,
 }
 

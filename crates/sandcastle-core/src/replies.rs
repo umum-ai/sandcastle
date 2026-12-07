@@ -29,12 +29,16 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    basis::Basis,
     ops::OpError,
     receipts::Command,
     store::{Store, StoreError},
 };
 
 pub const REPLIES: &str = "replies/";
+
+/// The surface a command by comment records.
+pub const COMMENT: &str = "comment";
 
 /// How long a call to GitHub may go unanswered, on the injected clock.
 pub const GITHUB_ANSWER: Duration = Duration::from_secs(10);
@@ -44,18 +48,22 @@ pub fn reply_key(id: &str) -> String {
     format!("{REPLIES}{id}")
 }
 
-/// The record of a command by comment and its reply.
+/// The record of a command by comment and its reply, or of a create or
+/// destroy given with a basis over MCP, REST or the CLI and its comment on
+/// that basis ([`Reply::key`] keeps the two apart).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reply {
-    /// The comment's id.
+    /// The comment's id, or the request id of the command given over
+    /// another surface.
     pub request_id: String,
-    /// The comment's author.
+    /// The comment's author, or the command's sender.
     pub actor: String,
-    /// `comment`.
+    /// `comment`, or the command's surface (`mcp`, `api`, `cli`).
     pub surface: String,
-    /// The issue, `owner/repo#N`.
+    /// The issue or pull request, `owner/repo#N`.
     pub basis: String,
-    /// The comment's command line.
+    /// The comment's command line, or the command given, as the reply
+    /// quotes it.
     pub command: String,
     /// RFC3339 UTC, from the injected clock.
     pub issued_at: String,
@@ -74,17 +82,28 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// The issue's repository and number.
-    fn issue(&self) -> anyhow::Result<(&str, u64)> {
-        let (repo, number) = self.basis.rsplit_once('#').unwrap_or_default();
-        let number = number.parse().ok();
-        number
-            .map(|n| (repo, n))
-            .ok_or_else(|| anyhow::anyhow!("the basis {:?} names no issue", self.basis))
+    /// The record's key under [`REPLIES`] and its comment's [`marker`]: a
+    /// comment's id for a command by comment; `request-<request id>` for a
+    /// command given over another surface, so that a numeric request id
+    /// equal to a comment's id names another record and another comment.
+    /// The receipts stay one namespace: both are the command's receipt's id.
+    #[must_use]
+    pub fn key(&self) -> String {
+        if self.surface == COMMENT {
+            self.request_id.clone()
+        } else {
+            format!("request-{}", self.request_id)
+        }
+    }
+
+    /// The issue or pull request the reply is written on.
+    fn issue(&self) -> anyhow::Result<Basis> {
+        Basis::parse(&self.basis).map_err(|e| anyhow::anyhow!("{e}"))
     }
 }
 
-/// The last line of the reply to the comment `id`.
+/// The last line of the reply whose [`Reply::key`] is `id` (a comment's id
+/// for a command by comment).
 #[must_use]
 pub fn marker(id: &str) -> String {
     format!("<!-- sandcastle-reply: {id} -->")
@@ -140,7 +159,7 @@ pub fn read(store: &dyn Store, id: &str) -> Result<Option<(u64, Reply)>, StoreEr
 /// absent): its new generation, `None` when another write came first.
 fn put(store: &dyn Store, reply: &Reply, generation: u64) -> Result<Option<u64>, StoreError> {
     let value = serde_json::to_vec(reply).expect("a reply serializes");
-    match store.put(&reply_key(&reply.request_id), &value, generation) {
+    match store.put(&reply_key(&reply.key()), &value, generation) {
         Ok(generation) => Ok(Some(generation)),
         Err(StoreError::Conflict(_)) => Ok(None),
         Err(e) => Err(e),
@@ -157,6 +176,8 @@ fn same(shows: &str, body: &str) -> bool {
 struct Progress {
     body: String,
     ended: bool,
+    /// `body` is the command's refusal.
+    refused: bool,
     taken: Option<(String, u64)>,
     /// The staging admitted now, still converging: its execution is
     /// launched once the body (its admission's) is recorded.
@@ -164,5 +185,6 @@ struct Progress {
 }
 
 mod calls;
+mod given;
 mod progress;
 mod publish;

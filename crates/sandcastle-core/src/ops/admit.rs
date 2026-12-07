@@ -4,6 +4,7 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use crate::{
+    basis::Basis,
     config::Config,
     events::{self, Event, What},
     faults::fault,
@@ -38,9 +39,12 @@ impl Ops {
         actor: &str,
         name: &str,
         overrides: &BTreeMap<String, String>,
-        basis: Option<&str>,
-        pull: bool,
+        basis: Option<&Basis>,
+        pull: Option<bool>,
     ) -> Result<(u64, Option<ResultBlock>), OpError> {
+        let given = basis;
+        let basis = given.map(Basis::to_string);
+        let basis = basis.as_deref();
         if !valid_name(name) {
             return Err(err(
                 "invalid_name",
@@ -67,7 +71,11 @@ impl Ops {
             ));
         }
         let started = self.clock.now();
-        let (composition, stack) = self.pin_all(&config, overrides, basis, pull).await?;
+        let head = match given {
+            Some(given) => self.basis_head(given, pull).await?,
+            None => None,
+        };
+        let (composition, stack) = self.pin_all(&config, overrides, head.as_deref()).await?;
 
         let created = self.clock.now();
         let expires = created + config.limits.ttl;
@@ -165,22 +173,14 @@ impl Ops {
     }
 
     /// Each service's ref resolved to a SHA, `overrides` first, else the
-    /// branch named as `basis`'s head (a pull request's, with `pull`), else
+    /// branch named as `head` (a pull request basis's head branch), else
     /// its default branch; and the stack at its default branch.
     async fn pin_all(
         &self,
         config: &Config,
         overrides: &BTreeMap<String, String>,
-        basis: Option<&str>,
-        pull: bool,
+        head: Option<&str>,
     ) -> Result<(BTreeMap<String, Pinned>, StackPin), OpError> {
-        // a pull request as basis: its head branch, sought in each service's
-        // repository below; an issue (or no basis) has none, and GitHub is
-        // not asked
-        let head = match basis {
-            Some(basis) if pull => self.head_branch(basis).await?,
-            _ => None,
-        };
         let mut composition = BTreeMap::new();
         for (svc, service) in &config.services {
             let (requested, sha) = match overrides.get(svc) {
@@ -193,7 +193,7 @@ impl Ops {
                 },
                 // a default branch is a branch, even one named like `#3`
                 None => {
-                    if let Some(pinned) = self.same_named(&service.repo, head.as_deref()).await? {
+                    if let Some(pinned) = self.same_named(&service.repo, head).await? {
                         pinned
                     } else {
                         let branch = self.default_branch(&service.repo).await?;

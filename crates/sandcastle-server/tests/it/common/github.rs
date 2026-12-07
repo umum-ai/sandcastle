@@ -29,6 +29,8 @@ pub struct FakeGitHub {
     /// Each repository's pull requests: number → head SHA, whether the
     /// head lives in a fork, and its state (`open`, `closed`, `merged`).
     pub pulls: Mutex<BTreeMap<(String, u64), Pull>>,
+    /// Each repository's issues (PRs are issues too: [`Self::pulls`]).
+    pub issues: Mutex<BTreeSet<(String, u64)>>,
     /// The branch lookups that fail (repository, branch), as when GitHub
     /// errors on that call alone.
     pub branch_fails: Mutex<BTreeSet<(String, String)>>,
@@ -248,6 +250,21 @@ impl GitHub for FakeGitHub {
         drop(pulls);
         drop(branches);
         Ok(head)
+    }
+
+    /// An issue set, or a PR's number (a PR is an issue too), as GitHub's
+    /// `issues/{n}` answers; none for any other number.
+    async fn issue(&self, repo: &str, number: u64) -> anyhow::Result<Option<bool>> {
+        self.count(repo);
+        let down = self.down.lock().unwrap().clone();
+        if let Some(message) = down {
+            anyhow::bail!(message);
+        }
+        let key = (repo.to_owned(), number);
+        if self.pulls.lock().unwrap().contains_key(&key) {
+            return Ok(Some(true));
+        }
+        Ok(self.issues.lock().unwrap().contains(&key).then_some(false))
     }
 
     /// A branch only: never a commit SHA, nor a prefix of one.

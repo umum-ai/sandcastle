@@ -1,9 +1,13 @@
 //! The issues and pull requests the stand comments on, and the accounts and
 //! the installation that write their comments.
 
+use axum::{Json, extract::Path as UrlPath, http::header, response::Response};
 use serde_json::json;
 
-use super::{PULLS, Pull, USERS};
+use super::{
+    PULLS, Pull, USERS,
+    request::{RepoRef, base, not_found},
+};
 
 /// The demo repository whose issues the stand comments on, and its issues
 /// (number, title), each with a page `/{ISSUE_REPO}/issues/{number}`.
@@ -76,4 +80,36 @@ pub(super) fn issue_title(owner: &str, repo: &str, number: &str) -> Option<(u64,
     let pulls = PULLS.iter().map(|p| (p.number, p.title));
     let (_, title) = issues.chain(pulls).find(|(n, _)| *n == number)?;
     (format!("{owner}/{repo}") == ISSUE_REPO).then_some((number, title))
+}
+
+/// `GET /repos/{owner}/{repo}/issues/{number}`: an issue of [`ISSUE_REPO`]
+/// ([`ISSUES`]) or one of its pull requests ([`PULLS`]), which GitHub's
+/// issues API answers too, with `pull_request`; 404 for any other.
+pub(super) async fn issue(
+    headers: header::HeaderMap,
+    UrlPath((owner, repo, number)): RepoRef,
+) -> Result<Json<serde_json::Value>, Response> {
+    let number: u64 = number.parse().map_err(|_| not_found("Not Found"))?;
+    if format!("{owner}/{repo}") != ISSUE_REPO {
+        return Err(not_found("Not Found"));
+    }
+    let base = base(&headers);
+    let html_url = format!("{base}/{ISSUE_REPO}/issues/{number}");
+    let user = account(ISSUE_AUTHOR);
+    if let Some((_, title)) = ISSUES.iter().find(|(n, _)| *n == number) {
+        let body = json!({"number": number, "title": title, "state": "open", "html_url": html_url, "user": user});
+        return Ok(Json(body));
+    }
+    let pull = pull(number).ok_or_else(|| not_found("Not Found"))?;
+    let url = format!("{base}/repos/{ISSUE_REPO}/pulls/{number}");
+    let html_url = format!("{base}/{ISSUE_REPO}/pull/{number}");
+    let merged_at = pull.merged.then_some(MERGED_AT);
+    Ok(Json(json!({
+        "number": number,
+        "title": pull.title,
+        "state": pull.state,
+        "html_url": html_url,
+        "user": user,
+        "pull_request": {"url": url, "html_url": html_url, "merged_at": merged_at},
+    })))
 }

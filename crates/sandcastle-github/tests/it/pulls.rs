@@ -1,6 +1,7 @@
-//! `HttpGitHub::pull_request` against a double of GitHub's pulls API
-//! (`GET /repos/{owner}/{repo}/pulls/{n}`), served inside the test process:
-//! the head's SHA and branch, and a fork told from the PR's base repository.
+//! `HttpGitHub::pull_request` and `issue` against a double of GitHub's pulls
+//! and issues API (`GET /repos/{owner}/{repo}/pulls/{n}`, `…/issues/{n}`),
+//! served inside the test process: the head's SHA and branch, a fork told
+//! from the PR's base repository, and an issue told from a PR.
 
 use axum::{
     Json, Router,
@@ -54,8 +55,26 @@ async fn pulls(Path((owner, name, number)): Path<(String, String, u64)>) -> Resp
     Json(body).into_response()
 }
 
+/// The issues API of `demo/hello`: 1 an issue, 2 a PR (with its
+/// `pull_request`), 3 an issue whose `pull_request` is null, 4 deleted
+/// (410); 500 for 7; 404 for any other number or repository.
+async fn issues(Path((owner, name, number)): Path<(String, String, u64)>) -> Response {
+    let found = format!("{owner}/{name}") == BASE;
+    let body = match number {
+        1 if found => json!({"number": 1, "title": "an issue"}),
+        2 if found => json!({"number": 2, "pull_request": {"url": "u", "merged_at": null}}),
+        3 if found => json!({"number": 3, "pull_request": null}),
+        4 if found => return StatusCode::GONE.into_response(),
+        7 if found => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        _ => return (StatusCode::NOT_FOUND, Json(json!({"message": "Not Found"}))).into_response(),
+    };
+    Json(body).into_response()
+}
+
 async fn double() -> HttpGitHub {
-    let app = Router::new().route("/repos/{owner}/{repo}/pulls/{number}", get(pulls));
+    let app = Router::new()
+        .route("/repos/{owner}/{repo}/pulls/{number}", get(pulls))
+        .route("/repos/{owner}/{repo}/issues/{number}", get(issues));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -97,6 +116,22 @@ async fn a_pr_is_its_heads_sha_and_a_fork_when_its_head_repository_is_not_its_ba
     let error = github.pull_request(BASE, 7).await.unwrap_err();
     assert!(
         format!("{error:#}").contains("demo/hello pulls/7: 500"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
+async fn an_issue_read_tells_an_issue_from_a_pr_and_none_from_a_missing_one() {
+    let github = double().await;
+    assert_eq!(github.issue(BASE, 1).await.unwrap(), Some(false));
+    assert_eq!(github.issue(BASE, 2).await.unwrap(), Some(true));
+    assert_eq!(github.issue(BASE, 3).await.unwrap(), Some(false));
+    assert_eq!(github.issue(BASE, 4).await.unwrap(), None);
+    assert_eq!(github.issue(BASE, 99).await.unwrap(), None);
+    assert_eq!(github.issue("demo/nope", 1).await.unwrap(), None);
+    let error = github.issue(BASE, 7).await.unwrap_err();
+    assert!(
+        format!("{error:#}").contains("demo/hello issues/7: 500"),
         "{error:#}"
     );
 }

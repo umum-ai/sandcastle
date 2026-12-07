@@ -9,10 +9,11 @@ request; the reply of a `create` or `destroy` is edited in place until it
 shows its seq's end. The issue or pull request is the command's basis; a
 pull request also composes the staging ([below](#composition-from-a-pull-request)).
 A ref may name a pull request, `svc=#N`, on every surface
-([below](#pull-request-refs)). Open PRs linked to the basis in the
-composition, a basis given over MCP, REST or the CLI, `approve`,
-`approve-config` and `unlock` by comment come later (milestones 36 and
-38). On the stand, GitHub is the fake GitHub
+([below](#pull-request-refs)). A create over REST may give a basis too,
+and is then the same command, with a comment of its own on the basis
+([below](#a-basis-on-the-other-surfaces)). A basis over MCP, the CLI and to
+a destroy, open PRs linked to the basis in the composition, `approve`,
+`approve-config` and `unlock` by comment come later. On the stand, GitHub is the fake GitHub
 ([demo/comments.md](../demo/comments.md#commands-by-comment)).
 
 ## Pull request refs
@@ -192,24 +193,77 @@ from overrides and default branches, and the staging keeps its basis.
 
 ## Binding
 
-A staging created by comment (a create of a new name, or of a destroyed
-one) is bound to its issue or pull request for its incarnation: `basis: owner/repo#N` in its
-result block (`get` and `wait` over MCP, REST and the CLI; `status` by
-comment), until a destroy ends it, the `down` of an expiry included; from
-then the name is free for any basis. A staging created over MCP, REST or
-the CLI has `basis: null`, and so has `wait`'s block of a superseded seq.
+A staging created with a basis (a create of a new name, or of a destroyed
+one, by comment or with a basis given over REST) is bound
+to its issue or pull request for its incarnation: `basis: owner/repo#N` in
+its result block (`get` and `wait` over MCP, REST and the CLI; `status` by
+comment), until a destroy ends it, the `down` of an expiry included; from then the name is
+free for any basis. A staging created without a basis has `basis: null`,
+and so has `wait`'s block of a superseded seq.
 
-- A `create` or `destroy` by comment from another issue or pull request
-  that names a live bound staging is refused `bound_elsewhere`, its message
-  naming the basis it is bound to (`staging hello-3 is bound to
-  demo/hello#3 until it is destroyed: only a comment there may create or
-  destroy it`), and nothing changes: between issues, between pull
+- A `create` or `destroy` with another basis (by comment, or a create's
+  given over REST) that names a live bound staging is refused
+  `bound_elsewhere`, its message naming the basis it is bound to
+  (`staging hello-3 is bound to demo/hello#3 until it is destroyed`), and
+  nothing changes and no comment is written: between issues, between pull
   requests, and between an issue and a pull request alike.
-- An update or destroy over MCP, REST or the CLI (which carry no basis) of a
-  bound staging is admitted; the staging keeps its basis.
-- A comment may update or destroy a live staging created without a basis,
-  from any issue or (not a fork's) pull request: it stays unbound.
-- An update by comment from its own basis keeps the basis.
+- An update or destroy without a basis (over MCP, REST or the CLI) of a
+  bound staging is admitted; the staging keeps its basis, and no comment
+  is written.
+- A command with a basis may update or destroy a live staging created
+  without one: it stays unbound. The command's basis is not the staging's
+  binding: the command's comment still goes to the basis it named.
+- An update from its own basis keeps the basis.
+
+## A basis on the other surfaces
+
+`create` over REST (the body field `basis`) takes an optional basis. The core parses it once:
+`owner/repo#N`, an owner and a repository of `[A-Za-z0-9._-]` and a
+positive decimal number, else `invalid_basis`, nothing written. With one,
+the command is the one a comment on that issue or pull request gives:
+
+- the name may be left out: it is the basis's `<repo>-<N>`, as by
+  comment;
+- the staging is bound as [above](#binding), and `bound_elsewhere` applies;
+- at admission GitHub is asked what the basis is (`GET
+  /repos/{owner}/{repo}/issues/{N}`, which answers for an issue and a
+  pull request alike): one it shows neither for (404 or 410: no such
+  number, or a repository Sandcastle may not read) is refused
+  `unknown_basis`, a fork's pull request `fork_pr`, and a read that fails
+  or goes unanswered within 10 s `github`; a pull request composes as by
+  comment ([above](#composition-from-a-pull-request)), explicit overrides
+  winning, its head read once for the fork check and the composition;
+- the actor needs only to be in `allow`, as for every command on these
+  surfaces: no permission on the basis's repository is read.
+
+The basis is part of the command its receipt records: a retry of the
+request id is compared with the receipt before GitHub is asked anything,
+so the same command (basis included) gets its first answer (also while
+GitHub is down, or after the staging changed), and another command under
+that id (another basis, even one no longer readable) is
+`request_id_reused`.
+
+An admitted command with a basis writes one comment on it, as the bot,
+which follows its seq as a reply to a command by comment does
+([below](#replies-and-how-they-are-published)): it quotes the command
+(`> create hello-3 web=main by demo-agent over REST`), shows the seq,
+and is edited in place by `serve`'s pass (`awaiting_approval`,
+`needs_attention`) until it shows the seq's end. Each command writes its own comment; the earlier commands'
+comments are left as they are. A retry of the same request id writes no
+second comment. A command without a basis writes no comment, even on a
+bound staging, and a refused command writes none: its answer is the
+refusal.
+
+Its record is `replies/request-<request id>` and its marker line
+`<!-- sandcastle-reply: request-<request id> -->`, apart from a comment's
+`replies/<comment id>`: a numeric request id equal to a comment's id names
+another record and another comment, while the receipts stay one namespace
+(the comment's command, under the same id, is then answered as that
+receipt says: its replay, or `request_id_reused`). When both follow the
+same seq, each shows that seq's end: the journal keeps the end until both
+records hold it. The record is written,
+under the reply's mark, before the receipt; a crash before its first post
+leaves it to `serve`'s pass, which posts it.
 
 ## Replies and how they are published
 

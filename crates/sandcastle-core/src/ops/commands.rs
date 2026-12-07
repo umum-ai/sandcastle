@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use crate::{
+    basis::Basis,
     receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
+    replies::COMMENT,
     staging::{DestroyHandle, Handle, Journal, Op, ResultBlock, Status, rfc3339, valid_name},
 };
 
@@ -13,7 +15,11 @@ use super::{OpError, Ops, Sender, errors::err, guards::Mark, read};
 impl Ops {
     /// Creates or updates the staging `name` (as `admit_up` does) under
     /// a receipt: the same request id with the same command answers the
-    /// first answer again, whatever happened since.
+    /// first answer again, whatever happened since. With the sender's
+    /// basis (`owner/repo#N`, parsed before anything is written: else
+    /// `invalid_basis`), the name defaults to the basis's
+    /// ([`Basis::name`]) and the command is the same as by comment on it,
+    /// with a comment of its own on the basis ([`Ops::given`]).
     ///
     /// # Errors
     ///
@@ -21,48 +27,61 @@ impl Ops {
     pub async fn create(
         &self,
         sender: &Sender<'_>,
-        name: &str,
+        name: Option<&str>,
         overrides: &BTreeMap<String, String>,
     ) -> Result<Handle, OpError> {
+        let basis = sender.basis.map(Basis::parse).transpose()?;
+        let name = match (name, &basis) {
+            (Some(name), _) => name.to_owned(),
+            (None, Some(basis)) => basis.name(),
+            (None, None) => {
+                return Err(err(
+                    "invalid_name",
+                    "a create names its staging, or gives a basis to take the name from",
+                ));
+            }
+        };
         let command = Command {
             op: Op::Up,
-            name: name.into(),
+            name,
             overrides: overrides.clone(),
-            basis: sender.basis.map(str::to_owned),
+            basis,
             pull: false,
         };
-        match self.command(sender, command, true).await? {
-            (request_id, Answer::Handle { name, seq, .. }, _) => Ok(Handle {
+        match self.given(sender, command).await? {
+            (request_id, Answer::Handle { name, seq, .. }) => Ok(Handle {
                 name,
                 seq,
                 request_id,
             }),
-            (_, Answer::Refusal { code, message }, _) => Err(OpError { code, message }),
+            (_, Answer::Refusal { code, message }) => Err(OpError { code, message }),
         }
     }
 
     /// Destroys the staging `name` (as `admit_down` does) under a
-    /// receipt, as `create` does.
+    /// receipt, as `create` does, with the sender's basis as `create`
+    /// takes it (the name stays required).
     ///
     /// # Errors
     ///
     /// With the refusal the command is answered with, or when the Store fails.
     pub async fn destroy(&self, sender: &Sender<'_>, name: &str) -> Result<DestroyHandle, OpError> {
+        let basis = sender.basis.map(Basis::parse).transpose()?;
         let command = Command {
             op: Op::Down,
             name: name.into(),
             overrides: BTreeMap::new(),
-            basis: sender.basis.map(str::to_owned),
+            basis,
             pull: false,
         };
-        match self.command(sender, command, true).await? {
-            (request_id, Answer::Handle { name, seq, status }, _) => Ok(DestroyHandle {
+        match self.given(sender, command).await? {
+            (request_id, Answer::Handle { name, seq, status }) => Ok(DestroyHandle {
                 name,
                 seq,
                 status,
                 request_id,
             }),
-            (_, Answer::Refusal { code, message }, _) => Err(OpError { code, message }),
+            (_, Answer::Refusal { code, message }) => Err(OpError { code, message }),
         }
     }
 
@@ -81,16 +100,7 @@ impl Ops {
         launch: bool,
     ) -> Result<(String, Answer, Option<ResultBlock>), OpError> {
         self.config()?;
-        let id = match sender.request_id {
-            Some(id) if !valid_request_id(id) => {
-                return Err(err(
-                    "invalid_request_id",
-                    format!("{id:?} is not [A-Za-z0-9][A-Za-z0-9._-]{{0,127}}"),
-                ));
-            }
-            Some(id) => id.to_owned(),
-            None => new_request_id()?,
-        };
+        let id = request_id(sender)?;
         let receipt = Receipt {
             actor: sender.actor.into(),
             surface: sender.surface.into(),
@@ -178,7 +188,7 @@ impl Ops {
                 )
             }
             None => match self
-                .admit_command(id, &receipt.actor, &receipt.command)
+                .admit_command(id, &receipt.surface, &receipt.actor, &receipt.command)
                 .await
             {
                 Ok(admitted) => admitted,
@@ -211,27 +221,37 @@ impl Ops {
         Ok((answer, None, first))
     }
 
-    /// Admits the command of receipt `id`, sent by `actor`: its answer and,
-    /// when it admitted a seq now, the block its admission wrote.
+    /// Admits the command of receipt `id`, sent by `actor` over `surface`:
+    /// its answer and, when it admitted a seq now, the block its admission
+    /// wrote. A basis given over MCP, REST or the CLI is read from GitHub
+    /// ([`Ops::basis_head`]); a comment's delivery said what it is.
     async fn admit_command(
         &self,
         id: &str,
+        surface: &str,
         actor: &str,
         command: &Command,
     ) -> Result<(Answer, Option<ResultBlock>), OpError> {
         let name = command.name.clone();
-        let basis = command.basis.as_deref();
+        let basis = command.basis.as_ref();
+        let pull = (surface == COMMENT).then_some(command.pull);
         match command.op {
             Op::Up => {
                 let overrides = &command.overrides;
-                let pull = command.pull;
                 let (seq, block) = self
                     .admit_up(id, actor, &name, overrides, basis, pull)
                     .await?;
                 let status = Status::Converging;
                 Ok((Answer::Handle { name, seq, status }, block))
             }
-            Op::Down => self.admit_down(id, actor, &name, basis),
+            Op::Down => {
+                // a destroy composes nothing: its basis is only checked
+                if let (Some(given), None) = (basis, pull) {
+                    self.basis_head(given, None).await?;
+                }
+                let basis = basis.map(Basis::to_string);
+                self.admit_down(id, actor, &name, basis.as_deref())
+            }
         }
     }
 
@@ -245,14 +265,15 @@ impl Ops {
         }
     }
 
-    /// Refuses a command by comment from `basis` on a live staging bound to
-    /// another basis (`bound_elsewhere`), naming that basis.
+    /// Refuses a command from `basis` (by comment, or given over MCP, REST
+    /// or the CLI) on a live staging bound to another basis
+    /// (`bound_elsewhere`), naming that basis.
     pub(super) fn binds(journal: &Journal, basis: Option<&str>) -> Result<(), OpError> {
         journal.bound_elsewhere(basis).map_or(Ok(()), |bound| {
             Err(err(
                 "bound_elsewhere",
                 format!(
-                    "staging {} is bound to {bound} until it is destroyed: only a comment there may create or destroy it",
+                    "staging {} is bound to {bound} until it is destroyed",
                     journal.result.name
                 ),
             ))
@@ -286,5 +307,18 @@ impl Ops {
             }
         }
         Ok(())
+    }
+}
+
+/// The request id of `sender`'s command: the one given, else a new one; a
+/// malformed one is refused `invalid_request_id`.
+pub fn request_id(sender: &Sender<'_>) -> Result<String, OpError> {
+    match sender.request_id {
+        Some(id) if !valid_request_id(id) => Err(err(
+            "invalid_request_id",
+            format!("{id:?} is not [A-Za-z0-9][A-Za-z0-9._-]{{0,127}}"),
+        )),
+        Some(id) => Ok(id.to_owned()),
+        None => Ok(new_request_id()?),
     }
 }

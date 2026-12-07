@@ -1,6 +1,8 @@
 //! The resolution of a ref (a branch, a SHA or a PR override `#N`) to a
 //! commit.
 
+use crate::basis::Basis;
+
 use super::{OpError, Ops, errors::err};
 
 impl Ops {
@@ -26,19 +28,51 @@ impl Ops {
     /// whatever its state; `None` when GitHub has no PR of its number. A
     /// fork's PR is refused `fork_pr`, as a comment on it is; a read that
     /// fails or goes unanswered on the clock is refused `github`.
-    pub(super) async fn head_branch(&self, basis: &str) -> Result<Option<String>, OpError> {
-        let parsed = basis.rsplit_once('#');
-        let Some((repo, number)) = parsed.and_then(|(r, n)| Some((r, n.parse::<u64>().ok()?)))
-        else {
-            return Ok(None);
-        };
-        let read = self.github.pull_request(repo, number);
+    async fn head_branch(&self, basis: &Basis) -> Result<Option<String>, OpError> {
+        let read = self.github.pull_request(&basis.repo, basis.number);
         match self.bounded(&format!("pull request {basis}"), read).await {
             Ok(Some(head)) if head.fork => Err(err(
                 "fork_pr",
                 format!("{basis} is a pull request from a fork: fork PRs are not deployed"),
             )),
             Ok(head) => Ok(head.map(|head| head.branch)),
+            Err(e) => Err(err("github", format!("{basis}: {e:#}"))),
+        }
+    }
+
+    /// The head branch a create on `basis` composes from: a pull request's,
+    /// read once ([`Ops::head_branch`]: a fork's PR is `fork_pr`); none for
+    /// an issue. `pull` is what a comment's delivery said the basis is;
+    /// without it (a basis given over MCP, REST or the CLI) GitHub is asked
+    /// first: `unknown_basis` when it shows no issue or PR of that number in
+    /// that repository (a repository Sandcastle may read is one this read
+    /// gets an answer for), `github` when a read fails or goes unanswered on
+    /// the clock.
+    pub(super) async fn basis_head(
+        &self,
+        basis: &Basis,
+        pull: Option<bool>,
+    ) -> Result<Option<String>, OpError> {
+        let pull = match pull {
+            Some(pull) => pull,
+            None => self.is_pull(basis).await?,
+        };
+        if pull {
+            self.head_branch(basis).await
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Whether GitHub shows `basis` as a pull request (`false`: an issue).
+    async fn is_pull(&self, basis: &Basis) -> Result<bool, OpError> {
+        let read = self.github.issue(&basis.repo, basis.number);
+        match self.bounded(&format!("issue {basis}"), read).await {
+            Ok(Some(pull)) => Ok(pull),
+            Ok(None) => Err(err(
+                "unknown_basis",
+                format!("{basis} is no issue or pull request of a repository Sandcastle may read"),
+            )),
             Err(e) => Err(err("github", format!("{basis}: {e:#}"))),
         }
     }

@@ -36,6 +36,7 @@ mod rest;
 mod service_modules;
 mod supersession;
 mod surface;
+mod surface_basis;
 mod sweep;
 mod trust;
 mod webhook;

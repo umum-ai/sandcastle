@@ -317,7 +317,7 @@ async fn a_request_dropped_before_its_admission_is_admitted_once_by_the_tick() {
             request_id: Some("r-1"),
             basis: None,
         };
-        ops.create(&sender, "demo", &BTreeMap::new()).await
+        ops.create(&sender, Some("demo"), &BTreeMap::new()).await
     });
     h.gates.entered.notified().await;
     // the client is gone: its request ends between receipt and admission

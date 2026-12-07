@@ -20,7 +20,11 @@ impl Ops {
     /// the journal kept for it once it ended and a newer seq came; else the
     /// staging's current block, the end once it is `ready`, `failed` or
     /// `destroyed`.
-    pub(super) async fn progress(&self, reply: &Reply, command: Command) -> anyhow::Result<Progress> {
+    pub(super) async fn progress(
+        &self,
+        reply: &Reply,
+        command: Command,
+    ) -> anyhow::Result<Progress> {
         let id = &reply.request_id;
         let store = &*self.store;
         let (mut launch, mut first) = (None, None);
@@ -66,12 +70,17 @@ impl Ops {
         let ended = |body: String| Progress {
             body: quoted.clone() + &body,
             ended: true,
+            refused: false,
             taken: None,
             launch: None,
         };
         let (name, seq) = match answer {
             Answer::Refusal { code, message } => {
-                return Ok(ended(yaml::<()>(Err(OpError { code, message }))));
+                let body = yaml::<()>(Err(OpError { code, message }));
+                return Ok(Progress {
+                    refused: true,
+                    ..ended(body)
+                });
             }
             Answer::Handle { name, seq, .. } => (name, seq),
         };
@@ -101,6 +110,7 @@ impl Ops {
         Ok(Progress {
             body: quoted + &yaml(Ok(block)),
             ended: end,
+            refused: false,
             taken: end.then_some((name, seq)),
             launch,
         })

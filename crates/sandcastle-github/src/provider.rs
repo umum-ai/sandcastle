@@ -73,6 +73,22 @@ impl GitHub for HttpGitHub {
         }))
     }
 
+    async fn issue(&self, repo: &str, number: u64) -> anyhow::Result<Option<bool>> {
+        // `issues/{n}` answers for an issue and a PR alike, a PR with its
+        // `pull_request`; 404 for no such number or a repository not shown,
+        // 410 for an issue deleted (or a repository without issues)
+        let number = number.to_string();
+        let response = self.get(repo, &["issues", &number]).await?;
+        let value: Value = match response.status() {
+            StatusCode::NOT_FOUND | StatusCode::GONE => return Ok(None),
+            status if status.is_success() => serde_json::from_slice(&response.bytes().await?)?,
+            status => bail!("GET {repo} issues/{number}: {status}"),
+        };
+        Ok(Some(
+            value.get("pull_request").is_some_and(|p| !p.is_null()),
+        ))
+    }
+
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
         let path = format!("{repo} tarball/{sha}");
         let response = self.get(repo, &["tarball", sha]).await?;

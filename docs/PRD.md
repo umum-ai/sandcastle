@@ -87,7 +87,7 @@ there is no behaviour available in one and missing in another, except approvals
 
 | Operation | Input | Output |
 |---|---|---|
-| create | name, composition overrides (`svc → ref`), optional basis (`owner/repo#N`), optional request id | staging handle (name, seq) |
+| create | name (optional with a basis), composition overrides (`svc → ref`), optional basis (`owner/repo#N`), optional request id | staging handle (name, seq) |
 | destroy | name, optional request id | handle |
 | get | name | state, result block, current step, last error |
 | wait | name, seq, timeout ≤ 15 min | the state once terminal or at timeout |
@@ -111,7 +111,7 @@ refused; ambiguity is an error.
 other is refused with `invalid_request_id`. Without one the server makes one;
 a handle answers the request id its command was recorded under (given or
 made), a refusal answers as any refusal, without it. The same request id sent
-again by its actor with the same command (operation, name, overrides) answers
+again by its actor with the same command (operation, name, overrides, basis) answers
 what the first one answered (the handle, or the refusal at admission),
 whatever happened to the staging since: nothing new is admitted. The same
 request id with another command is refused with `request_id_reused` and
@@ -137,6 +137,14 @@ is gone, or has another id or generation, a replacement with the same id
 included: the backend is read at each call). Any other new command on a
 staging in `needs_attention` is refused `approver_required` unless its actor
 is an approver (§10).
+
+**Basis**: an issue or pull request `owner/repo#N`, named by a command's
+comment (§6.5) or given to create over REST, where the command is then the
+same as by comment on it. A malformed one is refused
+`invalid_basis`, one GitHub shows no issue or PR for `unknown_basis`, a fork's
+PR `fork_pr`; nothing changes. Being in `allow` is enough to use one: no
+permission on its repository is checked. A command with a basis writes one
+comment on it (§6.5); a command without one writes none.
 
 **Names**: lowercase `[a-z][a-z0-9-]*`, 2–29 characters. Without a name, the
 basis gives one (`<repo>-<number>`). A name with a basis is bound to that basis
@@ -196,8 +204,10 @@ place, ending with the result block; a `create` or `destroy` is admitted under
 the comment's id as its request id, and its reply is edited as its seq moves on
 (`awaiting_approval`, `needs_attention`) until it shows the seq's result (`ready`,
 `failed`, `destroyed`, or `superseded` when a newer seq came before it ended),
-never edited again after (docs/github.md). A staging created over MCP or the CLI with a
-basis also mirrors its status to a comment on the basis.
+never edited again after (docs/github.md). A create or update given over
+REST with a basis also writes one comment on the basis,
+showing its seq and edited the same way until it shows the seq's end; a
+command without a basis, or refused, writes none.
 Built so far (milestones 32, 33, 35): `create`, `destroy`, `status` and `list`
 on issues and pull requests, the issue or PR the basis, a staging bound to it
 until destroyed (`bound_elsewhere` from any other issue or PR); a fork's PR
@@ -207,9 +217,10 @@ its default branch (§6.1 without linked PRs), resolved at admission, the stack
 on its default branch; a ref `#<PR>` (`svc=#N`, an explicit override only) on
 every surface, resolved at admission to the PR's last head commit whatever its
 state, a fork's PR refused `fork_pr` and a number of no PR `unresolved_ref`
-(docs/github.md). Planned: `approve`, `approve-config`, `unlock` and `apply` by
+(docs/github.md); a basis given to a create over REST with its comment
+(milestone 43). Planned: `approve`, `approve-config`, `unlock` and `apply` by
 comment, open PRs linked to the basis in the composition, a basis given over
-MCP, REST or the CLI and the mirroring of its status (docs/roadmap.md).
+MCP, the CLI and to a destroy (docs/roadmap.md).
 
 ### 6.6 Result block
 

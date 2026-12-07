@@ -123,3 +123,25 @@ async fn a_push_moves_a_prs_head_to_a_new_commit_and_every_earlier_head_stays_by
     let main = demo().resolve("demo/hello", "main").unwrap();
     assert_eq!(pr["base"]["sha"], main.as_str());
 }
+
+#[tokio::test]
+async fn the_issues_route_answers_the_stands_issues_and_prs_and_404_for_any_other() {
+    let app = router(demo());
+    let (status, issue) = json_of(&app, "/repos/demo/hello/issues/1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(issue["number"], 1);
+    assert!(issue.get("pull_request").is_none(), "{issue}");
+    for number in [3, 4, 5, 6] {
+        let (status, pr) = json_of(&app, &format!("/repos/demo/hello/issues/{number}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(pr["number"], number);
+        assert!(pr["pull_request"]["url"].is_string(), "{pr}");
+    }
+    for path in [
+        "/repos/demo/hello/issues/999",
+        "/repos/demo/web/issues/1",
+        "/repos/demo/hello/issues/x",
+    ] {
+        assert_eq!(json_of(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+}
