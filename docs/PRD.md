@@ -690,11 +690,6 @@ approved, through `config/current`:
 
 ```yaml
 version: 1
-cloud:
-  adapter: gcp
-  gcp: {project: acme-staging, region: europe-west1,
-        images: europe-west1-docker.pkg.dev/acme-staging/sandcastle,
-        cache: europe-west1-docker.pkg.dev/acme-staging/sandcastle-cache}
 iac: {binary: tofu, version: 1.13.11}
 allow: [alice, acme-agent]
 limits: {stagings: 6, ttl: 72h}
@@ -728,8 +723,9 @@ repository's `repo` and the config file's `path` in it), `iac_releases`
 On the `gcp` adapter `cloud` holds `adapter: gcp` and `gcp`: the project,
 the region and the names of what `bootstrap/gcp` created (the Store's and
 the state's buckets, the Artifact Registry repositories, the converge job,
-the identities), written from the module's outputs; the config holds no
-cloud key, and the example's `cloud.gcp` above is the settings'. The
+the identities), written from the module's outputs, e.g.
+`cloud: {adapter: gcp, gcp: {project: acme-staging, region: europe-west1, …}}`;
+the config holds no cloud key. The
 approvers stay in the service's environment (§11.1). Which side
 `env_secrets`, `build_secrets`, `read_state` and `roots` take is settled
 with their milestones.
@@ -771,7 +767,7 @@ content is not fetched), and the stack contract (§9.1).
   | async, HTTP server | `tokio`, `axum` 0.8 |
   | MCP | `rmcp` 3.x (`server`, `transport-streamable-http-server`) |
   | GitHub | `octocrab` 0.55 (`jwt`) for App auth and REST; webhook HMAC with `hmac` + `sha2` + constant-time compare |
-  | Google Cloud | `google-cloud-storage`, `google-cloud-run-v2`, `google-cloud-build-v1`, `google-cloud-secretmanager-v1`, `google-cloud-iam-credentials-v1`, `google-cloud-artifactregistry-v1`, `google-cloud-auth` (official SDK, GA) |
+  | Google Cloud | the APIs' REST (JSON) endpoints through `reqwest`, with a token from the metadata server or `GOOGLE_OAUTH_ACCESS_TOKEN` (46: the SDK crates' build cost and their unverified endpoint override against the gate's budget and in-process doubles); Secret Manager's secrets mounted by Cloud Run |
   | OCI artifacts | `oci-client` |
   | OAuth / JWT | `jsonwebtoken` |
   | CLI, config, logs | `clap`, `serde` + `serde_yaml`/`serde_json`, `tracing` |

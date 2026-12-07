@@ -38,9 +38,8 @@ stagings.
   ([builds](../builds.md#build-keys)).
 - **basis**: an issue or pull request, `owner/repo#N`, that a command names
   ([github](../github.md)).
-- **bootstrap module**: an adapter's OpenTofu module that creates what an
-  instance needs in a cloud (`bootstrap/gcp`): its identities, buckets,
-  registries, secrets, the service, the converge job and the tick.
+- **bootstrap module**: an adapter's OpenTofu module that creates an
+  instance in a cloud (`bootstrap/gcp`).
 - **bundle**: exactly what one apply ran, stored as
   `bundles/<incarnation>/<digest>` before it runs; destroy, expiry and replay
   run from it ([bundles](../bundles.md)).
