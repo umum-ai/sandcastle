@@ -36,12 +36,13 @@ gcp_spend_limit_check() {
 # data by its billing window (the clock hour Google's export reports it in,
 # long usage spread over the hours it ran in) and its usage unit
 # (`<service>:<unit>`: Cloud Run's vCPU `seconds` and memory
-# `byte-seconds`, Cloud Build's `seconds`). The billed dollars all count;
-# of what was measured in a window, only the part its billed usage does
-# not reach (in that unit) is added, at its estimate's dollars per unit:
-# the billed usage is taken for the window's cheapest measured parts
-# (Cloud Build's machine types differ in price, the export's unit not),
-# so the dearest are estimated.
+# `byte-seconds`; Cloud Build's `seconds` of each machine class,
+# `build-<class>`, the export's SKU naming the machine as the history's
+# machineType does: GCP_BUILD_CLASS_SQL). The billed dollars all count; of
+# what was measured in a window, only the part its billed usage does not
+# reach (in that key) is added, at its estimate's dollars per unit, the
+# billed usage taken for the key's cheapest parts (its builds' rates
+# differ only by their minutes rounded up).
 # Google exports usage late and in no order, so a window it holds nothing
 # of, or part of, has that part estimated, whatever later window it holds
 # already. Usage it bills in another unit matches nothing and is estimated
@@ -58,14 +59,13 @@ gcp_spend() {
     {k = $2 " " $3}
     $1 == "billed" {billed += $5; bu[k] += $4; next}
     $4 > 0 {
-      # the measured parts of each window, kept cheapest first (by rate)
+      # the measured parts of each key, kept cheapest first (by rate)
       r = $5 / $4; i = ++n[k]
       for (; i > 1 && rate[k, i - 1] > r; i--) {rate[k, i] = rate[k, i - 1]; eu[k, i] = eu[k, i - 1]}
       rate[k, i] = r; eu[k, i] = $4
     }
     END {
-      # the billed usage covers the cheapest parts of its window, so what it
-      # leaves (two machine types in one hour, one billed) errs high, never low
+      # the billed usage covers the cheapest parts of its key: what it leaves errs high
       for (k in n) for (i = 1; i <= n[k]; i++) {
         c = (bu[k] + 0 < eu[k, i] ? bu[k] + 0 : eu[k, i]); bu[k] -= c
         est += (eu[k, i] - c) * rate[k, i]
@@ -109,8 +109,9 @@ gcp_billing_table() {
 
 # What the billing data holds of the project (stdout): `billed <key>
 # <hour> <units> <dollars>` lines, the cost with its credits and the usage
-# in its unit, <key> `run:<unit>` or `build:<unit>` (the export's
-# usage.unit) with the hour (seconds since the epoch) of its billing window
+# in its unit, <key> `run:<unit>` or `build-<class>:<unit>` (the
+# export's usage.unit; the class of its SKU, GCP_BUILD_CLASS_SQL) with
+# the hour (seconds since the epoch) of its billing window
 # for Cloud Run's and Cloud Build's since GCP_SPEND_SINCE, else `other 0`.
 # Exit 1 when it is unreadable (no export, no right to read it, `bq`
 # failing) or not in dollars; exit 2 when it answers in part: `bq query`
@@ -122,7 +123,7 @@ gcp_spend_billing() {
   csv="$(bq query --project_id="$GCP_PROJECT" --nouse_legacy_sql --format=csv --quiet --max_rows=1000000 "SELECT currency, k, usage_hour,
       ROUND(SUM(units), 6) AS units, ROUND(SUM(cost), 6) AS billed, COUNT(*) OVER () AS row_count
     FROM (SELECT currency,
-        IF(covered, CONCAT(IF(service.description = 'Cloud Run', 'run', 'build'), ':',
+        IF(covered, CONCAT(IF(service.description = 'Cloud Run', 'run', CONCAT('build-', $GCP_BUILD_CLASS_SQL)), ':',
           IFNULL(REPLACE(usage.unit, ' ', '-'), 'none')), 'other') AS k,
         IF(covered, UNIX_SECONDS(TIMESTAMP_TRUNC(usage_start_time, HOUR)), 0) AS usage_hour,
         IF(covered, IFNULL(usage.amount, 0), 0) AS units,
@@ -134,7 +135,7 @@ gcp_spend_billing() {
   tail -n +2 <<<"$csv" | awk -F, '
     function num(v) {return v ~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/}
     NF == 0 {next}
-    NF != 6 || $1 != "USD" || $2 !~ /^(other|(run|build):[A-Za-z0-9._-]+)$/ || $3 !~ /^[0-9]+$/ ||
+    NF != 6 || $1 != "USD" || $2 !~ /^(other|(run|build-(standard|medium|highcpu-8|highcpu-32)):[A-Za-z0-9._-]+)$/ || $3 !~ /^[0-9]+$/ ||
       !num($4) || !num($5) || $6 !~ /^[0-9]+$/ {bad = 1; exit}
     {print "billed", $2, $3, $4, $5; n++; all = $6}
     END {exit bad ? bad : (n != all + 0 ? 2 : 0)}'
@@ -177,8 +178,18 @@ gcp_builds_since() { # time region
   gcloud builds list --project="$GCP_PROJECT" --region="$2" --limit=10000 --filter="createTime>=\"$1\"" --format=json
 }
 
+# The machine class of a Cloud Build SKU (`sku.description`, e.g. "E2
+# High CPU 32 Build Time", SQL): `highcpu-32`, `highcpu-8`, `medium`, else
+# the default machine's `standard`; the history's machineType has the same
+# classes (gcp_spend_builds). shortcut: the SKUs' exact names are
+# unverified, matched by their size; QA's walk reads them in the export.
+GCP_BUILD_CLASS_SQL="CASE WHEN REGEXP_CONTAINS(LOWER(sku.description), r'(^|[^0-9])32([^0-9]|\$)') THEN 'highcpu-32'
+  WHEN REGEXP_CONTAINS(LOWER(sku.description), r'(^|[^0-9])8([^0-9]|\$)') THEN 'highcpu-8'
+  WHEN REGEXP_CONTAINS(LOWER(sku.description), r'medium') THEN 'medium' ELSE 'standard' END"
+
 # The estimate of Cloud Build since <from> (stdout, `estimated
-# build:seconds <hour> <seconds> <dollars>` lines): of each build of the
+# build-<class>:seconds <hour> <seconds> <dollars>` lines, the classes of
+# GCP_BUILD_CLASS_SQL): of each build of the
 # project's history, global and in GCP_REGION, the minutes it ran after
 # <from> (until now while it runs), rounded up, at its machine type's
 # build-minute (the default machine, e2-standard-2, $0.006), spread over
@@ -191,14 +202,15 @@ gcp_spend_builds() { # from-epoch
   global="$(gcp_builds_since "$since" global)" && regional="$(gcp_builds_since "$since" "$GCP_REGION")" || return 1
   printf '%s\n%s\n' "$global" "$regional" | jq -nr --argjson from "$1" --argjson now "$(date -u +%s)" '
     def t: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-    def price: if test("HIGHCPU_32$") then 0.064 elif test("HIGHCPU_8$") then 0.016 elif . == "E2_MEDIUM" then 0.003 else 0.006 end;
+    def class: if test("HIGHCPU_32$") then "highcpu-32" elif test("HIGHCPU_8$") then "highcpu-8" elif . == "E2_MEDIUM" then "medium" else "standard" end;
+    def price: {"highcpu-32": 0.064, "highcpu-8": 0.016, "medium": 0.003, "standard": 0.006}[class];
     inputs[] | select(.startTime) # queued, never started
     | ([(.startTime | t), $from] | max) as $a | (if .finishTime then .finishTime | t else $now end) as $b
     | select($b > $a)
     | ((($b - $a + 59) / 60 | floor) * (.options.machineType // "" | price)) as $d
     | range($a - $a % 3600; $b; 3600) as $h
     | (([$h + 3600, $b] | min) - ([$h, $a] | max)) as $s
-    | "estimated build:seconds \($h) \($s) \($d * $s / ($b - $a))"'
+    | "estimated build-\(.options.machineType // "" | class):seconds \($h) \($s) \($d * $s / ($b - $a))"'
 }
 
 # Measures the spend and says it on stderr as <who>, setting GCP_SPEND,

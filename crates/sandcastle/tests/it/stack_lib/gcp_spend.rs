@@ -83,6 +83,11 @@ fn the_billed_spend_is_printed_against_ten_dollars() {
         "{bq}"
     );
     assert!(bq.contains("--max_rows=1000000"), "{bq}");
+    // Cloud Build's usage keyed by the machine class its SKU names
+    assert!(
+        bq.contains("CONCAT('build-', CASE WHEN REGEXP_CONTAINS(LOWER(sku.description), r'(^|[^0-9])32([^0-9]|$)') THEN 'highcpu-32'"),
+        "{bq}"
+    );
     // the estimate covers all since milestone 46, at each size's vCPU and
     // GiB, by the minute, so that each sum lies in one billing window
     let curl = shims.log("curl");
@@ -110,7 +115,7 @@ fn the_billed_spend_is_printed_against_ten_dollars() {
 fn uncovered_recent_usage_takes_a_billed_spend_over_the_limit() {
     let shims = billed(&[
         "USD,other,0,0,3.00",
-        &format!("USD,build:seconds,{TEN},90,0.20"),
+        &format!("USD,build-highcpu-32:seconds,{TEN},90,0.20"),
         &format!("USD,run:seconds,{NINE},4000,0.10"),
     ]);
     // the 9:00 window (10:00 ends its last minute), 10,000 vCPU-s ($0.24, of
@@ -150,8 +155,8 @@ fn uncovered_recent_usage_takes_a_billed_spend_over_the_limit() {
 #[test]
 fn a_build_across_an_hour_is_matched_to_both_windows() {
     let build = r#"[{"startTime":"2026-12-07T09:50:00Z","finishTime":"2026-12-07T10:10:00Z","options":{"machineType":"E2_HIGHCPU_32"}}]"#;
-    let first = format!("USD,build:seconds,{NINE},600,0.64");
-    let second = format!("USD,build:seconds,{TEN},600,0.64");
+    let first = format!("USD,build-highcpu-32:seconds,{NINE},600,0.64");
+    let second = format!("USD,build-highcpu-32:seconds,{TEN},600,0.64");
     for (rows, said) in [
         (
             vec!["USD,other,0,0,8.20", first.as_str(), second.as_str()],
@@ -171,14 +176,16 @@ fn a_build_across_an_hour_is_matched_to_both_windows() {
 }
 
 /// Two 10-minute builds in one hour, the billing data holding one of
-/// them: the billed one counts as billed, only the other is estimated. Of
-/// two machine types (the default's $0.06, `E2_HIGHCPU_32`'s $0.64) with
-/// the cheaper one billed, the dearer is estimated: $10.10 refuses.
+/// them: the billed one counts as billed, only the other is estimated.
+/// The export's SKU names the machine (the default's $0.06,
+/// `E2_HIGHCPU_32`'s $0.64), so whichever of the two is billed, the
+/// other is estimated at its own price: the default billed, $10.10
+/// refuses; `E2_HIGHCPU_32` billed (at $0.624), $9.94 goes on.
 #[test]
 fn a_partly_billed_hour_estimates_only_its_unbilled_part() {
     for (billed_rows, first, code_said, said) in [
         (
-            vec![format!("USD,build:seconds,{NINE},600,0.64")],
+            vec![format!("USD,build-highcpu-32:seconds,{NINE},600,0.64")],
             "E2_HIGHCPU_32",
             0,
             "so far is $1.28 of the limit $10.00 ($0.64 of it estimated at Google's published prices; source: billing+estimate)",
@@ -186,11 +193,20 @@ fn a_partly_billed_hour_estimates_only_its_unbilled_part() {
         (
             vec![
                 "USD,other,0,0,9.40".to_owned(),
-                format!("USD,build:seconds,{NINE},600,0.06"),
+                format!("USD,build-standard:seconds,{NINE},600,0.06"),
             ],
             "E2_STANDARD_2",
             3,
             "so far is $10.10 of the limit $10.00 ($0.64 of it estimated at Google's published prices; source: billing+estimate)",
+        ),
+        (
+            vec![
+                "USD,other,0,0,9.256".to_owned(),
+                format!("USD,build-highcpu-32:seconds,{NINE},600,0.624"),
+            ],
+            "E2_STANDARD_2",
+            0,
+            "so far is $9.94 of the limit $10.00 ($0.06 of it estimated at Google's published prices; source: billing+estimate)",
         ),
     ] {
         let rows: Vec<&str> = billed_rows.iter().map(String::as_str).collect();
