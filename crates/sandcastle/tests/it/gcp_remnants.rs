@@ -98,9 +98,11 @@ fn the_import_ran(stand: &Stand, clean: &Path, digest: &str, ran: usize) {
     );
 
     let commands = stand.tofu.commands.lock().unwrap()[ran..].to_vec();
-    let [init, import] = commands.as_slice() else {
+    // the shipped tofu asked its version (the bundle's, built for this host)
+    let [version, init, import] = commands.as_slice() else {
         panic!("{commands:#?}")
     };
+    assert_eq!(version.args, ["version", "-json"]);
     let chdir = format!("-chdir={}", root.display());
     assert_eq!(
         init.args,

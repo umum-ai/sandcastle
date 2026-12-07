@@ -4,9 +4,10 @@
 //!
 //! It stands alone: it reads the staging's recorded bundle from the Store
 //! (the stack and its modules as applied, the inputs, the `IaC`
-//! environment, the binary), materialises it under `<dir>/stack`, verifies
-//! the bundle's binary (the `tofu` on `PATH` of that checksum, else one
-//! kept or downloaded under `<dir>/iac`), writes the `gcs` backend (the state
+//! environment, the binary), materialises it under `<dir>/stack`, takes the
+//! bundle's binary at its version for this host (the `tofu` on `PATH` when it
+//! reports that version, else one kept or downloaded under `<dir>/iac`: the
+//! bundle's checksum is of the converge job's platform), writes the `gcs` backend (the state
 //! bucket, prefix the staging's name) into the root module and runs `init`,
 //! then `import` of the service at the address the human gave, with the
 //! bundle's inputs and environment. No execution's directory is read.
@@ -16,7 +17,7 @@ use std::path::Path;
 use anyhow::Context;
 use sandcastle_core::{
     bundles,
-    config::Settings,
+    config::{Iac, Settings},
     providers::{ApplyRequest, Builder},
     staging::{Journal, journal_key},
 };
@@ -51,8 +52,16 @@ pub async fn import(
     let journal: Journal =
         serde_json::from_slice(&record.value).with_context(|| format!("the journal of {name}"))?;
     let bundle = bundles::read(&*store, &journal.incarnation(), digest)?;
+    // the bundle's binary at its version, built for this host: the bundle's
+    // checksum is of the converge job's platform (amd64), which a host of
+    // another (an aarch64 workstation) cannot run
+    let iac = Iac {
+        binary: bundle.iac.binary.clone(),
+        version: bundle.iac.version.clone(),
+    };
+    let runner = runner(world, &gcp, dir);
     let resolved = binaries(world, &settings, dir)
-        .exact(digest, &bundle.iac)
+        .configured(Some(&iac), &runner)
         .await?;
     let builder = world.builder(&gcp);
     let mut inputs = bundle.inputs.clone();
@@ -71,5 +80,5 @@ pub async fn import(
         env: bundle.env.clone(),
         bundle: digest.into(),
     };
-    runner(world, &gcp, dir).import(&request, address, id).await
+    runner.import(&request, address, id).await
 }

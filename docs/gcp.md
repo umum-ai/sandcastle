@@ -245,9 +245,11 @@ Store and the state bucket (`GOOGLE_OAUTH_ACCESS_TOKEN`, which `tofu`'s
 `google` provider and `gcs` backend read too). `sandcastle import`
 (`gcp/import.rs`) reads the staging's journal and its recorded bundle from
 the Store, materialises the bundle (the stack and its modules as applied)
-under `./sandcastle-import/stack`, verifies the bundle's binary (the `tofu`
-on `PATH` of its checksum, else kept or downloaded under
-`./sandcastle-import/iac`), writes the `gcs` backend (the state bucket,
+under `./sandcastle-import/stack`, takes the bundle's binary at its
+version built for the host (the `tofu` on `PATH` reporting that version,
+else kept or downloaded under `./sandcastle-import/iac`; the bundle's
+checksum is of the converge job's `amd64`, which an `aarch64` host cannot
+run), writes the `gcs` backend (the state bucket,
 prefix `<name>`) into the root module and runs `init`, then `import
 -input=false -no-color -lock=false` with the bundle's inputs (`-var name`,
 `images` by reference, `assets`, `refs`) and its environment (the config's
