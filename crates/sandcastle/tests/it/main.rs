@@ -10,6 +10,7 @@ mod demo_infra;
 mod demo_infra_gcp;
 mod demo_modules;
 mod gcp;
+mod gcp_launch;
 mod gcp_staging;
 mod gcp_world;
 #[path = "stand/handler.rs"]
