@@ -7,6 +7,7 @@
 //! and environment, on settings whose secret area is empty.
 
 pub mod tofu;
+pub mod walk;
 
 use std::{
     os::unix::fs::PermissionsExt,
