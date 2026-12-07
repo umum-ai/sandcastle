@@ -100,21 +100,35 @@ fn the_config_holds_the_three_services_and_the_limits() {
 /// environment, starts the stand for the walks with 30m, 30s and 3: a
 /// staging awaiting a manual approval outlives a walk of a few minutes. The
 /// walks that wait for an expiry start a fresh stand with a 2m TTL instead.
+/// Both entries select the Google Cloud stand's project, fixmate-r0; the
+/// walks of the local stand start it without.
 #[test]
 fn the_t3_entry_starts_the_stand_with_the_walks_limits() {
     let t3: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(format!("{ROOT}/t3.json")).unwrap()).unwrap();
-    let entry = t3["scripts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["name"] == "stack-up")
-        .unwrap();
-    let command = entry["command"].as_str().unwrap();
+    let entry = |name: &str| {
+        t3["scripts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap()["command"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let project = "SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 ";
     assert_eq!(
-        command,
-        "env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
+        entry("stack-up"),
+        format!(
+            "env {project}SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
+        )
     );
+    assert_eq!(
+        entry("stack-down"),
+        format!("env {project}./scripts/stack-down.sh")
+    );
+    let command = &entry("stack-up").replace(project, "");
     let short = command.replace("TTL=30m", "TTL=2m");
 
     // A command's own environment in an empty one, with stack-up's limit

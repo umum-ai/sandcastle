@@ -298,11 +298,24 @@ umask 077 # the tokens are in stack.env, the signing key in data/
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 # With SANDCASTLE_GCP_TEST_PROJECT set (t3.json's entry sets fixmate-r0), the
 # Google Cloud stand of the same EPIC_ID starts after the local one, which
-# starts as without it: its lines (SANDCASTLE_GCP_*, scripts/gcp-up.sh) follow
-# the local stand's, and its failure fails stack-up once the local stand runs.
+# starts as without it. Both stands' logs go to GCP_DIR/stack-up.log (its
+# last 40 lines to stderr on a failure, which fails stack-up), their full
+# lines to the local stack.env and GCP_DIR/gcp.env, and stdout is one
+# bounded block (gcp_block): what QA needs of both, and those two paths.
 if [[ -n "${SANDCASTLE_GCP_TEST_PROJECT:-}" ]]; then
-  env -u SANDCASTLE_GCP_TEST_PROJECT "$ROOT/scripts/stack-up.sh"
-  exec "$ROOT/scripts/gcp-up.sh"
+  source "$ROOT/scripts/stack-lib/gcp.sh"
+  gcp_check
+  mkdir -p "$GCP_DIR"
+  echo "stack-up: the logs of both stands of $EPIC_ID are in $GCP_DIR/stack-up.log" >&2
+  code=0
+  { env -u SANDCASTLE_GCP_TEST_PROJECT "$ROOT/scripts/stack-up.sh" >/dev/null &&
+    "$ROOT/scripts/gcp-up.sh" >/dev/null; } 2>"$GCP_DIR/stack-up.log" || code=$?
+  if ((code)); then
+    tail -n 40 "$GCP_DIR/stack-up.log" >&2
+    exit "$code"
+  fi
+  gcp_block "$STACK_DIR/stack.env" "$GCP_DIR/gcp.env"
+  exit 0
 fi
 check_limits
 anchor_tools # the caller's relative paths, before the cd

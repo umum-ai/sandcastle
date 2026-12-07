@@ -75,29 +75,52 @@ impl Shims {
     }
 }
 
+/// Two keys whose prefixes collide (32 bits of SHA-256).
+const A: &str = "000117ba";
+const B: &str = "0001a58b";
+
 #[test]
-fn two_keys_name_apart_in_one_project() {
+fn two_keys_are_apart_in_one_project_even_on_one_prefix() {
     let shims = Shims::new("ya29.t");
     let keyed = |id: &str| shims.lib(id, r#"printf '%s\n' "$GCP_PREFIX" "$GCP_LABEL" "$GCP_DIR""#);
-    let (a, b) = (keyed("epic-a"), keyed("epic-a-dev"));
-    assert_eq!(a, keyed("epic-a"));
+    let (a, b) = (keyed(A), keyed(B));
+    assert_eq!(a, keyed(A));
     let a: Vec<_> = a.lines().collect();
     let b: Vec<_> = b.lines().collect();
-    for prefix in [a[0], b[0]] {
-        assert!(prefix.len() == 11 && prefix.starts_with("sc-"), "{prefix}");
-        assert!(
-            prefix[3..]
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        );
-    }
-    assert_ne!(a[0], b[0]);
-    assert_eq!(a[1], "sandcastle-stand=epic-a");
+    assert_eq!((a[0], b[0]), ("sc-e4edd498", "sc-e4edd498"));
+    assert_ne!(keyed("epic-a").lines().next(), Some(a[0]));
+    assert_eq!(a[1], format!("sandcastle-stand={A}"));
     let state = shims.dir.path().display().to_string();
-    assert_eq!(a[2], format!("{state}/sandcastle/gcp/epic-a"));
-    assert_eq!(b[2], format!("{state}/sandcastle/gcp/epic-a-dev"));
+    assert_eq!(a[2], format!("{state}/sandcastle/gcp/fixmate-r0/{A}"));
+    assert_eq!(b[2], format!("{state}/sandcastle/gcp/fixmate-r0/{B}"));
     // apart from the local stand's directory, which a local teardown removes
     assert!(!a[2].contains("/stacks/"));
+
+    // ownership is the exact key: a label value or a description, a short
+    // name or a full path; the prefix alone owns nothing
+    let listed = format!(
+        "sc-e4edd498-serve\t{A}\n\
+         sc-e4edd498-serve-b\t{B}\n\
+         projects/p/locations/r/repositories/sc-e4edd498-images\t{A}\n\
+         sc-e4edd498-converge@p.iam.gserviceaccount.com\tsandcastle-stand={A}\n\
+         sc-e4edd498-bare\n\
+         sc-e4edd498-near\t{A}0\n\
+         other-serve\t{A}\n"
+    );
+    let file = shims.dir.path().join("listed");
+    std::fs::write(&file, listed).unwrap();
+    let select = |id: &str, f: &str| shims.lib(id, &format!("{f} <{file:?}"));
+    assert_eq!(
+        select(A, "gcp_owned"),
+        "sc-e4edd498-serve\n\
+         projects/p/locations/r/repositories/sc-e4edd498-images\n\
+         sc-e4edd498-converge@p.iam.gserviceaccount.com"
+    );
+    assert_eq!(select(B, "gcp_owned"), "sc-e4edd498-serve-b");
+    assert_eq!(
+        select(A, "gcp_foreign"),
+        "sc-e4edd498-serve-b\nsc-e4edd498-bare\nsc-e4edd498-near"
+    );
 }
 
 #[test]
@@ -182,22 +205,85 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
 }
 
 #[test]
-fn gcp_down_removes_its_key_and_leaves_another() {
+fn gcp_down_removes_its_key_and_project_and_leaves_another() {
     let shims = Shims::new("ya29.t");
-    let dir = |id: &str| shims.dir.path().join("sandcastle/gcp").join(id);
-    for id in ["epic-a", "epic-b"] {
-        std::fs::create_dir_all(dir(id)).unwrap();
-        std::fs::write(dir(id).join("project"), "fixmate-r0\n").unwrap();
-    }
-    let (code, _, err) = shims.run("epic-a", Some("fixmate-r0"), "scripts/gcp-down.sh");
-    assert_eq!(code, 0, "{err}");
-    assert!(!dir("epic-a").exists());
-    assert!(dir("epic-b").join("project").exists());
-    // a second run, nothing left of the key, succeeds too
-    assert_eq!(
+    let dir = |project: &str, id: &str| {
         shims
-            .run("epic-a", Some("fixmate-r0"), "scripts/gcp-down.sh")
-            .0,
-        0
+            .dir
+            .path()
+            .join("sandcastle/gcp")
+            .join(project)
+            .join(id)
+    };
+    // a partial start of A in fixmate-r0, B on the same prefix beside it
+    for id in [A, B] {
+        let (code, _, err) = shims.run(id, Some("fixmate-r0"), "scripts/gcp-up.sh");
+        assert_eq!(code, 1, "{err}");
+        std::fs::write(dir("fixmate-r0", id).join("gcp.env"), id).unwrap();
+    }
+    // A's removal in another project leaves fixmate-r0's state alone
+    let (code, _, err) = shims.run(A, Some("fixmate-r1"), "scripts/gcp-down.sh");
+    assert_eq!(code, 0, "{err}");
+    assert!(dir("fixmate-r0", A).join("gcp.env").exists());
+    let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
+    assert_eq!(code, 0, "{err}");
+    assert!(!dir("fixmate-r0", A).exists());
+    assert!(dir("fixmate-r0", B).join("gcp.env").exists());
+    // a second run, nothing left of the key, succeeds too
+    assert_eq!(shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh").0, 0);
+}
+
+/// With both stands, stack-up's stdout is a block within the tail a runner
+/// keeps (6,000 characters, stderr after it), with tokens of a real length.
+#[test]
+fn the_block_of_both_stands_is_bounded() {
+    let shims = Shims::new("ya29.t");
+    let jwt = "e".repeat(500);
+    let url = "https://sc-e4edd498-serve-123456789012.europe-west1.run.app";
+    let local = shims.lib(
+        A,
+        &format!("APPROVER_TOKEN=x; check_limits && stack_env 8080 http://127.0.0.1:9 {jwt} reg:5000 {jwt}"),
     );
+    let gcp = shims.lib(
+        A,
+        &format!(
+            "gcp_env {url} {url} cred gh-agent {jwt} gh-approver {jwt} \
+             sc-e4edd498-converge@fixmate-r0.iam.gserviceaccount.com sc-e4edd498-store sc-e4edd498-github-app-key"
+        ),
+    );
+    let (stack_env, gcp_env) = (
+        shims.dir.path().join("stack.env"),
+        shims.dir.path().join("gcp.env"),
+    );
+    std::fs::write(&stack_env, &local).unwrap();
+    std::fs::write(&gcp_env, &gcp).unwrap();
+    let block = shims.lib(A, &format!("gcp_block {stack_env:?} {gcp_env:?}"));
+    assert!(
+        local.len() + gcp.len() > 6000 - 1000,
+        "{}",
+        local.len() + gcp.len()
+    );
+    assert!(block.len() < 6000 - 1000, "{}", block.len());
+    let keys: Vec<_> = block
+        .lines()
+        .map(|l| l.split('=').next().unwrap())
+        .collect();
+    for key in [
+        "SANDCASTLE_MCP_URL",
+        "SANDCASTLE_REST_URL",
+        "SANDCASTLE_TOKEN",
+        "SANDCASTLE_APPROVER_TOKEN",
+        "SANDCASTLE_GITHUB_URL",
+        "SANDCASTLE_STACK_ENV",
+        "SANDCASTLE_GCP_MCP_URL",
+        "SANDCASTLE_GCP_REST_URL",
+        "SANDCASTLE_GCP_TOKEN",
+        "SANDCASTLE_GCP_APPROVER_TOKEN",
+        "SANDCASTLE_GCP_GITHUB_URL",
+        "SANDCASTLE_GCP_GITHUB_CREDENTIAL",
+        "SANDCASTLE_GCP_ATTEMPT_STORE",
+    ] {
+        assert!(keys.contains(&key), "{key} in {block}");
+    }
+    assert!(block.contains(&format!("SANDCASTLE_TOKEN={jwt}\n")));
 }

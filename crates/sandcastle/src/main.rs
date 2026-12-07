@@ -342,3 +342,37 @@ fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
         Arc::new(SystemClock),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fake GitHub's arguments on Cloud Run, as `gcp_github_args` of
+    /// scripts/stack-lib/gcp.sh gives them, are a `fake-github` in the
+    /// stand's mode.
+    #[test]
+    fn the_google_cloud_stands_fake_github_arguments_parse() {
+        let out = std::process::Command::new("bash")
+            .args([
+                "-c",
+                "source scripts/stack-lib.sh && source scripts/stack-lib/gcp.sh && gcp_github_args https://serve.run.app",
+            ])
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let args = String::from_utf8(out.stdout).unwrap();
+        let cli = Cli::try_parse_from(std::iter::once("sandcastle").chain(args.lines())).unwrap();
+        let Command::FakeGithub(args) = cli.command else {
+            panic!("not fake-github: {args}");
+        };
+        assert_eq!(
+            args.webhook_url.as_deref(),
+            Some("https://serve.run.app/github/webhook")
+        );
+        assert_eq!(args.listen, "0.0.0.0:8080".parse().unwrap());
+        let mounted = |file: Option<PathBuf>| file.unwrap().starts_with("/secrets");
+        assert!(mounted(args.stand_credential_file) && mounted(args.tokens_file));
+        assert!(mounted(args.client_secret_file) && mounted(args.webhook_secret_file));
+    }
+}

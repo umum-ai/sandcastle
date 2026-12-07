@@ -1,20 +1,80 @@
 # The Google Cloud stand of EPIC_ID in the project SANDCASTLE_GCP_TEST_PROJECT,
-# shared by gcp-up.sh and gcp-down.sh; sourced after stack-lib.sh (which
-# checks EPIC_ID). Two keys run side by side in one project: everything the
-# stand creates there is named from GCP_PREFIX (a name starts with it; a
-# bucket's may carry a suffix of its own after it) and, where the kind takes
-# labels, labelled GCP_LABEL. gcp-down.sh finds what it removes by that prefix,
-# never by another key's.
+# shared by stack-up.sh, gcp-up.sh and gcp-down.sh; sourced after
+# stack-lib.sh (which checks EPIC_ID). Two keys run side by side in one
+# project: everything the stand creates there is named from GCP_PREFIX (a
+# name starts with it; a bucket's may carry a suffix of its own after it).
+#
+# Ownership is the exact key, never the prefix alone: the prefix holds 32
+# bits of the key, and two keys may share it (000117ba and 0001a58b both
+# give sc-e4edd498). What the stand creates carries GCP_LABEL from its
+# creation: as a label where the kind takes labels (Cloud Run services and
+# jobs, buckets, Artifact Registry repositories, secrets), as its
+# description where it takes none (service accounts). A binding is owned
+# through an owned resource: a project binding by its member, an owned
+# service account (removed before the account, and as its deleted: form
+# after); a binding on an owned resource, the stand's Token Creator grant on
+# the converge identity among them, with that resource. gcp-down.sh removes
+# only what gcp_owned selects, also after a partial start; gcp-up.sh refuses
+# to start (exit 1) while gcp_foreign names anything.
+#
+# Buckets: every bucket of a stand is created by bootstrap/gcp (the Store's,
+# the state's and, in its first step, the bucket Cloud Build stages the
+# image's source in: `gcloud builds submit --gcs-source-staging-dir=gs://<it>/source`,
+# never the shared <project>_cloudbuild), each with soft delete off from its
+# creation (soft_delete_policy.retention_duration_seconds = 0), so that no
+# object of the stand outlives its removal as a soft-deleted one.
 GCP_PROJECT="${SANDCASTLE_GCP_TEST_PROJECT:-}"
 GCP_REGION=europe-west1
 # 8 hex of SHA-256 of the key: short enough for every kind's name limit (a
 # service account id takes 30 characters), whatever EPIC_ID's length.
 GCP_PREFIX="sc-$(printf %s "$EPIC_ID" | sha256sum | cut -c1-8)"
 GCP_LABEL="sandcastle-stand=$EPIC_ID"
-# The stand's local state (its record of the project, the bootstrap's
-# variables, the fake GitHub's credential and demo tokens): apart from the
-# local stand's STACK_DIR, which a local teardown removes whole.
-GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$EPIC_ID"
+# The stand's local state (the bootstrap's state and variables, the fake
+# GitHub's credential and demo tokens, gcp.env, stack-up.log), keyed by the
+# project and the key: a run in another project never reuses or removes it.
+# Apart from the local stand's STACK_DIR, which a local teardown removes.
+GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$GCP_PROJECT/$EPIC_ID"
+
+# How Cloud Run starts the stand's containers, both of the sandcastle image
+# (it sets no USER: its process is root, the owner of the mounted files).
+# Each secret file <file> (the names of sandcastle-local's secrets.rs, and
+# the fake GitHub's below) is the Secret Manager secret $GCP_PREFIX-<file>,
+# mounted as a volume of its own (Cloud Run mounts no two at one path) at
+# GCP_SECRETS/<file>, its one item at <file>, mode 0400 (default_mode 256):
+# Cloud Run's default 0444 is refused by secret(), which takes only
+# owner-only files. serve's data directory in the image,
+# /var/lib/sandcastle/secrets, links each <file> to GCP_SECRETS/<file>/<file>,
+# so that app_credentials and secret() read it as they are (the mode they
+# check is the mount's, through the link). The instance settings are the
+# secret $GCP_PREFIX-settings, mounted the same way at
+# GCP_SECRETS/settings/settings.yaml. serve runs `sandcastle serve
+# --settings /secrets/settings/settings.yaml --listen 0.0.0.0:8080`, its
+# health GET /v1/health.
+GCP_SECRETS=/secrets
+GCP_PORT=8080
+# The fake GitHub's arguments on Cloud Run (container args, one per line),
+# serving demo/repos and the stand's control repository, both in its image
+# at /stand/repos and /stand/control, as the local stand's github_launch
+# does but for the stand's mode: its credential and the demo accounts'
+# random tokens (stand-credential, github-tokens: `<login> <token>` per line).
+# Health: GET /repos/demo/hello.
+gcp_github_args() { # serve-url
+  local s="$GCP_SECRETS"
+  printf '%s\n' fake-github --listen "0.0.0.0:$GCP_PORT" \
+    --repos /stand/repos --repos /stand/control \
+    --client-id "$APP_CLIENT_ID" --client-secret-file "$s/github-app-client-secret/github-app-client-secret" \
+    --webhook-url "$1$WEBHOOK_PATH" --webhook-secret-file "$s/github-webhook-secret/github-webhook-secret" \
+    --app-id "$APP_ID" --app-public-key-file "$s/github-app-public-key/github-app-public-key" \
+    --token-lifetime "$TOKEN_LIFETIME" \
+    --stand-credential-file "$s/stand-credential/stand-credential" --tokens-file "$s/github-tokens/github-tokens"
+}
+
+# Of `<name> <owner>` lines (gcloud's value(name, labels…) or value(email,
+# description); a name may be a full resource path, its last segment is
+# matched), the names of the prefix owned by this key (the owner its
+# EPIC_ID or GCP_LABEL), and those of the prefix owned by any other or none.
+gcp_owned() { awk -v p="$GCP_PREFIX" -v k="$EPIC_ID" -v l="$GCP_LABEL" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 == k || $2 == l) {print $1}'; }
+gcp_foreign() { awk -v p="$GCP_PREFIX" -v k="$EPIC_ID" -v l="$GCP_LABEL" '{n = split($1, s, "/")} index(s[n], p) == 1 && $2 != k && $2 != l {print $1}'; }
 
 # Checks the project and the tools, and exports GOOGLE_OAUTH_ACCESS_TOKEN
 # from the host's gcloud (what tofu's google provider and sandcastle-gcp read).
@@ -75,4 +135,29 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
     SANDCASTLE_GCP_ATTEMPT_CONFIG "$(gcp_write_as "$8" "$9" config/attempt)" \
     SANDCASTLE_GCP_ATTEMPT_APP_KEY "$(gcp_read_as "$8" "${10}")" \
     SANDCASTLE_GCP_ATTEMPT_STORE "$(gcp_write_as "$8" "$9" attempts/converge)"
+}
+
+# stack-up's stdout with both stands: what QA needs of the local one (its
+# URLs, the tokens of the allowed account and the approver, the fake
+# GitHub's URL and tokens) and the whole of gcp.env, small enough for the
+# tail a runner keeps; SANDCASTLE_STACK_ENV and SANDCASTLE_GCP_ENV name the
+# files of all the lines.
+gcp_block() { # stack.env gcp.env
+  (
+    source "$1"
+    printf '%s=%q\n' \
+      SANDCASTLE_EPIC_ID "$SANDCASTLE_EPIC_ID" \
+      SANDCASTLE_URL "$SANDCASTLE_URL" \
+      SANDCASTLE_MCP_URL "$SANDCASTLE_MCP_URL" \
+      SANDCASTLE_REST_URL "$SANDCASTLE_REST_URL" \
+      SANDCASTLE_TOKEN "$SANDCASTLE_TOKEN" \
+      SANDCASTLE_APPROVER "$SANDCASTLE_APPROVER" \
+      SANDCASTLE_APPROVER_TOKEN "$SANDCASTLE_APPROVER_TOKEN" \
+      SANDCASTLE_GITHUB_URL "$SANDCASTLE_GITHUB_URL" \
+      SANDCASTLE_GITHUB_TOKEN "$SANDCASTLE_GITHUB_TOKEN" \
+      SANDCASTLE_APPROVER_GITHUB_TOKEN "$SANDCASTLE_APPROVER_GITHUB_TOKEN" \
+      SANDCASTLE_STACK_ENV "$1" \
+      SANDCASTLE_GCP_ENV "$2"
+  )
+  cat "$2"
 }
