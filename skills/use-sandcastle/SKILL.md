@@ -151,6 +151,10 @@ HTTP status); nothing is changed. The ones you will meet:
 - `staging_limit` (409): `limits.stagings` stagings are live, failed and
   `needs_attention` ones included. Destroy one of yours or ask a human.
 - `approver_required` (409): the staging is in `needs_attention`; see above.
+- `superseded` (409): your command was issued before the newest one already
+  admitted for that name (the message names its seq); it got no seq, so there
+  is nothing to wait on. `get` the staging to see what it runs now; send the
+  command again if you still want it.
 - `not_found` (404): no such staging or seq. `invalid_name`, `unknown_service`,
   `invalid_request_id`, `request_id_reused`, `invalid_timeout`: fix the argument.
 - `github` (502): GitHub did not answer a resolve; nothing was admitted: retry
