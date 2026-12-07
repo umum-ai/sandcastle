@@ -52,6 +52,11 @@ the `--launch <key>` of the job's executions, or reads the launch as lost
 task succeeded, failed or cancelled; one Cloud Run does not know is dead.
 `launches/` records are never removed.
 
+The remover (the core's `Remover`) is an execution of the converge job
+too, launched the same way under its launch key: the args `remove
+--settings … --launch <key>`, no GitHub token minted and no environment
+given.
+
 ## The execution's GitHub token
 
 An execution never acts as the App: the converge job mounts no secret but

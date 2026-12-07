@@ -12,7 +12,9 @@
 //!
 //! The execution does not act as the App: with repositories to read, the
 //! launcher mints a token reading exactly those, before the mark (a failed
-//! mint begins nothing), and gives it in the execution's environment.
+//! mint begins nothing), and gives it in the execution's environment. The
+//! remover ([`Remover`]) is launched the same way, `remove --settings …
+//! --launch <key>`, with no token and no environment.
 //! Liveness: a `process.` id is a `serve`'s or `reconcile`'s
 //! ([`crate::process`]); any other is an execution, alive until it completes.
 
@@ -23,7 +25,7 @@ use async_trait::async_trait;
 use reqwest::{Method, StatusCode};
 use sandcastle_core::{
     clock::Clock,
-    providers::{Executor, Launch, RepoTokens},
+    providers::{Executor, Launch, Remover, RepoTokens},
     store::Store,
 };
 use serde::Deserialize;
@@ -174,6 +176,25 @@ impl CloudRun {
         serde_json::from_slice(&answer).with_context(|| format!("the answer of {method} {url}"))
     }
 
+    /// Marks `key`, runs the job with `args` in place of its own (and `env`
+    /// added to its own), records the execution over the mark: its id.
+    async fn run(&self, key: &str, args: &[&str], env: Option<Value>) -> anyhow::Result<String> {
+        let record = format!("launches/{key}");
+        let mark = self.store.put(&record, b"{}", 0)?;
+        let mut container = json!({ "args": args });
+        if let Some(env) = env {
+            container["env"] = env;
+        }
+        let body = json!({"overrides": {"containerOverrides": [container]}});
+        let operation: Operation = self
+            .call(Method::POST, &self.url(":run"), Some(&body))
+            .await?;
+        let id = operation.metadata.id().to_owned();
+        let value = json!({ "execution": id }).to_string();
+        self.store.put(&record, value.as_bytes(), mark)?;
+        Ok(id)
+    }
+
     /// The execution launched as `key` among the job's, every page read.
     async fn find(&self, key: &str) -> anyhow::Result<Option<String>> {
         let first = self.url("/executions");
@@ -207,8 +228,6 @@ impl Executor for CloudRun {
                 "this executor mints no GitHub token: it starts no execution that reads GitHub"
             ),
         };
-        let record = format!("launches/{key}");
-        let mark = self.store.put(&record, b"{}", 0)?;
         let seq = seq.to_string();
         let args = [
             "converge",
@@ -221,22 +240,13 @@ impl Executor for CloudRun {
             "--launch",
             key,
         ];
-        let mut container = json!({ "args": args });
-        if let Some(token) = token {
-            container["env"] = json!([
+        let env = token.map(|token| {
+            json!([
                 {"name": TOKEN_VAR, "value": token},
                 {"name": REPOS_VAR, "value": repos.join(" ")},
-            ]);
-        }
-        // `args` replace the job's; `env` adds to the job's.
-        let body = json!({"overrides": {"containerOverrides": [container]}});
-        let operation: Operation = self
-            .call(Method::POST, &self.url(":run"), Some(&body))
-            .await?;
-        let id = operation.metadata.id().to_owned();
-        let value = json!({ "execution": id }).to_string();
-        self.store.put(&record, value.as_bytes(), mark)?;
-        Ok(id)
+            ])
+        });
+        self.run(key, &args, env).await
     }
 
     async fn alive(&self, id: &str) -> anyhow::Result<bool> {
@@ -271,5 +281,15 @@ impl Executor for CloudRun {
             .find(key)
             .await?
             .map_or(Launch::Lost, Launch::Execution))
+    }
+}
+
+/// The remover is an execution of the converge job too, `remove`: no
+/// GitHub token is minted (it reads nothing there) and no environment given.
+#[async_trait]
+impl Remover for CloudRun {
+    async fn launch(&self, key: &str) -> anyhow::Result<String> {
+        let args = ["remove", "--settings", &self.settings, "--launch", key];
+        self.run(key, &args, None).await
     }
 }

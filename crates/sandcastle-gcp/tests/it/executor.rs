@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use reqwest::StatusCode;
 use sandcastle_core::{
     clock::ManualClock,
-    providers::{Executor, Launch, RepoTokens},
+    providers::{Executor, Launch, Remover, RepoTokens},
 };
 use sandcastle_gcp::{
     credentials::Credentials,
@@ -125,6 +125,35 @@ async fn a_start_without_repositories_mints_nothing_and_sets_no_environment() {
     let executions = w.google.run.executions();
     assert!(executions[0].env.is_empty(), "{executions:?}");
     assert!(w.minter.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_remover_is_launched_without_a_token_or_an_environment() {
+    let w = world(Minter::default()).await;
+    let id = w.run.launch("remove.k").await.unwrap();
+    let executions = w.google.run.executions();
+    let [execution] = &executions[..] else {
+        panic!("{executions:?}")
+    };
+    assert_eq!(execution.name, id);
+    let args = "remove --settings /etc/sandcastle/settings.yaml --launch remove.k";
+    assert_eq!(execution.args, args.split(' ').collect::<Vec<_>>());
+    assert!(execution.env.is_empty(), "{execution:?}");
+    assert!(w.minter.asked.lock().unwrap().is_empty());
+    assert_eq!(
+        record(&w.google, "remove.k").unwrap(),
+        format!("{{\"execution\":\"{id}\"}}")
+    );
+    assert_eq!(
+        w.run.launched("remove.k").await.unwrap(),
+        Launch::Execution(id.clone())
+    );
+    // and found by its key when the record is only the mark
+    w.google.put("store", "launches/remove.k", b"{}", None);
+    assert_eq!(
+        w.run.launched("remove.k").await.unwrap(),
+        Launch::Execution(id)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
