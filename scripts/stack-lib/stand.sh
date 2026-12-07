@@ -63,11 +63,13 @@ stack_scripts() {
   # the caller exports others; it does not source stack.env, whose
   # SANDCASTLE_TOKEN would override a stored token; the quoted directory is
   # assigned first, since a %q inside "${…:-…}" keeps its backslashes
-  printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)" dir=%q\nexport SANDCASTLE_URL="${SANDCASTLE_URL:-$url}" SANDCASTLE_TOKEN_DIR="${SANDCASTLE_TOKEN_DIR:-$dir}"\nexec %q "$@"\n' \
-    "$STACK_DIR/stack.env" "$STACK_DIR/cli-tokens" "$BIN" >"$STACK_DIR/cli"
-  # the approver's CLI: nothing the caller exports chooses its account
-  printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)"\nexec env -u SANDCASTLE_TOKEN SANDCASTLE_URL="$url" SANDCASTLE_TOKEN_DIR=%q %q "$@"\n' \
-    "$STACK_DIR/stack.env" "$STACK_DIR/approver-cli-tokens" "$BIN" >"$STACK_DIR/approver-cli"
+  # SANDCASTLE_LOGIN, its login script, is what its no-token hint names
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)" dir=%q login=%q\nexport SANDCASTLE_URL="${SANDCASTLE_URL:-$url}" SANDCASTLE_TOKEN_DIR="${SANDCASTLE_TOKEN_DIR:-$dir}" SANDCASTLE_LOGIN="${SANDCASTLE_LOGIN:-$login}"\nexec %q "$@"\n' \
+    "$STACK_DIR/stack.env" "$STACK_DIR/cli-tokens" "$(script_path agent-login)" "$BIN" >"$STACK_DIR/cli"
+  # the approver's CLI: nothing the caller exports chooses its account or
+  # the login its hint names
+  printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)"\nexec env -u SANDCASTLE_TOKEN SANDCASTLE_URL="$url" SANDCASTLE_TOKEN_DIR=%q SANDCASTLE_LOGIN=%q %q "$@"\n' \
+    "$STACK_DIR/stack.env" "$STACK_DIR/approver-cli-tokens" "$(script_path approver-login)" "$BIN" >"$STACK_DIR/approver-cli"
   chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR/approver-cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh,agent-login,approver-login,stack-change,config-change,iac-source,comment}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
@@ -83,15 +85,17 @@ stack_scripts() {
 STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli agent-login approver-cli approver-login stack-change config-change iac-source comment"
 
 # Logs the stand's CLI (cli) in as demo-agent by exchanging demo-agent's
-# GitHub token, given on its standard input.
+# GitHub token, given on its standard input, and says whom it logged in.
 agent_login() {
-  printf %s "$GITHUB_TOKEN_ALLOWED" | "$STACK_DIR/cli" login --github-token "$@"
+  printf %s "$GITHUB_TOKEN_ALLOWED" | "$STACK_DIR/cli" login --github-token "$@" || return
+  echo "agent-login: logged in as demo-agent"
 }
 
 # Logs the approver's CLI (approver-cli) in by exchanging the approver's
-# GitHub token, given on its standard input.
+# GitHub token, given on its standard input, and says whom it logged in.
 approver_login() {
-  printf %s "$GITHUB_TOKEN_APPROVER" | "$STACK_DIR/approver-cli" login --github-token "$@"
+  printf %s "$GITHUB_TOKEN_APPROVER" | "$STACK_DIR/approver-cli" login --github-token "$@" || return
+  echo "approver-login: logged in as $APPROVER"
 }
 
 # The ref of a repository of demo/repos (a directory of

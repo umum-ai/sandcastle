@@ -145,3 +145,36 @@ async fn a_comment_of_the_same_command_after_its_seqs_end_was_released_shows_tha
         (&json!(1), &json!("ready"))
     );
 }
+
+#[tokio::test]
+async fn a_sibling_refused_after_the_rest_comment_took_the_end_leaves_nothing_kept() {
+    let h = harness();
+    let create = json!({"basis": "demo/hello#1"});
+    let (status, handle) = rest(&h, "POST", "/stagings", Some("4242"), Some(create)).await;
+    assert_eq!(status, 200, "{handle}");
+    // a comment of that id with another command, held once its record is
+    // written: it has not moved on when the REST comment takes the end
+    h.comments.permit(REPO, AGENT, "write");
+    let (reached, release) = h.faults.hold("after-reply-record");
+    let delivery = tokio::spawn({
+        let router = h.router.clone();
+        let event = comment_event(4242, REPO, 1, "sandcastle create hello-1 web=main");
+        async move { deliver_to(router, &event).await }
+    });
+    reached.await.unwrap();
+    assert_eq!(h.run("hello-1", 1).await.status, Status::Ready);
+    let update = json!({"name": "hello-1", "overrides": {"web": "main"}});
+    let (status, handle) = rest(&h, "POST", "/stagings", Some("u2"), Some(update)).await;
+    assert_eq!((status, &handle["seq"]), (200, &json!(2)));
+    h.ops.publish().await;
+    assert_eq!(yaml(&comment(&h, 1, "4242"))["status"], "ready");
+    release.send(()).unwrap();
+    assert_eq!(delivery.await.unwrap(), 202);
+
+    let reply = h.comments.on(REPO, 1);
+    let reply = reply.iter().find(|c| c.body.ends_with(&marker("4242")));
+    assert!(reply.unwrap().body.contains("(`request_id_reused`)"));
+    let journal = &h.store.dump()["journal/hello-1"];
+    let journal: Value = serde_json::from_slice(&journal.value).unwrap();
+    assert_eq!(journal["kept"], json!({}), "{journal:#}");
+}

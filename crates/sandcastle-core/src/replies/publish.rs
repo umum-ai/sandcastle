@@ -43,7 +43,7 @@ impl Ops {
             return Ok(None);
         };
         if let Some(command) = reply.staging.clone().filter(|_| !reply.ended) {
-            let progress = self.progress(&reply, command).await?;
+            let progress = self.progress(&reply, command.clone()).await?;
             if progress.body != reply.body || progress.ended {
                 reply.shown &= progress.body == reply.body;
                 // a refused command given over another surface writes no
@@ -56,7 +56,7 @@ impl Ops {
             // the reply holds its seq's end now: the journal need not, once
             // the other reply following the same receipt holds it too
             if let Some((name, seq)) = progress.taken
-                && !sibling_owes(store, &reply)?
+                && !sibling_owes(store, &reply, &command)?
             {
                 ops::release(store, &name, seq, &reply.request_id)?;
             }
@@ -174,17 +174,17 @@ impl Ops {
     }
 }
 
-/// Whether the other record of `reply`'s request id still waits for its
-/// seq's end: a comment's id and a request id given over another surface
-/// share the receipts' namespace, so a comment and a command given with a
-/// basis may follow one seq, each in its own record ([`Reply::key`]). The
-/// one of the two that ends last releases the end: each writes its own end
-/// before it reads the other's, so one of them sees both.
-// shortcut: a sibling that has not moved on yet and is then refused (another
-// command under that id) leaves the end kept in the journal; drop it there
-// if such collisions ever turn up outside tests.
-fn sibling_owes(store: &dyn Store, reply: &Reply) -> Result<bool, StoreError> {
-    Ok(sibling(store, reply)?.is_some_and(|r| !r.ended && r.staging.is_some()))
+/// Whether the other record of `reply`'s request id still waits for the
+/// end of `command`'s seq: a comment's id and a request id given over
+/// another surface share the receipts' namespace, so a comment and a
+/// command given with a basis may follow one seq, each in its own record
+/// ([`Reply::key`]). The one of the two that ends last releases the end:
+/// each writes its own end before it reads the other's, so one of them sees
+/// both. A sibling of another command never takes this end (it is refused
+/// `request_id_reused`), so it owes nothing.
+fn sibling_owes(store: &dyn Store, reply: &Reply, command: &Command) -> Result<bool, StoreError> {
+    Ok(sibling(store, reply)?
+        .is_some_and(|r| !r.ended && r.staging.is_some_and(|c| c.same(command))))
 }
 
 /// The end the other record of `reply`'s request id shows, without its

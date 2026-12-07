@@ -83,7 +83,9 @@ number of no PR `unresolved_ref`. `status` prints the ref as
   `config` prints it. A refused `approve-config` prints its code and message
   on standard error and exits 1, changing nothing: `not_approver`,
   `config_problems` (each problem named), `stale_config` (pending once, no
-  longer) or `unknown_config` (never pending). An approved config applies
+  longer), `already_current` (the id of the config current now: `<id> is
+  already the current config: nothing changed`) or `unknown_config` (never
+  pending). An approved config applies
   from the instance's next call.
 
 ## The instance and its requests (`--url`, `SANDCASTLE_URL`, `Sandcastle-Surface`)
@@ -134,7 +136,10 @@ number of no PR `unresolved_ref`. `status` prints the ref as
   `sandcastle-cli`) and the rotated pair is stored; without one, the token
   is used until it expires. Once it has expired without a refresh token,
   or when the instance refuses the refresh token, the command says to run `sandcastle login` again
-  and fails. To make the stored access token look expired, set its
+  and fails. Without a token it says `no token for <URL>: run `sandcastle
+  login --url <URL>` (or set SANDCASTLE_TOKEN)`. Where `SANDCASTLE_LOGIN` is
+  set (the stand's CLI wrappers set it to their own login script), both
+  messages name it instead: `run `<SANDCASTLE_LOGIN>``. To make the stored access token look expired, set its
   `expires_at` to 0:
   `sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$SANDCASTLE_TOKEN_DIR"/*.json`
   (sed keeps the file's mode).

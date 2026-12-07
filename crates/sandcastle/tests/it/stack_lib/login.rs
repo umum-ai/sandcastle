@@ -286,7 +286,9 @@ fn the_printed_refresh_command_prints_the_new_pair_or_the_error() {
 /// the stand's binary (`SANDCASTLE_BIN`) with its arguments, the stand's URL
 /// and its throwaway token directory (`SANDCASTLE_CLI_TOKENS`, in the stand's
 /// directory), each unless the caller exports another; it sets no
-/// `SANDCASTLE_TOKEN`, so one the caller exports reaches the CLI.
+/// `SANDCASTLE_TOKEN`, so one the caller exports reaches the CLI. It hands
+/// the binary `SANDCASTLE_LOGIN`, the login its no-token hint names, though
+/// the caller exports none.
 #[test]
 fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_directory() {
     // the second stand's directory needs quoting
@@ -301,8 +303,9 @@ fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_direc
             evaluated(&s, "SANDCASTLE_CLI_TOKENS"),
             tokens.display().to_string()
         );
-        s.bin(r#"printf '%s\n' "$0" "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}" "${SANDCASTLE_TOKEN-unset}""#);
+        s.bin(r#"printf '%s\n' "$0" "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}" "${SANDCASTLE_TOKEN-unset}" "${SANDCASTLE_LOGIN-unset}""#);
         let command = printed(&s, "SANDCASTLE_CLI");
+        let login = printed(&s, "SANDCASTLE_LOGIN");
         let run = |env: &[(&str, &str)]| {
             let out = Command::new("sh")
                 .args(["-c", &format!("{command} wait demo --seq '2 3'")])
@@ -322,7 +325,9 @@ fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_direc
         let (bin, tokens) = (bin.display(), tokens.display());
         assert_eq!(
             run(&[]),
-            format!("{bin}\nwait\ndemo\n--seq\n2 3\nhttp://127.0.0.1:4242\n{tokens}\nunset\n")
+            format!(
+                "{bin}\nwait\ndemo\n--seq\n2 3\nhttp://127.0.0.1:4242\n{tokens}\nunset\n{login}\n"
+            )
         );
         let theirs = [
             ("SANDCASTLE_URL", "https://elsewhere.test"),
@@ -332,7 +337,7 @@ fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_direc
         assert_eq!(
             run(&theirs),
             format!(
-                "{bin}\nwait\ndemo\n--seq\n2 3\nhttps://elsewhere.test\n/tmp/fresh\nexported\n"
+                "{bin}\nwait\ndemo\n--seq\n2 3\nhttps://elsewhere.test\n/tmp/fresh\nexported\n{login}\n"
             )
         );
     }
@@ -341,8 +346,10 @@ fn the_printed_cli_runs_the_stands_binary_against_the_stand_with_its_token_direc
 /// `SANDCASTLE_APPROVER_CLI`, copied as printed and run from another
 /// directory, runs the stand's binary as the approver whatever the caller
 /// exports: the stand's URL, the approver's own token directory, no
-/// `SANDCASTLE_TOKEN`. `SANDCASTLE_APPROVER_LOGIN` logs it in with the
-/// approver's GitHub token on standard input.
+/// `SANDCASTLE_TOKEN`, and `SANDCASTLE_APPROVER_LOGIN` as the login its
+/// no-token hint names. `SANDCASTLE_APPROVER_LOGIN` logs it in with the
+/// approver's GitHub token on standard input, and says it logged in
+/// demo-approver.
 #[test]
 fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
     for s in [
@@ -355,7 +362,8 @@ fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
             tokens.display().to_string()
         );
         assert_eq!(evaluated(&s, "SANDCASTLE_APPROVER"), "demo-approver");
-        s.bin(r#"printf '%s\n' "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}" "${SANDCASTLE_TOKEN-unset}"; [[ $1 != login ]] || cat"#);
+        s.bin(r#"printf '%s\n' "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}" "${SANDCASTLE_TOKEN-unset}" "${SANDCASTLE_LOGIN-unset}"; [[ $1 != login ]] || { cat; echo; }"#);
+        let login = printed(&s, "SANDCASTLE_APPROVER_LOGIN");
         let run = |command: String, env: &[(&str, &str)]| {
             let out = Command::new("sh")
                 .args(["-c", &command])
@@ -377,6 +385,7 @@ fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
             ("SANDCASTLE_URL", "https://elsewhere.test"),
             ("SANDCASTLE_TOKEN_DIR", "/tmp/fresh"),
             ("SANDCASTLE_TOKEN", "exported"),
+            ("SANDCASTLE_LOGIN", "theirs"),
         ];
         for env in [&[][..], &theirs[..]] {
             let approve = format!(
@@ -385,12 +394,14 @@ fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
             );
             assert_eq!(
                 run(approve, env),
-                format!("approve\n0123456789abcdef\nhttp://127.0.0.1:4242\n{tokens}\nunset\n")
+                format!(
+                    "approve\n0123456789abcdef\nhttp://127.0.0.1:4242\n{tokens}\nunset\n{login}\n"
+                )
             );
             assert_eq!(
-                run(printed(&s, "SANDCASTLE_APPROVER_LOGIN"), env),
+                run(login.clone(), env),
                 format!(
-                    "login\n--github-token\nhttp://127.0.0.1:4242\n{tokens}\nunset\n{}",
+                    "login\n--github-token\nhttp://127.0.0.1:4242\n{tokens}\nunset\n{login}\n{}\napprover-login: logged in as demo-approver\n",
                     evaluated(&s, "SANDCASTLE_APPROVER_GITHUB_TOKEN")
                 )
             );
@@ -412,14 +423,15 @@ fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
 /// `SANDCASTLE_LOGIN`, copied as printed and run from another directory,
 /// logs `SANDCASTLE_CLI` in as demo-agent: the stand's binary's `login
 /// --github-token` with demo-agent's GitHub token on standard input, into the
-/// stand's token directory unless the caller exports another.
+/// stand's token directory unless the caller exports another; it says it
+/// logged in demo-agent.
 #[test]
 fn the_printed_login_logs_the_cli_in_as_demo_agent() {
     for s in [
         Stand::new(),
         Stand::under(Some("with space"), 4242, "http://127.0.0.1:1"),
     ] {
-        s.bin(r#"printf '%s\n' "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}"; cat"#);
+        s.bin(r#"printf '%s\n' "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}"; cat; echo"#);
         let out = Command::new("sh")
             .args(["-c", &printed(&s, "SANDCASTLE_LOGIN")])
             .current_dir("/")
@@ -432,7 +444,7 @@ fn the_printed_login_logs_the_cli_in_as_demo_agent() {
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
             format!(
-                "login\n--github-token\nhttp://127.0.0.1:4242\n{}\n{}",
+                "login\n--github-token\nhttp://127.0.0.1:4242\n{}\n{}\nagent-login: logged in as demo-agent\n",
                 s.dir().join("cli-tokens").display(),
                 evaluated(&s, "SANDCASTLE_GITHUB_TOKEN")
             )

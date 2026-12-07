@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 mod approvals;
 mod basis;
 mod commands;
+mod configs;
 mod guards;
 mod login;
 

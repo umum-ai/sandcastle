@@ -222,7 +222,8 @@ and so has `wait`'s block of a superseded seq.
 `basis`; destroy's query parameter `?basis=owner/repo%23N`) and the CLI
 (`--basis owner/repo#N`) take an optional basis. The core parses it once:
 `owner/repo#N`, an owner and a repository of `[A-Za-z0-9._-]` and a
-positive decimal number, else `invalid_basis`, nothing written. With one,
+positive decimal number (`#0` and `#03` are none), else `invalid_basis`,
+nothing written. With one,
 the command is the one a comment on that issue or pull request gives:
 
 - a create's name may be left out: it is the basis's `<repo>-<N>`, as by

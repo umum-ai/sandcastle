@@ -45,7 +45,11 @@ impl At {
             return Ok(token.to_owned());
         }
         let tokens = Tokens::of(cx)?;
-        let login = format!("run `sandcastle login --url {}`", self.base);
+        // the stand's wrappers name their own login script
+        let login = cx.var("SANDCASTLE_LOGIN").map_or_else(
+            || format!("run `sandcastle login --url {}`", self.base),
+            |script| format!("run `{script}`"),
+        );
         let Some(stored) = tokens.load(&self.base)? else {
             return Err(said(format!(
                 "no token for {}: {login} (or set SANDCASTLE_TOKEN)",

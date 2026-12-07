@@ -91,14 +91,15 @@ impl Ops {
     /// config (REST and the CLI, never MCP): refused with `not_approver`
     /// unless `actor` is an approver; else with `config_problems` (each
     /// problem named) for the pending config when it has problems,
-    /// `stale_config` for an id once pending and no longer, and
+    /// `stale_config` for an id once pending and no longer, `already_current`
+    /// for the current config's id, and
     /// `unknown_config` for any other id ([`control::approve`]). It answers
     /// the config it made current, which applies from the next call, and
     /// wakes a background loop waiting out its interval.
     ///
     /// # Errors
     ///
-    /// With `not_approver`, `config_problems`, `stale_config` or `unknown_config` as
+    /// With `not_approver`, `config_problems`, `stale_config`, `already_current` or `unknown_config` as
     /// above, or when the Store fails.
     pub async fn approve_config(&self, actor: &str, id: &str) -> Result<CurrentConfig, OpError> {
         if !self.approver(actor) {

@@ -33,8 +33,8 @@ stack-up: demo-agent's CLI ("$SANDCASTLE_CLI") is not logged in: run "$SANDCASTL
 eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL"
-"$SANDCASTLE_LOGIN"                               # logged in to http://127.0.0.1:<port>: "$cli" acts as demo-agent
-"$SANDCASTLE_APPROVER_LOGIN"                      # "$acli" acts as demo-approver
+"$SANDCASTLE_LOGIN"                               # logged in to http://127.0.0.1:<port>, then agent-login: logged in as demo-agent
+"$SANDCASTLE_APPROVER_LOGIN"                      # … approver-login: logged in as demo-approver
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
 ready() { "$cli" wait "$1" || { "$acli" approve "$(id "$1")" && "$cli" wait "$1"; }; }   # ready <name>, approving a first wait
 auth() { printf 'Authorization: Bearer %s' "$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"; }

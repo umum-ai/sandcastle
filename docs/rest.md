@@ -110,7 +110,8 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `method_not_allowed` | 405 | the path has no such method |
 | `staging_limit` | 409 | a new staging while `limits.stagings` are live |
 | `admission_in_progress` | 409 | another process admits this request id now: retry |
-| `stale_config` | 409 | `approve-config` of an id that was pending and no longer is (a pass superseded or withdrew it, or it was approved) |
+| `stale_config` | 409 | `approve-config` of an id that was pending and no longer is (a pass superseded or withdrew it, or it was approved and another config is current since) |
+| `already_current` | 409 | `approve-config` (REST, the CLI, a comment) of the id of the config that is current now: `<id> is already the current config: nothing changed` |
 | `no_config` | 409 | a staging operation (create, destroy, get, list, wait, logs; over MCP too) while no config is approved: `no config is approved yet: …` |
 | `approver_required` | 409 | a create (an update) or a destroy, over MCP too, of a staging in `needs_attention` from an account that is no approver: the message says an approver must act and names the cause as the journal recorded it when the seq stopped: the lock's id and holder with the `unlock` command, saying that an approver's update or destroy reads the lock again (it may since be gone); or each container outside the state by name and id; nothing changes |
 | `not_waiting_on_lock` | 409 | `unlock` of a staging whose latest seq is not in `needs_attention` for a lock (a ready one, or one needing attention for containers outside its state, say); nothing changes |

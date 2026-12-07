@@ -67,6 +67,7 @@ pub fn status(code: &str) -> StatusCode {
         "staging_limit"
         | "admission_in_progress"
         | "stale_config"
+        | "already_current"
         | "no_config"
         | "approver_required"
         | "bound_elsewhere"

@@ -121,6 +121,13 @@ async fn sandcastle_token_overrides_the_stored_one_and_the_instance_is_the_flag_
         "no token for {}: run `sandcastle login --url {}`",
         s.url, s.url
     ));
+    // through the stand's wrappers, the login they hand it
+    let stand = [("SANDCASTLE_LOGIN", "/stand/agent-login")];
+    let out = s.cli_with(&stand, "", &["list"]).await;
+    out.says(&format!(
+        "no token for {}: run `/stand/agent-login` (or set SANDCASTLE_TOKEN)",
+        s.url
+    ));
     let token = s.token().await;
     let out = s
         .cli_with(&[("SANDCASTLE_TOKEN", &token)], "", &["list"])

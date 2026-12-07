@@ -293,8 +293,10 @@ its execution starts; one running finishes on its config). It answers `{id,
 commit}`. A config with problems is never made current. Refused, changing
 nothing: an account that is no approver, `not_approver`; the pending config
 while it has problems, `config_problems`, naming each; an id that was
-pending and is no longer (superseded, withdrawn or approved),
-`stale_config`; an id never pending, `unknown_config`. The record keeps
+pending and is no longer (superseded, withdrawn, or approved and since
+replaced), `stale_config`; the id of the config current now,
+`already_current` (`<id> is already the current config: nothing
+changed`); an id never pending, `unknown_config`. The record keeps
 every id once pending, so every process, a restarted one too, tells a stale
 id from an unknown one. The check and the promotion are one write of
 `config/current`, conditional on the generation the approval read: a pass

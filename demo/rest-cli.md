@@ -121,7 +121,8 @@ SANDCASTLE_TOKEN="$SANDCASTLE_GITHUB_TOKEN_DENIED" "$cli" list  # unauthorized: 
 env -u SANDCASTLE_URL "$SANDCASTLE_BIN" list       # no instance: give --url … (exit 1)
 SANDCASTLE_TOKEN=x "$cli" list --url http://127.0.0.1:1   # cannot reach the instance at … (exit 1)
 "$cli" list --url http://example.com               # refusing the instance URL …; nothing sent (exit 1)
-SANDCASTLE_TOKEN_DIR="$(mktemp -d)" "$cli" list    # no token for …: run `sandcastle login …` (exit 1)
+SANDCASTLE_TOKEN_DIR="$(mktemp -d)" "$cli" list    # no token for …: run `<$SANDCASTLE_LOGIN>` (or set SANDCASTLE_TOKEN) (exit 1)
+SANDCASTLE_TOKEN_DIR="$(mktemp -d)" "$SANDCASTLE_BIN" list   # outside the stand's wrapper: no token for …: run `sandcastle login --url …` (exit 1)
 ```
 
 The browser `login`, by curl (a browser does the same by following the
@@ -169,5 +170,5 @@ before="$(rt)"
 sed -i 's/"expires_at":[0-9]*/"expires_at":0/' "$tokens"/*.json
 "$cli" list && [ "$(rt)" != "$before" ]             # renewed and rotated (again for a second time)
 sed -i 's/"expires_at":[0-9]*/"expires_at":0/; s/,"refresh_token":"[^"]*"//' "$tokens"/*.json
-"$cli" list                                        # the stored token … has expired: run `sandcastle login …` again (exit 1)
+"$cli" list                                        # the stored token … has expired: run `<$SANDCASTLE_LOGIN>` again (exit 1)
 ```

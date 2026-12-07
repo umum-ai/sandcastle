@@ -253,11 +253,13 @@ fn refused(code: &str, message: String) -> OpError {
 ///
 /// It is promoted only when it is the pending config and has no problems;
 /// else refused with `config_problems` (each named), `stale_config` (once
-/// pending, no longer) or `unknown_config`, changing nothing.
+/// pending, no longer), `already_current` (the current config's id) or
+/// `unknown_config`, changing nothing.
 ///
 /// # Errors
 ///
-/// With `config_problems`, `stale_config` or `unknown_config` as above, or
+/// With `config_problems`, `stale_config`, `already_current` or
+/// `unknown_config` as above, or
 /// an error of the Store.
 pub async fn approve(store: &dyn Store, faults: &Faults, id: &str) -> Result<Current, OpError> {
     let _ = faults; // its point exists only in test builds
@@ -265,6 +267,12 @@ pub async fn approve(store: &dyn Store, faults: &Faults, id: &str) -> Result<Cur
         let (generation, mut record) = record(store).map_err(OpError::from)?;
         let pending = match record.pending.take() {
             Some(p) if p.view.id == id => p,
+            _ if record.current.as_ref().is_some_and(|c| c.id == id) => {
+                return Err(refused(
+                    "already_current",
+                    format!("{id} is already the current config: nothing changed"),
+                ));
+            }
             _ if record.once.contains(id) => {
                 return Err(refused(
                     "stale_config",

@@ -80,8 +80,13 @@ binary it built), `SANDCASTLE_CLI` (a script that runs it with
 directory of the stand, `SANDCASTLE_CLI_TOKENS`, each unless the caller
 exports another; it sets no `SANDCASTLE_TOKEN`) and `SANDCASTLE_LOGIN`, which
 logs that CLI in as demo-agent (its `login --github-token` with demo-agent's
-GitHub token): `"$SANDCASTLE_LOGIN"` once, then `"$SANDCASTLE_CLI" list`
-acts as demo-agent. Every start (fresh, reused, or with
+GitHub token) and says so (`agent-login: logged in as demo-agent`):
+`"$SANDCASTLE_LOGIN"` once, then `"$SANDCASTLE_CLI" list` acts as
+demo-agent; `"$SANDCASTLE_APPROVER_LOGIN"` ends with `approver-login: logged
+in as demo-approver`. Each CLI hands the binary its own login as
+`SANDCASTLE_LOGIN`, whatever the caller exports, so a command without a
+token names that script (`no token for …: run `<the script's path>``)
+rather than plain `sandcastle login`. Every start (fresh, reused, or with
 `SANDCASTLE_UNAPPROVED=1`) names each CLI and its login on stderr, the
 approver's logged in only after a fresh approved start, demo-agent's left
 for its walk to log in:
