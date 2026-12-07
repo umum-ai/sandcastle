@@ -1,9 +1,13 @@
 //! A staging walked over REST on the stand: a create (an update, given the
 //! name of a staging that exists) to where its execution ends, an approval,
-//! and both to `ready`.
+//! both to `ready`, a destroy; a pass of `sandcastle reconcile`; the bot's
+//! comments.
 
+use axum::body::Body;
+use http_body_util::BodyExt;
 use sandcastle_core::staging::{ResultBlock, Status};
 use serde_json::{Value, json};
+use tower::ServiceExt;
 
 use super::{AGENT, APPROVER, Serve, Stand, exchange, rest};
 
@@ -46,4 +50,22 @@ pub async fn get(serve: &Serve, name: &str) -> Value {
     let (status, body) = rest(&serve.router, "GET", &path, &agent, Value::Null).await;
     assert_eq!(status, 200, "{body}");
     body
+}
+
+/// One pass of `sandcastle reconcile`, a process of its own begun now:
+/// what it prints, its first line naming it.
+pub async fn pass(stand: &Stand) -> Vec<String> {
+    let ops = stand.start().reconciler().unwrap();
+    let mut lines = vec![sandcastle::serve::header(&ops)];
+    lines.extend(sandcastle_server::reconcile(&ops).await);
+    lines
+}
+
+/// The comments on `repo`'s issue or pull request `number`, on the fake.
+pub async fn comments(stand: &Stand, repo: &str, number: u64) -> Vec<Value> {
+    let path = format!("/repos/{repo}/issues/{number}/comments?per_page=100");
+    let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+    let answer = stand.fake.clone().oneshot(request).await.unwrap();
+    let body = answer.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
 }

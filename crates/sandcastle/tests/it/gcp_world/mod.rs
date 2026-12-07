@@ -3,9 +3,9 @@
 //! installed, each on a loopback port; the tofu double; a clock the test
 //! moves. Each [`Stand::start`] is a process of its own (`serve` or
 //! `reconcile`) over the same Store; an execution of the converge job is
-//! what [`Stand::execute`] says: `gcp::converge` with the run's arguments
-//! and environment, on settings whose secret area is empty.
+//! what [`Runs`] says ([`executions`]).
 
+pub mod executions;
 pub mod tofu;
 pub mod walk;
 
@@ -13,7 +13,7 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, Weak,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -29,26 +29,18 @@ use axum::{
     response::IntoResponse,
 };
 use http_body_util::BodyExt;
-use sandcastle::{
-    gcp::{Execution, World},
-    serve::Started,
-};
+use sandcastle::{gcp::World, serve::Started};
 use sandcastle_core::{
     clock::{ManualClock, SystemClock},
     config::{Settings, config_id},
     control::{Current, make_current},
+    faults::Faults,
     ops::Ops,
     process::Launcher,
     providers::{Fetch, ProbeResponse, Prober},
-    staging::ResultBlock,
 };
 use sandcastle_gcp::{
-    Endpoints,
-    credentials::Credentials,
-    double::{Google, run::End},
-    executor::{REPOS_VAR, TOKEN_VAR},
-    process::Process,
-    storage::GcsStore,
+    Endpoints, credentials::Credentials, double::Google, process::Process, storage::GcsStore,
 };
 use sandcastle_local::{
     fake_github::{App, Repos, router_with_app},
@@ -63,6 +55,7 @@ use crate::{
     common::{APP_KEY, installation, router::send},
     stand::ROOT,
 };
+pub use executions::{Ended, Runs};
 use tofu::TofuDouble;
 
 pub const PROJECT: &str = "p";
@@ -89,23 +82,6 @@ services:
 limits: {ttl: 1h, stagings: 2}
 ";
 
-/// What an execution of the converge job does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Runs {
-    /// Runs `converge`, then ends as it did.
-    Converge,
-    /// Ends failed at once, as a crashed container.
-    Die,
-    /// Runs and never ends, doing nothing.
-    Idle,
-}
-
-/// An execution that ran `converge`: its name and what converge returned.
-pub struct Ended {
-    pub execution: String,
-    pub result: Result<ResultBlock, String>,
-}
-
 pub struct Stand {
     pub dir: tempfile::TempDir,
     pub google: Arc<Google>,
@@ -118,6 +94,8 @@ pub struct Stand {
     pub tofu: Arc<TofuDouble>,
     /// The instance settings of `serve` and `reconcile`.
     pub settings: Settings,
+    /// The points the executions stop at (armed by the test).
+    pub faults: Faults,
     runs: Mutex<Runs>,
     ended: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ended>>,
     tell: mpsc::UnboundedSender<Ended>,
@@ -179,6 +157,7 @@ pub fn world(
         tofu: Some(tofu),
         work: dir.join("work"),
         settings_path: "/secrets/settings/settings.yaml".into(),
+        faults: Faults::default(),
     }
 }
 
@@ -273,6 +252,7 @@ impl Stand {
             mint_down,
             clock: Arc::new(ManualClock::new(Duration::from_hours(500_000))),
             tofu,
+            faults: Faults::new(),
             runs: Mutex::new(Runs::Converge),
             ended: tokio::sync::Mutex::new(ended),
             tell,
@@ -280,7 +260,10 @@ impl Stand {
         ship(&stand.dir.path().join("world"));
         stand.approve_config(config);
         let weak = Arc::downgrade(&stand);
-        stand.google.run.on_run(move |ran| execution(&weak, ran));
+        stand
+            .google
+            .run
+            .on_run(move |ran| executions::execution(&weak, ran));
         stand
     }
 
@@ -308,26 +291,32 @@ impl Stand {
         *self.runs.lock().unwrap() = runs;
     }
 
+    /// The world of the executions, stopping at the points
+    /// [`Stand::faults`] arms.
     pub fn world(&self) -> World {
         let dir = self.dir.path().join("world");
-        world(
-            &self.base,
-            self.credentials(),
-            self.clock.clone(),
-            &dir,
-            self.tofu.clone(),
-        )
+        World {
+            faults: self.faults.clone(),
+            ..world(
+                &self.base,
+                self.credentials(),
+                self.clock.clone(),
+                &dir,
+                self.tofu.clone(),
+            )
+        }
     }
 
     /// A new process on the stand's settings.
-    pub fn start(&self) -> (Started, Arc<Process>) {
+    pub fn start(&self) -> Started {
         sandcastle::gcp::start(self.settings.clone(), &self.world()).unwrap()
     }
 
     /// `serve` as a new process, `demo-approver` its approver, its Ops
     /// stopping at the points `faults` arms.
-    pub fn serve(&self, faults: sandcastle_core::faults::Faults) -> Serve {
-        let (started, process) = self.start();
+    pub fn serve(&self, faults: Faults) -> Serve {
+        let started = self.start();
+        let process = started.process.clone().unwrap();
         let started = Started {
             ops: started.ops.with_faults(faults),
             ..started
@@ -373,47 +362,6 @@ impl Stand {
             .object("store", &format!("journal/{name}"))
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
-    }
-}
-
-/// What the stand's execution `ran` does (see [`Runs`]): called by the run
-/// double as the execution is created.
-fn execution(stand: &Weak<Stand>, ran: sandcastle_gcp::double::run::Ran) {
-    let Some(stand) = stand.upgrade() else { return };
-    let runs = *stand.runs.lock().unwrap();
-    match runs {
-        Runs::Idle => {}
-        Runs::Die => stand.google.run.end(&ran.name, End::Failed),
-        Runs::Converge => {
-            tokio::spawn(async move {
-                let arg = |name: &str| {
-                    let at = ran.args.iter().position(|a| a == name).unwrap();
-                    ran.args[at + 1].clone()
-                };
-                let (name, seq) = (arg("--name"), arg("--seq").parse().unwrap());
-                let execution = Execution {
-                    id: ran.name.clone(),
-                    token: ran.env.get(TOKEN_VAR).cloned(),
-                    repos: ran.env.get(REPOS_VAR).map_or_else(Vec::new, |r| {
-                        r.split_whitespace().map(str::to_owned).collect()
-                    }),
-                };
-                let settings = stand.execution_settings();
-                let world = stand.world();
-                let result = sandcastle::gcp::converge(settings, &world, execution, &name, seq);
-                let result = result.await.map_err(|e| format!("{e:#}"));
-                let end = if result.is_ok() {
-                    End::Succeeded
-                } else {
-                    End::Failed
-                };
-                stand.google.run.end(&ran.name, end);
-                let _ = stand.tell.send(Ended {
-                    execution: ran.name,
-                    result,
-                });
-            });
-        }
     }
 }
 

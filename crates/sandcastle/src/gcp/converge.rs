@@ -11,7 +11,6 @@ use std::sync::Arc;
 use sandcastle_core::{
     binaries::{self, Binaries},
     config::Settings,
-    faults::Faults,
     ops::Converge,
     staging::ResultBlock,
 };
@@ -88,7 +87,7 @@ pub async fn converge(
         execution: execution.id,
         executor: Arc::new(world.executor(&gcp, store.clone(), None)),
         state: Arc::new(world.state(&gcp)),
-        faults: Faults::default(),
+        faults: world.faults.clone(),
         settings: Arc::new(settings),
         store,
         github: Arc::new(github),

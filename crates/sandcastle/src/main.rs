@@ -55,7 +55,8 @@ enum Command {
     /// the App's id and key; the approvers from `SANDCASTLE_APPROVERS`, GitHub logins
     /// separated by commas or spaces); resume the commands
     /// received and not admitted at its start, and again with the expiry
-    /// check every `limits.expiry_interval`.
+    /// check every `limits.expiry_interval` (local adapter; on gcp the
+    /// scheduled `reconcile` does that, and `serve` runs no pass).
     Serve {
         /// The instance settings file; the config is the control
         /// repository's file they name (PRD §12).
@@ -72,10 +73,19 @@ enum Command {
     /// expired ones' destroy, sweep what has been unreferenced for more than
     /// twice `limits.ttl`. The executions it starts outlive it. As `serve`,
     /// it acts on GitHub as the App and does not start without its id and
-    /// key.
+    /// key. Its first line names the pass and its process.
     Reconcile {
         #[arg(long)]
         settings: PathBuf,
+    },
+    /// Run the removals a reconciler pass found owed, as an execution of the
+    /// converge job (gcp; started by a pass): print each, and exit.
+    Remove {
+        #[arg(long)]
+        settings: PathBuf,
+        /// The key it was launched with, as `converge`'s.
+        #[arg(long)]
+        launch: String,
     },
     /// Run one staging's execution: build, apply, migrate, probe (started by
     /// `serve`).
@@ -160,6 +170,10 @@ async fn main() -> anyhow::Result<()> {
         }
         Command::Serve { settings, listen } => (serve(&settings)?, listen),
         Command::Reconcile { settings } => return reconcile(&settings).await,
+        Command::Remove {
+            settings,
+            launch: _,
+        } => return remove(&settings).await,
         Command::Converge {
             settings,
             name,
@@ -190,26 +204,47 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// `serve`: the router over the instance `settings` names, with the
-/// background loop of its Ops started.
+/// background loop of its Ops started where it is the reconciler.
 fn serve(settings: &Path) -> anyhow::Result<axum::Router> {
     let approvers = match std::env::var(APPROVERS) {
         Err(std::env::VarError::NotPresent) => Vec::new(),
         v => approvers(&v.with_context(|| format!("reading {APPROVERS}"))?),
     };
-    let (ops, router) = sandcastle::serve::start(settings)?.router(approvers)?;
-    tokio::spawn(async move { ops.background().await });
-    Ok(router)
+    sandcastle::serve::serving(sandcastle::serve::start(settings)?, approvers)
 }
 
-/// `reconcile`: one pass, its lines printed.
+/// `reconcile`: one pass, its process first, its lines printed.
 async fn reconcile(settings: &Path) -> anyhow::Result<()> {
     let ops = sandcastle::serve::start(settings)?.reconciler()?;
+    println!("{}", sandcastle::serve::header(&ops));
     // A reclamation's lines are printed as they happen.
     let ops = ops.saying(Arc::new(|line| println!("{line}")));
     for line in sandcastle_server::reconcile(&ops).await {
         println!("{line}");
     }
     Ok(())
+}
+
+/// `remove`: the remover execution on gcp, each removal printed.
+async fn remove(settings: &Path) -> anyhow::Result<()> {
+    let settings = std::path::absolute(settings)?;
+    let world = World::google(&settings)?;
+    let lines = gcp::remove(gcp::read(&settings)?, &world, execution_id()?).await?;
+    if lines.is_empty() {
+        println!("nothing to remove");
+    }
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// The name Cloud Run gives this execution of a job.
+fn execution_id() -> anyhow::Result<String> {
+    std::env::var(EXECUTION)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .with_context(|| format!("{EXECUTION} is not set: this runs as a Cloud Run job execution"))
 }
 
 /// `converge`: the execution of the staging `name` at `seq`.
@@ -282,9 +317,7 @@ async fn converge(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
 async fn converge_gcp(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let execution = Execution {
-        id: var(EXECUTION).with_context(|| {
-            format!("{EXECUTION} is not set: converge on gcp runs as a Cloud Run job execution")
-        })?,
+        id: execution_id()?,
         token: var(TOKEN_VAR),
         repos: var(REPOS_VAR)
             .unwrap_or_default()

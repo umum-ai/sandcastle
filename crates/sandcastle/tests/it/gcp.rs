@@ -104,7 +104,7 @@ control: {{repo: demo/control, path: sandcastle.yaml}}
     let credentials = Arc::new(Credentials::fixed("ya29.serve", clock.clone()));
     let tofu = TofuDouble::new(google.clone(), "projects/p/locations/europe-west1", "sc");
     let world = gcp_world::world(&storage, credentials, clock, dir.path(), Arc::new(tofu));
-    let (started, _process) = sandcastle::gcp::start(settings, &world).unwrap();
+    let started = sandcastle::gcp::start(settings, &world).unwrap();
     let (ops, router) = started.router(vec!["demo-approver".into()]).unwrap();
 
     let health = Request::get("/v1/health").body(Body::empty()).unwrap();

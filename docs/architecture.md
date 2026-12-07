@@ -12,7 +12,7 @@ One repository, one Cargo workspace, one binary `sandcastle` (`serve`,
 
 | Part | Area it owns |
 |---|---|
-| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`, on the adapter of their `cloud.adapter`, `local` or [`gcp`](gcp.md) (`serve.rs` picks it; `gcp.rs` and `gcp/converge.rs` put the gcp adapter together), and acting on GitHub as the App with its id and key from the secret area, but `converge` on `gcp`, which reads with the token it was given: [the App](app.md#the-apps-credentials)), the fake GitHub of the stand and its App key (`app-key`), the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
+| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`, on the adapter of their `cloud.adapter`, `local` or [`gcp`](gcp.md) (`serve.rs` picks it; `gcp.rs`, `gcp/converge.rs`, `gcp/remove.rs` and `gcp/liveness.rs` put the gcp adapter together), and acting on GitHub as the App with its id and key from the secret area, but `converge` on `gcp`, which reads with the token it was given: [the App](app.md#the-apps-credentials)), the fake GitHub of the stand and its App key (`app-key`), the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
 | `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the replies to commands by comment and their publishing ([github](github.md)), the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output, GitHub's webhook and the commands by comment ([github](github.md)) |
 | `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, a branch by name (`branches/{name}`), a pull request's head (its SHA, branch and fork), the GitHub App authenticating as itself (its JWT, each repository's installation, the installation tokens renewed before they expire and minted anew on a 401: `installations`), the bot's issue comments and collaborator permissions (`Bot`, with the installation's token), the App's webhook delivery log and its redeliveries, and the fetcher of clients' metadata documents |
@@ -98,9 +98,11 @@ named like the PR's head branch (`GitHub::branch`, which finds branches
 only), else its default branch; an approver's `approve`, `approve-config` or
 `unlock` runs the core's operation once, after its record is written, and
 records its answer (`Privileged`; a record left without one by a crash is
-answered "may not have run", never run again); `serve`'s
-background loop, after each reconciler pass, admits a record left without
-its receipt and edits the reply as its seq moves on (`Ops::publish`).
+answered "may not have run", never run again); after each reconciler
+pass (`serve`'s background loop, or on `gcp` the scheduled `sandcastle
+reconcile`), the replies owed are published: a record left without its
+receipt is admitted and the reply edited as its seq moves on
+(`Ops::publish`).
 
 ## The skills of the MCP server
 
@@ -118,7 +120,9 @@ server: it lists no skills.
 ## The reconciler
 
 The reconciler is a pass of `serve`'s background loop and of `sandcastle
-reconcile` (one pass on demand). `serve` runs a pass at its start, then waits
+reconcile` (one pass on demand). On `gcp`, `serve` runs no loop: the
+reconcile job's pass, every 5 minutes, is the reconciler there
+([gcp](gcp.md#serve-and-the-scheduled-pass)). `serve` runs a pass at its start, then waits
 the current config's `limits.expiry_interval` (its default, 5m, while nothing
 is approved); a config's approval wakes a waiting loop, so the approved
 interval applies at once. A pass first reads the control repository's config
@@ -159,7 +163,8 @@ claim and before the mark): the launch never began and the same start is
 claimed again, uncounted. So a launcher crash may cost a seq one start, and
 no seq restarts without bound. Each start's `execution_started` event names who launched it
 (`serve`, `sandcastle reconcile`, the request that admitted its seq);
-`sandcastle reconcile` prints one line per thing its pass did (a config
+`sandcastle reconcile` prints first `pass of sandcastle reconcile <process
+id>` (the text an `expired` event's `by` carries), then one line per thing its pass did (a config
 made pending or withdrawn and each redelivery asked for among them), or that there was nothing to do. The [sweeper and the removals](removal.md), then the
 [reclamation](reclaim.md), are steps of every pass. After each pass of its
 loop, and so at its start, `serve` posts and edits the replies to commands

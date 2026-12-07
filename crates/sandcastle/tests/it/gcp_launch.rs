@@ -49,7 +49,7 @@ async fn create(router: &Router) -> JoinHandle<(u16, Value)> {
 
 /// One pass of another process, begun now: its lines.
 async fn pass(stand: &Stand) -> Vec<String> {
-    let (started, _process) = stand.start();
+    let started = stand.start();
     sandcastle_server::reconcile(&started.ops).await
 }
 

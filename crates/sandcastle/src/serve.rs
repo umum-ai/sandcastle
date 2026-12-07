@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use sandcastle_core::{config::Settings, ops::Ops};
+use sandcastle_gcp::process::Process;
 use sandcastle_github::{Bot, HttpDocuments, HttpGitHub};
 use sandcastle_local::secrets::{GITHUB_WEBHOOK_SECRET, LINK_PASSWORD, secret, signing_key};
 
@@ -24,6 +25,32 @@ pub struct Started {
     /// The secret area: the signing key, the webhook secret, the link
     /// password, the App's.
     pub secrets: PathBuf,
+    /// The process whose record makes its claims live (gcp); `None` on the
+    /// local adapter, whose processes the system tells.
+    pub process: Option<Arc<Process>>,
+}
+
+/// What `sandcastle reconcile` prints first: the pass and its process, the
+/// text the `by` of an `expired` event it logs carries.
+#[must_use]
+pub fn header(ops: &Ops) -> String {
+    format!("pass of sandcastle reconcile {}", ops.me)
+}
+
+/// `serve`'s router over `started`, the approvers `approvers`; its
+/// reconciler loop is started only where `serve` is the reconciler (the
+/// local adapter), not on gcp, where the scheduled pass is.
+///
+/// # Errors
+///
+/// As [`Started::router`].
+pub fn serving(started: Started, approvers: Vec<String>) -> anyhow::Result<axum::Router> {
+    let loops = started.process.is_none();
+    let (ops, router) = started.router(approvers)?;
+    if loops {
+        tokio::spawn(async move { ops.background().await });
+    }
+    Ok(router)
 }
 
 /// The instance of the settings file `path`, by its `cloud.adapter`.
@@ -57,6 +84,7 @@ pub fn start(path: &Path) -> anyhow::Result<Started> {
                 settings,
                 http,
                 secrets,
+                process: None,
             })
         }
         other => bail!(
@@ -83,7 +111,9 @@ impl Started {
     }
 
     /// `serve`'s router, the approvers `approvers`, and its Ops, whose
-    /// background loop `serve` runs beside it.
+    /// background loop `serve` runs beside it on the local adapter
+    /// ([`serving`]). With a process (gcp), every request first renews its
+    /// record ([`gcp::awake`]).
     ///
     /// # Errors
     ///
@@ -104,6 +134,12 @@ impl Started {
             link_password.as_deref(),
             webhook_secret.as_deref(),
         );
+        let router = match self.process {
+            Some(process) => {
+                router.layer(axum::middleware::from_fn_with_state(process, gcp::awake))
+            }
+            None => router,
+        };
         Ok((ops, router))
     }
 

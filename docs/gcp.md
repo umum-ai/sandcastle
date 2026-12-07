@@ -18,14 +18,17 @@ Cloud Build (`Builder`, `build.rs`), applies the stack with `tofu` on the
 state bucket (`StateBackend`, `state.rs`), and lists the labelled Cloud
 Run services outside the state (`Remnants`, `remnants.rs`). The images
 the builds push are listed, untagged and deleted on Artifact Registry
-(`Images`, `images.rs`, [below](#removing-an-image)).
+(`Images`, `images.rs`, [below](#removing-an-image)) by the remover, an
+execution a pass launches ([below](#the-remover)). `serve` runs no
+reconciler of its own: the reconcile job's pass, every 5 minutes, is the
+reconciler ([below](#serve-and-the-scheduled-pass)).
 
 Not built yet, each refusing by name (`sandcastle-gcp`'s `Missing`: "the
 `<provider>` of the gcp adapter is not built yet"): the `Registry`
 (Artifact Registry's assets: an `assets` build is refused naming the
 `Registry`, a reconciler pass's reclamation fails naming it) and `Jobs`
-(migrations). The scheduler's tick, recovery walked on Google Cloud and
-the contract tests come next ([roadmap](roadmap.md)).
+(migrations). Recovery walked on Google Cloud and the contract tests come
+next ([roadmap](roadmap.md)).
 
 ## Processes and executions
 
@@ -34,14 +37,26 @@ the contract tests come next ([roadmap](roadmap.md)).
 same revision is another identity. It is the `me` of their Ops, which
 holds launch, reply and sweep claims. A process lives while its record
 `processes/<32 hex>` of the Store, `{"expires": <seconds>}`, has not
-expired: written at its start, renewed every 30 s, lasting 90 s. A
-process whose CPU Cloud Run froze between requests renewed nothing
-meanwhile: before a request takes any claim it is renewed unless it was
-within the last 30 s (`Process::awake`). A renewal whose write conflicts
-(two renewals at once) reads the record again and writes again. Once a
-dead process's record expired, a successor takes its claims over through
-the core's paths, as on the local adapter; a process removes the records
-already expired when it starts.
+expired: written at its start, renewed every 30 s (`Process::keep`),
+lasting 90 s. A renewal whose write conflicts (two renewals at once)
+reads the record again and writes again. Once a dead process's record
+expired, a successor takes its claims over through the core's paths, as
+on the local adapter; a process removes the records already expired when
+it starts.
+
+`serve` has CPU only while a request is open: between requests `keep`
+renews nothing, and its record may have expired when the next request
+comes. So every request first renews the record, unless this process did
+within the last 30 s (`Process::awake`, the layer `gcp/liveness.rs` over
+the whole router), before its handler takes any claim; a renewal that
+fails answers 503 `{"code": "internal", …}` and runs nothing. While any
+request is open (an MCP stream among them, whose tool calls run beside
+the request), the CPU is there and `keep` renews as it does anywhere. A
+pass that runs meanwhile finds the record live and takes over none of
+the request's claims (its receipt, its launch, its reply): the request
+ends what it began. A request whose client went away mid-way leaves its
+claims to `serve` while it lives; the scheduled pass takes them over once
+its record expired (90 s with no request).
 
 An execution is a Cloud Run execution of the converge job, its id the
 execution's own name (`CLOUD_RUN_EXECUTION` in its container); no such name
@@ -59,7 +74,44 @@ task succeeded, failed or cancelled; one Cloud Run does not know is dead.
 The remover (the core's `Remover`) is an execution of the converge job
 too, launched the same way under its launch key: the args `remove
 --settings … --launch <key>`, no GitHub token minted and no environment
-given.
+given ([below](#the-remover)).
+
+## `serve` and the scheduled pass
+
+`serve` runs no background loop on `gcp` (`serve::serving` starts one
+only on the local adapter): the reconciler is `sandcastle reconcile`, the
+reconcile job the Scheduler runs every 5 minutes. A request still does
+its whole command before it answers, as on the local adapter: its receipt,
+its admission, the launch of its execution and, for a command with a
+basis or by comment, its first reply. What waits for the next pass:
+the control repository's config (a pending config shows up to 5 minutes
+after the control repository changed), the redelivery of failed webhook
+deliveries, the receipts left `received`, the recovery of a dead
+execution or launcher, the expiry and the `down` of a closed basis, the
+sweep and the reclamation, and the replies still owed and their later
+edits (a reply edited as its seq moves on is edited at the next pass).
+
+`sandcastle reconcile` prints first `pass of sandcastle reconcile <process
+id>`, the text the `by` of an `expired` event it logs carries, then its
+lines, and exits 0, also with nothing to do.
+
+## The remover
+
+The service identity, which runs `serve` and the reconcile job, may not
+remove images (they are the stagings' resources, decision 7). So a pass
+there only judges ([removal](removal.md)): when it finds a removal owed,
+it launches the remover, unless one runs or is being launched (the
+`remover` record of the Store), and says `removal is owed: launched the
+remover as execution <id>`. The remover is `sandcastle remove --settings
+<path> --launch <key>`, an execution of the converge job as the deployer:
+the whole sweep, removing, with no GitHub access (`gcp/remove.rs`): it
+reads `config/current` for the limits and writes `sweep/`, `builds/` and
+`bundles/`, untags and deletes images on Artifact Registry. It prints
+each removal (`removed image sha256:… (untagged …); …`, `untagged image
+… ; it stays, still tagged …`), or `nothing to remove`, and exits 0; its
+name is `CLOUD_RUN_EXECUTION`, as `converge`'s. A remover that dies
+mid-way leaves its marks: the next pass finds the removal owed again and,
+the execution dead, launches another, which ends it.
 
 ## The execution's GitHub token
 

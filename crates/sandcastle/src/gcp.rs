@@ -8,9 +8,11 @@
 //! and the state locks on the state bucket. Each is a process of its own
 //! identity ([`Process`]), kept alive by its record in the Store.
 //! `converge` ([`converge()`]) is one execution of the job: it reads GitHub
-//! only with the token it was given, never as the App.
-//! Images are on Artifact Registry; the `Registry` and `Jobs` are not built
-//! yet and refuse by name ([`Missing`]).
+//! only with the token it was given, never as the App; `remove`
+//! ([`remove()`]) is another, the remover a pass launches when a removal is
+//! owed (a pass here only judges: the service identity may not remove
+//! images). Images are on Artifact Registry; the `Registry` and `Jobs` are
+//! not built yet and refuse by name ([`Missing`]).
 
 use std::{
     path::{Path, PathBuf},
@@ -21,6 +23,7 @@ use anyhow::Context;
 use sandcastle_core::{
     clock::{Clock, SystemClock},
     config::{GcpCloud, Settings},
+    faults::Faults,
     ops::{Ops, Providers},
     process::Launcher,
     providers::{Fetch, Prober},
@@ -45,8 +48,12 @@ use sandcastle_local::{
 use crate::{local::app_github, serve::Started};
 
 mod converge;
+mod liveness;
+mod remove;
 
 pub use converge::{Execution, converge};
+pub use liveness::awake;
+pub use remove::remove;
 
 /// Everything outside the product that the gcp adapter reaches.
 pub struct World {
@@ -64,6 +71,8 @@ pub struct World {
     pub work: PathBuf,
     /// The `--settings` path of the converge job's container.
     pub settings_path: String,
+    /// Where `converge` and `remove` stop (fault injection, the tests').
+    pub faults: Faults,
 }
 
 impl World {
@@ -87,6 +96,7 @@ impl World {
             tofu: on_path("tofu"),
             work: std::env::temp_dir().join("sandcastle"),
             settings_path: settings.display().to_string(),
+            faults: Faults::default(),
         })
     }
 
@@ -175,8 +185,10 @@ impl World {
 pub fn load(path: &Path) -> anyhow::Result<Started> {
     let named = || format!("the instance settings {}", path.display());
     let settings = read(path).with_context(named)?;
-    let (started, process) = start(settings, &World::google(path)?).with_context(named)?;
-    tokio::spawn(async move { process.keep().await });
+    let started = start(settings, &World::google(path)?).with_context(named)?;
+    if let Some(process) = started.process.clone() {
+        tokio::spawn(async move { process.keep().await });
+    }
     Ok(started)
 }
 
@@ -192,25 +204,28 @@ pub fn read(path: &Path) -> anyhow::Result<Settings> {
 }
 
 /// `settings` on the `gcp` adapter in `world`, as a new process whose
-/// record is written: its Ops, and the process, which the caller keeps
-/// alive ([`Process::keep`]).
+/// record is written.
+///
+/// Its Ops launch the remover where a pass finds a removal owed; the
+/// caller keeps the process alive ([`Process::keep`]).
 ///
 /// # Errors
 ///
 /// When the settings have no `cloud.gcp`, its secrets lack the App's id or
 /// key (the error names which), or the process's record cannot be written.
-pub fn start(settings: Settings, world: &World) -> anyhow::Result<(Started, Arc<Process>)> {
+pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
     let gcp = settings.gcp()?.clone();
     let secrets = Path::new(&gcp.secrets).to_path_buf();
     let store = world.bucket(&gcp.store_bucket);
     let http = Arc::new(app_github(&settings, &secrets)?);
     let process = Arc::new(Process::begin(store.clone(), world.clock.clone())?);
+    let executor = Arc::new(world.executor(&gcp, store.clone(), Some(http.clone())));
     let ops = Ops::new(
         Providers {
             settings: Arc::new(settings),
-            store: store.clone(),
+            store,
             github: http.clone(),
-            executor: Arc::new(world.executor(&gcp, store, Some(http.clone()))),
+            executor: executor.clone(),
             images: Arc::new(world.images(&gcp)),
             builder: Arc::new(world.builder(&gcp)),
             registry: Arc::new(Missing),
@@ -220,11 +235,11 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<(Started, Arc<
         process.id().to_owned(),
     );
     let settings = ops.settings.clone();
-    let started = Started {
-        ops: ops.with_hooks(http.clone()),
+    Ok(Started {
+        ops: ops.with_hooks(http.clone()).with_remover(executor),
         settings,
         http,
         secrets,
-    };
-    Ok((started, process))
+        process: Some(process),
+    })
 }
