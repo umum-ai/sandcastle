@@ -10,8 +10,13 @@ const MODULE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bootstrap/gcp")
 
 /// Every top-level block of the module's `.tf` files.
 fn blocks() -> Vec<Block> {
+    blocks_of(MODULE)
+}
+
+/// Every top-level block of the `.tf` files of `dir`.
+pub(crate) fn blocks_of(dir: &str) -> Vec<Block> {
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(MODULE).unwrap() {
+    for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "tf") {
             let body = hcl::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -22,7 +27,7 @@ fn blocks() -> Vec<Block> {
 }
 
 /// The resources of a kind, by name.
-fn resources<'a>(blocks: &'a [Block], kind: &str) -> Vec<(&'a str, &'a Body)> {
+pub(crate) fn resources<'a>(blocks: &'a [Block], kind: &str) -> Vec<(&'a str, &'a Body)> {
     blocks
         .iter()
         .filter(|b| b.identifier.as_str() == "resource" && b.labels[0].as_str() == kind)
@@ -30,7 +35,7 @@ fn resources<'a>(blocks: &'a [Block], kind: &str) -> Vec<(&'a str, &'a Body)> {
         .collect()
 }
 
-fn resource<'a>(blocks: &'a [Block], kind: &str, name: &str) -> &'a Body {
+pub(crate) fn resource<'a>(blocks: &'a [Block], kind: &str, name: &str) -> &'a Body {
     resources(blocks, kind)
         .into_iter()
         .find(|(n, _)| *n == name)
@@ -39,7 +44,7 @@ fn resource<'a>(blocks: &'a [Block], kind: &str, name: &str) -> &'a Body {
 }
 
 /// The text of an attribute's expression (`var.image`, `0`, `"roles/x"`).
-fn attr(body: &Body, key: &str) -> String {
+pub(crate) fn attr(body: &Body, key: &str) -> String {
     body.attributes()
         .find(|a| a.key.as_str() == key)
         .unwrap_or_else(|| panic!("no attribute {key}"))
@@ -48,7 +53,7 @@ fn attr(body: &Body, key: &str) -> String {
 }
 
 /// The body of the first nested block of a path (`template`, `containers`).
-fn nested<'a>(body: &'a Body, path: &[&str]) -> &'a Body {
+pub(crate) fn nested<'a>(body: &'a Body, path: &[&str]) -> &'a Body {
     path.iter().fold(body, |b, ident| {
         &b.blocks()
             .find(|n| n.identifier.as_str() == *ident)

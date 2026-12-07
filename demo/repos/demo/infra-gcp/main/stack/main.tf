@@ -1,11 +1,13 @@
-# Google Cloud's example stack (PRD §9.1): the hello service on Cloud Run,
-# its image by digest (images.hello is the complete Artifact Registry
-# reference, <images_repository>/…@sha256:…), named and labelled by the
-# instance and the staging, public with the invoker check off (no allUsers
-# binding), running as the instance's runtime identity. The config's env
-# gives the instance (TF_VAR_instance: the stand's prefix, so the name starts
-# with it), the project and region, the runtime identity and labels of its
-# own (the stand's key label, by which gcp-down.sh finds what a staging left).
+# Google Cloud's example stack (PRD §9.1): the hello service on Cloud Run by
+# its local module ../modules/run, its image by digest (images.hello is the
+# complete Artifact Registry reference, <images_repository>/…@sha256:…),
+# named and labelled by the instance and the staging, public with the invoker
+# check off (no allUsers binding), running as the instance's runtime
+# identity; its URL is the module's, given by the sandcastle output. The
+# config's env gives the instance (TF_VAR_instance: the stand's prefix, so
+# the name starts with it), the project and region, the runtime identity and
+# labels of its own (the stand's key label, by which gcp-down.sh finds what a
+# staging left).
 terraform {
   required_providers {
     google = {
@@ -60,44 +62,26 @@ provider "google" {
   region  = var.region
 }
 
-# The prefix has a fixed length (sc- and 8 hex), so no two pairs of an
-# instance and a staging give one name.
-resource "google_cloud_run_v2_service" "hello" {
-  name                 = "${var.instance}-${var.name}-hello"
-  location             = var.region
-  deletion_protection  = false
-  invoker_iam_disabled = true
-  ingress              = "INGRESS_TRAFFIC_ALL"
-  labels               = merge(var.labels, { sandcastle = var.name, "sandcastle-instance" = var.instance })
-
-  template {
-    service_account = var.service_account
-
-    scaling {
-      max_instance_count = 1
-    }
-
-    containers {
-      image = var.images.hello
-
-      ports {
-        container_port = 8080
-      }
-
-      env {
-        name  = "SANDCASTLE_SHA"
-        value = var.refs.hello
-      }
-    }
-  }
+# The service is the local module ../modules/run, outside this directory:
+# the stack's component is this directory with that module (its local
+# closure), so a change to the module alone waits for approval again.
+module "hello" {
+  source          = "../modules/run"
+  name            = var.name
+  instance        = var.instance
+  region          = var.region
+  image           = var.images.hello
+  sha             = var.refs.hello
+  service_account = var.service_account
+  labels          = var.labels
 }
 
 output "sandcastle" {
   value = {
-    urls = { hello = google_cloud_run_v2_service.hello.uri }
+    urls = { hello = module.hello.uri }
     probes = [
       {
-        url      = "${google_cloud_run_v2_service.hello.uri}/"
+        url      = "${module.hello.uri}/"
         status   = [200]
         contains = var.refs.hello
         timeout  = "60s"
