@@ -6,11 +6,11 @@
 //! (`GcsTofu`), its lock records there (`GcsState`), its builds on Cloud
 //! Build, its remnants the labelled Cloud Run services.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use sandcastle_core::{
     binaries::{self, Binaries},
-    config::Settings,
+    config::{GcpCloud, Settings},
     ops::Converge,
     staging::ResultBlock,
 };
@@ -50,11 +50,6 @@ pub async fn converge(
     let github = HttpGitHub::new(&settings.github.url).with_token(execution.token, execution.repos);
     let missing = Arc::new(Missing);
     let work = &world.work;
-    let tofu = Tofu {
-        launcher: world.launcher.clone(),
-        state_dir: work.join("state"),
-        plugin_cache: work.join("plugins"),
-    };
     let converge = Converge {
         registry: missing.clone(),
         builder: Arc::new(world.builder(&gcp)),
@@ -66,21 +61,8 @@ pub async fn converge(
             &gcp.instance,
             world.credentials.clone(),
         )),
-        iac: Arc::new(GcsTofu {
-            tofu,
-            bucket: gcp.state_bucket.clone(),
-            objects: world.bucket(&gcp.state_bucket),
-            scratch: work.join("state"),
-        }),
-        binaries: Arc::new(Binaries {
-            dir: work.join("iac"),
-            source: settings.iac_releases.clone(),
-            terraform_source: settings.terraform_releases.clone(),
-            platform: binaries::platform(),
-            shipped: world.tofu.clone(),
-            fetch: world.fetch.clone(),
-            clock: world.clock.clone(),
-        }),
+        iac: Arc::new(runner(world, &gcp, work)),
+        binaries: Arc::new(binaries(world, &settings, work)),
         prober: world.prober.clone(),
         clock: world.clock.clone(),
         work: work.join("work"),
@@ -93,4 +75,33 @@ pub async fn converge(
         github: Arc::new(github),
     };
     converge.run(name, seq).await
+}
+
+/// The `IaC` runner on the state bucket of `gcp`, its scratch space under
+/// `work` (`state/`, `plugins/`).
+pub(super) fn runner(world: &World, gcp: &GcpCloud, work: &Path) -> GcsTofu {
+    GcsTofu {
+        tofu: Tofu {
+            launcher: world.launcher.clone(),
+            state_dir: work.join("state"),
+            plugin_cache: work.join("plugins"),
+        },
+        bucket: gcp.state_bucket.clone(),
+        objects: world.bucket(&gcp.state_bucket),
+        scratch: work.join("state"),
+        settings: world.settings_path.clone(),
+    }
+}
+
+/// The `IaC` binaries of `settings`, kept under `work` (`iac/`).
+pub(super) fn binaries(world: &World, settings: &Settings, work: &Path) -> Binaries {
+    Binaries {
+        dir: work.join("iac"),
+        source: settings.iac_releases.clone(),
+        terraform_source: settings.terraform_releases.clone(),
+        platform: binaries::platform(),
+        shipped: world.tofu.clone(),
+        fetch: world.fetch.clone(),
+        clock: world.clock.clone(),
+    }
 }

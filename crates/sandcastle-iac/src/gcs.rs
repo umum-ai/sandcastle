@@ -25,12 +25,20 @@
 //!   `<binary> -chdir=<dir> output -json -no-color`;
 //! - `destroy`: the same `init`, then `destroy` in place of `apply`, no
 //!   `output`;
+//! - `import` ([`GcsTofu::import`], what `sandcastle import` runs): the same
+//!   backend and `init`, then
+//!   `<binary> -chdir=<dir> import -input=false -no-color -lock=false <vars> <address> <id>`;
 //! - `state`: only when the state object exists, in `<scratch>/<name>` with
 //!   the same backend as `backend.tf.json`:
 //!   `<binary> -chdir=<scratch>/<name> init -input=false -no-color -lock=false`,
 //!   `<binary> -chdir=<scratch>/<name> state list -no-color`;
 //! - `outside` and `remove_state` run nothing: they read and delete the
-//!   state object through the Store of the state bucket;
+//!   state object through the Store of the state bucket. Each service
+//!   outside the state gets two commands, standing alone (no execution's
+//!   directory): its `import`,
+//!   `sandcastle import --settings <settings> --name <name> --bundle <digest> '<address>' <service>`,
+//!   and its `delete`,
+//!   `gcloud run services delete <id> --region <region> --project <project>`;
 //! - `version`: `<binary> version -json`.
 //!
 //! No command has `-state=`: the backend holds the state. Each has
@@ -66,6 +74,8 @@ pub struct GcsTofu {
     pub objects: Arc<dyn Store>,
     /// `<work>/state`: a directory per staging whose state is listed.
     pub scratch: PathBuf,
+    /// The instance settings' path, as the import commands name it.
+    pub settings: String,
 }
 
 /// The state object of the staging `name`.
@@ -98,9 +108,14 @@ impl GcsTofu {
             .transpose()
     }
 
-    /// The backend, `init`, then `verb` (apply or destroy) with the inputs;
-    /// returns the output of both.
-    async fn run(&self, request: &ApplyRequest, verb: &str) -> anyhow::Result<String> {
+    /// The backend, `init`, then `args` (`apply`, `destroy` or `import` and
+    /// its flags) with the inputs, then `tail`; returns the output of both.
+    async fn run(
+        &self,
+        request: &ApplyRequest,
+        args: &[&str],
+        tail: &[&str],
+    ) -> anyhow::Result<String> {
         let (iac, inputs) = (&request.iac, &request.inputs);
         self.backend(&request.dir, BACKEND_FILE, &inputs.name)?;
         std::fs::create_dir_all(self.tofu.cache(request))?;
@@ -110,19 +125,14 @@ impl GcsTofu {
         );
         let init = self.tofu.launcher.run(&init).await?;
         let init = init.check(&format!("{iac} init"))?.combined();
-        let args = [
-            verb,
-            "-auto-approve",
-            "-input=false",
-            "-no-color",
-            "-lock=false",
-        ];
-        let run = self.tofu.cmd(request, &args).args(vars(inputs));
+        let run = (self.tofu.cmd(request, args))
+            .args(vars(inputs))
+            .args(tail.iter().copied());
         let ran = self.tofu.launcher.run(&run).await?;
         let output = format!("{init}{}", ran.combined());
         if !ran.success() {
             return Err(ToolFailed {
-                message: format!("{iac} {verb} failed"),
+                message: format!("{iac} {} failed", args[0]),
                 output,
             }
             .into());
@@ -130,26 +140,76 @@ impl GcsTofu {
         Ok(output)
     }
 
-    /// The command that imports the service `name` at `<address>` as the
-    /// apply of `request` would run, in the local runner's shape: `init &&
-    /// import`, without the lock, Sandcastle's record being the only one.
-    fn import_command(&self, request: &ApplyRequest, name: &str) -> String {
-        let init = self
-            .tofu
-            .cmd(request, &["init", "-input=false", "-lock=false"]);
-        let import = self
-            .tofu
-            .cmd(request, &["import", "-input=false", "-lock=false"])
-            .args(vars(&request.inputs))
-            .args([ADDRESS, name]);
-        format!("{} && {}", line(&init), line(&import))
+    /// Imports the service `id` (its full resource name) at `address` into
+    /// the staging's state, as the apply of `request` would see it: its
+    /// backend, `init`, then `import` with its inputs and environment,
+    /// without the lock, Sandcastle's record being the only one; returns the
+    /// output of both.
+    ///
+    /// # Errors
+    ///
+    /// When the backend cannot be written or a command fails or cannot run.
+    pub async fn import(
+        &self,
+        request: &ApplyRequest,
+        address: &str,
+        id: &str,
+    ) -> anyhow::Result<String> {
+        let args = ["import", "-input=false", "-no-color", "-lock=false"];
+        self.run(request, &args, &[address, id]).await
     }
+
+    /// The command that imports the service `name` at `<address>` from the
+    /// bundle `request` runs, standing alone: `sandcastle import`, which
+    /// reads that bundle from the Store.
+    fn import_command(&self, request: &ApplyRequest, name: &str) -> String {
+        let import = Cmd::new("sandcastle").args([
+            "import",
+            "--settings",
+            &self.settings,
+            "--name",
+            &request.inputs.name,
+            "--bundle",
+            &request.bundle,
+            ADDRESS,
+            name,
+        ]);
+        line(&import)
+    }
+}
+
+/// The command that deletes the service `name`
+/// (`projects/<project>/locations/<region>/services/<id>`), when it has that
+/// shape.
+fn delete_command(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.split('/').collect();
+    let ["projects", project, "locations", region, "services", id] = parts[..] else {
+        return None;
+    };
+    let delete = Cmd::new("gcloud").args(["run", "services", "delete", id]);
+    Some(line(&delete.args([
+        "--region",
+        region,
+        "--project",
+        project,
+    ])))
+}
+
+/// `apply` or `destroy` and their flags.
+const fn changing(verb: &str) -> [&str; 5] {
+    [
+        verb,
+        "-auto-approve",
+        "-input=false",
+        "-no-color",
+        "-lock=false",
+    ]
 }
 
 #[async_trait]
 impl IacRunner for GcsTofu {
     async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
-        let output = self.run(request, "apply").await?;
+        let output = self.run(request, &changing("apply"), &[]).await?;
         // `output -json` prints sensitive values: read here, never kept.
         let read = self.tofu.cmd(request, &["output", "-json", "-no-color"]);
         let read = self.tofu.launcher.run(&read).await.and_then(|o| {
@@ -167,13 +227,12 @@ impl IacRunner for GcsTofu {
     }
 
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
-        self.run(request, "destroy").await
+        self.run(request, &changing("destroy"), &[]).await
     }
 
     /// Reads the state object (none: nothing is held), running nothing and
     /// taking no lock: a labelled service whose `uid` it does not hold is
-    /// outside. The import commands find the backend in the request's
-    /// directory.
+    /// outside, with its standalone import and delete commands.
     async fn outside(
         &self,
         request: &ApplyRequest,
@@ -192,12 +251,9 @@ impl IacRunner for GcsTofu {
                 name: s.name.clone(),
                 id: s.id.clone(),
                 import: self.import_command(request, &s.name),
+                delete: delete_command(&s.name),
             })
             .collect();
-        if !outside.is_empty() {
-            self.backend(&request.dir, BACKEND_FILE, name)?;
-            std::fs::create_dir_all(self.tofu.cache(request))?;
-        }
         Ok(outside)
     }
 

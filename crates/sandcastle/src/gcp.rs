@@ -11,7 +11,8 @@
 //! only with the token it was given, never as the App; `remove`
 //! ([`remove()`]) is another, the remover a pass launches when a removal is
 //! owed (a pass here only judges: the service identity may not remove
-//! images). Images are on Artifact Registry; the `Registry` and `Jobs` are
+//! images). [`import()`] is a human's: it imports a service outside a
+//! staging's state from the staging's recorded bundle. Images are on Artifact Registry; the `Registry` and `Jobs` are
 //! not built yet and refuse by name ([`Missing`]).
 
 use std::{
@@ -48,10 +49,12 @@ use sandcastle_local::{
 use crate::{local::app_github, serve::Started};
 
 mod converge;
+mod import;
 mod liveness;
 mod remove;
 
 pub use converge::{Execution, converge};
+pub use import::import;
 pub use liveness::awake;
 pub use remove::remove;
 

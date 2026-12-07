@@ -136,16 +136,22 @@ pub enum Cause {
     OutsideState,
 }
 
-/// A container outside a staging's `IaC` state.
+/// A container outside a staging's `IaC` state (on Google Cloud, a Cloud
+/// Run service).
 ///
 /// It has its name, its full container id, and the command that imports it
-/// into the staging's state when run on the instance's host in a POSIX shell
-/// with `<address>` replaced.
+/// into the staging's state when run in a POSIX shell with `<address>`
+/// replaced: on the instance's host (local), or wherever the instance
+/// settings and Google credentials are (gcp); and, where the adapter gives
+/// one, the command that deletes it instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Outside {
     pub name: String,
     pub id: String,
     pub import: String,
+    /// The alternative to the import: the command that deletes it (gcp).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete: Option<String>,
 }
 
 /// The placeholder of the resource address in an [`Outside::import`].
@@ -160,7 +166,7 @@ impl Attention {
             lock: None,
             resources,
             message: Some(format!(
-                "containers labelled with this staging are outside its IaC state: import each by running its `import` on the instance's host with {ADDRESS} replaced by the stack's resource address of that container, or remove it; then an approver sends an update (or a destroy)"
+                "containers labelled with this staging are outside its IaC state: import each by running its `import` with {ADDRESS} replaced by the stack's resource address of that container, or remove it (its `delete`, where given); then an approver sends an update (or a destroy)"
             )),
         }
     }

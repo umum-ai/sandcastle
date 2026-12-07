@@ -63,7 +63,7 @@ number of no PR `unresolved_ref`. `status` prints the ref as
 
 - `status`, `wait` and `list` print `attention` as REST answers it, of
   either cause: `lock`, or `outside_state` with its `resources` (`name`,
-  `id`, `import`) and `message`; `wait` ends at once on `needs_attention`.
+  `id`, `import`, on gcp also `delete`) and `message`; `wait` ends at once on `needs_attention`.
 - `unlock <name> <lock>` takes the lock id as the result block's
   `attention.lock.id` shows it, and works for approvers, `allow`
   or not. A refusal prints its code and message on standard error and exits

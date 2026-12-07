@@ -134,6 +134,7 @@ impl Run<'_> {
             dir: bundle.materialise(&self.work.join("stack"))?,
             inputs,
             env: bundle.env.clone(),
+            bundle: bundle.digest(),
         })
     }
 

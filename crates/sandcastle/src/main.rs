@@ -91,6 +91,26 @@ enum Command {
         #[arg(long)]
         launch: String,
     },
+    /// Import a Cloud Run service outside a staging's state at the address
+    /// given, from the staging's recorded bundle (gcp; the `import` a seq
+    /// needing attention names): the bundle, its binary and its backend
+    /// written under `./sandcastle-import`, then `init` and `import` with its
+    /// inputs and environment. Google's APIs and `tofu` use the credentials
+    /// of the environment (`GOOGLE_OAUTH_ACCESS_TOKEN`).
+    Import {
+        #[arg(long)]
+        settings: PathBuf,
+        /// The staging.
+        #[arg(long)]
+        name: String,
+        /// The digest of the bundle, as the command names it.
+        #[arg(long)]
+        bundle: String,
+        /// The stack's resource address of the service.
+        address: String,
+        /// The service's full resource name.
+        id: String,
+    },
     /// Run one staging's execution: build, apply, migrate, probe (started by
     /// `serve`).
     Converge {
@@ -188,6 +208,22 @@ async fn main() -> anyhow::Result<()> {
             settings,
             launch: _,
         } => return remove(&settings).await,
+        Command::Import {
+            settings,
+            name,
+            bundle,
+            address,
+            id,
+        } => {
+            let settings = std::path::absolute(settings)?;
+            let world = World::google(&settings)?;
+            let dir = std::env::current_dir()?.join("sandcastle-import");
+            let settings = gcp::read(&settings)?;
+            let output = gcp::import(settings, &world, &name, &bundle, &address, &id, &dir);
+            let output = output.await?;
+            print!("{output}");
+            return Ok(());
+        }
         Command::Converge {
             settings,
             name,

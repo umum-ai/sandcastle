@@ -201,10 +201,38 @@ other failure leaves the removal outstanding for a later pass. Not yet
 checked against Google (the contract tests): the 400's status for a
 tagged version, and whether the operation is ever not done at once.
 
+### Remnants
+
 The remnants are the Cloud Run services labelled `sandcastle=<name>` and
 `sandcastle-instance=<instance>` (all of the region's, read page by page:
 the API filters nothing); a state holds a service by its `uid`, and one it
-does not hold is outside it, ending the seq `needs_attention`.
+does not hold is outside it, ending the seq `needs_attention`
+(`outside_state`, nothing applied). Each such resource gives two commands
+that stand alone, needing no execution's directory (`GcsTofu::outside`):
+
+```
+sandcastle import --settings /secrets/settings/settings.yaml --name first --bundle 3f0c…e1 '<address>' projects/p/locations/europe-west1/services/sc-first-stray
+gcloud run services delete sc-first-stray --region europe-west1 --project p
+```
+
+`import` names the instance settings' path (the converge job's), the
+staging and the digest of the bundle the seq was applying; the human
+replaces `<address>` with the stack's resource address of the service and
+runs it in a directory of their own, with the instance settings at that
+path (or their own copy's path) and Google credentials that may read the
+Store and the state bucket (`GOOGLE_OAUTH_ACCESS_TOKEN`, which `tofu`'s
+`google` provider and `gcs` backend read too). `sandcastle import`
+(`gcp/import.rs`) reads the staging's journal and its recorded bundle from
+the Store, materialises the bundle (the stack and its modules as applied)
+under `./sandcastle-import/stack`, verifies the bundle's binary (the `tofu`
+on `PATH` of its checksum, else kept or downloaded under
+`./sandcastle-import/iac`), writes the `gcs` backend (the state bucket,
+prefix `<name>`) into the root module and runs `init`, then `import
+-input=false -no-color -lock=false` with the bundle's inputs (`-var name`,
+`images` by reference, `assets`, `refs`) and its environment (the config's
+`env`, `TF_VAR_*` included), then the address and the service's full name;
+it prints their output. `delete` deletes the service instead. Either way an
+approver's update or destroy then checks again.
 
 ## The Store's and the buckets' keys
 

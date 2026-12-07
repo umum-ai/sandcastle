@@ -122,8 +122,8 @@ impl Tofu {
     }
 }
 
-/// `cmd` as one line of a POSIX shell, run by `env` with its environment,
-/// every word quoted.
+/// `cmd` as one line of a POSIX shell, run by `env` with its environment
+/// (with none, as it is), every word quoted.
 #[must_use]
 pub fn line(cmd: &Cmd) -> String {
     // Operands of `env`, not shell assignments: a name the process
@@ -132,7 +132,8 @@ pub fn line(cmd: &Cmd) -> String {
     let env = cmd.env.iter().map(|(k, v)| format!("{k}={v}"));
     let program = std::iter::once(cmd.program.display().to_string());
     let words = env.chain(program).chain(cmd.args.iter().cloned());
-    let words = std::iter::once("env".to_owned()).chain(words.map(|w| quote(&w)));
+    let prefix = (!cmd.env.is_empty()).then(|| "env".to_owned());
+    let words = prefix.into_iter().chain(words.map(|w| quote(&w)));
     words.collect::<Vec<_>>().join(" ")
 }
 
@@ -248,6 +249,7 @@ impl IacRunner for Tofu {
                 name: c.name.clone(),
                 id: c.id.clone(),
                 import: self.import_command(request, &c.id),
+                delete: None,
             })
             .collect();
         if !outside.is_empty() {
