@@ -46,7 +46,9 @@ execution at a time (the holder of its lease in the journal, taken by the
 execution and released in its terminal write), which reads the journal
 between steps and converges the newest seq; older ones end superseded,
 and the admission of the newer seq marks the receipt of a pending older one
-`superseded`, its answer kept for retries.
+`superseded`, its answer kept for retries; a receipt not yet settled then
+(its admitter died after the journal write) is settled `superseded` by its
+recovery, which reads the journal's record of superseded seqs.
 A command issued before the newest one admitted for its name never
 becomes the newest: the journal's watermark (the newest second a command
 was admitted in, a comment's `created_at` or the receipt's time otherwise,

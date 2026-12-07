@@ -412,7 +412,8 @@ async fn a_command_whose_journal_write_landed_is_recognized_without_a_resolve() 
     h.serve_background();
     h.clock.until_sleeping(1).await;
     let receipt = h.receipt("r-1");
-    assert_eq!(receipt["state"], "admitted");
+    // seq 2 superseded seq 1 before its receipt was settled
+    assert_eq!(receipt["state"], "superseded");
     assert_eq!(
         receipt["answer"],
         json!({"handle": {"name": "demo", "seq": 1, "status": "converging"}})

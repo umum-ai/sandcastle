@@ -175,15 +175,18 @@ impl Ops {
             receipts::put(store, id, &receipt, generation)?;
         };
         let name = receipt.command.name.clone();
+        // the seq the journal admitted for `id`, and whether a newer seq
+        // superseded it while it waited (PRD §7.4)
         let evidence = if valid_name(&name) {
-            read(store, &name)?
-                .and_then(|(_, j)| j.receipts.into_iter().find(|(_, r)| r == id))
-                .map(|(seq, _)| seq)
+            read(store, &name)?.and_then(|(_, j)| {
+                let seq = j.receipts.iter().find(|(_, r)| *r == id).map(|(s, _)| *s)?;
+                Some((seq, j.superseded.contains(&seq)))
+            })
         } else {
             None
         };
         let (answer, first) = match evidence {
-            Some(seq) => {
+            Some((seq, _)) => {
                 let status = Status::Converging;
                 (
                     Answer::Handle {
@@ -201,6 +204,7 @@ impl Ops {
             },
         };
         receipt.state = match &answer {
+            Answer::Handle { .. } if matches!(evidence, Some((_, true))) => State::Superseded,
             Answer::Handle { .. } => State::Admitted,
             Answer::Refusal { code, .. } if code == SUPERSEDED => State::Superseded,
             Answer::Refusal { .. } => State::Rejected,
