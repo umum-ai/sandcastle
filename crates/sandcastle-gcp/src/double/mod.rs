@@ -30,12 +30,12 @@ use crate::credentials::TOKEN_PATH;
 /// How long the metadata server's tokens live, as `expires_in` says.
 pub const TOKEN_SECONDS: u64 = 3599;
 
+pub mod artifacts;
 pub mod build;
 pub mod run;
 pub mod services;
 mod storage;
 
-#[derive(Default)]
 pub struct Google {
     state: Mutex<Inner>,
     /// Cloud Run's jobs and their executions.
@@ -44,6 +44,21 @@ pub struct Google {
     pub services: services::Services,
     /// Cloud Build's builds.
     pub build: build::Builds,
+    /// Artifact Registry's images, where the builds push theirs.
+    pub artifacts: Arc<artifacts::Artifacts>,
+}
+
+impl Default for Google {
+    fn default() -> Self {
+        let artifacts = Arc::new(artifacts::Artifacts::default());
+        Self {
+            state: Mutex::default(),
+            run: run::Runs::default(),
+            services: services::Services::default(),
+            build: build::Builds::new(artifacts.clone()),
+            artifacts,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -115,6 +130,7 @@ impl Google {
             .merge(run::routes())
             .merge(services::routes())
             .merge(build::routes())
+            .merge(artifacts::routes())
             .with_state(self)
     }
 

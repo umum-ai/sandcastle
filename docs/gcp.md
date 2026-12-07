@@ -16,15 +16,16 @@ the converge job (`Executor`, `executor.rs`), which builds its image on
 Cloud Build (`Builder`, `build.rs`), applies the stack with `tofu` on the
 `gcs` backend (`sandcastle-iac`'s `gcs.rs`) under Sandcastle's lock on the
 state bucket (`StateBackend`, `state.rs`), and lists the labelled Cloud
-Run services outside the state (`Remnants`, `remnants.rs`).
+Run services outside the state (`Remnants`, `remnants.rs`). The images
+the builds push are listed, untagged and deleted on Artifact Registry
+(`Images`, `images.rs`, [below](#removing-an-image)).
 
 Not built yet, each refusing by name (`sandcastle-gcp`'s `Missing`: "the
-`<provider>` of the gcp adapter is not built yet"): `Images` and the
-`Registry` (Artifact Registry: an `assets` build is refused naming the
-`Registry`, a reconciler pass's sweep and reclamation fail naming theirs)
-and `Jobs` (migrations). The scheduler's tick, image removal, recovery
-walked on Google Cloud and the contract tests come next
-([roadmap](roadmap.md)).
+`<provider>` of the gcp adapter is not built yet"): the `Registry`
+(Artifact Registry's assets: an `assets` build is refused naming the
+`Registry`, a reconciler pass's reclamation fails naming it) and `Jobs`
+(migrations). The scheduler's tick, recovery walked on Google Cloud and
+the contract tests come next ([roadmap](roadmap.md)).
 
 ## Processes and executions
 
@@ -95,6 +96,25 @@ adapter. A hand-run `tofu`, locking on, takes only the native lock and is
 not refused by Sandcastle's record: run it with the staging's lock
 released.
 
+### Removing an image
+
+The stagings' images are the versions of the package `build` of the
+images repository; Sandcastle's tags on them are `<images_repository>/build:<attempt>`,
+and an image's id is its version, `sha256:<hex>` (`images.rs`, Artifact
+Registry's REST v1). A list reads every page of the package's tags and
+groups them by version; a version with no tag is not listed. An untag
+deletes the tag by its name, and refuses one outside
+`<images_repository>/build:`; a tag already gone is `false`. Deleting a
+tag leaves its version, so the sweep then deletes the version, never with
+`force` (which would take every tag on it): Artifact Registry refuses to
+delete a version a tag still names (400 `FAILED_PRECONDITION`), and a
+version kept so, by a tag that is not Sandcastle's, stays; that is done,
+not an error. A version already gone is done too. The delete is a
+long-running operation, read every second by the clock until done. Any
+other failure leaves the removal outstanding for a later pass. Not yet
+checked against Google (the contract tests): the 400's status for a
+tagged version, and whether the operation is ever not done at once.
+
 The remnants are the Cloud Run services labelled `sandcastle=<name>` and
 `sandcastle-instance=<instance>` (all of the region's, read page by page:
 the API filters nothing); a state holds a service by its `uid`, and one it
@@ -132,8 +152,9 @@ it needs a multi-threaded runtime (the binary's).
 
 The tests point the clients at in-process doubles by base URL
 (`double/`, feature `double`): the metadata server's token, Cloud
-Storage's objects, Cloud Run's job executions and services and Cloud
-Build's builds, scripted from the APIs' documentation, handing out
+Storage's objects, Cloud Run's job executions and services, Cloud
+Build's builds and Artifact Registry's tags and versions (which the build
+double pushes into), scripted from the APIs' documentation, handing out
 nonsequential generations and lists in pages. `sandcastle`'s acceptance
 tests run `serve` and `converge` on them, with a double of `tofu` on the
 `gcs` backend whose native lock is the storage double's object. No test

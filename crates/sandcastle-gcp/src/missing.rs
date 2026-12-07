@@ -1,5 +1,5 @@
-//! The providers of the `gcp` adapter not built yet (roadmap 47's next
-//! epics): `Images` and the `Registry` (Artifact Registry), and `Jobs`.
+//! The providers of the `gcp` adapter not built yet: the `Registry` of
+//! assets (Artifact Registry) and `Jobs` (migrations).
 //!
 //! Each call is refused with an error naming the provider, so that
 //! a staging operation on `gcp` ends naming what is not there, never hangs.
@@ -8,9 +8,7 @@ use std::path::Path;
 
 use anyhow::bail;
 use async_trait::async_trait;
-use sandcastle_core::providers::{
-    Collected, Image, Images, JobRun, Jobs, Recorder, Registry, Result, Scan,
-};
+use sandcastle_core::providers::{Collected, JobRun, Jobs, Recorder, Registry, Result, Scan};
 
 /// Refuses every call, naming its provider: `<provider> of the gcp adapter
 /// is not built yet`.
@@ -19,16 +17,6 @@ pub struct Missing;
 /// The refusal of `provider`.
 fn missing<T>(provider: &str) -> Result<T> {
     bail!("the {provider} of the gcp adapter is not built yet")
-}
-
-#[async_trait]
-impl Images for Missing {
-    async fn list(&self) -> Result<Vec<Image>> {
-        missing("Images (Artifact Registry)")
-    }
-    async fn untag(&self, _: &str) -> Result<bool> {
-        missing("Images (Artifact Registry)")
-    }
 }
 
 #[async_trait]

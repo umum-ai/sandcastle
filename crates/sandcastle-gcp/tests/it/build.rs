@@ -102,6 +102,12 @@ async fn a_build_is_created_as_designed_and_answers_its_digest_and_log() {
         s.google.build.pushed(),
         BTreeMap::from([(tag.clone(), digest.clone())])
     );
+    // pushed into Artifact Registry: the tag and its version
+    assert_eq!(s.google.artifacts.tags(), s.google.build.pushed());
+    assert_eq!(
+        s.google.artifacts.versions(),
+        [format!("{IMAGES}/build@{digest}")]
+    );
     assert!(digest.starts_with("sha256:"), "{digest}");
     assert_eq!(log, BuildLog::Link(s.log_url("a1")));
     let build = &s.google.build.builds()[0];

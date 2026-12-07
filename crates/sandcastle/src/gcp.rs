@@ -9,8 +9,8 @@
 //! identity ([`Process`]), kept alive by its record in the Store.
 //! `converge` ([`converge()`]) is one execution of the job: it reads GitHub
 //! only with the token it was given, never as the App.
-//! `Images`, the `Registry` and `Jobs` are not built yet and refuse by name
-//! ([`Missing`]).
+//! Images are on Artifact Registry; the `Registry` and `Jobs` are not built
+//! yet and refuse by name ([`Missing`]).
 
 use std::{
     path::{Path, PathBuf},
@@ -27,8 +27,15 @@ use sandcastle_core::{
     store::Store,
 };
 use sandcastle_gcp::{
-    Endpoints, build::CloudBuild, credentials::Credentials, executor::CloudRun, missing::Missing,
-    process::Process, state::GcsState, storage::GcsStore,
+    Endpoints,
+    build::CloudBuild,
+    credentials::Credentials,
+    executor::CloudRun,
+    images::{ArtifactImages, PACKAGE},
+    missing::Missing,
+    process::Process,
+    state::GcsState,
+    storage::GcsStore,
 };
 use sandcastle_local::{
     adapters::{HttpFetch, HttpProber, on_path},
@@ -132,6 +139,23 @@ impl World {
         }
     }
 
+    /// The images of `gcp`'s builds on Artifact Registry: the package
+    /// `build` of the images repository (its last segment).
+    #[must_use]
+    pub fn images(&self, gcp: &GcpCloud) -> ArtifactImages {
+        let repository = gcp.images_repository.rsplit('/').next().unwrap_or_default();
+        ArtifactImages {
+            base: self.apis.artifacts.clone(),
+            package: format!(
+                "projects/{}/locations/{}/repositories/{repository}/packages/{PACKAGE}",
+                gcp.project, gcp.region
+            ),
+            images: gcp.images_repository.clone(),
+            credentials: self.credentials.clone(),
+            clock: self.clock.clone(),
+        }
+    }
+
     /// The lock records on the state bucket of `gcp`.
     fn state(&self, gcp: &GcpCloud) -> GcsState {
         GcsState {
@@ -181,16 +205,15 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<(Started, Arc<
     let store = world.bucket(&gcp.store_bucket);
     let http = Arc::new(app_github(&settings, &secrets)?);
     let process = Arc::new(Process::begin(store.clone(), world.clock.clone())?);
-    let missing = Arc::new(Missing);
     let ops = Ops::new(
         Providers {
             settings: Arc::new(settings),
             store: store.clone(),
             github: http.clone(),
             executor: Arc::new(world.executor(&gcp, store, Some(http.clone()))),
-            images: missing.clone(),
+            images: Arc::new(world.images(&gcp)),
             builder: Arc::new(world.builder(&gcp)),
-            registry: missing,
+            registry: Arc::new(Missing),
             state: Arc::new(world.state(&gcp)),
             clock: world.clock.clone(),
         },

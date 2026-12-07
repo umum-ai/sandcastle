@@ -8,7 +8,8 @@
 //! its `source.storageSource` object is not in the storage double at the
 //! generation it names. A build is `QUEUED`, and `SUCCESS` at the next get
 //! unless the test holds it; a successful build pushes each of its `images`
-//! with a digest of its source's bytes and its steps' args.
+//! with a digest of its source's bytes and its steps' args, into the
+//! Artifact Registry double.
 
 use std::{
     collections::BTreeMap,
@@ -27,12 +28,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Google, Shared, error};
+use super::{Google, Shared, artifacts::Artifacts, error};
 
 /// The double's builds.
-#[derive(Default)]
 pub struct Builds {
     state: Mutex<Inner>,
+    /// Where a successful build pushes its images.
+    artifacts: Arc<Artifacts>,
 }
 
 #[derive(Default)]
@@ -46,8 +48,9 @@ struct Inner {
 }
 
 impl Inner {
-    /// Ends the build at `at` with `status`: a success pushes its images.
-    fn end(&mut self, at: usize, status: &str) {
+    /// Ends the build at `at` with `status`: a success pushes its images
+    /// into `artifacts`.
+    fn end(&mut self, at: usize, status: &str, artifacts: &Artifacts) {
         let (build, digest, _) = &mut self.builds[at];
         build["status"] = json!(status);
         if status != "SUCCESS" {
@@ -66,12 +69,20 @@ impl Inner {
             .map(|name| json!({"name": name, "digest": digest}));
         build["results"] = json!({"images": results.collect::<Vec<_>>()});
         for name in images {
+            artifacts.push(&name, digest);
             self.pushed.insert(name, digest.clone());
         }
     }
 }
 
 impl Builds {
+    pub(super) fn new(artifacts: Arc<Artifacts>) -> Self {
+        Self {
+            state: Mutex::default(),
+            artifacts,
+        }
+    }
+
     /// Every build created, as the API shows it, in the order they were
     /// created.
     ///
@@ -101,7 +112,7 @@ impl Builds {
     pub fn finish(&self, id: &str, status: &str) {
         let mut state = self.state.lock().unwrap();
         let at = state.builds.iter().position(|(b, _, _)| b["id"] == id);
-        state.end(at.expect("a build of that id"), status);
+        state.end(at.expect("a build of that id"), status, &self.artifacts);
     }
 
     /// The images pushed, by tag: their digests.
@@ -225,7 +236,7 @@ async fn read(
     };
     let (build, _, held) = &state.builds[at];
     if build["status"] == "QUEUED" && !held {
-        state.end(at, "SUCCESS");
+        state.end(at, "SUCCESS", &google.build.artifacts);
     }
     let build = state.builds[at].0.clone();
     drop(state);

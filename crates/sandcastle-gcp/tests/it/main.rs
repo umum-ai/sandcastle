@@ -4,6 +4,7 @@
 mod build;
 mod credentials;
 mod executor;
+mod images;
 mod process;
 mod remnants;
 mod state;
