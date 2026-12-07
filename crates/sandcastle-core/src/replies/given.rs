@@ -15,10 +15,10 @@ use super::{Reply, put, shown};
 impl Ops {
     /// Records `command` under a receipt and settles it ([`Ops::command`]),
     /// launching its execution: its request id and answer. With a basis,
-    /// the record of its comment ([`Reply::key`]) is written first, under
-    /// the reply's mark, and moved on once the command is settled
+    /// the record of its comment ([`Reply::key`]) is written first, claimed
+    /// by this process, and moved on once the command is settled
     /// ([`Ops::advance`]): posted as the bot on the basis, edited by
-    /// `serve`'s pass until it shows the seq's end. A refusal writes no
+    /// a pass until it shows the seq's end. A refusal writes no
     /// comment, and neither does a retry of a recorded request id (its
     /// record is there already). Nothing is written while no config is
     /// approved or the request id is malformed.
@@ -53,10 +53,12 @@ impl Ops {
             ended: false,
             shown: false,
             run: None,
+            holder: Some(self.me.clone()),
+            posting: None,
         };
         let key = reply.key();
-        let _mark = self.replying.mark(&key).await;
         let recorded = put(&*self.store, &reply, 0)?.is_some();
+        let _claim = recorded.then(|| self.claimed(&key));
         let (id, answer, _) = self.command(&sender, command, issued_at, true).await?;
         if recorded
             && self.comments.is_some()

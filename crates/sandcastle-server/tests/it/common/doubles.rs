@@ -82,6 +82,13 @@ impl FakeComments {
         *self.held.lock().unwrap() = Some(rx);
         tx
     }
+
+    /// GitHub makes the held post whose caller stopped waiting for its
+    /// answer: its comment shows now. Its id.
+    pub fn land(&self) -> u64 {
+        let (repo, number, body) = self.waiting.lock().unwrap().take().expect("a held post");
+        self.add(&repo, number, &body)
+    }
 }
 
 impl FakeDocuments {

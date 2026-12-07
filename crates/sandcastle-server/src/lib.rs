@@ -62,14 +62,18 @@ pub struct Account(pub String);
 /// `sandcastle reconcile`: one reconciler pass.
 ///
 /// In the caller's process and
-/// on its Ops, launching as `sandcastle reconcile`, then return the lines it
-/// prints: one per thing it did, or one saying there was nothing to do.
-/// What it starts outlives it.
+/// on its Ops, launching as `sandcastle reconcile`; then, with the bot's
+/// comments ([`Ops::with_comments`]), the replies owed are posted or edited
+/// as `serve`'s pass does ([`Ops::publish`]). Return the lines it prints:
+/// one per thing it did, or one saying there was nothing to do. What it
+/// starts outlives it.
 pub async fn reconcile(ops: &Ops) -> Vec<String> {
     let (mut done, said) = ops.reconcile("sandcastle reconcile").await;
+    // boxed: the pass and the publication in one future are too large
+    done.extend(Box::pin(ops.publish()).await);
     if done.is_empty() && said == 0 {
         done.push(
-            "nothing to do: no receipt to settle, no staging to recover or expire, nothing to sweep or reclaim"
+            "nothing to do: no receipt to settle, no staging to recover or expire, nothing to sweep or reclaim, no reply to write"
                 .into(),
         );
     }

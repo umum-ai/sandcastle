@@ -4,11 +4,11 @@
 //! It is written before its reply is first attempted and, for a `create` or
 //! `destroy`, before the command's receipt (`receipts/<the same id>`): a
 //! record whose receipt is missing (a crash between the two) is admitted by
-//! `serve`'s pass, and the same delivery again finds the record and admits
-//! nothing. It holds the reply's body and, once posted, the reply comment's
-//! id. A reply still owed, or whose body changed, is posted or edited by
-//! `serve`'s pass ([`Ops::publish`]), never by `sandcastle reconcile` or
-//! `converge`, which have no [`IssueComments`].
+//! a pass, and the same delivery again finds the record and admits nothing.
+//! It holds the reply's body and, once posted, the reply comment's id. A
+//! reply still owed, or whose body changed, is posted or edited by the pass
+//! of `serve` and of `sandcastle reconcile` ([`Ops::publish`]), never by
+//! `converge`, which has no [`IssueComments`].
 //!
 //! The reply of a `create` or `destroy` follows its seq: each pass computes
 //! its body again from the seq's block (`get`'s while the seq is the
@@ -16,13 +16,22 @@
 //! replaced it, or `superseded`) and edits the same comment when it changed,
 //! until it shows the seq's end; then it is never computed or edited again.
 //!
-//! Each reply is posted with a last line of its own, [`marker`]: a pass that
-//! finds a bot's comment ending with it in the issue records that comment
-//! instead of posting again (a post whose answer was lost, or a process gone
-//! between the post and its record), and an edit whose answer was lost is
-//! recognised on the recorded comment, which already shows the body. Within
-//! one process the reply's mark keeps the first attempt and the pass from
-//! both writing.
+//! One publisher at a time writes a reply: the one whose process the
+//! record's [`Reply::holder`] names. The first attempt writes the record
+//! claimed; a pass claims it by a conditional write, and only while no one
+//! holds it or its holder is dead (the `Executor` tells, as for a receipt's
+//! admitter): a live holder's claim is never taken, however old. The claim
+//! is released once the outcome is recorded.
+//!
+//! Each reply is posted with a last line of its own, [`marker`], and its
+//! POST is settled before another is made: the record notes when it began
+//! ([`Reply::posting`]). GitHub's refusal clears it, and a later attempt
+//! posts again; a lost answer (no answer within [`GITHUB_ANSWER`], or a
+//! holder dead meanwhile) leaves it: a later attempt reads the issue's
+//! comments and records a bot's comment ending with the marker as the reply,
+//! and posts again only once [`POST_GRACE`] has passed since the POST began
+//! and still none shows it. An edit whose answer was lost is recognised on
+//! the recorded comment, which already shows the body.
 
 use std::time::Duration;
 
@@ -42,6 +51,13 @@ pub const COMMENT: &str = "comment";
 
 /// How long a call to GitHub may go unanswered, on the injected clock.
 pub const GITHUB_ANSWER: Duration = Duration::from_secs(10);
+
+/// How long after a POST whose answer was lost no other is made, on the
+/// injected clock.
+///
+/// While the issue shows no comment with the reply's marker, nothing is
+/// posted: a comment GitHub made late, or listed late, is found by then.
+pub const POST_GRACE: Duration = Duration::from_secs(120);
 
 #[must_use]
 pub fn reply_key(id: &str) -> String {
@@ -84,6 +100,14 @@ pub struct Reply {
     pub ended: bool,
     /// The reply comment shows `body`.
     pub shown: bool,
+    /// The process ([`crate::ops::Ops::me`]) that alone writes the reply
+    /// now; none while no one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
+    /// When the POST of the reply comment began, on the injected clock,
+    /// while its outcome is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posting: Option<Duration>,
 }
 
 impl Reply {
@@ -207,6 +231,7 @@ struct Progress {
 }
 
 mod calls;
+mod claims;
 mod given;
 mod progress;
 mod publish;

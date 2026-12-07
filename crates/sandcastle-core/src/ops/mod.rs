@@ -102,11 +102,10 @@ pub struct Ops {
     approved: tokio::sync::Notify,
     admitting: Admitting,
     launching: Launching,
-    /// GitHub's issue comments as the bot: `serve`'s alone, which reads
-    /// permissions and writes replies with them ([`crate::replies`]).
+    /// GitHub.s issue comments as the bot: `serve` reads permissions and
+    /// writes replies with them, `sandcastle reconcile` writes the replies
+    /// owed ([`crate::replies`]).
     pub comments: Option<Arc<dyn IssueComments>>,
-    /// The replies being posted now in this process, by request id.
-    pub(crate) replying: Admitting,
 }
 
 /// The variable of `serve`'s environment that names the approvers: GitHub
@@ -173,7 +172,6 @@ impl Ops {
             admitting: Admitting::default(),
             launching: Launching::default(),
             comments: None,
-            replying: Admitting::default(),
         }
     }
 

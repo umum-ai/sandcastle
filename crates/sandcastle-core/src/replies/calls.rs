@@ -12,7 +12,7 @@ use super::GITHUB_ANSWER;
 
 impl Ops {
     /// The same, reading permissions and writing replies with `comments`
-    /// (`serve`'s, with the bot's token).
+    /// (`serve`'s and `sandcastle reconcile`'s, as the bot).
     #[must_use]
     pub fn with_comments(mut self, comments: Arc<dyn IssueComments>) -> Self {
         self.comments = Some(comments);

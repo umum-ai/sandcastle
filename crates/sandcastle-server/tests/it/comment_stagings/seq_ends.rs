@@ -53,7 +53,8 @@ async fn a_seqs_end_is_kept_for_its_reply_when_a_newer_seq_comes_before_the_pass
     *h.comments.refuse.lock().unwrap() = true;
     h.run("hello-1", 1).await;
     h.advance(expires - h.now().as_secs());
-    sandcastle_server::reconcile(&h.ops).await;
+    // the reconciler's pass alone, which publishes no reply
+    h.ops.reconcile("sandcastle reconcile").await;
     assert_eq!(h.seq("hello-1").await, 2);
     assert_eq!(journal(&h, "hello-1")["kept"]["1"]["status"], "ready");
     *h.comments.refuse.lock().unwrap() = false;

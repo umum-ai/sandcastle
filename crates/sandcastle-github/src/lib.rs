@@ -14,7 +14,7 @@ use std::path::{Component, Path};
 
 use anyhow::{Context, bail};
 use async_trait::async_trait;
-use sandcastle_core::providers::{IssueComment, IssueComments};
+use sandcastle_core::providers::{IssueComment, IssueComments, Refused};
 use serde_json::Value;
 
 pub use documents::HttpDocuments;
@@ -105,8 +105,9 @@ impl HttpGitHub {
     ///
     /// # Errors
     ///
-    /// When the request fails or GitHub refuses it. The errors name the URL
-    /// and the status, never the token.
+    /// When the request fails or GitHub refuses it ([`Refused`]: GitHub
+    /// answered an error status). The errors name the URL and the status,
+    /// never the token.
     pub async fn comment(
         &self,
         token: &str,
@@ -129,7 +130,7 @@ impl HttpGitHub {
             .with_context(|| format!("POST {url}"))?;
         let status = response.status();
         if !status.is_success() {
-            bail!("POST {url}: {status}");
+            return Err(Refused(format!("POST {url}: {status}")).into());
         }
         let value: Value = serde_json::from_slice(&response.bytes().await?)?;
         value["id"].as_u64().context("a comment without id")

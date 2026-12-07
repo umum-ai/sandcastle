@@ -1,18 +1,21 @@
-//! Recording, moving on and showing replies, and `serve`'s pass over them.
+//! Recording, moving on and showing replies, and the pass over them.
 
 use crate::{
     faults::fault,
     ops::{self, OpError, Ops},
+    providers::Refused,
     receipts::Command,
     store::{Store, StoreError},
 };
 
 use super::{
-    COMMENT, MAY_NOT_HAVE_RUN, Privileged, REPLIES, Reply, marker, put, read, same, shown, yaml,
+    COMMENT, MAY_NOT_HAVE_RUN, POST_GRACE, Privileged, REPLIES, Reply, marker, put, read, same,
+    shown, yaml,
 };
 
 impl Ops {
-    /// Records `reply` under its request id, then (a `create` or
+    /// Records `reply` under its request id, claimed by this process
+    /// ([`Reply::holder`]), then (a `create` or
     /// `destroy`) admits its command under the same id and computes its
     /// body, or (an `approve`, `approve-config` or `unlock`) runs it and
     /// records its answer, then posts it; `false` when a record of that id
@@ -23,12 +26,13 @@ impl Ops {
     /// # Errors
     ///
     /// An `OpError` when the Store fails.
-    pub async fn reply(&self, reply: Reply) -> Result<bool, OpError> {
+    pub async fn reply(&self, mut reply: Reply) -> Result<bool, OpError> {
         let id = reply.key();
-        let _mark = self.replying.mark(&id).await;
+        reply.holder = Some(self.me.clone());
         if put(&*self.store, &reply, 0)?.is_none() {
             return Ok(false);
         }
+        let _claim = self.claimed(&id);
         fault!(self.faults, "after-reply-record");
         if let Some(run) = reply.run.clone().filter(|_| !reply.ended) {
             let answer = self.privileged(&reply.actor, run).await;
@@ -45,7 +49,7 @@ impl Ops {
         Ok(true)
     }
 
-    /// Moves the reply to comment `id` on, under its mark: a `create` or
+    /// Moves the reply to comment `id` on, under its claim: a `create` or
     /// `destroy` not admitted yet is admitted, its body computed again from
     /// its seq ([`Ops::progress`]) and recorded when it changed; then a body
     /// the comment does not show yet is posted or edited ([`Ops::show`]).
@@ -90,23 +94,27 @@ impl Ops {
         if reply.shown {
             return Ok(None);
         }
-        self.show(generation, reply, look).await.map(Some)
+        self.show(generation, reply, look).await
     }
 
     /// Makes the reply comment show the body of `reply`, its record at
     /// `generation`: posts it when no comment is recorded, else edits the
     /// recorded one; then records the comment and that it shows the body.
-    /// With `look`, the issue's comments are read first: without a recorded
-    /// comment, one by this bot ending with the reply's marker is recorded
-    /// (another bot's never is); a recorded one that already shows the body
-    /// (an edit whose answer was lost) is not edited again, and one that is
-    /// not this bot's comment in the issue is not edited at all.
+    /// With `look`, or a POST whose outcome is unknown, the issue's comments
+    /// are read first: without a recorded comment, one by this bot ending
+    /// with the reply's marker is recorded (another bot's never is); a
+    /// recorded one that already shows the body (an edit whose answer was
+    /// lost) is not edited again, and one that is not this bot's comment in
+    /// the issue is not edited at all. A POST is recorded as begun before it
+    /// is sent; one whose answer was lost and whose comment the issue does
+    /// not show is made again only [`POST_GRACE`] after it began: until
+    /// then nothing is written (`None`).
     async fn show(
         &self,
         mut generation: u64,
         mut reply: Reply,
         look: bool,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<Option<String>> {
         let comments = self.issue_comments()?;
         let issue = reply.issue()?;
         let (repo, number) = (issue.repo.as_str(), issue.number);
@@ -114,7 +122,7 @@ impl Ops {
         let marker = marker(&id);
         let body = format!("{}\n\n{marker}", reply.body);
         let mut shows = None;
-        if look {
+        if look || reply.posting.is_some() {
             let what = format!("the comments of {}", reply.basis);
             let all = self.bounded(&what, comments.comments(repo, number)).await?;
             let ours = all.into_iter().find(|c| {
@@ -127,7 +135,7 @@ impl Ops {
                 (Some(c), Some(_)) => shows = Some(c.body),
                 // recorded before any edit, so that edits go to it alone
                 (Some(c), None) => {
-                    (reply.comment, shows) = (Some(c.id), Some(c.body));
+                    (reply.comment, shows, reply.posting) = (Some(c.id), Some(c.body), None);
                     generation = put(&*self.store, &reply, generation)?
                         .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
                 }
@@ -140,11 +148,26 @@ impl Ops {
         }
         let line = match reply.comment {
             None => {
+                let now = self.clock.now();
+                if reply.posting.is_some_and(|began| now < began + POST_GRACE) {
+                    return Ok(None);
+                }
+                reply.posting = Some(now);
+                generation = put(&*self.store, &reply, generation)?
+                    .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
                 let what = format!("a comment on {}", reply.basis);
-                let posted = self
-                    .bounded(&what, comments.post(repo, number, &body))
-                    .await?;
-                reply.comment = Some(posted);
+                let posted = self.bounded(&what, comments.post(repo, number, &body));
+                let posted = match posted.await {
+                    Ok(posted) => posted,
+                    // GitHub's refusal: nothing was posted, a later attempt posts
+                    Err(e) if e.downcast_ref::<Refused>().is_some() => {
+                        reply.posting = None;
+                        put(&*self.store, &reply, generation)?;
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
+                };
+                (reply.comment, reply.posting) = (Some(posted), None);
                 format!("reply to comment {id}: comment {posted}")
             }
             Some(c) if shows.as_deref().is_some_and(|s| same(s, &body)) => {
@@ -157,9 +180,8 @@ impl Ops {
             }
         };
         reply.shown = true;
-        // another write first: another process recorded it
         put(&*self.store, &reply, generation)?;
-        Ok(line)
+        Ok(Some(line))
     }
 
     /// Runs the privileged command `run` as `actor`, as REST and the CLI do:
@@ -172,8 +194,9 @@ impl Ops {
         }
     }
 
-    /// Moves on every reply that no one in this process is moving on, in
-    /// `serve`'s background work (at its start and on each tick): one line
+    /// Moves on every reply not shown at its end that this process can
+    /// claim ([`Reply::holder`]), in `serve`'s background work (at its start
+    /// and on each tick) and after `sandcastle reconcile`'s pass: one line
     /// per reply posted or edited. A reply that still cannot be written
     /// stays owed.
     pub async fn publish(&self) -> Vec<String> {
@@ -192,8 +215,20 @@ impl Ops {
         };
         for key in keys {
             let id = &key[REPLIES.len()..];
-            let Some(_mark) = self.replying.try_mark(id) else {
-                continue;
+            let owed =
+                read(&*self.store, id).map(|r| r.is_some_and(|(_, r)| !(r.ended && r.shown)));
+            let claim = match owed {
+                Ok(true) => self.claim(id).await,
+                Ok(false) => continue,
+                Err(e) => Err(e.into()),
+            };
+            let _claim = match claim {
+                Ok(Some(claim)) => claim,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("the reply to comment {id}: {e:#}");
+                    continue;
+                }
             };
             match self.advance(id, true).await {
                 Ok(line) => done.extend(line),

@@ -32,7 +32,7 @@ posted.
 A `create` or `destroy` writes its reply record first, then its receipt
 (the same id), and is admitted; then its body is computed and posted. A
 crash between the record and the receipt leaves a record without a
-receipt, which `serve`'s pass admits (the same delivery again finds the
+receipt, which the replies' pass admits (the same delivery again finds the
 record and admits nothing); a crash after the receipt leaves the command to
 the receipts' pass, and the reply's pass reads its answer. Either way the
 command is admitted once, under its comment's id.
@@ -43,7 +43,7 @@ wrote, so an execution that another pass launched meanwhile (the
 reconciler's, before the comment's admission had its answer) never passes
 it, and the execution the comment's own admission launches starts only once
 that first body is recorded. Then the reply is edited in place, the same comment and
-never a second one, by `serve`'s background pass as its seq moves on: each
+never a second one, by the replies' pass as its seq moves on: each
 pass computes its body again from the seq's block and edits the comment
 when it changed, with no deadline of its own. A state that passed between
 two passes may not be shown. While the seq waits it shows
@@ -68,9 +68,12 @@ next pass still shows its own seq's result.
 `github-bot-token`), as the bot account the settings name in `github.bot`
 (`<app-slug>[bot]`; the stand's is `sandcastle-stand[bot]`): with the token
 and without `github.bot`, `serve` does not start. A reply that could not be posted (GitHub refused it or
-did not answer within 10 s, or `serve` stopped) stays owed, and `serve`'s
-background work posts it with no new delivery: at `serve`'s start and after
-each reconciler pass of its loop (every `limits.expiry_interval`). Before
+did not answer within 10 s, or `serve` stopped) stays owed, and the
+replies' pass posts it with no new delivery: `serve`'s background work runs
+it at `serve`'s start and after each reconciler pass of its loop (every
+`limits.expiry_interval`), and `sandcastle reconcile` after its pass, when
+it is given the bot's credentials (without them it leaves replies alone;
+`converge` never writes one). Before
 posting an owed reply the pass lists the issue's (or PR's) comments: a comment by
 that bot account (by login; another bot's never counts) ending with the
 reply's marker line is recorded as the reply instead of
@@ -82,10 +85,27 @@ comment that already shows the body (an edit GitHub applied whose answer
 was lost) is recorded as shown, not edited again; a recorded comment that
 is not this bot's comment in the issue or PR is never edited. Only the bot's own
 recorded reply comment is ever edited, and the `edited` deliveries its
-edits cause are ignored like every edit. In one `serve`, the first attempt
-and the pass never write the same reply at once: each holds the reply's
-mark while it writes.
+edits cause are ignored like every edit.
 
-Only `serve` publishes: `sandcastle reconcile` and `converge` have no bot
-token and leave owed replies alone (a receipt of a comment left `received`
-is still settled by any pass). A record is never removed.
+One publisher writes a reply at a time: the record names its `holder`, the
+process writing it, by the identity a receipt names its admitter with. The
+first attempt (the delivery's, or a command's given with a basis) writes the
+record already claimed; a pass claims it by a write conditional on the
+record's generation before it moves it on. Each releases its claim once the
+outcome is recorded. A claim whose holder lives is left alone by every other
+publisher, however long it has been held: it is taken over only once its
+holder is dead, as the `Executor` tells (a holder it cannot tell dead counts
+as alive), never by time alone. So `serve` and `sandcastle reconcile` on
+one Store, or two tasks of one `serve`, never write the same reply at once.
+
+A POST is settled before another is made. The record notes when it began
+(`posting`, on the instance's clock) before it is sent. A comment id answered
+settles it as posted. GitHub's refusal (an error status, 4xx or 5xx)
+settles it as not posted: a later attempt posts again, at once. A lost
+answer (none within 10 s, or a holder dead during the POST) leaves it
+pending: every later attempt first lists the issue's (or PR's) comments and
+records the bot's comment ending with the reply's marker as the reply; while
+none shows it, it posts again only once the grace, 2 minutes on the
+instance's clock, has passed since the POST began. So a comment never gets
+a second reply within the grace, and a reply GitHub made, or listed, late
+within it is recorded, not doubled. A record is never removed.

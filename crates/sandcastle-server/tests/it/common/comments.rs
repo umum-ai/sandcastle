@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
 use async_trait::async_trait;
-use sandcastle_core::providers::{IssueComment, IssueComments};
+use sandcastle_core::providers::{IssueComment, IssueComments, Refused};
 use tokio::sync::{Notify, oneshot};
 
 /// The login of [`FakeComments`]' bot.
@@ -14,7 +14,8 @@ pub const BOT: &str = "sandcastle[bot]";
 /// them: a permission per repository and login (`none` for any other), the
 /// comments posted, oldest first, the edits asked, and the switches a test
 /// turns: every permission read fails, every post and edit is refused, an
-/// edit's answer is withheld, the next post waits for the test.
+/// edit's answer is withheld, the next post waits for the test (and may
+/// be made by GitHub once its caller gave up: [`FakeComments::land`]).
 #[derive(Default)]
 pub struct FakeComments {
     /// `"{repo} {login}"` → `admin`, `write`, `read` or `none`.
@@ -33,6 +34,8 @@ pub struct FakeComments {
     pub held: Mutex<Option<oneshot::Receiver<()>>>,
     /// Told when a held post waits.
     pub holding: Notify,
+    /// The held post's repository, issue and body while it waits.
+    pub waiting: Mutex<Option<(String, u64, String)>>,
 }
 
 impl FakeComments {
@@ -54,6 +57,20 @@ impl FakeComments {
             .collect();
         drop(posted);
         on
+    }
+
+    /// Adds the bot's comment `body` on `repo`'s issue `number`: its id.
+    pub fn add(&self, repo: &str, number: u64, body: &str) -> u64 {
+        let mut posted = self.posted.lock().unwrap();
+        let id = 9_000_000 + posted.len() as u64;
+        let comment = IssueComment {
+            id,
+            login: BOT.into(),
+            bot: true,
+            body: body.into(),
+        };
+        posted.push((repo.into(), number, comment));
+        id
     }
 }
 
@@ -83,23 +100,16 @@ impl IssueComments for FakeComments {
         *self.posts.lock().unwrap() += 1;
         let held = self.held.lock().unwrap().take();
         if let Some(held) = held {
+            *self.waiting.lock().unwrap() = Some((repo.into(), number, body.into()));
             self.holding.notify_one();
             let _ = held.await;
+            self.waiting.lock().unwrap().take();
         }
         if *self.refuse.lock().unwrap() {
-            anyhow::bail!("POST /repos/{repo}/issues/{number}/comments: 503 Service Unavailable");
+            let call = format!("POST /repos/{repo}/issues/{number}/comments");
+            return Err(Refused(format!("{call}: 503 Service Unavailable")).into());
         }
-        let mut posted = self.posted.lock().unwrap();
-        let id = 9_000_000 + posted.len() as u64;
-        let comment = IssueComment {
-            id,
-            login: BOT.into(),
-            bot: true,
-            body: body.into(),
-        };
-        posted.push((repo.into(), number, comment));
-        drop(posted);
-        Ok(id)
+        Ok(self.add(repo, number, body))
     }
 
     /// As GitHub's `PATCH /repos/{repo}/issues/comments/{id}`: only an

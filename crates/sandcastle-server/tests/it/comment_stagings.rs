@@ -353,11 +353,14 @@ async fn a_crash_between_the_reply_record_and_the_receipt_admits_once_and_a_rede
     assert_eq!(yaml(&posted)["seq"], 1);
     assert_eq!(h.executor.starts(), [("hello-1".into(), 1)]);
 
-    // the same delivery again: nothing admitted, nothing posted
+    // the same delivery again: nothing admitted, nothing posted; the pass
+    // claims the reply and releases it, nothing else
     let stored = h.store.dump();
     assert_eq!(comment(&h, 2001, 1, "sandcastle create").await, 204);
-    assert_eq!(publish(&h).await, [] as [String; 0]);
     assert_eq!(h.store.dump(), stored);
+    let recorded = record(&h, 2001);
+    assert_eq!(publish(&h).await, [] as [String; 0]);
+    assert_eq!(record(&h, 2001), recorded);
     assert_eq!(h.comments.on(REPO, 1).len(), 1);
     assert_eq!(h.executor.starts().len(), 1);
 }

@@ -151,6 +151,8 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
         staging,
         run,
         shown: false,
+        holder: None,
+        posting: None,
     };
     ops.reply(reply).await
 }

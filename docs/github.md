@@ -359,8 +359,9 @@ or not the delivery said the basis is a pull request. When both follow the
 same seq, each shows that seq's end: the journal keeps the end until both
 records hold it, and a record moved on only after the other took the end
 and the journal let it go shows the end the other holds. The record is written,
-under the reply's mark, before the receipt; a crash before its first post
-leaves it to `serve`'s pass, which posts it.
+claimed by its process, before the receipt; a crash before its first
+post leaves it to the replies' pass (`serve`'s or `sandcastle
+reconcile`'s), which posts it.
 
 ## Approvals and unlock by comment
 

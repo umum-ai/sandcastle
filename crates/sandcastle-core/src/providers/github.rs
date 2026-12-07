@@ -99,11 +99,18 @@ pub struct IssueComment {
     pub body: String,
 }
 
+/// A write GitHub answered with an error status (4xx, 5xx): it was not
+/// made, and may be asked again at once.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Refused(pub String);
+
 /// GitHub's issue comments and collaborator permissions, as the GitHub App's
 /// bot (its installation's token).
 ///
-/// It is what commands by comment read and write. Only `serve` has one. The
-/// core bounds each call on its clock.
+/// It is what commands by comment read and write: `serve`'s, and
+/// `sandcastle reconcile`'s to publish the replies owed. The core bounds
+/// each call on its clock.
 #[async_trait]
 pub trait IssueComments: Send + Sync {
     /// The bot's own login: the author of every comment [`Self::post`]
@@ -115,8 +122,9 @@ pub trait IssueComments: Send + Sync {
     /// Every comment of `repo`'s issue `number`, oldest first.
     async fn comments(&self, repo: &str, number: u64) -> Result<Vec<IssueComment>>;
     /// Posts `body` as a new comment on `repo`'s issue `number`, authored by
-    /// the bot; its id. An error may still have left the comment posted (no
-    /// answer came).
+    /// the bot; its id. A [`Refused`] error is GitHub's answer that it was
+    /// not posted; any other error may still have left it posted (no answer
+    /// came).
     async fn post(&self, repo: &str, number: u64, body: &str) -> Result<u64>;
     /// Replaces the body of `repo`'s issue comment `id` with `body`
     /// (`PATCH /repos/{repo}/issues/comments/{id}`); the core edits only the

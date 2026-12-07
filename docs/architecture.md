@@ -149,9 +149,11 @@ no seq restarts without bound. Each start's `execution_started` event names who 
 `sandcastle reconcile` prints one line per thing its pass did (a config
 made pending or withdrawn among them), or that there was nothing to do. The [sweeper and the removals](removal.md), then the
 [reclamation](reclaim.md), are steps of every pass. After each pass of its
-loop, and so at its start, `serve` alone posts the replies to commands by
-comment still owed ([the App](app.md#replies-and-how-they-are-published));
-`sandcastle reconcile` has no bot token and posts none.
+loop, and so at its start, `serve` posts and edits the replies to commands
+by comment still owed, and so does `sandcastle reconcile` after its one
+pass when it has the bot's credentials: each reply under a claim in its
+record that only a dead holder loses, each POST settled before another
+([the App](app.md#replies-and-how-they-are-published)).
 
 ## The config
 
