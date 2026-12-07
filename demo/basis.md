@@ -88,6 +88,9 @@ mcp create_staging '{"basis": "demo/hello#3", "request_id": "walk-m1"}'   # name
 mcp get_staging '{"name": "hello-3"}'             # basis: demo/hello#3, the composition of 1-5
 "$cli" wait hello-3 && until_shows 3 walk-m1 ready
 mcp list_stagings '{}'                            # each live staging with its basis
+mcp destroy_staging '{"name": "hello-3", "basis": "demo/hello#3", "request_id": "walk-m2"}'   # converging
+"$cli" wait hello-3 && until_shows 3 walk-m2 destroyed   # its own comment
+mcp create_staging '{"basis": "demo/hello#3", "request_id": "walk-m3"}' && "$cli" wait hello-3   # live again for 26
 
 # 23-25. an issue basis: the name from it, every service from its default branch
 "$cli" create --basis demo/hello#1 --request-id walk-i1 && "$cli" wait hello-1   # name: hello-1; ready

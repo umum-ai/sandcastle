@@ -78,3 +78,66 @@ async fn a_comment_of_that_id_on_the_same_command_leaves_the_rest_comment_its_se
     let journal: Value = serde_json::from_slice(&journal.value).unwrap();
     assert_eq!(journal["kept"], json!({}), "{journal:#}");
 }
+
+#[tokio::test]
+async fn a_comment_on_the_pr_with_the_same_command_follows_the_same_seq() {
+    let h = harness();
+    let create = json!({"basis": "demo/hello#3"});
+    let (status, handle) = rest(&h, "POST", "/stagings", Some("4242"), Some(create)).await;
+    assert_eq!(status, 200, "{handle}");
+
+    // the delivery says the basis is a pull request; the REST command did
+    // not: the same command still, under the same receipt
+    h.comments.permit(REPO, AGENT, "write");
+    let mut event = comment_event(4242, REPO, 3, "sandcastle create");
+    event["issue"]["pull_request"] = json!({"url": "http://github.test/repos/demo/hello/pulls/3"});
+    assert_eq!(deliver_to(h.router.clone(), &event).await, 202);
+    assert_eq!(h.run("hello-3", 1).await.status, Status::Ready);
+    h.ops.publish().await;
+
+    let ours = comment(&h, 3, "4242");
+    let all = h.comments.on(REPO, 3);
+    let reply = all.iter().find(|c| c.body.ends_with(&marker("4242")));
+    let reply = reply.unwrap();
+    assert_ne!(reply.id, ours.id);
+    for shown in [yaml(&ours), yaml(reply)] {
+        assert_eq!(
+            (&shown["name"], &shown["seq"], &shown["status"]),
+            (&json!("hello-3"), &json!(1), &json!("ready"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_comment_of_the_same_command_after_its_seqs_end_was_released_shows_that_end() {
+    let h = harness();
+    let create = json!({"basis": "demo/hello#1"});
+    let (status, handle) = rest(&h, "POST", "/stagings", Some("4242"), Some(create)).await;
+    assert_eq!(status, 200, "{handle}");
+    assert_eq!(h.run("hello-1", 1).await.status, Status::Ready);
+    // the REST comment shows seq 1's end and releases it: no reply of that
+    // comment id is recorded yet
+    h.ops.publish().await;
+    let rest_comment = comment(&h, 1, "4242");
+    assert_eq!(yaml(&rest_comment)["status"], "ready");
+    let update = json!({"name": "hello-1", "overrides": {"web": "main"}});
+    let (status, handle) = rest(&h, "POST", "/stagings", Some("u2"), Some(update)).await;
+    assert_eq!((status, &handle["seq"]), (200, &json!(2)));
+
+    h.comments.permit(REPO, AGENT, "write");
+    let event = comment_event(4242, REPO, 1, "sandcastle create");
+    assert_eq!(deliver_to(h.router.clone(), &event).await, 202);
+    h.ops.publish().await;
+
+    let ours = comment(&h, 1, "4242");
+    assert_eq!(ours, rest_comment);
+    let all = h.comments.on(REPO, 1);
+    let reply = all.iter().find(|c| c.body.ends_with(&marker("4242")));
+    let reply = reply.unwrap();
+    assert_ne!(reply.id, ours.id);
+    assert!(reply.body.starts_with("> sandcastle create\n\n"), "{}", reply.body);
+    assert_eq!(
+        (&yaml(reply)["seq"], &yaml(reply)["status"]),
+        (&json!(1), &json!("ready"))
+    );
+}

@@ -3,10 +3,11 @@
 use crate::{
     faults::fault,
     ops::{self, OpError, Ops},
+    receipts::Command,
     store::{Store, StoreError},
 };
 
-use super::{COMMENT, REPLIES, Reply, marker, put, read, same};
+use super::{COMMENT, REPLIES, Reply, marker, put, read, same, shown};
 
 impl Ops {
     /// Records `reply` under its request id, then (a `create` or
@@ -183,6 +184,28 @@ impl Ops {
 // command under that id) leaves the end kept in the journal; drop it there
 // if such collisions ever turn up outside tests.
 fn sibling_owes(store: &dyn Store, reply: &Reply) -> Result<bool, StoreError> {
+    Ok(sibling(store, reply)?.is_some_and(|r| !r.ended && r.staging.is_some()))
+}
+
+/// The end the other record of `reply`'s request id shows, without its
+/// quote, once it ended on `command`'s seq: the receipt's answer, shared.
+pub(super) fn sibling_end(
+    store: &dyn Store,
+    reply: &Reply,
+    command: &Command,
+) -> Result<Option<String>, StoreError> {
+    let Some(other) = sibling(store, reply)? else {
+        return Ok(None);
+    };
+    let ours = other.ended && other.staging.as_ref().is_some_and(|c| c.same(command));
+    let quote = format!("> {}\n\n", shown(&other.command));
+    Ok(ours
+        .then(|| other.body.strip_prefix(&quote).map(str::to_owned))
+        .flatten())
+}
+
+/// The other record of `reply`'s request id, if there is one.
+fn sibling(store: &dyn Store, reply: &Reply) -> Result<Option<Reply>, StoreError> {
     let other = Reply {
         surface: if reply.surface == COMMENT {
             "api".into()
@@ -191,5 +214,5 @@ fn sibling_owes(store: &dyn Store, reply: &Reply) -> Result<bool, StoreError> {
         },
         ..reply.clone()
     };
-    Ok(read(store, &other.key())?.is_some_and(|(_, r)| !r.ended && r.staging.is_some()))
+    Ok(read(store, &other.key())?.map(|(_, r)| r))
 }

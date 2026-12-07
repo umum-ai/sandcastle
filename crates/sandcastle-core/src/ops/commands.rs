@@ -115,7 +115,7 @@ impl Ops {
             // shortcut: another actor's retry with the same command gets the
             // answer too (PRD §6.1 leaves it open); refuse it once it is settled.
             let first = receipts::read(store, &id)?.map(|(_, r)| r.command);
-            if first.as_ref() != Some(&receipt.command) {
+            if !first.is_some_and(|c| c.same(&receipt.command)) {
                 return Err(err(
                     "request_id_reused",
                     format!("request id {id} was used for another command"),

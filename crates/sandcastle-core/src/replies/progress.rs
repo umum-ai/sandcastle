@@ -6,7 +6,7 @@ use crate::{
     staging::Status,
 };
 
-use super::{Progress, Reply, shown, yaml};
+use super::{Progress, Reply, publish::sibling_end, shown, yaml};
 
 impl Ops {
     /// Where the seq of the `create` or `destroy` `command` of `reply`
@@ -19,7 +19,8 @@ impl Ops {
     /// after it) once a newer seq superseded it while it waited; the block
     /// the journal kept for it once it ended and a newer seq came; else the
     /// staging's current block, the end once it is `ready`, `failed` or
-    /// `destroyed`.
+    /// `destroyed`; else the end the other record of its request id shows
+    /// for the same command ([`Reply::key`]).
     pub(super) async fn progress(
         &self,
         reply: &Reply,
@@ -29,7 +30,7 @@ impl Ops {
         let store = &*self.store;
         let (mut launch, mut first) = (None, None);
         let answer = match receipts::read(store, id)? {
-            Some((_, r)) if r.command != command => Answer::Refusal {
+            Some((_, r)) if !r.command.same(&command) => Answer::Refusal {
                 code: "request_id_reused".into(),
                 message: format!("request id {id} was used for another command"),
             },
@@ -47,7 +48,7 @@ impl Ops {
                     request_id: Some(id),
                     basis: Some(&reply.basis),
                 };
-                match self.command(&sender, command, false).await {
+                match self.command(&sender, command.clone(), false).await {
                     Ok((_, answer, admitted)) => {
                         if let Answer::Handle {
                             name,
@@ -99,11 +100,15 @@ impl Ops {
                 let end = !journal.result.status.waits();
                 (journal.result, end)
             }
+            // the other record of this request id took the end and released
+            // it before this one was moved on: its end is this one's too
             (None, None, None) => {
-                return Ok(ended(format!(
-                    "Staging {name} seq {seq} ended before seq {}, and its result was not kept.",
-                    journal.result.seq
-                )));
+                return Ok(ended(sibling_end(store, reply, &command)?.unwrap_or_else(|| {
+                    format!(
+                        "Staging {name} seq {seq} ended before seq {}, and its result was not kept.",
+                        journal.result.seq
+                    )
+                })));
             }
         };
         let block = block.under(&self.settings.public_url);

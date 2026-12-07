@@ -34,6 +34,18 @@ pub struct Command {
     pub pull: bool,
 }
 
+impl Command {
+    /// The same command (PRD §6.1): the operation, the name, the overrides
+    /// and the basis. `pull` is how a delivery described the basis, not what
+    /// the command asks: a comment on a PR and a REST command naming that
+    /// PR under one request id are one command.
+    #[must_use]
+    pub fn same(&self, other: &Self) -> bool {
+        (self.op, &self.name, &self.overrides, &self.basis)
+            == (other.op, &other.name, &other.overrides, &other.basis)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {

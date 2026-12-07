@@ -263,9 +263,12 @@ Its record is `replies/request-<request id>` and its marker line
 `replies/<comment id>`: a numeric request id equal to a comment's id names
 another record and another comment, while the receipts stay one namespace
 (the comment's command, under the same id, is then answered as that
-receipt says: its replay, or `request_id_reused`). When both follow the
+receipt says: its replay, or `request_id_reused`). The same command is
+the operation, the name, the overrides and the basis (PRD §6.1), whether
+or not the delivery said the basis is a pull request. When both follow the
 same seq, each shows that seq's end: the journal keeps the end until both
-records hold it. The record is written,
+records hold it, and a record moved on only after the other took the end
+and the journal let it go shows the end the other holds. The record is written,
 under the reply's mark, before the receipt; a crash before its first post
 leaves it to `serve`'s pass, which posts it.
 
