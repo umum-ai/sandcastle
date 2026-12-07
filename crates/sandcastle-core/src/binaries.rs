@@ -93,12 +93,14 @@ impl Binaries {
     /// The binary the config's `iac` names, for a new apply: the shipped
     /// `tofu` when there is no `iac` or it names `tofu` at the version the
     /// shipped one reports (never for `terraform`) (asking it is the only command run before the
-    /// binary is verified); else a kept one; else downloaded.
+    /// binary is verified); else a kept one; else downloaded. A shipped
+    /// `tofu` whose `version` fails is one that does not report the named
+    /// version.
     ///
     /// # Errors
     ///
-    /// When a binary must be kept or downloaded and that fails, or the binary
-    /// reports a version that cannot be read.
+    /// When a binary must be kept or downloaded and that fails, or, with no
+    /// version named, the shipped `tofu`'s `version` fails.
     pub async fn configured(
         &self,
         iac: Option<&Iac>,
@@ -110,11 +112,16 @@ impl Binaries {
         supported(binary)?;
         if let Some(shipped) = self.shipped.as_ref().filter(|_| binary == "tofu") {
             let at = shipped.display().to_string();
-            let reported = runner
-                .version(&at)
-                .await
-                .with_context(|| format!("asking the shipped tofu {at} its version"))?;
-            if version.is_none_or(|v| v == reported) {
+            // one whose `version` fails does not report the named version: that
+            // one is kept or downloaded; with none named, no binary is left
+            let reported = match runner.version(&at).await {
+                Ok(reported) => Some(reported),
+                Err(e) if version.is_none() => {
+                    return Err(e.context(format!("asking the shipped tofu {at} its version")));
+                }
+                Err(_) => None,
+            };
+            if let Some(reported) = reported.filter(|r| version.is_none_or(|v| v == r)) {
                 return Ok(Resolved {
                     iac: IacBinary {
                         binary: binary.into(),

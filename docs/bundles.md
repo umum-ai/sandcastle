@@ -95,7 +95,9 @@ the executable that runs.
 - **The shipped binary**: the `tofu` the instance finds on its `PATH` (on the
   stand, `mise.toml`'s 1.13.11). A create runs it when the config has no `iac`,
   or names `tofu` at the version it reports; asking it its version is the
-  only command run before the requested binary is verified. Nothing is
+  only command run before the requested binary is verified. One whose
+  `version` fails reports no version: a named one is kept or downloaded, and
+  with none named that failure is the error. Nothing is
   downloaded and no event is logged. It stands in only for `tofu`: a config
   naming `terraform`, at whatever version, never runs it nor asks it anything.
 - **A kept binary**: any other version, and any Terraform release, kept in the

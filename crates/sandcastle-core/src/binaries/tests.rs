@@ -387,3 +387,64 @@ async fn executions_keeping_one_version_at_once_run_verified_bytes_and_keep_one(
     assert_eq!(a.1, b.1);
     assert_eq!(files(data.path()), vec![a.1]);
 }
+
+/// A shipped `tofu` that cannot say its version (a shim that knows none
+/// outside its project): every command but `version` is unreachable.
+struct Mute;
+
+#[async_trait]
+impl IacRunner for Mute {
+    async fn apply(&self, _: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
+        unreachable!()
+    }
+    async fn destroy(&self, _: &ApplyRequest) -> anyhow::Result<String> {
+        unreachable!()
+    }
+    async fn state(&self, _: &str, _: &str, _: &str) -> anyhow::Result<Vec<String>> {
+        unreachable!()
+    }
+    async fn outside(
+        &self,
+        _: &ApplyRequest,
+        _: &[crate::providers::Labelled],
+    ) -> anyhow::Result<Vec<crate::staging::Outside>> {
+        unreachable!()
+    }
+    async fn version(&self, _: &str) -> anyhow::Result<String> {
+        bail!("version failed")
+    }
+    async fn remove_state(&self, _: &str) -> anyhow::Result<()> {
+        unreachable!()
+    }
+}
+
+/// A shipped `tofu` whose `version` fails stands aside for a named
+/// version, which is downloaded; with none named its failure is the error.
+#[tokio::test]
+async fn a_shipped_tofu_that_cannot_say_its_version_gives_way_to_the_named_one() {
+    let data = tempfile::tempdir().unwrap();
+    let shipped = data.path().join("tofu");
+    std::fs::write(&shipped, b"#!/bin/sh\nexit 1\n").unwrap();
+    let binaries = Binaries {
+        shipped: Some(shipped.clone()),
+        ..binaries(data.path(), Arc::new(release(EXE, None)))
+    };
+    let got = binaries
+        .configured(Some(&tofu("1.12.0")), &Mute)
+        .await
+        .unwrap();
+    assert!(matches!(got.got, Got::Downloaded { .. }));
+    assert_eq!(
+        got.path,
+        data.path().join("iac/tofu/1.12.0").join(sha256(EXE))
+    );
+    let err = binaries.configured(None, &Mute).await.unwrap_err();
+    let said = format!("{err:#}");
+    assert!(
+        said.contains(&format!(
+            "asking the shipped tofu {} its version",
+            shipped.display()
+        )) && said.contains("version failed"),
+        "{said}"
+    );
+}

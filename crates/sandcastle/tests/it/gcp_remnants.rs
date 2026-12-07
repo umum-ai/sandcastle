@@ -7,18 +7,25 @@
 //! inputs and environment (none of it in the caller's environment); an
 //! approver's update then goes on.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
+use async_trait::async_trait;
+use sandcastle::gcp::World;
 use sandcastle_core::{
+    binaries::{platform, sha256, urls, zip},
     bundles::Bundle,
     faults::Faults,
+    process::{Cmd, Launcher, Output},
+    providers::Fetch,
     staging::{ADDRESS, Cause, Outside, Status},
 };
 use sandcastle_iac::gcs::BACKEND_FILE;
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
-    AGENT, APPROVER, CONFIG, IMAGES, STATE, Serve, Stand, exchange, rest, walk::ready,
+    AGENT, APPROVER, CONFIG, IMAGES, STATE, Serve, Stand, exchange, rest,
+    tofu::{TofuDouble, VERSION},
+    walk::ready,
 };
 
 const NAME: &str = "first";
@@ -78,9 +85,9 @@ async fn meets_it(stand: &Stand, serve: &Serve) -> (String, Outside, String) {
 
 /// What the import ran in `clean` from the bundle `digest`, after the
 /// first `ran` commands: the bundle's tree with the backend in its root
-/// module, then `init` and `import` with the bundle's inputs and
-/// environment.
-fn the_import_ran(stand: &Stand, clean: &Path, digest: &str, ran: usize) {
+/// module, the shipped tofu asked its version, then `init` and `import`
+/// by `program` with the bundle's inputs and environment.
+fn the_import_ran(stand: &Stand, clean: &Path, digest: &str, ran: usize, program: &Path) {
     let key = format!("bundles/{NAME}-1/{digest}");
     let bundle: Bundle =
         serde_json::from_slice(&stand.google.object("store", &key).unwrap().1).unwrap();
@@ -98,11 +105,11 @@ fn the_import_ran(stand: &Stand, clean: &Path, digest: &str, ran: usize) {
     );
 
     let commands = stand.tofu.commands.lock().unwrap()[ran..].to_vec();
-    // the shipped tofu asked its version (the bundle's, built for this host)
     let [version, init, import] = commands.as_slice() else {
         panic!("{commands:#?}")
     };
     assert_eq!(version.args, ["version", "-json"]);
+    assert_eq!(version.program, stand.dir.path().join("world/tofu"));
     let chdir = format!("-chdir={}", root.display());
     assert_eq!(
         init.args,
@@ -128,7 +135,7 @@ fn the_import_ran(stand: &Stand, clean: &Path, digest: &str, ran: usize) {
     ];
     assert_eq!(import.args, expected);
     for cmd in [init, import] {
-        assert_eq!(cmd.program, stand.dir.path().join("world/tofu"));
+        assert_eq!(cmd.program, program);
         assert_eq!(cmd.env["TF_VAR_project"], "p");
         assert_eq!(cmd.env["TF_VAR_region"], "europe-west1");
         assert_eq!(cmd.env["TF_IN_AUTOMATION"], "1");
@@ -178,7 +185,9 @@ async fn a_service_outside_the_state_is_imported_from_the_recorded_bundle_in_a_c
     .await
     .unwrap();
     assert!(output.contains("Import successful!"), "{output}");
-    the_import_ran(&stand, clean.path(), &digest, ran);
+    // the shipped tofu reports the bundle's version: it runs
+    let shipped = stand.dir.path().join("world/tofu");
+    the_import_ran(&stand, clean.path(), &digest, ran, &shipped);
     let state = stand.google.object(STATE, "first/default.tfstate").unwrap();
     assert!(String::from_utf8(state.1).unwrap().contains(&uid));
 
@@ -189,4 +198,77 @@ async fn a_service_outside_the_state_is_imported_from_the_recorded_bundle_in_a_c
     assert_eq!(status, 200, "{handle}");
     let result = stand.finished().await.result.unwrap();
     assert_eq!(result.status, Status::Ready, "{result:?}");
+}
+
+/// The stand's `tofu`, but the shipped one fails `version` (a shim that
+/// knows no version outside its project).
+struct Mute(Arc<TofuDouble>, std::path::PathBuf);
+
+#[async_trait]
+impl Launcher for Mute {
+    async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
+        let output = self.0.run(cmd).await?;
+        if cmd.program == self.1 && cmd.args.first().is_some_and(|a| a == "version") {
+            anyhow::bail!("version failed");
+        }
+        Ok(output)
+    }
+    async fn spawn(&self, cmd: &Cmd, log: &Path) -> anyhow::Result<String> {
+        self.0.spawn(cmd, log).await
+    }
+}
+
+/// `OpenTofu`'s release of [`VERSION`] for this host at `source`.
+struct Release(BTreeMap<String, Vec<u8>>);
+
+#[async_trait]
+impl Fetch for Release {
+    async fn get(&self, url: &str) -> anyhow::Result<Vec<u8>> {
+        self.0
+            .get(url)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("404 {url}"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_import_takes_the_bundles_version_when_the_tofu_on_path_cannot_say_its_own() {
+    let stand = Stand::new(&config()).await;
+    let serve = stand.serve(Faults::default());
+    let (uid, outside, digest) = meets_it(&stand, &serve).await;
+    std::fs::remove_dir_all(stand.dir.path().join("world/work")).unwrap();
+    let settings = stand.execution_settings();
+    let exe = format!("#!/bin/sh\necho tofu {VERSION}\n").into_bytes();
+    let archive = zip(&[("LICENSE", b"MPL"), ("tofu", &exe)]);
+    let (url, sums, file) = urls("tofu", &settings.iac_releases, VERSION, &platform());
+    let sums_text = format!("{}  {file}\n", sha256(&archive)).into_bytes();
+    let shipped = stand.dir.path().join("world/tofu");
+    let world = World {
+        launcher: Arc::new(Mute(stand.tofu.clone(), shipped)),
+        fetch: Arc::new(Release(BTreeMap::from([(url, archive), (sums, sums_text)]))),
+        ..stand.world()
+    };
+    let words = words(&outside.import.replace(ADDRESS, AT));
+    let clean = tempfile::tempdir().unwrap();
+    let ran = stand.tofu.commands.lock().unwrap().len();
+    let output = sandcastle::gcp::import(
+        settings,
+        &world,
+        flag(&words, "name"),
+        flag(&words, "bundle"),
+        AT,
+        STRAY,
+        clean.path(),
+    )
+    .await
+    .unwrap();
+    assert!(output.contains("Import successful!"), "{output}");
+    let downloaded = clean
+        .path()
+        .join("iac/tofu")
+        .join(VERSION)
+        .join(sha256(&exe));
+    the_import_ran(&stand, clean.path(), &digest, ran, &downloaded);
+    let state = stand.google.object(STATE, "first/default.tfstate").unwrap();
+    assert!(String::from_utf8(state.1).unwrap().contains(&uid));
 }

@@ -247,7 +247,8 @@ Store and the state bucket (`GOOGLE_OAUTH_ACCESS_TOKEN`, which `tofu`'s
 the Store, materialises the bundle (the stack and its modules as applied)
 under `./sandcastle-import/stack`, takes the bundle's binary at its
 version built for the host (the `tofu` on `PATH` reporting that version,
-else kept or downloaded under `./sandcastle-import/iac`; the bundle's
+else kept or downloaded under `./sandcastle-import/iac`, also when that
+`tofu` cannot answer `version`, as a `mise` shim outside its project; the bundle's
 checksum is of the converge job's `amd64`, which an `aarch64` host cannot
 run), writes the `gcs` backend (the state bucket,
 prefix `<name>`) into the root module and runs `init`, then `import
