@@ -142,6 +142,7 @@ gcloud storage cat "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/default.tflock"   # {
 wait1 1 | jq -c '{status, urls, link: .builds.hello.link}'               # ready, the service's URL, Cloud Build's logUrl as it is
 curl -sS "$(api /stagings/walk | jq -r .urls.hello)"                       # the service answers
 gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # default.tfstate alone: the lock released
+api '/stagings/walk/logs?seq=1' | jq -c '.events[] | select(.links or .image)'   # the image event's link is the logUrl as above, unprefixed; the apply's opens its output
 gcloud run jobs executions list --job "$SANDCASTLE_GCP_CONVERGE_JOB" --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT"   # one per start, each completed
 link="$(api /stagings/walk | jq -r .builds.hello.link)"; build="${link##*/}"; build="${build%%\?*}"
 gcloud builds describe "$build" --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --format='value(status,results.images[0].name,results.images[0].digest)'   # SUCCESS, <images>/build:<attempt>, the digest of builds.hello
@@ -153,6 +154,12 @@ gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # noth
 gcloud run services list --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --filter='metadata.labels.sandcastle=walk' --format='value(metadata.name)'   # nothing
 ```
 
+The epic's criteria, by line: 1 the create, its approval and `ready` with
+the URL that answers; 2 the executions and `gcloud builds describe` (the
+service's image is `<images>/build@<digest>`: `gcloud run services
+describe`); 3 the lock object during the apply, the state alone after;
+4 the build link in the result and in `logs`; 5 the destroy, the empty
+prefix and no labelled service; 6 `/_stand/tokens`; 7 the inventory below.
 A destroy mints no token: `/_stand/tokens` shows none for its execution.
 A process's identity (`process.<hex>`) and its record are in the Store
 (`gcloud storage ls "gs://$SANDCASTLE_GCP_STORE_BUCKET/processes/"`), each
