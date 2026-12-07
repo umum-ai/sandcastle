@@ -312,11 +312,16 @@ async fn a_launch_cut_short_after_its_spawn_is_its_live_child_or_lost() {
             let key = format!("demo.1.{tmp}-{child}.{}", std::process::id());
             std::fs::write(launches.join(&key), "").unwrap();
             let mut spawned = (child != "absent").then(|| {
-                std::process::Command::new("sh")
-                    .args(["-c", "read _", "sh", "--launch", &key])
+                let mut c = std::process::Command::new("sh")
+                    .args(["-c", "echo; read _", "sh", "--launch", &key])
                     .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
                     .spawn()
-                    .unwrap()
+                    .unwrap();
+                // its line comes after its exec: until then its command
+                // line is this test's and holds no key
+                std::io::Read::read(c.stdout.as_mut().unwrap(), &mut [0]).unwrap();
+                c
             });
             let id = spawned.as_ref().map(|c| process::identity(c.id()).unwrap());
             if tmp {
