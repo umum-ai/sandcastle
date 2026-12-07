@@ -60,7 +60,9 @@ Fields: `name`, `seq`, `status`, `superseded_by`, `basis`, `composition`
 `builds`, `error`, `approval`, `attention`, `expires_at`.
 
 On `failed`, `error` is `{step, message, excerpt, links}`. `step` is one of
-`resolve`, `trust`, `build`, `iac`, `apply`, `migrate`, `probe`. `excerpt` is the
+`trust`, `build`, `iac`, `apply`, `migrate`, `probe`, `start`, and for a
+destroy `destroy` (a ref that does not resolve is refused at once, nothing
+admitted: section 5). `excerpt` is the
 end of the failing tool's output (at most 40 lines, 4 KiB; for a probe the URL
 checked and the status and body it last got); `links` open the full output.
 `get_staging_logs(name, seq)` (CLI `sandcastle logs`) gives the run's events,

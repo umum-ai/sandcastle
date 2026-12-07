@@ -7,10 +7,13 @@ description: Connect a project to Sandcastle (throwaway staging environments fro
 
 Connecting a project has two kinds of work. **You** do the repository work and
 prove it with `sandcastle validate`. A **human** does what needs an account, a
-credential or an approval right. Do all of yours first, then ask the human for
-exactly their steps, in the order of section 3, one at a time and each with what
-it needs from them. Never do a human step yourself, never approve anything
-yourself, and never ask for more than is listed.
+credential or an approval right: the six steps of section 3, and nothing else.
+Ask the human for exactly those, in that order, one at a time and each with
+what it needs from them. The two go side by side: start the repository work at
+once (steps 1-3 of section 1 need nothing from the human), and fill in what
+depends on a human's answer (the config's `cloud` keys, the instance URL, the
+accounts of `allow`) when that answer comes. Never do a human step yourself,
+never approve anything yourself, and never ask for more than is listed.
 
 ## 1. What you do
 
@@ -79,11 +82,12 @@ yourself, and never ask for more than is listed.
                    args: {PUBLIC_URL: "https://{name}.staging.example.dev"}}}
    ```
    `repos` must list the stack's repository and each service's (and each remote
-   module's); a config with problems is not approved. Put your agent's account in
-   `allow` (ask the human which account that is). Approvers are not in the
-   config: they are set at install. Keep cloud-specific keys (`cloud`,
-   `env_secrets`, `build_secrets`, `read_state`) to what the human gives you for
-   the chosen adapter.
+   module's); a config with problems is not approved. Put in `allow` the account
+   you run as (yours to know; the accounts of people who should run stagings
+   come with the human's answer to step 4 of section 3). Approvers are not in the
+   config: they are set at install. Fill the cloud-specific keys (`cloud`,
+   `env_secrets`, `build_secrets`, `read_state`) from the human's answers to
+   steps 1 and 2; until then write the rest and leave them out.
 
 5. **Validate offline**, with local checkouts of the stack's repository and of
    each service repository that has a `module`:
@@ -101,9 +105,10 @@ yourself, and never ask for more than is listed.
 6. **Open the pull requests**: one in each repository you changed (the stack, the
    Dockerfile and module changes of each service, the config in the control
    repository). In each description say what the human must do next and link the
-   validate output. Do not merge approver-gated changes yourself: the config is
-   in effect only after a human approves it, from the commit at the head of the
-   control repository's default branch.
+   validate output. The repositories' own rules say who merges them; merging
+   is no Sandcastle step and nothing you ask for under section 3. Merging the
+   config does not put it in effect: that takes a human's approval (step 5),
+   of the config at the head of the control repository's default branch.
 
 ## 2. What only a human can do
 
@@ -133,10 +138,11 @@ back. Each step's answer is the input of the next.
    with the project, then give you the instance URL (`public_url`).
 3. **Create and install the GitHub App**: ask them to create it through the
    manifest flow and install it on every repository in `repos`.
-4. **Choose approvers**: ask for the GitHub accounts that approve, and set them
-   in the instance's environment; ask for the agent's account for `allow`.
-5. **Merge the PRs, then approve the first config**: once the config is on the
-   control repository's default branch, a reconciler pass (every 5 minutes, or on
+4. **Choose approvers**: ask them to choose the GitHub accounts that approve
+   and to set them in the instance's `SANDCASTLE_APPROVERS`; ask which accounts
+   besides yours belong in `allow`.
+5. **Approve the first config**: once the config is on the control
+   repository's default branch, a reconciler pass (every 5 minutes, or on
    demand) shows it as pending. Read it with `sandcastle config` (it works while
    no config is approved; its `problems` must be empty), give the approver its
    `id` and `link`, and ask them to run `sandcastle approve-config <id>`. Until
