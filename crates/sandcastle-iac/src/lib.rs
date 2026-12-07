@@ -3,7 +3,8 @@
 //! file per staging, the §9.1 inputs as variables, the config's `env` as the
 //! environment, and the `sandcastle` output read back; destroy with the same
 //! module and inputs, and the state's resources listed with `state list`;
-//! containers outside the state found by reading its file.
+//! containers outside the state found by reading its file. [`gcs`] runs
+//! the same stack on the `gcs` backend.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -55,7 +56,8 @@ impl Tofu {
 
     /// A command of the request's binary. The cache is set explicitly, over
     /// any `TF_PLUGIN_CACHE_DIR` of the host or of the config's `env`.
-    fn cmd(&self, request: &ApplyRequest, args: &[&str]) -> Cmd {
+    #[must_use]
+    pub fn cmd(&self, request: &ApplyRequest, args: &[&str]) -> Cmd {
         let mut cmd = Cmd::new(&request.binary)
             .args([format!("-chdir={}", request.dir.display())])
             .args(args.iter().copied());
@@ -84,16 +86,6 @@ impl Tofu {
             .cmd(request, &["import", "-input=false", &state])
             .args(vars(&request.inputs))
             .args([ADDRESS, id]);
-        let line = |cmd: &Cmd| {
-            // Operands of `env`, not shell assignments: a name the process
-            // environment takes, such as `TF_VAR_external-port`, is no
-            // assignment to a shell.
-            let env = cmd.env.iter().map(|(k, v)| format!("{k}={v}"));
-            let program = std::iter::once(cmd.program.display().to_string());
-            let words = env.chain(program).chain(cmd.args.iter().cloned());
-            let words = std::iter::once("env".to_owned()).chain(words.map(|w| quote(&w)));
-            words.collect::<Vec<_>>().join(" ")
-        };
         format!("{} && {}", line(&init), line(&import))
     }
 
@@ -130,8 +122,23 @@ impl Tofu {
     }
 }
 
+/// `cmd` as one line of a POSIX shell, run by `env` with its environment,
+/// every word quoted.
+#[must_use]
+pub fn line(cmd: &Cmd) -> String {
+    // Operands of `env`, not shell assignments: a name the process
+    // environment takes, such as `TF_VAR_external-port`, is no assignment to
+    // a shell.
+    let env = cmd.env.iter().map(|(k, v)| format!("{k}={v}"));
+    let program = std::iter::once(cmd.program.display().to_string());
+    let words = env.chain(program).chain(cmd.args.iter().cloned());
+    let words = std::iter::once("env".to_owned()).chain(words.map(|w| quote(&w)));
+    words.collect::<Vec<_>>().join(" ")
+}
+
 /// The §9.1 inputs as `-var` arguments.
-fn vars(inputs: &sandcastle_core::providers::StackInputs) -> [String; 8] {
+#[must_use]
+pub fn vars(inputs: &sandcastle_core::providers::StackInputs) -> [String; 8] {
     [
         "-var".into(),
         format!("name={}", inputs.name),
@@ -157,13 +164,23 @@ fn quote(word: &str) -> String {
 /// The ids of the managed Docker containers (`docker_container`) a state
 /// of format version 4 holds, in any module.
 ///
-/// Each instance's `id` attribute. Data sources and other resources do not
-/// count. Nothing else of the state is kept: it holds sensitive values.
-///
 /// # Errors
 ///
 /// When the state is no JSON of format version 4.
 pub fn held_containers(state: &str) -> anyhow::Result<BTreeSet<String>> {
+    held(state, "docker_container", "id")
+}
+
+/// The `attribute` of each instance of the managed resources of type `kind`
+/// a state of format version 4 holds, in any module.
+///
+/// Data sources and other resources do not count. Nothing else of the
+/// state is kept: it holds sensitive values.
+///
+/// # Errors
+///
+/// When the state is no JSON of format version 4.
+pub fn held(state: &str, kind: &str, attribute: &str) -> anyhow::Result<BTreeSet<String>> {
     let state: Value =
         serde_json::from_str(state).map_err(|_| anyhow!("the state file holds no JSON"))?;
     anyhow::ensure!(
@@ -172,9 +189,9 @@ pub fn held_containers(state: &str) -> anyhow::Result<BTreeSet<String>> {
     );
     let resources = state["resources"].as_array().into_iter().flatten();
     Ok(resources
-        .filter(|r| r["mode"] == "managed" && r["type"] == "docker_container")
+        .filter(|r| r["mode"] == "managed" && r["type"] == kind)
         .flat_map(|r| r["instances"].as_array().into_iter().flatten())
-        .filter_map(|i| i["attributes"]["id"].as_str().map(str::to_owned))
+        .filter_map(|i| i["attributes"][attribute].as_str().map(str::to_owned))
         .collect())
 }
 
