@@ -89,9 +89,11 @@ exit 0
 /// applied `-var-file` where it sets one (the size outputs echo their
 /// variables), else `outputs/<name>` (the module's default), its prefix the
 /// running key's own (each start has its own cloud prefix); `apply` fails
-/// while `tofu-fails` exists.
+/// while `tofu-fails` exists. Each call logs its command and its token to
+/// `tofu-token.log`; an apply with an image swaps in `token-after-apply`.
 const TOFU: &str = r#"
 echo "$*" >>"$D/tofu.log"
+echo "$2 $GOOGLE_OAUTH_ACCESS_TOKEN" >>"$D/tofu-token.log"
 applied="$D/applied-$EPIC_ID.json"
 case "$*" in
   *' output -raw '*)
@@ -101,7 +103,9 @@ case "$*" in
     fi ;;
   *' apply '*)
     [[ ! -f "$D/tofu-fails" ]] || exit 1
-    for a; do [[ "$a" != -var-file=* ]] || cp "${a#-var-file=}" "$applied"; done ;;
+    for a; do [[ "$a" != -var-file=* ]] || cp "${a#-var-file=}" "$applied"; done
+    # gcloud refreshes its cached token while the second step's apply runs
+    [[ "$*" != *-var=image=* || ! -f "$D/token-after-apply" ]] || mv "$D/token-after-apply" "$D/token" ;;
 esac
 "#;
 

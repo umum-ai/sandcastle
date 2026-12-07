@@ -98,8 +98,10 @@ cat >"$GCP_DIR/stand.tfvars.json" <<JSON
  "github_webhook_secret": $(j "$(cat "$S/github-webhook-secret")")$(gcp_size_vars)}
 JSON
 tf() { tofu -chdir="$M" "$@"; }
-# A new API answers only after a while: a failed apply is tried again.
-apply() { gcp_check && gcp_retry 3 tf apply -input=false -no-color -auto-approve -var-file="$GCP_DIR/stand.tfvars.json" "$@" >&2; }
+# A new API answers only after a while: a failed apply is tried again, each
+# attempt with a token minted for it (gcp_token), as is the plan after one.
+apply_once() { gcp_token && tf apply -input=false -no-color -auto-approve -var-file="$GCP_DIR/stand.tfvars.json" "$@"; }
+apply() { gcp_check && gcp_retry 3 apply_once "$@" >&2; }
 tf init -input=false -no-color >&2 || die "tofu init failed"
 # Again on a live stand, the first step keeps the image it runs (else it
 # would remove serve and the job until the second).
@@ -243,7 +245,7 @@ apply -var="image=$image" || die "the bootstrap's second step failed"
 # Seen on Cloud Run: serve created with cpu_idle = false runs throttled (and
 # reads back so) until an update sets it, which a second apply makes.
 code=0
-tf plan -input=false -no-color -detailed-exitcode -var-file="$GCP_DIR/stand.tfvars.json" -var="image=$image" >&2 || code=$?
+{ gcp_token && tf plan -input=false -no-color -detailed-exitcode -var-file="$GCP_DIR/stand.tfvars.json" -var="image=$image"; } >&2 || code=$?
 ((code == 0)) || { ((code == 2)) && apply -var="image=$image"; } || die "the bootstrap's second step did not settle"
 echo "$image" >"$GCP_DIR/image"
 gcp_retry 30 curl -fsS -o /dev/null --max-time 10 "$serve_url/v1/health" || die "serve at $serve_url did not answer"

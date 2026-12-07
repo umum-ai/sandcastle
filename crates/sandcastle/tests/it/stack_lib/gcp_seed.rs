@@ -143,7 +143,6 @@ async fn validated(shims: &Shims, text: &str) {
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
 }
 
-/// The archives kept under `images`, by tag.
 /// The host's token gcloud handed back at the start may expire while the
 /// image builds: the pull after the build mints a token anew, never the one
 /// exported at the start, and so does each measure of the spend.
@@ -173,6 +172,21 @@ fn the_pull_and_the_spend_after_the_build_mint_a_new_token() {
     assert!(last.contains("Bearer ya29.later"), "{curl}");
 }
 
+/// The second step's apply may outlast the token minted for it: the plan
+/// after it runs with a token minted anew.
+#[test]
+fn the_plan_after_the_second_apply_mints_a_new_token() {
+    let shims = Shims::new("ya29.start");
+    shims.answer("apis", APIS);
+    std::fs::write(shims.dir.path().join("token-after-apply"), "ya29.later").unwrap();
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    let log = std::fs::read_to_string(shims.dir.path().join("tofu-token.log")).unwrap();
+    let plan = log.lines().find(|l| l.starts_with("plan ")).unwrap();
+    assert_eq!(plan, "plan ya29.later", "{log}");
+}
+
+/// The archives kept under `images`, by tag.
 fn archives(images: &std::path::Path) -> Vec<String> {
     let names = std::fs::read_dir(images)
         .unwrap()
