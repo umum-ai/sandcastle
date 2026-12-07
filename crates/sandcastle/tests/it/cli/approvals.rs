@@ -24,12 +24,12 @@ async fn a_waiting_approval_shows_in_status_wait_and_list_and_approve_is_the_app
     // its component: the stack and the module it calls, each linked
     let component = &status["approval"]["components"][0];
     let commit = common::sha("infra-new");
-    let link = |dir: &str| format!("http://127.0.0.1:1/demo/infra/tree/{commit}/{dir}");
+    let link = format!("http://127.0.0.1:1/demo/infra/compare/main...{commit}");
     assert_eq!(
         component["directories"],
         json!([
-            {"path": "modules/web", "diff_url": link("modules/web")},
-            {"path": "stack", "diff_url": link("stack")},
+            {"path": "modules/web", "diff_url": link},
+            {"path": "stack", "diff_url": link},
         ])
     );
     let id = status["approval"]["id"].as_str().unwrap().to_owned();
@@ -105,16 +105,16 @@ async fn a_change_to_a_leaf_module_waits_naming_every_directory_of_the_closure()
     let status = s.cli(&["status", "demo"]).await.yaml();
     assert_eq!(status, s.get("/stagings/demo").await);
     assert_eq!(status["status"], "awaiting_approval");
-    let link = |dir: &str| format!("http://127.0.0.1:1/demo/infra/tree/{two}/{dir}");
+    let link = format!("http://127.0.0.1:1/demo/infra/compare/main...{two}");
     assert_eq!(
         status["approval"]["components"],
         json!([{
             "repo": "demo/infra",
             "path": "stack",
             "directories": [
-                {"path": "app", "diff_url": link("app")},
-                {"path": "app/leaf", "diff_url": link("app/leaf")},
-                {"path": "stack", "diff_url": link("stack")},
+                {"path": "app", "diff_url": link},
+                {"path": "app/leaf", "diff_url": link},
+                {"path": "stack", "diff_url": link},
             ],
         }])
     );
@@ -178,14 +178,14 @@ async fn the_approval_names_the_stack_and_the_service_module_and_approve_restart
     let status = s.cli(&["status", "demo"]).await.yaml();
     assert_eq!(status, s.get("/stagings/demo").await);
     assert_eq!(status["status"], "awaiting_approval");
-    let link = |repo: &str, sha: &str, dir: &str| json!({"path": dir, "diff_url": format!("http://127.0.0.1:1/{repo}/tree/{sha}/{dir}")});
+    let link = |repo: &str, sha: &str, dir: &str| json!({"path": dir, "diff_url": format!("http://127.0.0.1:1/{repo}/compare/main...{sha}")});
     assert_eq!(
         status["approval"]["components"],
         json!([
             {"repo": "demo/infra", "path": "stack", "directories": [
                 link("demo/infra", &infra, "modules/web"), link("demo/infra", &infra, "stack")],
              "remote_modules": [{"repo": "demo/modules", "commit": banner, "path": "banner",
-                "diff_url": format!("http://127.0.0.1:1/demo/modules/tree/{banner}/banner")}]},
+                "diff_url": format!("http://127.0.0.1:1/demo/modules/compare/main...{banner}")}]},
             {"repo": "demo/web", "path": "deploy", "directories": [link("demo/web", &web, "deploy")]},
         ])
     );

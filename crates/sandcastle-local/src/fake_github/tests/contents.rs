@@ -26,17 +26,7 @@ async fn sha(path: &str) -> String {
 #[tokio::test]
 async fn a_directory_at_a_commit_is_a_page_of_its_files_with_their_contents() {
     let main = sha("/repos/demo/infra/branches/main").await;
-    // the core's diff_url of the stack component is this page
-    let github = sandcastle_core::config::GitHub {
-        url: "http://api".into(),
-        web: Some("http://gh/".into()),
-        client_id: None,
-        bot: None,
-    };
-    let directory = sandcastle_core::staging::Directory::at(&github, "demo/infra", &main, "stack/");
-    assert_eq!(directory.path, "stack");
-    let url = directory.diff_url.strip_prefix("http://gh").unwrap();
-    let (status, page) = get(url).await;
+    let (status, page) = get(&format!("/demo/infra/tree/{main}/stack")).await;
     let page = String::from_utf8(page).unwrap();
     assert_eq!(status, StatusCode::OK, "{page}");
     assert!(
@@ -48,9 +38,7 @@ async fn a_directory_at_a_commit_is_a_page_of_its_files_with_their_contents() {
         "{page}"
     );
     // and the module it calls, outside its directory
-    let module =
-        sandcastle_core::staging::Directory::at(&github, "demo/infra", &main, "modules/notice");
-    let (status, page) = get(module.diff_url.strip_prefix("http://gh").unwrap()).await;
+    let (status, page) = get(&format!("/demo/infra/tree/{main}/modules/notice")).await;
     let page = String::from_utf8(page).unwrap();
     assert_eq!(status, StatusCode::OK, "{page}");
     assert!(
@@ -69,21 +57,18 @@ async fn a_directory_at_a_commit_is_a_page_of_its_files_with_their_contents() {
     let repos = Repos::load(dir.path()).unwrap();
     let sha = repos.resolve("o/r", "main").unwrap();
     let app = router(repos);
-    let page_of = |path: &'static str| {
-        let url = sandcastle_core::staging::Directory::at(&github, "o/r", &sha, path).diff_url;
+    let page_of = |url: String| {
         let app = app.clone();
         async move {
-            let (status, page) = get_from(app, url.strip_prefix("http://gh").unwrap()).await;
+            let (status, page) = get_from(app, &url).await;
             assert_eq!(status, StatusCode::OK, "{url}");
-            (url, String::from_utf8(page).unwrap())
+            String::from_utf8(page).unwrap()
         }
     };
-    let (url, page) = page_of("stack#prod").await;
-    assert!(url.ends_with(&format!("/tree/{sha}/stack%23prod")), "{url}");
+    let page = page_of(format!("/o/r/tree/{sha}/stack%23prod")).await;
     assert!(page.contains("<h2>b.tf</h2><pre>prod"), "{page}");
     assert!(!page.contains("a.tf"), "{page}");
-    let (url, page) = page_of(".").await;
-    assert!(url.ends_with(&format!("/tree/{sha}")), "{url}");
+    let page = page_of(format!("/o/r/tree/{sha}")).await;
     assert!(page.contains("<h2>stack/a.tf</h2>"), "{page}");
     assert!(page.contains("<h2>stack#prod/b.tf</h2>"), "{page}");
     let (status, _) = get_from(app.clone(), &format!("/o/r/tree/{sha}/")).await;
@@ -98,6 +83,57 @@ async fn a_directory_at_a_commit_is_a_page_of_its_files_with_their_contents() {
         format!("/demo/nope/tree/{main}/stack"),
     ] {
         assert_eq!(get(&missing).await.0, StatusCode::NOT_FOUND, "{missing}");
+    }
+}
+
+/// An untrusted component's `diff_url` is GitHub's compare view of its
+/// commit against its repository's default branch: the fake's page shows
+/// web's module change (`module-change`) and the remote module's pin
+/// (`remote-pin-change`) as diffs, and nothing to compare for the default
+/// branch's own head, as for the stack that follows it.
+#[tokio::test]
+async fn a_components_compare_link_is_a_page_of_its_changes_against_the_default_branch() {
+    let github = sandcastle_core::config::GitHub {
+        url: "http://api".into(),
+        web: Some("http://gh/".into()),
+        client_id: None,
+        bot: None,
+    };
+    let page = |repo: &'static str, sha: String| {
+        let at = sandcastle_core::staging::Directory::at(&github, repo, &sha, "main", "deploy/");
+        assert_eq!(
+            at.diff_url,
+            format!("http://gh/{repo}/compare/main...{sha}")
+        );
+        async move {
+            let (status, page) = get(at.diff_url.strip_prefix("http://gh").unwrap()).await;
+            assert_eq!(status, StatusCode::OK);
+            String::from_utf8(page).unwrap()
+        }
+    };
+    let change = sha("/repos/demo/web/commits/module-change").await;
+    let shown = page("demo/web", change).await;
+    assert!(shown.contains("<h2>deploy/main.tf</h2>"), "{shown}");
+    assert!(shown.contains("\n+ "), "{shown}");
+    let pin = sha("/repos/demo/infra/commits/remote-pin-change").await;
+    let shown = page("demo/infra", pin).await;
+    assert!(
+        shown.contains("<h2>modules/notice/banner.tf</h2>"),
+        "{shown}"
+    );
+    assert!(!shown.contains("<h2>stack/"), "{shown}");
+    let main = sha("/repos/demo/infra/commits/main").await;
+    let shown = page("demo/infra", main).await;
+    assert!(
+        shown.contains("There isn't anything to compare."),
+        "{shown}"
+    );
+    for missing in [
+        "/demo/infra/compare/main...nope",
+        "/demo/infra/compare/main",
+        "/demo/nope/compare/main...main",
+    ] {
+        assert_eq!(get(missing).await.0, StatusCode::NOT_FOUND, "{missing}");
     }
 }
 

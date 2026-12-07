@@ -120,6 +120,12 @@ fn record_trust(store: &dyn Store, role: &str, digest: &str, component: Componen
     trust::record(store, digest, &trust).unwrap();
 }
 
+/// The default branch of each repository of `closure`'s remote modules.
+fn defaults(github: &FakeGitHub, closure: &Closure) -> std::collections::BTreeMap<String, String> {
+    let repos = closure.remotes.iter().map(|r| r.repo.clone());
+    repos.map(|r| (r.clone(), github.default_of(&r))).collect()
+}
+
 /// Writes the trust record of the config's stack content at `sha`, linked
 /// at the settings' GitHub.
 pub fn trust_stack(
@@ -135,10 +141,15 @@ pub fn trust_stack(
         &settings.github,
         &stack.repo,
         sha,
+        &github.default_of(&stack.repo),
         &stack.path,
         &closure.directories,
     )
-    .with_remotes(&settings.github, &closure.remotes);
+    .with_remotes(
+        &settings.github,
+        &closure.remotes,
+        &defaults(github, &closure),
+    );
     record_trust(
         store,
         trust::STACK,
@@ -162,10 +173,15 @@ pub fn trust_service(
         &settings.github,
         repo,
         sha,
+        &github.default_of(repo),
         &closure.entry,
         &closure.directories,
     )
-    .with_remotes(&settings.github, &closure.remotes);
+    .with_remotes(
+        &settings.github,
+        &closure.remotes,
+        &defaults(github, &closure),
+    );
     record_trust(
         store,
         trust::SERVICE,

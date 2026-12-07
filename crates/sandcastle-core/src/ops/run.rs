@@ -286,17 +286,15 @@ impl Run<'_> {
             closure::stack(&root, &stack.path, &config.modules(), &remotes, reader).await
         };
         let closure = read.await.map_err(fail)?;
-        let github = &self.c.settings.github;
         let mut components = vec![(
             trust::STACK,
-            Component::at(
-                github,
-                &stack.repo,
-                &stack.sha,
-                &stack.path,
-                &closure.directories,
-            )
-            .with_remotes(github, &closure.remotes),
+            Shown {
+                repo: stack.repo.clone(),
+                sha: stack.sha.clone(),
+                path: stack.path.clone(),
+                directories: closure.directories.clone(),
+                remotes: closure.remotes.clone(),
+            },
             trust::digest(trust::STACK, &closure),
         )];
         let mut closures = Closures {
@@ -326,8 +324,13 @@ impl Run<'_> {
                 .map_err(|e| fail(trust::in_service(name, repo, e)))?;
             let entry = closure.entry.clone();
             let digest = trust::digest(trust::SERVICE, &closure);
-            let component = Component::at(github, repo, sha, &entry, &closure.directories)
-                .with_remotes(github, &closure.remotes);
+            let component = Shown {
+                repo: repo.clone(),
+                sha: sha.clone(),
+                path: entry.clone(),
+                directories: closure.directories.clone(),
+                remotes: closure.remotes.clone(),
+            };
             components.push((trust::SERVICE, component, digest));
             closures.reach(Some(name), &closure);
             closures
@@ -336,11 +339,34 @@ impl Run<'_> {
         }
         let mut untrusted = Vec::new();
         let mut shown = Vec::new();
+        // only an untrusted component is shown: its repositories' default
+        // branches, each read once, are the bases of its compare links
+        let mut defaults = BTreeMap::new();
+        let github = &self.c.settings.github;
         for (role, component, digest) in components {
             if !trust::trusted(&*self.c.store, &digest).map_err(Stop::Store)? {
                 let role = role.into();
                 untrusted.push(Untrusted { digest, role });
-                shown.push(component);
+                let repos = std::iter::once(&component.repo)
+                    .chain(component.remotes.iter().map(|r| &r.repo));
+                for repo in repos {
+                    if !defaults.contains_key(repo) {
+                        let default = self.c.github.default_branch(repo).await;
+                        let default = default.map_err(|e| {
+                            fail(e.context(format!("reading the default branch of {repo}")))
+                        })?;
+                        defaults.insert(repo.clone(), default);
+                    }
+                }
+                let Shown {
+                    repo,
+                    sha,
+                    path,
+                    directories,
+                    remotes,
+                } = component;
+                let at = Component::at(github, &repo, &sha, &defaults[&repo], &path, &directories);
+                shown.push(at.with_remotes(github, &remotes, &defaults));
             }
         }
         if untrusted.is_empty() {
@@ -356,4 +382,13 @@ impl Run<'_> {
             untrusted,
         }))
     }
+}
+
+/// A component as an approval would show it, before its links are made.
+struct Shown {
+    repo: String,
+    sha: String,
+    path: String,
+    directories: Vec<String>,
+    remotes: Vec<closure::Remote>,
 }

@@ -19,10 +19,10 @@ curl -sS -X POST "$SANDCASTLE_REST_URL/stagings" -H "$auth" \
 # wait for seq 1: on a fresh stand the stack and web's module are untrusted, so at once
 # {"status":"awaiting_approval",…,"approval":{"id":"<16 hex>","components":
 #  [{"repo":"demo/infra","path":"stack","directories":[
-#    {"path":"modules/notice","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/modules/notice"},
-#    {"path":"stack","diff_url":"http://127.0.0.1:<port>/demo/infra/tree/<sha>/stack"}]},
+#    {"path":"modules/notice","diff_url":"http://127.0.0.1:<port>/demo/infra/compare/main...<sha>"},
+#    {"path":"stack","diff_url":"http://127.0.0.1:<port>/demo/infra/compare/main...<sha>"}]},
 #   {"repo":"demo/web","path":"deploy","directories":[
-#    {"path":"deploy","diff_url":"http://127.0.0.1:<port>/demo/web/tree/<sha>/deploy"}]}]},…}
+#    {"path":"deploy","diff_url":"http://127.0.0.1:<port>/demo/web/compare/main...<sha>"}]}]},…}
 curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
 id=…   # the approval's id
 curl -sS "<a diff_url>"                            # that directory's files at that commit

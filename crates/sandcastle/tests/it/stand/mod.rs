@@ -90,12 +90,19 @@ pub fn settings() -> String {
 }
 
 /// The refs of `repo` (`owner/name`), sorted: the directories of
-/// `demo/repos/<repo>`.
+/// `demo/repos/<repo>`, but a pull request's deleted head branch.
 pub fn refs(repo: &str) -> Vec<String> {
     let dir = Path::new(ROOT).join("demo/repos").join(repo);
+    let deleted = |name: &str| {
+        let pulls = sandcastle_local::fake_github::PULLS.iter();
+        pulls
+            .filter(|p| p.repo == repo && p.head_deleted)
+            .any(|p| p.head == name)
+    };
     let mut refs: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !deleted(name))
         .collect();
     refs.sort();
     refs

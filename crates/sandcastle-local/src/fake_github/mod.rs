@@ -18,7 +18,7 @@
 //!   gzipped tar of the tree under the top directory `{owner}-{repo}-{sha7}/`,
 //!   or 404 for a ref that does not resolve
 //! - `GET /{owner}/{repo}/tree/{ref}/{path}` (GitHub's web page of a
-//!   directory at a commit, a component's `diff_url`) → an HTML page listing
+//!   directory at a commit) → an HTML page listing
 //!   every file under `path` at that ref with its contents; 404 when there
 //!   is none
 //! - `GET /repos/{owner}/{repo}/contents/{path}?ref={ref}` → the bytes of
@@ -27,6 +27,11 @@
 //!   as on GitHub, its listing `[{name, path, type}]` as `application/json`;
 //!   404 when nothing is there or the ref does not resolve. Without the raw
 //!   media type, 406: this fake serves no other representation
+//! - `GET /{owner}/{repo}/compare/{base}...{head}` (GitHub's compare view,
+//!   an untrusted component's `diff_url`) → an HTML page of each file that
+//!   differs between the two refs' commits with a line diff, or "There isn't
+//!   anything to compare" when `head` is `base`'s commit; 404 when a ref
+//!   does not resolve
 //! - `GET /{owner}/{repo}/blob/{ref}/{path}` (GitHub's web page of a file at
 //!   a commit, the pending config's link) → an HTML page of that file's
 //!   contents; 404 when there is none
@@ -161,6 +166,7 @@ use axum::{
 
 mod comments;
 mod commits;
+mod compare;
 mod contents;
 mod deliveries;
 mod documents;
@@ -188,6 +194,7 @@ pub use tampered::tampered;
 
 use comments::{Comments, create_comment, edit_comment, list_comments};
 use commits::{branch, commit, download, repository, tarball};
+use compare::compare;
 use contents::{blob, contents, tree, tree_root};
 use deliveries::delivery;
 use documents::client_document;
@@ -290,6 +297,7 @@ pub fn router_with_app(
         .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
         .route("/repos/{owner}/{repo}/contents/{*path}", get(contents))
         .route("/{owner}/{repo}/blob/{reference}/{*path}", get(blob))
+        .route("/{owner}/{repo}/compare/{*spec}", get(compare))
         .route("/{owner}/{repo}/tree/{reference}", get(tree_root))
         .route("/{owner}/{repo}/tree/{reference}/", get(tree_root))
         .route("/{owner}/{repo}/tree/{reference}/{*path}", get(tree))

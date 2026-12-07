@@ -208,10 +208,17 @@ repository, the entry directory included, sorted by path, each in its own
 repository at its own commit: the stack first, then the module services by
 name, each untrusted one listed; `remote_modules`, absent when there is none,
 every directory of a remote module the component reaches, sorted by
-repository, commit and path, its `diff_url` at the pinned commit), the id 16 hex of the SHA-256 of the pending manifest (the untrusted
+repository, commit and path, its `diff_url` of the pinned commit), the id 16 hex of the SHA-256 of the pending manifest (the untrusted
 components' digests), so stagings waiting on the same content share it, and
-`diff_url` `<github.web>/<owner>/<repo>/tree/<sha>/<path>` (each segment
-percent-encoded). The events log records `awaiting_approval` with the id and
+`diff_url` GitHub's compare view of the directory's commit against its
+repository's default branch, `<github.web>/<owner>/<repo>/compare/<default>...<sha>`
+(the branch's segments percent-encoded; every directory of one repository
+at one commit has the same link), so the approver sees what the commit
+changes; a stack that follows its default branch links to its own head,
+where GitHub shows nothing to compare. The default branch of each
+untrusted component's repository, and of each repository its remote
+modules live in, is read once per check, only when something is untrusted;
+a read that fails fails the seq at the step `trust`. The events log records `awaiting_approval` with the id and
 components, then `finished`; a stack that cannot be fetched fails the seq at
 the step `trust`. Destroy and expiry skip the check (they run the recorded
 bundles), and so does the replay of a dead apply's pending bundle. `list`

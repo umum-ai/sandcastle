@@ -121,8 +121,12 @@ and `SANDCASTLE_APPROVER_LOGIN` (that CLI's `login --github-token` with the
 approver's GitHub token).
 
 The fake GitHub answers a directory's `diff_url`,
-`<github.web>/<owner>/<repo>/tree/<sha>/<path>`, with a page listing that
-directory's files at that commit with their contents, and names as a
+`<github.web>/<owner>/<repo>/compare/<default>...<sha>`, as GitHub's compare
+view: each file the commit changes against the default branch's head with
+its line diff (`- ` removed, `+ ` added), or "There isn't anything to
+compare" when the commit is that head (the stack on a fresh stand). It also
+serves `<github.web>/<owner>/<repo>/tree/<sha>/<path>`, a page listing a
+directory's files at a commit with their contents, and names as a
 repository's default branch the one its file of default branches
 (`$SANDCASTLE_DATA_DIR/default-branches`, read at every request) names, else
 `main`.

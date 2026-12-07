@@ -172,6 +172,12 @@ impl FakeGitHub {
         drop(pulls);
     }
 
+    /// The default branch of `repo`, as `default_branch` answers it.
+    pub fn default_of(&self, repo: &str) -> String {
+        let default = self.defaults.lock().unwrap().get(repo).cloned();
+        default.unwrap_or_else(|| "main".into())
+    }
+
     /// The tree of the commit `sha`.
     pub fn tree(&self, sha: &str) -> Tree {
         self.trees.lock().unwrap()[sha].clone()
@@ -229,8 +235,7 @@ impl GitHub for FakeGitHub {
             self.branches.lock().unwrap().contains_key(repo),
             "404 {repo}"
         );
-        let default = self.defaults.lock().unwrap().get(repo).cloned();
-        Ok(default.unwrap_or_else(|| "main".into()))
+        Ok(self.default_of(repo))
     }
 
     /// The head of a PR set, whatever its state, as GitHub answers it;

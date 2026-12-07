@@ -12,13 +12,13 @@ use serde_json::{Value, json};
 
 /// The stack's component of `demo/infra` at `commit`, as the block names it.
 fn component(commit: &str) -> Value {
-    let link = |dir: &str| format!("http://127.0.0.1:1/demo/infra/tree/{commit}/{dir}");
+    let link = format!("http://127.0.0.1:1/demo/infra/compare/main...{commit}");
     json!({
         "repo": "demo/infra",
         "path": "stack",
         "directories": [
-            {"path": "modules/web", "diff_url": link("modules/web")},
-            {"path": "stack", "diff_url": link("stack")},
+            {"path": "modules/web", "diff_url": link},
+            {"path": "stack", "diff_url": link},
         ],
     })
 }

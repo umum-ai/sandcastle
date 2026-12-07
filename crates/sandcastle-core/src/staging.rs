@@ -216,8 +216,9 @@ pub struct Approval {
 ///
 /// It has the repository and entry directory of its content, and each
 /// directory of its closure (the entry directory included, sorted) with a link
-/// to it at its commit on the configured GitHub web address
-/// (`<web>/<owner>/<repo>/tree/<sha>/<path>`).
+/// to GitHub's compare view of its commit against its repository's default
+/// branch on the configured GitHub web address
+/// (`<web>/<owner>/<repo>/compare/<default>...<sha>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Component {
     pub repo: String,
@@ -231,7 +232,8 @@ pub struct Component {
 }
 
 /// A directory of a remote module: its repository, the commit it is
-/// pinned to, its path there and a link to it at that commit.
+/// pinned to, its path there and a link to the compare view of that commit
+/// against its repository's default branch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RemoteModule {
     pub repo: String,
@@ -248,19 +250,21 @@ pub struct Directory {
 
 impl Component {
     /// The component of the entry directory `path` of `repo` (`owner/name`)
-    /// at the commit `sha` whose closure is `directories`, each linked on
-    /// GitHub's web (`github.web`, else `github.url`).
+    /// at the commit `sha` whose closure is `directories`, each linked to
+    /// the compare view of `sha` against `default` (the repository's
+    /// default branch) on GitHub's web (`github.web`, else `github.url`).
     #[must_use]
     pub fn at(
         github: &crate::config::GitHub,
         repo: &str,
         sha: &str,
+        default: &str,
         path: &str,
         directories: &[String],
     ) -> Self {
         let mut directories: Vec<_> = directories
             .iter()
-            .map(|d| Directory::at(github, repo, sha, d))
+            .map(|d| Directory::at(github, repo, sha, default, d))
             .collect();
         directories.sort_by(|a, b| a.path.cmp(&b.path));
         Self {
@@ -272,16 +276,20 @@ impl Component {
     }
 
     /// The same, listing each directory of the remote modules `remotes`
-    /// (a closure's), linked as its own directories are.
+    /// (a closure's), linked as its own directories are, against the
+    /// default branch `defaults` gives of each one's repository.
     #[must_use]
     pub fn with_remotes(
         mut self,
         github: &crate::config::GitHub,
         remotes: &[crate::closure::Remote],
+        defaults: &std::collections::BTreeMap<String, String>,
     ) -> Self {
         for r in remotes {
+            let default = defaults.get(&r.repo).map_or("main", String::as_str);
             for d in &r.directories {
-                let Directory { path, diff_url } = Directory::at(github, &r.repo, &r.sha, d);
+                let Directory { path, diff_url } =
+                    Directory::at(github, &r.repo, &r.sha, default, d);
                 self.remote_modules.push(RemoteModule {
                     repo: r.repo.clone(),
                     commit: r.sha.clone(),
@@ -295,19 +303,27 @@ impl Component {
 }
 
 impl Directory {
-    /// The directory `path` of `repo` at the commit `sha`, linked on
-    /// GitHub's web (`github.web`, else `github.url`).
+    /// The directory `path` of `repo` at the commit `sha`, linked to
+    /// GitHub's compare view of `sha` against `default` (the repository's
+    /// default branch) on GitHub's web (`github.web`, else `github.url`).
     #[must_use]
-    pub fn at(github: &crate::config::GitHub, repo: &str, sha: &str, path: &str) -> Self {
+    pub fn at(
+        github: &crate::config::GitHub,
+        repo: &str,
+        sha: &str,
+        default: &str,
+        path: &str,
+    ) -> Self {
         let web = github.web.as_deref().unwrap_or(&github.url);
-        let path = path.trim_matches('/');
-        // each segment percent-encoded (a `#` or `?` of a directory's name
-        // stays in the path); `.` and empty ones dropped, so the repository's
-        // root links to `/tree/<sha>`
-        let segments = encode_path(path);
+        // the branch's segments percent-encoded, its `/` kept
+        let base = encode_path(default);
+        let base = base.strip_prefix('/').unwrap_or(&base);
         Self {
-            path: path.to_owned(),
-            diff_url: format!("{}/{repo}/tree/{sha}{segments}", web.trim_end_matches('/')),
+            path: path.trim_matches('/').to_owned(),
+            diff_url: format!(
+                "{}/{repo}/compare/{base}...{sha}",
+                web.trim_end_matches('/')
+            ),
         }
     }
 }

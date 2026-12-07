@@ -82,14 +82,14 @@ async fn a_change_to_a_leaf_module_waits_naming_every_directory_and_the_bundle_h
     let result = converge(&h, "demo").await;
     assert_eq!((result.seq, result.status), (2, Status::AwaitingApproval));
     let approval = result.approval.clone().unwrap();
-    let link = |dir: &str| format!("http://127.0.0.1:1/demo/infra/tree/{two}/{dir}");
+    let link = format!("http://127.0.0.1:1/demo/infra/compare/main...{two}");
     let component = json!({
         "repo": "demo/infra",
         "path": "stack",
         "directories": [
-            {"path": "app", "diff_url": link("app")},
-            {"path": "app/leaf", "diff_url": link("app/leaf")},
-            {"path": "stack", "diff_url": link("stack")},
+            {"path": "app", "diff_url": link},
+            {"path": "app/leaf", "diff_url": link},
+            {"path": "stack", "diff_url": link},
         ],
     });
     let mcp = h.get("demo").await.unwrap();

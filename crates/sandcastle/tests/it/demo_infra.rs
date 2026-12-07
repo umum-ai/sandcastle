@@ -310,7 +310,7 @@ async fn each_stand_ref_creates_as_demo_readme_states() {
         let commit = FAKE.sha("demo/modules", at);
         assert_eq!(components.as_array().unwrap().len(), 1, "{r}: {components}");
         assert_eq!(components[0]["repo"], "demo/infra", "{r}");
-        let link = format!("{web}/demo/modules/tree/{commit}/banner");
+        let link = format!("{web}/demo/modules/compare/main...{commit}");
         assert_eq!(
             components[0]["remote_modules"],
             json!([{"repo": "demo/modules", "commit": commit, "path": "banner", "diff_url": link}]),

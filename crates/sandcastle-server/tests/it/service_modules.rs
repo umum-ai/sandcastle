@@ -90,7 +90,7 @@ fn calls(svc: &str) -> String {
 }
 
 fn link(repo: &str, commit: &str, dir: &str) -> Value {
-    json!({"path": dir, "diff_url": format!("http://127.0.0.1:1/{repo}/tree/{commit}/{dir}")})
+    json!({"path": dir, "diff_url": format!("http://127.0.0.1:1/{repo}/compare/main...{commit}")})
 }
 
 fn stack_component(commit: &str) -> Value {

@@ -283,7 +283,7 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         "kubectl",
         "latest",
         "\"$SANDCASTLE_IAC_SOURCE\" tampered",
-        "/tree/<sha>/<path>",
+        "/compare/<default>...<sha>",
         "http://127.0.0.1:1/clients/demo.json",
         "refresh/",
         "demo-client",

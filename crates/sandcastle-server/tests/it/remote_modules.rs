@@ -104,7 +104,7 @@ fn mixed(sha: &str) -> String {
 }
 
 fn remote(repo: &str, commit: &str, dir: &str) -> Value {
-    let diff_url = format!("http://127.0.0.1:1/{repo}/tree/{commit}/{dir}");
+    let diff_url = format!("http://127.0.0.1:1/{repo}/compare/main...{commit}");
     json!({"repo": repo, "commit": commit, "path": dir, "diff_url": diff_url})
 }
 

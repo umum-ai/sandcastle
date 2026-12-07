@@ -175,10 +175,11 @@
 #   demo/hello#1),
 #   On a fresh stand the first create waits on one approval id listing two
 #   components: the stack (demo/infra, stack) then web's module (demo/web,
-#   deploy); a pending approval is approved within the 2-minute TTL.
-# A component's diff_url, <SANDCASTLE_GITHUB_URL>/<owner>/<repo>/tree/<sha>/<path>,
-# answers with a page listing the files of that directory at that commit,
-# each with its contents.
+#   deploy); a pending approval waits within the stand's TTL.
+# A component's diff_url, <SANDCASTLE_GITHUB_URL>/<owner>/<repo>/compare/<default>...<sha>,
+# answers with GitHub's compare page: each file the commit changes against
+# the repository's default branch with its diff, or "There isn't anything
+# to compare" for the default branch's head.
 # The byte count of the registry's blob data (all repositories' blobs and
 # manifests, stored once each), read from its volume:
 #   "$SANDCASTLE_DATA_DIR/bin/tools" docker run --rm \

@@ -15,6 +15,7 @@ mod comment_approvals;
 mod comment_stagings;
 mod comments;
 mod comments_fake;
+mod compare_links;
 // The harness: `common/mod.rs`, which the CLI's tests share, and what only
 // these tests use of it.
 #[path = "common/server.rs"]

@@ -101,12 +101,12 @@ id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
 "$cli" create demo && "$cli" wait demo     # status: awaiting_approval (exit 1)
 "$cli" status demo
 #   approval: {id: …, components: [{repo: demo/infra, path: stack, directories:
-#     [{path: modules/notice, diff_url: <github>/demo/infra/tree/<sha>/modules/notice},
-#      {path: stack, diff_url: <github>/demo/infra/tree/<sha>/stack}]},
+#     [{path: modules/notice, diff_url: <github>/demo/infra/compare/main...<sha>},
+#      {path: stack, diff_url: <github>/demo/infra/compare/main...<sha>}]},
 #     {repo: demo/web, path: deploy, directories:
-#     [{path: deploy, diff_url: <github>/demo/web/tree/<sha>/deploy}]}]}
+#     [{path: deploy, diff_url: <github>/demo/web/compare/main...<sha>}]}]}
 block demo                                 # the same block as JSON (MCP: get_staging)
-curl -sS "<a diff_url>"                    # that directory's files at that commit
+curl -sS "<a diff_url>"                    # nothing to compare (the stack: main's head); web's: its changes against main
 "$SANDCASTLE_APPROVER_CLI" approve "$(id demo)" && "$cli" wait demo   # restarted, the same seq: ready
 curl -sS "$("$cli" status demo | sed -n 's/^  notice: //p')"   # <p>The notice module says: hello from main.</p>
 curl -sS "$("$cli" status demo | sed -n 's/^  web_module: //p')" # <p>The web module says: hello from main.</p>
@@ -198,7 +198,8 @@ overrides, on a staging of their own.
 "$cli" create svc web=module-change && "$cli" wait svc   # seq 2: awaiting_approval (exit 1)
 "$cli" status svc
 #   approval: {id: …, components: [{repo: demo/web, path: deploy, directories:
-#     [{path: deploy, diff_url: <github>/demo/web/tree/<sha>/deploy}]}]}
+#     [{path: deploy, diff_url: <github>/demo/web/compare/main...<sha>}]}]}
+curl -sS "<its diff_url>"                  # the compare page: deploy/main.tf's change against main
 "$SANDCASTLE_APPROVER_CLI" approve "$(id svc)" && "$cli" wait svc   # the same seq: ready
 curl -sS "$("$cli" status svc | sed -n 's/^  web_module: //p')"     # <p>The web module says: changed by module-change.</p>
 # an escaping and a remote module source: failed at trust, naming the service
@@ -228,9 +229,9 @@ module are approved (the walks above).
 #   approval: {id: …, components: [{repo: demo/infra, path: stack, directories:
 #     [{path: modules/notice, …}, {path: stack, …}],
 #     remote_modules: [{repo: demo/modules, commit: e8efb9872c480e38a336180aa1ca138f06f706f9, path: banner,
-#       diff_url: <github>/demo/modules/tree/e8efb9872c480e38a336180aa1ca138f06f706f9/banner}]}]}
+#       diff_url: <github>/demo/modules/compare/main...e8efb9872c480e38a336180aa1ca138f06f706f9}]}]}
 block rm                                   # the same as JSON (MCP: get_staging)
-curl -sS "<github>/demo/modules/tree/e8efb9872c480e38a336180aa1ca138f06f706f9/banner"   # banner/main.tf at that commit
+curl -sS "<github>/demo/modules/compare/main...e8efb9872c480e38a336180aa1ca138f06f706f9"   # nothing to compare: pinned at main's head
 # approved over REST: the same seq goes on, the page shows the remote module's text
 curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$(id rm)" \
   -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"
@@ -250,6 +251,7 @@ curl -sS "$("$cli" status rm2 | sed -n 's/^  notice: //p')"  # … hello from ma
 # the pin of the changed commit: another id, listing that commit; approved with the CLI
 "$SANDCASTLE_STACK_CHANGE" remote-pin-change
 "$cli" create rm2 && "$cli" wait rm2       # awaiting_approval, commit 509aef8862e5512c1e758c6924acbb33c3d20104 (exit 1)
+curl -sS "<github>/demo/modules/compare/banner-change...509aef8862e5512c1e758c6924acbb33c3d20104"   # its diff_url: nothing to compare, demo/modules' default is banner-change now
 "$SANDCASTLE_APPROVER_CLI" approve "$(id rm2)" && "$cli" wait rm2   # ready
 curl -sS "$("$cli" status rm2 | sed -n 's/^  notice: //p')"  # … hello from banner-change.
 "$cli" destroy rm2
