@@ -1,5 +1,5 @@
 //! One converge run of a staging: its records and events, the failure of a step,
-//! the steps up to the trusted closures.
+//! the steps of an `up` and its trust check.
 
 use std::{
     collections::BTreeMap,

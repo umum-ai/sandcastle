@@ -22,7 +22,7 @@ use super::{journal::put, read};
 /// meet on this one record. A name counts until its journal is destroyed at
 /// that seq or later; while its journal is absent or still destroyed at an
 /// earlier seq, only as long as one of its receipts can be resumed (see
-/// [`Ops::held`]).
+/// [`Ops::held`](super::Ops::held)).
 pub(super) const LIVE: &str = "live";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
