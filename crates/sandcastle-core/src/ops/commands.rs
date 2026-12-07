@@ -11,6 +11,7 @@ use crate::{
     },
     replies::COMMENT,
     staging::{DestroyHandle, Handle, Journal, Op, ResultBlock, Status, valid_name},
+    store::StoreError,
     watermark::{self, Watermark},
 };
 
@@ -177,15 +178,18 @@ impl Ops {
         let name = receipt.command.name.clone();
         // the seq the journal admitted for `id`, and whether a newer seq
         // superseded it while it waited (PRD §7.4)
-        let evidence = if valid_name(&name) {
-            read(store, &name)?.and_then(|(_, j)| {
+        let evidence = || -> Result<Option<(u64, bool)>, StoreError> {
+            if !valid_name(&name) {
+                return Ok(None);
+            }
+            Ok(read(store, &name)?.and_then(|(_, j)| {
                 let seq = j.receipts.iter().find(|(_, r)| *r == id).map(|(s, _)| *s)?;
                 Some((seq, j.superseded.contains(&seq)))
-            })
-        } else {
-            None
+            }))
         };
-        let (answer, first) = match evidence {
+        let mut generation = generation;
+        let mut evidence_now = evidence()?;
+        let (answer, first) = match evidence_now {
             Some((seq, _)) => {
                 let status = Status::Converging;
                 (
@@ -203,20 +207,31 @@ impl Ops {
                 Err(OpError { code, message }) => (Answer::Refusal { code, message }, None),
             },
         };
-        receipt.state = match &answer {
-            Answer::Handle { .. } if matches!(evidence, Some((_, true))) => State::Superseded,
-            Answer::Handle { .. } => State::Admitted,
-            Answer::Refusal { code, .. } if code == SUPERSEDED => State::Superseded,
-            Answer::Refusal { .. } => State::Rejected,
-        };
         receipt.answer = Some(answer.clone());
-        let (answer, first) = if receipts::put(store, id, &receipt, generation)? {
-            (answer, first)
-        } else {
-            receipts::read(store, id)?
-                .and_then(|(_, r)| r.answer)
-                .map(|answer| (answer, None))
-                .ok_or_else(|| err("internal", format!("receipt {id} changed while settled")))?
+        let (answer, first) = loop {
+            receipt.state = match &answer {
+                Answer::Handle { .. } if matches!(evidence_now, Some((_, true))) => {
+                    State::Superseded
+                }
+                Answer::Handle { .. } => State::Admitted,
+                Answer::Refusal { code, .. } if code == SUPERSEDED => State::Superseded,
+                Answer::Refusal { .. } => State::Rejected,
+            };
+            if receipts::put(store, id, &receipt, generation)? {
+                break (answer, first);
+            }
+            let changed = || err("internal", format!("receipt {id} changed while settled"));
+            let (now, stored) = receipts::read(store, id)?.ok_or_else(changed)?;
+            if let Some(answer) = stored.answer {
+                break (answer, None);
+            }
+            if stored.admitter != self.me {
+                return Err(changed());
+            }
+            // a newer admission touched the unsettled receipt
+            // ([`receipts::supersede`]): the journal says whether it ended
+            // this seq
+            (generation, evidence_now) = (now, evidence()?);
         };
         if let Answer::Handle {
             status: Status::Converging,
