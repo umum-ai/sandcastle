@@ -67,7 +67,7 @@ referenced by the journal so that a destroy runs from it once a container
 is imported; an approver's new update checks again. `get`, `wait`, `list` and `logs` read the Store.
 
 A comment on a GitHub issue or pull request reaches `serve` as a signed
-webhook delivery ([github](github.md)). `serve` checks the signature, the
+webhook delivery ([the App](app.md#the-webhook-and-its-signature)). `serve` checks the signature, the
 comment and its author (`allow`, and the collaborator permission it reads
 from GitHub with the bot's token), on a pull request reads the PR (a fork's
 answers every command `fork_pr`), answers `status` or `list` as `get` and
@@ -130,7 +130,7 @@ no seq restarts without bound. Each start's `execution_started` event names who 
 made pending or withdrawn among them), or that there was nothing to do. The [sweeper and the removals](removal.md), then the
 [reclamation](reclaim.md), are steps of every pass. After each pass of its
 loop, and so at its start, `serve` alone posts the replies to commands by
-comment still owed ([github](github.md#replies-and-how-they-are-published));
+comment still owed ([the App](app.md#replies-and-how-they-are-published));
 `sandcastle reconcile` has no bot token and posts none.
 
 ## The config

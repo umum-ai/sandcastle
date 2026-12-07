@@ -1,0 +1,87 @@
+# The App
+
+GitHub's side of [commands by comment](github.md): the webhook that
+delivers them to `serve` and the replies Sandcastle publishes on their
+basis (PRD §6.5, §7.5).
+
+## The webhook and its signature
+
+GitHub delivers webhooks to `serve` at `/github/webhook` under its
+`public_url`. A delivery is taken only when its `X-Hub-Signature-256` is
+`sha256=` followed by exactly 64 hex digits, the HMAC-SHA256 of the exact
+bytes received under the instance's webhook secret (the secret area's
+`github-webhook-secret`), compared in constant time. A missing or wrong
+signature, or an instance without a secret, is refused 401 `{"code":
+"unauthorized", "message": …}`, and nothing is recorded. The JSON is read
+only after that: the same payload with its whitespace changed is other bytes,
+and refused.
+
+## Replies and how they are published
+
+A command is answered 202 once its record is written. Each comment gets at
+most one reply. The record, `replies/<comment id>` in the Store, is written
+before the reply is first attempted, only if absent: the comment's id is
+its request id, beside its surface `comment`, the actor, the basis, the
+command line, `issued_at`, the reply's body, for a `create` or `destroy`
+its command, and once posted, the reply comment's id. The same delivery
+received again finds the record and is answered 204, nothing admitted or
+posted.
+
+A `create` or `destroy` writes its reply record first, then its receipt
+(the same id), and is admitted; then its body is computed and posted. A
+crash between the record and the receipt leaves a record without a
+receipt, which `serve`'s pass admits (the same delivery again finds the
+record and admits nothing); a crash after the receipt leaves the command to
+the receipts' pass, and the reply's pass reads its answer. Either way the
+command is admitted once, under its comment's id.
+
+The reply of a `create` or `destroy` is posted at admission, showing its
+seq converging (or the refusal): its first body is the block its admission
+wrote, so an execution that another pass launched meanwhile (the
+reconciler's, before the comment's admission had its answer) never passes
+it, and the execution the comment's own admission launches starts only once
+that first body is recorded. Then the reply is edited in place, the same comment and
+never a second one, by `serve`'s background pass as its seq moves on: each
+pass computes its body again from the seq's block and edits the comment
+when it changed, with no deadline of its own. A state that passed between
+two passes may not be shown. While the seq waits it shows
+`awaiting_approval` (the approval's id and components) or `needs_attention`
+(`attention`); neither is an end, and an approval or an `unlock` over REST,
+the CLI or by comment resumes the seq, whose reply goes on. The reply ends at its
+seq's result as `get` shows it: `ready`; `failed` with its step, excerpt
+and links; `destroyed`; or `superseded` with `superseded_by` when a newer
+seq was admitted while it converged or waited. A reply showing its end, or
+a refusal, is never edited again.
+
+The end belongs to the reply's own seq: when a newer seq replaces the
+journal's block (its admission on any surface, by any process, the `down`
+of an expiry included) and the old seq was admitted by a comment and had
+ended, the journal keeps that seq's block (`kept`) until its reply has
+taken it, so a reply whose seq ended and was followed by another before the
+next pass still shows its own seq's result.
+
+`serve` posts the reply at once with the bot's token (the secret area's
+`github-bot-token`), as the bot account the settings name in `github.bot`
+(`<app-slug>[bot]`; the stand's is `sandcastle-stand[bot]`): with the token
+and without `github.bot`, `serve` does not start. A reply that could not be posted (GitHub refused it or
+did not answer within 10 s, or `serve` stopped) stays owed, and `serve`'s
+background work posts it with no new delivery: at `serve`'s start and after
+each reconciler pass of its loop (every `limits.expiry_interval`). Before
+posting an owed reply the pass lists the issue's (or PR's) comments: a comment by
+that bot account (by login; another bot's never counts) ending with the
+reply's marker line is recorded as the reply instead of
+posting another (a post whose answer was lost), and recorded before the
+pass edits it, so that an edit refused then stays owed on that comment. An edit owed the same way
+(refused, unanswered within 10 s, or `serve` stopped) is made by a later
+pass: before it, the pass reads the issue's (or PR's) comments, and a recorded reply
+comment that already shows the body (an edit GitHub applied whose answer
+was lost) is recorded as shown, not edited again; a recorded comment that
+is not this bot's comment in the issue or PR is never edited. Only the bot's own
+recorded reply comment is ever edited, and the `edited` deliveries its
+edits cause are ignored like every edit. In one `serve`, the first attempt
+and the pass never write the same reply at once: each holds the reply's
+mark while it writes.
+
+Only `serve` publishes: `sandcastle reconcile` and `converge` have no bot
+token and leave owed replies alone (a receipt of a comment left `received`
+is still settled by any pass). A record is never removed.

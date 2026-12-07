@@ -25,7 +25,8 @@ gets its row in the change that brings it.
 | `docs/auth.md` | a change touches authentication or the links to full output |
 | `docs/rest.md` | a change touches REST or an error code |
 | `docs/cli.md` | a change touches the CLI |
-| `docs/github.md` | a change touches webhooks, comments or writes to GitHub |
+| `docs/github.md` | a change touches commands by comment, their composition or binding |
+| `docs/app.md` | a change touches the GitHub App: its credentials, webhook deliveries or replies |
 | `demo/README.md` | a change touches the stand or the demo, or you walk the product on it |
 | `demo/stacks.md` | you walk the stack, a module, the asset service, a slow build or GitHub down on the stand |
 | `demo/config.md` | you walk the config or the IaC binary on the stand |
