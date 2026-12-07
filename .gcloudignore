@@ -1,8 +1,0 @@
-# What `gcloud builds submit` leaves out of the uploaded source (the image
-# of bootstrap/gcp/Dockerfile): target/ alone is gigabytes. .stand/ (the
-# stand's control repository) is uploaded.
-.git/
-.github/
-target/
-**/.terraform/
-docs/

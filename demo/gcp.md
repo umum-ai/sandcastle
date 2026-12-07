@@ -29,8 +29,9 @@ stand's secrets under its directory
 (`~/.local/state/sandcastle/gcp/<project>/<key>`: the App's key pair, the
 client and webhook secrets, the stand's credential, random tokens of the
 demo accounts); applies the module's first step (the image null) from a
-copy of it there, its state there too; writes the control repository to
-`.stand/control` and builds the image on Cloud Build for `linux/amd64`
+copy of it there, its state there too; stages the image's sources there
+(`src/`, with the control repository at `src/.stand/control`, so two keys
+starting at once each build their own) and builds the image on Cloud Build for `linux/amd64`
 (skipped when the image of the same inputs is there); deploys the fake
 GitHub on Cloud Run (`<prefix>-github`, its own account and secrets,
 outside the module's state); applies the second step with the image by

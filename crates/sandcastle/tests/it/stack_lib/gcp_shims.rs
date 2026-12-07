@@ -26,8 +26,16 @@ case "$*" in
   'config get account') echo stand@example.com ;;
   'iam service-accounts describe '*uniqueId*) set -- $*; echo "id-${4%%@*}" ;;
   'iam service-accounts describe '* | 'secrets describe '*) exit 1 ;;
-  'artifacts docker images describe '*) [[ -f "$D/built" ]] || exit 1; echo "sha256:$(printf '%064d' 7)" ;;
-  'builds submit '*) touch "$D/built" ;;
+  'artifacts docker images describe '*) set -- $*; [[ -f "$D/built-${5##*:}" ]] || exit 1; echo "sha256:$(printf '%064d' 7)" ;;
+  'builds submit '*)
+    set -- $*
+    # another key's gcp-up.sh, once, while this one's source waits for upload
+    if [[ -f "$D/meanwhile" ]]; then
+      other="$(cat "$D/meanwhile")" && rm "$D/meanwhile"
+      EPIC_ID="$other" scripts/gcp-up.sh >/dev/null 2>"$D/meanwhile.err"; echo $? >"$D/meanwhile.code"
+    fi
+    cp "$3/.stand/control/demo/control/main/sandcastle.yaml" "$D/submitted-$EPIC_ID"
+    image="${*##*_IMAGE=}"; image="${image%%,*}"; touch "$D/built-${image##*:}" ;;
 esac
 exit 0
 "#;
@@ -91,6 +99,18 @@ pub(super) struct Shims {
 }
 
 impl Shims {
+    /// While the next gcp-up.sh submits its build, the gcp-up.sh of `other`
+    /// runs to its end (once).
+    pub(super) fn meanwhile(&self, other: &str) {
+        std::fs::write(self.dir.path().join("meanwhile"), other).unwrap();
+    }
+
+    /// The control repository's main config `id`'s gcp-up.sh submitted to
+    /// Cloud Build, as it was when the upload began.
+    pub(super) fn submitted(&self, id: &str) -> String {
+        std::fs::read_to_string(self.dir.path().join(format!("submitted-{id}"))).unwrap()
+    }
+
     /// `gcloud auth print-access-token` prints `token` (nothing when empty).
     pub(super) fn new(token: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();

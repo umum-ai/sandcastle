@@ -103,15 +103,20 @@ serve_url="$(out public_url)" && repo="$(out instance_repository)" && source_buc
   app_key_secret="$(out app_key_secret)" || die "could not read the bootstrap's outputs"
 
 # 4. The image, with the stand's control repository in it, built on Cloud
-# Build once per content of what goes into it (its tag).
-CONTROL_DIR="$ROOT/.stand/control"
+# Build once per content of what goes into it (its tag). Its context is
+# staged under GCP_DIR/src, the key's own: two keys starting at once each
+# upload and approve their own config.
+SRC="$GCP_DIR/src"
+rm -rf "$SRC" && mkdir -p "$SRC" &&
+  git ls-files -z -co --exclude-standard -- Cargo.toml Cargo.lock crates xtask skills demo/repos bootstrap/gcp/Dockerfile bootstrap/gcp/cloudbuild.yaml |
+  tar -cf - --null -T - | tar -xf - -C "$SRC" || die "could not stage the image's sources"
+CONTROL_DIR="$SRC/.stand/control"
 control_repo example.invalid || die "could not write the control repository"
-tag="src-$({ git ls-files -z -co --exclude-standard -- Cargo.toml Cargo.lock crates xtask skills demo/repos bootstrap/gcp/Dockerfile &&
-  find .stand -type f -print0; } | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+tag="src-$(cd "$SRC" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
 digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
 if ! d="$(digest)" || [[ -z "$d" ]]; then
   say "building $repo/sandcastle:$tag on Cloud Build"
-  gcloud builds submit . "${P[@]}" --config=bootstrap/gcp/cloudbuild.yaml \
+  gcloud builds submit "$SRC" "${P[@]}" --config="$SRC/bootstrap/gcp/cloudbuild.yaml" \
     --gcs-source-staging-dir="gs://$source_bucket/source" \
     --substitutions="_IMAGE=$repo/sandcastle:$tag,_BUILDER=$builder" >&2 || die "the image's build failed"
   d="$(digest)" && [[ -n "$d" ]] || die "no digest of $repo/sandcastle:$tag"

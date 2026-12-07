@@ -1,7 +1,7 @@
 # The sandcastle image: serve, the converge job and the stand's fake GitHub
-# on Cloud Run (bootstrap/gcp). Its build context is the repository root;
-# gcp-up.sh writes the stand's control repository to .stand/control there
-# before the build.
+# on Cloud Run (bootstrap/gcp). Its build context is the key's copy of the
+# repository's sources that gcp-up.sh stages under its directory, with the
+# stand's control repository at .stand/control.
 
 # The Rust of mise.toml's [tools] rust.
 FROM rust:1.100.0-trixie AS build
