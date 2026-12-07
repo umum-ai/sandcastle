@@ -265,6 +265,7 @@ async fn list_answers_the_live_stagings_only() {
         expected.push(json!({
             "name": name, "seq": 1, "status": status, "approval": null, "attention": null,
             "expires_at": result.expires_at, "composition": result.composition,
+            "basis": null,
         }));
     }
     assert_eq!(h.list().await.unwrap(), json!({"stagings": expected}));

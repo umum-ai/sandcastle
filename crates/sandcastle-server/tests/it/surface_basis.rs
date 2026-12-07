@@ -1,4 +1,4 @@
-//! A basis given to a REST create (PRD §6.1, §6.5) on the real router
+//! A basis given over MCP and REST (PRD §6.1, §6.5, §6.6) on the real router
 //! and core: the in-memory Store, the clock the test moves, the GitHub
 //! double (its issues and pull requests) and the double of the bot's
 //! comments. A command with a basis is the one a comment on it gives (the
@@ -173,6 +173,9 @@ async fn a_pr_basis_over_rest_names_composes_binds_and_comments_through_approval
         h.wait("hello-3", 1, 0).await.unwrap()["basis"],
         "demo/hello#3"
     );
+    let (_, listed) = rest(&h, "GET", "/stagings", None, None).await;
+    assert_eq!(listed["stagings"][0]["basis"], "demo/hello#3");
+    assert_eq!(listed, h.list().await.unwrap());
     // no comment is edited after its end
     let edits = h.comments.edits.lock().unwrap().len();
     h.ops.publish().await;
@@ -193,15 +196,28 @@ async fn a_pr_basis_over_rest_names_composes_binds_and_comments_through_approval
     assert_eq!(yaml(&comment(&h, 3, "k2"))["status"], "ready");
     assert_eq!(yaml(&comment(&h, 3, "k2"))["seq"], 2);
     assert_eq!(comment(&h, 3, "k1"), ended);
-    assert_eq!(h.comments.on(REPO, 3).len(), 2);
+
+    // a destroy with the basis: its own comment, ending on destroyed
+    let path = "/stagings/hello-3?basis=demo%2Fhello%233";
+    let (status, handle) = rest(&h, "DELETE", path, Some("k3"), None).await;
+    assert_eq!((status, &handle["seq"]), (200, &json!(3)), "{handle}");
+    assert_eq!(h.run("hello-3", 3).await.status, Status::Destroyed);
+    h.ops.publish().await;
+    assert_eq!(yaml(&comment(&h, 3, "k3"))["status"], "destroyed");
+    assert_eq!(h.comments.on(REPO, 3).len(), 3);
 }
 
 #[tokio::test]
-async fn an_issue_basis_takes_default_branches_and_comments_on_the_issue() {
+async fn an_issue_basis_over_mcp_takes_default_branches_and_comments_on_the_issue() {
     let h = harness();
-    let create = json!({"basis": "demo/hello#1"});
-    let (status, created) = rest(&h, "POST", "/stagings", Some("m1"), Some(create)).await;
-    assert_eq!((status, &created["name"]), (200, &json!("hello-1")));
+    let created = h
+        .call(
+            "create_staging",
+            json!({"basis": "demo/hello#1", "request_id": "m1"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created["name"], "hello-1");
     let get = h.get("hello-1").await.unwrap();
     assert_eq!(get["basis"], "demo/hello#1");
     let main = |repo: &str| pinned("main", &h.github.branch(repo, "main"));
@@ -212,8 +228,22 @@ async fn an_issue_basis_takes_default_branches_and_comments_on_the_issue() {
     assert!(
         comment(&h, 1, "m1")
             .body
-            .starts_with("> create hello-1 by demo-agent over REST\n")
+            .starts_with("> create hello-1 by demo-agent over MCP\n")
     );
+    let listed = h.list().await.unwrap();
+    assert_eq!(listed["stagings"][0]["basis"], "demo/hello#1");
+
+    // `list` by comment shows each live staging's basis, or null
+    h.comments.permit(REPO, AGENT, "write");
+    h.create("plain", json!({})).await.unwrap();
+    let event = comment_event(9001, REPO, 1, "sandcastle list");
+    assert_eq!(deliver_to(h.router.clone(), &event).await, 202);
+    let reply = h.comments.on(REPO, 1);
+    let reply = reply.iter().find(|c| c.body.ends_with(&marker("9001")));
+    let shown = yaml(reply.unwrap());
+    assert_eq!(shown["stagings"][0]["basis"], "demo/hello#1");
+    assert_eq!(shown["stagings"][1]["name"], "plain");
+    assert_eq!(shown["stagings"][1]["basis"], Value::Null);
 }
 
 #[tokio::test]
@@ -224,6 +254,7 @@ async fn an_update_with_a_basis_leaves_an_unbound_staging_unbound_and_comments_t
     let (status, handle) = rest(&h, "POST", "/stagings", Some("u1"), Some(update)).await;
     assert_eq!((status, &handle["seq"]), (200, &json!(2)), "{handle}");
     assert_eq!(h.get("plain").await.unwrap()["basis"], Value::Null);
+    assert_eq!(h.list().await.unwrap()["stagings"][0]["basis"], Value::Null);
     assert_eq!(yaml(&comment(&h, 1, "u1"))["seq"], 2);
 }
 

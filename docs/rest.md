@@ -27,11 +27,11 @@ MCP's (`sandcastle-server`'s `links.rs`).
 | Call | MCP tool | Answer |
 |---|---|---|
 | `POST /v1/stagings`, body `{"name": …, "overrides": {svc: ref}, "basis": "owner/repo#N"}` (`overrides` optional; a ref is a branch, a commit SHA or `#N`, a [pull request](github.md#pull-request-refs); `basis` optional, an issue or pull request, and `name` optional only with it: [a basis on the other surfaces](github.md#a-basis-on-the-other-surfaces)) | `create_staging` | handle `{name, seq, request_id}` |
-| `DELETE /v1/stagings/{name}` | `destroy_staging` | handle `{name, seq, status, request_id}` |
+| `DELETE /v1/stagings/{name}`, optionally `?basis=owner/repo%23N` (the `#` encoded) | `destroy_staging` | handle `{name, seq, status, request_id}` |
 | `GET /v1/stagings/{name}` | `get_staging` | `sandcastle-result/v1` block of the latest seq (`attention` set while it is `needs_attention`; `basis`, the issue or pull request `owner/repo#N` the command that created the staging's incarnation named, by comment or over any surface, or null: [GitHub](github.md#binding)) |
 | `GET /v1/stagings/{name}/wait?seq=N&timeout_seconds=T` (`T` at most 900, default 900) | `wait_staging` | result block: terminal (`awaiting_approval` and `needs_attention` among them: at once), current at the timeout, or `superseded` at once (`basis` null, as every field but its identifiers and `superseded_by`) |
 | `GET /v1/stagings/{name}/logs?seq=N` | `get_staging_logs` | `{name, seq, events}` |
-| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, attention, expires_at, composition}]}` |
+| `GET /v1/stagings` | `list_stagings` | `{"stagings": [{name, seq, status, approval, attention, expires_at, composition, basis}]}` (`basis` as `get`'s, or null) |
 | `GET /v1/config` (any authenticated caller) | none: never over MCP | `{current: {id, commit} \| null, pending: {id, commit, link, problems: [..]} \| null}`: the current config (null while nothing is approved) and the pending one (null when the control repository's file is the current config's); `link` opens the file at `commit` on GitHub's web (`github.web`, else `github.url`), `problems` are what `sandcastle validate` reports on it as a config (none: it can be approved) |
 | `POST /v1/config/{id}` (body ignored; approvers only) | none: never over MCP | the config made current, `{id, commit}`; it applies from the next call |
 | `POST /v1/approvals/{id}` (no body) | none: never over MCP | `{id, components: [{repo, path, directories: [{path, diff_url}], remote_modules: [{repo, commit, path, diff_url}]}], restarted: [{name, seq}]}` (`remote_modules`, each directory of a remote module the component reaches at its pinned commit, absent when there is none) |
@@ -98,7 +98,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `invalid_request_id` | 400 | the `Idempotency-Key` is malformed, not UTF-8 or repeated |
 | `invalid_timeout` | 400 | `timeout_seconds` over 900 |
 | `invalid_body` | 400 | the create's body is not the JSON object above, or names no staging and gives no basis |
-| `invalid_basis` | 400 | a create's `basis` is not `owner/repo#N` (an owner and a repository of `[A-Za-z0-9._-]`, a positive decimal number); nothing is written |
+| `invalid_basis` | 400 | a create's or destroy's `basis` (REST, MCP, the CLI's `--basis`) is not `owner/repo#N` (an owner and a repository of `[A-Za-z0-9._-]`, a positive decimal number); nothing is written |
 | `invalid_query` | 400 | a query field missing, malformed or unknown |
 | `invalid_path` | 400 | the name's segment, decoded, is not UTF-8 or not of `[A-Za-z0-9._-]` (or starts with `.`) |
 | `unauthorized` | 401 | no valid Sandcastle token (with the Bearer challenge) |
@@ -114,11 +114,11 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `no_config` | 409 | a staging operation (create, destroy, get, list, wait, logs; over MCP too) while no config is approved: `no config is approved yet: …` |
 | `approver_required` | 409 | a create (an update) or a destroy, over MCP too, of a staging in `needs_attention` from an account that is no approver: the message says an approver must act and names the cause as the journal recorded it when the seq stopped: the lock's id and holder with the `unlock` command, saying that an approver's update or destroy reads the lock again (it may since be gone); or each container outside the state by name and id; nothing changes |
 | `not_waiting_on_lock` | 409 | `unlock` of a staging whose latest seq is not in `needs_attention` for a lock (a ready one, or one needing attention for containers outside its state, say); nothing changes |
-| `bound_elsewhere` | 409 | a create or destroy with a basis (by comment, or a create's given over REST) other than the issue or pull request the live staging is bound to (between issues, between PRs, and between an issue and a PR); the message names the bound basis, nothing changes and no comment is written ([GitHub](github.md#binding)); a command without a basis is never refused it. By comment it is answered in the reply |
+| `bound_elsewhere` | 409 | a create or destroy with a basis (by comment, or given over REST, MCP or the CLI) other than the issue or pull request the live staging is bound to (between issues, between PRs, and between an issue and a PR); the message names the bound basis, nothing changes and no comment is written ([GitHub](github.md#binding)); a command without a basis is never refused it. By comment it is answered in the reply |
 | `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |
 | `stale_lock` | 409 | `unlock` while the record now on the state is gone, or has another id or generation (a replacement with the same id included; the backend is read at each call); nothing changes |
 | `unresolved_ref` | 422 | a ref names no branch or commit, or an override `#N` no pull request of the service's repository (an issue's number included, and a number past `u64`, never resolved as a branch) |
-| `fork_pr` | 422 | an override `#N`, or the basis of a create over REST, names a pull request whose head lives in a fork: fork PRs are not deployed ([GitHub](github.md#pull-request-refs)); nothing is admitted or changed, and no comment is written. By comment, every command on a fork's pull request is answered `fork_pr` in its reply, nothing admitted ([GitHub](github.md#which-comments-are-commands)) |
+| `fork_pr` | 422 | an override `#N`, or the basis of a create or destroy over REST, MCP or the CLI, names a pull request whose head lives in a fork: fork PRs are not deployed ([GitHub](github.md#pull-request-refs)); nothing is admitted or changed, and no comment is written. By comment, every command on a fork's pull request is answered `fork_pr` in its reply, nothing admitted ([GitHub](github.md#which-comments-are-commands)) |
 | `unknown_basis` | 422 | GitHub shows no issue or pull request of the basis's number in its repository (its issues API answers 404 or 410: no such number, or a repository Sandcastle may not read); nothing is admitted or changed, and no comment is written |
 | `request_id_reused` | 422 | the request id was used for another command |
 | `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named in the message; the current config is unchanged |

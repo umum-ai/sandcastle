@@ -23,6 +23,7 @@ use sandcastle::cli::{Context, TOKEN_DIR, run};
 use serde_json::{Value, json};
 
 mod approvals;
+mod basis;
 mod commands;
 mod guards;
 mod login;

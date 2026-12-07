@@ -1,7 +1,8 @@
 //! The MCP tools. Errors a caller can fix come back as a tool result with
 //! `isError: true` and the text `<code>: <message>`. Links to full outputs
 //! are recorded as paths and answered under the server's base URL. Codes: `invalid_name`,
-//! `unknown_service`, `unresolved_ref`, `fork_pr`, `staging_limit`, `not_found`,
+//! `unknown_service`, `unresolved_ref`, `fork_pr`, `invalid_basis`, `unknown_basis`,
+//! `bound_elsewhere`, `staging_limit`, `not_found`,
 //! `invalid_request_id`, `request_id_reused`, `invalid_timeout`, `github`,
 //! `internal`.
 
@@ -27,17 +28,22 @@ use crate::{Account, links};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateStaging {
-    /// Lowercase `[a-z][a-z0-9-]*`, 2–29 characters.
-    pub name: String,
+    /// Lowercase `[a-z][a-z0-9-]*`, 2–29 characters; optional with a basis,
+    /// whose `<repo>-<N>` it then is.
+    pub name: Option<String>,
     /// Service → ref (a branch, a commit SHA or `#<PR>`, a pull request of
     /// the service's repository, deployed at its head); a service not named here
-    /// takes its repository's default branch.
+    /// takes its branch named like a pull request basis's head branch, else its
+    /// repository's default branch.
     #[serde(default)]
     pub overrides: BTreeMap<String, String>,
     /// Optional, `[A-Za-z0-9][A-Za-z0-9._-]{0,127}`. Sent again with the
     /// same command, it answers the first answer; without it the server
     /// makes one.
     pub request_id: Option<String>,
+    /// Optional, the issue or pull request `owner/repo#N` the command names,
+    /// as a command by comment on it, with a comment of its own there.
+    pub basis: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -52,6 +58,9 @@ pub struct DestroyStaging {
     /// same command, it answers the first answer; without it the server
     /// makes one.
     pub request_id: Option<String>,
+    /// Optional, the issue or pull request `owner/repo#N` the command names,
+    /// with a comment of its own there.
+    pub basis: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -96,7 +105,11 @@ impl Tools {
 
     /// The sender of a command over MCP: the account the bearer check put
     /// on the request.
-    fn sender<'a>(parts: &'a Parts, request_id: Option<&'a str>) -> Result<Sender<'a>, String> {
+    fn sender<'a>(
+        parts: &'a Parts,
+        request_id: Option<&'a str>,
+        basis: Option<&'a str>,
+    ) -> Result<Sender<'a>, String> {
         let Account(actor) = parts
             .extensions
             .get::<Account>()
@@ -105,7 +118,7 @@ impl Tools {
             actor,
             surface: "mcp",
             request_id,
-            basis: None,
+            basis,
         })
     }
 
@@ -117,7 +130,7 @@ impl Tools {
 #[tool_router]
 impl Tools {
     #[tool(
-        description = "Create a staging from the default branch of every service, or from the refs given in overrides: a branch, a commit SHA or #<PR> (#N, a pull request of the service's repository, open, closed or merged, deployed at its last head commit; a PR whose head is in a fork is refused with fork_pr, a number naming no PR with unresolved_ref). Every ref is resolved to a commit SHA at admission; composition shows it as requested (as given) with its sha. Returns its handle (name, seq). On a name that exists and is not destroyed it is an update, also while it converges: the refs are resolved again, the staging moves to the next seq, its TTL starts again, and the latest command wins (a converging older seq ends superseded after its current step). A new or destroyed name is refused with staging_limit while limits.stagings stagings are live (not destroyed; failed and needs_attention count). Before an apply, containers labelled with the staging that its IaC state does not hold end the seq in needs_attention (cause outside_state), nothing applied. A staging in needs_attention is updated only by an approver: anyone else is refused with approver_required, naming the cause (the lock as recorded, or the containers), and nothing changes; an approver's update checks again. Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same command (name, overrides) answers the first answer again, the handle or the refusal, whatever happened to the staging since: nothing new is admitted, no new seq, the TTL does not restart. The same request id with another command (another name, overrides, or a destroy) is refused with request_id_reused and changes nothing."
+        description = "Create a staging from the default branch of every service, or from the refs given in overrides: a branch, a commit SHA or #<PR> (#N, a pull request of the service's repository, open, closed or merged, deployed at its last head commit; a PR whose head is in a fork is refused with fork_pr, a number naming no PR with unresolved_ref). Every ref is resolved to a commit SHA at admission; composition shows it as requested (as given) with its sha. Returns its handle (name, seq). On a name that exists and is not destroyed it is an update, also while it converges: the refs are resolved again, the staging moves to the next seq, its TTL starts again, and the latest command wins (a converging older seq ends superseded after its current step). A new or destroyed name is refused with staging_limit while limits.stagings stagings are live (not destroyed; failed and needs_attention count). Before an apply, containers labelled with the staging that its IaC state does not hold end the seq in needs_attention (cause outside_state), nothing applied. A staging in needs_attention is updated only by an approver: anyone else is refused with approver_required, naming the cause (the lock as recorded, or the containers), and nothing changes; an approver's update checks again. Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same command (name, overrides) answers the first answer again, the handle or the refusal, whatever happened to the staging since: nothing new is admitted, no new seq, the TTL does not restart. The same request id with another command (another name, overrides, or a destroy) is refused with request_id_reused and changes nothing. Basis: basis is optional, an issue or pull request owner/repo#N (else invalid_basis); with it the command is the one a comment on it gives: name may be left out (then <repo>-<N>), a new or destroyed staging is bound to the basis until it is destroyed, a live staging bound to another basis is refused with bound_elsewhere (naming the bound basis), a pull request composes each service not overridden from its branch named like the PR's head branch, else from its default branch, a fork's PR is refused with fork_pr, a basis GitHub shows no issue or PR for is refused with unknown_basis; and Sandcastle writes one comment on the basis showing the seq, edited as the seq moves on (awaiting_approval, needs_attention) until it shows its end. An update of a live unbound staging leaves it unbound, its comment still on the basis named. Without a basis no comment is written, and a refusal writes none. The basis is part of the command: the same request id with another basis is refused with request_id_reused."
     )]
     async fn create_staging(
         &self,
@@ -126,25 +139,30 @@ impl Tools {
             name,
             overrides,
             request_id,
+            basis,
         }): Parameters<CreateStaging>,
     ) -> Result<Json<Handle>, String> {
-        let sender = Self::sender(&parts, request_id.as_deref())?;
+        let sender = Self::sender(&parts, request_id.as_deref(), basis.as_deref())?;
         self.ops
-            .create(&sender, Some(&name), &overrides)
+            .create(&sender, name.as_deref(), &overrides)
             .await
             .map(Json)
             .map_err(|e| e.to_string())
     }
 
     #[tool(
-        description = "Destroy a staging: returns its handle with the next seq (status converging); wait_staging on that seq ends at destroyed, failed (naming what remains, such as a labelled container outside its IaC state) or needs_attention (a lock on its IaC state an approver must clear). A converging staging is destroyed too: its seq ends superseded after its current step, and everything it deployed is destroyed. A destroyed one is answered with its current seq and status destroyed, and nothing starts. An unknown name is refused with not_found. A staging in needs_attention is destroyed only by an approver: anyone else is refused with approver_required, naming the cause, and nothing changes. Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same name answers the first answer again, the handle or the refusal, whatever happened since (also after the name was created again): nothing new is admitted. The same request id with another command (another name, or a create) is refused with request_id_reused and changes nothing."
+        description = "Destroy a staging: returns its handle with the next seq (status converging); wait_staging on that seq ends at destroyed, failed (naming what remains, such as a labelled container outside its IaC state) or needs_attention (a lock on its IaC state an approver must clear). A converging staging is destroyed too: its seq ends superseded after its current step, and everything it deployed is destroyed. A destroyed one is answered with its current seq and status destroyed, and nothing starts. An unknown name is refused with not_found. A staging in needs_attention is destroyed only by an approver: anyone else is refused with approver_required, naming the cause, and nothing changes. Request ids: request_id is optional, [A-Za-z0-9][A-Za-z0-9._-]{0,127} (else invalid_request_id); without one the server makes one. The handle answers the request id the command was recorded under. A retry with the same request id and the same name answers the first answer again, the handle or the refusal, whatever happened since (also after the name was created again): nothing new is admitted. The same request id with another command (another name or basis, or a create) is refused with request_id_reused and changes nothing. Basis: basis is optional, owner/repo#N (else invalid_basis): a staging bound to another basis is refused with bound_elsewhere, a fork's PR with fork_pr, a basis GitHub shows no issue or PR for with unknown_basis; with it Sandcastle writes one comment on the basis showing the seq until it ends on destroyed. Without a basis no comment is written."
     )]
     async fn destroy_staging(
         &self,
         Extension(parts): Extension<Parts>,
-        Parameters(DestroyStaging { name, request_id }): Parameters<DestroyStaging>,
+        Parameters(DestroyStaging {
+            name,
+            request_id,
+            basis,
+        }): Parameters<DestroyStaging>,
     ) -> Result<Json<DestroyHandle>, String> {
-        let sender = Self::sender(&parts, request_id.as_deref())?;
+        let sender = Self::sender(&parts, request_id.as_deref(), basis.as_deref())?;
         self.ops
             .destroy(&sender, &name)
             .await
@@ -153,7 +171,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "The live stagings (converging, ready, failed, awaiting_approval or needs_attention; never destroyed), each with name, seq, status, approval, attention, expires_at and composition (each service's requested ref and its sha)."
+        description = "The live stagings (converging, ready, failed, awaiting_approval or needs_attention; never destroyed), each with name, seq, status, approval, attention, expires_at, composition (each service's requested ref and its sha) and basis (the issue or pull request owner/repo#N the staging is bound to, or null)."
     )]
     fn list_stagings(&self) -> Result<Json<Stagings>, String> {
         self.ops

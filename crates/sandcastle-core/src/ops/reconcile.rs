@@ -34,6 +34,7 @@ impl Ops {
                     attention: r.attention,
                     expires_at: r.expires_at,
                     composition: r.composition,
+                    basis: r.basis,
                 });
             }
         }

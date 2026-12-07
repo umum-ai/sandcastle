@@ -8,7 +8,7 @@
 //!   (create; the name may be left out when a basis `owner/repo#N` is given)
 //! - `GET /v1/stagings` → `{"stagings": [...]}` (list)
 //! - `GET /v1/stagings/{name}` → result block (get)
-//! - `DELETE /v1/stagings/{name}` → handle (destroy)
+//! - `DELETE /v1/stagings/{name}[?basis=owner/repo%23N]` → handle (destroy)
 //! - `GET /v1/stagings/{name}/wait?seq=N[&timeout_seconds=T]` → result block
 //! - `GET /v1/stagings/{name}/logs?seq=N` → events log
 //! - `POST /v1/approvals/{id}` → what was approved and restarted (approvers
@@ -201,6 +201,12 @@ struct CreateBody {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DestroyQuery {
+    basis: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WaitQuery {
     seq: u64,
     #[serde(default = "max_wait")]
@@ -311,9 +317,10 @@ async fn destroy(
     account: Option<Extension<Account>>,
     headers: HeaderMap,
     path: Result<Path<String>, PathRejection>,
+    q: Result<Query<DestroyQuery>, QueryRejection>,
 ) -> Answer<DestroyHandle> {
-    let name = name(path)?;
-    let sender = sender(account.as_ref(), &headers, None)?;
+    let (name, q) = (name(path)?, query(q)?);
+    let sender = sender(account.as_ref(), &headers, q.basis.as_deref())?;
     Ok(Json(rest.ops.destroy(&sender, &name).await?))
 }
 

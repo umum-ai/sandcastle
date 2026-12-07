@@ -371,6 +371,9 @@ pub struct Live {
     pub expires_at: String,
     /// The block's `composition`: each service's ref as asked and its SHA.
     pub composition: BTreeMap<String, Pinned>,
+    /// The block's `basis`: the issue or pull request the staging is bound
+    /// to, or null.
+    pub basis: Option<String>,
 }
 
 pub const RESULT_VERSION: &str = "sandcastle-result/v1";

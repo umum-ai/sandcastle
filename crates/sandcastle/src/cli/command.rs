@@ -40,10 +40,17 @@ pub enum Command {
     Create {
         #[command(flatten)]
         instance: Instance,
-        name: String,
+        /// The staging's name; with --basis it may be left out (the basis's
+        /// `<repo>-<N>`), and a first word with `=` is then a ref.
+        name: Option<String>,
         /// Refs of services, as <service>=<ref>: a branch, a commit SHA or
         /// #<PR> (a pull request, at its head).
         overrides: Vec<String>,
+        /// The issue or pull request the command names, owner/repo#N: as a
+        /// command by comment on it (the name from it, the staging bound to
+        /// it, a PR's branches), with a comment of its own there.
+        #[arg(long)]
+        basis: Option<String>,
         /// The command's request id (sent as Idempotency-Key): the same
         /// command sent again answers the first answer.
         #[arg(long)]
@@ -54,6 +61,10 @@ pub enum Command {
         #[command(flatten)]
         instance: Instance,
         name: String,
+        /// The issue or pull request the command names, owner/repo#N, with
+        /// a comment of its own there.
+        #[arg(long)]
+        basis: Option<String>,
         #[arg(long)]
         request_id: Option<String>,
     },
@@ -152,15 +163,32 @@ impl Command {
             Self::Create {
                 instance,
                 name,
-                overrides,
+                mut overrides,
+                basis,
                 request_id,
-            } => create(cx, &instance, &name, &overrides, request_id).await?,
+            } => {
+                // with a basis, a first word that is a ref names no staging
+                let name = match name {
+                    Some(name) if basis.is_some() && name.contains('=') => {
+                        overrides.insert(0, name);
+                        None
+                    }
+                    name => name,
+                };
+                let body = create_body(name, &overrides, basis)?;
+                let call = Call::new(Method::POST, &["stagings"]).key(request_id);
+                rest(cx, &instance, call.body(body)).await?
+            }
             Self::Destroy {
                 instance,
                 name,
+                basis,
                 request_id,
             } => {
-                let call = Call::new(Method::DELETE, &["stagings", &name]).key(request_id);
+                let mut call = Call::new(Method::DELETE, &["stagings", &name]).key(request_id);
+                if let Some(basis) = basis {
+                    call = call.query(&[("basis", basis)]);
+                }
                 rest(cx, &instance, call).await?
             }
             Self::Status { instance, name } => {
@@ -231,15 +259,18 @@ async fn login(cx: &mut Context, instance: &Instance, github_token: bool) -> Res
     Ok(0)
 }
 
-/// `create`: the staging's name with its `<service>=<ref>` overrides.
-async fn create(
-    cx: &Context,
-    instance: &Instance,
-    name: &str,
+/// The body of `create`: the staging's name (none only with a basis), its
+/// `<service>=<ref>` overrides and its basis.
+fn create_body(
+    name: Option<String>,
     overrides: &[String],
-    request_id: Option<String>,
-) -> Res<serde_yaml::Value> {
-    let at = At::new(instance, cx)?;
+    basis: Option<String>,
+) -> Res<serde_json::Value> {
+    if name.is_none() && basis.is_none() {
+        return Err(said(
+            "create names its staging, or gives --basis to take the name from",
+        ));
+    }
     let overrides = overrides
         .iter()
         .map(|o| match o.split_once('=') {
@@ -247,9 +278,13 @@ async fn create(
             _ => Err(said(format!("an override is <service>=<ref>, not {o:?}"))),
         })
         .collect::<Res<BTreeMap<_, _>>>()?;
-    let body = serde_json::json!({"name": name, "overrides": overrides});
-    let call = Call::new(Method::POST, &["stagings"]).key(request_id);
-    at.rest(cx, call.body(body)).await
+    let mut body = serde_json::json!({"overrides": overrides});
+    for (field, value) in [("name", name), ("basis", basis)] {
+        if let Some(value) = value {
+            body[field] = value.into();
+        }
+    }
+    Ok(body)
 }
 
 /// `wait`: the result block of the seq once it ends, or at the timeout.

@@ -18,12 +18,12 @@ number of no PR `unresolved_ref`. `status` prints the ref as
 | Command | REST call | Prints |
 |---|---|---|
 | `login [--github-token]` | `/authorize`, `POST /oauth/token` | `logged in to <instance URL>` |
-| `create <name> [svc=ref …] [--request-id ID]` | `POST /v1/stagings` | the handle |
-| `destroy <name> [--request-id ID]` | `DELETE /v1/stagings/{name}` | the handle |
+| `create [name] [svc=ref …] [--basis owner/repo#N] [--request-id ID]` (the name optional only with `--basis`; then a first word with `=` is a ref: `sandcastle create --basis demo/hello#3 web=main`) | `POST /v1/stagings` (`basis` in the body) | the handle |
+| `destroy <name> [--basis owner/repo#N] [--request-id ID]` | `DELETE /v1/stagings/{name}?basis=…` | the handle |
 | `status <name>` | `GET /v1/stagings/{name}` | the result block of the latest seq |
 | `wait <name> [--seq N] [--timeout D]` | `GET /v1/stagings/{name}/wait` | the result block |
 | `logs <name> [--seq N]` | `GET /v1/stagings/{name}/logs` | `{name, seq, events}`, with the links to full output |
-| `list` | `GET /v1/stagings` | the live stagings, each with its composition |
+| `list` | `GET /v1/stagings` | the live stagings, each with its composition and `basis` (or null) |
 | `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted |
 | `unlock <name> <lock>` | `POST /v1/stagings/{name}/unlock/{lock}` | `{name, seq, lock: {id, holder}}`: the seq that goes on and the lock released (approvers only) |
 | `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none) |
@@ -45,7 +45,7 @@ number of no PR `unresolved_ref`. `status` prints the ref as
 
 - Output: the answer's JSON as YAML, its fields in the order the instance
   sends them (the result block in the form of PRD §6.6 with the fields it
-  has: `basis`, the issue or pull request a comment created the staging from (`demo/hello#3`) or null, and
+  has: `basis`, the issue or pull request the staging was created with, by comment or `--basis` (`demo/hello#3`), or null, and
   no digest), on standard output. A
   refusal prints `<code>: <message>` (REST's code and message, any code of
   [REST's table](rest.md#errors), or the OAuth error and its description for `login` and

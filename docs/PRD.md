@@ -88,7 +88,7 @@ there is no behaviour available in one and missing in another, except approvals
 | Operation | Input | Output |
 |---|---|---|
 | create | name (optional with a basis), composition overrides (`svc → ref`), optional basis (`owner/repo#N`), optional request id | staging handle (name, seq) |
-| destroy | name, optional request id | handle |
+| destroy | name, optional basis (`owner/repo#N`), optional request id | handle |
 | get | name | state, result block, current step, last error |
 | wait | name, seq, timeout ≤ 15 min | the state once terminal or at timeout |
 | logs | name, seq | structured events and failure excerpts, links to full logs |
@@ -139,8 +139,8 @@ staging in `needs_attention` is refused `approver_required` unless its actor
 is an approver (§10).
 
 **Basis**: an issue or pull request `owner/repo#N`, named by a command's
-comment (§6.5) or given to create over REST, where the command is then the
-same as by comment on it. A malformed one is refused
+comment (§6.5) or given to create or destroy over MCP, REST or the CLI, where
+the command is then the same as by comment on it. A malformed one is refused
 `invalid_basis`, one GitHub shows no issue or PR for `unknown_basis`, a fork's
 PR `fork_pr`; nothing changes. Being in `allow` is enough to use one: no
 permission on its repository is checked. A command with a basis writes one
@@ -204,8 +204,8 @@ place, ending with the result block; a `create` or `destroy` is admitted under
 the comment's id as its request id, and its reply is edited as its seq moves on
 (`awaiting_approval`, `needs_attention`) until it shows the seq's result (`ready`,
 `failed`, `destroyed`, or `superseded` when a newer seq came before it ended),
-never edited again after (docs/github.md). A create or update given over
-REST with a basis also writes one comment on the basis,
+never edited again after (docs/github.md). A create, update or destroy given
+over MCP, REST or the CLI with a basis also writes one comment on the basis,
 showing its seq and edited the same way until it shows the seq's end; a
 command without a basis, or refused, writes none.
 Built so far (milestones 32, 33, 35): `create`, `destroy`, `status` and `list`
@@ -217,10 +217,9 @@ its default branch (§6.1 without linked PRs), resolved at admission, the stack
 on its default branch; a ref `#<PR>` (`svc=#N`, an explicit override only) on
 every surface, resolved at admission to the PR's last head commit whatever its
 state, a fork's PR refused `fork_pr` and a number of no PR `unresolved_ref`
-(docs/github.md); a basis given to a create over REST with its comment
+(docs/github.md); a basis given over MCP, REST or the CLI with its comment
 (milestone 43). Planned: `approve`, `approve-config`, `unlock` and `apply` by
-comment, open PRs linked to the basis in the composition, a basis given over
-MCP, the CLI and to a destroy (docs/roadmap.md).
+comment, open PRs linked to the basis in the composition (docs/roadmap.md).
 
 ### 6.6 Result block
 
@@ -266,8 +265,9 @@ command that imports it into the staging's state, and `message` says to
 replace `<address>` in each command with the stack's resource address of
 that container. The event `needs_attention` carries the same fields.
 `list`'s entries are `{name, seq, status, approval, attention, expires_at,
-composition}`, `composition` as in the block (each service's `{requested,
-sha}`), on every surface.
+composition, basis}`, `composition` as in the block (each service's `{requested,
+sha}`) and `basis` the block's (or null), on every surface, the `list` command
+by comment included.
 
 ## 7. Architecture
 
