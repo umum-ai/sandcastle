@@ -15,6 +15,8 @@ mod gcp_builds;
 mod gcp_grace;
 mod gcp_launch;
 mod gcp_module;
+mod gcp_recovery;
+mod gcp_recovery_locks;
 mod gcp_removal;
 mod gcp_serve;
 mod gcp_staging;

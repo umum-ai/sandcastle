@@ -36,11 +36,13 @@ pub(super) struct Slot {
 
 /// The repositories an execution of the journal's seq reads on GitHub: the
 /// admitted config's `repos` for a create or an update, none for a destroy
-/// (it runs from its bundles).
+/// (it runs from its bundles) or for the replay of the pending bundle a dead
+/// execution of that seq left (it runs from that bundle, as `Run::up` does).
 pub(super) fn reads(journal: &Journal) -> anyhow::Result<Vec<String>> {
+    let replay = (journal.pending.as_ref()).is_some_and(|p| p.seq == journal.result.seq);
     Ok(match journal.op {
-        Op::Up => journal.config.config()?.repos,
-        Op::Down => Vec::new(),
+        Op::Up if !replay => journal.config.config()?.repos,
+        Op::Up | Op::Down => Vec::new(),
     })
 }
 

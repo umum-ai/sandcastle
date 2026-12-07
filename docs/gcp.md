@@ -27,8 +27,9 @@ Not built yet, each refusing by name (`sandcastle-gcp`'s `Missing`: "the
 `<provider>` of the gcp adapter is not built yet"): the `Registry`
 (Artifact Registry's assets: an `assets` build is refused naming the
 `Registry`, a reconciler pass's reclamation fails naming it) and `Jobs`
-(migrations). Recovery walked on Google Cloud and the contract tests come
-next ([roadmap](roadmap.md)).
+(migrations). Recovery with no manual action is built and held on the
+doubles ([below](#recovery)); the contract tests come next
+([roadmap](roadmap.md)).
 
 ## Processes and executions
 
@@ -123,9 +124,33 @@ config the seq was admitted under, and nothing else
 environment: `SANDCASTLE_GITHUB_TOKEN`, with `SANDCASTLE_GITHUB_REPOS` (the
 repositories, space separated). A failed mint is a failed `start`: the seq
 ends `failed` at `start`. A destroy reads nothing on GitHub and mints
-nothing. An execution that would hand over to a newer seq whose
+nothing, nor does the replay of the pending bundle a dead execution of the
+seq left (it runs from that bundle): its launch gives no environment. An
+execution that would hand over to a newer seq whose
 repositories its token does not cover ends there, its lease released, the
 seq converging: the next pass starts an execution with a token of its own.
+
+## Recovery
+
+A pass recovers a dead execution on `gcp` as on the local adapter (PRD
+§10), with no manual action. An execution is dead once Cloud Run reports
+it ended (its one task succeeded, failed or cancelled) or does not know it
+(a get answers 404: deleted); the pass logs it and launches the seq's next
+start, which converges from the top. Three dead starts of one seq end it
+`failed` at `start`, naming them, and no fourth is launched. The successor
+releases the dead execution's record `<name>/sandcastle.lock`, at the
+generation read, when the journal names that execution as the locker, and
+reads no other staging's record; a record someone else holds ends the seq
+`needs_attention`, naming its `ID` and `Who`. A destroy stopped after it
+began runs again from its bundles and ends `destroyed`; its image is then
+removed by the remover a later pass launches. A build the dead execution
+left on Cloud Build is found by its attempt tag (`builds.list`,
+`tags="<attempt>"`): still `WORKING`, it is waited for; ended `SUCCESS`, its
+image and its `logUrl` are taken, and nothing is submitted again. The
+pending bundle of an apply it left is replayed alone, launched with no token
+(above). The acceptance tests `gcp_recovery` and `gcp_recovery_locks` hold
+each, stopping the execution at a fault-injection point or by cancelling or
+deleting it on the Cloud Run double.
 
 ## Builds, state and remnants
 

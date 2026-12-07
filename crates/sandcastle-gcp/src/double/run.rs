@@ -11,10 +11,11 @@
 //! `failedCount`, `cancelledCount`, `completionTime` once ended, and
 //! `template.containers[0].{args, env}`; as the proto3 JSON mapping does, a
 //! count at 0 and an unset time are left out. An execution runs until the
-//! test [`Runs::end`]s it. Besides, for the contract suite's cleanup:
-//! `jobs.list` (`GET …/locations/{l}/jobs`, its jobs' `name`s, one page) and
-//! `jobs.delete` (the job and its executions; an `Operation` done at once,
-//! 404 for an unknown job).
+//! test [`Runs::end`]s it; one the test [`Runs::delete`]s is unknown since.
+//! Besides, for the contract suite's cleanup: `jobs.list` (`GET
+//! …/locations/{l}/jobs`, its jobs' `name`s, one page) and `jobs.delete`
+//! (the job and its executions; an `Operation` done at once, 404 for an
+//! unknown job).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -67,6 +68,8 @@ struct Execution {
     created: String,
     /// How it ended, and when.
     ended: Option<(End, String)>,
+    /// Deleted ([`Runs::delete`]): unknown to the API.
+    deleted: bool,
 }
 
 /// An execution as the test sees it.
@@ -129,6 +132,22 @@ impl Runs {
         execution
             .unwrap_or_else(|| panic!("no execution {name}"))
             .ended = Some((end, at));
+        drop(state);
+    }
+
+    /// Deletes the execution `name`, as `jobs.executions.delete` does: a get
+    /// of it is 404 from now on, and no list shows it. The test's view
+    /// ([`Runs::executions`]) keeps it.
+    ///
+    /// # Panics
+    ///
+    /// When there is no such execution, or the lock is poisoned.
+    pub fn delete(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        let execution = state.executions.iter_mut().find(|e| e.ran.name == name);
+        execution
+            .unwrap_or_else(|| panic!("no execution {name}"))
+            .deleted = true;
         drop(state);
     }
 
@@ -242,6 +261,7 @@ impl Inner {
             uid: format!("{:08x}-0000-4000-8000-{:012x}", self.made, self.made),
             created: rfc3339(SystemClock.now()),
             ended: None,
+            deleted: false,
         });
         ran
     }
@@ -368,7 +388,8 @@ async fn execution(
         return refused;
     }
     let state = google.run.state.lock().unwrap();
-    let found = (state.executions.iter()).find(|e| e.job == job && e.ran.name == name);
+    let found =
+        (state.executions.iter()).find(|e| e.job == job && e.ran.name == name && !e.deleted);
     let found = found.map(Execution::resource);
     drop(state);
     found.map_or_else(
@@ -397,7 +418,9 @@ async fn list(
     let from: usize = q.page_token.and_then(|t| t.parse().ok()).unwrap_or(0);
     let state = google.run.state.lock().unwrap();
     let page = state.page.unwrap_or(usize::MAX);
-    let all: Vec<&Execution> = state.executions.iter().filter(|e| e.job == job).collect();
+    let all: Vec<&Execution> = (state.executions.iter())
+        .filter(|e| e.job == job && !e.deleted)
+        .collect();
     let items: Vec<Value> = (all.iter().skip(from).take(page))
         .map(|e| e.resource())
         .collect();

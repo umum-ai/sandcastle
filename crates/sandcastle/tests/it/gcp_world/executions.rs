@@ -2,7 +2,9 @@
 //! double creates it: by its first argument, `converge` (the staging's
 //! execution, told by [`Ended`]) or `remove` (the remover, told by
 //! [`Removed`]), each on settings whose secret area is empty and in the
-//! stand's world, stopping at the points `Stand::faults` arms.
+//! stand's world, stopping at the points `Stand::faults` arms. The test
+//! cancels one ([`Stand::cancel`]) or loses it ([`Stand::lose`]): its run
+//! stops where it is, as Cloud Run's would.
 
 use std::sync::Weak;
 
@@ -48,7 +50,8 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
         Runs::Idle => {}
         Runs::Die => stand.google.run.end(&ran.name, End::Failed),
         Runs::Converge if ran.args[0] == "remove" => {
-            tokio::spawn(async move {
+            let (name, tasks) = (ran.name.clone(), stand.tasks.clone());
+            let task = tokio::spawn(async move {
                 let (settings, world) = (stand.execution_settings(), stand.world());
                 let lines = sandcastle::gcp::remove(settings, &world, ran.name.clone());
                 let lines = lines.await.map_err(|e| format!("{e:#}"));
@@ -58,9 +61,11 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
                     lines,
                 });
             });
+            tasks.lock().unwrap().insert(name, task.abort_handle());
         }
         Runs::Converge => {
-            tokio::spawn(async move {
+            let (id, tasks) = (ran.name.clone(), stand.tasks.clone());
+            let task = tokio::spawn(async move {
                 let arg = |name: &str| {
                     let at = ran.args.iter().position(|a| a == name).unwrap();
                     ran.args[at + 1].clone()
@@ -83,10 +88,34 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
                     result,
                 });
             });
+            tasks.lock().unwrap().insert(id, task.abort_handle());
         }
     }
 }
 
 const fn ended(ok: bool) -> End {
     if ok { End::Succeeded } else { End::Failed }
+}
+
+impl Stand {
+    /// Cancels the execution `name` (`executions.cancel`): its run stops
+    /// where it is, and it ends cancelled.
+    pub fn cancel(&self, name: &str) {
+        self.stop(name);
+        self.google.run.end(name, End::Cancelled);
+    }
+
+    /// Loses the execution `name`: its run stops where it is, and Cloud Run
+    /// no longer knows it (deleted).
+    pub fn lose(&self, name: &str) {
+        self.stop(name);
+        self.google.run.delete(name);
+    }
+
+    fn stop(&self, name: &str) {
+        let task = self.tasks.lock().unwrap().remove(name);
+        if let Some(task) = task {
+            task.abort();
+        }
+    }
 }

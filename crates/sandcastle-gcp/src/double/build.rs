@@ -7,9 +7,9 @@
 //! `options.defaultLogsBucketBehavior` `REGIONAL_USER_OWNED_BUCKET`), or when
 //! its `source.storageSource` object is not in the storage double at the
 //! generation it names. A build is `QUEUED`, and `SUCCESS` at the next get
-//! unless the test holds it; a successful build pushes each of its `images`
-//! with a digest of its source's bytes and its steps' args, into the
-//! Artifact Registry double.
+//! unless the test holds it (then `WORKING` until [`Builds::finish`]); a
+//! successful build pushes each of its `images` with a digest of its
+//! source's bytes and its steps' args, into the Artifact Registry double.
 
 use std::{
     collections::BTreeMap,
@@ -220,7 +220,7 @@ async fn create(
     Json(json!({"name": name, "metadata": metadata})).into_response()
 }
 
-/// A build `QUEUED` and not held ends `SUCCESS` here.
+/// A build `QUEUED` ends `SUCCESS` here, or is `WORKING` while held.
 async fn read(
     State(google): Shared,
     Path((project, location, id)): Path<(String, String, String)>,
@@ -234,8 +234,10 @@ async fn read(
     let Some(at) = state.builds.iter().position(|(b, _, _)| b["name"] == name) else {
         return error(StatusCode::NOT_FOUND, "Requested entity was not found.");
     };
-    let (build, _, held) = &state.builds[at];
-    if build["status"] == "QUEUED" && !held {
+    let (build, _, held) = &mut state.builds[at];
+    if build["status"] == "QUEUED" && *held {
+        build["status"] = json!("WORKING");
+    } else if build["status"] == "QUEUED" {
         state.end(at, "SUCCESS", &google.build.artifacts);
     }
     let build = state.builds[at].0.clone();

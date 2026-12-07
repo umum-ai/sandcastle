@@ -10,6 +10,7 @@ pub mod tofu;
 pub mod walk;
 
 use std::{
+    collections::BTreeMap,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
@@ -97,6 +98,8 @@ pub struct Stand {
     /// The points the executions stop at (armed by the test).
     pub faults: Faults,
     runs: Mutex<Runs>,
+    /// Each execution's run, by its name: what a cancel stops.
+    tasks: Arc<Mutex<BTreeMap<String, tokio::task::AbortHandle>>>,
     ended: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ended>>,
     tell: mpsc::UnboundedSender<Ended>,
     removed: tokio::sync::Mutex<mpsc::UnboundedReceiver<Removed>>,
@@ -257,6 +260,7 @@ impl Stand {
             tofu,
             faults: Faults::new(),
             runs: Mutex::new(Runs::Converge),
+            tasks: Arc::default(),
             ended: tokio::sync::Mutex::new(ended),
             tell,
             removed: tokio::sync::Mutex::new(removed),
