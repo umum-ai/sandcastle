@@ -24,6 +24,11 @@ output "images_repository" {
   value = local.gcp.images_repository
 }
 
+# The value of the label sandcastle-instance on what the instance makes.
+output "instance" {
+  value = local.gcp.instance
+}
+
 output "converge_job" {
   value = local.gcp.converge_job
 }
@@ -63,7 +68,7 @@ output "instance_repository" {
 
 output "source_bucket" {
   description = "The bucket Cloud Build stages the image's source in."
-  value       = google_storage_bucket.bucket["source"].name
+  value       = local.gcp.source_bucket
 }
 
 output "app_key_secret" {

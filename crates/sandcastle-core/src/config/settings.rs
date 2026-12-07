@@ -108,6 +108,12 @@ pub struct GcpCloud {
     pub state_bucket: String,
     /// The Artifact Registry repository of the stagings' images.
     pub images_repository: String,
+    /// The bucket the stagings' build contexts are staged in for Cloud
+    /// Build.
+    pub source_bucket: String,
+    /// The value of the label `sandcastle-instance` on what the instance
+    /// makes: the bootstrap's prefix.
+    pub instance: String,
     /// The Cloud Run job whose executions run `converge`.
     pub converge_job: String,
     /// The identities of PRD §11.3, by email: `serve`'s, the converge

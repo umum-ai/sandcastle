@@ -14,7 +14,7 @@ fn blocks() -> Vec<Block> {
 }
 
 /// Every top-level block of the `.tf` files of `dir`.
-pub(crate) fn blocks_of(dir: &str) -> Vec<Block> {
+pub fn blocks_of(dir: &str) -> Vec<Block> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -27,7 +27,7 @@ pub(crate) fn blocks_of(dir: &str) -> Vec<Block> {
 }
 
 /// The resources of a kind, by name.
-pub(crate) fn resources<'a>(blocks: &'a [Block], kind: &str) -> Vec<(&'a str, &'a Body)> {
+pub fn resources<'a>(blocks: &'a [Block], kind: &str) -> Vec<(&'a str, &'a Body)> {
     blocks
         .iter()
         .filter(|b| b.identifier.as_str() == "resource" && b.labels[0].as_str() == kind)
@@ -35,7 +35,7 @@ pub(crate) fn resources<'a>(blocks: &'a [Block], kind: &str) -> Vec<(&'a str, &'
         .collect()
 }
 
-pub(crate) fn resource<'a>(blocks: &'a [Block], kind: &str, name: &str) -> &'a Body {
+pub fn resource<'a>(blocks: &'a [Block], kind: &str, name: &str) -> &'a Body {
     resources(blocks, kind)
         .into_iter()
         .find(|(n, _)| *n == name)
@@ -44,7 +44,7 @@ pub(crate) fn resource<'a>(blocks: &'a [Block], kind: &str, name: &str) -> &'a B
 }
 
 /// The text of an attribute's expression (`var.image`, `0`, `"roles/x"`).
-pub(crate) fn attr(body: &Body, key: &str) -> String {
+pub fn attr(body: &Body, key: &str) -> String {
     body.attributes()
         .find(|a| a.key.as_str() == key)
         .unwrap_or_else(|| panic!("no attribute {key}"))
@@ -53,7 +53,7 @@ pub(crate) fn attr(body: &Body, key: &str) -> String {
 }
 
 /// The body of the first nested block of a path (`template`, `containers`).
-pub(crate) fn nested<'a>(body: &'a Body, path: &[&str]) -> &'a Body {
+pub fn nested<'a>(body: &'a Body, path: &[&str]) -> &'a Body {
     path.iter().fold(body, |b, ident| {
         &b.blocks()
             .find(|n| n.identifier.as_str() == *ident)
@@ -212,6 +212,33 @@ fn the_converge_identity_cannot_write_the_trust_area() {
         assert!(!condition.contains("||"), "{condition}");
     }
     assert_eq!(writes, 1);
+}
+
+/// The converge identity stages and removes build contexts in the source
+/// bucket; the service reads the state bucket, where `unlock` reads a lock.
+#[test]
+fn the_deployer_writes_the_source_and_the_service_reads_the_states() {
+    let blocks = blocks();
+    let grant = |identity: &str, bucket: &str| -> Vec<String> {
+        grants(&blocks)
+            .into_iter()
+            .filter(|(i, kind, body)| {
+                i == identity
+                    && *kind == "google_storage_bucket_iam_member"
+                    && attr(body, "bucket")
+                        == format!("google_storage_bucket.bucket[\"{bucket}\"].name")
+            })
+            .map(|(_, _, body)| attr(body, "role"))
+            .collect()
+    };
+    assert_eq!(
+        grant("deployer", "source"),
+        ["\"roles/storage.objectUser\""]
+    );
+    assert_eq!(
+        grant("service", "state"),
+        ["\"roles/storage.objectViewer\""]
+    );
 }
 
 /// The job and the service run `var.image`, an image by digest.

@@ -62,6 +62,8 @@ the names it creates (its outputs repeat them):
 | `store_bucket` | the Store's bucket |
 | `state_bucket` | the stagings' IaC states |
 | `images_repository` | the Artifact Registry repository of the stagings' images, `<region>-docker.pkg.dev/<project>/<repository>` |
+| `source_bucket` | the bucket the stagings' build contexts are staged in for Cloud Build |
+| `instance` | the value of the label `sandcastle-instance` on what the instance makes: the module's `prefix` |
 | `converge_job` | the Cloud Run job whose executions run `converge` |
 | `service_account`, `deployer_account`, `builder_account`, `runtime_account` | the identities of PRD §11.3, by email |
 

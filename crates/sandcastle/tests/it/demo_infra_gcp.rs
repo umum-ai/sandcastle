@@ -26,7 +26,8 @@ fn module() -> Vec<Block> {
 #[test]
 fn the_stack_deploys_its_service_through_its_local_module() {
     let stack = stack();
-    assert!(resources(&stack, "google_cloud_run_v2_service").is_empty());
+    let services = resources(&stack, "google_cloud_run_v2_service");
+    assert!(services.is_empty(), "{services:?}");
     let call = stack
         .iter()
         .find(|b| b.identifier.as_str() == "module" && b.labels[0].as_str() == "hello")

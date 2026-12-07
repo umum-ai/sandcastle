@@ -120,7 +120,8 @@ async fn serve_on_gcp_settings_approves_a_config_signs_in_and_refuses_a_create_b
 cloud:
   adapter: gcp
   gcp: {{project: p, region: europe-west1, secrets: {secrets:?}, store_bucket: store,
-        state_bucket: state, images_repository: images, converge_job: converge,
+        state_bucket: state, images_repository: images, source_bucket: source, instance: sc,
+        converge_job: converge,
         service_account: s@p.iam.gserviceaccount.com, deployer_account: d@p.iam.gserviceaccount.com,
         builder_account: b@p.iam.gserviceaccount.com, runtime_account: r@p.iam.gserviceaccount.com}}
 public_url: https://serve.test

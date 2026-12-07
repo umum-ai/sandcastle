@@ -57,6 +57,13 @@ resource "google_storage_bucket_iam_member" "service_store" {
   member = google_service_account.service.member
 }
 
+# Reads the stagings' state locks, which unlock reads.
+resource "google_storage_bucket_iam_member" "service_state_read" {
+  bucket = google_storage_bucket.bucket["state"].name
+  role   = "roles/storage.objectViewer"
+  member = google_service_account.service.member
+}
+
 # --- deployer (the converge job) ---
 
 # Reads the whole Store.
@@ -82,6 +89,13 @@ resource "google_storage_bucket_iam_member" "deployer_store_write" {
 resource "google_storage_bucket_iam_member" "deployer_state" {
   bucket = google_storage_bucket.bucket["state"].name
   role   = "roles/storage.objectAdmin"
+  member = google_service_account.deployer.member
+}
+
+# Stages and removes the contexts of the stagings' builds.
+resource "google_storage_bucket_iam_member" "deployer_source" {
+  bucket = google_storage_bucket.bucket["source"].name
+  role   = "roles/storage.objectUser"
   member = google_service_account.deployer.member
 }
 

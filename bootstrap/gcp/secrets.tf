@@ -29,6 +29,8 @@ locals {
     store_bucket      = google_storage_bucket.bucket["store"].name
     state_bucket      = google_storage_bucket.bucket["state"].name
     images_repository = "${local.registry}/${google_artifact_registry_repository.images.repository_id}"
+    source_bucket     = google_storage_bucket.bucket["source"].name
+    instance          = var.prefix
     converge_job      = local.converge_job
     service_account   = google_service_account.service.email
     deployer_account  = google_service_account.deployer.email
