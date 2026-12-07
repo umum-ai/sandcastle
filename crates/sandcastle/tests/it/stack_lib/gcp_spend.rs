@@ -165,7 +165,7 @@ fn a_larger_size_is_priced_at_its_size() {
 }
 
 /// A build still running, with an explicit machine type and no finish, is
-/// counted until now (more than $10 of E2_HIGHCPU_32 since 2026-12-07 00:30),
+/// counted until now (more than $10 of `E2_HIGHCPU_32` since 2026-12-07 00:30),
 /// never taken for an unmeasurable history.
 #[test]
 fn a_running_build_counts_until_now() {

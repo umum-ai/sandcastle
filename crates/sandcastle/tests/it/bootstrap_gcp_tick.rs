@@ -169,7 +169,7 @@ fn the_deployers_cloud_run_grant_excludes_the_instances_own() {
         .iter()
         .flat_map(|d| crate::bootstrap_gcp::blocks_of(&format!("{infra}/{d}")))
         .collect();
-    assert!(!staging.is_empty());
+    assert_ne!(staging.len(), 0);
     assert!(staging.iter().all(|b| {
         !b.labels
             .iter()
