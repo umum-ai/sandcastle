@@ -95,7 +95,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - One live `serve` per Store and data directory is assumed until leases cover receipts and the signing key.
 - A start lost with its launcher counts from the executor's mark; that window is held by tests only.
 - A local build dies with its execution; recovery rebuilds it.
-- Trust: no revocation, records never removed, sharing the Store (app-only area: 46); `diff_url` shows content, not a diff (44); approvals only over REST and the CLI (by comment: 44).
+- Trust: no revocation, records never removed, sharing the Store (app-only area: 46); `diff_url` shows content, not a diff (44); approvals over REST, the CLI and by comment (44).
 - `validate` checks nothing that needs the network (remote modules' contents, provider locks).
 - The choices of 20 confirmed by decision 12 are those [trust.md](trust.md) describes; the agents' choices of 21–43 (43's error codes of a basis among them), reported in their issues and described in the system documents, stand until the owner corrects them.
 - `docs/system/overview.md` is in every prompt: keep it short (what Sandcastle is, the glossary); stand fixtures differ by a file, not a copied tree.
@@ -103,11 +103,11 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - Accepted leaks of removal: Store tombstones, sweep records of hand-moved tags, empty registry repositories, a removal line lost on a crash; a reclamation stops the stand's registry for seconds.
 - MCP sessions are lost when `serve` restarts; one unreproduced `wait_staging` hang is watched.
 - Tokens (decision 11): HS256, one hour, no key rotation; refresh families not revoked on reuse; pending authorizations in memory; metadata documents fetched uncached, private addresses not filtered.
-- The CLI needs a login on the stand and takes `--url` after the subcommand. Its surface mark is attribution, not authority; its `https` is unexercised; `login`'s loopback page is empty on a GitHub failure (45). The stand's start names each CLI's login; the CLI's own no-token hint still names plain `login`, not the stand's `$SANDCASTLE_LOGIN`, and the stand's login scripts print an unattributed success (44).
-- The config has no history, rollback, diff or revocation; approving the current id again answers confusingly (repair with 44).
+- The CLI needs a login on the stand and takes `--url` after the subcommand. Its surface mark is attribution, not authority; its `https` is unexercised; `login`'s loopback page is empty on a GitHub failure (45).
+- The config has no history, rollback, diff or revocation.
 - A `tofu` shim first on `PATH` (the stand's mise) is what is recorded and replayed; `approve-config` into a closed pipe panics.
 - Configured `env` values show in import commands, `attention` and events to every account in `allow` (masking: decision 1); import covers `docker_container` only.
-- A reply lags `get` by about one pass (30–45 s on the stand) and may skip a state; an ended reply is never edited again. A shortcut keeps a journal's terminal result for a shared receipt even when a sibling reply later ends in a refusal (44).
+- A reply lags `get` by about one pass (30–45 s on the stand) and may skip a state; an ended reply is never edited again.
 - The fake GitHub's PRs of `demo/hello` (3 open, 4 closed, 5 a fork's, 6 merged) and pushes to 3 live in its memory: a restart forgets the pushes.
 - A PR whose head branch was deleted is unseen: `#N` of it, and a basis PR without its branch (its repository's default branch, PRD §6.1 order); with real GitHub (45), whose `refs/pull/N/head` keeps the head.
 - `#0` and `#03` are branches, answered as any unknown branch; `#0` as a basis is `invalid_basis`.

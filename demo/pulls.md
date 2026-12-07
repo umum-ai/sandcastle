@@ -296,14 +296,17 @@ d9=$(post 3 'sandcastle destroy'); until_shows 3 "$d9" destroyed
 field 3 "$d9" basis # demo/hello#3
 "$cli" list | grep -c 'name: hello-3'             # 0
 
-# 10. the closed #4 and the merged #6: composed from their branches
+# 10. the closed #4 and the merged #6: composed from their branches, as the
+# reply shows them at admission; a staging bound to a closed basis is downed
+# by the next reconciler pass (docs/github.md#when-the-basis-closes), so its
+# services are not looked at live
 for n in 4 6; do
   i=$(post $n 'sandcastle create'); until_shows $n "$i" ready
   field $n "$i" name; field $n "$i" basis         # hello-<n> / demo/hello#<n>
   svc $n "$i" hello # requested: pr-closed (#4) or pr-merged (#6) / sha: <$(head_sha <n>)>
   svc $n "$i" web; svc $n "$i" site               # requested: main, each
-  curl -sS "$(url $n "$i" hello)"                 # hello from closed pull request 4 / hello from merged pull request 6
-  d=$(post $n 'sandcastle destroy'); until_shows $n "$d" destroyed
+  "$SANDCASTLE_RECONCILE" >/dev/null             # its down queued, unless serve's own pass came first
+  "$cli" wait hello-$n | grep '^status'           # status: destroyed
 done
 
 # 11. the fork's #5: every command answered fork_pr, nothing admitted
@@ -354,7 +357,13 @@ the first wait as there. Each block destroys what it created.
 ```sh
 pull_sha() { curl -sS "$gh/repos/$1/pulls/$2" | jq -r .head.sha; }   # pull_sha <repo> <n>
 ready() { "$cli" wait "$1" || { "$acli" approve "$(id "$1")" && "$cli" wait "$1"; }; }   # ready <name>, approving a first wait
-ready_on() { local i; i=$(post "$1" "$2"); until [ "$(field "$1" "$i" status)" = awaiting_approval ] || [ "$(field "$1" "$i" status)" = ready ]; do sleep 2; done; [ "$(field "$1" "$i" status)" = ready ] || "$acli" approve "$(id "hello-$1")"; until_shows "$1" "$i" ready; echo "$i"; }
+ready_on() {   # ready_on <issue> <body>: its comment's id alone on stdout, once its reply shows ready (a first wait approved)
+  local i; i=$(post "$1" "$2") || return 1
+  until [ "$(field "$1" "$i" status)" = awaiting_approval ] || [ "$(field "$1" "$i" status)" = ready ]; do sleep 2; done
+  [ "$(field "$1" "$i" status)" = ready ] || "$acli" approve "$(id "hello-$1")" >&2 || return 1
+  until_shows "$1" "$i" ready >&2 || return 1
+  echo "$i"
+}
 
 # 1. a create by comment on #7: web from the newer linked PR, #2, not #1
 i=$(ready_on 7 'sandcastle create')
@@ -383,4 +392,48 @@ svc 9 "$i" hello     # requested: '#10' / sha: <$(pull_sha demo/hello 10)>, not 
 curl -sS "$(url 9 "$i" hello)"                    # hello from pr-fixes
 svc 9 "$i" web       # requested: main: demo/web has no PR linked to #9 nor a branch pr-basis
 d=$(post 9 'sandcastle destroy'); until_shows 9 "$d" destroyed
+```
+
+## A closed basis on the stand
+
+The walk of [the `down` of a closed basis](../docs/github.md#when-the-basis-closes),
+numbered by the criteria 6 to 10 of milestone 44, with the helpers of
+[the walk above](#linked-pull-requests-on-the-stand), on a stand started
+as `t3.json` starts it (`limits.ttl` 2m, `limits.expiry_interval` 30s): a
+close and the pass after it run back to back, well within the TTL, and when
+`serve`'s own pass came between them it is that pass that queued the
+`down` (the reconcile then names none, and `get` shows the same). On a
+fresh stand approve the first wait as there. It merges the PR `#9`, which no call
+reopens: run it last, or on a stand of its own.
+
+```sh
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+stand() { curl -sS -X POST "$gh/_stand/repos/demo/hello/$1"; echo; }   # stand issues/1/close …
+"$cli" create --basis demo/hello#2 && ready hello-2
+"$cli" create --basis demo/hello#1 && ready hello-1   # last: its TTL runs from here
+"$cli" status hello-1 | grep -E '^(seq|expires_at):'   # seq: <S> / expires_at: <2 minutes on>
+
+# 6, 7. issue #1 closed: one pass downs hello-1 and leaves hello-2, bound to the open #2
+n1=$(comments 1 | jq length)
+stand issues/1/close                              # {"number":1,"state":"closed"}
+"$SANDCASTLE_RECONCILE"                           # hello-1: its basis demo/hello#1 is closed; queued its destroy as seq <S+1>
+"$cli" wait hello-1 | grep -E '^(seq|status):'   # seq: <S+1> / status: destroyed, before its expires_at
+"$cli" list | grep -E 'name: hello-[12]$'         # name: hello-2 only
+[ "$(comments 1 | jq length)" = "$n1" ] && echo 'no comment'   # no comment for this down
+
+# 8. the PR #9 merged: one pass downs hello-9
+"$cli" create --basis demo/hello#9 && ready hello-9
+stand pulls/9/merge                               # {"number":9,"state":"closed","merged":true}
+"$SANDCASTLE_RECONCILE"                           # hello-9: its basis demo/hello#9 is closed; queued its destroy as seq <S9+1>
+"$cli" wait hello-9 | grep '^status'              # status: destroyed
+
+# 9. #1 reopened: a pass brings nothing back
+stand issues/1/reopen                             # {"number":1,"state":"open"}
+"$SANDCASTLE_RECONCILE"; "$cli" status hello-1 | grep -E '^(seq|status):'   # seq: <S+1> / status: destroyed
+"$cli" list | grep -c 'name: hello-1$'            # 0
+
+# 10. a create by comment on the reopened #1 is bound to it and stays live after a pass
+i=$(ready_on 1 'sandcastle create'); field 1 "$i" basis   # demo/hello#1
+"$SANDCASTLE_RECONCILE" >/dev/null; "$cli" status hello-1 | grep '^status'   # status: ready
+"$cli" destroy hello-1; "$cli" destroy hello-2     # the stand as it was, but #9 (hello-2 may have expired)
 ```

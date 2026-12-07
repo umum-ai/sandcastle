@@ -190,7 +190,8 @@ not linked. Of several linked PRs of one repository the newest wins: the
 one created last, the highest number. At admission each service's
 repository is read once for its open PRs (GitHub's `GET
 /repos/{owner}/{repo}/pulls?state=open`, every page of 100), on an issue
-basis and a pull request basis alike. The stack is never composed from a
+basis and a pull request basis alike, and also when overrides name every
+service of it: a create with a basis whose read fails is refused. The stack is never composed from a
 linked PR, nor from a branch named like the head: it stays on its default
 branch, even when a service of the stack's own repository takes a linked
 PR.
@@ -249,6 +250,34 @@ and so has `wait`'s block of a superseded seq.
   without one: it stays unbound. The command's basis is not the staging's
   binding: the command's comment still goes to the basis it named.
 - An update from its own basis keeps the basis.
+
+### When the basis closes
+
+Each reconciler pass (PRD §7.5; `serve`'s and `sandcastle reconcile`'s)
+reads the state of the basis of every live bound staging whose create has
+had no automatic `down` yet (GitHub's `GET /repos/{owner}/{repo}/issues/{N}`,
+which answers for an issue and a PR alike; a merged PR is `closed`). When it
+is closed, the pass queues the core's `down` for that create, as expiry
+does, and starts it; the staging then ends `destroyed`, before its
+`expires_at`, and leaves `list`. One automatic `down` per create, of
+expiry or of a closed basis: one that ended `failed` is not queued again,
+and a new create on the same basis, while it is still closed, gets its own
+from a later pass.
+
+- A staging in `needs_attention` is skipped, as expiry skips it; a staging
+  that converges waits for a pass that finds it terminal.
+- A read that fails, or goes unanswered within 10 s on the clock, skips
+  that staging until the next pass; the pass goes on with the others.
+- The `down` is written only while the staging still has the binding, the
+  incarnation and the seq the pass read before it asked GitHub: when a
+  newer command (an update, a destroy and a rebind, another pass's `down`)
+  won meanwhile, that read admits nothing, and the next pass reads again.
+- No comment is written for this `down`, on the basis or elsewhere.
+- Reopening the basis brings nothing back: a destroyed staging stays
+  destroyed. A `create` on the reopened basis is bound to it as before and
+  stays live.
+
+On the stand: [demo/pulls.md](../demo/pulls.md#a-closed-basis-on-the-stand).
 
 ## A basis on the other surfaces
 

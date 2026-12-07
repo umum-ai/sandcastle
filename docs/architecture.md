@@ -97,8 +97,9 @@ interval applies at once. A pass first reads the control repository's config
 ([below](#the-config)); a read that fails is reported on stderr and changes
 nothing. The rest of the pass runs on the current config (the default limits
 while none is approved): it resumes receipts, restarts a seq waiting for approval on
-content now trusted, queues expiry (never for a staging in `needs_attention`,
-which keeps its slot and waits for an approver) and starts a new execution for a staging
+content now trusted, queues expiry and the `down` of a staging whose basis
+closed ([github](github.md#when-the-basis-closes); neither for a staging in
+`needs_attention`, which keeps its slot and waits for an approver) and starts a new execution for a staging
 whose desired seq is not reached and whose lease holder is dead (the
 `Executor` tells, also for an execution an earlier `serve` launched; it never
 restarts a seq in `needs_attention`, even when its cause is gone). A start

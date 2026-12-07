@@ -220,8 +220,9 @@ every surface, resolved at admission to the PR's last head commit whatever its
 state, a fork's PR refused `fork_pr` and a number of no PR `unresolved_ref`
 (docs/github.md); a basis given over MCP, REST or the CLI with its comment
 (milestone 43); `approve`, `approve-config` and `unlock` by comment, from an
-approver outside `allow` too, each run once after its comment is claimed
-(milestone 44). Planned: `apply` by comment (docs/roadmap.md).
+approver outside `allow` too, each run once after its comment is claimed;
+a staging whose basis closed (a merged PR included) destroyed once by the
+next reconciler pass, no comment written (§7.5; milestone 44). Planned: `apply` by comment (docs/roadmap.md).
 
 ### 6.6 Result block
 
