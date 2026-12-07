@@ -1,0 +1,107 @@
+//! The gates a test holds a step at, and the Store that a test can gate,
+//! fail or watch.
+
+use std::{collections::BTreeMap, sync::Mutex};
+
+use sandcastle_core::store::{MemStore, Store, StoreError, Versioned};
+use tokio::sync::{Notify, oneshot};
+
+/// Holds a tool run of a step in flight: `build`, `apply`, `migrate` or `destroy` of a
+/// staging (or GitHub's `resolve` or `file` of a repository), held at its start until the test releases it, as a long run of
+/// the real tool would be.
+#[derive(Default)]
+pub struct Gates {
+    pub holds: Mutex<BTreeMap<(String, String), oneshot::Receiver<()>>>,
+    /// Signalled each time a held run starts waiting.
+    pub entered: Notify,
+}
+
+impl Gates {
+    pub(super) async fn pass(&self, step: &str, name: &str) {
+        let key = (step.to_owned(), name.to_owned());
+        let held = self.holds.lock().unwrap().remove(&key);
+        if let Some(wait) = held {
+            self.entered.notify_one();
+            let _ = wait.await;
+        }
+    }
+}
+
+/// The in-memory Store with one gate: a put that matches the gate's
+/// predicate signals `entered` and blocks its thread (as a slow write
+/// would) until the test releases it, then writes as asked. Dropping the
+/// sender instead discards the write: it fails and never lands, as the
+/// write of a `serve` killed meanwhile. Tests that use it run on a
+/// multi-thread runtime.
+#[derive(Default)]
+pub struct GatedStore {
+    pub inner: MemStore,
+    pub gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+    pub delete_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+    pub list_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+    pub entered: Notify,
+}
+
+type PutFilter = Box<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
+
+impl GatedStore {
+    pub fn dump(&self) -> BTreeMap<String, Versioned> {
+        self.inner.dump()
+    }
+
+    /// Waits at `gate` when its filter accepts the write; `false` when the
+    /// write is to be discarded.
+    fn pass(
+        &self,
+        gate: &Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
+        key: &str,
+        value: &[u8],
+    ) -> bool {
+        let held = {
+            let mut gate = gate.lock().unwrap();
+            match gate.take() {
+                Some((when, wait)) if when(key, value) => Some(wait),
+                other => {
+                    *gate = other;
+                    None
+                }
+            }
+        };
+        let Some(wait) = held else {
+            return true;
+        };
+        self.entered.notify_one();
+        wait.recv().is_ok()
+    }
+}
+
+impl Store for GatedStore {
+    fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
+        self.inner.get(key)
+    }
+
+    fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        if !self.pass(&self.gate, key, value) {
+            return Err(StoreError::Io(format!("{key}: the write was discarded")));
+        }
+        self.inner.put(key, value, if_generation)
+    }
+
+    fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        if !self.pass(&self.delete_gate, key, &[]) {
+            return Err(StoreError::Io(format!("{key}: the delete was discarded")));
+        }
+        self.inner.delete(key, if_generation)
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        if !self.pass(&self.list_gate, prefix, &[]) {
+            return Err(StoreError::Io(format!("{prefix}: the list was discarded")));
+        }
+        self.inner.list(prefix)
+    }
+
+    fn changes(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.inner.changes()
+    }
+}

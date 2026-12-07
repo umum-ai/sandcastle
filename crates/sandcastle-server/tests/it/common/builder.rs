@@ -1,0 +1,341 @@
+//! The Builder double, and the file helpers it and the `IaC` double share.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use sandcastle_core::{
+    clock::ManualClock,
+    config::Output,
+    process::ToolFailed,
+    providers::{Attempt, BuildRequest, Builder, Logged},
+};
+use serde_json::Value;
+
+use super::{FakeDocker, Gates, tool_failed};
+
+/// What a build saw: the request, and the image it makes of its context.
+#[derive(Debug, Clone)]
+pub struct Built {
+    pub request: BuildRequest,
+    pub digest: String,
+    pub greeting: String,
+}
+
+/// The builder: `buildx build` prints its steps; with `fail` it fails
+/// printing that output instead; with `launch` it cannot be started at all
+/// and prints nothing. The image's digest derives from the context it reads
+/// when the build starts (its files, the Dockerfile, target and args) and
+/// the instance label, as `BuildKit`'s does: a key built again gives the same
+/// ID; a greeting in `ids` gives the ID named there instead, so two keys can
+/// give one ID. The image answers with the context's `greeting.txt`, and is
+/// loaded into the Docker double when the build finishes, tagged with its
+/// attempt and labelled with the instance. Each attempt is recorded under its
+/// tag: running from its submission, finished with its digest and output,
+/// absent once it failed. A local build (the default) dies with its
+/// execution: an attempt whose caller is gone mid-build is absent. With
+/// `remote` it runs on in the builder until the test [`FakeBuilder::finish`]es
+/// it, as Cloud Build does. An `assets` build makes no image: it exports
+/// the context's `public/` into [`BuildRequest::exported`], each `@<ARG>@`
+/// replaced by that build arg's value (as the demo's asset stage templates
+/// its page), and gives that directory; without `public/` it fails, as the
+/// stage's `COPY public/ /` does.
+pub struct FakeBuilder {
+    pub(super) instance: String,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) gates: Arc<Gates>,
+    pub(super) docker: Arc<FakeDocker>,
+    pub(super) work: PathBuf,
+    pub builds: Mutex<Vec<Built>>,
+    pub attempts: Mutex<BTreeMap<String, Attempt>>,
+    pub fail: Mutex<Option<String>>,
+    pub launch: Mutex<Option<String>>,
+    pub remote: Mutex<bool>,
+    pub version: Mutex<String>,
+    /// Every `find`, by attempt.
+    pub finds: Mutex<Vec<String>>,
+    /// Greeting → the image ID its builds give.
+    pub ids: Mutex<BTreeMap<String, String>>,
+}
+
+impl FakeBuilder {
+    /// The greetings built, in order of submission.
+    pub fn greetings(&self) -> Vec<String> {
+        let builds = self.builds.lock().unwrap();
+        builds.iter().map(|b| b.greeting.clone()).collect()
+    }
+
+    fn output(built: &Built) -> String {
+        format!("#1 building {}#2 DONE {}\n", built.greeting, built.digest)
+    }
+
+    pub fn finished(&self, built: &Built) -> String {
+        let output = Self::output(built);
+        let tag = self.tag(&built.request.attempt);
+        let docker = &self.docker;
+        docker.build(&built.digest, &built.greeting, &tag, &self.instance);
+        self.attempts.lock().unwrap().insert(
+            built.request.attempt.clone(),
+            Attempt::Finished {
+                digest: built.digest.clone(),
+                output: Some(output.clone()),
+            },
+        );
+        output
+    }
+}
+
+/// Ends a local attempt whose build was dropped mid-way with its execution.
+struct Dies<'a>(&'a FakeBuilder, Option<String>);
+
+impl Drop for Dies<'_> {
+    fn drop(&mut self) {
+        if let Some(attempt) = self.1.take()
+            && !*self.0.remote.lock().unwrap()
+        {
+            self.0.attempts.lock().unwrap().remove(&attempt);
+        }
+    }
+}
+
+#[async_trait]
+impl Builder for FakeBuilder {
+    async fn build(&self, request: &BuildRequest) -> anyhow::Result<Logged<String>> {
+        let launch = self.launch.lock().unwrap().clone();
+        if let Some(message) = launch {
+            anyhow::bail!(message);
+        }
+        // the staging whose run directory holds the context: the build's gate is its
+        let staging = request.context.strip_prefix(&self.work)?;
+        let staging = staging
+            .iter()
+            .next()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let label = format!("sandcastle-instance={}", self.instance);
+        let hash = sandcastle_core::builds::key(request, &label)?;
+        let greeting =
+            std::fs::read_to_string(request.context.join("greeting.txt")).unwrap_or_default();
+        let ids = self.ids.lock().unwrap().get(&greeting).cloned();
+        let built = Built {
+            request: request.clone(),
+            digest: ids.unwrap_or_else(|| format!("sha256:{hash}")),
+            greeting,
+        };
+        self.builds.lock().unwrap().push(built.clone());
+        let attempt = request.attempt.clone();
+        self.attempts
+            .lock()
+            .unwrap()
+            .insert(attempt.clone(), Attempt::Running);
+        let mut dies = Dies(self, Some(attempt.clone()));
+        self.gates.pass("build", &staging).await;
+        // The build runs: an execution killed now is killed mid-build.
+        tokio::task::yield_now().await;
+        self.clock.advance(Duration::from_secs(5));
+        dies.1 = None;
+        let fail = self.fail.lock().unwrap().clone();
+        if let Some(output) = fail {
+            self.attempts
+                .lock()
+                .unwrap()
+                .insert(attempt, Attempt::Absent);
+            return Err(ToolFailed {
+                message: "buildx build failed".into(),
+                output,
+            }
+            .into());
+        }
+        if request.output == Output::Assets {
+            self.attempts.lock().unwrap().remove(&attempt);
+            if !request.context.join("public").is_dir() {
+                return Err(ToolFailed {
+                    message: "buildx build failed".into(),
+                    output: format!(
+                        "{}#3 [assets 1/1] COPY public/ /\n#3 ERROR: failed to calculate checksum of ref: \"/public\": not found\n",
+                        Self::output(&built)
+                    ),
+                }
+                .into());
+            }
+            let dest = request.exported();
+            export(&request.context.join("public"), &dest, &request.args)?;
+            return Ok(Logged {
+                value: dest.display().to_string(),
+                output: Self::output(&built),
+            });
+        }
+        let output = self.finished(&built);
+        Ok(Logged {
+            value: built.digest,
+            output,
+        })
+    }
+
+    async fn find(&self, attempt: &str) -> anyhow::Result<Attempt> {
+        self.finds.lock().unwrap().push(attempt.into());
+        let attempts = self.attempts.lock().unwrap();
+        Ok(attempts.get(attempt).cloned().unwrap_or(Attempt::Absent))
+    }
+
+    async fn version(&self) -> anyhow::Result<String> {
+        Ok(self.version.lock().unwrap().clone())
+    }
+
+    fn tag(&self, attempt: &str) -> String {
+        format!("sandcastle/{}-i/build:{attempt}", self.instance)
+    }
+}
+
+/// Copies the files under `from` to `to`, each `@<ARG>@` replaced by `args`.
+fn export(from: &Path, to: &Path, args: &BTreeMap<String, String>) -> anyhow::Result<()> {
+    for (path, bytes) in files(from)? {
+        let mut text = String::from_utf8(bytes)?;
+        for (arg, value) in args {
+            text = text.replace(&format!("@{arg}@"), value);
+        }
+        let file = to.join(path);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(file, text)?;
+    }
+    Ok(())
+}
+
+/// The path of `to` from the directory `from`, both canonical.
+pub fn relative(from: &Path, to: &Path) -> String {
+    let (from, to): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let up = std::iter::repeat_n("..".to_owned(), from.len() - common);
+    let down = to[common..]
+        .iter()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned());
+    up.chain(down).collect::<Vec<_>>().join("/")
+}
+
+/// The effective `source` of each `module` block of a directory's
+/// configuration files `found` (by path in it), as the executable `binary`
+/// (`tofu`, `terraform`) merges them: `OpenTofu` skips a `.tf` (`.tf.json`)
+/// beside a `.tofu` (`.tofu.json`) of the same name, Terraform reads no
+/// `.tofu` file; hidden files skipped, the primary files' blocks first, then
+/// the override files (`override.*`, `*_override.*`) in the order of their
+/// names, a `source` of a block there replacing the block's, the last
+/// winning.
+pub(super) fn effective_sources(
+    found: &BTreeMap<String, Vec<u8>>,
+    binary: &str,
+) -> anyhow::Result<BTreeMap<String, String>> {
+    let extensions: &[&str] = match binary {
+        "terraform" => &[".tf.json", ".tf"],
+        _ => &[".tofu.json", ".tf.json", ".tofu", ".tf"],
+    };
+    let configuration = |name: &String| -> Option<(String, String)> {
+        let ext = extensions.iter().find(|e| name.ends_with(*e))?;
+        let tofu = format!(
+            "{}{}",
+            &name[..name.len() - ext.len()],
+            ext.replace(".tf", ".tofu")
+        );
+        let shadowed = tofu != *name && found.contains_key(&tofu);
+        let read = !name.contains('/') && !name.starts_with('.') && !shadowed;
+        read.then(|| (name.clone(), name[..name.len() - ext.len()].to_owned()))
+    };
+    let files: Vec<_> = found.keys().filter_map(configuration).collect();
+    let is_override = |base: &str| base == "override" || base.ends_with("_override");
+    let primary = files.iter().filter(|(_, base)| !is_override(base));
+    let overrides = files.iter().filter(|(_, base)| is_override(base));
+    let mut sources = BTreeMap::new();
+    for (name, _) in primary.chain(overrides) {
+        let text = String::from_utf8_lossy(&found[name]);
+        let invalid = |e: &dyn std::fmt::Display| {
+            tool_failed(
+                &format!("{binary} init failed"),
+                format!("Error: Invalid configuration in {name}: {e}\n"),
+            )
+        };
+        let blocks: Vec<(String, Option<String>)> = if Path::new(name)
+            .extension()
+            .is_some_and(|e| e == "json")
+        // as tofu reads `*.tf.json`: case-sensitively
+        {
+            // HCL's JSON syntax: the file, `module` and each label's block
+            // are an object or an array of objects
+            let objects = |v: &Value| match v {
+                Value::Array(items) => items.iter().filter_map(Value::as_object).cloned().collect(),
+                Value::Object(o) => vec![o.clone()],
+                _ => Vec::new(),
+            };
+            let value: Value = serde_json::from_str(&text).map_err(|e| invalid(&e))?;
+            let mut blocks = Vec::new();
+            for body in objects(&value) {
+                for labels in body.get("module").map(objects).unwrap_or_default() {
+                    for (label, value) in labels {
+                        for b in objects(&value) {
+                            blocks.push((label.clone(), b["source"].as_str().map(str::to_owned)));
+                        }
+                    }
+                }
+            }
+            blocks
+        } else {
+            let body = hcl::parse(&text).map_err(|e| invalid(&e))?;
+            body.blocks()
+                .filter(|b| b.identifier.as_str() == "module")
+                .map(|b| {
+                    let label = b.labels.first().map(|l| l.as_str().to_owned());
+                    let source = b.body.attributes().find(|a| a.key.as_str() == "source");
+                    let source = source.and_then(|a| match &a.expr {
+                        hcl::Expression::String(s) => Some(s.clone()),
+                        _ => None,
+                    });
+                    (label.unwrap_or_default(), source)
+                })
+                .collect()
+        };
+        for (label, source) in blocks {
+            if let Some(source) = source {
+                sources.insert(label, source.replace('\\', "/"));
+            }
+        }
+    }
+    Ok(sources)
+}
+
+/// `path` with its `.` segments dropped and each `..` taking the segment
+/// before it, where there is one.
+pub fn lexical(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." if out.last().is_some_and(|l| *l != "..") => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    out.join("/")
+}
+
+/// Every file under `dir` (which must be a directory), by its path
+/// relative to it.
+pub fn files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for entry in std::fs::read_dir(&d)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                let name = path.strip_prefix(dir)?.display().to_string();
+                out.insert(name, std::fs::read(path)?);
+            }
+        }
+    }
+    Ok(out)
+}

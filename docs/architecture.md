@@ -194,7 +194,13 @@ included, its `src/` and `tests/` alike: a warning is fixed in the code; an
 by `#[path]`), what only the server's tests use sits in files beside it that
 only the server's binary declares (`common/server.rs` and the files it names),
 and an enum variant or a field the other binary never touches carries an
-`allow(dead_code)` saying which binary uses it.
+`allow(dead_code)` saying which binary uses it. `mod.rs` itself keeps the
+`Harness`; each double and each group of helpers is a submodule of `common/`
+it declares and re-exports (`pub use <part>::*`), so a test names everything
+`common::X`. A test file over 500 lines is split the same way: the file keeps
+the helpers its groups share, and each group of tests is a submodule in the
+directory of its name (`stack_lib/`, `cli/`), so a test's path is
+`<file>::<group>::<test>`.
 
 ### The checks of the members and the log
 

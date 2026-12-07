@@ -1,0 +1,194 @@
+//! The registry double's answers to the `Registry` trait: pushes, pulls,
+//! deletes, scans and collections.
+
+use std::{path::Path, time::Duration};
+
+use async_trait::async_trait;
+use sandcastle_core::{
+    clock::Clock,
+    providers::{Collected, Recorder, Registry, Scan},
+};
+use sha2::Digest as _;
+
+use super::{Call, FakeRegistry, Files, PushError, REGISTRY, Trap, empty_config, files, hex};
+
+#[async_trait]
+impl Registry for FakeRegistry {
+    async fn push(
+        &self,
+        inc: &str,
+        dir: &Path,
+        tag: &str,
+        record: &Recorder<'_>,
+    ) -> anyhow::Result<String> {
+        let files = files(dir)?;
+        let layer_bytes = serde_json::to_vec(&files)?;
+        let layer = format!("sha256:{}", hex(&sha2::Sha256::digest(&layer_bytes)));
+        let config = empty_config();
+        let manifest = format!("{layer} {config}");
+        let digest = format!("sha256:{}", hex(&sha2::Sha256::digest(&manifest)));
+        let at = format!("pushing {} (tag {tag}) to", self.reference(inc, &digest));
+        record(&[layer.clone(), config.clone()], &digest)?;
+        self.refused(&at)?;
+        let error = *self.push_error.lock().unwrap();
+        let failed = |why: &str| Err(anyhow::anyhow!("{at} the registry {REGISTRY}: {why}"));
+        if matches!(error, Some(PushError::Refused)) {
+            return failed("500 Internal Server Error");
+        }
+        {
+            let mut contents = self.contents.lock().unwrap();
+            contents.insert(layer.clone(), files);
+            contents.insert(config.clone(), Files::new());
+        }
+        self.store_data(&layer, layer_bytes.len());
+        self.store_data(&config, 2);
+        self.change(inc, |r| r.blobs.extend([layer.clone(), config.clone()]));
+        if matches!(error, Some(PushError::Interrupted)) {
+            return failed("connection reset by peer");
+        }
+        self.store_data(&digest, manifest.len());
+        self.change(inc, |r| {
+            r.manifests.insert(digest.clone(), [layer, config]);
+            r.tags.insert(tag.into(), digest.clone());
+        });
+        self.pushes.lock().unwrap().push(tag.into());
+        self.log.lock().unwrap().push(format!("pushed {digest}"));
+        tokio::task::yield_now().await;
+        if matches!(error, Some(PushError::Lost)) {
+            return failed("connection closed before message completed");
+        }
+        Ok(digest)
+    }
+
+    async fn find(&self, inc: &str, tag: &str) -> anyhow::Result<Option<String>> {
+        self.refused(&format!("finding the tag {tag} in"))?;
+        Ok(self.tagged(inc, tag))
+    }
+
+    async fn pull(&self, inc: &str, digest: &str, dest: &Path) -> anyhow::Result<()> {
+        let at = format!("pulling {} from", self.reference(inc, digest));
+        self.refused(&at)?;
+        if matches!(self.trapped(Call::Pull), Some(Trap::Fail)) {
+            anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error");
+        }
+        self.pulls.lock().unwrap().push(digest.into());
+        if !self.holds(inc, digest) {
+            anyhow::bail!("{at} the registry {REGISTRY}: MANIFEST_UNKNOWN");
+        }
+        let artifact = self.files(inc, digest);
+        let artifact = artifact
+            .ok_or_else(|| anyhow::anyhow!("{at} the registry {REGISTRY}: BLOB_UNKNOWN"))?;
+        for (path, bytes) in artifact {
+            let file = dest.join(path);
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, bytes)?;
+        }
+        Ok(())
+    }
+
+    async fn delete(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
+        let reference = self.reference(inc, digest);
+        let at = format!("deleting {reference} from");
+        self.refused(&at)?;
+        let (inc, digest) = (inc.to_owned(), digest.to_owned());
+        let repos = self.repos.clone();
+        let change = move || {
+            let mut repos = repos.lock().unwrap();
+            let repo = repos.entry(inc).or_default();
+            repo.tags.retain(|_, d| *d != digest);
+            let removed = repo.manifests.remove(&digest).is_some();
+            drop(repos);
+            removed
+        };
+        self.land(Call::Delete, &at, change, reference).await
+    }
+
+    async fn delete_blob(&self, inc: &str, digest: &str) -> anyhow::Result<()> {
+        let reference = self.reference(inc, digest);
+        let at = format!("deleting the blob {reference} from");
+        self.refused(&at)?;
+        let (inc, digest) = (inc.to_owned(), digest.to_owned());
+        let repos = self.repos.clone();
+        let change = move || {
+            let mut repos = repos.lock().unwrap();
+            let removed = repos.entry(inc).or_default().blobs.remove(&digest);
+            drop(repos);
+            removed
+        };
+        self.land(Call::DeleteBlob, &at, change, format!("blob {reference}"))
+            .await
+    }
+
+    async fn contains(&self, inc: &str, digest: &str) -> anyhow::Result<bool> {
+        let at = format!("checking {} in", self.reference(inc, digest));
+        self.refused(&at)?;
+        let stops = *self.stops.lock().unwrap();
+        match self.wait(Call::Contains) {
+            Err(()) => anyhow::bail!("{at} the registry {REGISTRY}: 500 Internal Server Error"),
+            Ok(Some(wait)) => {
+                self.trapped.notify_one();
+                wait.await;
+            }
+            Ok(None) => {}
+        }
+        if *self.stops.lock().unwrap() != stops {
+            anyhow::bail!("{at} the registry {REGISTRY}: connection reset by peer");
+        }
+        Ok(self.holds(inc, digest))
+    }
+
+    fn reference(&self, inc: &str, digest: &str) -> String {
+        format!("{REGISTRY}/{}@{digest}", self.repository(inc))
+    }
+
+    async fn eligible(&self, digests: &[String]) -> anyhow::Result<Scan> {
+        let mut scan = {
+            let (repos, stored) = (self.repos.lock().unwrap(), self.stored.lock().unwrap());
+            Self::scan(&repos, &stored, digests)
+        };
+        self.unresolved(&mut scan)?;
+        Ok(scan)
+    }
+
+    async fn free(&self, digests: &[String], record: &Collected<'_>) -> anyhow::Result<Scan> {
+        let faults = self.faults.lock().unwrap().clone();
+        let kept = self.gate.lock().unwrap().clone();
+        match kept.as_deref() {
+            None => {
+                *self.gate.lock().unwrap() = Some("reclaim".into());
+                self.saw("gate");
+            }
+            Some("reclaim") => self.saw("gate kept"),
+            Some(other) => anyhow::bail!("the registry gate is held by {other}"),
+        }
+        let pause = self.free_pause.lock().unwrap().take();
+        if let Some(pause) = pause {
+            self.free_paused.notify_one();
+            let _ = pause.await;
+        }
+        if std::mem::take(&mut *self.fail_free.lock().unwrap()) {
+            anyhow::bail!("docker stop (the registry): Cannot connect to the Docker daemon");
+        }
+        *self.stopped.lock().unwrap() = true;
+        *self.stops.lock().unwrap() += 1;
+        self.saw("stop");
+        faults.at("reclaim-after-stop").await;
+        // A collector an earlier run left ends first.
+        while *self.collecting.lock().unwrap() {
+            self.clock.sleep(Duration::from_secs(1)).await;
+        }
+        self.saw(format!("collector {}", digests.join(" ")));
+        let scan = self.collector(digests).await?;
+        faults.at("reclaim-after-collect").await;
+        record(&scan)?;
+        self.saw("recorded");
+        faults.at("reclaim-before-start").await;
+        *self.stopped.lock().unwrap() = false;
+        self.saw("start");
+        faults.at("reclaim-after-start").await;
+        self.saw("probe");
+        *self.gate.lock().unwrap() = None;
+        self.saw("released");
+        Ok(scan)
+    }
+}
