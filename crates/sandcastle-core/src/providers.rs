@@ -274,8 +274,8 @@ pub struct Image {
     pub tags: Vec<String>,
 }
 
-/// The images of this instance in the local image store (Docker's), for the
-/// sweeper.
+/// The images of this instance in its image store (Docker's locally,
+/// Artifact Registry's on gcp), for the sweeper.
 #[async_trait]
 pub trait Images: Send + Sync {
     /// The images labelled with this instance (`sandcastle-instance`), each
@@ -286,6 +286,22 @@ pub trait Images: Send + Sync {
     /// `false` when no image carries the tag; an error when the store
     /// refuses.
     async fn untag(&self, tag: &str) -> Result<bool>;
+    /// Deletes the image `id` once no tag is left on it, never forced: done
+    /// when it returns (gone, absent, or kept by a tag that is not ours);
+    /// an error leaves the removal outstanding. The local store deletes an
+    /// image with its last tag: nothing is left to do there.
+    async fn delete(&self, _id: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Launches the execution that removes what a reconciler pass found owed,
+/// where the pass's own identity may not remove it (gcp: the deployer's).
+#[async_trait]
+pub trait Remover: Send + Sync {
+    /// Launches it under the launch key `key` (marked as
+    /// [`Executor::start`] marks one), with no GitHub access: its id.
+    async fn launch(&self, key: &str) -> Result<String>;
 }
 
 /// The inputs of the stack contract (PRD §9.1).
