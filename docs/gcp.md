@@ -34,7 +34,11 @@ the contract tests come next ([roadmap](roadmap.md)).
 same revision is another identity. It is the `me` of their Ops, which
 holds launch, reply and sweep claims. A process lives while its record
 `processes/<32 hex>` of the Store, `{"expires": <seconds>}`, has not
-expired: written at its start, renewed every 30 s, lasting 90 s. Once a
+expired: written at its start, renewed every 30 s, lasting 90 s. A
+process whose CPU Cloud Run froze between requests renewed nothing
+meanwhile: before a request takes any claim it is renewed unless it was
+within the last 30 s (`Process::awake`). A renewal whose write conflicts
+(two renewals at once) reads the record again and writes again. Once a
 dead process's record expired, a successor takes its claims over through
 the core's paths, as on the local adapter; a process removes the records
 already expired when it starts.

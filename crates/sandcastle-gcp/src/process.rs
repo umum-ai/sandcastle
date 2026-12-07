@@ -6,11 +6,16 @@
 //! another identity. It holds claims (launches, replies, sweeps) as `Ops.me`;
 //! a successor takes them over once the holder is dead, through the core's
 //! unchanged paths. Its liveness is a lease, `processes/<32 hex>` =
-//! `{"expires": <seconds>}`, renewed every [`RENEW`] and lasting [`TTL`]: an
-//! ended process is dead once its record expires. No Cloud Run execution
+//! `{"expires": <seconds>}`, renewed every [`RENEW`] ([`Process::keep`]) and
+//! before a request takes any claim ([`Process::awake`]: a process whose CPU
+//! was frozen between requests renewed nothing), lasting [`TTL`]: an ended
+//! process is dead once its record expires. No Cloud Run execution
 //! name holds a dot, so the two kinds of id never meet.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use anyhow::Context;
 use sandcastle_core::{
@@ -39,6 +44,8 @@ pub struct Process {
     id: String,
     store: Arc<dyn Store>,
     clock: Arc<dyn Clock>,
+    /// When this process last renewed its record, by the clock.
+    renewed: Mutex<Duration>,
 }
 
 impl Process {
@@ -66,6 +73,7 @@ impl Process {
             id: format!("{PREFIX}{}", new_request_id()?),
             store,
             clock,
+            renewed: Mutex::default(),
         };
         process.renew()?;
         Ok(process)
@@ -77,18 +85,44 @@ impl Process {
     }
 
     /// Writes the record to expire [`TTL`] from now; a record removed as
-    /// expired meanwhile is written again.
+    /// expired meanwhile is written again. A record that changed between
+    /// its read and its write (another renewal of this process, a sweep
+    /// removing it) is read again and written again.
     ///
     /// # Errors
     ///
-    /// When the Store fails, or the record changed between its read and
-    /// its write (a sweep removed it).
+    /// When the Store fails.
     pub fn renew(&self) -> Result<(), StoreError> {
         let key = record_key(&self.id);
-        let generation = self.store.get(&key)?.map_or(0, |r| r.generation);
-        let expires = (self.clock.now() + TTL).as_secs();
-        let value = serde_json::json!({ "expires": expires }).to_string();
-        self.store.put(&key, value.as_bytes(), generation).map(drop)
+        loop {
+            let generation = self.store.get(&key)?.map_or(0, |r| r.generation);
+            let now = self.clock.now();
+            let value = serde_json::json!({ "expires": (now + TTL).as_secs() }).to_string();
+            match self.store.put(&key, value.as_bytes(), generation) {
+                Ok(_) => {
+                    let mut renewed = self.renewed.lock().unwrap_or_else(PoisonError::into_inner);
+                    *renewed = (*renewed).max(now);
+                    drop(renewed);
+                    return Ok(());
+                }
+                Err(StoreError::Conflict(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Renews the record unless this process did within [`RENEW`] (it then
+    /// has a minute left): called before a request takes any claim.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails.
+    pub fn awake(&self) -> Result<(), StoreError> {
+        let renewed = *self.renewed.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.clock.now() < renewed + RENEW {
+            return Ok(());
+        }
+        self.renew()
     }
 
     /// Renews the record every [`RENEW`], forever; a failed renewal is

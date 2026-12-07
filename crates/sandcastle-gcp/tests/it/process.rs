@@ -1,11 +1,17 @@
 //! A process lives while its record is renewed, and dies `TTL` after the
 //! last renewal; a new process clears the records already expired.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use sandcastle_core::{
     clock::{Clock, ManualClock},
-    store::{MemStore, Store},
+    store::{MemStore, Store, StoreError, Versioned},
 };
 use sandcastle_gcp::process::{PREFIX, Process, RENEW, TTL, alive};
 
@@ -47,6 +53,65 @@ async fn a_process_lives_until_ttl_after_its_last_renewal() {
     assert!(alive(&*store, &*clock, process.id()).unwrap());
     clock.advance(Duration::from_secs(1));
     assert!(!alive(&*store, &*clock, process.id()).unwrap());
+}
+
+#[test]
+fn awake_renews_unless_renewed_within_renew() {
+    let (store, clock) = world();
+    let process = Process::begin(store.clone(), clock.clone()).unwrap();
+    let key = format!("processes/{}", &process.id()[PREFIX.len()..]);
+    let generation = || store.get(&key).unwrap().unwrap().generation;
+    let first = generation();
+    clock.advance(RENEW.saturating_sub(Duration::from_secs(1)));
+    process.awake().unwrap();
+    assert_eq!(generation(), first, "renewed within RENEW: nothing written");
+
+    // a CPU frozen past the TTL: dead, until a request wakes it
+    clock.advance(TTL);
+    assert!(!alive(&*store, &*clock, process.id()).unwrap());
+    process.awake().unwrap();
+    assert!(alive(&*store, &*clock, process.id()).unwrap());
+    clock.advance(TTL.saturating_sub(Duration::from_secs(1)));
+    assert!(alive(&*store, &*clock, process.id()).unwrap());
+}
+
+/// A Store on which another writer puts each record once between this
+/// one's read of it and its write: the write then conflicts.
+#[derive(Default)]
+struct Racing {
+    inner: MemStore,
+    raced: AtomicBool,
+}
+
+impl Store for Racing {
+    fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
+        self.inner.get(key)
+    }
+    fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        if !self.raced.swap(true, Ordering::SeqCst) {
+            self.inner.put(key, value, if_generation)?;
+        }
+        self.inner.put(key, value, if_generation)
+    }
+    fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        self.inner.delete(key, if_generation)
+    }
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.inner.list(prefix)
+    }
+}
+
+#[test]
+fn a_renewal_racing_another_reads_again_and_succeeds() {
+    let (_, clock) = world();
+    let store = Arc::new(Racing::default());
+    let process = Process::begin(store.clone(), clock.clone()).unwrap();
+    assert!(store.raced.load(Ordering::SeqCst));
+    assert!(alive(&*store, &*clock, process.id()).unwrap());
+    store.raced.store(false, Ordering::SeqCst);
+    clock.advance(TTL);
+    process.renew().unwrap();
+    assert!(alive(&*store, &*clock, process.id()).unwrap());
 }
 
 #[test]
