@@ -7,15 +7,11 @@ use anyhow::Context;
 use reqwest::Method;
 use serde_json::json;
 
-use super::{Verdict, api::escape, cleanup::Scope};
+use super::{Checked, Verdict, api::escape, cleanup::Scope};
 
 /// Submits a build that pushes nothing and stages no source, tagged with a
 /// tag of the run; lists by that tag and by another.
-pub async fn check(
-    scope: &Scope<'_>,
-    base: &str,
-    run: &str,
-) -> anyhow::Result<Vec<(&'static str, Verdict)>> {
+pub async fn check(scope: &Scope<'_>, base: &str, run: &str) -> anyhow::Result<Checked> {
     let Scope {
         api,
         project,
@@ -60,11 +56,11 @@ pub async fn check(
     let others = other["builds"].as_array().map_or(0, Vec::len);
     Ok(vec![(
         "builds-tag-filter",
-        Verdict {
+        Ok(Verdict {
             holds: ids == [id.clone()] && others == 0,
             seen: format!(
                 "build {id}: the filter by its tag listed {ids:?}, by another tag {others} builds"
             ),
-        },
+        }),
     )])
 }

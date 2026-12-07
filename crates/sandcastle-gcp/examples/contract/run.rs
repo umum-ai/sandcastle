@@ -3,19 +3,23 @@
 //! adapter's own lookup of a launch), and `CLOUD_RUN_EXECUTION` being the
 //! execution's short name.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Context;
 use reqwest::Method;
 use sandcastle_core::{
     clock::SystemClock,
     providers::{Executor, Launch},
+    staging::rfc3339,
     store::{MemStore, Store},
 };
 use sandcastle_gcp::executor::CloudRun;
 use serde_json::{Value, json};
 
-use super::{Verdict, cleanup::Scope};
+use super::{Checked, Verdict, cleanup::Scope};
 
 /// Cloud Logging's API, where the job's line is read.
 const LOGGING: &str = "https://logging.googleapis.com";
@@ -25,7 +29,7 @@ const IMAGE: &str = "mirror.gcr.io/library/busybox:latest";
 
 /// Makes the suite's job; runs it with overridden `args` as the adapter
 /// does; the three verdicts.
-pub async fn check(scope: &Scope<'_>) -> anyhow::Result<Vec<(&'static str, Verdict)>> {
+pub async fn check(scope: &Scope<'_>) -> anyhow::Result<Checked> {
     let Scope {
         api,
         bases,
@@ -94,17 +98,19 @@ pub async fn check(scope: &Scope<'_>) -> anyhow::Result<Vec<(&'static str, Verdi
     };
 
     // 3: what the container read, from its log line
-    let ended = ended(scope, &url).await?;
-    let line = logged(scope, &id, &execution).await?;
-    let third = Verdict {
-        holds: line.as_deref()
-            == Some(&format!("CLOUD_RUN_EXECUTION={execution} args={}", args.join(" "))[..]),
-        seen: format!("execution {execution} ended {ended}; its log line {line:?}"),
+    let third = async {
+        let ended = ended(scope, &url).await?;
+        let line = logged(scope, &id, &execution).await?;
+        let expected = format!("CLOUD_RUN_EXECUTION={execution} args={}", args.join(" "));
+        anyhow::Ok(Verdict {
+            holds: line == expected,
+            seen: format!("execution {execution} ended {ended}; its log line {line:?}"),
+        })
     };
     Ok(vec![
-        ("run-operation-execution", first),
-        ("execution-template-args", second),
-        ("cloud-run-execution-short-name", third),
+        ("run-operation-execution", Ok(first)),
+        ("execution-template-args", Ok(second)),
+        ("cloud-run-execution-short-name", third.await),
     ])
 }
 
@@ -127,27 +133,36 @@ async fn ended(scope: &Scope<'_>, url: &str) -> anyhow::Result<String> {
 }
 
 /// The text the execution `execution` of the job `job` logged, read from
-/// Cloud Logging (three minutes at most for it to arrive).
-async fn logged(scope: &Scope<'_>, job: &str, execution: &str) -> anyhow::Result<Option<String>> {
+/// Cloud Logging (three minutes at most for it to arrive). A list may
+/// answer a page with no entries and a `nextPageToken` while it searches:
+/// every page is read.
+async fn logged(scope: &Scope<'_>, job: &str, execution: &str) -> anyhow::Result<String> {
     let filter = format!(
-        "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"{job}\" AND labels.\"run.googleapis.com/execution_name\"=\"{execution}\" AND textPayload:\"CLOUD_RUN_EXECUTION=\""
+        "resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"{job}\" AND labels.\"run.googleapis.com/execution_name\"=\"{execution}\" AND textPayload:\"CLOUD_RUN_EXECUTION=\" AND timestamp>=\"{}\"",
+        rfc3339((SystemTime::now() - Duration::from_hours(1)).duration_since(UNIX_EPOCH)?)
     );
-    let body = json!({
-        "resourceNames": [format!("projects/{}", scope.project)],
-        "filter": filter,
-        "pageSize": 10,
-    });
     let url = format!("{LOGGING}/v2/entries:list");
     for _ in 0..36 {
-        let answer: Value = scope.api.ok(Method::POST, &url, Some(&body)).await?;
-        let entries = answer["entries"].as_array().cloned().unwrap_or_default();
-        if let Some(entry) = entries.first() {
-            let text = entry["textPayload"]
-                .as_str()
-                .context("an entry with no text")?;
-            return Ok(Some(text.trim().to_owned()));
+        let mut body = json!({
+            "resourceNames": [format!("projects/{}", scope.project)],
+            "filter": filter,
+            "pageSize": 10,
+        });
+        loop {
+            let answer: Value = scope.api.ok(Method::POST, &url, Some(&body)).await?;
+            let entries = answer["entries"].as_array().cloned().unwrap_or_default();
+            if let Some(entry) = entries.first() {
+                let text = entry["textPayload"]
+                    .as_str()
+                    .context("an entry with no text")?;
+                return Ok(text.trim().to_owned());
+            }
+            match answer["nextPageToken"].as_str() {
+                Some(token) if !token.is_empty() => body["pageToken"] = json!(token),
+                _ => break,
+            }
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
-    Ok(None)
+    anyhow::bail!("no log line of {execution} in Cloud Logging after three minutes")
 }

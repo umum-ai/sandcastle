@@ -182,13 +182,17 @@ made again when another instance wrote meanwhile (Cloud Run may run the
 old and the new one side by side for a moment). Whatever instance answers, `/_stand/tokens` still lists the first
 executions' tokens (`late`'s among them, issued at the walk's start), and
 the PRs, the moved default branch and the App's delivery log are those of
-the walk:
+the walk. The `/_stand/` routes take the stand's credential (HTTP Basic);
+the API's routes, `/repos/…` among them, take a GitHub token, here
+demo-agent's (`SANDCASTLE_GCP_GITHUB_TOKEN`), never the stand's
+credential:
 
 ```sh
-gh() { curl -sS -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" -H 'Accept: application/json' "$SANDCASTLE_GCP_GITHUB_URL$1"; }
+gh() { curl -sS -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" -H 'Accept: application/json' "$SANDCASTLE_GCP_GITHUB_URL$1"; }   # the /_stand/ routes
+agent() { curl -sS -H "Authorization: Bearer $SANDCASTLE_GCP_GITHUB_TOKEN" -H 'Accept: application/json' "$SANDCASTLE_GCP_GITHUB_URL$1"; }   # the API, as demo-agent
 gh /_stand/tokens | jq -c '[.tokens[] | {id, issued_at}] | .[:2]'      # token 1 issued at the walk's start
 gh /_stand/hook-deliveries | jq length                                 # the walk's deliveries
-gh /repos/demo/infra-gcp | jq -r .default_branch                       # module-change, 7's move
+agent /repos/demo/infra-gcp | jq -r .default_branch                    # module-change, 7's move
 logs revision service_name "$SANDCASTLE_GCP_PREFIX-github" | grep -c '^listening on'   # its instances' starts, one or more
 b="$(gcloud storage buckets list --project "$SANDCASTLE_GCP_PROJECT" --filter="name:$SANDCASTLE_GCP_PREFIX-github-state" --format='value(name)')"
 gcloud storage ls "gs://$b"                                            # gs://…/state.json

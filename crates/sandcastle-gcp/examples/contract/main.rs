@@ -10,8 +10,9 @@
 //!
 //! A run first removes what an earlier one left under the suite's prefix,
 //! then checks the points named, each giving a verdict (`true`: Google
-//! answers as the adapter assumes) or breaking (no verdict: the suite's
-//! fault, to repair and run again alone), and removes all it made, whatever
+//! answers as the adapter assumes, `false`: it does not) or breaking (no
+//! verdict: the suite's fault, to repair and run again alone, or Google's
+//! answer was not to be had), and removes all it made, whatever
 //! the checks gave. It prints a line per point and exits 1 when one broke or
 //! something it made could not be removed.
 
@@ -44,6 +45,9 @@ const POINTS: [(&str, &str); 8] = [
     ("artifacts", "tagged-version-delete"),
     ("artifacts", "version-delete-operation"),
 ];
+
+/// The points a group checked: each a verdict, or why it broke.
+pub type Checked = Vec<(&'static str, anyhow::Result<Verdict>)>;
 
 /// A point's verdict: whether Google answers as the adapter assumes, and
 /// what it answered.
@@ -134,6 +138,14 @@ async fn contract() -> anyhow::Result<bool> {
         match checked {
             Ok(verdicts) => {
                 for (point, verdict) in verdicts.into_iter().filter(|(p, _)| selected(p)) {
+                    let verdict = match verdict {
+                        Ok(verdict) => verdict,
+                        Err(e) => {
+                            whole = false;
+                            println!("broke {point}: no verdict: {e:#}");
+                            continue;
+                        }
+                    };
                     println!(
                         "verdict {point}: {}\n  {}",
                         verdict.holds,

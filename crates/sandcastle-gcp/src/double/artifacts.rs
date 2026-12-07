@@ -2,11 +2,13 @@
 //! `pageSize` and `nextPageToken`), `tags.delete`, `versions.delete` and
 //! `operations.get`, and the test side's pushes and reads.
 //!
-//! As documented: deleting a tag leaves its version; deleting a version that
-//! a tag still points to is refused (400 `FAILED_PRECONDITION`) unless the
-//! request says `force=true`, which deletes its tags with it. A version
-//! delete answers a long-running `Operation`, not done, and done at its
-//! first get. An image is named here as Docker names it,
+//! As Google answers (the contract run of 2026-12-07, docs/gcp.md):
+//! deleting a tag leaves its version; a version delete answers a
+//! long-running `Operation`, not done, and done at its first get; deleting a
+//! version that a tag still points to is accepted all the same (200), its
+//! operation ending in the error 9 (`FAILED_PRECONDITION`, "Cannot delete
+//! version … because it is tagged.") with the version and its tags kept,
+//! unless the request says `force=true`, which deletes its tags with it. An image is named here as Docker names it,
 //! `<location>-docker.pkg.dev/<project>/<repository>/<package>`, with
 //! `:<tag>` or `@<digest>`. Besides, for the contract suite's cleanup:
 //! `repositories.list` (one page) and `repositories.delete` (the repository
@@ -45,6 +47,8 @@ struct Inner {
     forced: bool,
     /// The operations made, each done once read.
     operations: u64,
+    /// The operations that end in an error: its message.
+    refused: BTreeMap<u64, String>,
     /// The largest page a list answers.
     page: Option<usize>,
     /// The repositories made, by resource name, beside those of the images.
@@ -284,21 +288,22 @@ async fn remove(
         return not_found();
     }
     let ours = |t: &String, d: &String| *d == p.version && t.starts_with(&format!("{image}:"));
-    if !force && state.tags.iter().any(|(t, d)| ours(t, d)) {
+    let tagged = !force && state.tags.iter().any(|(t, d)| ours(t, d));
+    state.operations += 1;
+    let made = state.operations;
+    if tagged {
         let message = format!(
-            "Version {} has tags; delete them first or use force",
+            "Cannot delete version {:?} because it is tagged.",
             p.version
         );
-        let body =
-            json!({"error": {"code": 400, "message": message, "status": "FAILED_PRECONDITION"}});
-        return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+        state.refused.insert(made, message);
+    } else {
+        state.tags.retain(|t, d| !ours(t, d));
+        state.versions.remove(&format!("{image}@{}", p.version));
     }
-    state.tags.retain(|t, d| !ours(t, d));
-    state.versions.remove(&format!("{image}@{}", p.version));
-    state.operations += 1;
     let name = format!(
-        "projects/{}/locations/{}/operations/{}",
-        p.package.project, p.package.location, state.operations
+        "projects/{}/locations/{}/operations/{made}",
+        p.package.project, p.package.location
     );
     drop(state);
     Json(json!({"name": name, "done": false})).into_response()
@@ -319,20 +324,23 @@ async fn operation(
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
-    let made = google.artifacts.state.lock().unwrap().operations;
-    if !p
-        .operation
-        .parse::<u64>()
-        .is_ok_and(|n| (1..=made).contains(&n))
-    {
+    let state = google.artifacts.state.lock().unwrap();
+    let Some(n) = (p.operation.parse::<u64>().ok()).filter(|n| (1..=state.operations).contains(n))
+    else {
         return not_found();
-    }
+    };
+    let refused = state.refused.get(&n).cloned();
+    drop(state);
     let name = format!(
         "projects/{}/locations/{}/operations/{}",
         p.project, p.location, p.operation
     );
-    let response = json!({"@type": "type.googleapis.com/google.protobuf.Empty"});
-    Json(json!({"name": name, "done": true, "response": response})).into_response()
+    let mut body = json!({"name": name, "done": true});
+    match refused {
+        Some(message) => body["error"] = json!({"code": 9, "message": message}),
+        None => body["response"] = json!({"@type": "type.googleapis.com/google.protobuf.Empty"}),
+    }
+    Json(body).into_response()
 }
 
 fn not_found() -> Response {

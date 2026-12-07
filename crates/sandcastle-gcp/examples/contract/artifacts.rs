@@ -9,7 +9,7 @@ use reqwest::Method;
 use serde_json::json;
 use tokio::{io::AsyncWriteExt, process::Command};
 
-use super::{Verdict, cleanup::Scope};
+use super::{Checked, Verdict, cleanup::Scope};
 
 /// How many images are pushed and deleted: the delete's operation is
 /// looked at once per image.
@@ -54,7 +54,7 @@ async fn crane(config: &Path, args: &[&str], input: &str) -> anyhow::Result<Stri
 /// Makes the suite's repository, pushes [`IMAGES`] images of one layer each
 /// with `crane`, deletes the first while tagged, then untags and deletes
 /// each.
-pub async fn check(scope: &Scope<'_>, run: &str) -> anyhow::Result<Vec<(&'static str, Verdict)>> {
+pub async fn check(scope: &Scope<'_>, run: &str) -> anyhow::Result<Checked> {
     let Scope {
         api,
         bases,
@@ -100,9 +100,18 @@ pub async fn check(scope: &Scope<'_>, run: &str) -> anyhow::Result<Vec<(&'static
     let (status, answer) = api
         .send(Method::DELETE, &version(&digests[0]), None)
         .await?;
+    // an operation accepted: how it ends, and whether the version stayed
+    let ended = match answer["name"].as_str() {
+        Some(_) if status.is_success() => {
+            let operation = api.done(&bases.artifacts, "v1", answer.clone()).await;
+            let (kept, _) = api.send(Method::GET, &version(&digests[0]), None).await?;
+            format!("; its operation ended {operation:?}; the version then: {kept}")
+        }
+        _ => String::new(),
+    };
     let tagged = Verdict {
         holds: status.as_u16() == 400 && answer["error"]["status"] == "FAILED_PRECONDITION",
-        seen: format!("DELETE of the tagged version: {status} {answer}"),
+        seen: format!("DELETE of the tagged version: {status} {answer}{ended}"),
     };
 
     let mut at_once = Vec::new();
@@ -118,7 +127,7 @@ pub async fn check(scope: &Scope<'_>, run: &str) -> anyhow::Result<Vec<(&'static
         seen: format!("{IMAGES} version deletes, done in their first answer: {at_once:?}"),
     };
     Ok(vec![
-        ("tagged-version-delete", tagged),
-        ("version-delete-operation", operation),
+        ("tagged-version-delete", Ok(tagged)),
+        ("version-delete-operation", Ok(operation)),
     ])
 }

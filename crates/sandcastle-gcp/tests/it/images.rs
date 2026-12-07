@@ -82,7 +82,8 @@ async fn a_version_is_deleted_only_once_untagged_never_forced() {
     images.untag(&tag("one")).await.unwrap();
     // tagless: deleted, through its operation
     images.delete(A).await.unwrap();
-    // tagged: kept, and that is done
+    // tagged: accepted, its operation ending FAILED_PRECONDITION; kept, and
+    // that is done
     images.delete(B).await.unwrap();
     // absent: done
     images.delete(A).await.unwrap();

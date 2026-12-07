@@ -196,9 +196,14 @@ a build runs (the context of an execution that died stays there).
 workspace's `reqwest` (PRD §13), never the SDK crates. Every call carries an
 OAuth access token (`credentials.rs`): `GOOGLE_OAUTH_ACCESS_TOKEN` when it is
 set and not empty (the stand's host: `gcloud auth print-access-token`),
-else the metadata server's token of the identity the process runs as
-(`GCE_METADATA_HOST`, else `metadata.google.internal`), kept until a minute
-before its `expires_in` ends, by the injected clock.
+else the `authorized_user` ADC file `GOOGLE_APPLICATION_CREDENTIALS` names
+when it is set and not empty (the form `gcloud` keeps per account,
+`legacy_credentials/<account>/adc.json`: its refresh token is exchanged at
+Google's token endpoint, `https://oauth2.googleapis.com/token`; a file of
+another type, a service account's key among them, is refused), else the
+metadata server's token of the identity the process runs as
+(`GCE_METADATA_HOST`, else `metadata.google.internal`); a fetched token is
+kept until a minute before its `expires_in` ends, by the injected clock.
 
 The Store (`storage.rs`) is one object per key in the Store's bucket,
 through Cloud Storage's JSON API: a get is a media download whose generation

@@ -10,7 +10,7 @@ use reqwest::Method;
 use serde_json::json;
 use tokio::process::Command;
 
-use super::{Verdict, cleanup::Scope};
+use super::{Checked, Verdict, cleanup::Scope};
 
 /// The backend file the adapter writes into the root module.
 const BACKEND_FILE: &str = "sandcastle_backend_override.tf.json";
@@ -36,7 +36,7 @@ async fn tofu(dir: &Path, token: &str, args: &[&str]) -> anyhow::Result<(bool, S
 
 /// Makes the suite's bucket; `init` and `apply` a stack that declares no
 /// backend, with the adapter's override file and flags.
-pub async fn check(scope: &Scope<'_>) -> anyhow::Result<Vec<(&'static str, Verdict)>> {
+pub async fn check(scope: &Scope<'_>) -> anyhow::Result<Checked> {
     let Scope {
         api,
         bases,
@@ -99,7 +99,7 @@ pub async fn check(scope: &Scope<'_>) -> anyhow::Result<Vec<(&'static str, Verdi
         ),
     };
     Ok(vec![
-        ("init-lock-false", first),
-        ("override-backend", second),
+        ("init-lock-false", Ok(first)),
+        ("override-backend", Ok(second)),
     ])
 }
