@@ -25,15 +25,15 @@ The accounts, and what a command of each gets:
 | `demo-reader` | yes | `read` | nothing (no write access) |
 | `demo-outsider` | no | `write` | nothing (not in `allow`) |
 | `demo-bot[bot]` (type Bot) | no | `none` | nothing (a bot) |
-| `sandcastle-stand[bot]` (type Bot) | no | `none` | nothing: Sandcastle's own bot, the author of its replies |
+| `sandcastle-stand[bot]` (type Bot) | no | `none` | nothing: Sandcastle's own bot, the author of its replies, which only Sandcastle posts as (with the App's installation tokens) |
 
 Posting a comment: the page's form (pick the account, write the body,
 *Comment*), or `SANDCASTLE_COMMENT`, the script `stack-up` prints, with an
 account (`demo-agent`, `demo-outsider`, `demo-approver`, `demo-reader` or
-`sandcastle-stand[bot]`), the issue's or PR's number and the body; it prints the
+`demo-bot[bot]`), the issue's or PR's number and the body; it prints the
 comment's JSON, its `id` among it. `SANDCASTLE_POST_COMMENT` is its first
-example written out. The demo bot posts from the page's form, or with its
-token over GitHub's API:
+example written out. The demo bot also posts from the page's form, or with
+its token over GitHub's API:
 
 ```sh
 "$SANDCASTLE_COMMENT" demo-agent 1 'sandcastle list'
@@ -335,7 +335,7 @@ bound 2                                         # hello-1 live: an update from d
 # 23. ignored: no reply, nothing recorded
 "$c" demo-outsider 1 'sandcastle create'        # no reply: not in allow
 "$c" demo-reader 1 'sandcastle create'          # no reply: no write access
-"$c" 'sandcastle-stand[bot]' 1 'sandcastle list' # no reply: a bot (as is demo-bot[bot] from the page)
+"$c" 'demo-bot[bot]' 1 'sandcastle list'         # no reply: a bot (as is one from the page)
 id=$("$c" demo-agent 1 'please list' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 "$c" demo-agent edit "$id" 'sandcastle create'  # no reply: not a command, and an edit never is
 "$cli" status hello-1 | grep '^seq'             # unchanged by any of them

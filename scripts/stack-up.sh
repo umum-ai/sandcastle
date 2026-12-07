@@ -145,8 +145,9 @@
 #   demo repository of the issues, so its commands by comment are refused),
 #   SANDCASTLE_READER_GITHUB_TOKEN (its fake GitHub token),
 #   SANDCASTLE_BOT (sandcastle-stand[bot]: Sandcastle's bot account, type
-#   Bot, the author of what serve writes to the fake GitHub as the App: with
-#   installation tokens it mints with the App's JWT, signed by the key of
+#   Bot, the author of what serve and sandcastle reconcile write to the fake
+#   GitHub as the App: with installation tokens each mints with the App's
+#   JWT, signed by the key of
 #   $SANDCASTLE_DATA_DIR/data/github-app-key (its id in github-app-id); the
 #   fake GitHub's tokens live 8 minutes, and $SANDCASTLE_GITHUB_URL/_stand/tokens
 #   shows each token's id, issue and expiry times, the requests made with
@@ -157,17 +158,18 @@
 #   signed with X-Hub-Signature-256 by the secret of
 #   $SANDCASTLE_DATA_DIR/data/github-webhook-secret, which serve and the
 #   fake GitHub read at their start; serve refuses a delivery without that
-#   signature with 401; one delivered while serve is down is lost),
+#   signature with 401; one delivered while serve is down fails, and the
+#   next reconciler pass, serve's at its start included, redelivers it),
 #   SANDCASTLE_ISSUE_PAGE, SANDCASTLE_OTHER_ISSUE_PAGE (the pages of the two
 #   demo issues, demo/hello#1 and demo/hello#2,
 #   $SANDCASTLE_GITHUB_URL/demo/hello/issues/<number>: their comments, and a
 #   form posting one as the demo account chosen), SANDCASTLE_PR_PAGE (the
 #   same for the pull request demo/hello#3, head pr-greeting,
-#   $SANDCASTLE_GITHUB_URL/demo/hello/pull/3; #4, #5 and #6 have theirs at
+#   $SANDCASTLE_GITHUB_URL/demo/hello/pull/3; #4 to #6 and #9 to #11 have theirs at
 #   their numbers),
 #   SANDCASTLE_COMMENT (the path of a script, run as copied with an account
 #   (demo-agent, demo-outsider, demo-approver, demo-reader or
-#   demo-bot[bot], another App's bot), an issue or pull request number (1 to 6) and a
+#   demo-bot[bot], another App's bot), an issue or pull request number (1 to 11) and a
 #   body: posts that comment on the issue or PR through the fake GitHub's
 #   API and prints its JSON,
 #   its id among it; with edit and a comment id in place of the number,

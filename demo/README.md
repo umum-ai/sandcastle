@@ -16,6 +16,7 @@ The walks, each in its own document:
 - [comments.md](comments.md): [Commands by comment](comments.md#commands-by-comment)
 - [pulls.md](pulls.md): [Pull requests on the stand](pulls.md#pull-requests-on-the-stand), [Commands by comment on pull requests](pulls.md#commands-by-comment-on-pull-requests)
 - [basis.md](basis.md): [A basis over the CLI, REST and MCP](basis.md#a-basis-over-the-cli-rest-and-mcp)
+- [app.md](app.md): [The GitHub App on the stand](app.md#the-github-app-on-the-stand)
 
 ## The stand: `stack-up` and `stack-down`
 
@@ -130,6 +131,28 @@ directory's files at a commit with their contents, and names as a
 repository's default branch the one its file of default branches
 (`$SANDCASTLE_DATA_DIR/default-branches`, read at every request) names, else
 `main`.
+
+The fake GitHub is also the App's installation, and `serve`, `sandcastle
+reconcile` and `converge` act on it as the App
+([its credentials](../docs/app.md#the-apps-credentials)): `stack-up` makes
+the App's key once per stand with the stand's binary (`sandcastle app-key`),
+the private key in the secret area (`$SANDCASTLE_DATA_DIR/data/github-app-key`,
+its id `4242` in `github-app-id`) and the public key, which the fake GitHub
+verifies the App's JWT with, beside the stand
+(`$SANDCASTLE_DATA_DIR/github-app-public-key.pem`). Its installation tokens
+live 8 minutes, not GitHub's hour, so a walk of a few minutes sees one
+renewed. Its `/_stand` pages show and switch what a walk of the App needs,
+each a page with buttons, JSON with `-H 'Accept: application/json'` where
+it lists:
+
+| page | what it shows or switches |
+|---|---|
+| `/_stand/tokens` | each installation token issued (a number, never the token; its issue and expiry times), the requests made with it and those refused, those refused for an unknown token, and those that came with none |
+| `/_stand/hook-deliveries` | the App's delivery log, newest first: each attempt's id, guid, time, comment, status and whether it is a redelivery; `POST /_stand/hook-deliveries/<id>/redeliver` sends one again |
+| `/_stand/comment-writes` | `{refused}`; `-d refused=true` makes the fake refuse (503) the bot's comment writes, `false` restores them |
+| `/_stand/api-reads` | `{refused}`; `-d refused=true` makes the fake refuse (503) every API read (the repositories', `/user`, a login's code exchange) while its pages, the comment writes, the deliveries and the App's routes still work |
+
+They are walked in [app.md](app.md).
 
 Whether the stand is alive or `serve` is back up is judged without the printed
 token (it expires, and its account may be out of `allow`): a refused token

@@ -327,7 +327,7 @@ done
 live3; seq=$("$cli" status hello-3 | sed -n 's/^seq: //p')
 "$c" demo-reader 3 'sandcastle create'          # no reply: no write access
 "$c" demo-outsider 3 'sandcastle create'        # no reply: not in allow
-"$c" 'sandcastle-stand[bot]' 3 'sandcastle list' # no reply: a bot (as is demo-bot[bot] from the page)
+"$c" 'demo-bot[bot]' 3 'sandcastle list'         # no reply: a bot (as is one from the page)
 e=$(post 3 'please list'); "$c" demo-agent edit "$e" 'sandcastle create'   # no reply: an edit never is a command
 "$cli" status hello-3 | sed -n 's/^seq: //p'     # $seq: nothing admitted
 
