@@ -53,6 +53,9 @@ stagings.
   pending config the current one.
 - **control repository**: the repository, named in the instance settings,
   that holds the config file.
+- **delivery**: one POST of a GitHub event to `serve`'s webhook, kept three
+  days in the App's delivery log; a **failed** one (not 2xx, or unreachable)
+  is **redelivered** by a reconciler pass ([github](../github.md)).
 - **execution**: one run of `sandcastle converge` for a staging, the holder of
   its lease ([architecture](../architecture.md#the-path-of-a-request)).
 - **fake GitHub**: the stand's stand-in for GitHub and the GitHub App, serving
@@ -64,6 +67,9 @@ stagings.
 - **incarnation**: a staging's name from a create to the destroy that ends it,
   named by the name and the seq of that create; everything a build makes or
   the staging applies belongs to one ([builds](../builds.md#one-incarnations-artifacts)).
+- **installation token**: the GitHub App's one-hour token for an
+  installation, minted with an App JWT signed by the App's private key; the
+  bot's every call to GitHub carries one ([github](../github.md)).
 - **instance**: one installed Sandcastle, known by its public URL, the issuer
   and audience of its tokens.
 - **instance settings**: the instance's own install-time file, local to
@@ -119,9 +125,14 @@ stagings.
 - **staging**: a named throwaway environment composed of chosen refs.
 - **Store**: the durable records under keys, every write conditional on the
   generation read (PRD §8).
+- **skill**: a directory of `skills/` in the Agent Skills format
+  (`SKILL.md`), served over MCP's skills extension.
 - **sweeper**: the part of a reconciler pass that removes what a live
   incarnation no longer references ([removal](../removal.md#the-sweeper)).
 - **trust record**: `trust/<digest>` in the Store: the component, its role, the
   approval and its approver ([trust](../trust.md#trust-records)).
 - **`unlock`**: an approver's release of a lock on a staging's IaC state
   ([rest](../rest.md)).
+- **watermark**: the journal's mark of its newest admitted command (its
+  `issued_at` to the second, and a comment's id); an older command is stale,
+  answered superseded without a seq ([github](../github.md)).
