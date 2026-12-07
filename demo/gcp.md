@@ -57,7 +57,9 @@ spread over the hours it ran in. Each charge counts once: the billed
 dollars all count, and of the usage measured in a window only what its
 billed usage in the same unit does not reach is added, at the estimate's
 price (Cloud Run's vCPU as `seconds`, its memory as `byte-seconds`, Cloud
-Build's `seconds`). Google exports usage late and in no order, so a window
+Build's `seconds`), the billed usage taken for the window's cheapest
+measured parts: of two machine types in one hour with one billed, the
+dearer is estimated. Google exports usage late and in no order, so a window
 it holds nothing or part of has the rest estimated, whatever later window
 it holds already. That the export names these units is unverified: usage
 it bills in another unit matches nothing, and is estimated besides.

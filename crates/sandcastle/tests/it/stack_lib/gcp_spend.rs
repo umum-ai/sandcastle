@@ -170,23 +170,42 @@ fn a_build_across_an_hour_is_matched_to_both_windows() {
     }
 }
 
-/// Two 10-minute builds in one hour, $0.64 each, the billing data holding
-/// one of them: the billed one counts as billed, only the other is
-/// estimated.
+/// Two 10-minute builds in one hour, the billing data holding one of
+/// them: the billed one counts as billed, only the other is estimated. Of
+/// two machine types (the default's $0.06, `E2_HIGHCPU_32`'s $0.64) with
+/// the cheaper one billed, the dearer is estimated: $10.10 refuses.
 #[test]
 fn a_partly_billed_hour_estimates_only_its_unbilled_part() {
-    let shims = billed(&[&format!("USD,build:seconds,{NINE},600,0.64")]);
-    shims.answer(
-        "builds-regional",
-        r#"[{"startTime":"2026-12-07T09:00:00Z","finishTime":"2026-12-07T09:10:00Z","options":{"machineType":"E2_HIGHCPU_32"}},
-            {"startTime":"2026-12-07T09:20:00Z","finishTime":"2026-12-07T09:30:00Z","options":{"machineType":"E2_HIGHCPU_32"}}]"#,
-    );
-    let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
-    assert_eq!(code, 0, "{err}");
-    assert!(
-        err.contains("so far is $1.28 of the limit $10.00 ($0.64 of it estimated at Google's published prices; source: billing+estimate)"),
-        "{err}"
-    );
+    for (billed_rows, first, code_said, said) in [
+        (
+            vec![format!("USD,build:seconds,{NINE},600,0.64")],
+            "E2_HIGHCPU_32",
+            0,
+            "so far is $1.28 of the limit $10.00 ($0.64 of it estimated at Google's published prices; source: billing+estimate)",
+        ),
+        (
+            vec![
+                "USD,other,0,0,9.40".to_owned(),
+                format!("USD,build:seconds,{NINE},600,0.06"),
+            ],
+            "E2_STANDARD_2",
+            3,
+            "so far is $10.10 of the limit $10.00 ($0.64 of it estimated at Google's published prices; source: billing+estimate)",
+        ),
+    ] {
+        let rows: Vec<&str> = billed_rows.iter().map(String::as_str).collect();
+        let shims = billed(&rows);
+        shims.answer(
+            "builds-regional",
+            &format!(
+                r#"[{{"startTime":"2026-12-07T09:00:00Z","finishTime":"2026-12-07T09:10:00Z","options":{{"machineType":"{first}"}}}},
+                    {{"startTime":"2026-12-07T09:20:00Z","finishTime":"2026-12-07T09:30:00Z","options":{{"machineType":"E2_HIGHCPU_32"}}}}]"#
+            ),
+        );
+        let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
+        assert_eq!(code, code_said, "{err}");
+        assert!(err.contains(said), "{err}");
+    }
 }
 
 /// `bq query` returns 100 rows unless told more: 150 hourly windows all

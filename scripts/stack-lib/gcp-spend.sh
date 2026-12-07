@@ -38,7 +38,10 @@ gcp_spend_limit_check() {
 # (`<service>:<unit>`: Cloud Run's vCPU `seconds` and memory
 # `byte-seconds`, Cloud Build's `seconds`). The billed dollars all count;
 # of what was measured in a window, only the part its billed usage does
-# not reach (in that unit) is added, at its estimate's dollars per unit.
+# not reach (in that unit) is added, at its estimate's dollars per unit:
+# the billed usage is taken for the window's cheapest measured parts
+# (Cloud Build's machine types differ in price, the export's unit not),
+# so the dearest are estimated.
 # Google exports usage late and in no order, so a window it holds nothing
 # of, or part of, has that part estimated, whatever later window it holds
 # already. Usage it bills in another unit matches nothing and is estimated
@@ -53,11 +56,20 @@ gcp_spend() {
   printf '%s\n%s\n' "$billing" "$usage" | awk -v s="$source" '
     NF != 5 {next}
     {k = $2 " " $3}
-    $1 == "billed" {bd[k] += $5; bu[k] += $4; next}
-    {ed[k] += $5; eu[k] += $4}
+    $1 == "billed" {billed += $5; bu[k] += $4; next}
+    $4 > 0 {
+      # the measured parts of each window, kept cheapest first (by rate)
+      r = $5 / $4; i = ++n[k]
+      for (; i > 1 && rate[k, i - 1] > r; i--) {rate[k, i] = rate[k, i - 1]; eu[k, i] = eu[k, i - 1]}
+      rate[k, i] = r; eu[k, i] = $4
+    }
     END {
-      for (k in bd) billed += bd[k]
-      for (k in ed) if (eu[k] > bu[k] + 0) est += ed[k] * (eu[k] - bu[k]) / eu[k]
+      # the billed usage covers the cheapest parts of its window, so what it
+      # leaves (two machine types in one hour, one billed) errs high, never low
+      for (k in n) for (i = 1; i <= n[k]; i++) {
+        c = (bu[k] + 0 < eu[k, i] ? bu[k] + 0 : eu[k, i]); bu[k] -= c
+        est += (eu[k, i] - c) * rate[k, i]
+      }
       # the estimate rounded up to the cent: it errs high, never low
       c = est * 100 - 1e-6; est = (c <= 0 ? 0 : (c == int(c) ? c : int(c) + 1)) / 100
       if (s == "billing" && est > 0) s = "billing+estimate"
