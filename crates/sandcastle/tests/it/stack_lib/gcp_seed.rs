@@ -166,10 +166,10 @@ fn the_pull_and_the_spend_after_the_build_mint_a_new_token() {
         "GOOGLE_OAUTH_ACCESS_TOKEN=ya29.start gcp_spend_run 0 >/dev/null",
     );
     let curl = shims.log("curl");
-    let spend = curl
+    let last = curl
         .lines()
-        .filter(|l| l.starts_with("https://monitoring."));
-    let last = spend.last().unwrap();
+        .rfind(|l| l.starts_with("https://monitoring."))
+        .unwrap();
     assert!(last.contains("Bearer ya29.later"), "{curl}");
 }
 
