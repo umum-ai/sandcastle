@@ -192,11 +192,11 @@ async fn removing_the_state_leaves_the_lock_record() {
     let w = world();
     w.runner.remove_state("demo").await.unwrap();
     w.objects.put("demo/default.tfstate", b"{}", 0).unwrap();
-    w.objects.put("demo/default.tflock", b"{}", 0).unwrap();
+    w.objects.put("demo/sandcastle.lock", b"{}", 0).unwrap();
     w.objects.put("demo-2/default.tfstate", b"{}", 0).unwrap();
     w.runner.remove_state("demo").await.unwrap();
     let left: Vec<_> = w.objects.dump().into_keys().collect();
-    assert_eq!(left, ["demo-2/default.tfstate", "demo/default.tflock"]);
+    assert_eq!(left, ["demo-2/default.tfstate", "demo/sandcastle.lock"]);
     assert_eq!(w.launcher.ran().len(), 0);
 }
 

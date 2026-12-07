@@ -80,17 +80,20 @@ Build's own `logUrl`, linked as it is.
 Each staging's state is the object `<name>/default.tfstate` of the state
 bucket: the `gcs` backend, prefix `<name>`, written into the stack's root
 module as `sandcastle_backend_override.tf.json` before `init`. Every
-`tofu` command runs with `-lock=false`; the one lock on a state is
-Sandcastle's record, written where the backend writes its own,
-`<name>/default.tflock`, only while absent and released only at the
-generation read, in the shape of `OpenTofu`'s lock info (`"Operation":
-"sandcastle"`). Not a second object beside a live native lock: an
-execution killed mid-apply would leave the native lock, failing every
-later apply with nobody to `force-unlock` it, while Sandcastle's record is
-released by the next start. At the native object a hand-run `tofu`,
-locking on, is refused by Sandcastle's record, and one holding the lock is
-another writer's to Sandcastle: `needs_attention` and `unlock` work as on
-the local adapter.
+`tofu` command runs with `-lock=false`; the one lock an operation honours
+is Sandcastle's record `<name>/sandcastle.lock`, beside the object where
+the backend writes its own, `<name>/default.tflock`. It is written only
+while absent and released only at the generation read, in the shape of
+`OpenTofu`'s lock info (`"Operation": "sandcastle"`). Not the native
+object itself: the backend creates a missing state object under its native
+lock whatever `-lock` says (its `StateMgr`, on the first `init` of a
+staging), and that create-only write would fail at an object Sandcastle
+already holds. A workspace's objects end in `.tfstate` and `.tflock`, so
+none reaches Sandcastle's. A record there that Sandcastle did not write is
+another writer's: `needs_attention` and `unlock` work as on the local
+adapter. A hand-run `tofu`, locking on, takes only the native lock and is
+not refused by Sandcastle's record: run it with the staging's lock
+released.
 
 The remnants are the Cloud Run services labelled `sandcastle=<name>` and
 `sandcastle-instance=<instance>` (all of the region's, read page by page:
@@ -102,7 +105,8 @@ does not hold is outside it, ending the seq `needs_attention`.
 Besides the core's records, the Store holds `processes/<32 hex>` (a
 process's record) and `launches/<key>` (a launch's mark, then its
 execution). The state bucket holds `<name>/default.tfstate` and
-`<name>/default.tflock`; the source bucket, `contexts/<attempt>.tgz` while
+`<name>/sandcastle.lock` (and, for the moment `tofu` creates a state,
+`<name>/default.tflock`); the source bucket, `contexts/<attempt>.tgz` while
 a build runs (the context of an execution that died stays there).
 
 ## The REST clients and the credentials

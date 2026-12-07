@@ -185,13 +185,16 @@ async fn a_create_is_ready_after_approval_and_its_destroy_needs_no_token() {
     .await;
     assert!(links(&logs).iter().any(|l| l == log_url), "{logs:#}");
 
-    // applied under Sandcastle's lock record, released since
+    // applied under Sandcastle's lock record, released since; from an empty
+    // bucket, `tofu` created the state under its own lock beside it
     let lock = applied
         .lock
         .as_ref()
         .expect("the lock was held during the apply");
     assert_eq!(lock["Operation"], "sandcastle", "{lock}");
-    assert_eq!(stand.google.object(STATE, "first/default.tflock"), None);
+    for lock in ["first/default.tflock", "first/sandcastle.lock"] {
+        assert_eq!(stand.google.object(STATE, lock), None, "{lock}");
+    }
     let services = stand.google.services.services();
     let [(service, uid)] = services.iter().collect::<Vec<_>>()[..] else {
         panic!("{services:?}")

@@ -5,10 +5,11 @@
 //! execution, which Cloud Run loses with it.
 //!
 //! Native locking is off: every command that could lock runs with
-//! `-lock=false`. The one lock on a state is Sandcastle's record, which the
-//! `StateBackend` on the state bucket writes at `<name>/default.tflock`,
-//! where the backend writes its own; a hand-run `tofu`, locking on, is
-//! refused by it. This runner never touches that object.
+//! `-lock=false`. The one lock an operation honours is Sandcastle's record,
+//! which the `StateBackend` on the state bucket writes at
+//! `<name>/sandcastle.lock`, beside `<name>/default.tflock`, where the
+//! backend writes its own: the backend still takes that one, `-lock` or
+//! not, to create a missing state object. This runner never touches either.
 //!
 //! The exact shape of what it writes and runs (`<dir>` is the request's
 //! root module, `<binary>` the request's executable, `<vars>` the four

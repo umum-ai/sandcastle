@@ -1,24 +1,26 @@
 //! The `StateBackend` on the state bucket.
 //!
-//! Sandcastle's record of the lock on each staging's state is at the object
-//! where `OpenTofu`'s `gcs` backend writes its own lock,
-//! `<name>/default.tflock` (prefix `<name>`, workspace `default`).
+//! Sandcastle's record of the lock on each staging's state is the object
+//! `<name>/sandcastle.lock`, beside the object `<name>/default.tflock` where
+//! `OpenTofu`'s `gcs` backend writes its own lock (prefix `<name>`, workspace
+//! `default`). A workspace's objects end in `.tfstate` and `.tflock`, so no
+//! workspace name reaches this one.
 //!
 //! Every tofu command Sandcastle runs has `-lock=false`, so this record is
-//! the one lock on a state. Why not a second object beside a live native
-//! lock: an execution killed mid-apply would leave the native lock, failing
-//! every later apply with nobody to `force-unlock` it, while its Sandcastle
-//! record is released by generation by the next start. And at the native
-//! object, a hand-run `tofu` (locking on) is refused by Sandcastle's record,
-//! and one that holds the lock is what [`GcsState::lock`] reads as another
-//! writer's. A take writes only while the object is absent
-//! (`ifGenerationMatch=0`), a release deletes it only at the generation read.
+//! the one lock an operation honours. The native lock is still taken once
+//! per state by `OpenTofu` itself: its backend creates a missing state
+//! object under the native lock (`StateMgr`, whatever `-lock` says), and
+//! that create-only write would fail at an object Sandcastle already holds.
+//! Hence the second object, never the native one. A hand-run `tofu`
+//! (locking on) is not refused by Sandcastle's record: it is run only with
+//! the staging's lock released, or by an approver after `unlock`. A take
+//! writes only while the object is absent (`ifGenerationMatch=0`), a
+//! release deletes it only at the generation read.
 //!
-//! The record has the shape of `OpenTofu`'s own lock info, so that a refused
-//! `tofu` prints who holds it: `{"ID": <16 hex>, "Who": <holder>,
-//! "Operation": "sandcastle", "Created": <RFC 3339>}`. A record of another
-//! shape is another writer's: its `ID`, else its generation in decimal; its
-//! `Who`, else `unknown`.
+//! The record has the shape of `OpenTofu`'s own lock info, so that it reads
+//! as one: `{"ID": <16 hex>, "Who": <holder>, "Operation": "sandcastle",
+//! "Created": <RFC 3339>}`. A record of another shape is another writer's:
+//! its `ID`, else its generation in decimal; its `Who`, else `unknown`.
 
 use std::{fmt::Write as _, sync::Arc};
 
@@ -31,10 +33,8 @@ use sandcastle_core::{
 };
 use serde_json::Value;
 
-/// Where the record of `name` is: the native lock's object. Were native
-/// locking ever needed on, the fallback is the one change of this constant
-/// to `sandcastle.lock`.
-pub const LOCK_OBJECT: &str = "default.tflock";
+/// Where the record of `name` is, beside the native lock's object.
+pub const LOCK_OBJECT: &str = "sandcastle.lock";
 
 pub struct GcsState {
     /// The Store of the state bucket.

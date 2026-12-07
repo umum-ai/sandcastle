@@ -136,9 +136,9 @@ api() { curl -sS "$SANDCASTLE_GCP_REST_URL$1" -H "Authorization: Bearer $SANDCAS
 wait1() { api "/stagings/walk/wait?seq=$1&timeout_seconds=900"; }
 api /stagings -d '{"name":"walk"}' | jq -c .                              # {"name":"walk","seq":1,…}
 id="$(wait1 1 | jq -r .approval.id)"; echo "$id"                         # awaiting_approval: the stack's approval id
-curl -sS -X POST "$SANDCASTLE_GCP_REST_URL/approvals/$id" -H "Authorization: Bearer $SANDCASTLE_GCP_APPROVER_TOKEN" | jq -c .restarted   # [{"name":"walk","seq":1}]
-# while its events show the apply started: Sandcastle's record at the native lock's object
-gcloud storage cat "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/default.tflock"   # {"ID":…,"Who":"<execution>",…,"Operation":"sandcastle",…}
+curl -sS -X POST --data-binary '' "$SANDCASTLE_GCP_REST_URL/approvals/$id" -H "Authorization: Bearer $SANDCASTLE_GCP_APPROVER_TOKEN" | jq -c .restarted   # [{"name":"walk","seq":1}]; the empty body's length, or Cloud Run answers 411
+# while its events show the apply started: Sandcastle's record, beside the native lock's object
+gcloud storage cat "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/sandcastle.lock"   # {"ID":…,"Who":"<execution>",…,"Operation":"sandcastle",…}
 wait1 1 | jq -c '{status, urls, link: .builds.hello.link}'               # ready, the service's URL, Cloud Build's logUrl as it is
 curl -sS "$(api /stagings/walk | jq -r .urls.hello)"                       # the service answers
 gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # default.tfstate alone: the lock released

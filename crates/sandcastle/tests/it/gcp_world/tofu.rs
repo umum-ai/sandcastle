@@ -5,6 +5,10 @@
 //!
 //! - `init` reads the backend of its `-chdir` (the override file, or the
 //!   scratch module's `backend.tf.json`): its bucket and prefix.
+//! - `init`, `apply` and `destroy` get the backend's state manager, which
+//!   creates a missing `<prefix>/default.tfstate` (an empty state) under the
+//!   native lock whatever `-lock` says: `<prefix>/default.tflock` written
+//!   only while absent, else `Error acquiring the state lock`, then removed.
 //! - `apply` and `destroy` lock as the backend does unless `-lock=false`:
 //!   `<prefix>/default.tflock` written only while absent, else `Error
 //!   acquiring the state lock`, removed at the end. They write
@@ -25,7 +29,7 @@ use std::{
 
 use async_trait::async_trait;
 use sandcastle_core::process::{Cmd, Launcher, Output};
-use sandcastle_gcp::double::Google;
+use sandcastle_gcp::{double::Google, state::LOCK_OBJECT};
 use sandcastle_iac::gcs::BACKEND_FILE;
 use serde_json::{Value, json};
 
@@ -37,8 +41,7 @@ pub const VERSION: &str = "1.13.11";
 pub struct Applied {
     /// `-var images=…`: each service's image.
     pub images: BTreeMap<String, String>,
-    /// The lock object at the state's prefix while it ran: Sandcastle's
-    /// record, with `-lock=false`.
+    /// Sandcastle's record at the state's prefix while it ran.
     pub lock: Option<Value>,
 }
 
@@ -97,6 +100,9 @@ impl TofuDouble {
             gcs["bucket"].as_str().unwrap().to_owned(),
             gcs["prefix"].as_str().unwrap().to_owned(),
         );
+        if let Err(refused) = self.state_mgr(&at.0, &at.1) {
+            return refused;
+        }
         self.backends.lock().unwrap().insert(dir.into(), at);
         exit(
             0,
@@ -112,25 +118,57 @@ impl TofuDouble {
         Some(serde_json::from_slice(&bytes).unwrap())
     }
 
+    /// The native lock of `operation`, written only while absent.
+    fn native_lock(&self, bucket: &str, prefix: &str, operation: &str) -> Result<(), Output> {
+        let info = json!({"ID": "native", "Operation": operation, "Who": "tofu@double"});
+        let lock = format!("{prefix}/default.tflock");
+        match self
+            .google
+            .put(bucket, &lock, info.to_string().as_bytes(), Some(0))
+        {
+            Some(_) => Ok(()),
+            None => Err(exit(
+                1,
+                "",
+                "Error: Error acquiring the state lock\n\nError message: writing \"gs://…/default.tflock\" failed: googleapi: Error 412: At least one of the pre-conditions you specified did not hold., conditionNotMet\n",
+            )),
+        }
+    }
+
+    /// The backend's `StateMgr`: a missing state object is created empty
+    /// under the native lock, whatever `-lock` says.
+    fn state_mgr(&self, bucket: &str, prefix: &str) -> Result<(), Output> {
+        if self.state(bucket, prefix).is_some() {
+            return Ok(());
+        }
+        self.native_lock(bucket, prefix, "init")?;
+        let empty = json!({"version": 4, "terraform_version": VERSION, "serial": 0,
+            "lineage": "double", "outputs": {}, "resources": []});
+        let key = format!("{prefix}/default.tfstate");
+        self.google
+            .put(bucket, &key, empty.to_string().as_bytes(), None)
+            .unwrap();
+        self.google
+            .remove(bucket, &format!("{prefix}/default.tflock"));
+        Ok(())
+    }
+
     /// `apply` or `destroy`, under the backend's lock unless `-lock=false`.
     fn change(&self, verb: &str, args: &[String], bucket: &str, prefix: &str) -> Output {
+        if let Err(refused) = self.state_mgr(bucket, prefix) {
+            return refused;
+        }
         let lock = format!("{prefix}/default.tflock");
         let native = !args.iter().any(|a| a == "-lock=false");
         if native {
-            let info = json!({"ID": "native", "Operation": format!("OperationType{verb}"), "Who": "tofu@double"});
-            if self
-                .google
-                .put(bucket, &lock, info.to_string().as_bytes(), Some(0))
-                .is_none()
+            if let Err(refused) = self.native_lock(bucket, prefix, &format!("OperationType{verb}"))
             {
-                return exit(
-                    1,
-                    "",
-                    "Error: Error acquiring the state lock\n\nError message: writing \"gs://…/default.tflock\" failed: googleapi: Error 412: At least one of the pre-conditions you specified did not hold., conditionNotMet\n",
-                );
+                return refused;
             }
         }
-        let held = self.google.object(bucket, &lock);
+        let held = self
+            .google
+            .object(bucket, &format!("{prefix}/{LOCK_OBJECT}"));
         let name = var(args, "name").unwrap_or_default().to_owned();
         let old = self.state(bucket, prefix);
         let state = if verb == "apply" {
