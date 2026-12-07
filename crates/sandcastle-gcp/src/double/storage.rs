@@ -1,0 +1,209 @@
+//! Cloud Storage's JSON API on objects, and the test side's reads and
+//! writes of them.
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{Google, Inner, Shared, error};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Conditions {
+    if_generation_match: Option<u64>,
+    name: Option<String>,
+    alt: Option<String>,
+    prefix: Option<String>,
+    page_token: Option<String>,
+}
+
+impl Inner {
+    /// A generation no object had: the count of writes times an odd
+    /// constant, modulo 2^63 (a bijection, so never one given before).
+    const fn generation(&mut self) -> u64 {
+        self.written += 1;
+        self.written.wrapping_mul(0x9E37_79B9_7F4A_7C15) & (u64::MAX >> 1)
+    }
+}
+
+impl Google {
+    /// The object `name` of `bucket`: its generation and bytes.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn object(&self, bucket: &str, name: &str) -> Option<(u64, Vec<u8>)> {
+        let state = self.state.lock().unwrap();
+        state.objects.get(&(bucket.into(), name.into())).cloned()
+    }
+
+    /// Writes `bytes` as the object `name` of `bucket`, while its
+    /// generation is `if_generation` (0: absent) when one is given: its new
+    /// generation, `None` when the precondition failed.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn put(
+        &self,
+        bucket: &str,
+        name: &str,
+        bytes: &[u8],
+        if_generation: Option<u64>,
+    ) -> Option<u64> {
+        let mut state = self.state.lock().unwrap();
+        let key = (bucket.to_owned(), name.to_owned());
+        let current = state.objects.get(&key).map_or(0, |(g, _)| *g);
+        if if_generation.is_some_and(|want| want != current) {
+            return None;
+        }
+        let generation = state.generation();
+        state.objects.insert(key, (generation, bytes.to_vec()));
+        drop(state);
+        Some(generation)
+    }
+
+    /// Deletes the object `name` of `bucket`, if it is there.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn remove(&self, bucket: &str, name: &str) {
+        let key = (bucket.to_owned(), name.to_owned());
+        self.state.lock().unwrap().objects.remove(&key);
+    }
+}
+
+pub(super) fn routes() -> Router<Arc<Google>> {
+    Router::new()
+        .route("/storage/v1/b/{bucket}/o", get(list))
+        .route(
+            "/storage/v1/b/{bucket}/o/{object}",
+            get(download).delete(delete),
+        )
+        .route("/upload/storage/v1/b/{bucket}/o", post(upload))
+}
+
+async fn download(
+    State(google): Shared,
+    Path((bucket, object)): Path<(String, String)>,
+    Query(q): Query<Conditions>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let found = google
+        .state
+        .lock()
+        .unwrap()
+        .objects
+        .get(&(bucket.clone(), object.clone()))
+        .cloned();
+    let Some((generation, bytes)) = found else {
+        return error(StatusCode::NOT_FOUND, "No such object");
+    };
+    if q.alt.as_deref() == Some("media") {
+        let header = [("x-goog-generation", generation.to_string())];
+        return (header, bytes).into_response();
+    }
+    let body = json!({"bucket": bucket, "name": object, "generation": generation.to_string()});
+    Json(body).into_response()
+}
+
+async fn upload(
+    State(google): Shared,
+    Path(bucket): Path<String>,
+    Query(q): Query<Conditions>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let Some(name) = q.name else {
+        return error(StatusCode::BAD_REQUEST, "Required parameter: name");
+    };
+    let Some(generation) = google.put(&bucket, &name, &body, q.if_generation_match) else {
+        return error(
+            StatusCode::PRECONDITION_FAILED,
+            "At least one of the pre-conditions you specified did not hold.",
+        );
+    };
+    let body = json!({"bucket": bucket, "name": name, "generation": generation.to_string()});
+    Json(body).into_response()
+}
+
+async fn delete(
+    State(google): Shared,
+    Path((bucket, object)): Path<(String, String)>,
+    Query(q): Query<Conditions>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let mut state = google.state.lock().unwrap();
+    let key = (bucket, object);
+    let Some((generation, _)) = state.objects.get(&key) else {
+        return error(StatusCode::NOT_FOUND, "No such object");
+    };
+    if q.if_generation_match
+        .is_some_and(|want| want != *generation)
+    {
+        return error(
+            StatusCode::PRECONDITION_FAILED,
+            "At least one of the pre-conditions you specified did not hold.",
+        );
+    }
+    state.objects.remove(&key);
+    drop(state);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Names in lexicographic order; a page ends at the double's page size,
+/// its `nextPageToken` the last name given (opaque to the client).
+async fn list(
+    State(google): Shared,
+    Path(bucket): Path<String>,
+    Query(q): Query<Conditions>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let state = google.state.lock().unwrap();
+    let prefix = q.prefix.unwrap_or_default();
+    let after = q.page_token.unwrap_or_default();
+    let names: Vec<&String> = state
+        .objects
+        .keys()
+        .filter(|(b, name)| *b == bucket && name.starts_with(&prefix) && **name > *after)
+        .map(|(_, name)| name)
+        .collect();
+    let page = state.page.unwrap_or(1000);
+    let items: Vec<_> = names
+        .iter()
+        .take(page)
+        .map(|n| json!({"name": n}))
+        .collect();
+    let next = (names.len() > page).then(|| names[page - 1].clone());
+    drop(state);
+    let mut body = json!({"kind": "storage#objects"});
+    if !items.is_empty() {
+        body["items"] = json!(items);
+    }
+    if let Some(next) = next {
+        body["nextPageToken"] = json!(next);
+    }
+    Json(body).into_response()
+}

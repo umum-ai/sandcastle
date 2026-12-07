@@ -22,6 +22,8 @@ use sandcastle_core::{
 };
 use serde_json::Value;
 
+pub mod gcs;
+
 /// How long a probe may take when the stack gives no `timeout`.
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 

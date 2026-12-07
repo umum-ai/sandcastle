@@ -2112,6 +2112,8 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "flate2",
+ "getrandom 0.4.3",
  "reqwest",
  "sandcastle-core",
  "sandcastle-gcp",
