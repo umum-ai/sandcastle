@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{config::Output, staging::Outside};
 
+pub use github::{GitHub, IssueComment, IssueComments, PullHead};
+
+mod github;
+
 pub type Result<T> = anyhow::Result<T>;
 
 /// What a tool run gave, with its whole output (stdout, then stderr). A run
@@ -21,61 +25,6 @@ pub type Result<T> = anyhow::Result<T>;
 pub struct Logged<T> {
     pub value: T,
     pub output: String,
-}
-
-/// A pull request's head, as [`GitHub::pull_request`] reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullHead {
-    pub sha: String,
-    /// The name of its head branch (`head.ref`), in the head's repository.
-    pub branch: String,
-    /// The head lives in a fork: its repository is not the PR's base
-    /// repository, or GitHub no longer has it (`head.repo` null).
-    pub fork: bool,
-}
-
-/// The part of GitHub the core reads.
-#[async_trait]
-pub trait GitHub: Send + Sync {
-    async fn default_branch(&self, repo: &str) -> Result<String>;
-    /// The commit SHA of a branch or a SHA; `None` when it does not resolve.
-    async fn resolve(&self, repo: &str, reference: &str) -> Result<Option<String>>;
-    /// The commit SHA of the branch `name` of `repo` (GitHub's `GET
-    /// /repos/{repo}/branches/{name}`): only a branch, never a commit SHA or
-    /// a prefix of one, even of hex digits; `None` when `repo` has no such
-    /// branch, an error when GitHub fails.
-    async fn branch(&self, repo: &str, name: &str) -> Result<Option<String>>;
-    /// The head of pull request `number` of `repo`, whatever its state
-    /// (GitHub's `GET /repos/{repo}/pulls/{number}`): its last head commit
-    /// and whether that head lives in another repository (a fork); `None`
-    /// when `repo` has no such PR (an issue's number answers 404 there).
-    async fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullHead>>;
-    /// Writes the tree of `repo` at `sha` into the empty directory `dest`.
-    async fn fetch(&self, repo: &str, sha: &str, dest: &std::path::Path) -> Result<()>;
-    /// The bytes of the file `path` (relative to the root, `/`-separated)
-    /// of `repo` at the commit `sha`; `None` when no such file is there
-    /// (GitHub's contents API, raw). It reads the control repository's
-    /// config ([`crate::config::head`]).
-    async fn file(&self, repo: &str, sha: &str, path: &str) -> Result<Option<Vec<u8>>>;
-    /// The login of the account the GitHub token `token` names (`GET
-    /// /user`); `None` when GitHub refuses the token. The token goes only
-    /// into the request to GitHub: never into an error or a log.
-    async fn user(&self, token: &str) -> Result<Option<String>>;
-    /// The URL of the GitHub App's user authorization page, where a browser
-    /// goes with `state`, the PKCE `challenge` (S256) and `redirect_uri`, the
-    /// callback GitHub sends it back to with a code and that state.
-    ///
-    /// # Errors
-    ///
-    /// When the GitHub App is not configured or the URL cannot be built.
-    fn authorize_url(&self, state: &str, challenge: &str, redirect_uri: &str) -> Result<String>;
-    /// Exchanges a code of the user authorization for a user token (GitHub's
-    /// `login/oauth/access_token`, with the App's client id and secret, the
-    /// PKCE `verifier` and the `redirect_uri` the code was sent to). Any
-    /// refusal is an error; no error names the code, verifier, secret or
-    /// token.
-    async fn exchange_code(&self, code: &str, verifier: &str, redirect_uri: &str)
-    -> Result<String>;
 }
 
 /// Starts `converge` executions and tells whether one still lives.
@@ -468,41 +417,4 @@ impl Documents for NoDocuments {
     async fn fetch(&self, _url: &str) -> Result<Vec<u8>> {
         anyhow::bail!("this instance fetches no client metadata documents")
     }
-}
-
-/// A comment of an issue, as GitHub lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueComment {
-    pub id: u64,
-    /// Its author's login.
-    pub login: String,
-    /// Whether its author is of type `Bot`.
-    pub bot: bool,
-    pub body: String,
-}
-
-/// GitHub's issue comments and collaborator permissions, as the GitHub App's
-/// bot (its installation's token).
-///
-/// It is what commands by comment read and write. Only `serve` has one. The
-/// core bounds each call on its clock.
-#[async_trait]
-pub trait IssueComments: Send + Sync {
-    /// The bot's own login: the author of every comment [`Self::post`]
-    /// writes, and of no other.
-    fn login(&self) -> &str;
-    /// `login`'s permission on `repo` (`owner/name`), as GitHub's
-    /// collaborator permission names it: `admin`, `write`, `read` or `none`.
-    async fn permission(&self, repo: &str, login: &str) -> Result<String>;
-    /// Every comment of `repo`'s issue `number`, oldest first.
-    async fn comments(&self, repo: &str, number: u64) -> Result<Vec<IssueComment>>;
-    /// Posts `body` as a new comment on `repo`'s issue `number`, authored by
-    /// the bot; its id. An error may still have left the comment posted (no
-    /// answer came).
-    async fn post(&self, repo: &str, number: u64, body: &str) -> Result<u64>;
-    /// Replaces the body of `repo`'s issue comment `id` with `body`
-    /// (`PATCH /repos/{repo}/issues/comments/{id}`); the core edits only the
-    /// bot's own recorded reply. An error may still have left the comment
-    /// edited (no answer came).
-    async fn edit(&self, repo: &str, id: u64, body: &str) -> Result<()>;
 }
