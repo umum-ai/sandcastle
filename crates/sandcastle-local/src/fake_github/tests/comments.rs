@@ -10,7 +10,7 @@ const BOT_TOKEN: &str = "the installation's token";
 /// delivery is only logged).
 fn installed() -> Router {
     installed_on(std::sync::Arc::new(
-        sandcastle_core::clock::ManualClock::new(std::time::Duration::from_secs(1_800_000_000)),
+        sandcastle_core::clock::ManualClock::new(std::time::Duration::from_hours(500_000)),
     ))
 }
 
@@ -40,7 +40,7 @@ async fn a_comments_times_are_read_from_the_fakes_clock() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let created: serde_json::Value = serde_json::from_str(&body).unwrap();
-    let at = rfc3339(Duration::from_secs(1_800_000_000));
+    let at = rfc3339(Duration::from_hours(500_000));
     assert_eq!(
         (&created["created_at"], &created["updated_at"]),
         (&json!(at), &json!(at))

@@ -21,7 +21,7 @@ async fn fake_with_app() -> String {
         Some(app),
         None,
         std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
-            std::time::Duration::from_secs(1_800_000_000),
+            std::time::Duration::from_hours(500_000),
         )),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

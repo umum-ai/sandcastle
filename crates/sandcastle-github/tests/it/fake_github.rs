@@ -201,7 +201,7 @@ async fn a_comment_written_with_the_bots_token_is_the_bots_and_delivered_signed(
         None,
         Some(installation),
         std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
-            std::time::Duration::from_secs(1_800_000_000),
+            std::time::Duration::from_hours(500_000),
         )),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -293,7 +293,7 @@ async fn the_bot_reads_permissions_and_posts_and_lists_comments_on_the_fake() {
         None,
         Some(installation),
         std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
-            std::time::Duration::from_secs(1_800_000_000),
+            std::time::Duration::from_hours(500_000),
         )),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

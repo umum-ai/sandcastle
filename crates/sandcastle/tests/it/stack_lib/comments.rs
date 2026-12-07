@@ -100,7 +100,7 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
         None,
         Some(installation),
         std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
-            std::time::Duration::from_secs(1_800_000_000),
+            std::time::Duration::from_hours(500_000),
         )),
     );
     tokio::spawn(async move { axum::serve(github, fake).await.unwrap() });
