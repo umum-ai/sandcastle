@@ -54,7 +54,8 @@ answers it again; by comment it is the reply's answer):
   GitHub is not asked, and it is never resolved as a branch.
 
 On the stand, `demo/hello`'s pull requests `#3`, `#4` (closed), `#5` (a
-fork's) and `#6` (merged), and a push to `#3`'s head:
+fork's), `#6` (merged) and `#11` (merged, its head branch deleted), and a
+push to `#3`'s head:
 [demo/README.md](../demo/README.md#pull-requests-of-demohello).
 
 ## Which comments are commands
@@ -77,15 +78,18 @@ order; any other is ignored (answered 204), nothing recorded and no reply:
    over REST;
 7. the author may write to the repository of the issue or pull request:
    GitHub's collaborator permission (`GET
-   /repos/{owner}/{repo}/collaborators/{user}/permission`, read with the
-   bot's token) is `admin` or `write`.
+   /repos/{owner}/{repo}/collaborators/{user}/permission`, read as the App
+   with the repository's installation token:
+   [its credentials](app.md#the-apps-credentials)) is `admin` or `write`.
 
 A comment is on a pull request when its delivery's `issue.pull_request` is
 set, as GitHub marks it; the same rules hold there. A permission that
-cannot be read (GitHub fails, does not answer within 10 s on the clock, or
-the instance has no bot token) answers the delivery 502 `{"code":
-"github_unavailable", …}`: nothing is recorded and no reply follows. A
-delivery lost so is not delivered again.
+cannot be read (GitHub fails, or does not answer within 10 s on the clock)
+answers the delivery 502 `{"code": "github_unavailable", …}`: nothing is
+recorded and no reply follows. GitHub's delivery log keeps that attempt as
+failed, and a later reconciler pass has it delivered again
+([the App](app.md#failed-deliveries-and-their-redelivery)), then answered
+as any delivery.
 
 On a pull request, once these rules pass, the PR is read (`GET
 /repos/{owner}/{repo}/pulls/{N}`, as for [a ref](#pull-request-refs)) before

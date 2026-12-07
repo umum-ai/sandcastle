@@ -13,10 +13,10 @@ code first needs it.
 
 | Part | Area it owns |
 |---|---|
-| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`), the fake GitHub of the stand, the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
+| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`, and acting on GitHub as the App with its id and key from the secret area: [the App](app.md#the-apps-credentials)), the fake GitHub of the stand and its App key (`app-key`), the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
 | `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the replies to commands by comment and their publishing ([github](github.md)), the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output, GitHub's webhook and the commands by comment ([github](github.md)) |
-| `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, a branch by name (`branches/{name}`), a pull request's head (its SHA, branch and fork), the bot's issue comments and collaborator permissions (`Bot`, with the installation's token), and the fetcher of clients' metadata documents |
+| `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, a branch by name (`branches/{name}`), a pull request's head (its SHA, branch and fork), the GitHub App authenticating as itself (its JWT, each repository's installation, the installation tokens renewed before they expire and minted anew on a 401: `installations`), the bot's issue comments and collaborator permissions (`Bot`, with the installation's token), the App's webhook delivery log and its redeliveries, and the fetcher of clients' metadata documents |
 | `crates/sandcastle-iac` | running the stack with the bundle's binary, `tofu` or `terraform` (PRD §9.2), and the plugin cache of each run ([bundles](bundles.md#the-provider-plugin-cache)) |
 | `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the fake GitHub |
 | `xtask` | the runner of the gate (`xtask ci`) and its time budgets |
@@ -76,11 +76,11 @@ is imported; an approver's new update checks again. `get`, `wait`, `list` and `l
 A comment on a GitHub issue or pull request reaches `serve` as a signed
 webhook delivery ([the App](app.md#the-webhook-and-its-signature)). `serve` checks the signature, the
 comment and its author (`allow`, and the collaborator permission it reads
-from GitHub with the bot's token), on a pull request reads the PR (a fork's
+from GitHub as the App), on a pull request reads the PR (a fork's
 answers every command `fork_pr`), answers `status` or `list` as `get` and
 `list` do, and
 writes the record of the command and its reply (`replies/<comment id>`)
-before it posts the reply with the bot's token. A `create` or `destroy` is
+before it posts the reply as the App's bot. A `create` or `destroy` is
 admitted after that record, as the same core operation as over MCP and REST
 under the comment's id (its receipt), the issue or PR as its basis; a
 basis composes, at admission, each service not overridden from the newest
@@ -155,7 +155,7 @@ made pending or withdrawn and each redelivery asked for among them), or that the
 [reclamation](reclaim.md), are steps of every pass. After each pass of its
 loop, and so at its start, `serve` posts and edits the replies to commands
 by comment still owed, and so does `sandcastle reconcile` after its one
-pass when it has the bot's credentials: each reply under a claim in its
+pass: each reply under a claim in its
 record that only a dead holder loses, each POST settled before another
 ([the App](app.md#replies-and-how-they-are-published)).
 

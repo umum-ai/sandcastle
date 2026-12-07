@@ -1,8 +1,9 @@
 # The App
 
-GitHub's side of [commands by comment](github.md): the webhook that
-delivers them to `serve` and the replies Sandcastle publishes on their
-basis (PRD §6.5, §7.5).
+GitHub's side of [commands by comment](github.md): the App's credentials
+and the tokens Sandcastle acts on GitHub with, the webhook that delivers
+the commands to `serve`, the redelivery of the deliveries that failed, and
+the replies Sandcastle publishes on their basis (PRD §6.5, §7.5).
 
 ## The webhook and its signature
 
@@ -15,6 +16,43 @@ signature, or an instance without a secret, is refused 401 `{"code":
 "unauthorized", "message": …}`, and nothing is recorded. The JSON is read
 only after that: the same payload with its whitespace changed is other bytes,
 and refused.
+
+## The App's credentials
+
+Sandcastle acts on GitHub as its GitHub App, never as a user or with a
+static token. The App's id and private key (RSA, PEM) are in the secret
+area: `github-app-id` and `github-app-key`. `serve`, `sandcastle reconcile`
+and `converge` read both when they start and refuse to start, naming the
+missing file, without either; that `converge` reads the key too is the
+local adapter's arrangement (one identity, one secret area for the three
+processes).
+
+With the key Sandcastle signs the App's JWT (RS256, `iss` the App's id,
+issued a minute before the instance's clock for drift, expiring nine
+minutes after). The JWT alone is sent to the App's own routes: a
+repository's installation, minting a token, the delivery log
+([below](#failed-deliveries-and-their-redelivery)). Every request under
+`/repos/{owner}/{repo}/` carries that repository's installation token:
+
+- the installation is looked up when a request first needs the repository
+  (`GET /repos/{owner}/{repo}/installation`, with the JWT) and kept for the
+  life of the process; a 404 there is refused as "the GitHub App is not
+  installed there";
+- a token is minted for the installation (`POST
+  /app/installations/{id}/access_tokens`, with the JWT) and kept with its
+  `expires_at`; a request that finds less than five minutes of it left on
+  the instance's clock mints a new one first, so a token in use never
+  expires and its successor is issued before it does (GitHub's live an
+  hour);
+- a request answered 401 (GitHub revoked or forgot the token) drops that
+  token, mints a new one and is sent once more; a second 401 is the
+  request's answer.
+
+The App's bot is the account its comments carry, `<app-slug>[bot]`, which
+the instance settings name in `github.bot` (the stand's is
+`sandcastle-stand[bot]`): `serve` and `sandcastle reconcile` do not start
+without it. It writes the replies, edits only its own, and reads the
+permissions of [commands by comment](github.md#which-comments-are-commands).
 
 ## Failed deliveries and their redelivery
 
@@ -102,16 +140,13 @@ ended, the journal keeps that seq's block (`kept`) until its reply has
 taken it, so a reply whose seq ended and was followed by another before the
 next pass still shows its own seq's result.
 
-`serve` posts the reply at once with the bot's token (the secret area's
-`github-bot-token`), as the bot account the settings name in `github.bot`
-(`<app-slug>[bot]`; the stand's is `sandcastle-stand[bot]`): with the token
-and without `github.bot`, `serve` does not start. A reply that could not be posted (GitHub refused it or
+`serve` posts the reply at once as the App's bot, with the issue's
+repository's installation token ([above](#the-apps-credentials)). A reply that could not be posted (GitHub refused it or
 did not answer within 10 s, or `serve` stopped) stays owed, and the
 replies' pass posts it with no new delivery: `serve`'s background work runs
 it at `serve`'s start and after each reconciler pass of its loop (every
-`limits.expiry_interval`), and `sandcastle reconcile` after its pass, when
-it is given the bot's credentials (without them it leaves replies alone;
-`converge` never writes one). Before
+`limits.expiry_interval`), and `sandcastle reconcile` after its pass
+(`converge` never writes one). Before
 posting an owed reply the pass lists the issue's (or PR's) comments: a comment by
 that bot account (by login; another bot's never counts) ending with the
 reply's marker line is recorded as the reply instead of

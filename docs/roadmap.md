@@ -85,18 +85,18 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - Decision 14: every member under the workspace lints, every tracked file at most 500 lines but `Cargo.lock` and `docs/PRD.md` (the decision's exceptions); the gate skips symlinks and untracked files and counts an unterminated last line. A file near 500 is split by subject before it grows. A moved line counts twice in a milestone's 13,000 (decision 17); a split that leaves a file's own part in place counts only what moves. Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see. The layout of a split test file is the one [architecture](architecture.md) describes (41).
 - Decision 17: a milestone is filled to about 13,000 changed lines, unrelated steps of the roadmap taken together when one alone falls short.
 - GitHub's `ci` is no gate, `./scripts/ci.sh` is: a run red where `./scripts/ci.sh` is green is an anomaly, read from the checks of the program's pull request and repaired like any defect. A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
-- The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until 45.
+- The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until a real App (48).
 - QA's headless Chromium often cannot start (host libraries): pages are checked over HTTP, their look unseen.
-- The stand runs `SANDCASTLE_TTL=2m`, expiry pass 30 s, 3 stagings; the TTL runs during approval waits and can end a staging in the middle of a walk; a task that needs QA to see expiry says so.
+- The walks' stand runs `SANDCASTLE_TTL=30m`, expiry pass 30 s, 3 stagings (45): a staging awaiting approval outlives a walk; a walk that waits for an expiry starts a fresh stand with `SANDCASTLE_TTL=2m` and says so. The stand's installation tokens live 8 minutes, so a walk sees one renewed.
 - Published ports are reached as `host.docker.internal` (`SANDCASTLE_PUBLISH_HOST`).
 - Errors: an MCP code prefix, REST `{code, message}` per [REST's table](rest.md#errors); a refusal carries no request id.
 - A basis comes from a comment or from a create or destroy over MCP, REST or the CLI (with its comment on the basis); a refused command writes no comment. A seq of a bound staging from a command without a basis is mirrored nowhere. The stack follows its default branch whatever the basis; no surface names its ref.
 - The fake GitHub's page of a PR shows an asynchronous reply only after a reload; the first create on a fresh stand waits for approval over the CLI.
-- Only `serve` publishes replies (one `serve` per Store), with a static bot token (`github-bot-token`), not the App's own installation tokens; `reconcile` publishing, a claim across processes, redelivery of failed deliveries and the watermark against a late old command: 45. The fake GitHub's compare page answers 404.
+- The App acts as itself with installation tokens; `serve` and `sandcastle reconcile` both publish replies, one at a time by a claim in the reply's record; every reconciler pass redelivers the failed deliveries of the App's log (three days back); the watermark answers a late old command `superseded` (45). The installation and its tokens are kept in each process's memory: a restart looks them up and mints again.
 - One live `serve` per Store and data directory is assumed until leases cover receipts and the signing key.
 - A start lost with its launcher counts from the executor's mark; that window is held by tests only.
 - A local build dies with its execution; recovery rebuilds it.
-- Trust: no revocation, records never removed, sharing the Store (app-only area: 46); `diff_url` shows content at the commit, not a diff (45); approvals over REST, the CLI and by comment.
+- Trust: no revocation, records never removed, sharing the Store (app-only area: 46); `diff_url` is GitHub's compare view against the default branch (45); approvals over REST, the CLI and by comment.
 - `validate` checks nothing that needs the network (remote modules' contents, provider locks).
 - The choices of 20 confirmed by decision 12 are those [trust.md](trust.md) describes; the agents' choices of 21–44 (43's error codes of a basis; 44's `already_current` on approving the current config, linked PRs read in pages of 100, approvers commanding by comment outside `allow`, a claimed command lost in a crash not rerun, among them), reported in their issues and described in the system documents, stand until the owner corrects them.
 - `docs/system/overview.md` is in every prompt: keep it short (what Sandcastle is, the glossary); stand fixtures differ by a file, not a copied tree.
@@ -104,13 +104,13 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - Accepted leaks of removal: Store tombstones, sweep records of hand-moved tags, empty registry repositories, a removal line lost on a crash; a reclamation stops the stand's registry for seconds.
 - MCP sessions are lost when `serve` restarts; one unreproduced `wait_staging` hang is watched.
 - Tokens (decision 11): HS256, one hour, no key rotation; refresh families not revoked on reuse; pending authorizations in memory; metadata documents fetched uncached, private addresses not filtered.
-- The CLI needs a login on the stand and takes `--url` after the subcommand. Its surface mark is attribution, not authority; its `https` is unexercised; `login`'s loopback page is empty on a GitHub failure (45).
+- The CLI needs a login on the stand and takes `--url` after the subcommand. Its surface mark is attribution, not authority; its `https` is unexercised; `login`'s loopback page shows the command's error on a GitHub failure (45).
 - The config has no history, rollback, diff or revocation.
 - A `tofu` shim first on `PATH` (the stand's mise) is what is recorded and replayed; `approve-config` into a closed pipe panics.
 - Configured `env` values show in import commands, `attention` and events to every account in `allow` (masking: decision 1); import covers `docker_container` only.
 - A reply lags `get` by about one pass (30–45 s on the stand) and may skip a state; an ended reply is never edited again.
-- The fake GitHub's PRs of `demo/hello` (3 open, 4 closed, 5 a fork's, 6 merged) and pushes to 3 live in its memory: a restart forgets the pushes.
-- A PR whose head branch was deleted is unseen: `#N` of it, and a basis PR without its branch (its repository's default branch, PRD §6.1 order); real GitHub's `refs/pull/N/head` keeps the head (45).
+- The fake GitHub's PRs of `demo/hello` (3 open, 4 closed, 5 a fork's, 6 merged, 9 and 10 open, 11 merged with its head branch deleted), pushes to 3, its installation tokens and the App's delivery log live in its memory: a restart forgets the pushes, the tokens and the log.
+- `#N` of a PR whose head branch was deleted deploys its last head by its SHA, as GitHub's `refs/pull/N/head` keeps it (45); a basis PR without its branch composes each service not overridden from a linked PR or its default branch, no branch having its head branch's name (PRD §6.1 order).
 - No test or walk talks to real GitHub: the client's HTTPS (rustls) to `api.github.com` is unexercised until the owner gives a real App (open, 48).
 - `#0` and `#03` are branches, answered as any unknown branch; `#0` as a basis is `invalid_basis`.
 - A pending config is announced nowhere but `GET /v1/config` and `sandcastle config`: the PRD asks no comment for it.
