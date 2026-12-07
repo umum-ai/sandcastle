@@ -34,3 +34,10 @@ impl From<StoreError> for OpError {
         err("internal", e.to_string())
     }
 }
+
+pub(super) fn no_config() -> OpError {
+    err(
+        "no_config",
+        "no config is approved yet: an approver approves the pending config (approve-config <id>)",
+    )
+}
