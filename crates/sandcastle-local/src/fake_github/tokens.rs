@@ -57,7 +57,10 @@ pub(super) struct Tokens {
 /// makes a few per reconciler pass. Keep a window if one runs for weeks.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub(super) struct Record {
-    issued: Vec<Issued>,
+    pub(super) issued: Vec<Issued>,
+    /// The next token minted with a scope is revoked as it is issued
+    /// (`/_stand/tokens/revoke-next`).
+    pub(super) revoke_next: bool,
     /// Requests refused for a token the fake does not know.
     unknown: Vec<Value>,
     /// API requests that came with no token.
@@ -65,11 +68,15 @@ pub(super) struct Record {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Issued {
+pub(super) struct Issued {
     token: String,
+    /// The installation it was minted on.
+    installation: u64,
     minted: Duration,
     expires: Duration,
     scope: Option<Scope>,
+    /// Revoked (`/_stand/tokens/…`): refused 401 from then on, as expired.
+    pub(super) revoked: bool,
     /// The distinct `owner/repo` of the reads it was served.
     repos_read: Vec<String>,
     reads: Vec<Value>,
@@ -124,6 +131,7 @@ enum Presented {
     Valid(usize),
     /// A valid one, presented past its scope.
     Denied(usize),
+    /// One expired or revoked.
     Expired(usize),
     Unknown,
 }
@@ -154,22 +162,33 @@ impl Tokens {
         self.reads_refused.load(Ordering::SeqCst)
     }
 
-    /// A new installation token, restricted to `scope` if any: its value and
-    /// its `expires_at`.
-    pub(super) fn issue(&self, lifetime: Duration, scope: Option<Scope>) -> (String, Duration) {
+    /// A new installation token of `installation`, restricted to `scope` if
+    /// any: its value and its `expires_at`. A scoped one is revoked as it is
+    /// issued while the record is armed to, which this disarms.
+    pub(super) fn issue(
+        &self,
+        installation: u64,
+        lifetime: Duration,
+        scope: Option<Scope>,
+    ) -> (String, Duration) {
         let token = format!("ghs_{}", super::oauth::random_hex(36));
         let issued_at = Duration::from_secs(self.clock.now().as_secs());
         let expires_at = issued_at + lifetime;
-        self.record.lock().unwrap().issued.push(Issued {
+        let mut record = self.record.lock().unwrap();
+        let revoked = scope.is_some() && std::mem::take(&mut record.revoke_next);
+        record.issued.push(Issued {
             token: token.clone(),
+            installation,
             minted: issued_at,
             expires: expires_at,
             scope,
+            revoked,
             repos_read: Vec::new(),
             reads: Vec::new(),
             writes: Vec::new(),
             refused: Vec::new(),
         });
+        drop(record);
         (token, expires_at)
     }
 
@@ -185,7 +204,8 @@ impl Tokens {
         let now = self.clock.now();
         let record = self.record.lock().unwrap();
         if let Some(i) = record.issued.iter().position(|t| t.token == token) {
-            return if now < record.issued[i].expires {
+            let issued = &record.issued[i];
+            return if now < issued.expires && !issued.revoked {
                 Presented::Valid(i)
             } else {
                 Presented::Expired(i)
@@ -322,6 +342,8 @@ pub(super) async fn tokens_page(
         .map(|(i, t)| {
             json!({
                 "id": i + 1,
+                "installation": t.installation,
+                "revoked": t.revoked,
                 "issued_at": rfc3339(t.minted),
                 "expires_at": rfc3339(t.expires),
                 "scope": t.scope.as_ref().map(Scope::json),
@@ -333,6 +355,7 @@ pub(super) async fn tokens_page(
         })
         .collect();
     let json = json!({
+        "revoke_next": record.revoke_next,
         "tokens": issued,
         "unknown": record.unknown,
         "anonymous": record.anonymous,
@@ -341,6 +364,11 @@ pub(super) async fn tokens_page(
     if wants_json(&headers) {
         return ([(header::CACHE_CONTROL, "no-store")], Json(json)).into_response();
     }
+    html(&json)
+}
+
+/// The page of `/_stand/tokens`, of its JSON `json`.
+fn html(json: &Value) -> Response {
     let list = |title: &str, requests: &Value| {
         let items = requests.as_array().into_iter().flatten();
         let items = items.fold(String::new(), |mut out, r| {
@@ -363,7 +391,12 @@ pub(super) async fn tokens_page(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mut body = String::new();
+    let armed = if json["revoke_next"] == true {
+        "armed: the next token minted with a scope is revoked as it is issued"
+    } else {
+        "not armed"
+    };
+    let mut body = format!("<p class=\"revoke-next\">Revocation: {armed}</p>");
     for t in json["tokens"].as_array().into_iter().flatten() {
         let scope = &t["scope"];
         let scope = if scope.is_null() {
@@ -383,12 +416,18 @@ pub(super) async fn tokens_page(
         };
         let _ = write!(
             body,
-            "<h2 class=\"token\">Token {}: issued {}, expires {}</h2>\
+            "<h2 class=\"token\">Token {}: installation {}, issued {}, expires {}{}</h2>\
              <p class=\"scope\">Scope: {}</p>\
              <p class=\"repos-read\">Repositories read: {}</p>{}{}{}",
             t["id"],
+            t["installation"],
             t["issued_at"].as_str().unwrap_or_default(),
             t["expires_at"].as_str().unwrap_or_default(),
+            if t["revoked"] == true {
+                ", revoked"
+            } else {
+                ""
+            },
             escape(&scope),
             escape(&names(&t["repos_read"])),
             list("Reads", &t["reads"]),

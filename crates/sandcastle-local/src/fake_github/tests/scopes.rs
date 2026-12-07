@@ -11,7 +11,7 @@ use super::*;
 
 const HELLO_READ: &str = r#"{"repositories": ["hello"], "permissions": {"contents": "read"}}"#;
 
-fn app_router() -> Router {
+pub(super) fn app_router() -> Router {
     let installation = installation("http://127.0.0.1:9/github/webhook");
     let clock = Arc::new(ManualClock::new(START));
     router_with_app(demo(), None, Some(installation), clock)
@@ -19,9 +19,14 @@ fn app_router() -> Router {
 
 /// A mint of `router` as the App with `body`: status and answer.
 async fn mint(router: &Router, body: &str) -> (StatusCode, Value) {
+    mint_on(router, 1, body).await
+}
+
+/// The same on the installation `id`.
+pub(super) async fn mint_on(router: &Router, id: u64, body: &str) -> (StatusCode, Value) {
     let jwt = jwt(APP_ID, &APP_KEY.0, START);
-    let request = api("POST", "/app/installations/1/access_tokens", &jwt);
-    let (status, _, answer) = call(router, request, body).await;
+    let path = format!("/app/installations/{id}/access_tokens");
+    let (status, _, answer) = call(router, api("POST", &path, &jwt), body).await;
     (status, serde_json::from_str(&answer).unwrap_or(Value::Null))
 }
 
@@ -140,4 +145,70 @@ async fn a_scoped_token_is_refused_past_its_scope_and_the_page_shows_it() {
         !html.contains(token) && !html.contains(&whole),
         "no token shown"
     );
+}
+
+/// Two owners serve a repository named `hello`, each of its own
+/// installation: the App finds each's, and a mint of `hello` on one covers
+/// that installation's alone, never the other's; a third installation is
+/// 404.
+#[tokio::test]
+async fn a_mint_covers_only_the_repositories_of_the_installation_addressed() {
+    let router = app_router();
+    let second = format!("{SECOND_OWNER}/hello");
+    let jwt = jwt(APP_ID, &APP_KEY.0, START);
+    for (repo, id) in [("demo/hello", 1), (second.as_str(), 2)] {
+        let path = format!("/repos/{repo}/installation");
+        let (status, _, found) = call(&router, api("GET", &path, &jwt), "").await;
+        assert_eq!(status, StatusCode::OK, "{found}");
+        let found: Value = serde_json::from_str(&found).unwrap();
+        assert_eq!(found["id"], id, "{found}");
+        let owner = repo.split_once('/').unwrap().0;
+        assert_eq!(found["account"]["login"], owner, "{found}");
+        let tokens = format!("/app/installations/{id}/access_tokens");
+        assert!(
+            found["access_tokens_url"]
+                .as_str()
+                .unwrap()
+                .ends_with(&tokens)
+        );
+    }
+    let owned = |answer: &Value| answer["repositories"].clone();
+    let (status, first) = mint_on(&router, 1, HELLO_READ).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    assert_eq!(
+        owned(&first),
+        json!([{"name": "hello", "full_name": "demo/hello"}])
+    );
+    let (status, other) = mint_on(&router, 2, HELLO_READ).await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+    assert_eq!(
+        owned(&other),
+        json!([{"name": "hello", "full_name": second}])
+    );
+    let infra = r#"{"repositories": ["infra-gcp"]}"#;
+    assert_eq!(
+        mint_on(&router, 2, infra).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(mint_on(&router, 3, "").await.0, StatusCode::NOT_FOUND);
+
+    // each reads its own hello, and is refused the other's
+    let read = |token: &Value, repo: &str| {
+        let request = api(
+            "GET",
+            &format!("/repos/{repo}"),
+            token["token"].as_str().unwrap(),
+        );
+        let router = router.clone();
+        async move { call(&router, request, "").await.0 }
+    };
+    assert_eq!(read(&first, "demo/hello").await, StatusCode::OK);
+    assert_eq!(read(&first, &second).await, StatusCode::NOT_FOUND);
+    assert_eq!(read(&other, &second).await, StatusCode::OK);
+    assert_eq!(read(&other, "demo/hello").await, StatusCode::NOT_FOUND);
+    let json: Value = serde_json::from_str(&page(&router, true).await).unwrap();
+    let installations: Vec<&Value> = (json["tokens"].as_array().unwrap().iter())
+        .map(|t| &t["installation"])
+        .collect();
+    assert_eq!(installations, [&json!(1), &json!(2)], "{json:#}");
 }

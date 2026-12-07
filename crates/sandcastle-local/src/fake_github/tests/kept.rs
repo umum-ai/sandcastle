@@ -66,8 +66,10 @@ async fn mint(router: &Router) -> String {
 
 /// Over one state directory, a scoped installation token reads (and is
 /// refused outside its scope), a comment is delivered, the stand moves a
-/// default branch, reopens a PR and pushes to another; a new fake on the
-/// same directory serves all of it the same, and the token still reads.
+/// default branch, reopens a PR and pushes to another, revokes a second
+/// token and arms the revocation of the next; a new fake on the same
+/// directory serves all of it the same, the token still reads, the revoked
+/// one does not, and the next scoped token it mints is revoked.
 #[tokio::test]
 async fn a_restarted_fake_keeps_what_it_recorded() {
     let dir = tempfile::tempdir().unwrap();
@@ -90,12 +92,23 @@ async fn a_restarted_fake_keeps_what_it_recorded() {
         let (status, _, body) = call(&first, post(path), form).await;
         assert_eq!(status, StatusCode::OK, "{path}: {body}");
     }
+    // a second token revoked, and the next one's revocation armed
+    let revoked = &mint(&first).await;
+    for path in ["/_stand/tokens/2/revoke", "/_stand/tokens/revoke-next"] {
+        assert_eq!(
+            call(&first, post(path), "").await.0,
+            StatusCode::OK,
+            "{path}"
+        );
+    }
     let before = seen(&first).await;
     let [tokens, deliveries, pulls, comments, infra_gcp, pushed] = &before[..] else {
         unreachable!()
     };
     assert_eq!(tokens["tokens"][0]["reads"].as_array().unwrap().len(), 1);
     assert_eq!(tokens["tokens"][0]["refused"].as_array().unwrap().len(), 1);
+    assert_eq!(tokens["tokens"][1]["revoked"], true);
+    assert_eq!(tokens["revoke_next"], true);
     assert_eq!(deliveries.as_array().unwrap().len(), 1);
     let reopened = pulls.as_array().unwrap().iter().find(|p| p["number"] == 4);
     assert_eq!(reopened.unwrap()["state"], "open");
@@ -114,6 +127,9 @@ async fn a_restarted_fake_keeps_what_it_recorded() {
     let second = fake(dir.path());
     assert_eq!(seen(&second).await, before);
     assert_eq!(read(&second, infra, token).await.0, StatusCode::OK);
+    let refused = StatusCode::UNAUTHORIZED;
+    assert_eq!(read(&second, infra, revoked).await.0, refused);
+    assert_eq!(read(&second, infra, &mint(&second).await).await.0, refused);
     let id = comment(&second, "sandcastle list").await;
     assert_ne!(Some(id), comments[0]["id"].as_u64(), "a new id");
 }

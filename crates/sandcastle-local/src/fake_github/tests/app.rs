@@ -72,7 +72,7 @@ async fn the_apps_routes_take_only_its_jwt() {
         send(&router, "GET", missing, Some(&jwt)).await,
         StatusCode::NOT_FOUND
     );
-    let other_installation = "/app/installations/2/access_tokens";
+    let other_installation = "/app/installations/3/access_tokens";
     assert_eq!(
         send(&router, "POST", other_installation, Some(&jwt)).await,
         StatusCode::NOT_FOUND

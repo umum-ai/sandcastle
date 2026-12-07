@@ -77,17 +77,28 @@ pub(super) struct File {
 const SLOW_BUILD: &str = "slow-build";
 
 impl Repos {
-    /// Reads `<dir>/<owner>/<repo>/<branch>/…`.
+    /// Reads `<dir>/<owner>/<repo>/<branch>/…`, and each repository whose
+    /// directory holds a [`VARIANT`] file as a variant of the one it names.
     ///
     /// # Errors
     ///
     /// When a directory of the layout cannot be read, a branch's base is unknown or
-    /// loops, or a repository has no `main` branch.
+    /// loops, a repository has no `main` branch, or a variant's repository
+    /// is not among them.
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
         let mut repos = BTreeMap::new();
+        let mut variants = Vec::new();
         for owner in subdirs(dir)? {
             for repo in subdirs(&dir.join(&owner))? {
                 let full_name = format!("{owner}/{repo}");
+                let variant = dir.join(&owner).join(&repo).join(VARIANT);
+                if variant.is_file() {
+                    let of = fs::read_to_string(&variant)
+                        .with_context(|| format!("reading {}", variant.display()))?;
+                    let of = of.lines().next().unwrap_or_default().trim().to_owned();
+                    variants.push((full_name, of));
+                    continue;
+                }
                 let mut trees = BTreeMap::new();
                 for branch in subdirs(&dir.join(&owner).join(&repo))? {
                     let mut files = BTreeMap::new();
@@ -109,6 +120,19 @@ impl Repos {
                 }
                 repos.insert(full_name, branches);
             }
+        }
+        for (full_name, of) in variants {
+            let Some(source) = repos.get(&of) else {
+                bail!("{full_name} is a variant of {of}, which is not served");
+            };
+            let branches = (source.iter())
+                .map(|(name, branch)| {
+                    let sha = commit_sha(&full_name, name, &branch.files);
+                    let files = branch.files.clone();
+                    (name.clone(), Branch { sha, files })
+                })
+                .collect();
+            repos.insert(full_name, branches);
         }
         Ok(Self {
             by_name: repos,
@@ -307,6 +331,12 @@ fn derive(full_name: &str, branches: &BTreeMap<String, Branch>, reference: &str)
 
 /// The file of a branch directory naming the branch it derives from.
 const BASE: &str = ".base";
+
+/// The file of a repository directory that makes it a variant of another
+/// repository (`<owner>/<repo>`, its first line): that repository's branches
+/// and trees under its own name, so under SHAs of its own; the directory
+/// holds no branch.
+const VARIANT: &str = ".variant";
 
 /// The files of `branch` among `trees` (each with its base, if any, and its
 /// own files): its base's, recursively, with its own over them.

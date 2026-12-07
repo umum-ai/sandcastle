@@ -165,9 +165,10 @@
 //!
 //! - with an [`Installation`], the App authenticating as itself: `GET
 //!   /repos/{owner}/{repo}/installation` → the installation `{id,
-//!   account, app_id, app_slug, access_tokens_url, permissions, …}` (one, id
-//!   1, holding every repository served; 404 for any other), and `POST
-//!   /app/installations/1/access_tokens` → 201 `{token, expires_at,
+//!   account, app_id, app_slug, access_tokens_url, permissions, …}` (id 2
+//!   for the repositories of [`SECOND_OWNER`], id 1 for every other one
+//!   served; 404 for a repository not served), and `POST
+//!   /app/installations/{1|2}/access_tokens` → 201 `{token, expires_at,
 //!   permissions, repository_selection}`, a token (`ghs_…`) living the
 //!   installation's `token_lifetime` ([`TOKEN_LIFETIME`] by default, as
 //!   GitHub's) on the fake's clock; both only with the App's JWT (RS256 by
@@ -175,7 +176,8 @@
 //!   minute, `exp` after now and within ten minutes), else 401. Tokens live
 //!   in memory (and in the kept state). The mint's optional body restricts
 //!   the token as GitHub documents: `repositories` (names without owner,
-//!   each every served repository of that name) and `permissions` (`{name:
+//!   each every repository of that name the installation addressed holds,
+//!   never another's) and `permissions` (`{name:
 //!   level}`), answered with `repository_selection: "selected"` and
 //!   `repositories: [{name, full_name}]`; 422 for a repository not served or
 //!   a permission past the installation's, 400 for a body not JSON
@@ -217,6 +219,14 @@
 //!   with it and those it was refused, the requests refused for a token the
 //!   fake does not know, and those that came with no token; each request
 //!   `{at, request, status}`
+//! - `POST /_stand/tokens/{id}/revoke` revokes the installation token of that
+//!   id (as `/_stand/tokens` numbers it) → `{id, revoked: true}`, 404 for no
+//!   such id; `POST /_stand/tokens/revoke-next` arms the revocation of the
+//!   next token minted with a scope (an execution's: the App's own tokens,
+//!   minted without one, neither take nor disarm it), revoked as it is
+//!   issued → `{revoke_next: true}`. A revoked token is refused 401 `Bad
+//!   credentials`, as an expired one; `/_stand/tokens` shows each token's
+//!   `installation` and `revoked`, and whether it is armed (`revoke_next`)
 //!
 //! - with a [`Stand`] (the Google Cloud stand's mode, [`router_with_stand`]):
 //!   the demo accounts' and bots' tokens are the stand's in place of the
@@ -231,7 +241,8 @@
 //! `--state-bucket`): then everything a request or a delivery changes (the
 //! comments and deliveries, the issues' and PRs' states, the pushes, the
 //! moved default branches, the user and installation tokens with their
-//! requests, the switches, the App's delivery log) is one record of a
+//! requests and revocations, the armed revocation, the switches, the
+//! App's delivery log) is one record of a
 //! Store, and each change a transaction on it (`persist`).
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
@@ -240,7 +251,10 @@
 //! file names (its first line): its tree is that branch's tree with the
 //! directory's own files (all but `.base`) added or replacing theirs, and
 //! its SHA is the same SHA-1 of the resulting tree, so a ref of the demo
-//! holds only the files it changes.
+//! holds only the files it changes. A repository directory holding a file
+//! `.variant` (and no branch) is the repository its first line names, under
+//! its own name: the same branches and trees, their SHAs its own
+//! (`demo-second/hello`, the second installation's, is `demo/hello`'s).
 //!
 //! A file's exec bit is kept: in its commit's SHA and in the tarball's mode.
 //! A repository with a `slow-build` branch also serves, on request, any
@@ -277,6 +291,7 @@ mod persist;
 mod pulls;
 mod repos;
 mod request;
+mod revoke;
 mod routes;
 mod stand;
 mod states;
@@ -284,6 +299,7 @@ mod tampered;
 mod tokens;
 mod writes;
 
+pub use app::SECOND_OWNER;
 pub use comments::MAX_COMMENT_CHARS;
 pub use documents::{DEMO_DOCUMENT, DEMO_DOCUMENT_NAME, WRONG_DOCUMENTS};
 pub use issues::{BOT_LOGIN, BOTS, ISSUE_REPO, ISSUES, Installation};
