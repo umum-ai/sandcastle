@@ -301,3 +301,149 @@ count when a listing failed.
 they are written here, on the shims of `gcloud` and `curl`: up, down, up,
 down with one build and a count of `0` after each teardown, a disabled API
 counted as empty, a failed listing ending it with no count.
+
+## Milestone 48's walk, from one start
+
+One start serves the whole walk, its expiry included: `stack-up` with
+`SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0` and `SANDCASTLE_TTL` unset (the
+TTL is then 45 minutes, `SANDCASTLE_GCP_TTL`); it ends with `stack-down`
+and an empty inventory. The numbers are the epic's criteria.
+
+15 and 14, the spend, before the start. A limit below the spend starts
+nothing (exit 3: no stand directory, no local `serve`, nothing new in the
+project); the start that follows prints the spend against $10:
+
+```sh
+SANDCASTLE_GCP_SPEND_LIMIT=0.01 EPIC_ID=… SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 ./scripts/stack-up.sh; echo $?
+# stack-up: the spend of fixmate-r0 so far is $… of the limit $0.01 (… estimated …; source: …)
+# stack-up: the spend is unknown or has reached the limit: nothing started
+# 3
+EPIC_ID=… SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 ./scripts/stack-up.sh >block.env; set -a; . ./block.env; set +a
+grep -E '^SANDCASTLE_GCP_(SPEND|IMAGE_BUILD|TTL|.*_(CPU|MEMORY)|.*_JOB)' block.env   # 14, 11, 12, the TTL, the jobs
+```
+
+11 is `_IMAGE_BUILD` with its id and duration; 12 the eight sizes (each
+`SANDCASTLE_GCP_<SIZE>` to raise, e.g. `SANDCASTLE_GCP_CONVERGE_MEMORY=2Gi`,
+then `stack-up` again: it applies the module again with it, and the walk's
+report names the size and the failure that showed it).
+
+8, the tick. The Scheduler job runs the reconcile job every 5 minutes as
+the service identity; each execution's log starts with `pass of sandcastle
+reconcile process.<hex>`, then one line per thing the pass did (`nothing to
+do` among them), and the execution succeeds:
+
+```sh
+R=(--project "$SANDCASTLE_GCP_PROJECT" --region "$SANDCASTLE_GCP_REGION")
+gcloud scheduler jobs describe "$SANDCASTLE_GCP_SCHEDULER_JOB" --project "$SANDCASTLE_GCP_PROJECT" --location "$SANDCASTLE_GCP_REGION" \
+  --format='value(schedule,httpTarget.uri,httpTarget.oauthToken.serviceAccountEmail)'   # */5 * * * *, …/jobs/<prefix>-reconcile:run, the service identity
+gcloud run jobs executions list --job "$SANDCASTLE_GCP_RECONCILE_JOB" "${R[@]}"          # one per tick (and gcp-up's), each succeeded
+logs() { gcloud logging read "resource.type=\"cloud_run_$1\" AND resource.labels.$2=\"$3\" ${4:+AND $4}" \
+  --project "$SANDCASTLE_GCP_PROJECT" --freshness=2h --order=asc --format='value(textPayload)'; }
+logs job job_name "$SANDCASTLE_GCP_RECONCILE_JOB" | tail -n 20
+```
+
+10, `serve` from zero. Idle for 15 minutes, `serve` has no instance
+(Cloud Monitoring's `run.googleapis.com/container/instance_count` of the
+service is 0); a create sent then is answered, and its converge execution
+starts within seconds, before the next tick (compare the execution's
+creation with the create and with the reconcile executions'):
+
+```sh
+gcloud run services describe "$SANDCASTLE_GCP_PREFIX-serve" "${R[@]}" --format='value(spec.template.metadata.annotations)'   # minScale absent or 0, maxScale 1, cpu-throttling true
+api() { curl -sS "$SANDCASTLE_GCP_REST_URL$1" -H "Authorization: Bearer $SANDCASTLE_GCP_TOKEN" -H 'content-type: application/json' "${@:2}"; }
+wait1() { api "/stagings/$1/wait?seq=$2&timeout_seconds=900"; }
+date -u +%FT%TZ; api /stagings -d '{"name":"one"}' | jq -c .               # answered
+gcloud run jobs executions list --job "$SANDCASTLE_GCP_CONVERGE_JOB" "${R[@]}" --format='value(name,metadata.creationTimestamp)' --limit 1
+```
+
+5 and 6, the reused build and the ref switch. `one` waits for the stack's
+approval (the first create on a fresh stand), then goes `ready`; an update
+to another ref builds once more; back to the first ref, no build:
+
+```sh
+id="$(wait1 one 1 | jq -r .approval.id)"
+curl -sS -X POST --data-binary '' "$SANDCASTLE_GCP_REST_URL/approvals/$id" -H "Authorization: Bearer $SANDCASTLE_GCP_APPROVER_TOKEN" | jq -c .restarted
+wait1 one 1 | jq -c '{status, link: .builds.hello.link}'                  # ready, B1's logUrl
+api /stagings -d '{"name":"one","overrides":{"hello":"feature"}}' | jq -c .seq   # 2
+wait1 one 2 | jq -c '{status, link: .builds.hello.link}'                  # ready, B2's logUrl
+gcloud builds list "${R[@]}" --format='value(id)' | sort >before
+api /stagings -d '{"name":"one","overrides":{"hello":"main"}}' | jq -c .seq      # 3
+wait1 one 3 | jq -c '{status, built: .builds.hello.built, link: .builds.hello.link}'   # ready, false, B1's logUrl: 5
+gcloud builds list "${R[@]}" --format='value(id)' | sort | diff before - && echo same   # same: 6
+```
+
+7, the changed local module. The stack's default branch moves to a commit
+whose only change is `modules/run`; the next seq waits for approval, and
+approving restarts that seq to `ready`:
+
+```sh
+curl -sS -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" -d branch=module-change \
+  "$SANDCASTLE_GCP_GITHUB_URL/_stand/repos/demo/infra-gcp/default-branch" | jq -c .default_branch
+api /stagings -d '{"name":"one","overrides":{"hello":"main"}}' | jq -c .seq      # 4
+id="$(wait1 one 4 | jq -r '.status, .approval.id' | tail -n 1)"           # awaiting_approval, its id
+curl -sS -X POST --data-binary '' "$SANDCASTLE_GCP_REST_URL/approvals/$id" -H "Authorization: Bearer $SANDCASTLE_GCP_APPROVER_TOKEN" | jq -c .restarted   # [{"name":"one","seq":4}]
+wait1 one 4 | jq -r .status                                              # ready
+```
+
+2, two stagings of the same source: `two` with `one`'s refs; whether the
+two digests match is recorded (a build's digest often differs with its
+context's timestamps); after `one`'s destroy and its removal, `two`'s tag
+and version stay, it still answers, and an update of it reaches `ready` on
+that image:
+
+```sh
+api /stagings -d '{"name":"two","overrides":{"hello":"main"}}' | jq -c .seq; wait1 two 1 | jq -c '{status, digest: .builds.hello.digest}'
+wait1 one 4 | jq -c '{digest: .builds.hello.digest}'                     # the same digest or not: record it
+api /stagings/one -X DELETE | jq -c .seq; wait1 one 5 | jq -r .status      # destroyed
+```
+
+1 and 3, the removal by the deployer. The next tick's pass judges the
+destroyed incarnation and launches the remover, an execution of the
+converge job with no GitHub token; its log says what it removed:
+
+```sh
+logs job job_name "$SANDCASTLE_GCP_RECONCILE_JOB" | grep 'remover'      # launched the remover as execution <X>
+gcloud run jobs executions describe <X> "${R[@]}" --format='value(spec.template.spec.serviceAccountName,status.succeededCount)'   # the deployer, 1
+logs job job_name "$SANDCASTLE_GCP_CONVERGE_JOB" "labels.\"run.googleapis.com/execution_name\"=\"<X>\""   # removed … image sha256:…, its tags
+gcloud artifacts docker tags list "$SANDCASTLE_GCP_IMAGES_REPOSITORY/build" --format='value(tag,version)'   # none of one's tags; two's tag and version stay
+gcloud logging read 'protoPayload.serviceName="artifactregistry.googleapis.com" AND protoPayload.methodName:"Delete"' \
+  --project "$SANDCASTLE_GCP_PROJECT" --freshness=2h --format='value(protoPayload.methodName,protoPayload.authenticationInfo.principalEmail)'   # the deployer
+curl -sS "$(api /stagings/two | jq -r .urls.hello)"                       # two still answers: 2
+api /stagings -d '{"name":"two","overrides":{"hello":"main"}}' | jq -c .seq; wait1 two 2 | jq -r .status   # ready
+```
+
+The deletions of tags and versions are Artifact Registry's data writes: when
+the audit query shows none, the project logs no Data Access audit logs for
+Artifact Registry, and the remover's log and the execution's identity are
+the evidence of 3.
+
+4, the service identity on Artifact Registry and Cloud Build: no binding
+names it, at the project or on either repository:
+
+```sh
+sa="$SANDCASTLE_GCP_PREFIX-service@$SANDCASTLE_GCP_PROJECT.iam.gserviceaccount.com"
+gcloud projects get-iam-policy "$SANDCASTLE_GCP_PROJECT" --flatten='bindings[].members' --filter="bindings.members:$sa" --format='value(bindings.role)'   # no artifactregistry, no cloudbuild
+for repo in images instance; do gcloud artifacts repositories get-iam-policy "$SANDCASTLE_GCP_PREFIX-$repo" --location "$SANDCASTLE_GCP_REGION" \
+  --project "$SANDCASTLE_GCP_PROJECT" --format=json | jq -r --arg m "serviceAccount:$sa" '.bindings[]? | select(.members | index($m)) | .role'; done   # nothing
+```
+
+9, the expiry, nobody calling: `two` is left alone past its TTL (45
+minutes from its last command); the first tick after that destroys it. Its
+destroy seq's events name the process that expired it, a name the
+reconcile job's log holds and no log of `serve` does:
+
+```sh
+api /stagings/two | jq -c '{status, seq}'                                # destroyed, its last seq
+by="$(api "/stagings/two/logs?seq=<that seq>" | jq -r '.events[] | select(.event == "expired") | .by')"; echo "$by"   # sandcastle reconcile process.<hex>
+logs job job_name "$SANDCASTLE_GCP_RECONCILE_JOB" | grep -c "${by#sandcastle reconcile }"      # 1 or more
+logs revision service_name "$SANDCASTLE_GCP_PREFIX-serve" | grep -c "${by#sandcastle reconcile }"   # 0
+```
+
+13, the fake GitHub keeps its memory through the walk (one instance, CPU
+always allocated): `/_stand/tokens` still lists the first executions'
+tokens, and the PRs and the App's delivery log are those of the start.
+
+16, `stack-down`: `gcp-down.sh` prints the inventory, every kind `=0`
+(`schedules` and `jobs`, the Scheduler job and the reconcile job, among
+them), `SANDCASTLE_GCP_LEFT=0`, and the spend after the teardown with its
+estimated part; the inventory block above then counts `0`.
