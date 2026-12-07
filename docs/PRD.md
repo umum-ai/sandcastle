@@ -725,9 +725,14 @@ repository's `repo` and the config file's `path` in it), `iac_releases`
 `terraform_releases` (Terraform's, by default
 `https://releases.hashicorp.com/terraform`); the config holds
 `version`, `iac`, `allow`, `limits`, `repos`, `env`, `stack` and `services`.
-The approvers stay in the service's environment (§11.1). Which side the
-example's Google Cloud keys take (`cloud.gcp`, `env_secrets`,
-`build_secrets`, `read_state`, `roots`) is settled with their milestones.
+On the `gcp` adapter `cloud` holds `adapter: gcp` and `gcp`: the project,
+the region and the names of what `bootstrap/gcp` created (the Store's and
+the state's buckets, the Artifact Registry repositories, the converge job,
+the identities), written from the module's outputs; the config holds no
+cloud key, and the example's `cloud.gcp` above is the settings'. The
+approvers stay in the service's environment (§11.1). Which side
+`env_secrets`, `build_secrets`, `read_state` and `roots` take is settled
+with their milestones.
 
 Only an approved config is in effect: `config/current` holds its id (the
 first 16 hex of SHA-256 over the file's bytes), the control repository's

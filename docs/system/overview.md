@@ -38,6 +38,9 @@ stagings.
   ([builds](../builds.md#build-keys)).
 - **basis**: an issue or pull request, `owner/repo#N`, that a command names
   ([github](../github.md)).
+- **bootstrap module**: an adapter's OpenTofu module that creates what an
+  instance needs in a cloud (`bootstrap/gcp`): its identities, buckets,
+  registries, secrets, the service, the converge job and the tick.
 - **bundle**: exactly what one apply ran, stored as
   `bundles/<incarnation>/<digest>` before it runs; destroy, expiry and replay
   run from it ([bundles](../bundles.md)).
@@ -121,7 +124,8 @@ stagings.
 - **stack**: the adopter's OpenTofu or Terraform code; its entry directory
   is `stack.path` in `stack.repo`.
 - **stand**: the local instance `stack-up` starts with the fake GitHub and the
-  demo project ([demo/README.md](../../demo/README.md)).
+  demo project ([demo/README.md](../../demo/README.md)); the **Google Cloud
+  stand** is its counterpart in a project, applied from `bootstrap/gcp`.
 - **staging**: a named throwaway environment composed of chosen refs.
 - **Store**: the durable records under keys, every write conditional on the
   generation read (PRD §8).
