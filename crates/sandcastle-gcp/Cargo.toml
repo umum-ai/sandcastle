@@ -16,16 +16,19 @@ getrandom.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = { workspace = true, optional = true }
+tar.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 url.workspace = true
 
 [features]
 # The in-process doubles of the Google APIs (PRD §13), for the tests of this
 # crate and of the wiring; never in the binary.
-double = ["dep:axum"]
+double = ["dep:axum", "dep:sha2"]
 
 [dev-dependencies]
 sandcastle-gcp = { path = ".", features = ["double"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -1,15 +1,280 @@
-//! Cloud Build's builds (v1): to come with the builder.
+//! Cloud Build's builds (API v1): `projects.locations.builds.create`, `get`
+//! and `list` (by `filter=tags="<tag>"`), and the test side's view of them.
+//!
+//! A create is refused (400) when it names a `serviceAccount` and says
+//! nowhere where its logs go (`logsBucket`, `options.logging`
+//! `CLOUD_LOGGING_ONLY` or `NONE`, or
+//! `options.defaultLogsBucketBehavior` `REGIONAL_USER_OWNED_BUCKET`), or when
+//! its `source.storageSource` object is not in the storage double at the
+//! generation it names. A build is `QUEUED`, and `SUCCESS` at the next get
+//! unless the test holds it; a successful build pushes each of its `images`
+//! with a digest of its source's bytes and its steps' args.
 
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    fmt::Write,
+    sync::{Arc, Mutex},
+};
 
-use axum::Router;
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-use super::Google;
+use super::{Google, Shared, error};
 
 /// The double's builds.
 #[derive(Default)]
-pub struct Builds;
+pub struct Builds {
+    state: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// Each build in the order it was created: the resource, its digest, and
+    /// whether it waits for [`Builds::finish`].
+    builds: Vec<(Value, String, bool)>,
+    /// Whether builds created from now on wait for [`Builds::finish`].
+    hold: bool,
+    pushed: BTreeMap<String, String>,
+}
+
+impl Inner {
+    /// Ends the build at `at` with `status`: a success pushes its images.
+    fn end(&mut self, at: usize, status: &str) {
+        let (build, digest, _) = &mut self.builds[at];
+        build["status"] = json!(status);
+        if status != "SUCCESS" {
+            build["statusDetail"] = json!(format!(
+                "Build step failure: build step 0 \"{}\" failed: step exited with non-zero status: 1",
+                build["steps"][0]["name"].as_str().unwrap_or_default()
+            ));
+            return;
+        }
+        let images: Vec<String> = build["images"].as_array().map_or_else(Vec::new, |images| {
+            let names = images.iter().filter_map(Value::as_str);
+            names.map(String::from).collect()
+        });
+        let results = images
+            .iter()
+            .map(|name| json!({"name": name, "digest": digest}));
+        build["results"] = json!({"images": results.collect::<Vec<_>>()});
+        for name in images {
+            self.pushed.insert(name, digest.clone());
+        }
+    }
+}
+
+impl Builds {
+    /// Every build created, as the API shows it, in the order they were
+    /// created.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn builds(&self) -> Vec<Value> {
+        let state = self.state.lock().unwrap();
+        state.builds.iter().map(|(b, _, _)| b.clone()).collect()
+    }
+
+    /// Builds created from now on stay `QUEUED` until [`Builds::finish`].
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn hold_builds(&self) {
+        self.state.lock().unwrap().hold = true;
+    }
+
+    /// Ends the build `id` with `status` (`SUCCESS`, `FAILURE`, …).
+    ///
+    /// # Panics
+    ///
+    /// When there is no build `id`, or the lock on the double's state is
+    /// poisoned.
+    pub fn finish(&self, id: &str, status: &str) {
+        let mut state = self.state.lock().unwrap();
+        let at = state.builds.iter().position(|(b, _, _)| b["id"] == id);
+        state.end(at.expect("a build of that id"), status);
+    }
+
+    /// The images pushed, by tag: their digests.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn pushed(&self) -> BTreeMap<String, String> {
+        self.state.lock().unwrap().pushed.clone()
+    }
+}
 
 pub(super) fn routes() -> Router<Arc<Google>> {
     Router::new()
+        .route(
+            "/v1/projects/{project}/locations/{location}/builds",
+            get(list).post(create),
+        )
+        .route(
+            "/v1/projects/{project}/locations/{location}/builds/{id}",
+            get(read),
+        )
+}
+
+fn sha256(parts: &[&[u8]]) -> String {
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    let hex = hash.finalize().iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    });
+    format!("sha256:{hex}")
+}
+
+/// Where a build that runs as a given `serviceAccount` sends its logs, as
+/// Cloud Build requires one.
+fn logs_go_somewhere(build: &Value) -> bool {
+    let options = &build["options"];
+    build["logsBucket"].as_str().is_some_and(|b| !b.is_empty())
+        || matches!(
+            options["logging"].as_str(),
+            Some("CLOUD_LOGGING_ONLY" | "NONE")
+        )
+        || options["defaultLogsBucketBehavior"] == "REGIONAL_USER_OWNED_BUCKET"
+}
+
+async fn create(
+    State(google): Shared,
+    Path((project, location)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(mut build): Json<Value>,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    if build["serviceAccount"].is_string() && !logs_go_somewhere(&build) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "if 'build.service_account' is specified, the build must either (a) specify \
+             'build.logs_bucket', (b) use the REGIONAL_USER_OWNED_BUCKET \
+             build.options.default_logs_bucket_behavior option, or (c) use either \
+             CLOUD_LOGGING_ONLY / NONE logging options",
+        );
+    }
+    // `StorageSource.generation`: an int64 (a JSON string); the latest when
+    // omitted
+    let source = &build["source"]["storageSource"];
+    let (bucket, object) = (source["bucket"].as_str(), source["object"].as_str());
+    let found = bucket.zip(object).and_then(|(b, o)| google.object(b, o));
+    let want = source["generation"].as_str().map(str::parse::<u64>);
+    let bytes = match (found, want) {
+        (Some((_, bytes)), None) => bytes,
+        (Some((generation, bytes)), Some(Ok(want))) if want == generation => bytes,
+        _ => {
+            let message = format!("the source object {source} is not there");
+            return error(StatusCode::BAD_REQUEST, &message);
+        }
+    };
+    let mut parts: Vec<&[u8]> = vec![&bytes];
+    let steps = build["steps"].as_array().map_or(&[][..], Vec::as_slice);
+    let args = steps.iter().filter_map(|s| s["args"].as_array()).flatten();
+    parts.extend(args.filter_map(Value::as_str).map(str::as_bytes));
+    let digest = sha256(&parts);
+    let mut state = google.build.state.lock().unwrap();
+    let id = format!("{:08x}-0000-4000-8000-000000000000", state.builds.len() + 1);
+    build["id"] = json!(id);
+    build["name"] = json!(format!(
+        "projects/{project}/locations/{location}/builds/{id}"
+    ));
+    build["projectId"] = json!(project);
+    build["status"] = json!("QUEUED");
+    build["logUrl"] = json!(format!(
+        "https://console.cloud.google.com/cloud-build/builds;region={location}/{id}?project={project}"
+    ));
+    let hold = state.hold;
+    state.builds.push((build.clone(), digest, hold));
+    drop(state);
+    let metadata = json!({
+        "@type": "type.googleapis.com/google.devtools.cloudbuild.v1.BuildOperationMetadata",
+        "build": build,
+    });
+    let name = format!("projects/{project}/locations/{location}/operations/op-{id}");
+    Json(json!({"name": name, "metadata": metadata})).into_response()
+}
+
+/// A build `QUEUED` and not held ends `SUCCESS` here.
+async fn read(
+    State(google): Shared,
+    Path((project, location, id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let name = format!("projects/{project}/locations/{location}/builds/{id}");
+    let mut state = google.build.state.lock().unwrap();
+    let Some(at) = state.builds.iter().position(|(b, _, _)| b["name"] == name) else {
+        return error(StatusCode::NOT_FOUND, "Requested entity was not found.");
+    };
+    let (build, _, held) = &state.builds[at];
+    if build["status"] == "QUEUED" && !held {
+        state.end(at, "SUCCESS");
+    }
+    let build = state.builds[at].0.clone();
+    drop(state);
+    Json(build).into_response()
+}
+
+#[derive(Deserialize)]
+struct Filter {
+    filter: Option<String>,
+}
+
+/// The builds of the location, newest first, those tagged `<tag>` when the
+/// filter is `tags="<tag>"` (the only filter the double knows).
+async fn list(
+    State(google): Shared,
+    Path((project, location)): Path<(String, String)>,
+    Query(q): Query<Filter>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let tag = match q.filter.as_deref() {
+        None => None,
+        Some(f) => match f.strip_prefix("tags=\"").and_then(|t| t.strip_suffix('"')) {
+            Some(tag) => Some(json!(tag)),
+            None => return error(StatusCode::BAD_REQUEST, "Invalid filter"),
+        },
+    };
+    let parent = format!("projects/{project}/locations/{location}/builds/");
+    let state = google.build.state.lock().unwrap();
+    let builds: Vec<Value> = state
+        .builds
+        .iter()
+        .rev()
+        .map(|(b, _, _)| b)
+        .filter(|b| b["name"].as_str().is_some_and(|n| n.starts_with(&parent)))
+        .filter(|b| {
+            tag.as_ref()
+                .is_none_or(|t| b["tags"].as_array().is_some_and(|ts| ts.contains(t)))
+        })
+        .cloned()
+        .collect();
+    drop(state);
+    // an empty repeated field is left out of the answer, as proto3's JSON does
+    let body = if builds.is_empty() {
+        json!({})
+    } else {
+        json!({"builds": builds})
+    };
+    Json(body).into_response()
 }
