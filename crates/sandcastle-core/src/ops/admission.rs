@@ -246,8 +246,7 @@ pub(super) fn supersede_receipt(
     journal: &Journal,
     pending: Option<u64>,
 ) -> Result<(), StoreError> {
-    match pending.and_then(|seq| journal.receipts.get(&seq)) {
-        Some(id) => crate::receipts::supersede(store, id),
-        None => Ok(()),
-    }
+    pending
+        .and_then(|seq| journal.receipts.get(&seq))
+        .map_or(Ok(()), |id| crate::receipts::supersede(store, id))
 }

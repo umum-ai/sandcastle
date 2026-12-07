@@ -20,6 +20,10 @@ impl Ops {
     }
 
     /// `call` to GitHub, failed once it goes [`GITHUB_ANSWER`] unanswered.
+    ///
+    /// # Errors
+    ///
+    /// `call`'s error, or `what` unanswered within [`GITHUB_ANSWER`].
     pub async fn bounded<T>(
         &self,
         what: &str,
