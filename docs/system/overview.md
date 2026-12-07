@@ -23,9 +23,9 @@ stagings.
   credential of `/mcp` and `/v1` ([auth](../auth.md#access-tokens)).
 - **`allow`**: the config's list of accounts that may run staging
   operations, checked on every call; approvers get tokens without it.
-- **approval**: the act of an approver over REST or the CLI that records trust
-  of every component of a pending manifest and restarts the stagings waiting
-  on it; its **id** is 16 hex of the SHA-256 of that manifest
+- **approval**: the act of an approver over REST, the CLI or by comment that
+  records trust of every component of a pending manifest and restarts the
+  stagings waiting on it; its **id** is 16 hex of the SHA-256 of that manifest
   ([trust](../trust.md#approvals)).
 - **approver**: a GitHub login of `SANDCASTLE_APPROVERS` in `serve`'s
   environment ([trust](../trust.md#approvers)).
@@ -79,6 +79,10 @@ stagings.
 - **link to full output**: a capability URL `/logs/<name>/<seq>/<id>` of a
   tool run's output; the **link password** optionally guards it
   ([auth](../auth.md#the-link-password)).
+- **linked pull request**: an open PR, not a fork's, of a service's
+  repository whose body names the basis after a GitHub closing keyword
+  (`Closes demo/hello#1`); it composes its service ahead of a same-named
+  branch ([github](../github.md)).
 - **mark**: the record of a removal in progress on a sweep record, naming what
   it saw ([removal](../removal.md#removing-an-image)).
 - **outside the state**: a container labelled with a staging and the
@@ -123,3 +127,6 @@ stagings.
   approval and its approver ([trust](../trust.md#trust-records)).
 - **`unlock`**: an approver's release of a lock on a staging's IaC state
   ([rest](../rest.md)).
+- **watermark**: the journal's latest admitted `issued_at` (a comment's
+  `created_at`); a command issued before it is stale and ends superseded
+  (PRD §7.4).
