@@ -49,3 +49,6 @@ a retired number is not reused, and its line names what replaced it.
    with every group it can (`pedantic` included) and fails on a warning, and
    an `allow` stays only where no code could satisfy the lint, with its
    reason. This comes first, before any other milestone.
+15. 2026-12-06: the limit of changes within one milestone is raised from 5,000
+   to 10,000 lines (the owner: «поднять лимит изменений внутри 1 вехи с 5к до
+   10к строк»).
