@@ -23,6 +23,9 @@ use sandcastle_core::{
 };
 use serde_json::json;
 
+mod assets;
+mod overlapping;
+
 /// The asset stage's build args: the same for every staging, so that two
 /// stagings have equal inputs.
 const FIXED: &str = "{STAGING: everyone}";
@@ -312,87 +315,6 @@ async fn an_expired_staging_has_its_whole_build_removed_by_the_pass_after_its_de
     history_answers(&h, 2).await;
 }
 
-#[tokio::test]
-async fn an_asset_an_update_replaced_and_the_sweeper_removed_leaves_its_layer_until_the_destroy() {
-    let h = harness();
-    let first = h.ready("aa", json!({})).await;
-    let old = first.builds["site"].digest.clone();
-    let [old_layer, config] = h.registry.blobs_of("aa-1", &old);
-    h.github.set_site("feature", &sha("site-feature"));
-    let update = json!({"site": "feature"});
-    let second = h.ready("aa", update.clone()).await;
-    let new = second.builds["site"].digest.clone();
-    assert_ne!(new, old);
-    // kept live by updates before each TTL ends, none back to the old
-    // content, until the sweeper removed the replaced asset
-    let (start, mut updated, mut swept) = (h.now().as_secs(), h.now().as_secs(), Vec::new());
-    while swept.is_empty() {
-        assert!(h.now().as_secs() < start + 4 * TTL, "never swept");
-        h.advance(INTERVAL);
-        if h.now().as_secs() - updated >= 3 * INTERVAL {
-            assert_eq!(h.ready("aa", update.clone()).await.status, Status::Ready);
-            updated = h.now().as_secs();
-        }
-        let lines = pass(&h).await;
-        swept = lines.into_iter().filter(|l| l.contains(&old)).collect();
-    }
-    let line = format!(
-        "swept asset {}; last held by aa seq 1",
-        reference("aa-1", &old)
-    );
-    assert_eq!(swept, [line]);
-    assert!(h.now().as_secs() > start + 2 * TTL);
-    // a live sweep deletes the manifest only: its blobs stay linked, and
-    // the current artifact pulls whole, the config both share included
-    assert!(!h.registry.holds("aa-1", &old));
-    assert!(h.registry.has_blob("aa-1", &old_layer));
-    assert!(h.registry.has_blob("aa-1", &config));
-    assert!(h.registry.files("aa-1", &new).is_some());
-    assert_eq!(block(h.get("aa").await.unwrap()).status, Status::Ready);
-    assert!(page(&h, "aa").await.contains("site from feature"));
-
-    let [new_layer, _] = h.registry.blobs_of("aa-1", &new);
-    h.destroyed("aa").await;
-    pass(&h).await;
-    for blob in [&old_layer, &config, &new_layer] {
-        assert!(!h.registry.has_blob("aa-1", blob), "{blob}");
-    }
-    assert!(h.registry.repo("aa-1").blobs.is_empty());
-    assert_eq!(keys(&h, "aa-1"), [] as [String; 0]);
-}
-
-#[tokio::test]
-async fn an_asset_push_interrupted_after_its_upload_leaves_no_blob_once_its_staging_is_destroyed() {
-    let h = harness();
-    *h.registry.push_error.lock().unwrap() = Some(PushError::Interrupted);
-    h.create("aa", json!({})).await.unwrap();
-    let failed = h.run("aa", 1).await;
-    assert_eq!(failed.status, Status::Failed);
-    assert_eq!(failed.error.unwrap().step, "build");
-    *h.registry.push_error.lock().unwrap() = None;
-    let repo = h.registry.repo("aa-1");
-    assert!(repo.manifests.is_empty());
-    assert_eq!(repo.blobs.len(), 2);
-    // a failed staging that is not destroyed keeps what it has
-    let before = keys(&h, "aa-1");
-    for _ in 0..3 {
-        h.advance(INTERVAL);
-        assert_eq!(removed(&pass(&h).await), [] as [String; 0]);
-    }
-    assert_eq!(keys(&h, "aa-1"), before);
-    assert_eq!(h.registry.repo("aa-1").blobs, repo.blobs);
-
-    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
-    let lines = removed(&pass(&h).await);
-    assert!(h.registry.repo("aa-1").blobs.is_empty());
-    for blob in &repo.blobs {
-        assert!(!h.registry.has_blob("aa-1", blob));
-    }
-    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
-    let failed = lines.iter().filter(|l| l.contains("(failed attempt "));
-    assert_eq!(failed.count(), 1, "{lines:#?}");
-}
-
 /// `aa`'s first execution killed with its asset pushed and its answer
 /// lost, before any hold or entry names it: its claim's attempt and the
 /// pushed digest.
@@ -410,21 +332,6 @@ async fn pushed_unheld(h: &Harness) -> (String, String) {
         Some((_, Entry::Claimed { .. }))
     ));
     (attempt, digest)
-}
-
-#[tokio::test]
-async fn an_asset_pushed_before_its_hold_by_a_dead_execution_goes_with_its_destroyed_staging() {
-    let h = harness();
-    let (attempt, digest) = pushed_unheld(&h).await;
-    let blobs = h.registry.blobs_of("aa-1", &digest);
-    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
-    let lines = removed(&pass(&h).await);
-    assert!(!h.registry.holds("aa-1", &digest));
-    for blob in &blobs {
-        assert!(!h.registry.has_blob("aa-1", blob));
-    }
-    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
-    named_once(&lines, &digest, &attempt);
 }
 
 /// Of `lines`, one names the manifest `digest` of `aa-1` (its record's
@@ -540,54 +447,6 @@ async fn a_removal_stopped_at_any_point_is_finished_by_a_later_pass_once_its_tak
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_overlapping_passes_remove_each_thing_once_with_one_line_each() {
-    let h = harness();
-    let ready = h.ready("aa", json!({})).await;
-    let held = held(&h, "aa-1", &ready);
-    h.destroyed("aa").await;
-    // A pauses at its delete of the bundle; B removes everything; A, let
-    // go, finds it done
-    let release = h.store.hold_delete(|k| k.starts_with("bundles/aa-1/"));
-    let (_, a) = spawn_pass(&h);
-    h.store.entered.notified().await;
-    let b = removed(&sandcastle_server::reconcile(&h.new_ops()).await);
-    release.send(()).unwrap();
-    let a = removed(&a.await.unwrap());
-    assert!(a.is_empty(), "{a:#?}");
-    held.gone(&h);
-    expect_lines(&b, &held);
-    let once: BTreeSet<_> = b.iter().collect();
-    assert_eq!(once.len(), b.len(), "{b:#?}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pass_that_listed_before_the_name_was_created_again_removes_only_the_old_incarnation() {
-    let h = harness();
-    let first = h.ready("aa", json!({})).await;
-    let old = held(&h, "aa-1", &first);
-    h.destroyed("aa").await;
-    // the pass is held at its last listing of the Store's keys; meanwhile
-    // the name is created again and reaches `ready`
-    let release = h.store.hold_list(|prefix| prefix == "bundles/");
-    let (_, removal) = spawn_pass(&h);
-    h.store.entered.notified().await;
-    let again = h.ready("aa", json!({})).await;
-    let new = held(&h, "aa-3", &again);
-    let new_keys = keys(&h, "aa-3");
-    release.send(()).unwrap();
-    let lines = removed(&removal.await.unwrap());
-    assert!(
-        lines.iter().all(|l| l.ends_with(&tail("aa", 1))),
-        "{lines:#?}"
-    );
-    old.gone(&h);
-    new.kept(&h);
-    assert_eq!(keys(&h, "aa-3"), new_keys);
-    assert_eq!(block(h.get("aa").await.unwrap()).status, Status::Ready);
-    assert!(page(&h, "aa").await.starts_with("<h1>everyone</h1>"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_image_whose_build_output_was_not_kept_still_has_its_tag_removed_with_its_staging() {
     let h = Harness::new();
     // the first build's output never lands: its image is tagged, unindexed
@@ -609,135 +468,4 @@ async fn an_image_whose_build_output_was_not_kept_still_has_its_tag_removed_with
         tail("aa", 1)
     );
     assert!(lines.contains(&line), "{lines:#?}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn overlapping_passes_name_an_unheld_assets_manifest_once() {
-    let h = harness();
-    let (attempt, digest) = pushed_unheld(&h).await;
-    let (key, _) = claim(&h, "aa-1");
-    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
-    // A pauses at its delete of the claim, the manifest already deleted;
-    // B finishes everything; A, let go, loses the delete
-    let release = h.store.hold_delete(move |k| k == key);
-    let (_, a) = spawn_pass(&h);
-    h.store.entered.notified().await;
-    assert!(!h.registry.holds("aa-1", &digest));
-    let b = removed(&sandcastle_server::reconcile(&h.new_ops()).await);
-    release.send(()).unwrap();
-    let mut lines = removed(&a.await.unwrap());
-    lines.extend(b);
-    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
-    named_once(&lines, &digest, &attempt);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn overlapping_passes_name_once_a_manifest_a_claim_pushed_again_over_a_built_asset() {
-    let h = harness();
-    let first = h.ready("aa", json!({})).await;
-    let digest = first.builds["site"].digest.clone();
-    let blobs = h.registry.blobs_of("aa-1", &digest);
-    // a file the stage does not copy: a new key, the same contents
-    let mut tree = h.github.tree(&sha("site-main"));
-    tree.insert("README.md".into(), ("not copied\n".into(), false));
-    h.github
-        .set_commit("demo/site", "extra", &sha("site-extra"), tree);
-    let handle = h.create("aa", json!({"site": "extra"})).await.unwrap();
-    h.crash_at("mid-push", "aa", handle["seq"].as_u64().unwrap())
-        .await;
-    let (_, attempt) = claim(&h, "aa-1");
-    assert_eq!(h.registry.tagged("aa-1", &attempt).as_ref(), Some(&digest));
-    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
-    // A, the record's remover, pauses at its registry delete; B takes up
-    // the claim of the same manifest; A, let go, finishes it
-    let release = h.registry.pause(Call::Delete);
-    let (_, a) = spawn_pass(&h);
-    h.registry.trapped.notified().await;
-    let b = removed(&sandcastle_server::reconcile(&h.new_ops()).await);
-    release.send(()).unwrap();
-    let mut lines = removed(&a.await.unwrap());
-    lines.extend(b);
-    assert!(!h.registry.holds("aa-1", &digest));
-    for blob in &blobs {
-        assert!(!h.registry.has_blob("aa-1", blob), "{blob}");
-    }
-    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
-    named_once(&lines, &digest, &attempt);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn overlapping_passes_name_once_an_unindexed_images_tag_untagged_by_the_pass_that_lost() {
-    let h = Harness::new();
-    // the first build's output never lands: its image is tagged, unindexed
-    drop(
-        h.store
-            .hold(|k, v| k.starts_with("logs/aa/1/") && v.starts_with(b"#1 building")),
-    );
-    h.create("aa", json!({})).await.unwrap();
-    assert_eq!(h.run("aa", 1).await.status, Status::Failed);
-    // the discarded write left a permit on `entered`: take it, or the wait
-    // for A below returns before A reaches its gate
-    h.store.entered.notified().await;
-    let (key, attempt) = claim(&h, "aa-1");
-    let tag = format!("sandcastle/test-i/build:{attempt}");
-    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
-    // A untags and pauses at its delete of the claim; B finds the tag gone
-    // and wins the delete; A, let go, loses it
-    let release = h.store.hold_delete(move |k| k == key);
-    let (_, a) = spawn_pass(&h);
-    h.store.entered.notified().await;
-    assert!(!tags(&h).contains(&tag));
-    let b = removed(&sandcastle_server::reconcile(&h.new_ops()).await);
-    release.send(()).unwrap();
-    let mut lines = removed(&a.await.unwrap());
-    lines.extend(b);
-    assert!(tags(&h).is_empty(), "{:?}", tags(&h));
-    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
-    let named: Vec<_> = lines.iter().filter(|l| l.contains(&tag)).collect();
-    assert_eq!(named.len(), 1, "{lines:#?}");
-    assert!(named[0].ends_with(&tail("aa", 1)), "{lines:#?}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_claims_manifest_removed_meanwhile_is_named_once_also_after_a_failed_presence_check() {
-    let h = harness();
-    let first = h.ready("aa", json!({})).await;
-    let digest = first.builds["site"].digest.clone();
-    let blobs = h.registry.blobs_of("aa-1", &digest);
-    // a file the stage does not copy: a new key, the same contents
-    let mut tree = h.github.tree(&sha("site-main"));
-    tree.insert("README.md".into(), ("not copied\n".into(), false));
-    h.github
-        .set_commit("demo/site", "extra", &sha("site-extra"), tree);
-    let handle = h.create("aa", json!({"site": "extra"})).await.unwrap();
-    h.crash_at("mid-push", "aa", handle["seq"].as_u64().unwrap())
-        .await;
-    let (_, attempt) = claim(&h, "aa-1");
-    assert_eq!(h.destroyed("aa").await.status, Status::Destroyed);
-    // A, the record's remover, pauses at its registry delete; B pauses at
-    // its handoff of the claim's manifest; A finishes; B's ask of the
-    // registry fails; B's next pass settles it
-    let release_a = h.registry.pause(Call::Delete);
-    let (_, a) = spawn_pass(&h);
-    h.registry.trapped.notified().await;
-    let record = sweep::asset_key("aa-1", &digest);
-    let release_b = h.store.hold(move |k, _| k == record);
-    let ops = Arc::new(h.new_ops());
-    let b = tokio::spawn({
-        let ops = ops.clone();
-        async move { sandcastle_server::reconcile(&ops).await }
-    });
-    h.store.entered.notified().await;
-    release_a.send(()).unwrap();
-    let mut lines = removed(&a.await.unwrap());
-    assert!(!h.registry.holds("aa-1", &digest));
-    h.registry.trap(Call::Contains, Trap::Fail);
-    release_b.send(()).unwrap();
-    lines.extend(removed(&b.await.unwrap()));
-    lines.extend(removed(&sandcastle_server::reconcile(&ops).await));
-    for blob in &blobs {
-        assert!(!h.registry.has_blob("aa-1", blob), "{blob}");
-    }
-    assert!(keys(&h, "aa-1").is_empty(), "{:?}", keys(&h, "aa-1"));
-    named_once(&lines, &digest, &attempt);
 }
