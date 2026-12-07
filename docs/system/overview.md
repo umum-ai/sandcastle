@@ -36,8 +36,9 @@ stagings.
   commit SHA; the build index `builds/` maps it, within one incarnation, to
   what was built, and a **claim** reserves it while one execution builds
   ([builds](../builds.md#build-keys)).
-- **basis**: the issue or pull request (`owner/repo#N`) a command by comment came from
-  ([github](../github.md)).
+- **basis**: the issue or pull request (`owner/repo#N`) a staging is bound to:
+  the one a command by comment came from, or the one a command over MCP, REST
+  or the CLI names ([github](../github.md)).
 - **bundle**: exactly what one apply ran, stored as
   `bundles/<incarnation>/<digest>` before it runs; destroy, expiry and replay
   run from it ([bundles](../bundles.md)).
@@ -100,7 +101,8 @@ stagings.
 - **registry gate**: the docker-held object that excludes a collection of the
   local registry from a start of it ([reclaim](../reclaim.md#collection-on-the-local-adapter)).
 - **reply** (reply comment): the one comment Sandcastle writes in the basis
-  for a command by comment ([github](../github.md)).
+  for a command by comment, or for a create or destroy given with a basis over
+  MCP, REST or the CLI ([github](../github.md)).
 - **result block**: the `sandcastle-result/v1` answer of a seq, the same on
   every surface (PRD §6.6).
 - **seq**: the number of an admitted command of a staging; the latest admitted
