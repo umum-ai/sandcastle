@@ -37,6 +37,11 @@ posted() { "$SANDCASTLE_COMMENT" demo-agent "$1" "$2"; }   # posted <issue> <bod
 post() { posted "$1" "$2" | jq -r .id; }   # post <issue> <body>: the same, its id
 comments() { curl -sS "$gh/repos/demo/hello/issues/$1/comments?per_page=100" -H "Authorization: Bearer $SANDCASTLE_GITHUB_TOKEN"; }
 created() { comments "$1" | jq -r --argjson c "$2" '.[] | select(.id == $c) | .created_at'; }   # created <issue> <comment id>: its created_at
+same_second() {   # same_second <issue> <lower id> <higher id> <T>: both comments stored at <T>, in that id order; fails otherwise
+  local lo hi; lo=$(created "$1" "$2"); hi=$(created "$1" "$3")
+  [ -n "$4" ] && [ "$lo" = "$4" ] && [ "$hi" = "$4" ] && [ "$2" -lt "$3" ] && echo same ||
+    { echo "not one second: $2 at '$lo', $3 at '$hi', expected '$4' and $2 < $3" >&2; return 1; }
+}
 post_at() {   # post_at <issue> <created_at> <body>: demo-agent's comment from the page's form, created at that second; its id
   curl -sS -o /dev/null --data-urlencode login=demo-agent --data-urlencode "body=$3" \
     --data-urlencode "created_at=$2" "$gh/demo/hello/issues/$1"
@@ -194,25 +199,29 @@ until_replied 2 "$o4"; body 2 "$o4"               # > sandcastle create late hel
 tries "$o4" | jq -c '.[-1]'                       # the same guid, delivered: status "OK"
 "$cli" status late | grep '^seq'; "$cli" status late | pinned   # seq: 1 / requested: main: no seq for the old one, the newer composition kept
 gone late
-# 5. two creates of one second, the lower comment id delivered after the higher was admitted: superseded
+# 5. two creates of one second, in both orders of delivery: a subshell that stops at the first check that fails, and fails
+(
+set -e
+# the lower comment id delivered after the higher was admitted: superseded
 reads true
-j=$(posted 1 'sandcastle create same hello=feature'); l5=$(jq -r .id <<<"$j"); at=$(jq -r .created_at <<<"$j")
+j=$(posted 1 'sandcastle create same hello=feature'); l5=$(jq -r .id <<<"$j"); at=$(jq -r '.created_at // empty' <<<"$j")
 echo "$at"                                        # <T>: from the comment as created, the reads being refused
 until_tried "$l5"; until_tried "$l5" "$(tries "$l5" | jq length)"   # right after a pass
 reads false
 h5=$(post_at 1 "$at" 'sandcastle create same hello=main')
-[ "$(created 1 "$l5")" = "$at" ] && [ "$(created 1 "$h5")" = "$at" ] && [ "$l5" -lt "$h5" ] && echo same   # same: one second <T>, h5 the higher id
-until_replied 1 "$h5"                             # admitted, seq 1
-until_replied 1 "$l5"; body 1 "$l5"               # … (`superseded`): the lower id of that second
-"$cli" status same | grep '^seq'; "$cli" status same | pinned   # seq: 1 / requested: main
-# 5. the higher id delivered after the lower one was admitted: admitted as the newest
-j=$(posted 1 'sandcastle create same hello=feature'); l5b=$(jq -r .id <<<"$j"); at=$(jq -r .created_at <<<"$j")
-until_replied 1 "$l5b"; field 1 "$l5b" seq        # 2
+same_second 1 "$l5" "$h5" "$at"                   # same: both stored at <T>, h5 the higher id
+until_replied 1 "$h5"; test "$(field 1 "$h5" seq)" = 1   # admitted, seq 1
+until_replied 1 "$l5"; body 1 "$l5" | grep -F '(`superseded`)'   # … (`superseded`): the lower id of that second
+"$cli" status same | grep -x 'seq: 1'; "$cli" status same | pinned | grep 'requested: main'
+# the higher id delivered after the lower one was admitted: admitted as the newest
+j=$(posted 1 'sandcastle create same hello=feature'); l5b=$(jq -r .id <<<"$j"); at=$(jq -r '.created_at // empty' <<<"$j")
+until_replied 1 "$l5b"; test "$(field 1 "$l5b" seq)" = 2
 h5b=$(post_at 1 "$at" 'sandcastle create same hello=main')
-[ "$(created 1 "$l5b")" = "$at" ] && [ "$(created 1 "$h5b")" = "$at" ] && [ "$l5b" -lt "$h5b" ] && echo same   # same
-until_replied 1 "$h5b"
-field 1 "$h5b" seq; "$cli" status same | pinned   # 3 / requested: main: the newest
+same_second 1 "$l5b" "$h5b" "$at"                 # same
+until_replied 1 "$h5b"; test "$(field 1 "$h5b" seq)" = 3   # admitted, seq 3
+"$cli" status same | pinned | grep 'requested: main'   # the newest
 gone same
+)
 ```
 
 ### Replies by `sandcastle reconcile` (6, 7, 8)

@@ -81,7 +81,9 @@ eval "$SANDCASTLE_GCP_ATTEMPT_STORE"; echo $?                           # 0
 gcloud storage buckets get-iam-policy "gs://$SANDCASTLE_GCP_STORE_BUCKET" --format=json | jq '.bindings[] | select(.condition)'   # the deployer's objectAdmin, excluding trust/ and config/
 gcloud secrets get-iam-policy "$SANDCASTLE_GCP_APP_KEY_SECRET" --project "$SANDCASTLE_GCP_PROJECT"   # the service identity alone
 # the fake GitHub's controls and forms: 401 without the credential, 200 with it
-for p in /_stand/api-reads /login/oauth/authorize /demo/hello/issues/1; do
+# (the sign-in form as serve's sign-in asks for it: the App's client id, serve's callback)
+signin="/login/oauth/authorize?client_id=Iv23.sandcastle-stand&redirect_uri=$(jq -rn --arg u "$SANDCASTLE_GCP_URL/oauth/callback" '$u|@uri')"
+for p in /_stand/api-reads "$signin" /demo/hello/issues/1; do
   curl -sS -o /dev/null -w "$p %{http_code} " "$SANDCASTLE_GCP_GITHUB_URL$p"
   curl -sS -o /dev/null -w "%{http_code}\n" -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" "$SANDCASTLE_GCP_GITHUB_URL$p"
 done                                                                    # 401 200, three times
