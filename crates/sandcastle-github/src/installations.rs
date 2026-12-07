@@ -135,14 +135,23 @@ impl Installations {
         Ok((token.into(), expires_at))
     }
 
-    /// Sends `request` with the JWT and reads its JSON. The errors name the
-    /// URL and the status, never the JWT.
-    async fn call(&self, request: reqwest::RequestBuilder, what: &str) -> anyhow::Result<Value> {
-        let response = request
+    /// `request` as the App: its JWT and GitHub's API headers.
+    pub(crate) fn as_app(
+        &self,
+        request: reqwest::RequestBuilder,
+    ) -> anyhow::Result<reqwest::RequestBuilder> {
+        Ok(request
             .bearer_auth(self.jwt()?)
             .header("accept", "application/vnd.github+json")
             .header("x-github-api-version", API_VERSION)
-            .header("user-agent", "sandcastle")
+            .header("user-agent", "sandcastle"))
+    }
+
+    /// Sends `request` with the JWT and reads its JSON. The errors name the
+    /// URL and the status, never the JWT.
+    async fn call(&self, request: reqwest::RequestBuilder, what: &str) -> anyhow::Result<Value> {
+        let response = self
+            .as_app(request)?
             .send()
             .await
             .with_context(|| what.to_owned())?;

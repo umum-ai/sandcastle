@@ -94,7 +94,8 @@ impl Local {
     }
 
     /// The Ops of `serve` and `sandcastle reconcile`: executions are this
-    /// binary's `converge` on the same settings.
+    /// binary's `converge` on the same settings, and each reconciler pass
+    /// redelivers the failed deliveries of the App's delivery log.
     ///
     /// # Errors
     ///
@@ -118,7 +119,8 @@ impl Local {
             docker: "docker".into(),
             instance: self.instance(),
         };
-        Ok(Ops::new(
+        let hooks = self.http.clone();
+        let ops = Ops::new(
             Providers {
                 settings: self.settings,
                 store: self.store,
@@ -133,7 +135,8 @@ impl Local {
                 clock: Arc::new(SystemClock),
             },
             identity(std::process::id())?,
-        ))
+        );
+        Ok(ops.with_hooks(hooks))
     }
 
     /// The local `Registry`, with the gate of `cloud.local.registry_container`

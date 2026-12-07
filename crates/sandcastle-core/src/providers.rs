@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{config::Output, staging::Outside};
 
-pub use github::{GitHub, Issue, IssueComment, IssueComments, OpenPull, PullHead, Refused};
+pub use github::{
+    GitHub, HookDeliveries, HookDelivery, HookPage, Issue, IssueComment, IssueComments, OpenPull,
+    PullHead, Refused,
+};
 
 mod github;
 

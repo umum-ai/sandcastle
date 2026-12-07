@@ -132,3 +132,39 @@ pub trait IssueComments: Send + Sync {
     /// edited (no answer came).
     async fn edit(&self, repo: &str, id: u64, body: &str) -> Result<()>;
 }
+
+/// One entry of the GitHub App's webhook delivery log: one attempt to
+/// deliver an event, the first or a redelivery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookDelivery {
+    /// The entry's id, which a redelivery names.
+    pub id: u64,
+    /// The delivery's `X-GitHub-Delivery`, the same for each attempt.
+    pub guid: String,
+    /// When it was attempted, since the Unix epoch.
+    pub delivered_at: std::time::Duration,
+    /// The webhook answered 2xx.
+    pub delivered: bool,
+}
+
+/// A page of the delivery log, newest first, and where the next one is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookPage {
+    pub deliveries: Vec<HookDelivery>,
+    /// What [`HookDeliveries::page`] takes for the next page (the
+    /// provider's own); none on the last.
+    pub next: Option<String>,
+}
+
+/// The GitHub App's webhook delivery log, read and redelivered as the App
+/// (its JWT): what each reconciler pass redelivers from.
+#[async_trait]
+pub trait HookDeliveries: Send + Sync {
+    /// A page of the log, newest first: the first without `next`, else the
+    /// one an earlier page's `next` names (GitHub's `GET
+    /// /app/hook/deliveries` and its cursor).
+    async fn page(&self, next: Option<&str>) -> Result<HookPage>;
+    /// Asks GitHub to deliver the entry `id`'s request again (`POST
+    /// /app/hook/deliveries/{id}/attempts`); GitHub sends it later.
+    async fn redeliver(&self, id: u64) -> Result<()>;
+}

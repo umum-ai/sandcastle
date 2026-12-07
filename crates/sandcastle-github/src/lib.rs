@@ -8,10 +8,13 @@
 //! `/repos/{owner}/{repo}/` carries the installation token of that
 //! repository, found and minted as the App ([`installations`]); without
 //! it they go without a token. `user` sends the caller's token, and
-//! `exchange_code` the App's client secret.
+//! `exchange_code` the App's client secret. With the App's key it also
+//! reads and redelivers the App's webhook delivery log as the App
+//! ([`sandcastle_core::providers::HookDeliveries`]).
 
 mod comments;
 mod documents;
+mod hooks;
 pub mod installations;
 mod provider;
 

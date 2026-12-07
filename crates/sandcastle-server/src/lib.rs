@@ -73,7 +73,7 @@ pub async fn reconcile(ops: &Ops) -> Vec<String> {
     done.extend(Box::pin(ops.publish()).await);
     if done.is_empty() && said == 0 {
         done.push(
-            "nothing to do: no receipt to settle, no staging to recover or expire, nothing to sweep or reclaim, no reply to write"
+            "nothing to do: no delivery to redeliver, no receipt to settle, no staging to recover or expire, nothing to sweep or reclaim, no reply to write"
                 .into(),
         );
     }

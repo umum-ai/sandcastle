@@ -81,7 +81,9 @@ impl Ops {
     }
 
     /// One pass of the reconciler (PRD §7.5), `serve`'s and `sandcastle
-    /// reconcile`'s: the receipts left `received` are settled; every staging
+    /// reconcile`'s: the control repository's config is read; the failed
+    /// deliveries of the App's delivery log are redelivered (with
+    /// [`Ops::with_hooks`]); the receipts left `received` are settled; every staging
     /// whose latest seq converges without a live execution gets one (the
     /// next start of that seq, or `failed` after the last), a lease left on
     /// a terminal staging is cleared and the reservations nothing holds are
@@ -109,6 +111,9 @@ impl Ops {
         match control::read(&*self.store, &*self.github, &*self.clock, &self.settings).await {
             Ok(line) => done.extend(line),
             Err(e) => eprintln!("the control repository's config: {e:#}"),
+        }
+        if let Err(e) = self.redeliver(&mut done).await {
+            eprintln!("the App's delivery log: {e:#}");
         }
         if let Err(e) = self.resume(by, &mut done).await {
             eprintln!("receipts: {e}");

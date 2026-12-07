@@ -1,6 +1,6 @@
 //! The GitHub App authenticating as itself, against the fake GitHub served
 //! in this process on the test's clock: the App-JWT routes (installation
-//! discovery, minting) take only the App's key; an installation token lives
+//! discovery, minting, the delivery log) take only the App's key; an installation token lives
 //! an hour and is renewed before its `expires_at`; one the fake refuses
 //! (forgotten by a restart, or expired) is answered 401, and the product
 //! mints anew and passes once retried; nothing `serve`, `converge` or
@@ -71,7 +71,7 @@ impl Served {
 }
 
 /// The demo repositories, and those of `extra` (`owner/repo/branch/files`).
-fn repos(extra: Option<&std::path::Path>) -> Repos {
+pub fn repos(extra: Option<&std::path::Path>) -> Repos {
     let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
     let demo = Repos::load(&demo).unwrap();
     match extra {
@@ -81,7 +81,7 @@ fn repos(extra: Option<&std::path::Path>) -> Repos {
 }
 
 /// Ops of `h` whose GitHub, and bot, is `github`.
-fn ops_on(h: &Harness, github: &Arc<HttpGitHub>) -> Ops {
+pub fn ops_on(h: &Harness, github: &Arc<HttpGitHub>) -> Ops {
     let ops = Ops::new(
         Providers {
             settings: h.settings.clone(),
@@ -151,6 +151,15 @@ async fn a_jwt_signed_by_another_key_is_refused_and_a_token_lives_an_hour() {
         send(&served.fake(), "POST", mint, &wrong).await,
         StatusCode::UNAUTHORIZED
     );
+    // the delivery log's routes too
+    for (method, path) in [
+        ("GET", "/app/hook/deliveries"),
+        ("GET", "/app/hook/deliveries/1"),
+        ("POST", "/app/hook/deliveries/1/attempts"),
+    ] {
+        let status = send(&served.fake(), method, path, &wrong).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
     assert_eq!(served.tokens().await["tokens"], json!([]), "nothing minted");
 
     let github = as_app(&served.base, h.clock.clone());

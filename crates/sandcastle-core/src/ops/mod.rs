@@ -12,8 +12,8 @@ use crate::{
     control::Current,
     faults::Faults,
     providers::{
-        Builder, Documents, Executor, GitHub, Images, IssueComments, NoDocuments, Registry,
-        StateBackend,
+        Builder, Documents, Executor, GitHub, HookDeliveries, Images, IssueComments, NoDocuments,
+        Registry, StateBackend,
     },
     store::Store,
 };
@@ -40,6 +40,7 @@ mod journal;
 mod probe;
 mod reads;
 mod reconcile;
+mod redeliver;
 mod refs;
 mod run;
 mod slots;
@@ -106,6 +107,10 @@ pub struct Ops {
     /// writes replies with them, `sandcastle reconcile` writes the replies
     /// owed ([`crate::replies`]).
     pub comments: Option<Arc<dyn IssueComments>>,
+    /// The GitHub App's delivery log, which each reconciler pass reads to
+    /// redeliver what failed ([`Ops::with_hooks`]); none: nothing is
+    /// redelivered.
+    pub hooks: Option<Arc<dyn HookDeliveries>>,
 }
 
 /// The variable of `serve`'s environment that names the approvers: GitHub
@@ -172,6 +177,7 @@ impl Ops {
             admitting: Admitting::default(),
             launching: Launching::default(),
             comments: None,
+            hooks: None,
         }
     }
 
@@ -191,6 +197,16 @@ impl Ops {
     #[must_use]
     pub fn with_approvers(self, approvers: Vec<String>) -> Self {
         Self { approvers, ..self }
+    }
+
+    /// The same, each reconciler pass redelivering the failed deliveries of
+    /// `hooks`, the GitHub App's delivery log.
+    #[must_use]
+    pub fn with_hooks(self, hooks: Arc<dyn HookDeliveries>) -> Self {
+        Self {
+            hooks: Some(hooks),
+            ..self
+        }
     }
 
     /// The same, a reclamation's lines written by `say`.

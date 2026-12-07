@@ -34,6 +34,7 @@ mod pulls;
 mod receipts;
 mod reclaim;
 mod recovery;
+mod redelivery;
 mod refresh;
 mod remote_modules;
 mod removal;
