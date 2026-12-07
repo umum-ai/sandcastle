@@ -135,7 +135,11 @@ async fn a_comment_of_the_same_command_after_its_seqs_end_was_released_shows_tha
     let reply = all.iter().find(|c| c.body.ends_with(&marker("4242")));
     let reply = reply.unwrap();
     assert_ne!(reply.id, ours.id);
-    assert!(reply.body.starts_with("> sandcastle create\n\n"), "{}", reply.body);
+    assert!(
+        reply.body.starts_with("> sandcastle create\n\n"),
+        "{}",
+        reply.body
+    );
     assert_eq!(
         (&yaml(reply)["seq"], &yaml(reply)["status"]),
         (&json!(1), &json!("ready"))
