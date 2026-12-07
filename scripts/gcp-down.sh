@@ -18,9 +18,8 @@
 # stack-lib/gcp-spend.sh); a spend it cannot measure fails it. Only with
 # that inventory empty does it remove its GCP_DIR (of this project and key
 # only); otherwise it exits 1, keeping GCP_DIR, so that it can run again.
-# The instance's image kept on the host (GCP_IMAGES) stays for the next
-# start. The project-wide APIs stay enabled; nothing of another key is
-# touched.
+# The instance's image stays on ghcr for the next start. The project-wide
+# APIs stay enabled; nothing of another key is touched.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 source "$ROOT/scripts/stack-lib/gcp.sh"

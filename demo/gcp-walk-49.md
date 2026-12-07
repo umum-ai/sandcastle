@@ -113,7 +113,7 @@ bin="$(. "$SANDCASTLE_STACK_ENV"; echo "$SANDCASTLE_BIN")"             # the sta
 
 ## A. 18 beside `one` (minutes 0–6)
 
-The second `gcp-up` takes the entry's inputs, the same config in the same
+The second `gcp-up` takes the entry's inputs, the same config and the same
 image, and runs the reconcile job once: it comes before anything that a
 pass would recover.
 

@@ -1,16 +1,12 @@
 //! `bootstrap/gcp`'s scheduled reconcile, its sizes and the grants of
-//! milestone 48, read from its `.tf` files (no tofu): the Scheduler's tick
+//! milestone 48, read from its `.tf` files (no tofu), and the workflow that
+//! builds its image: the Scheduler's tick
 //! runs the reconcile job as the service identity, which holds nothing on
 //! Artifact Registry or Cloud Build; the deployer removes images on the
 //! images repository alone and never touches the instance's own service
 //! and jobs.
 
 use crate::bootstrap_gcp::{attr, blocks, grants, local, nested, resource};
-
-const CLOUDBUILD: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../bootstrap/gcp/cloudbuild.yaml"
-);
 
 /// An expression's text without its layout's whitespace.
 fn flat(text: &str) -> String {
@@ -233,10 +229,31 @@ fn only_the_deployer_deletes_and_only_on_the_images_repository() {
     );
 }
 
-/// The instance's image builds on Cloud Build's default machine.
+/// The instance's image builds on GitHub Actions for `linux/amd64` alone,
+/// tagged by its inputs, and a push builds it when it touches any of them:
+/// the workflow's paths are `scripts/image-tag.sh`'s inputs and the script.
 #[test]
-fn the_image_builds_on_the_default_machine() {
-    let build = std::fs::read_to_string(CLOUDBUILD).unwrap();
-    assert!(!build.contains("machineType"), "{build}");
-    assert!(build.contains("logging: CLOUD_LOGGING_ONLY"), "{build}");
+fn the_image_builds_for_amd64_on_a_push_of_its_inputs() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let workflow = std::fs::read_to_string(format!("{root}/.github/workflows/image.yml")).unwrap();
+    assert!(workflow.contains("platforms: linux/amd64\n"), "{workflow}");
+    assert!(workflow.contains("$(scripts/image-tag.sh)"), "{workflow}");
+    let script = std::fs::read_to_string(format!("{root}/scripts/image-tag.sh")).unwrap();
+    let inputs = script
+        .lines()
+        .find_map(|l| l.strip_prefix("inputs=(")?.strip_suffix(')'))
+        .expect("inputs=(...)");
+    let mut expected: Vec<_> = inputs.split(' ').chain(["scripts/image-tag.sh"]).collect();
+    let paths = workflow
+        .split_once("    paths:\n")
+        .expect("paths")
+        .1
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map_while(|l| l.strip_prefix("      - "))
+        .map(|p| p.trim_matches('\'').trim_end_matches("/**"));
+    let mut paths: Vec<_> = paths.collect();
+    expected.sort_unstable();
+    paths.sort_unstable();
+    assert_eq!(paths, expected);
 }

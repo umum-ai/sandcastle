@@ -1,7 +1,7 @@
 # The instance of Sandcastle in a Google Cloud project (PRD §8, §11.3), in two
 # steps: with image = null the APIs, identities, buckets, repositories and
-# secrets (the image is then built into the instance repository with the
-# build source bucket); with image set, serve's Cloud Run service, the
+# secrets (the image is then copied into the instance repository); with
+# image set, serve's Cloud Run service, the
 # converge and reconcile Cloud Run jobs and the Cloud Scheduler job that runs
 # the reconcile job every 5 minutes run it.
 

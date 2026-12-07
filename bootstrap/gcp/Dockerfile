@@ -48,9 +48,12 @@ COPY skills /usr/share/sandcastle/skills
 ENV SANDCASTLE_SKILLS_DIR=/usr/share/sandcastle/skills
 # The fake GitHub's repositories on the stand: demo/repos, and the control
 # repository (stack-lib/settings.sh's CONTROL_REPO and CONTROL_PATH), whose
-# one file links to the stand's secret control that Cloud Run mounts
-# (gcp-up.sh), each stand's own config.
+# file on each branch links to the stand's secret that Cloud Run mounts
+# (gcp-up.sh): control on main, control-two-installations on
+# two-installations, each stand's own config.
 COPY demo/repos /stand/repos
-RUN mkdir -p /stand/control/demo/control/main \
- && ln -s /secrets/control/control /stand/control/demo/control/main/sandcastle.yaml
+RUN mkdir -p /stand/control/demo/control/main /stand/control/demo/control/two-installations \
+ && ln -s /secrets/control/control /stand/control/demo/control/main/sandcastle.yaml \
+ && ln -s /secrets/control-two-installations/control-two-installations \
+      /stand/control/demo/control/two-installations/sandcastle.yaml
 ENTRYPOINT ["sandcastle"]

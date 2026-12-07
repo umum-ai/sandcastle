@@ -69,3 +69,17 @@ a retired number is not reused, and its line names what replaced it.
    not fit runs in the gate (`./scripts/ci.sh`, which the review loop runs
    between agent sessions), and the whole acceptance suite runs only in the
    gate: no agent waits for it.
+20. 2026-12-08: a public project's images are built in public, for free, on
+   GitHub Actions, published to ghcr and pulled from there wherever needed;
+   a free alternative of acceptable quality is used before a paid one unless
+   the owner says otherwise; a release builds its matrix, QA and the stand
+   only the architecture they need; the project's test images from the
+   `hello` images are built on GitHub for free too (the owner: «Для
+   публичных проектов подразумевается по-умолчанию и публичный билд и для
+   этого можно пользовать бесплатный гитхаб экшенс, там билдить образ,
+   класть его в gh и оттуда потом тянуть куда душа пожелает», «если есть
+   качественная приемлемая бесплатная альтенратива, то ее и пользовать, пока
+   не сказано иначе», «если для релиза надо чтобы билдилась матрица, то для
+   qa хватит и чисто под нужную архитектуру билдить», «нужны проекту
+   тестовые образы из hello образов - та пусть тоже билдятся в gh
+   бесплатно»).

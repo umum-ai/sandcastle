@@ -176,8 +176,7 @@ deleting it on the Cloud Run double.
 
 A build's context is staged as a gzipped tar at `contexts/<attempt>.tgz` of
 the source bucket and built by the builder identity with one `docker
-build` step for `linux/amd64` (the shape of `bootstrap/gcp/cloudbuild.yaml`,
-logging to Cloud Logging only), pushed to
+build` step for `linux/amd64`, logging to Cloud Logging only, pushed to
 `<images_repository>/build:<attempt>` and found again by the build's tag
 `<attempt>`; the context is removed whatever the end. The stack gets each
 image as `<images_repository>/build@<digest>`; the bundle and `builds/`
@@ -393,7 +392,7 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 |---|---|---|
 | service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
 | deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions) |
-| builder | Cloud Build | push to the images and instance repositories; read the build source bucket; write logs |
+| builder | Cloud Build | push to the images repository; read the build source bucket; write logs |
 | runtime | the stagings' services | nothing yet |
 
 The deployer is deliberately powerful (it runs only approved code): its
@@ -425,13 +424,14 @@ kept) makes an instance in a project, in two steps of its variable `image`:
    identities and their grants, the buckets, the Artifact Registry
    repositories (`<prefix>-images` for the stagings, `<prefix>-instance` for
    Sandcastle's own image), the secrets and the settings. The image is then
-   built on Cloud Build from the repository root
-   (`bootstrap/gcp/cloudbuild.yaml`, `Dockerfile`: the release binary for
-   `linux/amd64` on Cloud Build's default machine, the pinned `tofu`, the
-   secret links),
-   its source staged in the module's build source bucket
-   (`--gcs-source-staging-dir`), never a shared default bucket, as the
-   builder identity.
+   copied by its digest into `<prefix>-instance` from
+   `ghcr.io/umum-ai/sandcastle`, which Cloud Run cannot pull from. GitHub
+   Actions builds it there (`.github/workflows/image.yml`, decision 20)
+   from the repository root (`bootstrap/gcp/Dockerfile`: the release binary
+   for `linux/amd64`, its dependencies a layer of their own, the pinned
+   `tofu`, the secret links, the stand's repositories), tagged by its
+   commit and by its inputs (`scripts/image-tag.sh`), the same image for
+   every stand.
 2. `image` by digest (`…@sha256:…`, the variable refuses another form):
    `serve`'s Cloud Run service (from zero to one instance, CPU only during
    requests: it runs no reconciler of its own on `gcp`; public with the

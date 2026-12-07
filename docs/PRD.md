@@ -788,6 +788,10 @@ content is not fetched), and the stack contract (§9.1).
     `aarch64-unknown-linux-musl` (native runners, no emulation);
   - image: `linux/amd64` + `linux/arm64`, binary + default `tofu`, published to
     `ghcr.io/umum-ai/sandcastle:<version>` and `:<sha>`;
+  - a stand's image (decision 20): `linux/amd64` alone, built on a push that
+    changes its inputs, published to `ghcr.io/umum-ai/sandcastle:<sha>` and
+    `:src-<hash of its inputs>`, which the Google Cloud stand pulls; the
+    release image keeps its matrix;
   - a `v*` tag publishes a GitHub Release with binaries and checksums.
 - `t3.json` script `ci` runs the same checks locally.
 - Tests, by kind:

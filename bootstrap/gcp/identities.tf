@@ -179,9 +179,9 @@ resource "google_artifact_registry_repository_iam_member" "deployer_images" {
 
 # --- builder (Cloud Build) ---
 
-# Pushes the stagings' images and the instance's own.
+# Pushes the stagings' images.
 resource "google_artifact_registry_repository_iam_member" "builder" {
-  for_each   = { images = google_artifact_registry_repository.images.name, instance = google_artifact_registry_repository.instance.name }
+  for_each   = { images = google_artifact_registry_repository.images.name }
   repository = each.value
   location   = var.region
   role       = "roles/artifactregistry.writer"

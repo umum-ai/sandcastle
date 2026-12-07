@@ -40,7 +40,7 @@ EPIC_ID=… SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 ./scripts/stack-up.sh >block.
 grep -E '^SANDCASTLE_GCP_(SPEND|IMAGE_BUILD|TTL|.*_(CPU|MEMORY)|.*_JOB)' block.env   # 14, 11, 12, the TTL, the jobs
 ```
 
-11 is `_IMAGE_BUILD` with its id and duration; 12 the eight sizes (each
+11 is `_IMAGE_BUILD` with its GitHub Actions run and the wait for it; 12 the eight sizes (each
 `SANDCASTLE_GCP_<SIZE>` to raise, e.g. `SANDCASTLE_GCP_CONVERGE_MEMORY=2Gi`,
 then `stack-up` again: it applies the module again with it, and the walk's
 report names the size and the failure that showed it).
