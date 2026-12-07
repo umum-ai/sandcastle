@@ -55,7 +55,7 @@ use crate::{
     common::{APP_KEY, installation, router::send},
     stand::ROOT,
 };
-pub use executions::{Ended, Runs};
+pub use executions::{Ended, Removed, Runs};
 use tofu::TofuDouble;
 
 pub const PROJECT: &str = "p";
@@ -99,6 +99,8 @@ pub struct Stand {
     runs: Mutex<Runs>,
     ended: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ended>>,
     tell: mpsc::UnboundedSender<Ended>,
+    removed: tokio::sync::Mutex<mpsc::UnboundedReceiver<Removed>>,
+    removed_tell: mpsc::UnboundedSender<Removed>,
 }
 
 /// `serve` of one process: its Ops, router and process record.
@@ -243,6 +245,7 @@ impl Stand {
         let parent = format!("projects/{PROJECT}/locations/{REGION}");
         let tofu = Arc::new(TofuDouble::new(google.clone(), &parent, INSTANCE));
         let (tell, ended) = mpsc::unbounded_channel();
+        let (removed_tell, removed) = mpsc::unbounded_channel();
         let stand = Arc::new(Self {
             settings: settings(&secrets, &url),
             dir,
@@ -256,6 +259,8 @@ impl Stand {
             runs: Mutex::new(Runs::Converge),
             ended: tokio::sync::Mutex::new(ended),
             tell,
+            removed: tokio::sync::Mutex::new(removed),
+            removed_tell,
         });
         ship(&stand.dir.path().join("world"));
         stand.approve_config(config);
@@ -342,6 +347,11 @@ impl Stand {
     /// The next execution that ran `converge` to its end.
     pub async fn finished(&self) -> Ended {
         self.ended.lock().await.recv().await.unwrap()
+    }
+
+    /// The next execution that ran `remove` to its end.
+    pub async fn removed(&self) -> Removed {
+        self.removed.lock().await.recv().await.unwrap()
     }
 
     /// The fake GitHub's `/_stand/tokens`, as JSON.

@@ -52,6 +52,18 @@ pub async fn get(serve: &Serve, name: &str) -> Value {
     body
 }
 
+/// The destroy of `name`: the result its execution ended with,
+/// `destroyed`.
+pub async fn destroyed(stand: &Stand, serve: &Serve, name: &str) -> ResultBlock {
+    let agent = exchange(&serve.router, AGENT).await;
+    let path = format!("/v1/stagings/{name}");
+    let (status, handle) = rest(&serve.router, "DELETE", &path, &agent, Value::Null).await;
+    assert_eq!(status, 200, "{handle}");
+    let result = stand.finished().await.result.unwrap();
+    assert_eq!(result.status, Status::Destroyed, "{result:?}");
+    result
+}
+
 /// One pass of `sandcastle reconcile`, a process of its own begun now:
 /// what it prints, its first line naming it.
 pub async fn pass(stand: &Stand) -> Vec<String> {

@@ -1,7 +1,8 @@
 //! What an execution of the converge job does on the stand, as the run
-//! double creates it: `converge`, told by [`Ended`], on settings whose
-//! secret area is empty and in the stand's world, stopping at the points
-//! `Stand::faults` arms.
+//! double creates it: by its first argument, `converge` (the staging's
+//! execution, told by [`Ended`]) or `remove` (the remover, told by
+//! [`Removed`]), each on settings whose secret area is empty and in the
+//! stand's world, stopping at the points `Stand::faults` arms.
 
 use std::sync::Weak;
 
@@ -32,6 +33,12 @@ pub struct Ended {
     pub result: Result<ResultBlock, String>,
 }
 
+/// An execution that ran `remove`: its name and its lines.
+pub struct Removed {
+    pub execution: String,
+    pub lines: Result<Vec<String>, String>,
+}
+
 /// What the stand's execution `ran` does (see [`Runs`]): called by the run
 /// double as the execution is created.
 pub fn execution(stand: &Weak<Stand>, ran: Ran) {
@@ -40,6 +47,18 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
     match runs {
         Runs::Idle => {}
         Runs::Die => stand.google.run.end(&ran.name, End::Failed),
+        Runs::Converge if ran.args[0] == "remove" => {
+            tokio::spawn(async move {
+                let (settings, world) = (stand.execution_settings(), stand.world());
+                let lines = sandcastle::gcp::remove(settings, &world, ran.name.clone());
+                let lines = lines.await.map_err(|e| format!("{e:#}"));
+                stand.google.run.end(&ran.name, ended(lines.is_ok()));
+                let _ = stand.removed_tell.send(Removed {
+                    execution: ran.name,
+                    lines,
+                });
+            });
+        }
         Runs::Converge => {
             tokio::spawn(async move {
                 let arg = |name: &str| {
