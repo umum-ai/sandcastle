@@ -41,6 +41,19 @@ async fn seen(router: &Router) -> Vec<Value> {
     seen
 }
 
+/// A scoped token minted by `router` on the App's installation.
+async fn mint(router: &Router) -> String {
+    let mint = axum::http::Request::post("/app/installations/1/access_tokens").header(
+        header::AUTHORIZATION,
+        format!("Bearer {}", jwt(APP_ID, &APP_KEY.0, START)),
+    );
+    let scope = r#"{"repositories": ["infra-gcp"], "permissions": {"contents": "read"}}"#;
+    let (status, _, minted) = call(router, mint, scope).await;
+    assert_eq!(status, StatusCode::CREATED, "{minted}");
+    let minted: Value = serde_json::from_str(&minted).unwrap();
+    minted["token"].as_str().unwrap().to_owned()
+}
+
 /// Over one state directory, a scoped installation token reads (and is
 /// refused outside its scope), a comment is delivered, the stand moves a
 /// default branch, reopens a PR and pushes to another; a new fake on the
@@ -49,15 +62,7 @@ async fn seen(router: &Router) -> Vec<Value> {
 async fn a_restarted_fake_keeps_what_it_recorded() {
     let dir = tempfile::tempdir().unwrap();
     let first = fake(dir.path());
-    let mint = axum::http::Request::post("/app/installations/1/access_tokens").header(
-        header::AUTHORIZATION,
-        format!("Bearer {}", jwt(APP_ID, &APP_KEY.0, START)),
-    );
-    let scope = r#"{"repositories": ["infra-gcp"], "permissions": {"contents": "read"}}"#;
-    let (status, _, minted) = call(&first, mint, scope).await;
-    assert_eq!(status, StatusCode::CREATED, "{minted}");
-    let minted: Value = serde_json::from_str(&minted).unwrap();
-    let token = minted["token"].as_str().unwrap();
+    let token = &mint(&first).await;
     let infra = "/repos/demo/infra-gcp/commits/main";
     assert_eq!(read(&first, infra, token).await.0, StatusCode::OK);
     let outside = "/repos/demo/hello/commits/main";
@@ -101,4 +106,37 @@ async fn a_restarted_fake_keeps_what_it_recorded() {
     assert_eq!(read(&second, infra, token).await.0, StatusCode::OK);
     let id = comment(&second, "sandcastle list").await;
     assert_ne!(Some(id), comments[0]["id"].as_u64(), "a new id");
+}
+
+/// Cloud Run may start a replacement while the old instance still serves:
+/// a token the old one mints after the new one started is known to the new
+/// one, whose writes keep it, as do the old one's later writes keep the new
+/// one's reads; a third fake on the directory knows the token and both reads.
+#[tokio::test]
+async fn overlapping_fakes_keep_each_others_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = fake(dir.path());
+    let new = fake(dir.path());
+    let token = &mint(&old).await;
+    let infra = "/repos/demo/infra-gcp/commits/main";
+    assert_eq!(read(&new, infra, token).await.0, StatusCode::OK, "new");
+    comment(&new, "sandcastle list").await;
+    assert_eq!(read(&old, infra, token).await.0, StatusCode::OK, "old");
+    drop((old, new));
+
+    let third = fake(dir.path());
+    assert_eq!(read(&third, infra, token).await.0, StatusCode::OK, "third");
+    let tokens = read(&third, "/_stand/tokens", USERS[0].1).await.1;
+    let reads = tokens["tokens"][0]["reads"].as_array().unwrap().len();
+    assert_eq!(reads, 3, "{tokens}");
+    let comments = "/repos/demo/hello/issues/1/comments";
+    assert_eq!(
+        read(&third, comments, USERS[0].1)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }

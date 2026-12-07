@@ -346,9 +346,14 @@ change to the service), and a replacement starts empty. So the fake keeps
 what it records (the PRs' and issues' states and comments, the default
 branches the stand moved, the installation tokens with their reads, writes
 and refusals, the App's delivery log) in a state directory
-(`fake-github --state-dir`), read at its start and written after each
-change; on the stand that directory is a bucket of the stand,
-`<prefix>-github-state-<number>`, mounted into the service (Cloud
-Storage FUSE, the second-generation environment), whose objects only the
-fake's own account reads and writes, and which `gcp-down.sh` removes and
-counts with the other buckets.
+(`fake-github --state-dir`), one file read before each request and
+written after each change; on the stand that directory is a bucket of the
+stand, `<prefix>-github-state-<number>`, mounted into the service (Cloud
+Storage FUSE, the second-generation environment, no metadata cache),
+whose objects only the fake's own account reads and writes, and which
+`gcp-down.sh` removes and counts with the other buckets. The file, not an
+instance's memory, is the state: Cloud Run may start the replacement while
+the old instance still serves, so an instance that finds the file written
+by another since it last read it merges the two (each side's changes kept)
+instead of writing its own over it. Only two writes at the same moment
+can still lose the first: the mount gives no lock.

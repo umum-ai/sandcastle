@@ -229,7 +229,10 @@ YAML
   for f in "${SECRETS[@]}"; do
     echo "        - {name: $f, secret: {secretName: $GCP_PREFIX-$f, defaultMode: 256, items: [{key: latest, path: $f}]}}"
   done
-  echo "        - {name: state, csi: {driver: gcsfuse.run.googleapis.com, readOnly: false, volumeAttributes: {bucketName: $github_state}}}"
+  # no metadata cache: an instance started while another serves reads the
+  # state file the other just wrote, not its last generation
+  echo "        - {name: state, csi: {driver: gcsfuse.run.googleapis.com, readOnly: false,"
+  echo "            volumeAttributes: {bucketName: $github_state, mountOptions: metadata-cache-ttl-secs=0}}}"
 } >"$GCP_DIR/github.yaml"
 # the account's reads of the secrets propagate within minutes
 gcp_retry 6 gcloud run services replace "$GCP_DIR/github.yaml" "${P[@]}" --region="$GCP_REGION" >&2 ||

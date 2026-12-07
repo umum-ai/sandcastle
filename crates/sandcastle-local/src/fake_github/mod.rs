@@ -231,8 +231,9 @@
 //! --state-dir`): then everything a request or a delivery changes (the
 //! comments and deliveries, the issues' and PRs' states, the pushes, the
 //! moved default branches, the user and installation tokens with their
-//! requests, the switches, the App's delivery log) is read from there at the
-//! start and written there after each change (`persist`).
+//! requests, the switches, the App's delivery log) is read from there before
+//! each request and written there after each change, merged with what
+//! another process wrote there meanwhile (`persist`).
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!

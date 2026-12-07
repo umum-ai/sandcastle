@@ -288,7 +288,9 @@ fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
     assert_eq!(state["name"], "state");
     assert_eq!(state["csi"]["driver"], "gcsfuse.run.googleapis.com");
     assert_eq!(state["csi"]["readOnly"], false);
-    assert_eq!(state["csi"]["volumeAttributes"]["bucketName"], GITHUB_STATE);
+    let attributes = &state["csi"]["volumeAttributes"];
+    assert_eq!(attributes["bucketName"], GITHUB_STATE);
+    assert_eq!(attributes["mountOptions"], "metadata-cache-ttl-secs=0");
     assert_eq!(mounts[5]["name"], "state");
     assert_eq!(mounts[5]["mountPath"], "/state");
     let flag = args
