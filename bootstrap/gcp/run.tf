@@ -72,9 +72,18 @@ resource "google_cloud_run_v2_job" "converge" {
     template {
       service_account = google_service_account.deployer.email
       max_retries     = 0
+      # an execution waits on Cloud Build and runs tofu with the google
+      # provider (its plugin alone is a few hundred MB in memory)
+      timeout = "3600s"
       containers {
         image = var.image
         args  = ["converge", "--settings", "/secrets/settings/settings.yaml"]
+        resources {
+          limits = {
+            cpu    = "1"
+            memory = "2Gi"
+          }
+        }
         volume_mounts {
           name       = "settings"
           mount_path = "/secrets/settings"

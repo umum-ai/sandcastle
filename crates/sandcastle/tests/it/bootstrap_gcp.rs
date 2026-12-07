@@ -244,6 +244,18 @@ fn the_converge_job_never_retries() {
     );
 }
 
+/// An execution has the time and memory of one that waits on Cloud Build
+/// and runs tofu with the google provider.
+#[test]
+fn the_converge_job_has_the_memory_and_time_of_a_build_and_an_apply() {
+    let blocks = blocks();
+    let job = resource(&blocks, "google_cloud_run_v2_job", "converge");
+    let task = nested(job, &["template", "template"]);
+    assert_eq!(attr(task, "timeout"), "\"3600s\"");
+    let limits = attr(nested(task, &["containers", "resources"]), "limits");
+    assert!(limits.contains("memory = \"2Gi\""), "{limits}");
+}
+
 /// Soft delete off, uniform access, on every bucket.
 #[test]
 fn every_bucket_keeps_no_soft_deleted_object() {
