@@ -164,8 +164,8 @@ run from their recorded bundles.
 ## The gate
 
 The `ci` script of `t3.json` (`./scripts/ci.sh`) checks that every member
-takes the workspace's lints and that no file under a member's `src/` or
-`tests/` is over 500 lines, then runs fmt, clippy with warnings denied and
+takes the workspace's lints and that no file the repository tracks is over
+500 lines (but `Cargo.lock` and `docs/PRD.md`), then runs fmt, clippy with warnings denied and
 the tests, within the budget of time; the GitHub workflow runs the same.
 
 ### The lints
@@ -213,15 +213,16 @@ a dotted key or an inline table sets it. A manifest without it, with an empty
 (`[package.metadata]`) fails the run before fmt, clippy or a test starts, one
 line per member, ``ci: member `<name>` (<manifest>) <why>``.
 
-Beside it, the length gate (`xtask/src/lengths.rs`, decision 14) walks the
-`src/` and the `tests/` of every member (the directories beside its
-manifest), every directory under them and every file of any kind (a symbolic
-link is not followed, `src/` or `tests/` itself included), and counts each
-file's lines as `wc -l` does (a last line without its newline counts too).
-Every file over 500 lines fails the run before fmt, clippy or a test starts,
-all of them named, one line each by path relative to the workspace's root,
-``ci: <path> has <n> lines, over the limit of 500``. There is no list of exceptions. Files outside a
-`src/` and a `tests/` (scripts, documents) are not checked yet.
+Beside it, the length gate (`xtask/src/lengths.rs`, decision 14) checks
+every file the repository tracks (`git ls-files`), of any kind and wherever
+it lies, scripts and documents included, but the decision's two exceptions,
+`Cargo.lock` (generated) and `docs/PRD.md` (a document a reader needs whole).
+A symbolic link is not followed, a file the repository does not track
+(`target/`, say) is not checked, and each file's lines are counted as `wc -l`
+does (a last line without its newline counts too). Every file over 500 lines
+fails the run before fmt, clippy or a test starts, all of them named, one line
+each by path relative to the workspace's root,
+``ci: <path> has <n> lines, over the limit of 500``.
 
 The run's last line is its evidence: `ci: commit <sha>, exit <status>`, the
 `HEAD` the run checked (`with uncommitted changes` when the tree differs from

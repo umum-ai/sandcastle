@@ -11,7 +11,8 @@
 //! killed alone, with whatever it started (a `cargo` with its `rustc`s).
 //!
 //! Before any check, every member of the workspace must take the workspace's lints ([`members`]),
-//! and no file under the `src/` or the `tests/` of a member may be over 500 lines ([`lengths`]).
+//! and no file the repository tracks (`git ls-files`) may be over 500 lines, but the two exceptions
+//! decision 14 names ([`lengths`]).
 //! The run's last line names the commit it ran on and its exit status; the line before it, once
 //! the tests ran, their count.
 
@@ -128,6 +129,13 @@ fn run(
     Ok((outcome, String::from_utf8_lossy(&out).into_owned()))
 }
 
+/// The files the repository tracks, each path ended by a NUL.
+fn ls_files() -> Command {
+    let mut c = Command::new("git");
+    c.args(["ls-files", "-z"]);
+    c
+}
+
 fn cargo(args: &[&str]) -> Command {
     let mut c = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     c.args(args);
@@ -217,8 +225,9 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
     let metadata = stage!(cargo(&members::QUERY), Capture::Stdout);
     let manifests = members::manifests(&metadata).map_err(io::Error::other)?;
     let mut refused = members::without_lints(&manifests).map_err(io::Error::other)?;
+    let tracked = stage!(ls_files(), Capture::Stdout);
     let root = std::env::current_dir()?;
-    refused.extend(lengths::over_limit(&manifests, &root).map_err(io::Error::other)?);
+    refused.extend(lengths::over_limit(&tracked, &root).map_err(io::Error::other)?);
     if !refused.is_empty() {
         for line in refused {
             println!("ci: {line}");

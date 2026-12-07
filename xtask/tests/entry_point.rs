@@ -27,7 +27,9 @@ fn git_double(dir: &Path) {
     script(
         dir,
         "git",
-        &format!("case \"$1\" in rev-parse) echo {SHA} ;; status) ;; *) exit 1 ;; esac\n"),
+        &format!(
+            "case \"$1\" in rev-parse) echo {SHA} ;; status) ;; ls-files) cat \"$TRACKED\" ;; *) exit 1 ;; esac\n"
+        ),
     );
 }
 
@@ -169,6 +171,7 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
         {"name": "bad", "manifest_path": bad},
     ]});
     fs::write(root.join("metadata.json"), metadata.to_string()).unwrap();
+    fs::write(root.join("tracked"), "").unwrap();
     let log = root.join("log");
     script(
         &bin,
@@ -186,6 +189,7 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
         .env("CARGO", bin.join("cargo"))
         .env("LOG", &log)
         .env("METADATA", root.join("metadata.json"))
+        .env("TRACKED", root.join("tracked"))
         .env_remove("SANDCASTLE_CI_START")
         .env_remove("CI_BUDGET_SECONDS")
         .env_remove("TEST_BUDGET_SECONDS")
@@ -215,9 +219,10 @@ fn lines(root: &Path, path: &str, n: usize) {
 }
 
 /// The built xtask's `ci` in the workspace at `root`, whose members `a` and `b` take the
-/// workspace's lints, with doubles for `git` and `cargo` (it answers the members query with their
-/// metadata, and fails every other call): its output and the calls of `cargo`.
-fn xtask_ci(root: &Path) -> (Output, String) {
+/// workspace's lints, with doubles for `git` (it lists `tracked` as the repository's files) and
+/// `cargo` (it answers the members query with their metadata, and fails every other call): its
+/// output and the calls of `cargo`.
+fn xtask_ci(root: &Path, tracked: &[&str]) -> (Output, String) {
     let bin = root.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let mut packages = Vec::new();
@@ -230,6 +235,8 @@ fn xtask_ci(root: &Path) -> (Output, String) {
     }
     let metadata = serde_json::json!({ "packages": packages });
     fs::write(root.join("metadata.json"), metadata.to_string()).unwrap();
+    let listed: String = tracked.iter().flat_map(|p| [*p, "\0"]).collect();
+    fs::write(root.join("tracked"), listed).unwrap();
     let log = root.join("log");
     script(
         &bin,
@@ -247,6 +254,7 @@ fn xtask_ci(root: &Path) -> (Output, String) {
         .env("CARGO", bin.join("cargo"))
         .env("LOG", &log)
         .env("METADATA", root.join("metadata.json"))
+        .env("TRACKED", root.join("tracked"))
         .env_remove("SANDCASTLE_CI_START")
         .env_remove("CI_BUDGET_SECONDS")
         .env_remove("TEST_BUDGET_SECONDS")
@@ -256,21 +264,23 @@ fn xtask_ci(root: &Path) -> (Output, String) {
 }
 
 #[test]
-fn the_runner_refuses_every_file_over_500_lines_under_a_src_before_any_check() {
+fn the_runner_refuses_every_tracked_file_over_500_lines_before_any_check() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     lines(root, "a/src/lib.rs", 501);
-    lines(root, "b/src/nested/data.json", 640);
-    lines(root, "b/tests/it/main.rs", 700);
-    let (out, log) = xtask_ci(root);
+    lines(root, "scripts/stack.sh", 640);
+    lines(root, "docs/long.md", 700);
+    lines(root, "target/untracked.log", 900);
+    let tracked = ["a/src/lib.rs", "scripts/stack.sh", "docs/long.md"];
+    let (out, log) = xtask_ci(root, &tracked);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert_eq!(
         stdout,
         format!(
             "ci: a/src/lib.rs has 501 lines, over the limit of 500\n\
-             ci: b/src/nested/data.json has 640 lines, over the limit of 500\n\
-             ci: b/tests/it/main.rs has 700 lines, over the limit of 500\n\
+             ci: docs/long.md has 700 lines, over the limit of 500\n\
+             ci: scripts/stack.sh has 640 lines, over the limit of 500\n\
              ci: commit {SHA}, exit 1\n"
         )
     );
@@ -282,12 +292,14 @@ fn the_runner_refuses_every_file_over_500_lines_under_a_src_before_any_check() {
 }
 
 #[test]
-fn the_runner_passes_a_file_of_500_lines_and_a_long_file_outside_src_on_to_fmt() {
+fn the_runner_passes_500_lines_the_exceptions_and_untracked_files_on_to_fmt() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     lines(root, "a/src/lib.rs", 500);
+    lines(root, "Cargo.lock", 4000);
+    lines(root, "docs/PRD.md", 912);
     lines(root, "b/README.md", 900);
-    let (out, log) = xtask_ci(root);
+    let (out, log) = xtask_ci(root, &["a/src/lib.rs", "Cargo.lock", "docs/PRD.md"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stdout.contains("over the limit"), "{stdout}");
     // the double's fmt fails: the run got past the length check to it, and stopped there

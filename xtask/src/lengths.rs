@@ -1,62 +1,48 @@
-//! The gate's check of the length of a file (decision 14): no file under the `src/` or the `tests/`
-//! of a member of the workspace holds more than [`LIMIT`] lines, whatever its kind and however deep
-//! it lies. There is no list of exceptions; files outside them (scripts, documents) are not checked
-//! yet.
+//! The gate's check of the length of a file (decision 14): no file the repository tracks holds more
+//! than [`LIMIT`] lines, whatever its kind and wherever it lies, but the decision's two exceptions
+//! ([`EXCEPTIONS`]). A file the repository does not track (`target/`, say) is not checked.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, io::ErrorKind, path::Path};
 
-/// The most lines a file under a `src/` or a `tests/` may hold.
+/// The most lines a tracked file may hold.
 pub const LIMIT: usize = 500;
 
-/// One line for every file over [`LIMIT`] lines under the `src/` or the `tests/` of a member of
-/// `manifests` (name, manifest), `<path> has <n> lines, over the limit of 500`, the path relative to
-/// `root`, by path. A `src/` or `tests/` that is itself a symbolic link is not followed.
+/// The tracked files the limit does not bind (decision 14): `Cargo.lock`, which is generated, and
+/// the PRD, a document a reader needs whole.
+const EXCEPTIONS: [&str; 2] = ["Cargo.lock", "docs/PRD.md"];
+
+/// One line for every file of `tracked` (the output of `git ls-files -z` in `root`: paths relative
+/// to `root`, each ended by a NUL) over [`LIMIT`] lines but [`EXCEPTIONS`],
+/// `<path> has <n> lines, over the limit of 500`, by path. A symbolic link is not followed, and a
+/// tracked file missing from the work tree has nothing to check.
 ///
 /// # Errors
 ///
-/// When a directory or a file under a `src/` or a `tests/` cannot be read.
-pub fn over_limit(manifests: &[(String, String)], root: &Path) -> Result<Vec<String>, String> {
+/// When a tracked file cannot be read.
+pub fn over_limit(tracked: &str, root: &Path) -> Result<Vec<String>, String> {
+    let mut paths: Vec<&str> = tracked
+        .split('\0')
+        .filter(|p| !p.is_empty() && !EXCEPTIONS.contains(p))
+        .collect();
+    paths.sort_unstable();
     let mut over = Vec::new();
-    for (_, manifest) in manifests {
-        for dir in ["src", "tests"] {
-            let dir = Path::new(manifest).with_file_name(dir);
-            if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
-                walk(&dir, &mut over)?;
-            }
+    for path in paths {
+        let full = root.join(path);
+        let failed = |e: std::io::Error| format!("{path}: {e}");
+        match fs::symlink_metadata(&full) {
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(failed(e)),
+            Ok(meta) if !meta.is_file() => continue,
+            Ok(_) => {}
+        }
+        let lines = lines(&fs::read(&full).map_err(failed)?);
+        if lines > LIMIT {
+            over.push(format!(
+                "{path} has {lines} lines, over the limit of {LIMIT}"
+            ));
         }
     }
-    // a member nested in another's directory is walked once
-    over.sort();
-    over.dedup();
-    Ok(over
-        .into_iter()
-        .map(|(path, lines)| {
-            let path = path.strip_prefix(root).unwrap_or(&path).display();
-            format!("{path} has {lines} lines, over the limit of {LIMIT}")
-        })
-        .collect())
-}
-
-/// Adds every file under `dir` over [`LIMIT`] lines to `over`; a symbolic link is not followed.
-fn walk(dir: &Path, over: &mut Vec<(PathBuf, usize)>) -> Result<(), String> {
-    let failed = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
-    for entry in fs::read_dir(dir).map_err(|e| failed(dir, e))? {
-        let entry = entry.map_err(|e| failed(dir, e))?;
-        let path = entry.path();
-        let kind = entry.file_type().map_err(|e| failed(&path, e))?;
-        if kind.is_dir() {
-            walk(&path, over)?;
-        } else if kind.is_file() {
-            let lines = lines(&fs::read(&path).map_err(|e| failed(&path, e))?);
-            if lines > LIMIT {
-                over.push((path, lines));
-            }
-        }
-    }
-    Ok(())
+    Ok(over)
 }
 
 /// The lines of a file as `wc -l` counts them, a last line without its newline counted too.
@@ -75,45 +61,69 @@ mod tests {
         fs::write(path, "line\n".repeat(n)).unwrap();
     }
 
-    /// The members `a` and `b` of the workspace at `root`, as the members query names them.
-    fn members(root: &Path) -> Vec<(String, String)> {
-        ["a", "b"]
-            .map(|name| {
-                let manifest = root.join(name).join("Cargo.toml");
-                (name.to_owned(), manifest.display().to_string())
-            })
-            .to_vec()
+    /// `paths` as `git ls-files -z` lists them.
+    fn listed(paths: &[&str]) -> String {
+        paths.iter().flat_map(|p| [*p, "\0"]).collect()
     }
 
     #[test]
-    fn every_file_over_the_limit_under_a_src_is_named_with_its_length() {
+    fn every_tracked_file_over_the_limit_is_named_with_its_length() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write(root, "a/src/lib.rs", 501);
-        write(root, "b/src/nested/deep/table.csv", 777);
+        write(root, "scripts/long.sh", 900);
+        write(root, "demo/README.md", 600);
         write(root, "b/src/main.rs", 500);
-        write(root, "b/tests/it/main.rs", 501);
+        let tracked = listed(&[
+            "scripts/long.sh",
+            "a/src/lib.rs",
+            "b/src/main.rs",
+            "demo/README.md",
+        ]);
         assert_eq!(
-            over_limit(&members(root), root),
+            over_limit(&tracked, root),
             Ok(vec![
                 "a/src/lib.rs has 501 lines, over the limit of 500".to_owned(),
-                "b/src/nested/deep/table.csv has 777 lines, over the limit of 500".to_owned(),
-                "b/tests/it/main.rs has 501 lines, over the limit of 500".to_owned(),
+                "demo/README.md has 600 lines, over the limit of 500".to_owned(),
+                "scripts/long.sh has 900 lines, over the limit of 500".to_owned(),
             ])
         );
     }
 
     #[test]
-    fn a_file_of_exactly_the_limit_and_a_long_file_outside_src_pass() {
+    fn the_exceptions_an_untracked_file_and_a_symbolic_link_pass() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        write(root, "a/src/lib.rs", 500);
-        write(root, "a/scripts/long.sh", 900);
-        write(root, "b/README.md", 600);
-        // a `tests/` that is a symbolic link is not followed
+        write(root, "Cargo.lock", 4000);
+        write(root, "docs/PRD.md", 912);
+        // the same names elsewhere are no exception
+        write(root, "crates/a/Cargo.lock", 501);
+        write(root, "PRD.md", 501);
+        // untracked: not listed
+        write(root, "target/debug/build.log", 9000);
+        // a link to a long file is not followed
         write(root, "elsewhere/long.rs", 900);
-        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("b/tests")).unwrap();
-        assert_eq!(over_limit(&members(root), root), Ok(vec![]));
+        std::os::unix::fs::symlink(root.join("elsewhere/long.rs"), root.join("link.rs")).unwrap();
+        let tracked = listed(&[
+            "Cargo.lock",
+            "PRD.md",
+            "crates/a/Cargo.lock",
+            "docs/PRD.md",
+            "link.rs",
+        ]);
+        assert_eq!(
+            over_limit(&tracked, root),
+            Ok(vec![
+                "PRD.md has 501 lines, over the limit of 500".to_owned(),
+                "crates/a/Cargo.lock has 501 lines, over the limit of 500".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_tracked_file_missing_from_the_work_tree_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(over_limit(&listed(&["gone.md"]), dir.path()), Ok(vec![]));
     }
 
     #[test]
