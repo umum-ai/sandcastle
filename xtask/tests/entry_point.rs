@@ -169,6 +169,7 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
     let metadata = serde_json::json!({"packages": [
         {"name": "good", "manifest_path": good},
         {"name": "bad", "manifest_path": bad},
+        suite(&good),
     ]});
     fs::write(root.join("metadata.json"), metadata.to_string()).unwrap();
     fs::write(root.join("tracked"), "").unwrap();
@@ -211,6 +212,14 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
     );
 }
 
+/// The members query's entry of the `gcp` adapter with its contract suite as the gate wants it
+/// (an example the tests do not run), its manifest `manifest`: the runner's contract check passes.
+fn suite(manifest: &Path) -> serde_json::Value {
+    serde_json::json!({"name": "sandcastle-gcp", "manifest_path": manifest, "targets": [
+        {"kind": ["example"], "name": "contract", "test": false, "src_path": "/w/examples/contract/main.rs"},
+    ]})
+}
+
 /// Writes `n` lines to `path` under `root`, its directories created.
 fn lines(root: &Path, path: &str, n: usize) {
     let path = root.join(path);
@@ -233,6 +242,7 @@ fn xtask_ci(root: &Path, tracked: &[&str]) -> (Output, String) {
         fs::write(&manifest, package).unwrap();
         packages.push(serde_json::json!({"name": name, "manifest_path": manifest}));
     }
+    packages.push(suite(&root.join("a/Cargo.toml")));
     let metadata = serde_json::json!({ "packages": packages });
     fs::write(root.join("metadata.json"), metadata.to_string()).unwrap();
     let listed: String = tracked.iter().flat_map(|p| [*p, "\0"]).collect();
