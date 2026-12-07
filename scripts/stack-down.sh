@@ -9,6 +9,15 @@
 # it can run again, when a process does not end or Docker cannot be cleaned.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
+# With SANDCASTLE_GCP_TEST_PROJECT set, the Google Cloud stand of EPIC_ID goes
+# first (scripts/gcp-down.sh), then the local one, even when the first failed;
+# either failing fails stack-down.
+if [[ -n "${SANDCASTLE_GCP_TEST_PROJECT:-}" ]]; then
+  gcp=0
+  "$ROOT/scripts/gcp-down.sh" || gcp=$?
+  env -u SANDCASTLE_GCP_TEST_PROJECT "$ROOT/scripts/stack-down.sh"
+  exit "$gcp"
+fi
 
 # stack-up records "<pid> <start>" of each group leader. A group is ours while
 # its leader is that same process or, once the leader is gone, while the group

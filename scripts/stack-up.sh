@@ -296,6 +296,14 @@
 set -euo pipefail
 umask 077 # the tokens are in stack.env, the signing key in data/
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
+# With SANDCASTLE_GCP_TEST_PROJECT set (t3.json's entry sets fixmate-r0), the
+# Google Cloud stand of the same EPIC_ID starts after the local one, which
+# starts as without it: its lines (SANDCASTLE_GCP_*, scripts/gcp-up.sh) follow
+# the local stand's, and its failure fails stack-up once the local stand runs.
+if [[ -n "${SANDCASTLE_GCP_TEST_PROJECT:-}" ]]; then
+  env -u SANDCASTLE_GCP_TEST_PROJECT "$ROOT/scripts/stack-up.sh"
+  exec "$ROOT/scripts/gcp-up.sh"
+fi
 check_limits
 anchor_tools # the caller's relative paths, before the cd
 cd "$ROOT"

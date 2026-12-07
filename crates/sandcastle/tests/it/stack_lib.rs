@@ -11,6 +11,7 @@ mod config;
 mod control;
 mod docker_context;
 mod gate;
+mod gcp;
 mod id;
 mod login;
 mod registry;
