@@ -131,8 +131,9 @@ keeps its directory when something stays. Then it lists each kind again,
 and that inventory decides: anything the key still owns, or a kind it could
 not list again, fails it (exit 1) and keeps its directory. It
 prints, `eval`-able, `SANDCASTLE_GCP_INVENTORY` (`<kind>=<count>` of what
-the key still owns: `schedules`, the Scheduler job, and `jobs`, the
-converge and reconcile jobs, among them; each one left is named on stderr),
+the key still owns: `schedules`, the Scheduler job, `jobs`, the converge
+and reconcile jobs, and `tags`, the instance's tag key, among them; each
+one left is named on stderr),
 `SANDCASTLE_GCP_LEFT` (their sum, 0 only when every kind was listed and
 nothing of the stand remains; `unknown`, and that kind `<kind>=unknown`, when
 a kind could not be listed) and
@@ -259,7 +260,7 @@ launch's record at `launches/<key>`, naming its execution.
 
 After `gcp-down.sh`, nothing of the prefix is left: the inventory lists
 Cloud Run services and jobs in the stand's region, the scheduler's jobs,
-the buckets and the soft-deleted ones (Cloud Storage's JSON API: `gcloud
+the project's tag keys, the buckets and the soft-deleted ones (Cloud Storage's JSON API: `gcloud
 storage buckets list` takes no `--soft-deleted`), the Artifact Registry
 repositories, the secrets, the service accounts and the project's IAM
 members, and prints how many name the prefix. A kind whose API is not in
@@ -281,6 +282,7 @@ bash -s fixmate-r0 europe-west1 sc-… <<'SH'   # the prefix gcp-up printed (SAN
       gcloud run jobs list --project "$p" --region "$r" --format='value(metadata.name)'
     fi
     if on cloudscheduler; then gcloud scheduler jobs list --project "$p" --location "$r" --format='value(name)'; fi
+    if on cloudresourcemanager; then gcloud resource-manager tags keys list --parent "projects/$p" --format='value(shortName)'; fi
     if on storage; then
       gcloud storage buckets list --project "$p" --format='value(name)'
       token="$(gcloud auth print-access-token)" page=""

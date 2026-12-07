@@ -138,19 +138,26 @@ resource "google_project_iam_member" "deployer" {
 
 # Deploys the stagings' Cloud Run services, but never touches the instance's
 # own service and jobs: it cannot update them, run them with overrides (the
-# reconcile job runs with the App key, PRD §11.3) or change their IAM. The
-# condition matches the resource's name by its end, whatever form the
-# project takes in it; an execution of a job (…/jobs/<job>/executions/<id>)
-# and a staging's service stay the deployer's.
+# reconcile job runs with the App key, PRD §11.3), delete them or change
+# their IAM. The condition excludes what carries the instance's tag
+# (tags.tf); a staging's service carries none.
 resource "google_project_iam_member" "deployer_run" {
   project = var.project
   role    = "roles/run.admin"
   member  = google_service_account.deployer.member
   condition {
     title       = "not-the-instance"
-    description = "Not serve, the converge job nor the reconcile job."
-    expression  = join(" && ", [for n in local.own_run : "!resource.name.endsWith(\"/${n}\")"])
+    description = "Not what carries the instance's tag: serve, the converge job, the reconcile job."
+    expression  = "!resource.matchTagId('${google_tags_tag_key.instance.id}', '${google_tags_tag_value.own.id}')"
   }
+}
+
+# Reads every Cloud Run resource, the instance's own among them (their
+# executions too, whether or not they inherit the job's tag): reads only.
+resource "google_project_iam_member" "deployer_run_reads" {
+  project = var.project
+  role    = "roles/run.viewer"
+  member  = google_service_account.deployer.member
 }
 
 # Runs builds as builder and deploys services that run as runtime.

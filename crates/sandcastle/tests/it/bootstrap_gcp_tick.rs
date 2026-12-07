@@ -108,30 +108,73 @@ fn the_service_identity_only_invokes_the_reconcile_job() {
     );
 }
 
-/// The deployer's only Cloud Run grant carries a condition that excludes
-/// serve, the converge job and the reconcile job by name.
+/// The deployer's Cloud Run grants: `run.admin` on the project under a
+/// condition that excludes what carries the instance's tag, which serve,
+/// the converge job and the reconcile job carry, and a staging's service
+/// does not (it stays the deployer's to create and manage); reads of every
+/// Cloud Run resource. IAM conditions match Cloud Run by tag, not by name.
 #[test]
 fn the_deployers_cloud_run_grant_excludes_the_instances_own() {
     let blocks = blocks();
     let run: Vec<_> = grants(&blocks)
         .into_iter()
         .filter(|(i, _, body)| i == "deployer" && attr(body, "role").contains("roles/run."))
+        .map(|(_, kind, body)| (kind, attr(body, "role"), body))
         .collect();
-    assert_eq!(run.len(), 1);
-    let (_, kind, body) = &run[0];
-    assert_eq!(*kind, "google_project_iam_member");
-    assert_eq!(attr(body, "role"), "\"roles/run.admin\"");
-    let condition = attr(nested(body, &["condition"]), "expression");
-    assert!(condition.contains("local.own_run"), "{condition}");
-    assert!(
-        condition.contains("!resource.name.endsWith(\"/${n}\")"),
-        "{condition}"
+    assert_eq!(run.len(), 2);
+    let (kind, role, admin) = &run[0];
+    assert_eq!(
+        (*kind, role.as_str()),
+        ("google_project_iam_member", "\"roles/run.admin\"")
     );
-    assert!(condition.contains("join(\" && \""), "{condition}");
+    let condition = attr(nested(admin, &["condition"]), "expression");
+    assert_eq!(
+        condition,
+        "\"!resource.matchTagId('${google_tags_tag_key.instance.id}', '${google_tags_tag_value.own.id}')\""
+    );
+    let (kind, role, reads) = &run[1];
+    assert_eq!(
+        (*kind, role.as_str()),
+        ("google_project_iam_member", "\"roles/run.viewer\"")
+    );
+    assert!(reads.blocks().next().is_none());
+    // the tag: the project's key, its value, bound to the instance's own
+    let key = resource(&blocks, "google_tags_tag_key", "instance");
+    assert_eq!(attr(key, "parent"), "\"projects/${var.project}\"");
+    let value = resource(&blocks, "google_tags_tag_value", "own");
+    assert_eq!(attr(value, "parent"), "google_tags_tag_key.instance.id");
+    assert_eq!(attr(value, "short_name"), "\"own\"");
+    let bindings = crate::bootstrap_gcp::resources(&blocks, "google_tags_location_tag_binding");
+    assert_eq!(bindings.len(), 1);
+    let binding = bindings[0].1;
+    assert_eq!(
+        attr(binding, "for_each"),
+        "local.deployed ? local.own_run : {}"
+    );
+    assert_eq!(
+        attr(binding, "parent"),
+        "\"//run.googleapis.com/projects/${var.project}/locations/${var.region}/${each.value}\""
+    );
+    assert_eq!(attr(binding, "tag_value"), "google_tags_tag_value.own.id");
     assert_eq!(
         flat(&local(&blocks, "own_run").to_string()),
-        "[\"services/${local.serve}\",\"jobs/${local.converge_job}\",\"jobs/${local.reconcile_job}\"]"
+        "{serve=\"services/${local.serve}\"converge=\"jobs/${local.converge_job}\"reconcile=\"jobs/${local.reconcile_job}\"}"
     );
+    // the stagings' services: the example stack tags nothing
+    let infra = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../demo/repos/demo/infra-gcp/main"
+    );
+    let staging: Vec<_> = ["stack", "modules/run"]
+        .iter()
+        .flat_map(|d| crate::bootstrap_gcp::blocks_of(&format!("{infra}/{d}")))
+        .collect();
+    assert!(!staging.is_empty());
+    assert!(staging.iter().all(|b| {
+        !b.labels
+            .iter()
+            .any(|l| l.as_str().starts_with("google_tags_"))
+    }));
 }
 
 /// The service identity holds nothing on Artifact Registry or Cloud Build,

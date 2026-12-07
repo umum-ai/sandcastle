@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use super::gcp::A;
+use super::gcp::{A, B};
 use super::gcp_shims::Shims;
 use super::gcp_stand::{APIS, gcp_up, output, read};
 
@@ -247,13 +247,25 @@ fn gcp_down_prints_the_inventory_and_the_spend_after_its_teardown() {
         "jobs",
         &format!("sc-e4edd498-converge\t{A}\nsc-e4edd498-reconcile\t{A}\n"),
     );
+    // the instance's tag key (another key's of the same prefix stays)
+    shims.answer(
+        "tags",
+        &format!("sc-e4edd498-instance\tsandcastle-stand={A}\nsc-e4edd498-instance-b\tsandcastle-stand={B}\n"),
+    );
     shims.live();
     let (code, out, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
     assert_eq!(code, 0, "{err}");
+    let gcloud = shims.log("gcloud");
+    let value = "resource-manager tags values delete fixmate-r0/sc-e4edd498-instance/own --quiet";
+    let key = "resource-manager tags keys delete fixmate-r0/sc-e4edd498-instance --quiet";
+    assert!(gcloud.find(value).expect(&gcloud) < gcloud.find(key).expect(&gcloud));
+    // after the jobs and services its bindings went with
+    assert!(gcloud.find("run jobs delete").unwrap() < gcloud.find(value).unwrap());
+    assert!(!gcloud.contains("instance-b"), "{gcloud}");
     let printed = env(&shims, &out);
     assert_eq!(
         printed["SANDCASTLE_GCP_INVENTORY"],
-        "schedules=0 jobs=0 services=0 buckets=0 repositories=0 secrets=0 accounts=0"
+        "schedules=0 jobs=0 services=0 tags=0 buckets=0 repositories=0 secrets=0 accounts=0"
     );
     assert_eq!(printed["SANDCASTLE_GCP_LEFT"], "0");
     assert_spend(&printed, "10.00");

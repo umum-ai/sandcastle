@@ -5,7 +5,7 @@
 # GCP_LABEL, never by the prefix alone), also after a partial start and
 # what lies outside the bootstrap's state, with the stand's own Token
 # Creator grant on the converge identity, the instance's schedules (Cloud
-# Scheduler's jobs, by their description), and what the stagings made (their
+# Scheduler's jobs) and tag key (by their description), and what the stagings made (their
 # Cloud Run services by the key's label, their states, locks, build sources
 # and images with the key's buckets and repositories). Then it lists each
 # kind again and prints (stdout, shell-quoted KEY=value lines, `eval`-able)
@@ -52,6 +52,17 @@ unbind() { # email...
   return "$bad"
 }
 
+# A tag key of the project, <short-name>, after its values (their bindings
+# went with the tagged services and jobs).
+untag() { # short-name
+  local key="$GCP_PROJECT/$1" values value
+  values="$(gcloud resource-manager tags values list --parent="$key" --format='value(shortName)')" || return 1
+  for value in $values; do
+    gcloud resource-manager tags values delete "$key/$value" --quiet || return 1
+  done
+  gcloud resource-manager tags keys delete "$key" --quiet
+}
+
 # By kind (GCP_KINDS), each listed with its owner and selected by gcp_owned.
 gcp_apis || { say "could not list the APIs of $GCP_PROJECT; $GCP_DIR kept"; exit 1; }
 for kind in "${GCP_KINDS[@]}"; do
@@ -65,6 +76,7 @@ for kind in "${GCP_KINDS[@]}"; do
       services | jobs) rm_ gcloud run "$kind" delete "$name" "${P[@]}" --region="$GCP_REGION" --quiet ;;
       buckets) rm_ gcloud storage rm --recursive --all-versions "gs://$name" "${P[@]}" ;;
       repositories) rm_ gcloud artifacts repositories delete "${name##*/}" "${P[@]}" --location="$GCP_REGION" --quiet ;;
+      tags) rm_ untag "$name" ;;
       secrets) rm_ gcloud secrets delete "${name##*/}" "${P[@]}" --quiet ;;
       accounts) rm_ gcloud iam service-accounts delete "$name" "${P[@]}" --quiet ;;
     esac

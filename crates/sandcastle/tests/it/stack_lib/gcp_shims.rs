@@ -32,6 +32,9 @@ case "$*" in
   'artifacts repositories list '*) answer repositories ;;
   'secrets list '*) answer secrets ;;
   'iam service-accounts list '*) answer accounts ;;
+  'resource-manager tags keys list '*) answer tags ;;
+  'resource-manager tags values list '*) echo own ;;
+  'resource-manager tags keys delete '*) set -- $*; drop tags 1 "${5#*/}" ;;
   'projects get-iam-policy '*--format=json*) answer policy | jq -Rn '{bindings: [inputs | split("\t") | {role: .[0], members: [.[1]]}]}' ;;
   'projects get-iam-policy '*) answer policy ;;
   'projects remove-iam-policy-binding '*) for a; do [[ "$a" != --member=* ]] || drop policy 2 "${a#--member=}"; done ;;

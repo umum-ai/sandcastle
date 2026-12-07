@@ -9,8 +9,9 @@
 # give sc-e4edd498). What the stand creates carries GCP_LABEL from its
 # creation: as a label where the kind takes labels (Cloud Run services and
 # jobs, buckets, Artifact Registry repositories, secrets), as its
-# description where it takes none (service accounts, Cloud Scheduler jobs:
-# the description `sandcastle-stand=<key>` is reserved for it, so that the
+# description where it takes none (service accounts, Cloud Scheduler jobs,
+# the instance's tag key: the description `sandcastle-stand=<key>` is
+# reserved for it, so that the
 # instance's scheduled reconcile goes with its key). A binding is owned
 # through an owned resource: a project binding by its member, an owned
 # service account (removed before the account, and as its deleted: form
@@ -197,12 +198,12 @@ YAML
 }
 
 # Of `<name>\t<owner>` lines of one kind of GCP_KINDS (gcp_list: gcloud's
-# value(name, labels…) or, for the schedules and the accounts, which take no
-# labels, value(name, description); a name may be a full resource path, its
+# value(name, labels…) or, for the schedules, the tag keys and the
+# accounts, which take no labels, value(name, description); a name may be a full resource path, its
 # last segment is matched), the names of the prefix owned by this key (the
 # owner exactly EPIC_ID as a label value, exactly GCP_LABEL as a
 # description), and those of the prefix owned by any other or none.
-gcp_owner() { if [[ " schedules accounts " == *" $1 "* ]]; then echo "$GCP_LABEL"; else echo "$EPIC_ID"; fi; }
+gcp_owner() { if [[ " schedules tags accounts " == *" $1 "* ]]; then echo "$GCP_LABEL"; else echo "$EPIC_ID"; fi; }
 gcp_owned() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") == o {print $1}'; } # kind
 gcp_foreign() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") != o {print $1}'; } # kind
 
@@ -353,8 +354,10 @@ export CLOUDSDK_CORE_DISABLE_PROMPTS=1
 # schedules (Cloud Scheduler's jobs, in the stand's region) first, so that no
 # tick starts a job; then the Cloud Run jobs, so that no execution starts and
 # makes a staging's service after the services are listed; the services and
-# jobs before the accounts they run as, the accounts last.
-GCP_KINDS=(schedules jobs services buckets repositories secrets accounts)
+# jobs before the accounts they run as and before the instance's tag key
+# (`tags`, bootstrap/gcp's tags.tf: its bindings go with them), the
+# accounts last.
+GCP_KINDS=(schedules jobs services tags buckets repositories secrets accounts)
 
 # The project's enabled APIs (GCP_APIS, space-separated): a kind whose API
 # is off holds nothing, and listing it would fail.
@@ -374,6 +377,7 @@ gcp_list() { # kind
     buckets) api=storage cmd=(storage buckets list --format="value(name,labels.$key)") ;;
     repositories) api=artifactregistry cmd=(artifacts repositories list --location="$GCP_REGION" --format="value(name,labels.$key)") ;;
     secrets) api=secretmanager cmd=(secrets list --format="value(name,labels.$key)") ;;
+    tags) api=cloudresourcemanager cmd=(resource-manager tags keys list --parent="projects/$GCP_PROJECT" --format='value(shortName,description)') ;;
     accounts) api=iam cmd=(iam service-accounts list --format='value(email,description)') ;;
     *) return 2 ;;
   esac

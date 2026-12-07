@@ -9,7 +9,7 @@ use super::gcp::A;
 use super::gcp_shims::{OUTPUTS, Shims};
 
 pub(super) const APIS: &str = "run.googleapis.com\nstorage.googleapis.com\nartifactregistry.googleapis.com\n\
-                    secretmanager.googleapis.com\niam.googleapis.com\ncloudscheduler.googleapis.com\n";
+                    secretmanager.googleapis.com\niam.googleapis.com\ncloudscheduler.googleapis.com\ncloudresourcemanager.googleapis.com\n";
 pub(super) const P: &str = "--project=fixmate-r0";
 const GITHUB_URL: &str = "https://sc-e4edd498-github-123456789012.europe-west1.run.app";
 

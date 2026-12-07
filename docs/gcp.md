@@ -265,19 +265,27 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 | Identity | Runs | Can |
 |---|---|---|
 | service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
-| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below); act as builder and runtime; push to the images repository and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions) |
+| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions) |
 | builder | Cloud Build | push to the images and instance repositories; read the build source bucket; write logs |
 | runtime | the stagings' services | nothing yet |
 
 The deployer is deliberately powerful (it runs only approved code): its
 limits are the trust area, the App key and the instance's own Cloud Run
-resources. Its `run.admin` holds under the condition that the resource's
-name ends in none of `services/<prefix>-serve`, `jobs/<prefix>-converge`
-and `jobs/<prefix>-reconcile` (`local.own_run`; by the end, whatever form
-the project takes in the name): it cannot update them, run them with
-overrides (the reconcile job runs with the App key, PRD §11.3) or change
-their IAM, while a job's executions (`…/jobs/<job>/executions/<id>`) and
-the stagings' services stay its own. The Store bucket has uniform
+resources. Its `run.admin` holds under the condition that the resource
+does not carry the instance's tag (`!resource.matchTagId(<key>, <value>)`):
+the module makes the project's tag key `<prefix>-instance` with the value
+`own` and binds it to `<prefix>-serve`, `<prefix>-converge` and
+`<prefix>-reconcile` in their region (`bootstrap/gcp/tags.tf`,
+`local.own_run`). IAM conditions tell Cloud Run's services and jobs apart
+by their tags, which both take; `resource.name` lists no Cloud Run type. So
+it cannot update them, delete them, run them with overrides (the reconcile
+job runs with the App key, PRD §11.3) or change their IAM, nor take the
+binding off (that needs the tagged resource's permissions and `tagUser`
+on the value), while its project-wide `run.viewer` keeps it reading them
+and their executions, and the stagings' services, which carry no tag, stay
+its own. Whoever applies the module makes the tag key and its bindings:
+`roles/resourcemanager.tagAdmin` and `tagUser` on the project, which an
+owner holds. The Store bucket has uniform
 bucket-level access, which IAM conditions need; the condition names the
 object paths `projects/_/buckets/<bucket>/objects/trust/` and `…/config/`.
 

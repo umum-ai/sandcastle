@@ -32,9 +32,9 @@ locals {
   # that runs it every 5 minutes
   reconcile_job = "${var.prefix}-reconcile"
   scheduler_job = "${var.prefix}-tick"
-  # the instance's own Cloud Run resources, by the end of their names: the
+  # the instance's own Cloud Run resources, tagged (tags.tf) so that the
   # deployer's Cloud Run grant excludes them
-  own_run = ["services/${local.serve}", "jobs/${local.converge_job}", "jobs/${local.reconcile_job}"]
+  own_run = { serve = "services/${local.serve}", converge = "jobs/${local.converge_job}", reconcile = "jobs/${local.reconcile_job}" }
   # deterministic, so the settings hold it before the service exists
   public_url = "https://${local.serve}-${local.number}.${var.region}.run.app"
   # service accounts take no labels: the stand reads their owner here
