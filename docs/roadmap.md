@@ -77,10 +77,11 @@ numbers: a line of this roadmap that a decision bounds names its number.
 41. The three largest test files split by subject (`common/mod.rs`, `stack_lib.rs`, `cli.rs`; 14,773 changed lines), largest 483 — passed, #90.
 42. The other 22 test files split by subject (largest 499, 731 tests kept), the length gate on every member's `tests/` — passed, #91.
 43. Decision 14 finished (the gate on every tracked file), a basis given over MCP, REST and the CLI with its comment, `basis` in `list` — passed in run 2 (34/34), #92.
+44. Open PRs linked to the basis in the composition, `down` when the basis closes, `approve`, `approve-config` and `unlock` by comment, 43's repairs — passed (19/19), #93; diff links and the watermark left out (now 45).
 
 ## What still holds
 
-- Only `root`. The full CI is `./scripts/ci.sh` (752 tests and the doctests, about 10 s; budget 300 s); build and review loops tend to run raw Cargo instead, which skips the script's tracked-file scan and budgets: every task says the gate's evidence is the script's own run on the committed state after the last change, its log kept with the commit it ran on.
+- Only `root`. The full CI is `./scripts/ci.sh` (781 tests and the doctests, about 10 s; budget 300 s); build and review loops tend to run raw Cargo instead, which skips the script's tracked-file scan and budgets: every task says the gate's evidence is the script's own run on the committed state after the last change, its log kept with the commit it ran on.
 - Decision 14: every member under the workspace lints, every tracked file at most 500 lines but `Cargo.lock` and `docs/PRD.md` (the decision's exceptions); the gate skips symlinks and untracked files and counts an unterminated last line. A file near 500 is split by subject before it grows. A moved line counts twice in a milestone's 13,000 (decision 17); a split that leaves a file's own part in place counts only what moves. Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see. The layout of a split test file is the one [architecture](architecture.md) describes (41).
 - Decision 17: a milestone is filled to about 13,000 changed lines, unrelated steps of the roadmap taken together when one alone falls short.
 - GitHub's `ci` is no gate, `./scripts/ci.sh` is: a run red where `./scripts/ci.sh` is green is an anomaly, read from the checks of the program's pull request and repaired like any defect. A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
@@ -91,13 +92,13 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - Errors: an MCP code prefix, REST `{code, message}` per [REST's table](rest.md#errors); a refusal carries no request id.
 - A basis comes from a comment or from a create or destroy over MCP, REST or the CLI (with its comment on the basis); a refused command writes no comment. A seq of a bound staging from a command without a basis is mirrored nowhere. The stack follows its default branch whatever the basis; no surface names its ref.
 - The fake GitHub's page of a PR shows an asynchronous reply only after a reload; the first create on a fresh stand waits for approval over the CLI.
-- Only `serve` publishes replies (one `serve` per Store); `reconcile` publishing, a claim across processes, redelivery of a delivery answered `github_unavailable`: 45.
+- Only `serve` publishes replies (one `serve` per Store), with a static bot token (`github-bot-token`), not the App's own installation tokens; `reconcile` publishing, a claim across processes, redelivery of failed deliveries and the watermark against a late old command: 45. The fake GitHub's compare page answers 404.
 - One live `serve` per Store and data directory is assumed until leases cover receipts and the signing key.
 - A start lost with its launcher counts from the executor's mark; that window is held by tests only.
 - A local build dies with its execution; recovery rebuilds it.
-- Trust: no revocation, records never removed, sharing the Store (app-only area: 46); `diff_url` shows content, not a diff (44); approvals over REST, the CLI and by comment (44).
+- Trust: no revocation, records never removed, sharing the Store (app-only area: 46); `diff_url` shows content at the commit, not a diff (45); approvals over REST, the CLI and by comment.
 - `validate` checks nothing that needs the network (remote modules' contents, provider locks).
-- The choices of 20 confirmed by decision 12 are those [trust.md](trust.md) describes; the agents' choices of 21–43 (43's error codes of a basis among them), reported in their issues and described in the system documents, stand until the owner corrects them.
+- The choices of 20 confirmed by decision 12 are those [trust.md](trust.md) describes; the agents' choices of 21–44 (43's error codes of a basis; 44's `already_current` on approving the current config, linked PRs read in pages of 100, approvers commanding by comment outside `allow`, a claimed command lost in a crash not rerun, among them), reported in their issues and described in the system documents, stand until the owner corrects them.
 - `docs/system/overview.md` is in every prompt: keep it short (what Sandcastle is, the glossary); stand fixtures differ by a file, not a copied tree.
 - A milestone that changes what every create goes through makes every test and stand walk that creates a staging meet it: plan that churn.
 - Accepted leaks of removal: Store tombstones, sweep records of hand-moved tags, empty registry repositories, a removal line lost on a crash; a reclamation stops the stand's registry for seconds.
@@ -109,16 +110,16 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - Configured `env` values show in import commands, `attention` and events to every account in `allow` (masking: decision 1); import covers `docker_container` only.
 - A reply lags `get` by about one pass (30–45 s on the stand) and may skip a state; an ended reply is never edited again.
 - The fake GitHub's PRs of `demo/hello` (3 open, 4 closed, 5 a fork's, 6 merged) and pushes to 3 live in its memory: a restart forgets the pushes.
-- A PR whose head branch was deleted is unseen: `#N` of it, and a basis PR without its branch (its repository's default branch, PRD §6.1 order); with real GitHub (45), whose `refs/pull/N/head` keeps the head.
+- A PR whose head branch was deleted is unseen: `#N` of it, and a basis PR without its branch (its repository's default branch, PRD §6.1 order); real GitHub's `refs/pull/N/head` keeps the head (45).
+- No test or walk talks to real GitHub: the client's HTTPS (rustls) to `api.github.com` is unexercised until the owner gives a real App (open, 48).
 - `#0` and `#03` are branches, answered as any unknown branch; `#0` as a basis is `invalid_basis`.
 - A pending config is announced nowhere but `GET /v1/config` and `sandcastle config`: the PRD asks no comment for it.
 
 ## Ahead
 
-Forecast on 2026-12-07 (after 43): about five milestones (44 to 48).
+Forecast on 2026-12-07 (after 44): about four milestones (45 to 48).
 
-44. The GitHub App's commands finished: open PRs linked to the basis in the composition (linked: an open PR of a service's repository whose body names the basis with a GitHub closing keyword), `down` when the basis closes, `approve`, `approve-config` and `unlock` by comment, diff links, the watermark against an old command delivered late, and 43's leftovers (the shared receipt's terminal result, the stand's login hints, approving the current config again).
-45. Redelivery of failed deliveries, replies published by `reconcile`, real GitHub over TLS (App JWT, installation tokens), the login page on a GitHub failure, a PR whose head branch was deleted; the MCP skills extension and its two skills.
+45. The GitHub App authenticating as itself (App JWT, installation tokens) with redelivery of failed deliveries by the reconciler, the watermark against a late old command, `reconcile` publishing replies, diff links to the compare view, a PR whose head branch was deleted, `login`'s page on a GitHub failure; the MCP skills extension and its two skills.
 46. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on `fixmate-r0`; the trust area writable by the app only. Open: a remote build ending after its staging's removal leaves nothing behind.
 47. Long-lived infrastructure roots (§14).
-48. Release pipeline, documentation complete, the first `v*` release and scenario 6. Open: the owner's go-ahead for the tag.
+48. Release pipeline, documentation complete (the install guide's App by the manifest flow), the first `v*` release and scenario 6. Open: the owner's go-ahead for the tag; a check against a real GitHub App.
