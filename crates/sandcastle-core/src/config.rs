@@ -8,7 +8,8 @@
 //!
 //! The settings hold what the instance needs to run: `cloud` (the adapter,
 //! and for the local one its instance, data directory, registry and
-//! registry container), `public_url`, `github`, `clients`,
+//! registry container; for `gcp` its project, region and the names of what
+//! `bootstrap/gcp` made), `public_url`, `github`, `clients`,
 //! `allow_http_client_ids`, `control` (the control repository and the
 //! config file's path in it), `iac_releases` and `terraform_releases`
 //! (where `OpenTofu`'s and Terraform's binaries are downloaded from). The approvers stay in `SANDCASTLE_APPROVERS`.
@@ -21,7 +22,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer};
 
 pub use head::{Configs, CurrentConfig, Head, PendingConfig, config_id, file_link, head};
-pub use settings::{Control, Settings};
+pub use settings::{Control, GcpCloud, Settings};
 
 mod head;
 mod settings;
@@ -116,6 +117,8 @@ pub struct Cloud {
     pub adapter: String,
     #[serde(default)]
     pub local: Option<LocalCloud>,
+    #[serde(default)]
+    pub gcp: Option<GcpCloud>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

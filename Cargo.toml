@@ -15,6 +15,7 @@ sandcastle-server = { path = "crates/sandcastle-server" }
 sandcastle-local = { path = "crates/sandcastle-local" }
 sandcastle-github = { path = "crates/sandcastle-github" }
 sandcastle-iac = { path = "crates/sandcastle-iac" }
+sandcastle-gcp = { path = "crates/sandcastle-gcp" }
 anyhow = "1"
 async-trait = "0.1"
 # The GitHub App's RSA key pair the stand makes (rustls brings it already).

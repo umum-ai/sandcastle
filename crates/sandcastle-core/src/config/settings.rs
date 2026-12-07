@@ -77,4 +77,43 @@ impl Settings {
             .as_ref()
             .context("the instance settings have no cloud.local")
     }
+
+    /// `cloud.gcp`, the `gcp` adapter's settings.
+    ///
+    /// # Errors
+    ///
+    /// When the settings have no `cloud.gcp`.
+    pub fn gcp(&self) -> anyhow::Result<&GcpCloud> {
+        self.cloud
+            .gcp
+            .as_ref()
+            .context("the instance settings have no cloud.gcp")
+    }
+}
+/// `cloud.gcp`, the `gcp` adapter's settings (PRD §12): the project, the
+/// region and the names of what `bootstrap/gcp` created, written from its
+/// outputs.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GcpCloud {
+    pub project: String,
+    pub region: String,
+    /// The directory of the secret files (`sandcastle-local`'s names), each
+    /// a link to the Secret Manager secret Cloud Run mounts.
+    pub secrets: String,
+    /// The Store's bucket; its `trust/` and `config/` the converge identity
+    /// cannot write.
+    pub store_bucket: String,
+    /// The bucket of the stagings' `IaC` states.
+    pub state_bucket: String,
+    /// The Artifact Registry repository of the stagings' images.
+    pub images_repository: String,
+    /// The Cloud Run job whose executions run `converge`.
+    pub converge_job: String,
+    /// The identities of PRD §11.3, by email: `serve`'s, the converge
+    /// job's, Cloud Build's and the stagings' services'.
+    pub service_account: String,
+    pub deployer_account: String,
+    pub builder_account: String,
+    pub runtime_account: String,
 }

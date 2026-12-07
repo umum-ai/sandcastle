@@ -1,0 +1,28 @@
+[package]
+name = "sandcastle-gcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sandcastle-core.workspace = true
+anyhow.workspace = true
+axum = { workspace = true, optional = true }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+url.workspace = true
+
+[features]
+# The in-process doubles of the Google APIs (PRD §13), for the tests of this
+# crate and of the wiring; never in the binary.
+double = ["dep:axum"]
+
+[dev-dependencies]
+sandcastle-gcp = { path = ".", features = ["double"] }
+
+[lints]
+workspace = true

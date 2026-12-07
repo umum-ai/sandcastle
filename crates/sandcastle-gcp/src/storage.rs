@@ -1,0 +1,201 @@
+//! The Store on Cloud Storage (PRD §8): one object per key in the Store's
+//! bucket, every write and delete conditional on the object's generation
+//! (`ifGenerationMatch`, 0: only if absent), through the JSON API.
+//!
+//! The `Store` trait is synchronous: each call blocks its thread on the
+//! request with `block_in_place`, so the Store needs a multi-threaded Tokio
+//! runtime (`serve`'s, `reconcile`'s, `converge`'s).
+
+use std::sync::Arc;
+
+use reqwest::{Method, StatusCode};
+use sandcastle_core::store::{Store, StoreError, Versioned, check_key};
+use serde::Deserialize;
+use url::form_urlencoded::byte_serialize;
+
+use crate::credentials::Credentials;
+
+/// Cloud Storage's JSON API.
+pub const STORAGE: &str = "https://storage.googleapis.com";
+
+pub struct GcsStore {
+    http: reqwest::Client,
+    base: String,
+    bucket: String,
+    credentials: Arc<Credentials>,
+}
+
+#[derive(Deserialize)]
+struct Object {
+    /// An int64 as a JSON string.
+    generation: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Listed {
+    #[serde(default)]
+    items: Vec<Named>,
+    next_page_token: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+fn io(e: impl std::fmt::Display) -> StoreError {
+    StoreError::Io(e.to_string())
+}
+
+fn query(text: &str) -> String {
+    byte_serialize(text.as_bytes()).collect()
+}
+
+fn generation(text: &str) -> Result<u64, StoreError> {
+    text.parse()
+        .map_err(|_| io(format!("Cloud Storage gave the generation {text:?}")))
+}
+
+impl GcsStore {
+    /// The Store in `bucket` of the JSON API at `base` ([`STORAGE`], or a
+    /// double's).
+    #[must_use]
+    pub fn new(base: &str, bucket: &str, credentials: Arc<Credentials>) -> Self {
+        Self {
+            http: reqwest::Client::new(),
+            base: base.trim_end_matches('/').into(),
+            bucket: bucket.into(),
+            credentials,
+        }
+    }
+
+    /// The URL of the object `key` (a valid key: only its `/` needs escaping).
+    fn object(&self, key: &str) -> Result<String, StoreError> {
+        check_key(key)?;
+        let (base, bucket) = (&self.base, &self.bucket);
+        Ok(format!(
+            "{base}/storage/v1/b/{bucket}/o/{}",
+            key.replace('/', "%2F")
+        ))
+    }
+
+    /// Sends a request with the token, answering its status and body.
+    async fn send(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<(StatusCode, reqwest::header::HeaderMap, Vec<u8>), StoreError> {
+        let token = self
+            .credentials
+            .token()
+            .await
+            .map_err(|e| io(format!("{e:#}")))?;
+        let mut request = self.http.request(method.clone(), url).bearer_auth(token);
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/octet-stream")
+                .body(body);
+        }
+        let answer = request
+            .send()
+            .await
+            .map_err(|e| io(format!("{method} {url}: {e}")))?;
+        let (status, headers) = (answer.status(), answer.headers().clone());
+        let body = answer.bytes().await.map_err(io)?.to_vec();
+        Ok((status, headers, body))
+    }
+
+    /// A failure's error, naming the request and Cloud Storage's answer.
+    fn failed(method: &str, url: &str, status: StatusCode, body: &[u8]) -> StoreError {
+        let text = String::from_utf8_lossy(body);
+        io(format!("{method} {url}: {status}: {}", text.trim()))
+    }
+}
+
+/// Runs `call` to its end on this thread, inside the multi-threaded runtime.
+fn block<T>(call: impl Future<Output = T>) -> T {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(call))
+}
+
+impl Store for GcsStore {
+    fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
+        let url = format!("{}?alt=media", self.object(key)?);
+        block(async {
+            let (status, headers, body) = self.send(Method::GET, &url, None).await?;
+            match status {
+                StatusCode::NOT_FOUND => Ok(None),
+                s if s.is_success() => {
+                    let header = headers.get("x-goog-generation");
+                    let header = header.and_then(|h| h.to_str().ok());
+                    let header = header.ok_or_else(|| io(format!("GET {url}: no generation")))?;
+                    Ok(Some(Versioned {
+                        generation: generation(header)?,
+                        value: body,
+                    }))
+                }
+                s => Err(Self::failed("GET", &url, s, &body)),
+            }
+        })
+    }
+
+    fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        check_key(key)?;
+        let (base, bucket) = (&self.base, &self.bucket);
+        let url = format!(
+            "{base}/upload/storage/v1/b/{bucket}/o?uploadType=media&name={}&ifGenerationMatch={if_generation}",
+            query(key)
+        );
+        block(async {
+            let (status, _, body) = self.send(Method::POST, &url, Some(value.to_vec())).await?;
+            match status {
+                StatusCode::PRECONDITION_FAILED => Err(StoreError::Conflict(key.into())),
+                s if s.is_success() => {
+                    let object: Object = serde_json::from_slice(&body).map_err(io)?;
+                    generation(&object.generation)
+                }
+                s => Err(Self::failed("POST", &url, s, &body)),
+            }
+        })
+    }
+
+    fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        let url = format!("{}?ifGenerationMatch={if_generation}", self.object(key)?);
+        block(async {
+            let (status, _, body) = self.send(Method::DELETE, &url, None).await?;
+            match status {
+                StatusCode::PRECONDITION_FAILED | StatusCode::NOT_FOUND => {
+                    Err(StoreError::Conflict(key.into()))
+                }
+                s if s.is_success() => Ok(()),
+                s => Err(Self::failed("DELETE", &url, s, &body)),
+            }
+        })
+    }
+
+    /// Cloud Storage lists names in lexicographic order, page by page.
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        let (base, bucket) = (&self.base, &self.bucket);
+        let first = format!(
+            "{base}/storage/v1/b/{bucket}/o?prefix={}&fields=items(name),nextPageToken",
+            query(prefix)
+        );
+        block(async {
+            let mut names = Vec::new();
+            let mut url = first.clone();
+            loop {
+                let (status, _, body) = self.send(Method::GET, &url, None).await?;
+                if !status.is_success() {
+                    return Err(Self::failed("GET", &url, status, &body));
+                }
+                let page: Listed = serde_json::from_slice(&body).map_err(io)?;
+                names.extend(page.items.into_iter().map(|o| o.name));
+                match page.next_page_token {
+                    Some(token) => url = format!("{first}&pageToken={}", query(&token)),
+                    None => return Ok(names),
+                }
+            }
+        })
+    }
+}

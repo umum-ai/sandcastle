@@ -8,9 +8,11 @@ use tokio::sync::watch;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Versioned {
-    /// Starts at 1 and grows with each write; a key deleted and written
-    /// again goes on from the generation it had, so a generation read before
-    /// the delete never matches again.
+    /// An opaque compare-and-swap value, nonzero, new with each write: no
+    /// order holds between two of them. A key deleted and written again
+    /// gets one it never had, so a generation read before the delete never
+    /// matches again. (The in-memory Store counts from 1; Cloud Storage's
+    /// are its object generations.)
     pub generation: u64,
     pub value: Vec<u8>,
 }
@@ -163,36 +165,37 @@ impl Store for MemStore {
 
 /// The contract every Store passes; each adapter's tests run it.
 ///
+/// A generation is an opaque compare-and-swap value: nonzero, with no order
+/// and no pattern (a Store may hand out 1, then 2, or any other number), and
+/// never one a key had before, also once it is deleted and created again; 0
+/// asks for a create only while the key is absent.
+///
 /// # Panics
 ///
 /// When the Store breaks the contract: an assertion fails or the Store returns
 /// an error the contract does not expect.
 pub fn contract(store: &dyn Store) {
+    let conflict = |r: Result<u64, StoreError>| matches!(r, Err(StoreError::Conflict(_)));
+    let refused = |r: Result<(), StoreError>| matches!(r, Err(StoreError::Conflict(_)));
     assert_eq!(store.get("journal/a").unwrap(), None);
-    assert!(matches!(
-        store.put("journal/a", b"x", 1),
-        Err(StoreError::Conflict(_))
-    ));
-    assert_eq!(store.put("journal/a", b"one", 0).unwrap(), 1);
-    assert!(matches!(
-        store.put("journal/a", b"again", 0),
-        Err(StoreError::Conflict(_))
-    ));
+    assert!(conflict(store.put("journal/a", b"x", 1)));
+    let one = store.put("journal/a", b"one", 0).unwrap();
+    assert_ne!(one, 0);
+    assert!(conflict(store.put("journal/a", b"again", 0)));
     let read = store.get("journal/a").unwrap().unwrap();
-    assert_eq!((read.generation, read.value.as_slice()), (1, &b"one"[..]));
-    assert_eq!(store.put("journal/a", b"two", 1).unwrap(), 2);
-    assert!(matches!(
-        store.put("journal/a", b"stale", 1),
-        Err(StoreError::Conflict(_))
-    ));
+    assert_eq!((read.generation, read.value.as_slice()), (one, &b"one"[..]));
+    let two = store.put("journal/a", b"two", one).unwrap();
+    assert!(two != one && two != 0, "{one} then {two}");
+    assert!(conflict(store.put("journal/a", b"stale", one)));
     assert_eq!(store.get("journal/a").unwrap().unwrap().value, b"two");
     // Keys are independent, a prefix included.
     assert_eq!(store.get("journal/ab").unwrap(), None);
-    assert_eq!(store.put("journal/ab", b"", 0).unwrap(), 1);
+    let ab = store.put("journal/ab", b"", 0).unwrap();
     assert_eq!(store.get("journal/ab").unwrap().unwrap().value, b"");
-    assert_eq!(store.get("journal/a").unwrap().unwrap().generation, 2);
+    assert_eq!(store.get("journal/ab").unwrap().unwrap().generation, ab);
+    assert_eq!(store.get("journal/a").unwrap().unwrap().generation, two);
     // Listing enumerates the keys under a prefix, sorted.
-    assert_eq!(store.put("other/b", b"", 0).unwrap(), 1);
+    store.put("other/b", b"", 0).unwrap();
     assert_eq!(store.list("journal/").unwrap(), ["journal/a", "journal/ab"]);
     assert_eq!(store.list("journal/ab").unwrap(), ["journal/ab"]);
     assert_eq!(
@@ -201,38 +204,23 @@ pub fn contract(store: &dyn Store) {
     );
     assert_eq!(store.list("none/").unwrap(), Vec::<String>::new());
     // A delete is conditional on the generation, as a write is.
-    assert!(matches!(
-        store.delete("journal/a", 1),
-        Err(StoreError::Conflict(_))
-    ));
-    assert!(matches!(
-        store.delete("journal/none", 1),
-        Err(StoreError::Conflict(_))
-    ));
-    store.delete("journal/a", 2).unwrap();
+    assert!(refused(store.delete("journal/a", one)));
+    assert!(refused(store.delete("journal/none", one)));
+    store.delete("journal/a", two).unwrap();
     assert_eq!(store.get("journal/a").unwrap(), None);
     assert_eq!(store.list("journal/").unwrap(), ["journal/ab"]);
-    assert!(matches!(
-        store.delete("journal/a", 2),
-        Err(StoreError::Conflict(_))
-    ));
-    // Written again, the key goes on from its generation: a write or a
-    // delete at a generation read before the delete conflicts.
-    assert!(matches!(
-        store.put("journal/a", b"stale", 2),
-        Err(StoreError::Conflict(_))
-    ));
-    let again = store.put("journal/a", b"three", 0).unwrap();
-    assert!(again > 2, "{again}");
-    for stale in [1, 2] {
-        assert!(matches!(
-            store.put("journal/a", b"stale", stale),
-            Err(StoreError::Conflict(_))
-        ));
-        assert!(matches!(
-            store.delete("journal/a", stale),
-            Err(StoreError::Conflict(_))
-        ));
+    assert!(refused(store.delete("journal/a", two)));
+    // Created again, the key has a generation it never had: a write or a
+    // delete at one read before the delete conflicts.
+    assert!(conflict(store.put("journal/a", b"stale", two)));
+    let three = store.put("journal/a", b"three", 0).unwrap();
+    assert!(
+        ![0, one, two].contains(&three),
+        "{one}, {two}, then {three}"
+    );
+    for stale in [one, two] {
+        assert!(conflict(store.put("journal/a", b"stale", stale)));
+        assert!(refused(store.delete("journal/a", stale)));
     }
     assert_eq!(store.get("journal/a").unwrap().unwrap().value, b"three");
     // One rule for keys: what one Store refuses, every one does.
