@@ -14,6 +14,9 @@ commit SHA or `#N`, a pull request of the service's repository at its head
 start, so `hello=#3` needs no quotes); a fork's PR is refused `fork_pr`, a
 number of no PR `unresolved_ref`. `status` prints the ref as
 `requested: '#3'`, YAML quoting a value that starts with `#`.
+A POST with no body (`approve`, `unlock`, `approve-config`) carries
+`Content-Length: 0`: a front that requires a length, as Google's before
+Cloud Run, answers one with none `411` before the instance sees it.
 
 | Command | REST call | Prints |
 |---|---|---|
