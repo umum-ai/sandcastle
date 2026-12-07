@@ -37,8 +37,10 @@
 //!   `{id, name, full_name, owner: {login}}`, and `body`) for the PRs of
 //!   [`PULLS`], numbered per repository (those of `demo/web` too); 404 for
 //!   any other number, an issue's too. A same-repository PR's head is its
-//!   head branch as it is now (pushes included); `state` and `merged` are
-//!   the current ones (below)
+//!   head branch as it is now (pushes included), or, for a PR whose head
+//!   branch was deleted, its last head, a commit served by its SHA alone (as
+//!   GitHub keeps `refs/pull/N/head`); `state` and `merged` are the current
+//!   ones (below)
 //! - `GET /repos/{owner}/{repo}/pulls?state=open|closed|all` (default `open`;
 //!   `per_page`, default 30, at most 100; `page` from 1) → an array of the
 //!   repository's PRs in that state, newest (highest number) first, each

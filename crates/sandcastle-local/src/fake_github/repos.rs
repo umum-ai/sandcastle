@@ -167,9 +167,16 @@ impl Repos {
     }
 
     /// The branch `name`: one of the directory, or a `slow-build-<x>`
-    /// derived now or earlier.
+    /// derived now or earlier; never a pull request's deleted head branch,
+    /// whose commit only its SHA finds.
     pub(super) fn branch(&self, full_name: &str, name: &str) -> Option<Branch> {
         let branches = self.by_name.get(full_name)?;
+        let deleted = super::PULLS
+            .iter()
+            .any(|p| p.repo == full_name && p.head == name && p.head_deleted);
+        if deleted {
+            return None;
+        }
         let key = (full_name.to_owned(), name.to_owned());
         if let Some(head) = self.pushes.lock().unwrap().get(&key).and_then(|p| p.last()) {
             return Some(head.clone());

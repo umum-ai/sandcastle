@@ -35,6 +35,10 @@ pub struct Pull {
     /// The repository its head lives in, when that is a fork: its head
     /// branch is no branch the fake serves, and its SHA no commit.
     pub fork: Option<&'static str>,
+    /// Whether its head branch was deleted: the branch is gone (its name
+    /// resolves to nothing), while its last head commit stays readable by
+    /// its SHA, as GitHub keeps `refs/pull/N/head`.
+    pub head_deleted: bool,
 }
 
 /// The stand's pull requests, numbered per repository.
@@ -43,10 +47,10 @@ pub struct Pull {
 /// ([`ISSUES`](super::ISSUES)): 3 open, its head greeting differently from
 /// `main`; 4 closed, with a head of its own; 5 from a fork; 6 merged, with a
 /// head of its own; 9 open, a basis for a command; 10 open, its body `Fixes
-/// #9`. Those of `demo/web` (1 and 2 open, 3 closed, 4 merged, 5 from a
+/// #9`; 11 merged, its head branch `pr-deleted` deleted. Those of `demo/web` (1 and 2 open, 3 closed, 4 merged, 5 from a
 /// fork) name issues 7 and 8 of `demo/hello` in their bodies, as GitHub's
 /// closing keywords do.
-pub const PULLS: [Pull; 11] = [
+pub const PULLS: [Pull; 12] = [
     Pull {
         repo: ISSUE_REPO,
         number: 3,
@@ -56,6 +60,7 @@ pub const PULLS: [Pull; 11] = [
         state: "open",
         merged: false,
         fork: None,
+        head_deleted: false,
     },
     Pull {
         repo: ISSUE_REPO,
@@ -66,6 +71,7 @@ pub const PULLS: [Pull; 11] = [
         state: "closed",
         merged: false,
         fork: None,
+        head_deleted: false,
     },
     Pull {
         repo: ISSUE_REPO,
@@ -76,6 +82,7 @@ pub const PULLS: [Pull; 11] = [
         state: "open",
         merged: false,
         fork: Some("demo-fork/hello"),
+        head_deleted: false,
     },
     Pull {
         repo: ISSUE_REPO,
@@ -86,6 +93,7 @@ pub const PULLS: [Pull; 11] = [
         state: "closed",
         merged: true,
         fork: None,
+        head_deleted: false,
     },
     Pull {
         repo: ISSUE_REPO,
@@ -96,6 +104,7 @@ pub const PULLS: [Pull; 11] = [
         state: "open",
         merged: false,
         fork: None,
+        head_deleted: false,
     },
     Pull {
         repo: ISSUE_REPO,
@@ -106,6 +115,18 @@ pub const PULLS: [Pull; 11] = [
         state: "open",
         merged: false,
         fork: None,
+        head_deleted: false,
+    },
+    Pull {
+        repo: ISSUE_REPO,
+        number: 11,
+        title: "A greeting merged, its branch deleted",
+        body: "",
+        head: "pr-deleted",
+        state: "closed",
+        merged: true,
+        fork: None,
+        head_deleted: true,
     },
     Pull {
         repo: "demo/web",
@@ -116,6 +137,7 @@ pub const PULLS: [Pull; 11] = [
         state: "open",
         merged: false,
         fork: None,
+        head_deleted: false,
     },
     Pull {
         repo: "demo/web",
@@ -126,6 +148,7 @@ pub const PULLS: [Pull; 11] = [
         state: "open",
         merged: false,
         fork: None,
+        head_deleted: false,
     },
     Pull {
         repo: "demo/web",
@@ -136,6 +159,7 @@ pub const PULLS: [Pull; 11] = [
         state: "closed",
         merged: false,
         fork: None,
+        head_deleted: false,
     },
     Pull {
         repo: "demo/web",
@@ -146,6 +170,7 @@ pub const PULLS: [Pull; 11] = [
         state: "closed",
         merged: true,
         fork: None,
+        head_deleted: false,
     },
     Pull {
         repo: "demo/web",
@@ -156,6 +181,7 @@ pub const PULLS: [Pull; 11] = [
         state: "open",
         merged: false,
         fork: Some("demo-fork/web"),
+        head_deleted: false,
     },
 ];
 
@@ -211,6 +237,10 @@ fn pull_json(repos: &Repos, base: &str, pull: &Pull) -> Option<serde_json::Value
     let base_head = repos.branch(pull.repo, &default)?;
     let (head_repo, head_sha) = match pull.fork {
         Some(fork) => (fork, commit_sha(fork, pull.head, &BTreeMap::new())),
+        None if pull.head_deleted => (
+            pull.repo,
+            repos.by_name[pull.repo].get(pull.head)?.sha.clone(),
+        ),
         None => (pull.repo, repos.branch(pull.repo, pull.head)?.sha),
     };
     let n = pull.number;

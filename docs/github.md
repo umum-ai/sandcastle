@@ -33,7 +33,8 @@ commit SHA as before; a default branch is always a branch, even one named
 At admission, like any ref, it is resolved once, with GitHub's `GET
 /repos/{owner}/{repo}/pulls/{N}`, to the PR's head commit (`head.sha`),
 whatever the PR's state: an open, closed or merged PR deploys its last
-head. The staging is fetched, built and deployed from that SHA, and its
+head, also when its head branch was deleted (GitHub keeps
+`refs/pull/N/head`, and the commit is fetched by its SHA). The staging is fetched, built and deployed from that SHA, and its
 composition shows `{requested: "#N", sha}` on every surface (`get`, `wait`,
 `list`, the reply, `status` by comment). An update giving `#N` again
 resolves it again: a head moved by a push deploys the new commit.

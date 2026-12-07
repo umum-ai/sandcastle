@@ -359,6 +359,13 @@ async fn the_stands_prs_resolve_to_their_heads_and_the_fork_is_told() {
     assert_eq!(pull(4).await.unwrap(), same(closed, "pr-closed"));
     // merged, its last head too
     assert_eq!(pull(6).await.unwrap(), same(merged, "pr-merged"));
+    // merged, its head branch deleted: its last head by SHA alone
+    let gone = pull(11).await.unwrap().unwrap();
+    assert_eq!((gone.branch.as_str(), gone.fork), ("pr-deleted", false));
+    let by_name = github.resolve("demo/hello", "pr-deleted").await.unwrap();
+    assert_eq!(by_name, None);
+    let by_sha = github.resolve("demo/hello", &gone.sha).await.unwrap();
+    assert_eq!(by_sha, Some(gone.sha));
     let fork = pull(5).await.unwrap().unwrap();
     assert!(fork.fork);
     assert_eq!(fork.branch, "patch-1");

@@ -155,12 +155,13 @@ show how a staging behaves:
 | `pr-greeting` | the head branch of the pull request `#3`: `main` with the greeting `hello from pull request 3` |
 | `pr-closed` | the head branch of the closed pull request `#4`: `main` with the greeting `hello from closed pull request 4` |
 | `pr-merged` | the head branch of the merged pull request `#6`: `main` with the greeting `hello from merged pull request 6` |
+| `pr-deleted` | the last head of the merged pull request `#11`, whose head branch was deleted: `main` with the greeting `hello from merged pull request 11, its branch deleted`; no branch of that name is served, its commit only by its SHA |
 
 The slow refs otherwise behave like `main`: the staging ends `ready`.
 
 ### Pull requests of `demo/hello`
 
-The fake GitHub serves pull requests of `demo/hello` (`#3` to `#6`, `#9`, `#10`) on GitHub's
+The fake GitHub serves pull requests of `demo/hello` (`#3` to `#6`, `#9` to `#11`) on GitHub's
 route, `GET $SANDCASTLE_GITHUB_URL/repos/demo/hello/pulls/<n>`, numbered
 apart from its issues (1 and 2, whose numbers answer 404 there, as on
 GitHub): a ref `hello=#<n>` deploys the PR's head commit
@@ -172,6 +173,7 @@ GitHub): a ref `hello=#<n>` deploys the PR's head commit
 | `#4` | closed | `pr-closed` of `demo/hello` | ready at its last head, answering `hello from closed pull request 4` |
 | `#5` | open | `patch-1` of `demo-fork/hello`, a fork | refused `fork_pr`: fork PRs are not deployed |
 | `#6` | closed, `merged: true` | `pr-merged` of `demo/hello` | ready at its last head, answering `hello from merged pull request 6` |
+| `#11` | closed, `merged: true`, its head branch deleted (its page says so) | `pr-deleted` of `demo/hello`, by its SHA (GitHub's `refs/pull/11/head`) | ready at its last head, answering `hello from merged pull request 11, its branch deleted` |
 
 Each of them takes comments as an issue does, by its number: its page
 `$SANDCASTLE_GITHUB_URL/demo/hello/pull/<n>` (`SANDCASTLE_PR_PAGE` for `#3`)

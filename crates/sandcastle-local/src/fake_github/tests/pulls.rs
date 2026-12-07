@@ -9,6 +9,47 @@ async fn json_of(app: &Router, path: &str) -> (StatusCode, serde_json::Value) {
     (status, serde_json::from_slice(&body).unwrap_or_default())
 }
 
+/// `#11` was merged and its head branch deleted: the branch resolves to
+/// nothing, while the PR's last head commit is read by its SHA, as GitHub
+/// keeps `refs/pull/N/head`, and the PR's page says the branch is gone.
+#[tokio::test]
+async fn a_merged_pr_whose_head_branch_was_deleted_keeps_its_last_head_by_sha() {
+    let app = router(demo());
+    let (status, pr) = json_of(&app, "/repos/demo/hello/pulls/11").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&pr["state"], &pr["merged"], &pr["head"]["ref"]),
+        (&json!("closed"), &json!(true), &json!("pr-deleted"))
+    );
+    let sha = pr["head"]["sha"].as_str().unwrap().to_owned();
+    assert_eq!(sha.len(), 40);
+    for path in [
+        "/repos/demo/hello/branches/pr-deleted",
+        "/codeload/demo/hello/legacy.tar.gz/pr-deleted",
+    ] {
+        assert_eq!(
+            get_from(app.clone(), path).await.0,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    let (status, _) = json_of(&app, "/repos/demo/hello/commits/pr-deleted").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, commit) = json_of(&app, &format!("/repos/demo/hello/commits/{sha}")).await;
+    assert_eq!((status, &commit["sha"]), (StatusCode::OK, &json!(sha)));
+    let files = tarball(app.clone(), "demo/hello", &sha).await;
+    assert_eq!(
+        files["greeting.txt"].1,
+        "hello from merged pull request 11, its branch deleted\n"
+    );
+    // closed PRs are listed with it; its page shows the branch gone
+    let (_, closed) = json_of(&app, "/repos/demo/hello/pulls?state=closed").await;
+    assert!(closed.as_array().unwrap().iter().any(|p| p["number"] == 11));
+    let (_, page) = get_from(app, "/demo/hello/pull/11").await;
+    let page = String::from_utf8(page).unwrap();
+    assert!(page.contains("head pr-deleted (deleted), closed"), "{page}");
+}
+
 #[tokio::test]
 async fn the_pulls_route_answers_the_stands_prs_as_github_and_404_for_an_issues_number() {
     let app = router(demo());

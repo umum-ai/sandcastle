@@ -250,6 +250,38 @@ async fn a_pr_resolves_to_its_last_head_whatever_became_of_it() {
     }
 }
 
+/// A merged PR whose head branch was deleted: GitHub keeps its last head
+/// (`refs/pull/N/head`), so `#N` deploys that commit on every surface.
+#[tokio::test]
+async fn a_pr_whose_head_branch_was_deleted_deploys_its_last_head_on_every_surface() {
+    let h = Harness::new();
+    let last = open_pr(&h, 11, "pr-11-gone");
+    h.github.end_pull(HELLO, 11, "merged");
+    h.github.remove_branch(HELLO, "pr-11-gone");
+    let want = pinned("#11", &last);
+
+    let since = mark(&h);
+    h.ready("gm", json!({"hello": "#11"})).await;
+    assert_eq!(hello(&block(h.get("gm").await.unwrap())), want);
+    built(&h, since, &last, "pr-11-gone");
+
+    let create = json!({"name": "gr", "overrides": {"hello": "#11"}});
+    let (status, _) = rest(&h, "POST", "/stagings", Some("gr-1"), create).await;
+    assert_eq!(status, 200);
+    assert_eq!(h.run("gr", 1).await.status, Status::Ready);
+    let (_, got) = rest(&h, "GET", "/stagings/gr", None, Value::Null).await;
+    assert_eq!(got["composition"]["hello"], json!(want));
+
+    comment(&h, 3201, 1, "sandcastle create gc hello=#11").await;
+    assert_eq!(h.run("gc", 1).await.status, Status::Ready);
+    h.ops.publish().await;
+    let shown = yaml(&reply(&h, 1, 3201));
+    assert_eq!(
+        (&shown["status"], &shown["composition"]["hello"]),
+        (&json!("ready"), &json!(want))
+    );
+}
+
 /// Numbers past `u64::MAX`: twenty nines, and `u64::MAX + 1`.
 const PAST_U64: [&str; 2] = ["#99999999999999999999", "#18446744073709551616"];
 
