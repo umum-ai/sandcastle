@@ -51,6 +51,9 @@ a retired number is not reused, and its line names what replaced it.
    reason. This comes first, before any other milestone.
 15. Retired: GitHub's CI as no gate was a reading of decision 13, not the
    owner's word; the rules and the roadmap say what holds of GitHub's CI.
-16. 2026-12-07: the limit of changes within one milestone is raised from 5,000
-   to 10,000 lines (the owner: «поднять лимит изменений внутри 1 вехи с 5к до
-   10к строк»).
+16. Retired: replaced by 17 (the limit raised again, to 13,000 lines).
+17. 2026-12-07: a milestone takes up to 13,000 changed lines, and a small
+   overrun is acceptable; the roadmap is planned to fill milestones to that
+   size, not split into small pieces (the owner: «подними лимит еще, до 13к
+   строк (если будет небольшое превышение - не страшно). тебе надо переделать
+   роадмэп под эти реалии»).
