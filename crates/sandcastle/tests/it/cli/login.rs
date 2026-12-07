@@ -4,6 +4,10 @@
 
 use super::*;
 
+const OUTSIDER: &str = "gho_outsider_secret";
+/// A signing key of a second instance.
+const OTHER_KEY: &[u8] = b"a second instance's signing key!";
+
 #[tokio::test]
 async fn login_by_github_token_keeps_one_owner_only_token_per_instance_url_under_its_prefix() {
     let h = Harness::new();

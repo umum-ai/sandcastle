@@ -5,9 +5,6 @@
 //! the probes' targets, and the image store the sweeper untags. The `IaC` runner, the jobs, the remnant check,
 //! the images and the targets share a Docker daemon double, which two harnesses (two instances) may share too. Each
 //! double does what its real counterpart is documented to do, and nothing more.
-//!
-//! This file keeps the [`Harness`]; each double and each group of helpers is
-//! a submodule, re-exported here, so a test names everything `common::X`.
 
 pub mod browser;
 

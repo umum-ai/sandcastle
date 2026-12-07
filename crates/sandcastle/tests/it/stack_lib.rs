@@ -2,9 +2,6 @@
 //! `stack-down`: the data directory, the Docker label and the pattern that
 //! selects the instance's processes. Ports are not derived: each daemon binds
 //! port 0 and the system gives it a free one.
-//!
-//! The tests are grouped by subject in the submodules declared below; this
-//! file keeps the helpers several groups share, and [`Stand`].
 
 use std::{path::Path, process::Command};
 
@@ -237,17 +234,6 @@ const CODE: &str = "the-code-of-the-double";
 const REFRESHED: &str = "refresh-token-from-the-double";
 const REFRESH: &str = "the-refresh-token-of-the-double";
 
-/// One HTTP double in the roles of serve and the fake GitHub: 200 on `GET
-/// /v1/health` and `GET /repos/demo/hello`, 401 with the challenge on `POST
-/// /mcp`, and at `POST /oauth/token` the RFC 8693 answer for the fake
-/// GitHub's demo-agent token (or, issuing [`ISSUED_APPROVER`], its
-/// demo-approver token) as `subject_token`, a pair for the code [`CODE`]
-/// or the refresh token [`REFRESH`], and an OAuth 400 for any other.
-/// Serves until the test ends, recording each request line and body.
-fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
-    stand_double_approving(None)
-}
-
 /// The same, refusing demo-agent's exchange (`invalid_request`, as `serve`
 /// refuses an account no approved config allows) until the file `approved`
 /// exists, when given: what the [`approving_bin`]'s `approve-config` writes.
@@ -348,13 +334,6 @@ fn stand_double_approving(
 }
 
 /// The value of `key` in the stand's stack.env, as printed.
-/// The registry of cloud.local in the settings `serve_fresh` wrote.
-fn registry_of(s: &Stand) -> String {
-    let settings = std::fs::read_to_string(s.dir().join("settings.yaml")).unwrap();
-    let settings = sandcastle_core::config::Settings::from_yaml(&settings).unwrap();
-    settings.local().unwrap().registry.clone().unwrap()
-}
-
 fn printed(s: &Stand, key: &str) -> String {
     let env = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
     env.lines()

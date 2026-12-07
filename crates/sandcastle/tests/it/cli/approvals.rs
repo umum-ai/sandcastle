@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The GitHub token of the harness's approver, `second-agent`.
+const APPROVER: &str = "gho_second_agent_secret";
+
 /// A staging waiting for approval shows its `approval` in `status`, `wait`
 /// and `list` as REST answers it; `approve` is the approver's, and a
 /// refusal of demo-agent's or of a stale id is REST's `<code>: <message>`,

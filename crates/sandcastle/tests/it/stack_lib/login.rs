@@ -397,3 +397,14 @@ fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
         }
     }
 }
+
+/// One HTTP double in the roles of serve and the fake GitHub: 200 on `GET
+/// /v1/health` and `GET /repos/demo/hello`, 401 with the challenge on `POST
+/// /mcp`, and at `POST /oauth/token` the RFC 8693 answer for the fake
+/// GitHub's demo-agent token (or, issuing [`ISSUED_APPROVER`], its
+/// demo-approver token) as `subject_token`, a pair for the code [`CODE`]
+/// or the refresh token [`REFRESH`], and an OAuth 400 for any other.
+/// Serves until the test ends, recording each request line and body.
+fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    stand_double_approving(None)
+}

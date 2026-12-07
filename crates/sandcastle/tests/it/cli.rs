@@ -6,9 +6,6 @@
 //! exchange and by the browser flow keeps tokens per instance URL; an
 //! expired access token is renewed with the rotated refresh token; no
 //! credential leaves for anything but the checked instance.
-//!
-//! The tests are grouped by subject in the submodules declared below; this
-//! file keeps the helpers they share.
 
 use crate::common;
 
@@ -31,11 +28,6 @@ mod guards;
 mod login;
 
 const ALLOWED: &str = "gho_demo_agent_secret";
-const OUTSIDER: &str = "gho_outsider_secret";
-/// The GitHub token of the harness's approver, `second-agent`.
-const APPROVER: &str = "gho_second_agent_secret";
-/// A signing key of a second instance.
-const OTHER_KEY: &[u8] = b"a second instance's signing key!";
 
 /// A stream the CLI writes and the test reads, signalling each write.
 #[derive(Clone)]

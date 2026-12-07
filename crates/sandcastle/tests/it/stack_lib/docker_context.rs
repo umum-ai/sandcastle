@@ -133,3 +133,10 @@ esac
     assert_eq!(ran("reconcile").unwrap().trim(), endpoint);
     assert_eq!(tools, endpoint);
 }
+
+/// The registry of cloud.local in the settings `serve_fresh` wrote.
+fn registry_of(s: &Stand) -> String {
+    let settings = std::fs::read_to_string(s.dir().join("settings.yaml")).unwrap();
+    let settings = sandcastle_core::config::Settings::from_yaml(&settings).unwrap();
+    settings.local().unwrap().registry.clone().unwrap()
+}
