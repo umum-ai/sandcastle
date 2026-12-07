@@ -173,11 +173,12 @@ one Store, or two tasks of one `serve`, never write the same reply at once.
 
 A POST is settled before another is made. The record notes when it began
 (`posting`, on the instance's clock) before it is sent. A comment id answered
-settles it as posted. GitHub's refusal (an error status, 4xx or 5xx)
-settles it as not posted: a later attempt posts again, at once. A lost
-answer (none within 10 s, or a holder dead during the POST) leaves it
-pending: every later attempt first lists the issue's (or PR's) comments and
-records the bot's comment ending with the reply's marker as the reply; while
+settles it as posted. GitHub's refusal (a client error status but 408, or
+503) settles it as not posted: a later attempt posts again, at once. A lost
+answer (none within 10 s, a holder dead during the POST, or a status that
+may come after the write: a timeout, 408 or 504, a gateway's 502, another
+5xx) leaves it pending: every later attempt first lists the issue's (or
+PR's) comments and records the bot's comment ending with the reply's marker as the reply; while
 none shows it, it posts again only once the grace, 2 minutes on the
 instance's clock, has passed since the POST began. So a comment never gets
 a second reply within the grace, and a reply GitHub made, or listed, late

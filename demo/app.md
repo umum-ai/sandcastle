@@ -276,7 +276,7 @@ rpc server/discover '{}' | jq -r .result.instructions   # use-sandcastle. … / 
 rpc skills/list '{}' | jq -r '.result.skills[].frontmatter.name'   # use-sandcastle / adopt-sandcastle
 for s in use-sandcastle adopt-sandcastle; do
   rpc skills/get '{"uri": "skill://'$s'/SKILL.md"}' | jq -c '.result.skill | {uri, name: .frontmatter.name, files: [.resources[].uri]}'
-  rpc resources/read '{"uri": "skill://'$s'/SKILL.md"}' "skill://$s/SKILL.md" | jq -r '.result.contents[0].text' > "/tmp/$s.md"
+  rpc resources/read '{"uri": "skill://'$s'/SKILL.md"}' "skill://$s/SKILL.md" | jq -j '.result.contents[0].text' > "/tmp/$s.md"
   diff -q "/tmp/$s.md" "skills/$s/SKILL.md" && grep '^##' "/tmp/$s.md"   # the repository's file, exactly; its sections
 done
 #   use-sandcastle: 1. Request a staging, 2. Wait, 3. Read the result block, 4. React to each status

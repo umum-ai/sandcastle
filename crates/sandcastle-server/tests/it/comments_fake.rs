@@ -10,7 +10,9 @@ use crate::common;
 
 use std::{path::PathBuf, sync::Arc};
 
-use axum::{body::Body, extract::Request, http::StatusCode, middleware::Next};
+use axum::{
+    body::Body, extract::Request, http::StatusCode, middleware::Next, response::IntoResponse,
+};
 use common::{Harness, KEY, WEBHOOK_SECRET, as_app, installation};
 use http_body_util::BodyExt;
 use sandcastle_core::{
@@ -34,6 +36,11 @@ struct Wired {
 }
 
 async fn wired() -> Wired {
+    wired_through(|fake| fake).await
+}
+
+/// [`wired`], the bot reaching the fake through `gateway`.
+async fn wired_through(gateway: impl FnOnce(axum::Router) -> axum::Router) -> Wired {
     let serve = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let github = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", github.local_addr().unwrap());
@@ -47,7 +54,7 @@ async fn wired() -> Wired {
         h.clock.clone(),
     );
     tokio::spawn({
-        let fake = fake.clone();
+        let fake = gateway(fake.clone());
         async move { axum::serve(github, fake).await.unwrap() }
     });
 
@@ -227,4 +234,67 @@ async fn a_merged_pr_of_the_fake_is_pinned_to_its_head() {
     assert_eq!(handle["seq"], 1);
     let hello = &ops.get("merged").unwrap().composition["hello"];
     assert_eq!((hello.requested.as_str(), &hello.sha), ("#6", &head));
+}
+
+/// A gateway's 504 to the bot's reply POST, the POST reaching GitHub only
+/// later: the reply stays pending, a pass within the grace posts nothing,
+/// and the comment, once it shows, is adopted by its marker.
+#[tokio::test]
+async fn a_post_answered_504_stays_pending_and_its_late_comment_is_adopted() {
+    type Held = Arc<std::sync::Mutex<Vec<Request>>>;
+    let held: Held = Arc::default();
+    let gateway = {
+        let held = held.clone();
+        move |fake: axum::Router| {
+            fake.layer(axum::middleware::from_fn(
+                move |request: Request, next: Next| {
+                    let held = held.clone();
+                    async move {
+                        if request.method() != "POST"
+                            || !request.uri().path().ends_with("/comments")
+                        {
+                            return next.run(request).await;
+                        }
+                        let (mut parts, body) = request.into_parts();
+                        // the route's matched path, which a new routing would see twice
+                        parts.extensions.clear();
+                        let body = body.collect().await.unwrap().to_bytes();
+                        held.lock()
+                            .unwrap()
+                            .push(Request::from_parts(parts, body.into()));
+                        StatusCode::GATEWAY_TIMEOUT.into_response()
+                    }
+                },
+            ))
+        }
+    };
+    let Wired {
+        h,
+        fake,
+        ops,
+        mut answers,
+    } = wired_through(gateway).await;
+    let command = post(&fake, "sandcastle list").await;
+    assert_eq!(answers.recv().await.unwrap(), StatusCode::ACCEPTED);
+    let (_, pending) = replies::read(&*h.store, &command).unwrap().unwrap();
+    assert_eq!((pending.comment, pending.posting.is_some()), (None, true));
+
+    h.advance(replies::POST_GRACE.as_secs() - 1);
+    assert_eq!(ops.publish().await, [] as [String; 0]);
+    assert_eq!(held.lock().unwrap().len(), 1, "no second POST in the grace");
+
+    let late = held.lock().unwrap().pop().unwrap();
+    let landed = fake.clone().oneshot(late).await.unwrap();
+    assert_eq!(landed.status(), StatusCode::CREATED);
+    assert_eq!(answers.recv().await.unwrap(), StatusCode::NO_CONTENT);
+    let [_, landed] = listed(&fake).await.try_into().unwrap();
+    let id = landed["id"].as_u64().unwrap();
+    assert_eq!(
+        ops.publish().await,
+        [format!("reply to comment {command}: comment {id}")]
+    );
+    h.advance(replies::POST_GRACE.as_secs());
+    assert_eq!(ops.publish().await, [] as [String; 0]);
+    assert!(held.lock().unwrap().is_empty(), "never posted again");
+    assert_eq!(listed(&fake).await.len(), 2);
 }

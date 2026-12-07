@@ -99,8 +99,9 @@ pub struct IssueComment {
     pub body: String,
 }
 
-/// A write GitHub answered with an error status (4xx, 5xx): it was not
-/// made, and may be asked again at once.
+/// A write GitHub answered with an error status that says it was not made
+/// (a client error, 503; never a timeout or a gateway's error, which may
+/// come after the write): it may be asked again at once.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Refused(pub String);

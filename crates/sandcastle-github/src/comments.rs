@@ -17,9 +17,9 @@ impl HttpGitHub {
     ///
     /// # Errors
     ///
-    /// When the request fails or GitHub refuses it ([`Refused`]: GitHub
-    /// answered an error status). The errors name the URL and the status,
-    /// never the token.
+    /// When the request fails or GitHub refuses it ([`Refused`] only for a
+    /// status that says nothing was made, [`definite`]). The errors name
+    /// the URL and the status, never the token.
     pub async fn comment(&self, repo: &str, number: u64, body: &str) -> anyhow::Result<u64> {
         let url = format!("{}/repos/{repo}/issues/{number}/comments", self.base);
         let response = self
@@ -27,8 +27,11 @@ impl HttpGitHub {
             .await
             .with_context(|| format!("POST {url}"))?;
         let status = response.status();
-        if !status.is_success() {
+        if definite(status) {
             return Err(Refused(format!("POST {url}: {status}")).into());
+        }
+        if !status.is_success() {
+            bail!("POST {url}: {status}, the comment may still be made");
         }
         let value: Value = serde_json::from_slice(&response.bytes().await?)?;
         value["id"].as_u64().context("a comment without id")
@@ -170,4 +173,12 @@ impl IssueComments for Bot {
     async fn edit(&self, repo: &str, id: u64, body: &str) -> anyhow::Result<()> {
         self.github.edit_comment(repo, id, body).await
     }
+}
+
+/// Whether an error `status` of a write says it was not made: a client error
+/// but a timeout (408), or 503. A timeout (408, 504), a gateway's error
+/// (502) or another server error may come after the write was made.
+fn definite(status: reqwest::StatusCode) -> bool {
+    use reqwest::StatusCode as S;
+    (status.is_client_error() && status != S::REQUEST_TIMEOUT) || status == S::SERVICE_UNAVAILABLE
 }
