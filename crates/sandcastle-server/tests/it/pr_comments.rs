@@ -30,19 +30,23 @@ fn harness() -> Harness {
 
 /// A comment `id` with `body` on pull request `number` of [`REPO`], as
 /// GitHub delivers it (`issue.pull_request` set).
-fn pr_event(id: u64, number: u64, body: &str) -> Value {
-    let mut event = comment_event(id, REPO, number, body);
+fn pr_event(id: u64, number: u64, body: &str, at: std::time::Duration) -> Value {
+    let mut event = comment_event(id, REPO, number, body, at);
     let url = format!("https://api.github.test/repos/{REPO}/pulls/{number}");
     event["issue"]["pull_request"] = json!({"url": url, "merged_at": null});
     event
 }
 
 async fn on_pr(h: &Harness, id: u64, number: u64, body: &str) -> u16 {
-    deliver_to(h.router.clone(), &pr_event(id, number, body)).await
+    deliver_to(h.router.clone(), &pr_event(id, number, body, h.now())).await
 }
 
 async fn on_issue(h: &Harness, id: u64, number: u64, body: &str) -> u16 {
-    deliver_to(h.router.clone(), &comment_event(id, REPO, number, body)).await
+    deliver_to(
+        h.router.clone(),
+        &comment_event(id, REPO, number, body, h.now()),
+    )
+    .await
 }
 
 /// The one comment of issue or PR `number` ending with the marker of

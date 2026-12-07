@@ -23,11 +23,11 @@ const REPO: &str = "demo/hello";
 
 /// A comment `id` by `login` on issue #1 of [`REPO`]: the delivery's status.
 async fn comment(h: &Harness, login: &str, id: u64, body: &str) -> u16 {
-    deliver_to(h.router.clone(), &event(login, id, body)).await
+    deliver_to(h.router.clone(), &event(login, id, body, h.now())).await
 }
 
-fn event(login: &str, id: u64, body: &str) -> Value {
-    let mut event = comment_event(id, REPO, 1, body);
+fn event(login: &str, id: u64, body: &str, at: std::time::Duration) -> Value {
+    let mut event = comment_event(id, REPO, 1, body, at);
     let user = json!({"login": login, "id": 7, "type": "User"});
     (event["comment"]["user"], event["sender"]) = (user.clone(), user);
     event
@@ -196,7 +196,7 @@ async fn a_redelivered_comment_replays_its_first_answer_after_the_config_changed
         .replace("stagings: 3", "stagings: 2");
     let id = config_id(text.as_bytes());
     let line = format!("sandcastle approve-config {id}");
-    let first = event(APPROVER, 501, &line);
+    let first = event(APPROVER, 501, &line, h.now());
     assert_eq!(deliver_to(h.router.clone(), &first).await, 202);
     let refused = reply(&h, 501);
     assert!(

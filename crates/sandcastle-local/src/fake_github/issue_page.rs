@@ -69,13 +69,14 @@ pub(super) async fn issue_page(
         format!("<p id=\"pull\">head {}{gone}, {state}</p>", escape(p.head))
     });
     let body = format!(
-        "{switch}<p>{ISSUE_REPO}#{number}</p>{head}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><button>Comment</button></form>"
+        "{switch}<p>{ISSUE_REPO}#{number}</p>{head}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><label>Created at <input name=\"created_at\" placeholder=\"now, or 2026-12-07T10:00:00Z\"></label><br><button>Comment</button></form>"
     );
     page(StatusCode::OK, &escape(title), &body)
 }
 
-/// The page's form: a comment as the chosen demo account, then back to the
-/// page.
+/// The page's form: a comment as the chosen demo account, created now or
+/// at the `created_at` given (RFC 3339 UTC, to the second; a stand control
+/// GitHub has not), then back to the page.
 pub(super) async fn issue_post(
     State(comments): State<Arc<Comments>>,
     headers: header::HeaderMap,
@@ -95,6 +96,18 @@ pub(super) async fn issue_post(
             "<p>A demo account and a body are needed.</p>",
         );
     };
+    let created_at = params.get("created_at").filter(|at| !at.trim().is_empty());
+    let created_at = match created_at.map(|at| sandcastle_core::watermark::second(at.trim())) {
+        None => None,
+        Some(Some(second)) => Some(second),
+        Some(None) => {
+            return page(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Bad created_at",
+                "<p>created_at is an RFC 3339 UTC time, as 2026-12-07T10:00:00Z.</p>",
+            );
+        }
+    };
     if too_long(body) {
         return page(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -102,7 +115,7 @@ pub(super) async fn issue_post(
             &format!("<p>A comment is at most {MAX_COMMENT_CHARS} characters.</p>"),
         );
     }
-    comments.create(&base(&headers), number, login, body);
+    comments.create(&base(&headers), number, login, body, created_at);
     (
         StatusCode::SEE_OTHER,
         [(header::LOCATION, page_path(number))],

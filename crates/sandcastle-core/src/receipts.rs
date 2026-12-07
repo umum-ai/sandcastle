@@ -20,6 +20,10 @@ pub fn receipt_key(id: &str) -> String {
     format!("{RECEIPTS}{id}")
 }
 
+/// The code a stale command is answered with, its receipt
+/// [`State::Superseded`].
+pub const SUPERSEDED: &str = "superseded";
+
 /// What a request id names: the operation, the staging and the overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Command {
@@ -52,7 +56,8 @@ pub enum State {
     Received,
     Admitted,
     Rejected,
-    /// Not written yet (PRD §7.4).
+    /// Stale (PRD §7.4): issued before the journal's watermark
+    /// ([`crate::watermark`]), answered [`SUPERSEDED`]; nothing admitted.
     Superseded,
     /// Not written yet.
     Done,
@@ -80,7 +85,8 @@ pub struct Receipt {
     /// `mcp`, `api` (REST), `cli` (REST marked by the CLI) or `comment`.
     pub surface: String,
     pub command: Command,
-    /// RFC3339 UTC, from the injected clock.
+    /// RFC3339 UTC: a comment's `created_at`, else the injected clock's
+    /// time when the receipt was written.
     pub issued_at: String,
     pub state: State,
     /// Set with `admitted` or `rejected`.

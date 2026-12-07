@@ -32,7 +32,13 @@ async fn each_untrusted_component_links_its_commit_against_its_default_branch_ev
     tree.insert("stack/svc.tf".into(), (call.into(), false));
     h.github.set_commit("demo/infra", "main", &infra, tree);
 
-    let event = comment_event(4001, "demo/hello", 1, "sandcastle create cmp web=change");
+    let event = comment_event(
+        4001,
+        "demo/hello",
+        1,
+        "sandcastle create cmp web=change",
+        h.now(),
+    );
     assert_eq!(deliver_to(h.router.clone(), &event).await, 202);
     assert_eq!(h.run("cmp", 1).await.status, Status::AwaitingApproval);
     let stack = "http://127.0.0.1:1/demo/infra/compare/main...".to_owned() + &infra;

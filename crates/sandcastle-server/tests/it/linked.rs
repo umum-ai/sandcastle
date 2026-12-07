@@ -58,7 +58,7 @@ fn reply(h: &Harness, number: u64, id: u64) -> IssueComment {
 /// A create by comment `id` on issue or PR `number` (`pull`: the delivery
 /// marks it a pull request's): the composition of the staging it admitted.
 async fn by_comment(h: &Harness, id: u64, number: u64, pull: bool, body: &str) -> Value {
-    let mut event = comment_event(id, REPO, number, body);
+    let mut event = comment_event(id, REPO, number, body, h.now());
     if pull {
         let url = format!("https://api.github.test/repos/{REPO}/pulls/{number}");
         event["issue"]["pull_request"] = json!({"url": url, "merged_at": null});

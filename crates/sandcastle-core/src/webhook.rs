@@ -72,6 +72,9 @@ pub struct Comment {
     pub id: u64,
     pub body: String,
     pub user: Account,
+    /// When GitHub created it, RFC 3339 UTC to the second: the command's
+    /// `issued_at`.
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]

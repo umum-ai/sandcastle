@@ -10,7 +10,9 @@
 //! `sandcastle`, whose author is in `allow` (or, for `approve`,
 //! `approve-config` and `unlock`, an approver) and may write to the issue's
 //! repository (GitHub's collaborator permission `admin` or `write`). Any
-//! other is ignored (204), nothing recorded. A permission that cannot be
+//! other is ignored (204), nothing recorded, as is one whose `created_at`
+//! is no RFC 3339 UTC time: that time is the command's `issued_at`, which
+//! its receipt keeps and the journal's watermark orders (PRD §7.4). A permission that cannot be
 //! read is answered 502 `github_unavailable`, nothing recorded. On a pull
 //! request, the PR is read next: a fork's answers every command `fork_pr`
 //! and admits nothing; one that cannot be read is answered 502 as a
@@ -34,7 +36,8 @@ use sandcastle_core::{
     ops::{OpError, Ops},
     receipts::Command,
     replies::{Privileged, Reply, shown, yaml},
-    staging::{Op, rfc3339, valid_name},
+    staging::{Op, valid_name},
+    watermark,
     webhook::{EVENT_HEADER, ISSUE_COMMENT, IssueComment, SIGNATURE_HEADER, verifies},
 };
 
@@ -107,6 +110,7 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
         || event.sender.login != *author
         || comment.user.kind == "Bot"
         || first != Some("sandcastle")
+        || watermark::second(&comment.created_at).is_none()
         || !(ops.allowed(author) || approvers && ops.approver(author));
     let repo = &event.repository.full_name;
     if ignored || !ops.writes(repo, author).await? {
@@ -140,7 +144,7 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
         surface: COMMENT_SURFACE.into(),
         basis,
         command: line.into(),
-        issued_at: rfc3339(ops.clock.now()),
+        issued_at: comment.created_at.clone(),
         body,
         comment: None,
         ended: staging.is_none() && run.is_none(),

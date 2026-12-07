@@ -16,7 +16,7 @@ async fn a_numeric_request_id_and_a_comment_of_that_id_keep_their_own_comments()
     // a comment whose id is that number: its first post is declined
     h.comments.permit(REPO, AGENT, "write");
     *h.comments.refuse.lock().unwrap() = true;
-    let event = comment_event(4242, REPO, 1, "sandcastle create hello-1 web=main");
+    let event = comment_event(4242, REPO, 1, "sandcastle create hello-1 web=main", h.now());
     assert_eq!(deliver_to(h.router.clone(), &event).await, 202);
     *h.comments.refuse.lock().unwrap() = false;
     h.ops.publish().await;
@@ -51,7 +51,7 @@ async fn a_comment_of_that_id_on_the_same_command_leaves_the_rest_comment_its_se
     // answer, seq 1; its first post is declined
     h.comments.permit(REPO, AGENT, "write");
     *h.comments.refuse.lock().unwrap() = true;
-    let event = comment_event(4242, REPO, 1, "sandcastle create");
+    let event = comment_event(4242, REPO, 1, "sandcastle create", h.now());
     assert_eq!(deliver_to(h.router.clone(), &event).await, 202);
     *h.comments.refuse.lock().unwrap() = false;
     assert_eq!(h.run("hello-1", 1).await.status, Status::Ready);
@@ -89,7 +89,7 @@ async fn a_comment_on_the_pr_with_the_same_command_follows_the_same_seq() {
     // the delivery says the basis is a pull request; the REST command did
     // not: the same command still, under the same receipt
     h.comments.permit(REPO, AGENT, "write");
-    let mut event = comment_event(4242, REPO, 3, "sandcastle create");
+    let mut event = comment_event(4242, REPO, 3, "sandcastle create", h.now());
     event["issue"]["pull_request"] = json!({"url": "http://github.test/repos/demo/hello/pulls/3"});
     assert_eq!(deliver_to(h.router.clone(), &event).await, 202);
     assert_eq!(h.run("hello-3", 1).await.status, Status::Ready);
@@ -125,7 +125,7 @@ async fn a_comment_of_the_same_command_after_its_seqs_end_was_released_shows_tha
     assert_eq!((status, &handle["seq"]), (200, &json!(2)));
 
     h.comments.permit(REPO, AGENT, "write");
-    let event = comment_event(4242, REPO, 1, "sandcastle create");
+    let event = comment_event(4242, REPO, 1, "sandcastle create", h.now());
     assert_eq!(deliver_to(h.router.clone(), &event).await, 202);
     h.ops.publish().await;
 
@@ -158,7 +158,7 @@ async fn a_sibling_refused_after_the_rest_comment_took_the_end_leaves_nothing_ke
     let (reached, release) = h.faults.hold("after-reply-record");
     let delivery = tokio::spawn({
         let router = h.router.clone();
-        let event = comment_event(4242, REPO, 1, "sandcastle create hello-1 web=main");
+        let event = comment_event(4242, REPO, 1, "sandcastle create hello-1 web=main", h.now());
         async move { deliver_to(router, &event).await }
     });
     reached.await.unwrap();

@@ -44,4 +44,5 @@ mod surface;
 mod surface_basis;
 mod sweep;
 mod trust;
+mod watermark;
 mod webhook;

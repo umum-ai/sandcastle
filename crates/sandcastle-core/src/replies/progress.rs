@@ -11,7 +11,8 @@ use super::{Progress, Reply, publish::sibling_end, shown, yaml};
 impl Ops {
     /// Where the seq of the `create` or `destroy` `command` of `reply`
     /// stands. A command without a receipt, or with one still `received`,
-    /// is admitted first ([`Ops::command`]), as its comment's: a refusal is
+    /// is admitted first ([`Ops::command`]), as its comment's, at the
+    /// record's `issued_at` (a recovery stamps no time of its own): a refusal is
     /// its reply's end, as is a receipt of that id for another command
     /// (`request_id_reused`). Then its seq's block: the one its admission
     /// wrote, when admitted now; the end its destroy of a destroyed staging
@@ -48,7 +49,11 @@ impl Ops {
                     request_id: Some(id),
                     basis: Some(&reply.basis),
                 };
-                match self.command(&sender, command.clone(), false).await {
+                let issued_at = reply.issued_at.clone();
+                match self
+                    .command(&sender, command.clone(), issued_at, false)
+                    .await
+                {
                     Ok((_, answer, admitted)) => {
                         if let Answer::Handle {
                             name,

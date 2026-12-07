@@ -30,7 +30,11 @@ const OPERATOR: &str = "operator@laptop";
 
 /// Delivers comment `id` with `body` on issue `number` of [`REPO`].
 async fn comment(h: &Harness, id: u64, number: u64, body: &str) -> u16 {
-    deliver_to(h.router.clone(), &comment_event(id, REPO, number, body)).await
+    deliver_to(
+        h.router.clone(),
+        &comment_event(id, REPO, number, body, h.now()),
+    )
+    .await
 }
 
 /// The one comment of issue `number` ending with the marker of comment
@@ -425,9 +429,10 @@ async fn the_first_reply_is_its_admissions_though_another_pass_ran_the_seq_meanw
     let release = h.store.hold(|key, value| {
         key == "receipts/3202" && String::from_utf8_lossy(value).contains("admitted")
     });
+    let event = comment_event(3202, REPO, 1, "sandcastle create", h.now());
     let delivery = tokio::spawn({
         let router = h.router.clone();
-        async move { deliver_to(router, &comment_event(3202, REPO, 1, "sandcastle create")).await }
+        async move { deliver_to(router, &event).await }
     });
     h.store.entered.notified().await;
     h.ops.reconcile("serve").await;
@@ -450,9 +455,10 @@ async fn the_first_reply_shows_its_seq_converging_and_the_pass_shows_the_wait() 
     let h = Harness::new();
     h.change_stack("infra-new");
     let (reached, release) = h.faults.hold("after-launch");
+    let event = comment_event(3201, REPO, 1, "sandcastle create", h.now());
     let delivery = tokio::spawn({
         let router = h.router.clone();
-        async move { deliver_to(router, &comment_event(3201, REPO, 1, "sandcastle create")).await }
+        async move { deliver_to(router, &event).await }
     });
     reached.await.unwrap();
     assert_eq!(h.run("hello-1", 1).await.status, Status::AwaitingApproval);

@@ -1,7 +1,10 @@
 //! The requests a test sends the router: MCP calls, webhook deliveries.
 
+use std::time::Duration;
+
 use axum::{Router, body::Body, http::Request};
 use http_body_util::BodyExt;
+use sandcastle_core::staging::rfc3339;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -76,13 +79,16 @@ pub fn mcp(token: Option<&str>, method: &str, params: Value) -> Request<Body> {
 }
 
 /// An `issue_comment` `created` of comment `id` by demo-agent with `body` on
-/// issue `number` of `repo`, in GitHub's shape.
-pub fn comment_event(id: u64, repo: &str, number: u64, body: &str) -> Value {
+/// issue `number` of `repo`, created `at` (since the epoch), in GitHub's
+/// shape.
+pub fn comment_event(id: u64, repo: &str, number: u64, body: &str, at: Duration) -> Value {
     let user = json!({"login": "demo-agent", "id": 1, "type": "User"});
+    // GitHub's `created_at`, to the second
+    let created_at = rfc3339(Duration::from_secs(at.as_secs()));
     json!({
         "action": "created",
         "issue": {"number": number, "title": "An issue", "state": "open", "user": user},
-        "comment": {"id": id, "body": body, "user": user},
+        "comment": {"id": id, "body": body, "user": user, "created_at": created_at},
         "repository": {"full_name": repo, "name": repo.split('/').nth(1)},
         "sender": user,
         "installation": {"id": 1},

@@ -2,7 +2,7 @@
 //! `isError: true` and the text `<code>: <message>`. Links to full outputs
 //! are recorded as paths and answered under the server's base URL. Codes: `invalid_name`,
 //! `unknown_service`, `unresolved_ref`, `fork_pr`, `invalid_basis`, `unknown_basis`,
-//! `bound_elsewhere`, `staging_limit`, `not_found`,
+//! `bound_elsewhere`, `staging_limit`, `superseded`, `not_found`,
 //! `invalid_request_id`, `request_id_reused`, `invalid_timeout`, `github`,
 //! `internal`.
 

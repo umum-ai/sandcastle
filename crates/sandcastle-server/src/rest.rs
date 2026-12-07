@@ -73,7 +73,8 @@ pub fn status(code: &str) -> StatusCode {
         | "bound_elsewhere"
         | "not_waiting_on_lock"
         | "wrong_lock"
-        | "stale_lock" => StatusCode::CONFLICT,
+        | "stale_lock"
+        | "superseded" => StatusCode::CONFLICT,
         "unresolved_ref" | "fork_pr" | "request_id_reused" | "config_problems"
         | "unknown_basis" => StatusCode::UNPROCESSABLE_ENTITY,
         "github" => StatusCode::BAD_GATEWAY,

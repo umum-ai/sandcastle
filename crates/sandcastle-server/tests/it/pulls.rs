@@ -79,7 +79,7 @@ async fn rest(
 
 /// Delivers comment `id` with `body` on issue `number` of `demo/hello`.
 async fn comment(h: &Harness, id: u64, number: u64, body: &str) {
-    let event = comment_event(id, HELLO, number, body);
+    let event = comment_event(id, HELLO, number, body, h.now());
     assert_eq!(deliver_to(h.router.clone(), &event).await, 202, "{body}");
 }
 
@@ -392,6 +392,7 @@ async fn a_fork_pr_and_a_number_of_no_pr_are_refused_on_each_surface_changing_no
                 HELLO,
                 2,
                 &format!("sandcastle create {name} hello={pr}"),
+                h.now(),
             );
             assert_eq!(deliver_to(h.router.clone(), &again).await, 204);
             assert_eq!(reply(&h, 2, id).body, answer);

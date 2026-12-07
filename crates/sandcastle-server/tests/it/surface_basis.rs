@@ -236,7 +236,7 @@ async fn an_issue_basis_over_mcp_takes_default_branches_and_comments_on_the_issu
     // `list` by comment shows each live staging's basis, or null
     h.comments.permit(REPO, AGENT, "write");
     h.create("plain", json!({})).await.unwrap();
-    let event = comment_event(9001, REPO, 1, "sandcastle list");
+    let event = comment_event(9001, REPO, 1, "sandcastle list", h.now());
     assert_eq!(deliver_to(h.router.clone(), &event).await, 202);
     let reply = h.comments.on(REPO, 1);
     let reply = reply.iter().find(|c| c.body.ends_with(&marker("9001")));

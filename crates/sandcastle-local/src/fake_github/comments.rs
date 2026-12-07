@@ -91,8 +91,20 @@ impl Comments {
         sandcastle_core::staging::rfc3339(std::time::Duration::from_secs(since.as_secs()))
     }
 
-    pub(super) fn create(&self, base: &str, number: u64, login: &str, body: &str) -> Comment {
-        let at = self.now();
+    /// Creates a comment, at the clock's time or (the issue page's form)
+    /// at `created_at`, a second since the epoch.
+    pub(super) fn create(
+        &self,
+        base: &str,
+        number: u64,
+        login: &str,
+        body: &str,
+        created_at: Option<u64>,
+    ) -> Comment {
+        let at = created_at.map_or_else(
+            || self.now(),
+            |s| sandcastle_core::staging::rfc3339(std::time::Duration::from_secs(s)),
+        );
         let comment = Comment {
             id: self
                 .next_id
@@ -182,7 +194,7 @@ pub(super) async fn create_comment(
         Err(refusal) => return refusal,
     };
     let base = base(&headers);
-    let comment = comments.create(&base, number, &login, &body);
+    let comment = comments.create(&base, number, &login, &body, None);
     (StatusCode::CREATED, Json(comment_json(&base, &comment))).into_response()
 }
 

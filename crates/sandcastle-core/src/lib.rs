@@ -25,4 +25,5 @@ pub mod staging;
 pub mod store;
 pub mod sweep;
 pub mod trust;
+pub mod watermark;
 pub mod webhook;

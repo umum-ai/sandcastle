@@ -65,7 +65,8 @@ pub struct Reply {
     /// The comment's command line, or the command given, as the reply
     /// quotes it.
     pub command: String,
-    /// RFC3339 UTC, from the injected clock.
+    /// RFC3339 UTC: the comment's `created_at`, else the injected clock's
+    /// time when the record was written; its receipt's too.
     pub issued_at: String,
     /// The body the reply comment is to show, without its [`marker`].
     pub body: String,

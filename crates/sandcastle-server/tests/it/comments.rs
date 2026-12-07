@@ -88,7 +88,7 @@ async fn status_and_list_get_one_reply_each_with_what_get_and_list_answer() {
     h.ready("other", json!({})).await;
 
     assert_eq!(
-        deliver(&h, &event(101, REPO, 1, "sandcastle list")).await,
+        deliver(&h, &event(101, REPO, 1, "sandcastle list", h.now())).await,
         202
     );
     let list = one_reply(&h, 1, 101);
@@ -108,7 +108,7 @@ async fn status_and_list_get_one_reply_each_with_what_get_and_list_answer() {
         (102, "sandcastle status hello-1"),
         (103, "  sandcastle status\nthanks"),
     ] {
-        assert_eq!(deliver(&h, &event(id, REPO, 1, body)).await, 202);
+        assert_eq!(deliver(&h, &event(id, REPO, 1, body, h.now())).await, 202);
         let all = h.comments.on(REPO, 1);
         let reply = all.last().unwrap();
         assert!(reply.body.ends_with(&marker(&id.to_string())));
@@ -118,7 +118,7 @@ async fn status_and_list_get_one_reply_each_with_what_get_and_list_answer() {
 
     // an issue whose staging does not exist
     assert_eq!(
-        deliver(&h, &event(104, REPO, 2, "sandcastle status")).await,
+        deliver(&h, &event(104, REPO, 2, "sandcastle status", h.now())).await,
         202
     );
     let none = one_reply(&h, 2, 104);
@@ -126,7 +126,7 @@ async fn status_and_list_get_one_reply_each_with_what_get_and_list_answer() {
 
     // a repository whose name gives no valid staging name
     h.comments.permit("demo/My_Repo", "demo-agent", "write");
-    let event = event(105, "demo/My_Repo", 7, "sandcastle status");
+    let event = event(105, "demo/My_Repo", 7, "sandcastle status", h.now());
     assert_eq!(deliver(&h, &event).await, 202);
     let [asks] = h.comments.on("demo/My_Repo", 7).try_into().unwrap();
     assert!(
@@ -209,7 +209,11 @@ async fn a_malformed_command_gets_its_reason_and_admits_nothing() {
             "`feature` is not `svc=ref`",
         ),
     ] {
-        assert_eq!(deliver(&h, &event(id, REPO, 1, body)).await, 202, "{body}");
+        assert_eq!(
+            deliver(&h, &event(id, REPO, 1, body, h.now())).await,
+            202,
+            "{body}"
+        );
         let all = h.comments.on(REPO, 1);
         assert_eq!(all.len() as u64, id - 200, "{body}");
         let reply = all.last().unwrap();
@@ -222,7 +226,7 @@ async fn a_malformed_command_gets_its_reason_and_admits_nothing() {
 #[tokio::test]
 async fn the_command_is_recorded_under_the_comments_id_and_a_redelivery_gets_no_second_reply() {
     let h = Harness::new();
-    let list = event(301, REPO, 1, "sandcastle list");
+    let list = event(301, REPO, 1, "sandcastle list", h.now());
     assert_eq!(deliver(&h, &list).await, 202);
     let reply = one_reply(&h, 1, 301);
     let (_, record) = replies::read(&*h.store, "301").unwrap().unwrap();
@@ -248,9 +252,9 @@ async fn no_command_of_an_allowed_writer_on_an_issue_or_a_pr_gets_a_reply_or_rec
     h.comments.permit(REPO, "outsider", "write");
     h.github.set_pull(REPO, 3, &common::sha("hello-pr"), false);
     let before = h.store.dump();
-    let issue = event(401, REPO, 1, "sandcastle list");
+    let issue = event(401, REPO, 1, "sandcastle list", h.now());
     // the same comment on a pull request, as GitHub marks it
-    let mut pull = event(402, REPO, 3, "sandcastle list");
+    let mut pull = event(402, REPO, 3, "sandcastle list", h.now());
     pull["issue"]["pull_request"] = json!({"url": "http://github.test/repos/demo/hello/pulls/3"});
     for good in [&issue, &pull] {
         ignored(&h, good).await;
@@ -394,7 +398,7 @@ async fn a_refused_reply_is_written_by_the_pass_once_writes_come_back() {
     h.clock.until_sleeping(1).await;
     *h.comments.refuse.lock().unwrap() = true;
     assert_eq!(
-        deliver(&h, &event(601, REPO, 1, "sandcastle list")).await,
+        deliver(&h, &event(601, REPO, 1, "sandcastle list", h.now())).await,
         202
     );
     assert_eq!(
@@ -420,7 +424,7 @@ async fn a_second_serve_writes_at_its_start_the_reply_the_first_left_owed() {
     let mut h = Harness::new();
     *h.comments.refuse.lock().unwrap() = true;
     assert_eq!(
-        deliver(&h, &event(701, REPO, 1, "sandcastle list")).await,
+        deliver(&h, &event(701, REPO, 1, "sandcastle list", h.now())).await,
         202
     );
     assert_eq!(
@@ -440,7 +444,7 @@ async fn a_pass_while_the_first_write_is_held_leaves_exactly_one_reply() {
     let h = Harness::new();
     let release = h.comments.hold();
     let router = h.router.clone();
-    let body = serde_json::to_vec(&event(801, REPO, 1, "sandcastle list")).unwrap();
+    let body = serde_json::to_vec(&event(801, REPO, 1, "sandcastle list", h.now())).unwrap();
     let signed = signature(WEBHOOK_SECRET.as_bytes(), &body);
     let delivery = tokio::spawn(async move {
         let request = Request::post(WEBHOOK_PATH)
@@ -466,7 +470,7 @@ async fn a_pass_while_the_first_write_is_held_leaves_exactly_one_reply() {
 async fn a_reply_posted_without_its_record_is_found_by_the_pass_not_posted_again() {
     let h = Harness::new();
     assert_eq!(
-        deliver(&h, &event(901, REPO, 1, "sandcastle list")).await,
+        deliver(&h, &event(901, REPO, 1, "sandcastle list", h.now())).await,
         202
     );
     let reply = one_reply(&h, 1, 901);

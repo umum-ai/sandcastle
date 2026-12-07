@@ -57,6 +57,38 @@ async fn a_comments_times_are_read_from_the_fakes_clock() {
     );
 }
 
+/// The issue page's form takes a chosen `created_at` (the stand's control
+/// for a comment of an earlier second): the comment and its delivery carry
+/// it, ids still in the order created; a malformed one is refused, nothing
+/// stored.
+#[tokio::test]
+async fn the_page_posts_a_comment_at_a_chosen_created_at() {
+    let router = installed();
+    let page = String::from_utf8(get_from(router.clone(), "/demo/hello/issues/1").await.1);
+    assert!(page.unwrap().contains("name=\"created_at\""));
+    for at in ["2026-12-07T10:00:00Z", "2026-12-07T10:00:00.7Z"] {
+        let form = format!("login=demo-agent&body=sandcastle+create&created_at={at}");
+        let posted = call(&router, post("/demo/hello/issues/1"), &form).await;
+        assert_eq!(posted.0, StatusCode::SEE_OTHER);
+    }
+    let all = listed(&router, "").await;
+    let [first, second] = all.as_slice() else {
+        panic!("{all:#?}")
+    };
+    assert!(first["id"].as_u64() < second["id"].as_u64());
+    for c in [first, second] {
+        assert_eq!(c["created_at"], "2026-12-07T10:00:00Z");
+        let path = format!("/_stand/deliveries/{}", c["id"]);
+        let (_, delivered) = get_from(router.clone(), &path).await;
+        let delivered: serde_json::Value = serde_json::from_slice(&delivered).unwrap();
+        assert_eq!(delivered["comment"]["created_at"], "2026-12-07T10:00:00Z");
+    }
+    let form = "login=demo-agent&body=b&created_at=2026-12-07+10%3A00";
+    let refused = call(&router, post("/demo/hello/issues/1"), form).await;
+    assert_eq!(refused.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(listed(&router, "").await.len(), 2);
+}
+
 fn api(method: &str, path: &str, token: &str) -> axum::http::request::Builder {
     axum::http::Request::builder()
         .method(method)

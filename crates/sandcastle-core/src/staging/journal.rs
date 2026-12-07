@@ -95,6 +95,10 @@ pub struct Journal {
     /// (stack, `repos`, services) from it; `env` and `iac` come from the
     /// config current when the execution starts, kept across its handoffs.
     pub config: crate::control::Current,
+    /// When the newest command admitted for the name was issued, kept
+    /// across its incarnations: a command issued before it is stale
+    /// ([`crate::watermark`]).
+    pub watermark: crate::watermark::Watermark,
 }
 
 /// A record of a lock on a staging's state, as the journal keeps it.

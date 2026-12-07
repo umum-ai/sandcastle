@@ -222,6 +222,7 @@ pub(super) fn fresh_journal(
         ready: 0,
         untrusted: Vec::new(),
         config: approved.clone(),
+        watermark: crate::watermark::Watermark::default(),
     }
 }
 

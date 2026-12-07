@@ -33,8 +33,10 @@ impl Ops {
             request_id: Some(&id),
             ..*sender
         };
+        // one time for the comment's record and the receipt
+        let issued_at = rfc3339(self.clock.now());
         let Some(basis) = command.basis.as_ref().map(ToString::to_string) else {
-            let (id, answer, _) = self.command(&sender, command, true).await?;
+            let (id, answer, _) = self.command(&sender, command, issued_at, true).await?;
             return Ok((id, answer));
         };
         let text = quoted(&sender, &command);
@@ -45,7 +47,7 @@ impl Ops {
             basis,
             body: format!("> {}\n\nAdmitting the command…", shown(&text)),
             command: text,
-            issued_at: rfc3339(self.clock.now()),
+            issued_at: issued_at.clone(),
             comment: None,
             staging: Some(command.clone()),
             ended: false,
@@ -55,7 +57,7 @@ impl Ops {
         let key = reply.key();
         let _mark = self.replying.mark(&key).await;
         let recorded = put(&*self.store, &reply, 0)?.is_some();
-        let (id, answer, _) = self.command(&sender, command, true).await?;
+        let (id, answer, _) = self.command(&sender, command, issued_at, true).await?;
         if recorded
             && self.comments.is_some()
             && let Err(e) = self.advance(&key, false).await

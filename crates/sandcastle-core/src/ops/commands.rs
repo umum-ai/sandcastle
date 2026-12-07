@@ -5,9 +5,13 @@ use std::collections::BTreeMap;
 
 use crate::{
     basis::Basis,
-    receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
+    receipts::{
+        self, Answer, Command, RECEIPTS, Receipt, SUPERSEDED, State, new_request_id,
+        valid_request_id,
+    },
     replies::COMMENT,
-    staging::{DestroyHandle, Handle, Journal, Op, ResultBlock, Status, rfc3339, valid_name},
+    staging::{DestroyHandle, Handle, Journal, Op, ResultBlock, Status, valid_name},
+    watermark::{self, Watermark},
 };
 
 use super::{OpError, Ops, Sender, errors::err, guards::Mark, read};
@@ -93,10 +97,12 @@ impl Ops {
     /// `launch`, a staging left converging gets no execution here: the
     /// caller ensures it ([`Ops::ensure`]) once it has done what must come
     /// first (a reply's body taken while its seq is still converging).
+    /// `issued_at` is the command's time ([`Receipt::issued_at`]).
     pub(crate) async fn command(
         &self,
         sender: &Sender<'_>,
         command: Command,
+        issued_at: String,
         launch: bool,
     ) -> Result<(String, Answer, Option<ResultBlock>), OpError> {
         self.config()?;
@@ -105,7 +111,7 @@ impl Ops {
             actor: sender.actor.into(),
             surface: sender.surface.into(),
             command,
-            issued_at: rfc3339(self.clock.now()),
+            issued_at,
             state: State::Received,
             answer: None,
             admitter: self.me.clone(),
@@ -133,7 +139,8 @@ impl Ops {
     /// whose seq the journal names was admitted before its own update
     /// landed: it is marked admitted at that seq without a resolve.
     /// Otherwise its command is admitted as the newest of its name; a
-    /// refusal is stored as `rejected`. An internal error stores nothing: the
+    /// refusal is stored as `rejected`, a stale command's (`superseded`) as
+    /// `superseded`. An internal error stores nothing: the
     /// receipt stays `received` for the next pass. When another process
     /// (`sandcastle reconcile` beside `serve`) stored its answer first, that
     /// answer stands. Another process's receipt is settled only once that
@@ -187,17 +194,15 @@ impl Ops {
                     None,
                 )
             }
-            None => match self
-                .admit_command(id, &receipt.surface, &receipt.actor, &receipt.command)
-                .await
-            {
+            None => match self.admit_command(id, &receipt).await {
                 Ok(admitted) => admitted,
                 Err(e) if e.code == "internal" => return Err(e),
                 Err(OpError { code, message }) => (Answer::Refusal { code, message }, None),
             },
         };
-        receipt.state = match answer {
+        receipt.state = match &answer {
             Answer::Handle { .. } => State::Admitted,
+            Answer::Refusal { code, .. } if code == SUPERSEDED => State::Superseded,
             Answer::Refusal { .. } => State::Rejected,
         };
         receipt.answer = Some(answer.clone());
@@ -221,26 +226,32 @@ impl Ops {
         Ok((answer, None, first))
     }
 
-    /// Admits the command of receipt `id`, sent by `actor` over `surface`:
-    /// its answer and, when it admitted a seq now, the block its admission
-    /// wrote. A basis given over MCP, REST or the CLI is read from GitHub
+    /// Admits the command of `receipt` (request id `id`): its answer and,
+    /// when it admitted a seq now, the block its admission wrote. A basis
+    /// given over MCP, REST or the CLI is read from GitHub
     /// ([`Ops::basis_head`]); a comment's delivery said what it is.
     async fn admit_command(
         &self,
         id: &str,
-        surface: &str,
-        actor: &str,
-        command: &Command,
+        receipt: &Receipt,
     ) -> Result<(Answer, Option<ResultBlock>), OpError> {
+        let (actor, command) = (receipt.actor.as_str(), &receipt.command);
         let name = command.name.clone();
         let basis = command.basis.as_ref();
-        let pull = (surface == COMMENT).then_some(command.pull);
+        let comment = receipt.surface == COMMENT;
+        let pull = comment.then_some(command.pull);
+        let issued = Watermark {
+            second: watermark::second(&receipt.issued_at).ok_or_else(|| {
+                err(
+                    "internal",
+                    format!("receipt {id}: issued_at {:?} is no time", receipt.issued_at),
+                )
+            })?,
+            comment: comment.then(|| id.parse().ok()).flatten(),
+        };
         match command.op {
             Op::Up => {
-                let overrides = &command.overrides;
-                let (seq, block) = self
-                    .admit_up(id, actor, &name, overrides, basis, pull)
-                    .await?;
+                let (seq, block) = self.admit_up(id, receipt, pull, &issued).await?;
                 let status = Status::Converging;
                 Ok((Answer::Handle { name, seq, status }, block))
             }
@@ -250,7 +261,7 @@ impl Ops {
                     self.basis_head(given, None).await?;
                 }
                 let basis = basis.map(Basis::to_string);
-                self.admit_down(id, actor, &name, basis.as_deref())
+                self.admit_down(id, actor, &name, basis.as_deref(), &issued)
             }
         }
     }
@@ -263,6 +274,23 @@ impl Ops {
         } else {
             Ok(())
         }
+    }
+
+    /// Refuses `issued`, a command older than the journal's watermark
+    /// ([`Watermark::stale`]): it ends superseded, naming the newest seq,
+    /// and nothing is admitted (PRD §7.4).
+    pub(super) fn newest(journal: &Journal, issued: &Watermark) -> Result<(), OpError> {
+        if !journal.watermark.stale(issued) {
+            return Ok(());
+        }
+        let (name, seq) = (&journal.result.name, journal.result.seq);
+        Err(err(
+            SUPERSEDED,
+            format!(
+                "this command, issued at {issued}, is older than the newest command admitted for staging {name}, issued at {}: seq {seq} supersedes it, and nothing was admitted",
+                journal.watermark
+            ),
+        ))
     }
 
     /// Refuses a command from `basis` (by comment, or given over MCP, REST

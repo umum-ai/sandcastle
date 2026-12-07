@@ -94,7 +94,7 @@ async fn the_commands_print_what_rest_answers_as_yaml() {
 async fn status_and_wait_show_the_basis_of_a_staging_created_by_comment_and_null_without_one() {
     let s = Stand::new().await;
     s.login().await;
-    let event = common::comment_event(1, "demo/hello", 1, "sandcastle create");
+    let event = common::comment_event(1, "demo/hello", 1, "sandcastle create", s.h.now());
     assert_eq!(common::deliver_to(s.router.clone(), &event).await, 202);
     s.h.run("hello-1", 1).await;
     let status = s.cli(&["status", "hello-1"]).await.yaml();

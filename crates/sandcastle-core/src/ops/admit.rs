@@ -8,8 +8,9 @@ use crate::{
     config::Config,
     events::{self, Event, What},
     faults::fault,
-    receipts::Answer,
+    receipts::{Answer, Receipt},
     staging::{Journal, Op, Pinned, ResultBlock, StackPin, Status, rfc3339, valid_name},
+    watermark::Watermark,
 };
 
 use super::{
@@ -31,18 +32,20 @@ impl Ops {
     /// updated only by an approver ([`Ops::clears`]). A new incarnation is
     /// bound to `basis` (a comment's issue); an update keeps the basis the
     /// staging has, and a command by comment from another basis than the
-    /// one it is bound to is refused ([`Ops::binds`]). A refusal writes
-    /// nothing.
+    /// one it is bound to is refused ([`Ops::binds`]). A command `issued`
+    /// before the journal's watermark is stale, refused superseded
+    /// ([`Ops::newest`]), decided again at the conditional write that
+    /// moves the watermark. A refusal writes nothing.
     pub(super) async fn admit_up(
         &self,
         id: &str,
-        actor: &str,
-        name: &str,
-        overrides: &BTreeMap<String, String>,
-        basis: Option<&Basis>,
+        receipt: &Receipt,
         pull: Option<bool>,
+        issued: &Watermark,
     ) -> Result<(u64, Option<ResultBlock>), OpError> {
-        let given = basis;
+        let (actor, command) = (receipt.actor.as_str(), &receipt.command);
+        let (name, overrides) = (command.name.as_str(), &command.overrides);
+        let given = command.basis.as_ref();
         let basis = given.map(Basis::to_string);
         let basis = basis.as_deref();
         if !valid_name(name) {
@@ -57,6 +60,7 @@ impl Ops {
         if let Some((_, prior)) = read(&*self.store, name)?
             && admitted(&prior, id).is_none()
         {
+            Self::newest(&prior, issued)?;
             Self::binds(&prior, basis)?;
             self.clears(&prior, actor)?;
         }
@@ -87,17 +91,21 @@ impl Ops {
                 return Ok((seq, None));
             }
             if let Some((_, prior)) = &prior {
+                Self::newest(prior, issued)?;
                 Self::binds(prior, basis)?;
                 self.clears(prior, actor)?;
             }
             let generation = prior.as_ref().map_or(0, |(g, _)| *g);
             let ended = prior.as_ref().map(|(_, p)| p.result.clone());
+            let mut watermark = prior.as_ref().map(|(_, p)| p.watermark).unwrap_or_default();
+            watermark.admit(issued);
             let mut journal = fresh_journal(name, basis, &composition, &stack, expires, &approved);
             self.carry(&mut journal, prior, name, id).await?;
             // the prior seq's own block, not the one built here for this seq
             if let Some(ended) = &ended {
                 journal.keep(ended);
             }
+            journal.watermark = watermark;
             let unclaimed = unclaimed(&journal);
             journal.next(Op::Up, approved.clone());
             if basis.is_some() {
@@ -293,13 +301,16 @@ impl Ops {
     /// ([`Journal::answered`]), which answers the same comment again. A
     /// staging that needs attention is destroyed only by an approver
     /// ([`Ops::clears`]). A command by comment from another basis than the
-    /// one the staging is bound to is refused ([`Ops::binds`]).
+    /// one the staging is bound to is refused ([`Ops::binds`]). A command
+    /// `issued` before the journal's watermark is stale, refused superseded
+    /// ([`Ops::newest`]) in the conditional write that would admit it.
     pub(super) fn admit_down(
         &self,
         id: &str,
         actor: &str,
         name: &str,
         basis: Option<&str>,
+        issued: &Watermark,
     ) -> Result<(Answer, Option<ResultBlock>), OpError> {
         loop {
             let journal = valid_name(name).then(|| read(&*self.store, name));
@@ -319,6 +330,7 @@ impl Ops {
             if let Some(ended) = journal.answered.get(id) {
                 return Ok((handle(ended), None));
             }
+            Self::newest(&journal, issued)?;
             if journal.result.status == Status::Destroyed {
                 if basis.is_none() {
                     return Ok((handle(&journal.result), None));
@@ -334,6 +346,7 @@ impl Ops {
             let unclaimed = unclaimed(&journal);
             let (approved, _) = self.approved_or_refused()?;
             journal.next(Op::Down, approved);
+            journal.watermark.admit(issued);
             let seq = journal.result.seq;
             journal.receipts.insert(seq, id.into());
             if basis.is_some() {

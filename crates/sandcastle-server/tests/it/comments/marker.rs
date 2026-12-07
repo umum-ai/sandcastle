@@ -10,7 +10,7 @@ async fn another_bots_comment_with_the_marker_does_not_stand_for_the_reply() {
     let h = Harness::new();
     *h.comments.refuse.lock().unwrap() = true;
     assert_eq!(
-        deliver(&h, &event(951, REPO, 1, "sandcastle list")).await,
+        deliver(&h, &event(951, REPO, 1, "sandcastle list", h.now())).await,
         202
     );
     let forged = IssueComment {
