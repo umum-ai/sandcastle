@@ -64,6 +64,9 @@ pub struct FakeGitHub {
     pub user_tokens: Mutex<BTreeMap<String, String>>,
     /// Every code and user token the double issued.
     pub issued: Mutex<Vec<String>>,
+    /// The repositories it may read, as a client holding a token minted for
+    /// them; none: every one, as the App.
+    pub covered: Mutex<Option<Vec<String>>>,
 }
 
 /// GitHub's web base the double answers as, and its App's client id and
@@ -461,5 +464,12 @@ impl GitHub for FakeGitHub {
             .insert(token.clone(), grant.login);
         self.issued.lock().unwrap().push(token.clone());
         Ok(token)
+    }
+
+    fn covers(&self, repos: &[String]) -> bool {
+        let covered = self.covered.lock().unwrap();
+        covered
+            .as_ref()
+            .is_none_or(|c| repos.iter().all(|r| c.contains(r)))
     }
 }

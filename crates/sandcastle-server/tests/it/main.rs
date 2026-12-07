@@ -42,6 +42,7 @@ mod remote_modules;
 mod removal;
 mod reply_claims;
 mod rest;
+mod scoped;
 mod service_modules;
 mod skills;
 mod supersession;
