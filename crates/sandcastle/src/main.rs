@@ -17,7 +17,11 @@ use sandcastle_core::{
     faults::Faults,
     ops::{APPROVERS, Converge, approvers},
 };
-use sandcastle_gcp::executor::{REPOS_VAR, TOKEN_VAR};
+use sandcastle_gcp::{
+    credentials::Credentials,
+    executor::{REPOS_VAR, TOKEN_VAR},
+    storage::{GcsStore, STORAGE},
+};
 use sandcastle_iac::Tofu;
 
 /// The variable in which Cloud Run gives a job's execution its own name.
@@ -108,7 +112,7 @@ enum Command {
     /// secret, the App's id and the file of its public key (read at the
     /// start).
     #[command(hide = true)]
-    FakeGithub(FakeGithubArgs),
+    FakeGithub(Box<FakeGithubArgs>),
     /// Make the GitHub App's private key in the secret area `data` once
     /// (local stack only; kept when it is there), and print its public key.
     #[command(hide = true)]
@@ -160,10 +164,15 @@ struct FakeGithubArgs {
     #[arg(long, requires = "stand_credential_file")]
     tokens_file: Option<PathBuf>,
     /// A directory where the fake keeps what it records (comments, tokens,
-    /// the delivery log…) across a restart: read at the start, written
-    /// after each change (else it lives in memory only).
-    #[arg(long)]
+    /// the delivery log…) across a restart: read before each change,
+    /// written after it (else it lives in memory only).
+    #[arg(long, conflicts_with = "state_bucket")]
     state_dir: Option<PathBuf>,
+    /// The same in a Cloud Storage bucket, every write conditional on the
+    /// generation read, with the credentials of the metadata server (the
+    /// Google Cloud stand's, where instances overlap).
+    #[arg(long)]
+    state_bucket: Option<String>,
 }
 
 #[tokio::main]
@@ -187,7 +196,7 @@ async fn main() -> anyhow::Result<()> {
         } => return converge(&settings, &name, seq).await,
         Command::FakeGithub(args) => {
             let listen = args.listen;
-            (fake_github(args)?, listen)
+            (fake_github(*args)?, listen)
         }
         Command::AppKey { data } => {
             print!("{}", app_key(&data)?);
@@ -357,7 +366,12 @@ fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
         repos = repos.with_default_branches(file);
     }
     if let Some(dir) = args.state_dir {
-        repos = repos.with_state_dir(dir);
+        repos = repos.with_state_dir(&dir)?;
+    }
+    if let Some(bucket) = args.state_bucket {
+        let credentials = Credentials::from_env(Arc::new(SystemClock));
+        let store = GcsStore::new(STORAGE, &bucket, Arc::new(credentials));
+        repos = repos.with_state(Arc::new(store));
     }
     let app = match (args.client_id, args.client_secret_file) {
         (Some(client_id), Some(file)) => Some(App {
@@ -410,7 +424,7 @@ mod tests {
         let out = std::process::Command::new("bash")
             .args([
                 "-c",
-                "source scripts/stack-lib.sh && source scripts/stack-lib/gcp.sh && gcp_github_args https://serve.run.app",
+                "source scripts/stack-lib.sh && source scripts/stack-lib/gcp.sh && gcp_github_args https://serve.run.app sc-github-state-1",
             ])
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
             .output()
@@ -429,6 +443,6 @@ mod tests {
         let mounted = |file: Option<PathBuf>| file.unwrap().starts_with("/secrets");
         assert!(mounted(args.stand_credential_file) && mounted(args.tokens_file));
         assert!(mounted(args.client_secret_file) && mounted(args.webhook_secret_file));
-        assert_eq!(args.state_dir, Some(PathBuf::from("/state")));
+        assert_eq!(args.state_bucket.as_deref(), Some("sc-github-state-1"));
     }
 }

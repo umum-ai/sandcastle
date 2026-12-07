@@ -39,7 +39,7 @@ pub const TOKEN_LIFETIME: Duration = Duration::from_hours(1);
 /// The App's installation tokens and every `/repos/…` API request, by the
 /// token it came with, in memory: a restart forgets them (each token the
 /// product held is then unknown, as one GitHub revoked), unless the fake
-/// keeps them in its state directory (`persist`).
+/// keeps them in its kept state (`persist`).
 pub(super) struct Tokens {
     pub(super) clock: Arc<dyn Clock>,
     /// The App's id, the key its JWTs are verified with, and its tokens'

@@ -98,9 +98,9 @@ starting at once each build their own) and builds the image on Cloud Build for `
 (skipped when the image of the same inputs is in the repository; pushed by
 its digest from the host when it is kept there, below); deploys the fake
 GitHub on Cloud Run (`<prefix>-github`, its own account and secrets,
-and its state in a bucket of its own, `<prefix>-github-state-<number>`,
-mounted at `/state`, which only its account reads and writes: Cloud Run
-replaces its instance at will, and the replacement reads it back;
+and its state in a bucket of its own, `<prefix>-github-state-<number>`
+(`fake-github --state-bucket`), which only its account reads and writes:
+Cloud Run replaces its instance at will, and the replacement reads it back;
 outside the module's state); applies the second step with the image by
 digest; waits for `/v1/health` over HTTPS; runs the reconcile job once
 and waits for it (`gcloud run jobs execute … --wait`: `serve` runs no

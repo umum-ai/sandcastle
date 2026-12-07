@@ -73,7 +73,7 @@
 //!   pushes to that branch since the fake started), under a SHA of its own;
 //!   → `{number, ref, sha, greeting}`; 404 for no such PR, 422 for a fork's.
 //!   The branch then resolves to the new commit; every earlier head stays
-//!   served by its SHA. Pushes live in memory (and in the state directory)
+//!   served by its SHA. Pushes live in memory (and in the kept state)
 //!
 //! - `GET /tampered-releases/{tag}/{file}`: a release source of `IaC`
 //!   binaries laid out as `OpenTofu`'s (tag `v<version>`, files `tofu_…`; an
@@ -173,7 +173,7 @@
 //!   GitHub's) on the fake's clock; both only with the App's JWT (RS256 by
 //!   its key, `iss` its id, `iat` not ahead of the clock by more than a
 //!   minute, `exp` after now and within ten minutes), else 401. Tokens live
-//!   in memory (and in the state directory). The mint's optional body restricts
+//!   in memory (and in the kept state). The mint's optional body restricts
 //!   the token as GitHub documents: `repositories` (names without owner,
 //!   each every served repository of that name) and `permissions` (`{name:
 //!   level}`), answered with `repository_selection: "selected"` and
@@ -193,7 +193,7 @@
 //!   `POST /app/hook/deliveries/{id}/attempts` → 202 `{}`, and the entry's
 //!   request is sent again exactly, a new entry (a new `id`, the same
 //!   `guid`, `redelivery: true`); both 404 for an entry older than three
-//!   days. The log lives in memory (and in the state directory)
+//!   days. The log lives in memory (and in the kept state)
 //! - `GET /_stand/hook-deliveries` → the whole log, newest first, as a page
 //!   (id, guid, time, event and action, comment, status, redelivery, and a
 //!   button that redelivers it), or with `Accept: application/json` the
@@ -227,13 +227,12 @@
 //!   routes are as above
 //!
 //! What the fake records lives in memory, and a restart forgets it, unless
-//! it has a state directory ([`Repos::with_state_dir`], `fake-github
-//! --state-dir`): then everything a request or a delivery changes (the
+//! it keeps a state ([`Repos::with_state`]; `fake-github --state-dir` or
+//! `--state-bucket`): then everything a request or a delivery changes (the
 //! comments and deliveries, the issues' and PRs' states, the pushes, the
 //! moved default branches, the user and installation tokens with their
-//! requests, the switches, the App's delivery log) is read from there before
-//! each request and written there after each change, merged with what
-//! another process wrote there meanwhile (`persist`).
+//! requests, the switches, the App's delivery log) is one record of a
+//! Store, and each change a transaction on it (`persist`).
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
@@ -328,8 +327,7 @@ pub fn router_with_app(
 /// # Panics
 ///
 /// When the installation's public key is no `SubjectPublicKeyInfo` PEM, or
-/// the state directory of `repos` cannot be made or its state read
-/// ([`Repos::with_state_dir`]).
+/// the kept state of `repos` cannot be read ([`Repos::with_state`]).
 pub fn router_with_stand(
     repos: Repos,
     app: Option<App>,
@@ -338,7 +336,7 @@ pub fn router_with_stand(
     stand: Option<Stand>,
 ) -> Router {
     let start = clock.now();
-    let state_dir = repos.state_dir.clone();
+    let state = repos.state.clone();
     let repos = Arc::new(repos);
     let digest = stand.as_ref().map(stand::digest);
     let oauth = Arc::new(Oauth {
@@ -365,9 +363,9 @@ pub fn router_with_stand(
         log,
         states: repos.states.clone(),
     });
-    let kept = state_dir.map(|dir| {
+    let kept = state.map(|store| {
         persist::Persist::start(
-            &dir,
+            store,
             repos.clone(),
             oauth.clone(),
             comments.clone(),

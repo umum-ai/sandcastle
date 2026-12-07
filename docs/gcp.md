@@ -345,15 +345,21 @@ instances or not (48's first walk saw it twice in ten minutes, with no
 change to the service), and a replacement starts empty. So the fake keeps
 what it records (the PRs' and issues' states and comments, the default
 branches the stand moved, the installation tokens with their reads, writes
-and refusals, the App's delivery log) in a state directory
-(`fake-github --state-dir`), one file read before each request and
-written after each change; on the stand that directory is a bucket of the
-stand, `<prefix>-github-state-<number>`, mounted into the service (Cloud
-Storage FUSE, the second-generation environment, no metadata cache),
-whose objects only the fake's own account reads and writes, and which
-`gcp-down.sh` removes and counts with the other buckets. The file, not an
-instance's memory, is the state: Cloud Run may start the replacement while
-the old instance still serves, so an instance that finds the file written
-by another since it last read it merges the two (each side's changes kept)
-instead of writing its own over it. Only two writes at the same moment
-can still lose the first: the mount gives no lock.
+and refusals, the App's delivery log) in one record of a Store: a
+directory's on the local stand (`fake-github --state-dir`), on this stand
+an object of a bucket of the stand, `<prefix>-github-state-<number>`
+(`fake-github --state-bucket`, through Cloud Storage's JSON API with the
+metadata server's token), whose objects only the fake's own account reads
+and writes, and which `gcp-down.sh` removes and counts with the other
+buckets. The record, not an instance's memory, is the state: Cloud Run may
+start the replacement while the old instance still serves. So each change
+(a request answered, a delivery attempt logged) is a transaction: the fake
+reads the record, makes the change, and writes the record only over the
+generation it read (`ifGenerationMatch`, as the Store's every write). When
+another instance wrote it meanwhile, the change is made again on that
+state, and only then answered and its deliveries sent: no acknowledged
+change is lost, and each comment's, token's and delivery's id is given
+once. A read or write Cloud Storage fails (it answers 429 to more than
+about one write a second of one object) is tried again five times, after
+waits from half a second, doubled each time; then the request is answered
+503.

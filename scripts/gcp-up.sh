@@ -175,9 +175,11 @@ done
 # bootstrap's), each a volume of its own, mode 0400, and its state.
 # Cloud Run replaces an instance at will, minimum instances or not: what
 # the fake records (its PRs' states, comments, tokens, delivery log, moved
-# branches) is kept in a bucket of the stand, mounted at GCP_GITHUB_STATE
-# (fake-github --state-dir, gcp_github_args), that only its account reads
-# and writes; gcp-down.sh removes it with the other buckets.
+# branches) is kept in a bucket of the stand (fake-github --state-bucket,
+# gcp_github_args), that only its account reads and writes, each change
+# written only over the generation it read, so that an instance started
+# while another serves loses none of its changes; gcp-down.sh removes it
+# with the other buckets.
 account="$GITHUB@$GCP_PROJECT.iam.gserviceaccount.com"
 gcloud iam service-accounts describe "$account" "${P[@]}" >/dev/null 2>&1 ||
   gcloud iam service-accounts create "$GITHUB" "${P[@]}" --display-name="Sandcastle stand's fake GitHub" \
@@ -210,8 +212,7 @@ spec:
   template:
     metadata:
       labels: {$KEY: $(j "$EPIC_ID")}
-      annotations: {autoscaling.knative.dev/minScale: "1", autoscaling.knative.dev/maxScale: "1", run.googleapis.com/cpu-throttling: "false",
-        run.googleapis.com/execution-environment: gen2}
+      annotations: {autoscaling.knative.dev/minScale: "1", autoscaling.knative.dev/maxScale: "1", run.googleapis.com/cpu-throttling: "false"}
     spec:
       serviceAccountName: $account
       containers:
@@ -221,18 +222,13 @@ spec:
           startupProbe: {httpGet: {path: /repos/demo/hello}}
           args:
 YAML
-  gcp_github_args "$serve_url" | while IFS= read -r arg; do echo "            - $(j "$arg")"; done
+  gcp_github_args "$serve_url" "$github_state" | while IFS= read -r arg; do echo "            - $(j "$arg")"; done
   echo "          volumeMounts:"
   for f in "${SECRETS[@]}"; do echo "            - {name: $f, mountPath: $GCP_SECRETS/$f}"; done
-  echo "            - {name: state, mountPath: $GCP_GITHUB_STATE}"
   echo "      volumes:"
   for f in "${SECRETS[@]}"; do
     echo "        - {name: $f, secret: {secretName: $GCP_PREFIX-$f, defaultMode: 256, items: [{key: latest, path: $f}]}}"
   done
-  # no metadata cache: an instance started while another serves reads the
-  # state file the other just wrote, not its last generation
-  echo "        - {name: state, csi: {driver: gcsfuse.run.googleapis.com, readOnly: false,"
-  echo "            volumeAttributes: {bucketName: $github_state, mountOptions: metadata-cache-ttl-secs=0}}}"
 } >"$GCP_DIR/github.yaml"
 # the account's reads of the secrets propagate within minutes
 gcp_retry 6 gcloud run services replace "$GCP_DIR/github.yaml" "${P[@]}" --region="$GCP_REGION" >&2 ||

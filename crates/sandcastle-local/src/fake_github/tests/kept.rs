@@ -1,15 +1,25 @@
-//! The state directory: what the fake recorded, the same after a restart.
+//! The kept state: what the fake recorded, the same after a restart and
+//! through instances that overlap.
 
 use std::sync::Arc;
 
-use sandcastle_core::clock::ManualClock;
+use std::sync::atomic::Ordering::SeqCst;
+
+use sandcastle_core::{
+    clock::ManualClock,
+    store::{MemStore, Store, StoreError, Versioned},
+};
 use serde_json::Value;
 
+use super::super::persist::BACKOFF;
 use super::hooks::{comment, log};
 use super::*;
 
 fn fake(dir: &std::path::Path) -> Router {
-    let repos = demo().with_state_dir(dir.to_owned());
+    kept(demo().with_state_dir(dir).unwrap())
+}
+
+fn kept(repos: Repos) -> Router {
     let installed = Some(installation("http://127.0.0.1:9/github/webhook"));
     router_with_app(repos, None, installed, Arc::new(ManualClock::new(START)))
 }
@@ -139,4 +149,150 @@ async fn overlapping_fakes_keep_each_others_changes() {
             .len(),
         1
     );
+}
+
+/// A Store whose next read, once armed, gives the record as it was when
+/// armed: the process that reads it answers on a state another one
+/// replaced meanwhile, as a replacement does whose request read the state
+/// just before the retiring instance wrote its own.
+struct Late {
+    store: Arc<MemStore>,
+    armed: std::sync::Mutex<Option<Versioned>>,
+}
+
+impl Store for Late {
+    fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
+        let armed = self.armed.lock().unwrap().take();
+        armed.map_or_else(|| self.store.get(key), |read| Ok(Some(read)))
+    }
+    fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        self.store.put(key, value, if_generation)
+    }
+    fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        self.store.delete(key, if_generation)
+    }
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.store.list(prefix)
+    }
+}
+
+/// The retiring fake posts a comment while the replacement answers one on
+/// the state read before it: the replacement's write conflicts, and its
+/// comment is made again on the new state. The two have their own ids, each
+/// delivered once, and a third fake edits each on its own.
+#[tokio::test]
+async fn overlapping_comments_get_their_own_ids() {
+    let store = Arc::new(MemStore::default());
+    let retiring = kept(demo().with_state(store.clone()));
+    let late = Arc::new(Late {
+        store: store.clone(),
+        armed: std::sync::Mutex::default(),
+    });
+    let replacement = kept(demo().with_state(late.clone()));
+    comment(&retiring, "a first").await;
+    *late.armed.lock().unwrap() = store.get(super::super::persist::KEY).unwrap();
+    let first = comment(&retiring, "the retiring's").await;
+    let second = comment(&replacement, "the replacement's").await;
+    assert_ne!(first, second);
+    assert_eq!(log(&replacement, 3).await.len(), 3);
+
+    let third = kept(demo().with_state(store));
+    for (id, body) in [(first, "a"), (second, "b")] {
+        let path = format!("/repos/demo/hello/issues/comments/{id}");
+        let edit = serde_json::json!({ "body": body }).to_string();
+        let (status, _, answer) = call(&third, api("PATCH", &path, USERS[0].1), &edit).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let comments = read(&third, "/repos/demo/hello/issues/1/comments", USERS[0].1)
+        .await
+        .1;
+    let bodies: Vec<_> = comments
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["id"].as_u64().unwrap(), c["body"].clone()))
+        .collect();
+    assert_eq!(bodies[1..], [(first, "a".into()), (second, "b".into())]);
+    let deliveries = read(&third, "/_stand/hook-deliveries", USERS[0].1).await.1;
+    assert_eq!(deliveries.as_array().unwrap().len(), 3, "{deliveries}");
+}
+
+/// A Store whose next `failures` writes fail, as Cloud Storage's 429 does.
+struct Failing {
+    store: Arc<MemStore>,
+    failures: std::sync::atomic::AtomicU32,
+}
+
+impl Store for Failing {
+    fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
+        self.store.get(key)
+    }
+    fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        let failures = &self.failures;
+        match failures.try_update(SeqCst, SeqCst, |n| n.checked_sub(1)) {
+            Ok(_) => Err(StoreError::Io("429 Too Many Requests".into())),
+            Err(_) => self.store.put(key, value, if_generation),
+        }
+    }
+    fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        self.store.delete(key, if_generation)
+    }
+    fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.store.list(prefix)
+    }
+}
+
+/// A write the Store refuses is tried again after a wait on the fake's
+/// clock, doubled each time, and the comment is answered once it is kept;
+/// a Store that keeps refusing past the last try is a 503, and nothing kept.
+#[tokio::test]
+async fn a_failed_write_is_tried_again() {
+    let store = Arc::new(MemStore::default());
+    let failing = Arc::new(Failing {
+        store: store.clone(),
+        failures: 2.into(),
+    });
+    let clock = Arc::new(ManualClock::new(START));
+    // no installation: no delivery waits on the clock
+    let fake = router_with_app(
+        demo().with_state(failing.clone()),
+        None,
+        None,
+        clock.clone(),
+    );
+    let posted = tokio::spawn({
+        let fake = fake.clone();
+        async move { comment(&fake, "kept").await }
+    });
+    for wait in [BACKOFF, BACKOFF * 2] {
+        clock.until_sleeping(1).await;
+        clock.advance(wait);
+    }
+    let id = posted.await.unwrap();
+    let comments = "/repos/demo/hello/issues/1/comments";
+    let listed = read(
+        &kept(demo().with_state(store.clone())),
+        comments,
+        USERS[0].1,
+    )
+    .await
+    .1;
+    assert_eq!(listed[0]["id"].as_u64(), Some(id), "{listed}");
+
+    failing.failures.store(6, SeqCst);
+    let refused = tokio::spawn(async move {
+        let json = serde_json::json!({ "body": "lost" }).to_string();
+        call(&fake, api("POST", comments, USERS[0].1), &json)
+            .await
+            .0
+    });
+    for n in 0..5 {
+        clock.until_sleeping(1).await;
+        clock.advance(BACKOFF * 2u32.pow(n));
+    }
+    assert_eq!(refused.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+    let listed = read(&kept(demo().with_state(store)), comments, USERS[0].1)
+        .await
+        .1;
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
 }

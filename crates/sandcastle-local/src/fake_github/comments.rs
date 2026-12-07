@@ -27,7 +27,7 @@ pub(super) struct Comments {
     /// Every comment, in the order created.
     pub(super) posted: Mutex<Vec<Comment>>,
     /// The next comment's id. Ids start at the start's Unix time in
-    /// milliseconds (or past the last one kept in the state directory), so
+    /// milliseconds (or the kept state's next one), so
     /// a restarted fake never gives an id again (a receipt's request id).
     pub(super) next_id: std::sync::atomic::AtomicU64,
     /// Whether the installation's token's comment writes are refused (503).

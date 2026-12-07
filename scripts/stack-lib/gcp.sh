@@ -159,16 +159,15 @@ gcp_image_build() { # image:tag kept-dir [build-json]
 # health GET /v1/health.
 GCP_SECRETS=/secrets
 GCP_PORT=8080
-# Where the fake GitHub keeps its state: its bucket's mount (gcp-up.sh).
-GCP_GITHUB_STATE=/state
 # The fake GitHub's arguments on Cloud Run (container args, one per line),
 # serving demo/repos and the stand's control repository, both in its image
 # at /stand/repos and /stand/control, as the local stand's github_launch
 # does but for the stand's mode: its credential and the demo accounts'
 # random tokens (stand-credential, github-tokens: `<login> <token>` per line),
-# and its state kept at GCP_GITHUB_STATE across a replacement of its instance.
+# and its state kept in the bucket <state-bucket> across a replacement of its
+# instance, every write conditional on the generation read (gcp-up.sh).
 # Health: GET /repos/demo/hello.
-gcp_github_args() { # serve-url
+gcp_github_args() { # serve-url state-bucket
   local s="$GCP_SECRETS"
   printf '%s\n' fake-github --listen "0.0.0.0:$GCP_PORT" \
     --repos /stand/repos --repos /stand/control \
@@ -177,7 +176,7 @@ gcp_github_args() { # serve-url
     --app-id "$APP_ID" --app-public-key-file "$s/github-app-public-key/github-app-public-key" \
     --token-lifetime "$TOKEN_LIFETIME" \
     --stand-credential-file "$s/stand-credential/stand-credential" --tokens-file "$s/github-tokens/github-tokens" \
-    --state-dir "$GCP_GITHUB_STATE"
+    --state-bucket "$2"
 }
 
 # The stand's config (stdout), the control repository's only branch, main:

@@ -3,7 +3,7 @@
 //! outcome, in memory on the fake's clock.
 
 use std::{
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 
@@ -35,6 +35,9 @@ pub(super) struct Sent {
     pub(super) about: String,
 }
 
+/// A delivery held: what it sends, and whether it is a redelivery.
+type Held = (Arc<Sent>, bool);
+
 /// One attempt and its outcome.
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Entry {
@@ -50,16 +53,19 @@ pub(super) struct Entry {
     response: Option<(Vec<(String, String)>, String)>,
 }
 
-/// The log, and what it sends with: in memory, and in the fake's state
-/// directory when it has one (`persist`).
+/// The log, and what it sends with: in memory, and in the fake's kept
+/// state when it has one (`persist`).
 pub(super) struct HookLog {
     clock: Arc<dyn Clock>,
     http: reqwest::Client,
     url: Option<String>,
     pub(super) entries: Mutex<Vec<Entry>>,
-    /// Called after an attempt is logged, in the background: the state
-    /// directory's save.
-    pub(super) logged: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// The fake's kept state, which logs each attempt as a change of its
+    /// own.
+    pub(super) persist: OnceLock<Weak<super::persist::Persist>>,
+    /// While a request's change is not yet written, the deliveries it
+    /// sends, held ([`Self::hold`]).
+    held: Mutex<Option<Vec<Held>>>,
 }
 
 impl HookLog {
@@ -70,7 +76,21 @@ impl HookLog {
             http: reqwest::Client::new(),
             url,
             entries: Mutex::default(),
-            logged: OnceLock::new(),
+            persist: OnceLock::new(),
+            held: Mutex::default(),
+        }
+    }
+
+    /// Holds what is sent from now on until [`Self::release`].
+    pub(super) fn hold(&self) {
+        *self.held.lock().unwrap() = Some(Vec::new());
+    }
+
+    /// Sends what was held, with `send`; else drops it.
+    pub(super) fn release(self: &Arc<Self>, send: bool) {
+        let held = self.held.lock().unwrap().take();
+        for (sent, redelivery) in held.into_iter().flatten().filter(|_| send) {
+            self.send(sent, redelivery);
         }
     }
 
@@ -81,6 +101,9 @@ impl HookLog {
         let Some(url) = self.url.clone() else {
             return;
         };
+        if let Some(held) = self.held.lock().unwrap().as_mut() {
+            return held.push((sent, redelivery));
+        }
         let log = self.clone();
         tokio::spawn(async move {
             let at = log.clock.now();
@@ -117,22 +140,28 @@ impl HookLog {
             let again = if redelivery { " (redelivery)" } else { "" };
             // the stand's log of the fake (github.log), which the walks read
             eprintln!("delivery {}: {}: {shown}{again}", sent.guid, sent.about);
-            let mut entries = log.entries.lock().unwrap();
-            let id = entries.last().map_or(1, |e| e.id + 1);
-            entries.push(Entry {
-                id,
+            let entry = Entry {
+                id: 0,
                 sent,
                 at,
                 redelivery,
-                // to the millisecond, so that the state directory keeps it exactly
+                // to the millisecond, so that the kept state keeps it exactly
                 duration: (started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
                 status,
                 code,
                 response,
-            });
-            drop(entries);
-            if let Some(logged) = log.logged.get() {
-                logged();
+            };
+            let logged = || {
+                let mut entries = log.entries.lock().unwrap();
+                let id = entries.last().map_or(1, |e| e.id + 1);
+                entries.push(Entry {
+                    id,
+                    ..entry.clone()
+                });
+            };
+            match log.persist.get().and_then(Weak::upgrade) {
+                Some(persist) => persist.apply(logged).await,
+                None => logged(),
             }
         });
     }

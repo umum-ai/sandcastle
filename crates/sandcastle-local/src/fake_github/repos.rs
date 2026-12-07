@@ -29,7 +29,7 @@ pub const USERS: [(&str, &str); 4] = [
     ("demo-reader", "gho_fake_demo_reader_0123456789abcde"),
 ];
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Repos {
     pub(super) by_name: BTreeMap<String, BTreeMap<String, Branch>>,
     /// The `slow-build-<x>` branches served so far, by repository.
@@ -37,7 +37,7 @@ pub struct Repos {
     /// The file of default branches, if any.
     default_branches: Option<PathBuf>,
     /// The default branches moved by `/_stand/…/default-branch`, by
-    /// repository: over the file's, in memory (and in the state directory).
+    /// repository: over the file's, in memory (and in the kept state).
     pub(super) moved: Mutex<BTreeMap<String, String>>,
     /// The commits pushed to a branch (`/_stand/…/push`), oldest first, by
     /// repository and branch: the last is the branch's head.
@@ -46,8 +46,18 @@ pub struct Repos {
     /// (`/_stand/…`); shared with the comments' routes.
     pub(super) states: std::sync::Arc<super::states::States>,
     /// Where the fake keeps what it records across a restart, if anywhere
-    /// ([`Repos::with_state_dir`]).
-    pub(super) state_dir: Option<PathBuf>,
+    /// ([`Repos::with_state`]).
+    pub(super) state: Option<std::sync::Arc<dyn sandcastle_core::store::Store>>,
+}
+
+impl std::fmt::Debug for Repos {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Repos")
+            .field("by_name", &self.by_name.keys())
+            .field("moved", &self.moved)
+            .field("kept", &self.state.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -107,7 +117,7 @@ impl Repos {
             moved: Mutex::default(),
             pushes: Mutex::default(),
             states: std::sync::Arc::default(),
-            state_dir: None,
+            state: None,
         })
     }
 
@@ -139,14 +149,25 @@ impl Repos {
         }
     }
 
-    /// The same, keeping what the fake records (see [`super`]'s state
-    /// directory) in `dir`: read at the start, written after each change.
+    /// The same, keeping what the fake records in `store` (see
+    /// [`super`]'s kept state): read before each change, written after it.
     #[must_use]
-    pub fn with_state_dir(self, dir: PathBuf) -> Self {
+    pub fn with_state(self, store: std::sync::Arc<dyn sandcastle_core::store::Store>) -> Self {
         Self {
-            state_dir: Some(dir),
+            state: Some(store),
             ..self
         }
+    }
+
+    /// [`Self::with_state`] in the directory `dir` ([`crate::store::FsStore`]).
+    ///
+    /// # Errors
+    ///
+    /// When the directory cannot be made.
+    pub fn with_state_dir(self, dir: &std::path::Path) -> anyhow::Result<Self> {
+        let store = crate::store::FsStore::open(dir)
+            .map_err(|e| anyhow::anyhow!("the state under {}: {e}", dir.display()))?;
+        Ok(self.with_state(std::sync::Arc::new(store)))
     }
 
     /// The default branch of a known repository.

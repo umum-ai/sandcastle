@@ -1,39 +1,40 @@
-//! The fake's state directory ([`Repos::with_state_dir`]): what it records,
-//! kept across a restart. Everything a request or a delivery changes (the
+//! The fake's kept state ([`Repos::with_state`]): what it records, kept
+//! across a restart. Everything a request or a delivery changes (the
 //! comments and their deliveries, the states of issues and PRs, the pushes,
 //! the moved default branches, the user and installation tokens with their
-//! requests, the switches, the App's delivery log) is one file,
-//! `state.json`, written after every request and every logged delivery
-//! attempt that changed it: to a file beside it, then renamed over it, so
-//! that a reader finds the last whole state.
+//! requests, the switches, the App's delivery log) is one record, [`KEY`],
+//! of a [`Store`]: a directory's ([`crate::store::FsStore`]) on the local stand, a
+//! bucket's on the Google Cloud stand.
 //!
-//! The file, not the memory, is the state: Cloud Run replaces the fake's
+//! The record, not the memory, is the state: Cloud Run replaces the fake's
 //! instance at will and may start the new one while the old one still
-//! serves, both on the bucket the Google Cloud stand mounts. So the fake
-//! reads the file before each request and before each write, and when
-//! another process wrote it since this one last read or wrote it, merges
-//! the two ([`merge`]) instead of writing its own over it: a token, a
-//! comment or a move one instance acknowledged is known to the other's next
-//! request, and kept by its writes.
-//! shortcut: two processes that write at the same moment (between one's
-//! read and its rename) still lose the first write, and a delivery log
-//! entry logged by both at once has its id twice; a lock on the file would
-//! close that, which Cloud Storage FUSE does not give.
+//! serves, both on that bucket. So each change is a transaction: the fake
+//! reads the record into memory, makes the change (it answers a request, or
+//! logs a delivery attempt) and writes the record only if its generation is
+//! still the one it read. When another process wrote it meanwhile, the
+//! change is dropped and made again on what that process wrote: no
+//! acknowledged change is lost, and each id (a comment's, a token's, a
+//! delivery's) is given once. A request's webhook deliveries are sent once
+//! its change is written, and only then. A process makes one change at a
+//! time. A Store that fails (Cloud Storage answers 429 to more than about
+//! one write a second of one object) is tried again after a wait, doubled
+//! each time; then a request is answered 503.
 
 use std::{
     collections::{BTreeMap, HashMap},
-    fs,
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, atomic::Ordering},
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
 };
 
 use axum::{
+    body::Body,
     extract::{Request, State},
+    http::StatusCode,
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
+use sandcastle_core::store::{Store, StoreError};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::{
     Repos,
@@ -44,11 +45,16 @@ use super::{
     tokens::{Record, Tokens},
 };
 
-/// The file of the state, in the state directory.
-pub(super) const FILE: &str = "state.json";
+/// The record of the state, in the Store.
+pub(super) const KEY: &str = "state.json";
 
-/// Everything the fake records, as `state.json` holds it. Every map is a
-/// JSON object, so that [`merge`] matches its entries by key.
+/// How often a change is tried again after the Store failed.
+const RETRIES: u32 = 5;
+
+/// The first wait before a try again, doubled each time.
+pub(super) const BACKOFF: Duration = Duration::from_millis(500);
+
+/// Everything the fake records, as [`KEY`] holds it.
 #[derive(Default, Serialize, Deserialize)]
 struct Snapshot {
     moved: BTreeMap<String, String>,
@@ -69,57 +75,54 @@ struct Snapshot {
 
 /// The state's parts and where they are kept.
 pub(super) struct Persist {
-    file: PathBuf,
+    store: Arc<dyn Store>,
     repos: Arc<Repos>,
     oauth: Arc<Oauth>,
     comments: Arc<Comments>,
     tokens: Arc<Tokens>,
-    /// The file's text as this process last read or wrote it: the base of a
-    /// merge; also what keeps two syncs of this process from crossing.
-    base: Mutex<String>,
+    /// The state of a fake that recorded nothing: memory's while the Store
+    /// holds no record.
+    fresh: Vec<u8>,
+    /// The change this process makes now.
+    turn: tokio::sync::Mutex<()>,
 }
 
 impl Persist {
-    /// The state of `dir` restored into the parts, and kept there from now
-    /// on, the delivery log's attempts included.
+    /// The state of `store` restored into the parts, and kept there from
+    /// now on, the delivery log's attempts included.
     ///
     /// # Panics
     ///
-    /// When the directory cannot be made or its state cannot be read: a fake
-    /// that forgot it would serve a walk that lost its tokens and log.
+    /// When the state cannot be read: a fake that forgot it would serve a
+    /// walk that lost its tokens and log.
     pub(super) fn start(
-        dir: &Path,
+        store: Arc<dyn Store>,
         repos: Arc<Repos>,
         oauth: Arc<Oauth>,
         comments: Arc<Comments>,
         tokens: Arc<Tokens>,
     ) -> Arc<Self> {
-        let file = dir.join(FILE);
-        fs::create_dir_all(dir)
-            .unwrap_or_else(|e| panic!("the state under {}: {e}", dir.display()));
-        let persist = Arc::new(Self {
-            file,
+        let mut persist = Self {
+            store,
             repos,
             oauth,
             comments,
             tokens,
-            base: Mutex::default(),
-        });
-        // the fresh memory is the base: whatever the file holds is taken
-        let mut base = persist.base.lock().unwrap();
-        *base = serde_json::to_string(&persist.snapshot()).expect("the state as JSON");
-        persist
-            .sync(&mut base, false)
-            .unwrap_or_else(|e| panic!("the state in {}: {e}", persist.file.display()));
-        drop(base);
-        let weak = Arc::downgrade(&persist);
-        let logged = move || {
-            if let Some(persist) = weak.upgrade() {
-                persist.save(true);
-            }
+            fresh: Vec::new(),
+            turn: tokio::sync::Mutex::default(),
         };
-        let _ = persist.comments.log.logged.set(Box::new(logged));
+        persist.fresh = persist.state();
+        if let Err(e) = persist.load() {
+            panic!("the fake's state ({KEY}): {e:#}");
+        }
+        let persist = Arc::new(persist);
+        let _ = persist.comments.log.persist.set(Arc::downgrade(&persist));
         persist
+    }
+
+    /// Memory's state, as the record holds it.
+    fn state(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.snapshot()).expect("the state as JSON")
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -147,9 +150,15 @@ impl Persist {
         }
     }
 
-    /// Puts `s` in memory; what memory holds beyond it (a push) stays.
+    /// Puts `s` in memory, in place of what memory holds.
     fn restore(&self, s: Snapshot) {
-        *self.repos.moved.lock().unwrap() = s.moved;
+        let mut made = self.repos.pushes.lock().unwrap();
+        for ((repo, branch), commits) in made.iter_mut() {
+            let kept = s.pushes.get(repo).and_then(|b| b.get(branch));
+            commits.truncate(kept.copied().unwrap_or(0));
+        }
+        made.retain(|_, commits| !commits.is_empty());
+        drop(made);
         for (repo, branches) in s.pushes {
             for (branch, count) in branches {
                 let pull = super::PULLS
@@ -172,9 +181,10 @@ impl Persist {
         let states = (s.states.into_iter())
             .flat_map(|(repo, all)| all.into_iter().map(move |(n, s)| ((repo.clone(), n), s)));
         *self.repos.states.0.lock().unwrap() = states.collect();
+        *self.repos.moved.lock().unwrap() = s.moved;
         *self.oauth.tokens.lock().unwrap() = s.user_tokens;
         *self.comments.posted.lock().unwrap() = s.comments;
-        self.comments.next_id.fetch_max(s.next_id, Ordering::SeqCst);
+        self.comments.next_id.store(s.next_id, Ordering::SeqCst);
         *self.comments.deliveries.lock().unwrap() = s.deliveries;
         let writes = &self.comments.writes_refused;
         writes.store(s.writes_refused, Ordering::SeqCst);
@@ -184,102 +194,108 @@ impl Persist {
         *self.comments.log.entries.lock().unwrap() = s.hook_log;
     }
 
-    /// Takes into memory what another process wrote to the file since this
-    /// one last read or wrote it, merged with what this one changed since
-    /// ([`merge`]); then, with `write`, writes the state if it differs from
-    /// the file.
-    fn sync(&self, base: &mut MutexGuard<'_, String>, write: bool) -> anyhow::Result<()> {
-        let theirs = match fs::read_to_string(&self.file) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            read => read?,
+    /// Puts the record's state in memory (the fresh one while there is no
+    /// record); returns its generation (0: none) and memory's state now.
+    fn load(&self) -> anyhow::Result<(u64, Vec<u8>)> {
+        let (generation, value) = match self.store.get(KEY)? {
+            Some(record) => (record.generation, record.value),
+            None => (0, self.fresh.clone()),
         };
-        let mine = serde_json::to_value(self.snapshot())?;
-        // no file yet, or none written since: this process's state is all
-        let state = if theirs.is_empty() || theirs == **base {
-            mine
-        } else {
-            let was = serde_json::from_str(base)?;
-            let merged = merge(was, mine.clone(), serde_json::from_str(&theirs)?);
-            if merged != mine {
-                self.restore(serde_json::from_value(merged.clone())?);
-            }
-            **base = theirs;
-            merged
-        };
-        let text = serde_json::to_string(&state)?;
-        if write && text != **base {
-            let partial = self.file.with_extension("json.partial");
-            fs::write(&partial, &text)?;
-            fs::rename(&partial, &self.file)?;
-            **base = text;
+        self.restore(serde_json::from_slice(&value)?);
+        Ok((generation, self.state()))
+    }
+
+    /// Writes memory's state over the record at `generation` if it changed
+    /// from `was`: `false` when another process wrote the record since.
+    fn commit(&self, (generation, was): (u64, Vec<u8>)) -> anyhow::Result<bool> {
+        let state = self.state();
+        if state == was {
+            return Ok(true);
         }
+        match self.store.put(KEY, &state, generation) {
+            Ok(_) => Ok(true),
+            Err(StoreError::Conflict(_)) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Waits on the fake's clock before the next try, after the failure
+    /// `e` of the try `tries` counts; `e` when no try is left.
+    async fn again(&self, tries: &mut u32, e: anyhow::Error) -> anyhow::Result<()> {
+        if *tries == RETRIES {
+            return Err(e);
+        }
+        eprintln!("could not keep the fake's state, trying again: {e:#}");
+        self.comments.clock.sleep(BACKOFF * 2u32.pow(*tries)).await;
+        *tries += 1;
         Ok(())
     }
 
-    /// [`Self::sync`]; a failure is said on stderr (the fake's log), and
-    /// the next sync tries again.
-    pub(super) fn save(&self, write: bool) {
-        let mut base = self.base.lock().unwrap();
-        if let Err(e) = self.sync(&mut base, write) {
-            eprintln!("could not keep the state in {}: {e}", self.file.display());
-        }
-    }
-}
-
-/// The three-way merge of `theirs` (the file as another process left it)
-/// into `mine` (this process's state), both changed from `base` (the file
-/// as this process last saw it). A side unchanged from the base takes the
-/// other's; objects merge key by key; lists only grow, so their first
-/// elements merge one by one and the elements each side added follow, this
-/// side's first (so that an index this process holds stays its own); where
-/// both changed one value, this side's wins.
-fn merge(base: Value, mine: Value, theirs: Value) -> Value {
-    if mine == base {
-        return theirs;
-    }
-    if theirs == base {
-        return mine;
-    }
-    match (base, mine, theirs) {
-        (base, Value::Object(mut mine), Value::Object(theirs)) => {
-            let mut base = match base {
-                Value::Object(base) => base,
-                _ => serde_json::Map::new(),
-            };
-            for (key, their) in theirs {
-                let was = base.remove(&key).unwrap_or(Value::Null);
-                let my = mine.remove(&key).unwrap_or(Value::Null);
-                mine.insert(key, merge(was, my, their));
+    /// Makes `change` a transaction (see [`super::persist`]). A state that
+    /// cannot be read or written after the last try is said on stderr (the
+    /// fake's log), and the change is not kept.
+    pub(super) async fn apply(&self, change: impl Fn()) {
+        let _turn = self.turn.lock().await;
+        let mut tries = 0;
+        loop {
+            let read = self.load();
+            change();
+            match read.and_then(|read| self.commit(read)) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(e) => {
+                    if let Err(e) = self.again(&mut tries, e).await {
+                        return eprintln!("could not keep the fake's state: {e:#}");
+                    }
+                }
             }
-            Value::Object(mine)
         }
-        (base, Value::Array(mine), Value::Array(theirs)) => {
-            let base = match base {
-                Value::Array(base) => base,
-                _ => Vec::new(),
-            };
-            let shared = base.len().min(mine.len()).min(theirs.len());
-            let (mut mine, mut theirs) = (mine.into_iter(), theirs.into_iter());
-            let mut merged: Vec<_> = (base.into_iter().take(shared))
-                .map(|base| merge(base, mine.next().unwrap(), theirs.next().unwrap()))
-                .collect();
-            merged.extend(mine);
-            merged.extend(theirs);
-            Value::Array(merged)
-        }
-        (_, mine, _) => mine,
     }
 }
 
-/// The layer that takes the file's state before each request and writes
-/// the state after it.
+/// The layer that makes each request a transaction (see
+/// [`super::persist`]): a request answered on a state that another process
+/// replaced meanwhile is answered again on the new one, and only the answer
+/// whose change is written is given, with its deliveries. A state that
+/// cannot be read or written is a 503.
 pub(super) async fn layer(
     State(persist): State<Arc<Persist>>,
     request: Request,
     next: Next,
 ) -> Response {
-    persist.save(false);
-    let response = next.run(request).await;
-    persist.save(true);
-    response
+    let (parts, body) = request.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, usize::MAX).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let _turn = persist.turn.lock().await;
+    let log = &persist.comments.log;
+    let mut tries = 0;
+    loop {
+        let written = match persist.load() {
+            Ok(read) => {
+                log.hold();
+                let request = Request::from_parts(parts.clone(), Body::from(body.clone()));
+                let response = next.clone().run(request).await;
+                let written = persist.commit(read);
+                log.release(matches!(written, Ok(true)));
+                written.map(|written| written.then_some(response))
+            }
+            Err(e) => Err(e),
+        };
+        match written {
+            Ok(Some(response)) => return response,
+            Ok(None) => {}
+            Err(e) => {
+                if let Err(e) = persist.again(&mut tries, e).await {
+                    return unavailable(&e);
+                }
+            }
+        }
+    }
+}
+
+fn unavailable(e: &anyhow::Error) -> Response {
+    eprintln!("could not keep the fake's state: {e:#}");
+    let message = format!("the fake's state: {e:#}");
+    (StatusCode::SERVICE_UNAVAILABLE, message).into_response()
 }

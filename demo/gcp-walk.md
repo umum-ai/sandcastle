@@ -176,10 +176,10 @@ CPU always allocated does not keep it: Cloud Run replaces an instance at
 will (48's first walk saw two replacements in ten minutes, `Starting new
 instance` in the service's log, with no change to the service). So the
 fake keeps what it records in a bucket of the stand,
-`<prefix>-github-state-<number>`, mounted at `/state` (`fake-github
---state-dir`): read before each request, written after each change,
-and merged with what another instance wrote meanwhile (Cloud Run may run
-the old and the new one side by side for a moment). Whatever instance answers, `/_stand/tokens` still lists the first
+`<prefix>-github-state-<number>` (`fake-github --state-bucket`): each
+change is read from it and written back only over the generation read, and
+made again when another instance wrote meanwhile (Cloud Run may run the
+old and the new one side by side for a moment). Whatever instance answers, `/_stand/tokens` still lists the first
 executions' tokens (`late`'s among them, issued at the walk's start), and
 the PRs, the moved default branch and the App's delivery log are those of
 the walk:

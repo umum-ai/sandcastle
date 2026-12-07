@@ -251,7 +251,7 @@ fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
     let account = "sc-e4edd498-github@fixmate-r0.iam.gserviceaccount.com";
     // the fake GitHub: public without allUsers, one instance always on, its
     // secrets each a volume, mode 0400, its args gcp_github_args's, its
-    // state on its bucket
+    // state in its bucket
     let service: serde_yaml::Value = serde_yaml::from_str(&read(dir.join("github.yaml"))).unwrap();
     let meta = &service["metadata"];
     assert_eq!(meta["name"], "sc-e4edd498-github");
@@ -265,7 +265,6 @@ fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
         ("autoscaling.knative.dev/minScale", "1"),
         ("autoscaling.knative.dev/maxScale", "1"),
         ("run.googleapis.com/cpu-throttling", "false"),
-        ("run.googleapis.com/execution-environment", "gen2"),
     ] {
         assert_eq!(template["metadata"]["annotations"][key], value);
     }
@@ -279,26 +278,18 @@ fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
         .iter()
         .map(|a| a.as_str().unwrap())
         .collect();
-    let expected = shims.lib(A, &format!("gcp_github_args {}", output("public_url")));
+    let call = format!("gcp_github_args {} {GITHUB_STATE}", output("public_url"));
+    let expected = shims.lib(A, &call);
     assert_eq!(args, expected.lines().collect::<Vec<_>>());
     let volumes = spec["volumes"].as_sequence().unwrap();
     let mounts = container["volumeMounts"].as_sequence().unwrap();
-    assert_eq!((volumes.len(), mounts.len()), (6, 6));
-    let (state, secrets) = volumes.split_last().unwrap();
-    assert_eq!(state["name"], "state");
-    assert_eq!(state["csi"]["driver"], "gcsfuse.run.googleapis.com");
-    assert_eq!(state["csi"]["readOnly"], false);
-    let attributes = &state["csi"]["volumeAttributes"];
-    assert_eq!(attributes["bucketName"], GITHUB_STATE);
-    assert_eq!(attributes["mountOptions"], "metadata-cache-ttl-secs=0");
-    assert_eq!(mounts[5]["name"], "state");
-    assert_eq!(mounts[5]["mountPath"], "/state");
+    assert_eq!((volumes.len(), mounts.len()), (5, 5));
     let flag = args
         .iter()
-        .position(|a| *a == "--state-dir")
-        .expect("--state-dir");
-    assert_eq!(args[flag + 1], "/state");
-    for (volume, mount) in secrets.iter().zip(mounts) {
+        .position(|a| *a == "--state-bucket")
+        .expect("--state-bucket");
+    assert_eq!(args[flag + 1], GITHUB_STATE);
+    for (volume, mount) in volumes.iter().zip(mounts) {
         let name = volume["name"].as_str().unwrap();
         assert_eq!(mount["mountPath"], format!("/secrets/{name}").as_str());
         assert_eq!(

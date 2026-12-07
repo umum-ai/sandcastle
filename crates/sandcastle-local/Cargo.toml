@@ -25,7 +25,7 @@ sha1.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 tar.workspace = true
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["process", "sync"] }
 
 [dev-dependencies]
 http-body-util.workspace = true
