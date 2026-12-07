@@ -182,13 +182,20 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 
 | Identity | Runs | Can |
 |---|---|---|
-| service | `serve` | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records) |
-| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit builds and deploy Cloud Run services (`cloudbuild.builds.editor`, `run.admin`); act as builder and runtime; push to the images repository |
+| service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
+| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below); act as builder and runtime; push to the images repository and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions) |
 | builder | Cloud Build | push to the images and instance repositories; read the build source bucket; write logs |
 | runtime | the stagings' services | nothing yet |
 
 The deployer is deliberately powerful (it runs only approved code): its
-limits are the trust area and the App key. The Store bucket has uniform
+limits are the trust area, the App key and the instance's own Cloud Run
+resources. Its `run.admin` holds under the condition that the resource's
+name ends in none of `services/<prefix>-serve`, `jobs/<prefix>-converge`
+and `jobs/<prefix>-reconcile` (`local.own_run`; by the end, whatever form
+the project takes in the name): it cannot update them, run them with
+overrides (the reconcile job runs with the App key, PRD §11.3) or change
+their IAM, while a job's executions (`…/jobs/<job>/executions/<id>`) and
+the stagings' services stay its own. The Store bucket has uniform
 bucket-level access, which IAM conditions need; the condition names the
 object paths `projects/_/buckets/<bucket>/objects/trust/` and `…/config/`.
 
@@ -203,15 +210,22 @@ kept) makes an instance in a project, in two steps of its variable `image`:
    Sandcastle's own image), the secrets and the settings. The image is then
    built on Cloud Build from the repository root
    (`bootstrap/gcp/cloudbuild.yaml`, `Dockerfile`: the release binary for
-   `linux/amd64` on `E2_HIGHCPU_32`, the pinned `tofu`, the secret links),
+   `linux/amd64` on Cloud Build's default machine, the pinned `tofu`, the
+   secret links),
    its source staged in the module's build source bucket
    (`--gcs-source-staging-dir`), never a shared default bucket, as the
    builder identity.
 2. `image` by digest (`…@sha256:…`, the variable refuses another form):
-   `serve`'s Cloud Run service (exactly one instance, CPU always allocated so
-   its in-process reconciler passes run, public with the invoker check off
-   rather than an `allUsers` binding, health `GET /v1/health`) and the
-   converge job (one task, no retries), both of that digest.
+   `serve`'s Cloud Run service (from zero to one instance, CPU only during
+   requests: it runs no reconciler of its own on `gcp`; public with the
+   invoker check off rather than an `allUsers` binding, health `GET
+   /v1/health`), the converge job (one task, no retries), the reconcile
+   job (`sandcastle reconcile --settings …` as the service identity with
+   `serve`'s secrets, one task, no retries) and the Cloud Scheduler job
+   `<prefix>-tick` (enabling `cloudscheduler.googleapis.com`), which every 5
+   minutes POSTs the Run API's `…/jobs/<prefix>-reconcile:run` with an
+   OAuth token of the service identity, its description the module's
+   labels (Scheduler jobs take none), all of that digest.
 
 Every bucket (the Store's, the state's, the build source) has soft delete
 off from its creation, uniform access and public access prevented. The

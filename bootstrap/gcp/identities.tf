@@ -53,6 +53,16 @@ resource "google_cloud_run_v2_job_iam_member" "service_reads_converge" {
   member   = google_service_account.service.member
 }
 
+# The Cloud Scheduler's tick calls the reconcile job's run with the service
+# identity's token: invocation on that job alone (the job runs as it too).
+resource "google_cloud_run_v2_job_iam_member" "service_invokes_reconcile" {
+  count    = local.deployed ? 1 : 0
+  name     = google_cloud_run_v2_job.reconcile[0].name
+  location = var.region
+  role     = "roles/run.invoker"
+  member   = google_service_account.service.member
+}
+
 # Reads every instance secret, the App key among them.
 resource "google_secret_manager_secret_iam_member" "service_reads" {
   for_each  = google_secret_manager_secret.secret
@@ -117,12 +127,30 @@ resource "google_secret_manager_secret_iam_member" "deployer_settings" {
   member    = google_service_account.deployer.member
 }
 
-# Submits the stagings' builds (Cloud Build) and deploys their Cloud Run services.
+# Submits the stagings' builds (Cloud Build), finds them again by tag (the
+# sweeper's find of a builds/ claim).
 resource "google_project_iam_member" "deployer" {
-  for_each = toset(["roles/cloudbuild.builds.editor", "roles/run.admin"])
+  for_each = toset(["roles/cloudbuild.builds.editor"])
   project  = var.project
   role     = each.value
   member   = google_service_account.deployer.member
+}
+
+# Deploys the stagings' Cloud Run services, but never touches the instance's
+# own service and jobs: it cannot update them, run them with overrides (the
+# reconcile job runs with the App key, PRD §11.3) or change their IAM. The
+# condition matches the resource's name by its end, whatever form the
+# project takes in it; an execution of a job (…/jobs/<job>/executions/<id>)
+# and a staging's service stay the deployer's.
+resource "google_project_iam_member" "deployer_run" {
+  project = var.project
+  role    = "roles/run.admin"
+  member  = google_service_account.deployer.member
+  condition {
+    title       = "not-the-instance"
+    description = "Not serve, the converge job nor the reconcile job."
+    expression  = join(" && ", [for n in local.own_run : "!resource.name.endsWith(\"/${n}\")"])
+  }
 }
 
 # Runs builds as builder and deploys services that run as runtime.
@@ -133,11 +161,12 @@ resource "google_service_account_iam_member" "deployer_acts_as" {
   member             = google_service_account.deployer.member
 }
 
-# Pushes the stagings' images.
+# Pushes the stagings' images and removes them (tags and versions: the
+# sweeper's removals run in a converge execution), on that repository alone.
 resource "google_artifact_registry_repository_iam_member" "deployer_images" {
   repository = google_artifact_registry_repository.images.name
   location   = var.region
-  role       = "roles/artifactregistry.writer"
+  role       = "roles/artifactregistry.repoAdmin"
   member     = google_service_account.deployer.member
 }
 

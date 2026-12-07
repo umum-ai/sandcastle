@@ -1,5 +1,6 @@
-# The second step (var.image set): serve's Cloud Run service and the converge
-# Cloud Run job, both of the sandcastle image by digest. Each secret is a
+# The second step (var.image set): serve's Cloud Run service, the converge
+# and reconcile Cloud Run jobs and the Cloud Scheduler job that runs the
+# reconcile job, all of the sandcastle image by digest. Each secret is a
 # volume of its own at /secrets/<secret>, its one item the file, mode 0400:
 # serve's /var/lib/sandcastle/secrets/<file> in the image links to it.
 
@@ -11,9 +12,10 @@ resource "google_cloud_run_v2_service" "serve" {
   invoker_iam_disabled = true # public without an allUsers binding, which an org policy may forbid
   template {
     service_account = google_service_account.service.email
-    # one instance, CPU always allocated: its in-process reconciler passes run between requests
+    # from zero to one instance, CPU only during requests: on gcp serve runs no
+    # reconciler of its own (the scheduled reconcile job is the reconciler)
     scaling {
-      min_instance_count = 1
+      min_instance_count = 0
       max_instance_count = 1
     }
     containers {
@@ -27,7 +29,7 @@ resource "google_cloud_run_v2_service" "serve" {
         value = var.approvers
       }
       resources {
-        cpu_idle = false
+        cpu_idle = true
         limits = {
           cpu    = var.serve_cpu
           memory = var.serve_memory
@@ -107,4 +109,83 @@ resource "google_cloud_run_v2_job" "converge" {
     }
   }
   depends_on = [google_secret_manager_secret_iam_member.deployer_settings]
+}
+
+# `sandcastle reconcile`, one pass per execution, as the service identity
+# with serve's secrets (it acts as the App: replies, redelivery, tokens of
+# the executions it starts): one task, never retried (the next tick is the
+# next pass).
+resource "google_cloud_run_v2_job" "reconcile" {
+  count               = local.deployed ? 1 : 0
+  name                = local.reconcile_job
+  location            = var.region
+  deletion_protection = false
+  template {
+    task_count = 1
+    template {
+      service_account = google_service_account.service.email
+      max_retries     = 0
+      timeout         = "600s"
+      containers {
+        image = var.image
+        args  = ["reconcile", "--settings", "/secrets/settings/settings.yaml"]
+        env {
+          name  = "SANDCASTLE_APPROVERS"
+          value = var.approvers
+        }
+        resources {
+          limits = {
+            cpu    = var.reconcile_cpu
+            memory = var.reconcile_memory
+          }
+        }
+        dynamic "volume_mounts" {
+          for_each = local.secret_files
+          content {
+            name       = volume_mounts.key
+            mount_path = "/secrets/${volume_mounts.key}"
+          }
+        }
+      }
+      dynamic "volumes" {
+        for_each = local.secret_files
+        content {
+          name = volumes.key
+          secret {
+            secret       = google_secret_manager_secret.secret[volumes.key].secret_id
+            default_mode = 256
+            items {
+              version = google_secret_manager_secret_version.secret[volumes.key].version
+              path    = volumes.value
+            }
+          }
+        }
+      }
+    }
+  }
+  depends_on = [google_secret_manager_secret_iam_member.service_reads, google_storage_bucket_iam_member.service_store]
+}
+
+# The tick: every 5 minutes, the Run API's run of the reconcile job, called
+# with an OAuth token of the service identity (which may only invoke that
+# job). Scheduler jobs take no labels: the description holds the owner.
+resource "google_cloud_scheduler_job" "tick" {
+  count       = local.deployed ? 1 : 0
+  name        = local.scheduler_job
+  region      = var.region
+  description = local.owner
+  schedule    = "*/5 * * * *"
+  time_zone   = "Etc/UTC"
+  retry_config {
+    retry_count = 0
+  }
+  http_target {
+    http_method = "POST"
+    uri         = "https://run.googleapis.com/v2/projects/${var.project}/locations/${var.region}/jobs/${local.reconcile_job}:run"
+    oauth_token {
+      service_account_email = google_service_account.service.email
+      scope                 = "https://www.googleapis.com/auth/cloud-platform"
+    }
+  }
+  depends_on = [google_cloud_run_v2_job_iam_member.service_invokes_reconcile]
 }

@@ -3,6 +3,7 @@
 
 mod app_credentials;
 mod bootstrap_gcp;
+mod bootstrap_gcp_tick;
 mod cli;
 #[path = "../../../sandcastle-server/tests/it/common/mod.rs"]
 mod common;

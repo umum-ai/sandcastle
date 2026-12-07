@@ -9,7 +9,7 @@ use sandcastle_core::config::Settings;
 const MODULE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bootstrap/gcp");
 
 /// Every top-level block of the module's `.tf` files.
-fn blocks() -> Vec<Block> {
+pub fn blocks() -> Vec<Block> {
     blocks_of(MODULE)
 }
 
@@ -78,7 +78,7 @@ fn value<'a>(object: &'a hcl::Object<hcl::ObjectKey, Expression>, key: &str) -> 
 }
 
 /// A `locals` attribute.
-fn local(blocks: &[Block], key: &str) -> Expression {
+pub fn local(blocks: &[Block], key: &str) -> Expression {
     blocks
         .iter()
         .filter(|b| b.identifier.as_str() == "locals")
@@ -91,7 +91,7 @@ fn local(blocks: &[Block], key: &str) -> Expression {
 
 /// The IAM grants of the module (`*_iam_member`), each with its kind and
 /// the identity it grants to (the module grants only to its own accounts).
-fn grants(blocks: &[Block]) -> Vec<(String, &str, &Body)> {
+pub fn grants(blocks: &[Block]) -> Vec<(String, &str, &Body)> {
     blocks
         .iter()
         .filter(|b| b.identifier.as_str() == "resource" && b.labels[0].as_str().contains("_iam_"))
@@ -242,30 +242,36 @@ fn the_deployer_writes_the_source_and_the_service_reads_the_states() {
 }
 
 /// `serve` starts the converge job's executions and reads them (their
-/// liveness, a launch found again), on the job alone.
+/// liveness, a launch found again), on the job alone; on the reconcile job
+/// it may only invoke (the Scheduler's call).
 #[test]
 fn the_service_runs_and_reads_the_converge_jobs_executions_on_the_job() {
     let blocks = blocks();
     let service = grants(&blocks);
     let service: Vec<_> = service.iter().filter(|(i, ..)| i == "service").collect();
-    let on_job: Vec<String> = service
-        .iter()
-        .filter(|(_, kind, _)| *kind == "google_cloud_run_v2_job_iam_member")
-        .map(|(_, _, body)| {
-            assert_eq!(
-                attr(body, "name"),
-                "google_cloud_run_v2_job.converge[0].name"
-            );
-            attr(body, "role")
-        })
-        .collect();
+    let on_job = |job: &str| -> Vec<String> {
+        service
+            .iter()
+            .filter(|(_, kind, body)| {
+                *kind == "google_cloud_run_v2_job_iam_member"
+                    && attr(body, "name") == format!("google_cloud_run_v2_job.{job}[0].name")
+            })
+            .map(|(_, _, body)| attr(body, "role"))
+            .collect()
+    };
     assert_eq!(
-        on_job,
+        on_job("converge"),
         [
             "\"roles/run.jobsExecutorWithOverrides\"",
             "\"roles/run.viewer\""
         ]
     );
+    assert_eq!(on_job("reconcile"), ["\"roles/run.invoker\""]);
+    let jobs = service
+        .iter()
+        .filter(|(_, kind, _)| *kind == "google_cloud_run_v2_job_iam_member")
+        .count();
+    assert_eq!(jobs, 3);
     for (_, kind, body) in &service {
         if kind.starts_with("google_project_iam") {
             assert!(!attr(body, "role").contains("roles/run."), "{kind}");
@@ -369,14 +375,15 @@ fn every_bucket_keeps_no_soft_deleted_object() {
     }
 }
 
-/// serve is one instance, its CPU always allocated.
+/// serve scales from zero to one instance, its CPU only during requests:
+/// on gcp it runs no reconciler of its own.
 #[test]
-fn serve_is_one_instance_with_cpu_always_allocated() {
+fn serve_scales_to_zero_with_cpu_only_during_requests() {
     let blocks = blocks();
     let serve = resource(&blocks, "google_cloud_run_v2_service", "serve");
     let scaling = nested(serve, &["template", "scaling"]);
-    assert_eq!(attr(scaling, "min_instance_count"), "1");
+    assert_eq!(attr(scaling, "min_instance_count"), "0");
     assert_eq!(attr(scaling, "max_instance_count"), "1");
     let resources = nested(serve, &["template", "containers", "resources"]);
-    assert_eq!(attr(resources, "cpu_idle"), "false");
+    assert_eq!(attr(resources, "cpu_idle"), "true");
 }

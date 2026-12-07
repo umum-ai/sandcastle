@@ -1,8 +1,9 @@
 # The instance of Sandcastle in a Google Cloud project (PRD §8, §11.3), in two
 # steps: with image = null the APIs, identities, buckets, repositories and
 # secrets (the image is then built into the instance repository with the
-# build source bucket); with image set, serve's Cloud Run service and the
-# converge Cloud Run job run it.
+# build source bucket); with image set, serve's Cloud Run service, the
+# converge and reconcile Cloud Run jobs and the Cloud Scheduler job that runs
+# the reconcile job every 5 minutes run it.
 
 data "google_project" "this" {}
 
@@ -12,6 +13,7 @@ resource "google_project_service" "api" {
     "artifactregistry.googleapis.com",
     "cloudbuild.googleapis.com",
     "cloudresourcemanager.googleapis.com",
+    "cloudscheduler.googleapis.com",
     "iam.googleapis.com",
     "run.googleapis.com",
     "secretmanager.googleapis.com",
@@ -30,6 +32,9 @@ locals {
   # that runs it every 5 minutes
   reconcile_job = "${var.prefix}-reconcile"
   scheduler_job = "${var.prefix}-tick"
+  # the instance's own Cloud Run resources, by the end of their names: the
+  # deployer's Cloud Run grant excludes them
+  own_run = ["services/${local.serve}", "jobs/${local.converge_job}", "jobs/${local.reconcile_job}"]
   # deterministic, so the settings hold it before the service exists
   public_url = "https://${local.serve}-${local.number}.${var.region}.run.app"
   # service accounts take no labels: the stand reads their owner here

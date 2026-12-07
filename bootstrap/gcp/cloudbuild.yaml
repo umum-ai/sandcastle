@@ -10,5 +10,4 @@ images: [$_IMAGE]
 serviceAccount: projects/$PROJECT_ID/serviceAccounts/$_BUILDER
 timeout: 3600s
 options:
-  machineType: E2_HIGHCPU_32
   logging: CLOUD_LOGGING_ONLY
