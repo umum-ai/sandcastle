@@ -347,7 +347,8 @@ impl Ops {
             let Some(mark) = pending.then(|| self.admitting.try_mark(id)).flatten() else {
                 continue;
             };
-            match self.settle(id, mark, by, true).await {
+            // boxed: a settlement inside each pass's future makes the pass too large
+            match Box::pin(self.settle(id, mark, by, true)).await {
                 Ok((answer, launched, _)) => {
                     done.push(match answer {
                         Answer::Handle { name, seq, .. } => {
