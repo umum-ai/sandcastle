@@ -16,6 +16,7 @@ each case](stacks.md#each-case-on-mcp-rest-and-the-cli)), within the 2-minute TT
 each wait:
 
 ```sh
+EPIC_ID=… ./scripts/stack-down.sh   # a fresh stand, with the short TTL
 eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"

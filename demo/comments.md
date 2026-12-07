@@ -78,7 +78,7 @@ none was sent), which block 21 below signs and sends again.
 
 The walk of commands by comment, `create` and `destroy` included, numbered
 by the criteria of milestone 32. It runs on a **freshly started** stand,
-started as `t3.json` starts it (`limits.ttl` 2m, `limits.expiry_interval`
+started with the short TTL (`limits.ttl` 2m, `limits.expiry_interval`
 30s, `limits.stagings` 3), its config unchanged. Blocks 1–4 come first: they
 use the fresh stand's one approval wait (the stack and web's module); trust
 records are never removed, so no later create waits. No block uses
@@ -99,6 +99,7 @@ blocks that need `hello-1` live and bound to that issue: a create by comment
 from it, an update while it is live, a new create once it expired.
 
 ```sh
+EPIC_ID=… ./scripts/stack-down.sh   # a fresh stand, with the short TTL
 eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"

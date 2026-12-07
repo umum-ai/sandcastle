@@ -23,9 +23,18 @@ The stand, the local instance, is started by `scripts/stack-up.sh` and stopped
 by `scripts/stack-down.sh` (the `stack-up` / `stack-down` scripts of
 `t3.json`): `serve` on the local adapter, a fake GitHub serving a demo
 project, all of it keyed by `EPIC_ID`. The `stack-up` entry of `t3.json`
-starts it with `limits.ttl` 2m, `limits.expiry_interval` 30s and
-`limits.stagings` 3 (`SANDCASTLE_TTL`, `SANDCASTLE_EXPIRY_INTERVAL`,
-`SANDCASTLE_STAGINGS`); the script's own defaults are 72h, 5m and 6.
+starts it for the walks with `limits.ttl` 30m, `limits.expiry_interval` 30s
+and `limits.stagings` 3 (`SANDCASTLE_TTL`, `SANDCASTLE_EXPIRY_INTERVAL`,
+`SANDCASTLE_STAGINGS`): a staging awaiting a manual approval outlives a walk
+of a few minutes. The script's own defaults are 72h, 5m and 6. A walk that
+waits for an expiry (those of [the stacks](stacks.md), [the config](config.md),
+[comments](comments.md), [locks](locks.md) and [the sweeper](validate.md#the-sweeper))
+starts a fresh stand with the short TTL explicitly:
+
+```sh
+EPIC_ID=… ./scripts/stack-down.sh   # a fresh stand, with the short TTL
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+```
 
 It prints the instance URL (the tokens' audience), a ready Sandcastle token of
 the allowed demo account, the fake GitHub's tokens of an allowed and a

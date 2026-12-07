@@ -11,7 +11,7 @@ the comment each writes on the basis's page, the refusals, and `list` with
 (`#3` open from `pr-greeting`, which `demo/web` has too and `demo/site` has
 not; `#5` a fork's; issues 1 and 2). Its blocks are numbered by the criteria
 of milestone 43. It runs on a stand started as `t3.json` starts it
-(`limits.ttl` 2m, `limits.stagings` 3); on a fresh one the first create
+(`limits.ttl` 30m, `limits.stagings` 3); on a fresh one the first create
 waits for the approval of the stack and web's module. A comment is posted
 at admission and edited by `serve`'s pass, every few seconds: reload the
 page (`SANDCASTLE_PR_PAGE` for `#3`, `SANDCASTLE_ISSUE_PAGE` for issue 1),
@@ -30,7 +30,7 @@ stack-up: demo-agent's CLI ("$SANDCASTLE_CLI") is not logged in: run "$SANDCASTL
 ```
 
 ```sh
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL"
 "$SANDCASTLE_LOGIN"                               # logged in to http://127.0.0.1:<port>, then agent-login: logged in as demo-agent

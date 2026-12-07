@@ -21,7 +21,7 @@ JSON object fails the apply or destroy as an error naming the file.
 The walk leaves a foreign lock by hand, so that each update or destroy
 meets it. It runs on a stand whose stack content is trusted (a fresh stand's
 first create waits for the approver: `ready` approves it), as it comes from
-`stack-up` (`limits.ttl` 2m, `limits.stagings` 3), and the answers shown are
+`stack-up` started with the short TTL ([the stand](README.md#the-stand-stack-up-and-stack-down); `limits.ttl` 2m, `limits.stagings` 3), and the answers shown are
 those of a fresh stand, where `demo` was never created: the seqs go on. Steps
 1 to 7 run within the 2-minute TTL of the creates they follow; step 8 waits
 past it on purpose.
@@ -151,7 +151,7 @@ as a crash mid-apply would leave it: created, not in the state), imports it
 as printed, then starts a labelled container by hand and removes it by hand.
 It runs with the helpers of [the foreign lock's walk](#a-foreign-lock-on-the-stand)
 (`cli`, `acli`, `state`, `ready`, `page`, `auth`, `mcp`) on a stand as
-`stack-up` leaves it (`limits.ttl` 2m, `limits.stagings` 3) with no other
+`stack-up` leaves it, started with the short TTL (`limits.ttl` 2m, `limits.stagings` 3) with no other
 staging live, and needs `jq`. It names seqs 1 to 10 of `demo`, so `demo`
 must never have been created on the stand (a fresh `stack-up`): a destroyed
 staging's seqs go on from its last. The stand's config names no IaC binary, so the

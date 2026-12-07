@@ -8,7 +8,7 @@ The walk of `#<PR>` refs on [the stand's pull requests](README.md#pull-requests-
 over the CLI, REST, MCP and by comment, numbered by the criteria of
 milestone 33; the blocks marked 34 (a number past `u64`, the merged `#6`)
 are milestone 34's. It runs on a stand started as `t3.json` starts it
-(`limits.ttl` 2m, `limits.stagings` 3); on a fresh one the first create
+(`limits.ttl` 30m, `limits.stagings` 3); on a fresh one the first create
 waits for the approval of the stack and web's module, which `ready`
 gives at once. Each staging that stands alone is destroyed before the next
 is created; a create, its push and its update run together, the `ready`
@@ -18,7 +18,7 @@ never-used name and expects `not_found` after it. The CLI prints
 `requested: '#3'`: YAML quotes a value that starts with `#`.
 
 ```sh
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL"
 printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
@@ -184,7 +184,7 @@ the PR as basis, numbered by the criteria of milestone 35. A command on
 branch, `web` at `demo/web`'s branch of the same name (`pr-greeting`, whose
 page shows `web from pr-greeting`), `site` at its default branch, the stack
 at its own. It runs on a stand started as `t3.json` starts it (`limits.ttl`
-2m, `limits.expiry_interval` 30s, `limits.stagings` 3); on a **fresh**
+30m, `limits.expiry_interval` 30s, `limits.stagings` 3); on a **fresh**
 stand the first create waits for the approval of the stack and web's
 module, approved as in [the PR-ref walk](#pull-requests-on-the-stand), and
 the same reply goes on to `ready`; trust records stay, so no later create
@@ -192,7 +192,7 @@ waits. `live3` (re)creates `hello-3` from `#3` when its TTL may have ended
 since the block before; each block destroys what it alone created.
 
 ```sh
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL" c="$SANDCASTLE_COMMENT"
 printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
@@ -402,7 +402,7 @@ d=$(post 9 'sandcastle destroy'); until_shows 9 "$d" destroyed
 The walk of [the `down` of a closed basis](../docs/github.md#when-the-basis-closes),
 numbered by the criteria 6 to 10 of milestone 44, with the helpers of
 [the walk above](#linked-pull-requests-on-the-stand), on a stand started
-as `t3.json` starts it (`limits.ttl` 2m, `limits.expiry_interval` 30s): a
+as `t3.json` starts it (`limits.ttl` 30m, `limits.expiry_interval` 30s): a
 close and the pass after it run back to back, well within the TTL, and when
 `serve`'s own pass came between them it is that pass that queued the
 `down` (the reconcile then names none, and `get` shows the same). On a
@@ -410,11 +410,11 @@ fresh stand approve the first wait as there. It merges the PR `#9`, which no cal
 reopens: run it last, or on a stand of its own.
 
 ```sh
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 stand() { curl -sS -X POST "$gh/_stand/repos/demo/hello/$1"; echo; }   # stand issues/1/close …
 "$cli" create --basis demo/hello#2 && ready hello-2
 "$cli" create --basis demo/hello#1 && ready hello-1   # last: its TTL runs from here
-"$cli" status hello-1 | grep -E '^(seq|expires_at):'   # seq: <S> / expires_at: <2 minutes on>
+"$cli" status hello-1 | grep -E '^(seq|expires_at):'   # seq: <S> / expires_at: <30 minutes on>
 
 # 6, 7. issue #1 closed: one pass downs hello-1 and leaves hello-2, bound to the open #2
 n1=$(comments 1 | jq length)

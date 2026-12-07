@@ -181,7 +181,7 @@ While a staging lives, an update can leave artifacts behind: an asset (or an
 image, a bundle) its earlier seq built and its current one no longer uses.
 Once a later seq ended `ready`, the sweeper removes such an artifact when it
 has been unreferenced for more than twice `limits.ttl` (about 4 to 5 minutes
-on the stand) since the first pass that found it so: an asset's manifest by
+on a stand started with the short TTL of [the stand](README.md#the-stand-stack-up-and-stack-down)) since the first pass that found it so: an asset's manifest by
 digest, with every tag, in the staging's repository only (its blobs stay
 there until the staging is removed), with the build index's entries naming
 it. A reconciler pass logs one line, `swept asset

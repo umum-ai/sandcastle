@@ -97,9 +97,11 @@ fn the_config_holds_the_three_services_and_the_limits() {
 }
 
 /// The `stack-up` entry of t3.json, as the workflow runs it in a bare
-/// environment, starts the stand with 2m, 30s and 3.
+/// environment, starts the stand for the walks with 30m, 30s and 3: a
+/// staging awaiting a manual approval outlives a walk of a few minutes. The
+/// walks that wait for an expiry start a fresh stand with a 2m TTL instead.
 #[test]
-fn the_t3_entry_starts_the_stand_with_short_limits() {
+fn the_t3_entry_starts_the_stand_with_the_walks_limits() {
     let t3: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(format!("{ROOT}/t3.json")).unwrap()).unwrap();
     let entry = t3["scripts"]
@@ -111,13 +113,14 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
     let command = entry["command"].as_str().unwrap();
     assert_eq!(
         command,
-        "env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
+        "env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
     );
+    let short = command.replace("TTL=30m", "TTL=2m");
 
-    // The entry's own environment in an empty one, with stack-up's limit
+    // A command's own environment in an empty one, with stack-up's limit
     // check, config and printed values in place of the start of services.
-    let prefix = command.strip_suffix("./scripts/stack-up.sh").unwrap();
-    let in_entry = |script: &str| {
+    let in_env = |command: &str, script: &str| {
+        let prefix = command.strip_suffix("./scripts/stack-up.sh").unwrap();
         let line =
             format!("{prefix}bash -c 'source scripts/stack-lib.sh; check_limits && {script}'");
         let out = Command::new("sh")
@@ -130,36 +133,50 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
         assert!(out.status.success(), "{line}: {stderr}");
         String::from_utf8(out.stdout).unwrap()
     };
-    // The documented walks start the stand as the entry does: the expiry
-    // walks wait for a pass on its 2-minute TTL.
-    for doc in [
-        "demo/stacks.md",
-        "demo/config.md",
-        "demo/rest-cli.md",
-        "demo/comments.md",
-        "demo/pulls.md",
-        "demo/basis.md",
+    // The documented walks start the stand as the entry does, but those that
+    // wait for an expiry: they start a fresh one with the short TTL.
+    for (doc, start) in [
+        ("demo/rest-cli.md", command),
+        ("demo/pulls.md", command),
+        ("demo/basis.md", command),
+        ("demo/stacks.md", &short),
+        ("demo/config.md", &short),
+        ("demo/comments.md", &short),
+        ("demo/README.md", &short),
     ] {
         let text = std::fs::read_to_string(format!("{ROOT}/{doc}")).unwrap();
-        let starts: Vec<_> = text
-            .lines()
-            .filter(|l| l.contains("./scripts/stack-up.sh)\""))
+        let lines: Vec<_> = text.lines().collect();
+        let starts: Vec<_> = (0..lines.len())
+            .filter(|&i| lines[i].contains("./scripts/stack-up.sh)\""))
             .collect();
         assert!(!starts.is_empty(), "{doc} starts no stand");
-        for line in starts {
-            let start = format!("eval \"$(EPIC_ID=… {command})\"");
-            assert!(line.contains(&start), "{doc}: {line}");
+        for i in starts {
+            let line = lines[i];
+            assert!(
+                line.contains(&format!("eval \"$(EPIC_ID=… {start})\"")),
+                "{doc}: {line}"
+            );
+            // a short-TTL walk starts afresh, but the instance with nothing approved
+            let fresh = lines[i - 1].starts_with("EPIC_ID=… ./scripts/stack-down.sh")
+                || lines[i - 1] == "export SANDCASTLE_UNAPPROVED=1";
+            assert!(start == command || fresh, "{doc}: {line}");
         }
     }
 
-    let config = in_entry("stack_control host");
-    let c = sandcastle_core::config::Config::from_yaml(&config).unwrap();
-    assert_eq!(c.limits.ttl, std::time::Duration::from_secs(120));
-    assert_eq!(c.limits.expiry_interval, std::time::Duration::from_secs(30));
-    assert_eq!(c.limits.stagings, 3);
-    let printed = in_entry("stack_env 8080 http://gh tok reg:5000");
+    let limits = |command: &str| {
+        let c = sandcastle_core::config::Config::from_yaml(&in_env(command, "stack_control host"))
+            .unwrap();
+        (
+            c.limits.ttl.as_secs(),
+            c.limits.expiry_interval.as_secs(),
+            c.limits.stagings,
+        )
+    };
+    assert_eq!(limits(command), (1800, 30, 3));
+    assert_eq!(limits(&short), (120, 30, 3));
+    let printed = in_env(command, "stack_env 8080 http://gh tok reg:5000");
     for line in [
-        "SANDCASTLE_TTL=2m",
+        "SANDCASTLE_TTL=30m",
         "SANDCASTLE_EXPIRY_INTERVAL=30s",
         "SANDCASTLE_STAGINGS=3",
         "SANDCASTLE_URL=http://127.0.0.1:8080",

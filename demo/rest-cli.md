@@ -6,7 +6,7 @@ REST and the CLI, walked on the stand ([the stand](README.md)).
 
 A call of each route of [REST](../docs/rest.md).
 
-On the stand (`eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"`; a fresh token:
+On the stand (`eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"`; a fresh token:
 `SANDCASTLE_TOKEN="$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"`).
 The answers shown are those of a fresh stand, where `demo` was never
 created: the fixed keys replay their first answer, and the seqs go on.
@@ -31,7 +31,7 @@ curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" -H "$auth"
 # the approver: {"id":…,"components":[…both…],"restarted":[{"name":"demo","seq":1}]}
 curl -sS -X POST "$SANDCASTLE_REST_URL/approvals/$id" \
   -H "Authorization: Bearer $SANDCASTLE_APPROVER_TOKEN"
-# the same seq goes on, within the stand's 2-minute TTL: the result block
+# the same seq goes on, within the stand's TTL: the result block
 # once ready (status "ready", its urls, notice and web_module among them)
 curl -sS "$SANDCASTLE_REST_URL/stagings/demo/wait?seq=1&timeout_seconds=600" -H "$auth"
 # the id again, now that it ran: {"code":"unknown_approval",…} (404)
@@ -52,14 +52,14 @@ curl -sS -X DELETE "$SANDCASTLE_REST_URL/stagings/demo" -H "$auth" \
 
 Each command of [the CLI](../docs/cli.md).
 
-On the stand (`eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"`), each command
+On the stand (`eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"`), each command
 through the printed `SANDCASTLE_CLI`. The printed `SANDCASTLE_TOKEN`
 overrides a stored token wherever it is exported, so the walk unsets it.
 The answers shown are those of a fresh stand, whose stack no approval
 has trusted yet: the first create waits for the approver, on one id that
 lists two components (the stack, then web's module). Each approval below
-follows its wait at once: a waiting staging expires by the stand's 2-minute
-TTL.
+follows its wait at once: a waiting staging expires by the stand's
+TTL (30m).
 
 ```sh
 unset SANDCASTLE_TOKEN
