@@ -117,7 +117,7 @@ impl Journal {
 
     /// Terminal, not destroyed, and its create has not had its automatic
     /// `down` yet (of expiry or of a closed basis: one per create).
-    pub(super) fn down_due(&self) -> bool {
+    pub(super) const fn down_due(&self) -> bool {
         !self.expired
             && matches!(
                 self.result.status,
