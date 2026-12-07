@@ -49,7 +49,9 @@ and the admission of the newer seq marks the receipt of a pending older one
 `superseded`, its answer kept for retries; a receipt not yet settled then
 is written again unchanged, so that its admitter's conditional write of the
 answer fails and reads the journal's record of superseded seqs before it
-writes `superseded` (or, its admitter dead, its recovery reads the same).
+writes `superseded` (or, its admitter dead, its recovery reads the same);
+an `admitted` receipt whose mark was lost with the newer seq's process is
+marked `superseded` by the next reconciler pass from the same record.
 A command issued before the newest one admitted for its name never
 becomes the newest: the journal's watermark (the newest second a command
 was admitted in, a comment's `created_at` or the receipt's time otherwise,

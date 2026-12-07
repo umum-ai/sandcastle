@@ -327,15 +327,23 @@ impl Ops {
         })
     }
 
-    /// Settles every receipt still `received` that no admitter holds: the
-    /// pass at the start of `serve` and on each tick.
+    /// Settles every receipt still `received` that no admitter holds, and
+    /// ends superseded every `admitted` one whose seq the journal
+    /// superseded: the pass at the start of `serve` and on each tick.
     pub(super) async fn resume(&self, by: &str, done: &mut Vec<String>) -> Result<(), OpError> {
+        // the journals read this pass, by name
+        let mut journals = BTreeMap::new();
         // shortcut: reads every receipt on each pass; index the received
         // ones once an instance keeps many thousands of receipts.
         for key in self.store.list(RECEIPTS)? {
             let id = &key[RECEIPTS.len()..];
-            let pending =
-                receipts::read(&*self.store, id)?.is_some_and(|(_, r)| r.answer.is_none());
+            let Some((_, receipt)) = receipts::read(&*self.store, id)? else {
+                continue;
+            };
+            if receipt.state == State::Admitted {
+                self.superseded_since(id, &receipt, &mut journals)?;
+            }
+            let pending = receipt.answer.is_none();
             let Some(mark) = pending.then(|| self.admitting.try_mark(id)).flatten() else {
                 continue;
             };
@@ -352,6 +360,38 @@ impl Ops {
                 Err(e) if e.code == "admission_in_progress" => {}
                 Err(e) => eprintln!("receipt {id}: {e}"),
             }
+        }
+        Ok(())
+    }
+}
+
+impl Ops {
+    /// Ends superseded the admitted receipt `id` when the journal of its
+    /// name superseded its seq: the newer admission's write of it
+    /// ([`receipts::supersede`]) was lost with its process (PRD §7.4). Its
+    /// answer stays, for retries.
+    fn superseded_since(
+        &self,
+        id: &str,
+        receipt: &Receipt,
+        journals: &mut BTreeMap<String, Option<Journal>>,
+    ) -> Result<(), OpError> {
+        let Some(Answer::Handle { name, seq, .. }) = &receipt.answer else {
+            return Ok(());
+        };
+        if !journals.contains_key(name) {
+            let journal = if valid_name(name) {
+                read(&*self.store, name)?.map(|(_, j)| j)
+            } else {
+                None
+            };
+            journals.insert(name.clone(), journal);
+        }
+        let ended = journals[name].as_ref().is_some_and(|j| {
+            j.superseded.contains(seq) && j.receipts.get(seq).is_some_and(|r| r == id)
+        });
+        if ended {
+            receipts::supersede(&*self.store, id)?;
         }
         Ok(())
     }

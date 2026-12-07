@@ -73,3 +73,38 @@ async fn a_receipt_whose_late_write_lands_after_its_supersession_ends_superseded
 async fn a_receipt_whose_late_write_is_lost_after_its_supersession_ends_superseded() {
     a_receipt_written_after_its_supersession_ends_superseded(false).await;
 }
+
+/// Seq 1's receipt is admitted; seq 2's admission commits its journal and
+/// loses its write of seq 1's supersession with its `serve`: the next
+/// reconciler pass ends seq 1's receipt superseded from the journal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_admitted_receipt_whose_supersession_write_is_lost_ends_superseded() {
+    let mut h = Harness::new();
+    let first = h.create_with("r-1", "demo", json!({})).await;
+    assert_eq!(first, Ok(handle("demo", 1, "r-1")));
+    let held = h.store.hold(|key, value| {
+        key == "receipts/r-1" && String::from_utf8_lossy(value).contains("superseded")
+    });
+    let arguments = json!({"name": "demo", "request_id": "r-2", "overrides": {"web": "feature"}});
+    let request = tokio::spawn(call(h.router.clone(), "create_staging", arguments));
+    h.store.entered.notified().await;
+    drop(held);
+    let lost = request.await.unwrap().unwrap_err();
+    assert!(lost.starts_with("internal: "), "{lost}");
+    h.restart();
+    h.serve_background();
+    h.clock.until_sleeping(1).await;
+    h.tick().await;
+
+    let state = |id| receipts::read(&*h.store, id).unwrap().unwrap().1.state;
+    assert_eq!(
+        (state("r-1"), state("r-2")),
+        (State::Superseded, State::Admitted)
+    );
+    let retry = h.create_with("r-1", "demo", json!({})).await;
+    assert_eq!(retry, Ok(handle("demo", 1, "r-1")));
+    let retry = h
+        .create_with("r-2", "demo", json!({"web": "feature"}))
+        .await;
+    assert_eq!(retry, Ok(handle("demo", 2, "r-2")));
+}
