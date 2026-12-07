@@ -120,7 +120,7 @@ pub fn blobs_key(inc: &str) -> String {
 /// Every one since its create: what its removal deletes from its repository; and, apart,
 /// the manifests those pushes were about to put (a manifest swept while the
 /// incarnation lived included). Before the record goes, all of them are
-/// owed to the reclamation of the registry's stored bytes ([`reclaim`]).
+/// owed to the reclamation of the registry's stored bytes ([`crate::reclaim`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Blobs {
     pub digests: BTreeSet<String>,

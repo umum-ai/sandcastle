@@ -3,8 +3,8 @@
 //! They are its *instance settings* ([`Settings`]), a local file `serve`,
 //! `reconcile` and `converge` start from, and the adopter's *config*
 //! ([`Config`]), one file in the control repository the settings name, read
-//! through [`providers::GitHub`] at the head of its default branch
-//! ([`head`]).
+//! through [`crate::providers::GitHub`] at the head of its default branch
+//! ([`head()`]).
 //!
 //! The settings hold what the instance needs to run: `cloud` (the adapter,
 //! and for the local one its instance, data directory, registry and
