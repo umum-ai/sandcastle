@@ -21,6 +21,8 @@
 #   demo-client) at the stand's serve, printing the access and refresh token;
 # - refresh: refresh of its arguments (a refresh token and the client's id,
 #   by default demo-client), printing the new access and refresh token;
+# - agent-login: cli's login as demo-agent by exchange of demo-agent's
+#   GitHub token;
 # - approver-cli: the CLI as the stand's approver, whatever the caller
 #   exports: the stand's URL, the approver's own token directory, no
 #   SANDCASTLE_TOKEN;
@@ -52,7 +54,7 @@ stack_scripts() {
   # only serve gets the approvers (serve_start), whatever the caller exports
   printf '#!/usr/bin/env bash\nexec env -u %s %q reconcile --settings %q\n' "$APPROVERS_VAR" "$RUN" "$STACK_DIR/settings.yaml" \
     >"$STACK_DIR/reconcile"
-  for action in github-stop github-start registry-get registry-blob exchange redeem refresh approver-login stack-change config-change iac-source comment; do
+  for action in github-stop github-start registry-get registry-blob exchange redeem refresh agent-login approver-login stack-change config-change iac-source comment; do
     printf '#!/usr/bin/env bash\nset -euo pipefail\nexport EPIC_ID=%q XDG_STATE_HOME=%q\nsource %q\nsource "$STACK_DIR/stack.env"\n%s "$@"\n' \
       "$EPIC_ID" "${XDG_STATE_HOME:-$HOME/.local/state}" "$ROOT/scripts/stack-lib.sh" "${action/-/_}" \
       >"$STACK_DIR/$action"
@@ -66,7 +68,7 @@ stack_scripts() {
   # the approver's CLI: nothing the caller exports chooses its account
   printf '#!/usr/bin/env bash\nset -euo pipefail\nurl="$(sed -n "s/^SANDCASTLE_URL=//p" %q)"\nexec env -u SANDCASTLE_TOKEN SANDCASTLE_URL="$url" SANDCASTLE_TOKEN_DIR=%q %q "$@"\n' \
     "$STACK_DIR/stack.env" "$STACK_DIR/approver-cli-tokens" "$BIN" >"$STACK_DIR/approver-cli"
-  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR/approver-cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh,approver-login,stack-change,config-change,iac-source,comment}
+  chmod u+x "$RUN" "$STACK_DIR/bin/tools" "$STACK_DIR/reconcile" "$STACK_DIR/cli" "$STACK_DIR/approver-cli" "$STACK_DIR"/{github-stop,github-start,registry-get,registry-blob,exchange,redeem,refresh,agent-login,approver-login,stack-change,config-change,iac-source,comment}
   for name in $STAND_SCRIPTS; do
     link="$(script_path "$name")"
     [[ "$link" != "$STACK_DIR/$name" ]] || continue
@@ -78,7 +80,13 @@ stack_scripts() {
 }
 
 # The scripts stack_scripts writes that stack-up prints, and stack-down unlinks.
-STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli approver-cli approver-login stack-change config-change iac-source comment"
+STAND_SCRIPTS="reconcile github-stop github-start registry-get registry-blob exchange redeem refresh cli agent-login approver-cli approver-login stack-change config-change iac-source comment"
+
+# Logs the stand's CLI (cli) in as demo-agent by exchanging demo-agent's
+# GitHub token, given on its standard input.
+agent_login() {
+  printf %s "$GITHUB_TOKEN_ALLOWED" | "$STACK_DIR/cli" login --github-token "$@"
+}
 
 # Logs the approver's CLI (approver-cli) in by exchanging the approver's
 # GitHub token, given on its standard input.
@@ -190,6 +198,7 @@ stack_env() { # serve-port github-url token registry [approver-token]
     SANDCASTLE_BIN "$BIN" \
     SANDCASTLE_CLI "$(script_path cli)" \
     SANDCASTLE_CLI_TOKENS "$STACK_DIR/cli-tokens" \
+    SANDCASTLE_LOGIN "$(script_path agent-login)" \
     SANDCASTLE_APPROVER "$APPROVER" \
     SANDCASTLE_APPROVER_TOKEN "${5-}" \
     SANDCASTLE_APPROVER_GITHUB_TOKEN "$GITHUB_TOKEN_APPROVER" \

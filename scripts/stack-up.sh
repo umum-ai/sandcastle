@@ -77,6 +77,12 @@
 #   it to use what login stored: demo/README.md walks each command),
 #   SANDCASTLE_CLI_TOKENS (that token directory, under SANDCASTLE_DATA_DIR,
 #   empty until a login; it goes with the stand),
+#   SANDCASTLE_LOGIN (the path of a script, run as copied: logs
+#   SANDCASTLE_CLI in as demo-agent by exchange of demo-agent's GitHub
+#   token, SANDCASTLE_GITHUB_TOKEN, into SANDCASTLE_CLI_TOKENS). Acting as
+#   demo-agent over the CLI:
+#     "$SANDCASTLE_LOGIN"
+#     "$SANDCASTLE_CLI" list
 #   SANDCASTLE_APPROVER (demo-approver: the stand's human approver, in allow
 #   and the one login of SANDCASTLE_APPROVERS in serve's environment, which
 #   stack-up sets at every start of serve; demo-agent is no approver),

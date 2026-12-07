@@ -408,3 +408,34 @@ fn the_printed_approver_cli_acts_as_the_approver_whatever_the_caller_exports() {
 fn stand_double() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     stand_double_approving(None)
 }
+
+/// `SANDCASTLE_LOGIN`, copied as printed and run from another directory,
+/// logs `SANDCASTLE_CLI` in as demo-agent: the stand's binary's `login
+/// --github-token` with demo-agent's GitHub token on standard input, into the
+/// stand's token directory unless the caller exports another.
+#[test]
+fn the_printed_login_logs_the_cli_in_as_demo_agent() {
+    for s in [
+        Stand::new(),
+        Stand::under(Some("with space"), 4242, "http://127.0.0.1:1"),
+    ] {
+        s.bin(r#"printf '%s\n' "$@" "${SANDCASTLE_URL-}" "${SANDCASTLE_TOKEN_DIR-}"; cat"#);
+        let out = Command::new("sh")
+            .args(["-c", &printed(&s, "SANDCASTLE_LOGIN")])
+            .current_dir("/")
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!(
+                "login\n--github-token\nhttp://127.0.0.1:4242\n{}\n{}",
+                s.dir().join("cli-tokens").display(),
+                evaluated(&s, "SANDCASTLE_GITHUB_TOKEN")
+            )
+        );
+    }
+}

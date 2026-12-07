@@ -187,12 +187,19 @@ fn stack_up_prints_the_limits_in_effect() {
     ] {
         assert!(defaults.lines().any(|l| l == line), "{line} in {defaults}");
     }
-    assert!(
-        defaults
-            .lines()
-            .any(|l| l.starts_with("SANDCASTLE_REGISTRY_BLOB=") && l.ends_with("/registry-blob")),
-        "{defaults}"
-    );
+    for (key, script) in [
+        ("SANDCASTLE_REGISTRY_BLOB=", "/registry-blob"),
+        // how demo-agent's CLI logs in, beside the approver's
+        ("SANDCASTLE_LOGIN=", "/agent-login"),
+        ("SANDCASTLE_APPROVER_LOGIN=", "/approver-login"),
+    ] {
+        assert!(
+            defaults
+                .lines()
+                .any(|l| l.starts_with(key) && l.ends_with(script)),
+            "{key} in {defaults}"
+        );
+    }
     let set = printed("SANDCASTLE_STAGINGS=4");
     assert!(set.lines().any(|l| l == "SANDCASTLE_STAGINGS=4"), "{set}");
 }

@@ -258,6 +258,8 @@ fn the_header_says_how_to_take_an_account_out_of_allow_and_where_to_search_for_l
         "SANDCASTLE_REFRESH",
         "SANDCASTLE_CLI",
         "SANDCASTLE_CLI_TOKENS",
+        "SANDCASTLE_LOGIN",
+        "\"$SANDCASTLE_LOGIN\"",
         "SANDCASTLE_BIN",
         "SANDCASTLE_DOCUMENT_CLIENT",
         "SANDCASTLE_DOCUMENT_AUTHORIZE_URL",

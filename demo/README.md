@@ -77,7 +77,10 @@ with `/v1`) beside the token, and the CLI of the stand: `SANDCASTLE_BIN` (the
 binary it built), `SANDCASTLE_CLI` (a script that runs it with
 `SANDCASTLE_URL` the stand's and `SANDCASTLE_TOKEN_DIR` a throwaway token
 directory of the stand, `SANDCASTLE_CLI_TOKENS`, each unless the caller
-exports another; it sets no `SANDCASTLE_TOKEN`). Its header says how to set
+exports another; it sets no `SANDCASTLE_TOKEN`) and `SANDCASTLE_LOGIN`, which
+logs that CLI in as demo-agent (its `login --github-token` with demo-agent's
+GitHub token): `"$SANDCASTLE_LOGIN"` once, then `"$SANDCASTLE_CLI" list`
+acts as demo-agent. Its header says how to set
 and unset [the link password](locks.md#the-link-password-on-the-stand) and where to
 search for its leak.
 
