@@ -11,7 +11,10 @@
 //! `failedCount`, `cancelledCount`, `completionTime` once ended, and
 //! `template.containers[0].{args, env}`; as the proto3 JSON mapping does, a
 //! count at 0 and an unset time are left out. An execution runs until the
-//! test [`Runs::end`]s it.
+//! test [`Runs::end`]s it. Besides, for the contract suite's cleanup:
+//! `jobs.list` (`GET …/locations/{l}/jobs`, its jobs' `name`s, one page) and
+//! `jobs.delete` (the job and its executions; an `Operation` done at once,
+//! 404 for an unknown job).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -280,7 +283,11 @@ impl Execution {
 pub(super) fn routes() -> Router<Arc<Google>> {
     const JOB: &str = "/v2/projects/{project}/locations/{location}/jobs/{job}";
     Router::new()
-        .route(JOB, post(run))
+        .route(
+            "/v2/projects/{project}/locations/{location}/jobs",
+            get(jobs),
+        )
+        .route(JOB, post(run).delete(delete_job))
         .route(&format!("{JOB}/executions"), get(list))
         .route(&format!("{JOB}/executions/{{execution}}"), get(execution))
 }
@@ -404,4 +411,47 @@ async fn list(
         body["nextPageToken"] = json!(next);
     }
     Json(body).into_response()
+}
+
+/// `jobs.list`: every job of the location, in one page.
+async fn jobs(
+    State(google): Shared,
+    Path((project, location)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let parent = format!("projects/{project}/locations/{location}/jobs/");
+    let state = google.run.state.lock().unwrap();
+    let jobs: Vec<Value> = (state.jobs.iter())
+        .filter(|j| j.starts_with(&parent))
+        .map(|j| json!({ "name": j }))
+        .collect();
+    drop(state);
+    Json(json!({ "jobs": jobs })).into_response()
+}
+
+/// `jobs.delete`: the job and its executions, an `Operation` done at once.
+async fn delete_job(
+    State(google): Shared,
+    Path((project, location, job)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let job = job_name(&project, &location, &job);
+    let mut state = google.run.state.lock().unwrap();
+    if !state.jobs.remove(&job) {
+        return error(StatusCode::NOT_FOUND, "Resource not found");
+    }
+    state.executions.retain(|e| e.job != job);
+    state.made += 1;
+    let name = format!(
+        "projects/{project}/locations/{location}/operations/delete-{}",
+        state.made
+    );
+    drop(state);
+    Json(json!({ "name": name, "done": true, "response": { "name": job } })).into_response()
 }

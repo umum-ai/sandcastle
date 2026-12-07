@@ -16,6 +16,7 @@
 //! The run's last line names the commit it ran on and its exit status; the line before it, once
 //! the tests ran, their count.
 
+mod contract;
 mod lengths;
 mod members;
 mod supervise;
@@ -203,6 +204,15 @@ fn commit() -> String {
     }
 }
 
+/// What the members query's answer `metadata` refuses: members without the workspace's lints, a
+/// contract suite the tests would run.
+fn refused_members(metadata: &str) -> io::Result<Vec<String>> {
+    let manifests = members::manifests(metadata).map_err(io::Error::other)?;
+    let mut refused = members::without_lints(&manifests).map_err(io::Error::other)?;
+    refused.extend(contract::refused(metadata).map_err(io::Error::other)?);
+    Ok(refused)
+}
+
 /// `Ok(true)` when everything passed.
 fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<bool> {
     let stopped = || {
@@ -223,8 +233,7 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
         };
     }
     let metadata = stage!(cargo(&members::QUERY), Capture::Stdout);
-    let manifests = members::manifests(&metadata).map_err(io::Error::other)?;
-    let mut refused = members::without_lints(&manifests).map_err(io::Error::other)?;
+    let mut refused = refused_members(&metadata)?;
     let tracked = stage!(ls_files(), Capture::Stdout);
     let root = std::env::current_dir()?;
     refused.extend(lengths::over_limit(&tracked, &root).map_err(io::Error::other)?);

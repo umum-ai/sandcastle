@@ -64,6 +64,8 @@ impl Default for Google {
 
 #[derive(Default)]
 struct Inner {
+    /// The buckets made, beside those holding an object.
+    buckets: BTreeSet<String>,
     /// Each object by bucket and name: its generation and bytes.
     objects: BTreeMap<(String, String), (u64, Vec<u8>)>,
     /// Counts the generations handed out, scrambled into each.

@@ -15,3 +15,8 @@ run = "cargo test --workspace --locked --lib --bins"
 
 [tasks."test:acceptance"]
 run = "cargo test --workspace --locked --test it"
+
+# The gcp adapter's contract tests against SANDCASTLE_GCP_TEST_PROJECT, never run by the gate:
+# `mise run contract -- [point…]` (docs/gcp.md, "The contract tests").
+[tasks.contract]
+run = "./scripts/contract.sh"

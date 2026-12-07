@@ -8,7 +8,9 @@
 //! delete answers a long-running `Operation`, not done, and done at its
 //! first get. An image is named here as Docker names it,
 //! `<location>-docker.pkg.dev/<project>/<repository>/<package>`, with
-//! `:<tag>` or `@<digest>`.
+//! `:<tag>` or `@<digest>`. Besides, for the contract suite's cleanup:
+//! `repositories.list` (one page) and `repositories.delete` (the repository
+//! with its images; an `Operation` done at once, 404 for an unknown one).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -45,6 +47,17 @@ struct Inner {
     operations: u64,
     /// The largest page a list answers.
     page: Option<usize>,
+    /// The repositories made, by resource name, beside those of the images.
+    repositories: BTreeSet<String>,
+}
+
+/// The image prefix of the repository `projects/{p}/locations/{l}/repositories/{r}`.
+fn repository_image(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.split('/').collect();
+    let ["projects", p, "locations", l, "repositories", r] = parts[..] else {
+        return None;
+    };
+    Some(format!("{l}-docker.pkg.dev/{p}/{r}/"))
 }
 
 impl Artifacts {
@@ -63,6 +76,39 @@ impl Artifacts {
         let mut state = self.state.lock().unwrap();
         state.versions.insert(format!("{repository}@{digest}"));
         state.tags.insert(image.into(), digest.into());
+    }
+
+    /// Makes the empty repository `name`
+    /// (`projects/{p}/locations/{l}/repositories/{r}`).
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn repository(&self, name: &str) {
+        self.state.lock().unwrap().repositories.insert(name.into());
+    }
+
+    /// The repositories, by resource name: those made and those of the
+    /// images pushed.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn repositories(&self) -> BTreeSet<String> {
+        let state = self.state.lock().unwrap();
+        let mut all = state.repositories.clone();
+        for image in state.versions.iter().chain(state.tags.keys()) {
+            let parts: Vec<&str> = image.splitn(4, '/').collect();
+            if let [host, project, repository, _] = parts[..]
+                && let Some(location) = host.strip_suffix("-docker.pkg.dev")
+            {
+                all.insert(format!(
+                    "projects/{project}/locations/{location}/repositories/{repository}"
+                ));
+            }
+        }
+        drop(state);
+        all
     }
 
     /// Every tag, `<image>:<tag>`: the digest it points to.
@@ -106,7 +152,13 @@ impl Artifacts {
 pub(super) fn routes() -> Router<Arc<Google>> {
     const PACKAGE: &str =
         "/v1/projects/{project}/locations/{location}/repositories/{repository}/packages/{package}";
+    const REPOSITORIES: &str = "/v1/projects/{project}/locations/{location}/repositories";
     Router::new()
+        .route(REPOSITORIES, get(repositories))
+        .route(
+            &format!("{REPOSITORIES}/{{repository}}"),
+            delete(drop_repository),
+        )
         .route(&format!("{PACKAGE}/tags"), get(list))
         .route(&format!("{PACKAGE}/tags/{{tag}}"), delete(untag))
         .route(&format!("{PACKAGE}/versions/{{version}}"), delete(remove))
@@ -286,4 +338,50 @@ async fn operation(
 fn not_found() -> Response {
     let body = json!({"error": {"code": 404, "message": "Requested entity was not found.", "status": "NOT_FOUND"}});
     (StatusCode::NOT_FOUND, Json(body)).into_response()
+}
+
+/// `repositories.list`: every repository of the location, in one page.
+async fn repositories(
+    State(google): Shared,
+    Path((project, location)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let parent = format!("projects/{project}/locations/{location}/repositories/");
+    let names = google.artifacts.repositories();
+    let listed: Vec<Value> = (names.iter())
+        .filter(|n| n.starts_with(&parent))
+        .map(|n| json!({ "name": n, "format": "DOCKER" }))
+        .collect();
+    Json(json!({ "repositories": listed })).into_response()
+}
+
+/// `repositories.delete`: the repository with its tags and versions, an
+/// `Operation` done at once.
+async fn drop_repository(
+    State(google): Shared,
+    Path((project, location, repository)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let name = format!("projects/{project}/locations/{location}/repositories/{repository}");
+    if !google.artifacts.repositories().contains(&name) {
+        return error(StatusCode::NOT_FOUND, "Requested entity was not found.");
+    }
+    let image = repository_image(&name).unwrap_or_default();
+    let mut state = google.artifacts.state.lock().unwrap();
+    state.repositories.remove(&name);
+    state.tags.retain(|t, _| !t.starts_with(&image));
+    state.versions.retain(|v| !v.starts_with(&image));
+    state.operations += 1;
+    let operation = format!(
+        "projects/{project}/locations/{location}/operations/repository-{}",
+        state.operations
+    );
+    drop(state);
+    Json(json!({ "name": operation, "done": true })).into_response()
 }
