@@ -72,6 +72,7 @@ fn gcp_up_prints_the_spend_the_jobs_the_build_and_the_sizes() {
     let image = read(dir.join("image"));
     let expected = [
         ("SANDCASTLE_GCP_TTL", "20m"),
+        ("SANDCASTLE_GCP_STAGINGS", "6"),
         ("SANDCASTLE_GCP_RECONCILE_JOB", output("reconcile_job")),
         ("SANDCASTLE_GCP_SCHEDULER_JOB", output("scheduler_job")),
         ("SANDCASTLE_GCP_CONVERGE_JOB", output("converge_job")),
@@ -217,19 +218,37 @@ fn the_spend_refuses_at_the_limit_and_when_it_cannot_be_measured() {
     }
 }
 
+/// The TTL is 20 minutes unless set, `SANDCASTLE_GCP_TTL` before
+/// `SANDCASTLE_TTL`; the number of stagings `SANDCASTLE_GCP_STAGINGS` before
+/// `SANDCASTLE_STAGINGS`; a malformed one is refused before anything starts.
 #[test]
 fn the_stands_ttl_is_20_minutes_unless_set() {
     let shims = Shims::new("ya29.t");
-    let ttl = |set: &str| {
+    let limits = |set: &str| {
         let script = format!(
-            "{set} source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; gcp_control r | grep -o 'ttl: \"[^\"]*\"'"
+            "unset SANDCASTLE_GCP_TTL SANDCASTLE_GCP_STAGINGS SANDCASTLE_EXPIRY_INTERVAL; {set} source scripts/stack-lib.sh; \
+             source scripts/stack-lib/gcp.sh; gcp_control r | grep -o 'ttl: \"[^\"]*\".*stagings: [0-9]*'"
         );
         let (code, out, err) = shims.run(A, Some("fixmate-r0"), &script);
         assert_eq!(code, 0, "{err}");
         out
     };
+    let ttl = |set: &str| limits(set).split(',').next().unwrap().to_owned();
     assert_eq!(ttl("unset SANDCASTLE_TTL;"), r#"ttl: "20m""#);
     assert_eq!(ttl("export SANDCASTLE_TTL=2m;"), r#"ttl: "2m""#);
+    // the start of t3.json's entry (demo/gcp-walk-49.md)
+    let entry = "export SANDCASTLE_TTL=2m SANDCASTLE_STAGINGS=3 SANDCASTLE_GCP_TTL=90m \
+                 SANDCASTLE_GCP_STAGINGS=10;";
+    assert_eq!(
+        limits(entry),
+        r#"ttl: "90m", expiry_interval: "5m", stagings: 10"#
+    );
+    for bad in ["SANDCASTLE_GCP_TTL=0m", "SANDCASTLE_GCP_STAGINGS=ten"] {
+        let script = format!("export {bad}; scripts/gcp-up.sh");
+        let (code, _, err) = shims.run(A, Some("fixmate-r0"), &script);
+        assert_eq!(code, 2, "{bad}: {err}");
+        assert!(shims.log("tofu").is_empty(), "{bad}");
+    }
 }
 
 /// The control repository's branch two-installations is its config reading

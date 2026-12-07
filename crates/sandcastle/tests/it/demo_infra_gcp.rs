@@ -84,3 +84,41 @@ fn the_service_is_public_labelled_and_runs_the_image_as_the_runtime_identity() {
         );
     }
 }
+
+/// The branch `slow` the stand's walk moves the stack to is main with one
+/// file more: a `terraform_data` whose provisioners sleep at its create and
+/// at its destroy, holding an apply and a destroy open to cancel them.
+#[test]
+fn the_slow_branch_is_main_with_one_file_holding_apply_and_destroy_open() {
+    let repos = sandcastle_local::fake_github::Repos::load(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../demo/repos"
+    )))
+    .unwrap();
+    let mut slow = repos
+        .tree("demo/infra-gcp", "slow")
+        .expect("the branch slow");
+    let file = slow.remove("stack/slow.tf").expect("stack/slow.tf");
+    assert_eq!(Some(slow), repos.tree("demo/infra-gcp", "main"));
+
+    let blocks = hcl::parse(std::str::from_utf8(&file).unwrap())
+        .unwrap()
+        .into_blocks()
+        .collect::<Vec<_>>();
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    let data = resource(&blocks, "terraform_data", "slow");
+    let provisioners: Vec<_> = data
+        .blocks()
+        .filter(|b| b.identifier.as_str() == "provisioner")
+        .map(|b| {
+            assert_eq!(b.labels[0].as_str(), "local-exec");
+            let when = b.body.attributes().find(|a| a.key.as_str() == "when");
+            (when.map(|a| a.expr.to_string()), attr(&b.body, "command"))
+        })
+        .collect();
+    let sleep = "\"sleep 90\"".to_owned();
+    assert_eq!(
+        provisioners,
+        [(None, sleep.clone()), (Some("destroy".into()), sleep)]
+    );
+}

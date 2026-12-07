@@ -71,11 +71,16 @@ Secret Manager, Scheduler and logging, cents at most, are not estimated
 (the billing data counts them once it has them). A failed read of the
 build history, or of Monitoring or an answer of it in part
 (`executionErrors`, `unreachable`, a next page), is a
-spend that cannot be measured. The stand's TTL (its config's
-`limits.ttl`) is 20 minutes unless `SANDCASTLE_TTL` is set, so that one
-start serves a whole walk, its expiry included, within an hour (the
-walk's timeline below; 45 minutes did not fit); the `stack-up` entry of
-`t3.json` sets none. Each size is `SANDCASTLE_GCP_<SIZE>`, unset for its
+spend that cannot be measured. The stand's TTL and number of live
+stagings (its config's `limits.ttl` and `limits.stagings`) are
+`SANDCASTLE_GCP_TTL` and `SANDCASTLE_GCP_STAGINGS` when set, else
+`SANDCASTLE_TTL` (20 minutes unset: 48's walk, its expiry included, within
+an hour; 45 minutes did not fit) and `SANDCASTLE_STAGINGS`; a malformed one
+is refused, exit 2. The `stack-up` entry of `t3.json` sets 90m and 10, the
+start of [49's walk](gcp-walk-49.md), whose stagings live through it and
+converge side by side; the local stand keeps its own. `gcp.env` prints
+both, so a second `gcp-up.sh` with the same inputs starts the same config
+(and finds its image). Each size is `SANDCASTLE_GCP_<SIZE>`, unset for its
 default: `SERVE_CPU` / `SERVE_MEMORY` (1 / 512Mi), `RECONCILE_CPU` /
 `RECONCILE_MEMORY` (1 / 512Mi), `CONVERGE_CPU` / `CONVERGE_MEMORY` (1 /
 1Gi), `GITHUB_CPU` / `GITHUB_MEMORY` (1 / 512Mi, the fake GitHub); to
@@ -209,6 +214,17 @@ curl -sS -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" -d branch=module-change \
   "$SANDCASTLE_GCP_GITHUB_URL/_stand/repos/demo/infra-gcp/default-branch"   # {"full_name":"demo/infra-gcp","default_branch":"module-change","sha":…}
 ```
 
+Its branch `slow` is `main` with one file more, `stack/slow.tf`: a
+`terraform_data` whose provisioners sleep 90 seconds when it is created and
+when it is destroyed, so that an apply adding it and the destroy of a
+staging holding it stay open long enough to cancel their execution midway.
+`scripts/gcp-cancel.sh cancel|delete <staging> <seq> <condition>…`, run in
+the background, waits for a point of a staging's execution (Sandcastle's
+lock record held, a build `WORKING`, an event of the seq's logs), then
+cancels or deletes that execution with `gcloud` and prints it; it reads
+`gcp.env`'s variables (its head says the rest). Both serve
+[49's walk](gcp-walk-49.md).
+
 ## The walk
 
 ```sh
@@ -339,3 +355,11 @@ counted as empty, a failed listing ending it with no count.
 
 The walk of milestone 48's criteria from one start, on a timeline that
 fits an hour: [gcp-walk.md](gcp-walk.md).
+
+## Milestone 49's walk
+
+The walk of milestone 49's criteria (a destroy dead midway, the token's
+refusals, two installations, recovery with no manual action, the
+remnant's commands) from the start of `t3.json`'s entry, its cancellations
+by `gcp-cancel.sh` counted in ticks, ending with the teardown:
+[gcp-walk-49.md](gcp-walk-49.md).

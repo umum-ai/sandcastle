@@ -54,10 +54,16 @@ GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$GCP_PROJECT/$EPIC
 # Its last/<project>/<key> names the tag a key started last, kept beyond the
 # two weeks after which an image unused goes.
 GCP_IMAGES="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp-images"
-# The stand's TTL (its config's limits.ttl): 20 minutes when SANDCASTLE_TTL
-# is unset, so that one start serves a whole walk, its expiry included,
-# within QA's hour (demo/gcp.md's timeline).
-TTL="${SANDCASTLE_TTL-20m}"
+# The stand's TTL and number of live stagings (its config's limits.ttl and
+# limits.stagings): SANDCASTLE_GCP_TTL and SANDCASTLE_GCP_STAGINGS when set
+# (the stack-up entry of t3.json sets 90m and 10, the start of
+# demo/gcp-walk-49.md, whose stagings live through the walk and converge side
+# by side), else SANDCASTLE_TTL, 20 minutes when unset (48's walk:
+# demo/gcp-walk.md), and SANDCASTLE_STAGINGS; gcp_check checks them. gcp.env
+# prints both under those names, so a second gcp-up.sh run where gcp.env is
+# sourced starts the same config.
+TTL="${SANDCASTLE_GCP_TTL-${SANDCASTLE_TTL-20m}}"
+STAGINGS="${SANDCASTLE_GCP_STAGINGS-$STAGINGS}"
 
 # The sizes the stand deploys, each SANDCASTLE_GCP_<SIZE> of GCP_SIZES when
 # set, as Cloud Run takes them (a CPU such as 1, 2 or 1000m; a memory such as
@@ -230,6 +236,7 @@ gcp_check() {
   }
   gcp_spend_limit_check || return
   gcp_sizes_check || return
+  check_limits || return
   for tool in gcloud tofu crane; do
     command -v "$tool" >/dev/null || { echo "$tool is not on PATH" >&2; return 1; }
   done
@@ -287,7 +294,7 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
 }
 
 # The rest of what gcp-up.sh prints (stdout, after gcp_env's and the spend's
-# lines of gcp_spend_env): the TTL, the reconcile job and the Cloud
+# lines of gcp_spend_env): the TTL and the number of live stagings, the reconcile job and the Cloud
 # Scheduler job that runs it every 5 minutes (each run's log is its job's,
 # and `gcloud run jobs execute <job> --project <project> --region <region>
 # --wait` runs a pass by hand), the image by
@@ -300,6 +307,7 @@ gcp_run_env() { # reconcile-job scheduler-job image built|reused build-id build-
   local size v
   printf '%s=%q\n' \
     SANDCASTLE_GCP_TTL "$TTL" \
+    SANDCASTLE_GCP_STAGINGS "$STAGINGS" \
     SANDCASTLE_GCP_RECONCILE_JOB "$1" \
     SANDCASTLE_GCP_SCHEDULER_JOB "$2" \
     SANDCASTLE_GCP_IMAGE "$3" \

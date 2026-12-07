@@ -97,8 +97,9 @@ fn the_config_holds_the_three_services_and_the_limits() {
 }
 
 /// The `stack-up` entry of t3.json, as the workflow runs it in a bare
-/// environment, starts the stands with 30s and 3 and no TTL, so that the
-/// Google Cloud stand's is its 20m. The walks of the local stand start it
+/// environment, starts the local stand with 30s and 3 and no TTL, and the
+/// Google Cloud stand with 90m and 10 (demo/gcp-walk-49.md's start). The
+/// walks of the local stand start it
 /// without the project, with 30m: a staging awaiting a manual approval
 /// outlives a walk of a few minutes. The walks that wait for an expiry start
 /// a fresh stand with a 2m TTL instead. Both entries select the Google Cloud
@@ -119,17 +120,26 @@ fn the_t3_entry_starts_the_stand_with_the_walks_limits() {
             .to_owned()
     };
     let project = "SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 ";
+    let gcp = "SANDCASTLE_GCP_TTL=90m SANDCASTLE_GCP_STAGINGS=10 ";
     assert_eq!(
         entry("stack-up"),
         format!(
-            "env {project}SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
+            "env {project}{gcp}SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
         )
     );
     assert_eq!(
         entry("stack-down"),
         format!("env {project}./scripts/stack-down.sh")
     );
-    let command = &entry("stack-up").replace(project, "SANDCASTLE_TTL=30m ");
+    // demo/gcp-walk-49.md's second gcp-up (its 18) starts with the entry's
+    // inputs: the same config, so the same image
+    let walk = std::fs::read_to_string(format!("{ROOT}/demo/gcp-walk-49.md")).unwrap();
+    let again = format!(
+        "EPIC_ID=\"$SANDCASTLE_GCP_EPIC_ID\" {} >",
+        entry("stack-up").replace("stack-up.sh", "gcp-up.sh")
+    );
+    assert!(walk.lines().any(|l| l.starts_with(&again)), "{again}");
+    let command = &entry("stack-up").replace(&format!("{project}{gcp}"), "SANDCASTLE_TTL=30m ");
     let short = command.replace("TTL=30m", "TTL=2m");
 
     // A command's own environment in an empty one, with stack-up's limit

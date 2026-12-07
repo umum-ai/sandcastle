@@ -43,6 +43,10 @@ case "$*" in
   'storage rm '*) set -- $*; drop buckets 1 "${5#gs://}" ;;
   'secrets delete '*) set -- $*; drop secrets 1 "$3" ;;
   'iam service-accounts delete '*) set -- $*; drop accounts 1 "$4" ;;
+  # an object of `objects/<bucket>/<path>`, else gcloud's refusal
+  'storage cat gs://'*) set -- $*; cat "$D/objects/${3#gs://}" 2>/dev/null ||
+    { echo "ERROR: (gcloud.storage.cat) The following URLs matched no objects or files: $3" >&2; exit 1; } ;;
+  'run jobs executions list '*) answer executions ;;
   'projects describe '*) echo 123456789012 ;;
   'config get account') echo stand@example.com ;;
   'iam service-accounts describe '*uniqueId*) set -- $*; echo "id-${4%%@*}" ;;
@@ -128,6 +132,8 @@ case "${*: -1}" in
   */v1/config) [[ -f "$D/reconciled-$EPIC_ID" ]] || { touch "$D/config-before-a-pass"; exit 22; }
     echo '{"current":null,"pending":{"id":"0123456789abcdef","commit":"c0","link":"l","problems":[]}}' ;;
   */v1/config/*) echo '{"id":"0123456789abcdef","commit":"c0"}' ;;
+  # a seq's events, as `answers/logs` holds them; 404 before
+  *'/logs?seq='*) cat "$D/answers/logs" 2>/dev/null || exit 22 ;;
   # the vCPU-seconds of `answers/monitoring`, the GiB-seconds of `answers/monitoring-memory`
   https://monitoring.googleapis.com/*) [[ ! -f "$D/monitoring-fails" ]] || exit 22
     m=monitoring; [[ "$*" != *memory/allocation_time* ]] || m=monitoring-memory

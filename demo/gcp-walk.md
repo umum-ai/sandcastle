@@ -6,8 +6,9 @@ from one start.
 ## From one start
 
 One start serves the whole walk, its expiry included: `stack-up` with
-`SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0` and `SANDCASTLE_TTL` unset (the
-TTL is then 20 minutes, `SANDCASTLE_GCP_TTL`); it ends with `stack-down`
+`SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0` and `SANDCASTLE_TTL` and
+`SANDCASTLE_GCP_TTL` unset (the TTL is then 20 minutes; `t3.json`'s entry
+now sets 49's 90, [gcp-walk-49.md](gcp-walk-49.md)); it ends with `stack-down`
 and an empty inventory. The numbers are the epic's criteria. The budget is
 50 minutes from `stack-up`'s return to the end of `stack-down`, in this
 order (minutes from that return):
