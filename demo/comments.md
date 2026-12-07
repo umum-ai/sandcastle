@@ -54,12 +54,31 @@ curl -sS -X PATCH -H "Authorization: Bearer $SANDCASTLE_GITHUB_TOKEN" -H 'Conten
 
 Every comment created or edited, the bot's included, is delivered to `serve`
 (`SANDCASTLE_WEBHOOK_URL`) as an `issue_comment` event, signed. The fake
-GitHub's log (`$SANDCASTLE_DATA_DIR/logs/github.log`) says each delivery's
-status, in a line `delivery <guid>: issue_comment created of comment <id>:
-202 Accepted`: 202 for a command, 204 for a comment ignored (or delivered
-again), 401 for a bad signature, 502 when the permission could not be read.
-The delivery is sent after the comment is stored: the comment's JSON comes
-back first, and its delivery's line a moment later.
+GitHub keeps the App's delivery log, each attempt with its outcome, on the
+page `$SANDCASTLE_GITHUB_URL/_stand/hook-deliveries` (newest first: id,
+guid, time, event, comment, status, redelivery; JSON with `-H 'Accept:
+application/json'`): `status_code` 202 for a command, 204 for a comment
+ignored (or delivered again), 401 for a bad signature, 502 when the
+permission could not be read; `status` is `OK` for a 2xx, else `Invalid
+HTTP Response: <code>`, or `failed to connect to host` while `serve` is
+down. Its log (`$SANDCASTLE_DATA_DIR/logs/github.log`) has a line for
+each attempt, `delivery <guid>: issue_comment created of comment <id>: 202
+Accepted` (`failed: failed to connect to host` when nobody answered, `
+(redelivery)` after a redelivery's). The delivery is sent after the comment
+is stored: the comment's JSON comes back first, and its entry and line a
+moment later.
+
+```sh
+hooks() { curl -sS -H 'Accept: application/json' "$SANDCASTLE_GITHUB_URL/_stand/hook-deliveries"; }
+hooks | jq -c '.[] | {id, guid, comment_id, status, redelivery}'   # the log, newest first
+curl -sS -d '' "$SANDCASTLE_GITHUB_URL/_stand/hook-deliveries/<id>/redeliver"   # {"id":…,"guid":…}: sent again exactly as first sent
+```
+
+A failed delivery (`serve` down or unreachable, or answering other than
+2xx) is redelivered by the next reconciler pass, `serve`'s (at its start,
+then every `limits.expiry_interval`) or `sandcastle reconcile`'s: a new
+entry of the same guid, `redelivery: true`
+([the App](../docs/app.md#failed-deliveries-and-their-redelivery)).
 
 The switch of Sandcastle's comment writes: the page's button (*Refuse* or
 *Allow*, under "Sandcastle's comment writes: allowed" or "refused"), or by curl. While refused, the fake GitHub answers the bot's comment
@@ -70,6 +89,19 @@ are still read:
 curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"   # {"refused":true}
 curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"  # {"refused":false}
 curl -sS "$SANDCASTLE_GITHUB_URL/_stand/comment-writes"                   # the state
+```
+
+The switch of GitHub's API reads works the same way (the page's second
+button, under "GitHub's API reads"): while refused, the fake GitHub answers
+503 to every API read (the repositories', a permission, `/user`, the code
+exchange of a login), so a command's delivery is answered 502
+`github_unavailable` and fails; its pages, the comment form, the comment
+writes, the deliveries and the App's own routes (the delivery log among
+them) still work:
+
+```sh
+curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/api-reads"    # {"refused":true}
+curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/api-reads"   # {"refused":false}
 ```
 
 The fake GitHub keeps each comment's last delivery, the exact bytes it
@@ -331,8 +363,9 @@ EPIC_ID=$SANDCASTLE_EPIC_ID env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s
 writes false                                    # exactly one reply within 30s
 ```
 
-A comment delivered while `serve` itself is down is lost (no redelivery
-before milestone 39). 25: the other walks of this document (MCP, REST, the
+A comment delivered while `serve` itself is down fails (`failed to connect
+to host` in the log); `serve`'s start runs a reconciler pass, which
+redelivers it, and the comment gets its one reply. 25: the other walks of this document (MCP, REST, the
 CLI, approvals, expiry, destroy) are unchanged by commands by comment; each
 starts on its own stand, as it says.
 

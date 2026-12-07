@@ -115,7 +115,11 @@ the current config's `limits.expiry_interval` (its default, 5m, while nothing
 is approved); a config's approval wakes a waiting loop, so the approved
 interval applies at once. A pass first reads the control repository's config
 ([below](#the-config)); a read that fails is reported on stderr and changes
-nothing. The rest of the pass runs on the current config (the default limits
+nothing. Then it redelivers the GitHub App's failed webhook deliveries
+([app](app.md#failed-deliveries-and-their-redelivery)): it reads the App's
+delivery log, as the App, back three days and asks once for each delivery
+that failed and was never delivered; a log it cannot read is reported on
+stderr the same way. The rest of the pass runs on the current config (the default limits
 while none is approved): it resumes receipts, restarts a seq waiting for approval on
 content now trusted, queues expiry and the `down` of a staging whose basis
 closed ([github](github.md#when-the-basis-closes); neither for a staging in
@@ -147,7 +151,7 @@ claimed again, uncounted. So a launcher crash may cost a seq one start, and
 no seq restarts without bound. Each start's `execution_started` event names who launched it
 (`serve`, `sandcastle reconcile`, the request that admitted its seq);
 `sandcastle reconcile` prints one line per thing its pass did (a config
-made pending or withdrawn among them), or that there was nothing to do. The [sweeper and the removals](removal.md), then the
+made pending or withdrawn and each redelivery asked for among them), or that there was nothing to do. The [sweeper and the removals](removal.md), then the
 [reclamation](reclaim.md), are steps of every pass. After each pass of its
 loop, and so at its start, `serve` posts and edits the replies to commands
 by comment still owed, and so does `sandcastle reconcile` after its one

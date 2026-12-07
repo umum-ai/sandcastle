@@ -27,6 +27,9 @@ pub(super) struct Sent {
     pub(super) action: String,
     pub(super) headers: Vec<(String, String)>,
     pub(super) body: Vec<u8>,
+    /// What it delivers, for the fake's log line (`issue_comment created of
+    /// comment <id>`).
+    pub(super) about: String,
 }
 
 /// One attempt and its outcome.
@@ -65,7 +68,7 @@ impl HookLog {
 
     /// Sends `sent` in the background, and logs the attempt once it has its
     /// outcome: a 2xx is `OK`; another status, no connection or no answer
-    /// within 10 seconds is a failure.
+    /// within 10 seconds is a failure. A line on stderr says it too.
     pub(super) fn send(self: &Arc<Self>, sent: Arc<Sent>, redelivery: bool) {
         let Some(url) = self.url.clone() else {
             return;
@@ -84,8 +87,9 @@ impl HookLog {
                 }),
                 () = log.clock.sleep(ANSWER) => Err("timed out".to_owned()),
             };
-            let (status, code, response) = match outcome {
+            let (status, code, response, shown) = match outcome {
                 Ok(answer) => {
+                    let shown = answer.status().to_string();
                     let code = answer.status().as_u16();
                     let headers = answer
                         .headers()
@@ -98,10 +102,13 @@ impl HookLog {
                     } else {
                         format!("Invalid HTTP Response: {code}")
                     };
-                    (status, code, Some((headers, body)))
+                    (status, code, Some((headers, body)), shown)
                 }
-                Err(why) => (why, 0, None),
+                Err(why) => (why.clone(), 0, None, format!("failed: {why}")),
             };
+            let again = if redelivery { " (redelivery)" } else { "" };
+            // the stand's log of the fake (github.log), which the walks read
+            eprintln!("delivery {}: {}: {shown}{again}", sent.guid, sent.about);
             let mut entries = log.entries.lock().unwrap();
             let id = entries.last().map_or(1, |e| e.id + 1);
             entries.push(Entry {

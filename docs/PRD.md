@@ -225,7 +225,11 @@ docs/trust.md); a basis given over MCP, REST or the CLI with its comment
 (milestone 43); `approve`, `approve-config` and `unlock` by comment, from an
 approver outside `allow` too, each run once after its comment is claimed;
 a staging whose basis closed (a merged PR included) destroyed once by the
-next reconciler pass, no comment written (§7.5; milestone 44). Planned: `apply` by comment (docs/roadmap.md).
+next reconciler pass, no comment written (§7.5; milestone 44); a delivery
+that failed (`serve` unreachable, or answering other than 2xx) redelivered
+from the App's delivery log by the next reconciler pass, once per pass,
+within three days, and admitted once (§7.5; milestone 45, docs/app.md).
+Planned: `apply` by comment (docs/roadmap.md).
 
 ### 6.6 Result block
 

@@ -108,6 +108,7 @@ impl Comments {
             event: "issue_comment".into(),
             action: action.into(),
             body,
+            about: format!("issue_comment {action} of comment {}", comment.id),
         };
         self.log.send(Arc::new(sent), false);
     }

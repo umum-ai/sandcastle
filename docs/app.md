@@ -16,6 +16,44 @@ signature, or an instance without a secret, is refused 401 `{"code":
 only after that: the same payload with its whitespace changed is other bytes,
 and refused.
 
+## Failed deliveries and their redelivery
+
+GitHub records each attempt to deliver an event in the App's delivery log:
+an entry with its own `id`, the delivery's `guid` (its
+`X-GitHub-Delivery`, the same for every attempt of it), when it was made,
+and its outcome. An attempt is delivered when `serve` answered 2xx; any
+other answer is a failure, a 502 `github_unavailable` (GitHub did not
+answer the permission or the pull request `serve` read) included, and so is
+a `serve` that could not be reached or did not answer within GitHub's
+10 s. GitHub never retries a failure itself, and keeps the log three days.
+
+Every reconciler pass, `serve`'s loop and `sandcastle reconcile` alike
+([architecture](architecture.md#the-reconciler)), redelivers what failed.
+Right after reading the config it reads the log as the App (its JWT, the
+secret area's `github-app-key`: `GET /app/hook/deliveries`, newest first,
+page by page along the `Link` header's `next`) back to three days before
+the instance's clock, stopping at the first older entry. It groups the
+entries by `guid`, and for each `guid` with a failed attempt and none
+delivered it asks GitHub once to deliver its newest failed entry again
+(`POST /app/hook/deliveries/{id}/attempts`): one request per `guid` per
+pass, however many of its attempts failed, and `sandcastle reconcile`
+prints one line for each (`redelivered GitHub's delivery <guid>`). A
+`guid` delivered once, on any page, is never asked for again; an entry
+older than three days is never asked for. A log that cannot be read is
+reported on stderr and changes nothing else of the pass; a redelivery
+GitHub refuses is reported, and the next pass asks again.
+
+GitHub sends the redelivery later, the same bytes under the same `guid`,
+and `serve` takes it as any delivery. Nothing is admitted twice: a comment
+whose record was written by an earlier attempt finds it and is answered
+204 ([below](#replies-and-how-they-are-published)), so a `guid` redelivered
+after an attempt that `serve` took but whose answer was lost admits
+nothing; a create admitted on its redelivery has the composition its
+comment asked for; and an old command redelivered after a newer one of its
+staging was admitted is answered `superseded`
+([the newest command wins](github.md#the-newest-command-wins)), no seq
+allocated.
+
 ## Replies and how they are published
 
 A command is answered 202 once its record is written. Each comment gets at

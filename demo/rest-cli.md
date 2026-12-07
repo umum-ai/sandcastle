@@ -147,11 +147,21 @@ wait "$login"; cat "$out"                          # … logged in to http://127
 "$cli" list                                        # works with the stored token
 ```
 
-A GitHub failure: run `"$SANDCASTLE_GITHUB_STOP"` before the `curl` of
-`$back` (and `"$SANDCASTLE_GITHUB_START"` after): `login` ends with
+A GitHub failure: switch the fake GitHub's API reads off before the `curl`
+of `$back`, and on again after: the fake still serves its pages, but
+refuses (503) the code exchange Sandcastle makes. `login` ends with
 `temporarily_unavailable: GitHub did not tell the account`, exit 1, and a
-fresh `SANDCASTLE_TOKEN_DIR` stays empty. The built-in client's redirect
-rule, by hand (any S256 challenge of 43 characters):
+fresh `SANDCASTLE_TOKEN_DIR` stays empty; the CLI's page in the browser
+(`curl -sS "$to_cli"`) shows the same line:
+
+```sh
+curl -sS -d refused=true "$SANDCASTLE_GITHUB_URL/_stand/api-reads"    # {"refused":true}, before the curl of $back
+curl -sS "$to_cli"     # Sandcastle: the login failed: temporarily_unavailable: GitHub did not tell the account
+curl -sS -d refused=false "$SANDCASTLE_GITHUB_URL/_stand/api-reads"   # {"refused":false}
+```
+
+The built-in client's redirect rule, by hand (any S256 challenge of 43
+characters):
 
 ```sh
 authorize() { curl -sS -o /dev/null -w '%{http_code}\n' "$SANDCASTLE_URL/authorize?response_type=code&client_id=sandcastle-cli&state=s&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&redirect_uri=$1"; }
