@@ -117,7 +117,9 @@ number of no PR `unresolved_ref`. `status` prints the ref as
   verifier for an access and a refresh token. An OAuth error (an account
   neither in `allow` nor an approver, or a token GitHub refuses at the exchange, a decline at
   Sandcastle or at GitHub, a GitHub failure) ends `login` with that error
-  and stores nothing. No GitHub token, code or refresh token is printed.
+  and stores nothing; the redirect's page in the browser shows the same
+  error (`Sandcastle: the login failed: <code>: <description>`), sent
+  before the command exits. No GitHub token, code or refresh token is printed.
 - The built-in client `sandcastle-cli` that `login` runs as, and its
   redirect rule: [authentication](auth.md#the-built-in-client-sandcastle-cli).
 

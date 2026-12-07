@@ -169,16 +169,10 @@ impl At {
         .and_then(|()| cx.stdout.flush())
         .map_err(|e| output(&e))?;
         let params = redirected(listener, state).await?;
-        if let Some(error) = params.get("error") {
-            let message = params.get("error_description").cloned();
-            return Err(Failure::Refused {
-                code: error.clone(),
-                message: message.unwrap_or_default(),
-            });
+        if let Some(failure) = failure_of(&params) {
+            return Err(failure);
         }
-        let code = params
-            .get("code")
-            .ok_or_else(|| said("the redirect carried neither a code nor an error"))?;
+        let code = &params["code"];
         let form = [
             ("grant_type", AUTHORIZATION_CODE),
             ("code", code),
@@ -191,8 +185,23 @@ impl At {
     }
 }
 
+/// Why a redirect to the callback ends the login: the error it carries,
+/// or that it carries no code. `None` when it carries a code.
+fn failure_of(params: &HashMap<String, String>) -> Option<Failure> {
+    if let Some(error) = params.get("error") {
+        let message = params.get("error_description").cloned();
+        return Some(Failure::Refused {
+            code: error.clone(),
+            message: message.unwrap_or_default(),
+        });
+    }
+    (!params.contains_key("code")).then(|| said("the redirect carried neither a code nor an error"))
+}
+
 /// The query of the first redirect to the callback on `listener` that
 /// carries this login's `state`; any other request is answered and ignored.
+/// The redirect's page says what the command prints when it ends the login,
+/// and is sent before the query is returned: the command may exit at once.
 async fn redirected(
     listener: tokio::net::TcpListener,
     state: String,
@@ -206,20 +215,29 @@ async fn redirected(
                 return (StatusCode::BAD_REQUEST, "not the redirect of this login\n")
                     .into_response();
             }
-            let done = params.contains_key("code");
+            let page = match failure_of(&params) {
+                None => {
+                    "Sandcastle: the login goes on in the terminal; this window can be closed.\n"
+                        .to_owned()
+                }
+                Some(failure) => format!("Sandcastle: the login failed: {failure}\n"),
+            };
             let _ = tx.try_send(params);
-            if done {
-                "Sandcastle: the login goes on in the terminal; this window can be closed.\n"
-            } else {
-                "Sandcastle: the login failed; the terminal says why.\n"
-            }
-            .into_response()
+            page.into_response()
         }
     };
     let app = axum::Router::new().route(CLI_CALLBACK_PATH, axum::routing::get(callback));
-    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = stopped.await;
+            })
+            .into_future(),
+    );
     let params = rx.recv().await;
-    // the connection that brought it is a task of its own: its answer is sent
-    server.abort();
+    // a graceful end: the connection that brought the redirect sends its page first
+    let _ = stop.send(());
+    let _ = server.await;
     params.ok_or_else(|| said("the loopback listener stopped"))
 }

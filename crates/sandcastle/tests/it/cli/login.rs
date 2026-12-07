@@ -130,7 +130,7 @@ async fn every_request_of_the_cli_carries_its_mark() {
 #[tokio::test]
 async fn the_browser_login_stores_the_access_and_refresh_tokens_and_the_commands_work() {
     let s = Stand::new().await;
-    let (out, mut secrets) = browser_login(&s, How::Approve("demo-agent")).await;
+    let (out, mut secrets, _) = browser_login(&s, How::Approve("demo-agent")).await;
     assert_eq!(out.code, 0, "{out:?}");
     assert!(
         out.stdout.ends_with(&format!("logged in to {}\n", s.url)),
@@ -161,8 +161,10 @@ async fn a_browser_login_refused_ends_with_the_oauth_error_and_stores_nothing() 
         ),
     ] {
         let s = Stand::new().await;
-        let (out, secrets) = browser_login(&s, how).await;
+        let (out, secrets, page) = browser_login(&s, how).await;
         assert_eq!((out.code, out.stderr.as_str()), (1, said), "{out:?}");
+        // the browser's page says what the command printed
+        assert_eq!(page, format!("Sandcastle: the login failed: {said}"));
         assert_eq!(s.stored(), [] as [std::path::PathBuf; 0]);
         if !secrets.is_empty() {
             no_leak(&s, &out, &secrets);
@@ -173,7 +175,7 @@ async fn a_browser_login_refused_ends_with_the_oauth_error_and_stores_nothing() 
 #[tokio::test]
 async fn an_expired_access_token_is_renewed_with_the_rotated_refresh_token() {
     let s = Stand::new().await;
-    let (out, _) = browser_login(&s, How::Approve("demo-agent")).await;
+    let (out, _, _) = browser_login(&s, How::Approve("demo-agent")).await;
     assert_eq!(out.code, 0, "{out:?}");
     let mut refresh = s.file()["refresh_token"].clone();
     for _ in 0..2 {

@@ -295,8 +295,8 @@ enum How {
 /// A browser `login`: the person follows the printed URL through the
 /// consent page (which names the CLI) and GitHub, and the browser is sent
 /// to the CLI's loopback listener. The run, and every code and token the
-/// person's side saw.
-async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>) {
+/// person's side saw, and the page the loopback listener showed.
+async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>, String) {
     let ((out, mut wrote), (err, _)) = (Pipe::new(), Pipe::new());
     let cx = Context {
         vars: s.vars(),
@@ -346,6 +346,7 @@ async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>) {
     assert!(to_cli.starts_with(&format!("{redirect}?")), "{to_cli}");
     let shown = http().get(&to_cli).send().await.unwrap();
     assert_eq!(shown.status(), 200);
+    let page = shown.text().await.unwrap();
     let code = login.await.unwrap();
     let mut secrets: Vec<String> = s.h.github.issued.lock().unwrap().clone();
     secrets.extend(query_of(&to_cli).get("code").cloned());
@@ -354,7 +355,7 @@ async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>) {
         stdout: out.text(),
         stderr: err.text(),
     };
-    (out, secrets)
+    (out, secrets, page)
 }
 
 /// Asserts that none of `secrets` is in the run's output or the server's lines.
