@@ -1,2 +1,5 @@
 contract: commit 9691841ea8d3ac7e9da731611b19d177066cc4f8
 contract: project fixmate-r0, region europe-west1, run 6b1726f5, points cloud-run-execution-short-name
+verdict cloud-run-execution-short-name: true
+  execution sc-contract-job-57r9c ended succeeded 1 failed 0 cancelled 0; its log line "CLOUD_RUN_EXECUTION=sc-contract-job-57r9c args=converge --settings /nowhere --launch contract-launch-1"
+contract: removed job projects/fixmate-r0/locations/europe-west1/jobs/sc-contract-job

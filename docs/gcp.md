@@ -328,13 +328,17 @@ is left, which must be nothing (its cleanup held on the doubles by
 `tests/it/contract.rs`). Its Cloud Build builds push nothing and stay in
 the build history, which keeps every build.
 
-The verdicts, on `fixmate-r0`:
+The verdicts, on `fixmate-r0` (the logs `docs/contract/20261207T212312Z-e456ff134897.log`,
+all eight points, and `docs/contract/20261207T213653Z-9691841ea8d3.log`,
+the one point that run gave no true verdict on; both ended with nothing
+left under the prefix). All eight have their verdict: no round runs them
+again.
 
 | Point | Verdict | Run | What Google answered; the repair |
 |---|---|---|---|
 | the `Execution` in the metadata of `jobs.run`'s operation | true | 2026-12-07 | `metadata` of `@type` `…run.v2.Execution`, its `name` `…/jobs/<job>/executions/<job>-<5 chars>` |
 | the overridden `args` in `Execution.template` | true | 2026-12-07 | `template.containers[0].args` the override's; the adapter's lookup of a launch by `--launch <key>` found the execution |
-| `CLOUD_RUN_EXECUTION` being the short name | POINT3 | POINT3RUN | POINT3SEEN |
+| `CLOUD_RUN_EXECUTION` being the short name | true | 2026-12-07, second run | the container read `<job>-<5 chars>`, the last segment of the name `jobs.run` answered (its line in Cloud Logging). The first run's `false` was the suite's: it read only Cloud Logging's first page, which may hold no entry while a search goes on; repaired, run again alone |
 | `builds.list`'s filter `tags="…"` | true | 2026-12-07 | the build of that tag, and no build for another tag |
 | `init -lock=false` | true | 2026-12-07 | `tofu init` on the `gcs` backend succeeded |
 | an override file's backend where the stack declares none | true | 2026-12-07 | `apply` wrote the state as the bucket's object `<prefix>/default.tfstate`, no local `terraform.tfstate` |
