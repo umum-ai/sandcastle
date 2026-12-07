@@ -362,16 +362,15 @@ fn the_images_build_is_said_and_its_reuse_after_a_teardown() {
         );
         assert_eq!(code, 0, "{err}");
         let printed = env(&shims, &out);
-        let said = format!(
-            "was {expected}; its Cloud Build build build-1 took 431s",
-        );
+        let said = format!("was {expected}; its Cloud Build build build-1 took 431s",);
         assert!(err.contains(&said), "{err}");
         assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD"], expected);
         assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_ID"], "build-1");
         assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_DURATION"], "431s");
     };
     let down = || {
-        let repository = "projects/fixmate-r0/locations/europe-west1/repositories/sc-e4edd498-instance";
+        let repository =
+            "projects/fixmate-r0/locations/europe-west1/repositories/sc-e4edd498-instance";
         shims.answer("repositories", &format!("{repository}\t{A}\n"));
         shims.live();
         let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
@@ -397,7 +396,8 @@ fn gcp_up_runs_the_reconcile_job_once_after_deploying() {
     let (code, _, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
     let gcloud = shims.log("gcloud");
-    let run = "run jobs execute sc-e4edd498-reconcile --project=fixmate-r0 --region=europe-west1 --wait";
+    let run =
+        "run jobs execute sc-e4edd498-reconcile --project=fixmate-r0 --region=europe-west1 --wait";
     assert_eq!(gcloud.matches("run jobs execute").count(), 1, "{gcloud}");
     assert!(gcloud.contains(run), "{gcloud}");
     // after serve and the job are deployed (the fake GitHub before them)

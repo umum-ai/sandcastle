@@ -20,7 +20,10 @@ fn flat(text: &str) -> String {
 #[test]
 fn the_scheduler_api_is_enabled() {
     let blocks = blocks();
-    let apis = attr(resource(&blocks, "google_project_service", "api"), "for_each");
+    let apis = attr(
+        resource(&blocks, "google_project_service", "api"),
+        "for_each",
+    );
     assert!(apis.contains("\"cloudscheduler.googleapis.com\""), "{apis}");
 }
 
@@ -49,7 +52,10 @@ fn the_reconcile_job_runs_reconcile_as_the_service_identity() {
     assert!(limits.contains("memory = var.reconcile_memory"), "{limits}");
     let converge = resource(&blocks, "google_cloud_run_v2_job", "converge");
     let limits = attr(
-        nested(converge, &["template", "template", "containers", "resources"]),
+        nested(
+            converge,
+            &["template", "template", "containers", "resources"],
+        ),
         "limits",
     );
     assert!(limits.contains("cpu = var.converge_cpu"), "{limits}");
@@ -76,7 +82,9 @@ fn the_tick_runs_the_reconcile_job_every_5_minutes_as_the_service_identity() {
         "google_service_account.service.email"
     );
     assert!(
-        !hcl::format::to_string(target).unwrap().contains("oidc_token"),
+        !hcl::format::to_string(target)
+            .unwrap()
+            .contains("oidc_token"),
         "the Run API takes OAuth"
     );
 }
@@ -137,7 +145,12 @@ fn the_service_identity_has_no_grant_on_artifact_registry_or_cloud_build() {
         }
         assert!(!kind.contains("artifact_registry"), "{kind}");
         let role = attr(body, "role");
-        for refused in ["artifactregistry", "cloudbuild", "roles/owner", "roles/editor"] {
+        for refused in [
+            "artifactregistry",
+            "cloudbuild",
+            "roles/owner",
+            "roles/editor",
+        ] {
             assert!(!role.contains(refused), "{kind}: {role}");
         }
     }
@@ -148,7 +161,10 @@ fn the_service_identity_has_no_grant_on_artifact_registry_or_cloud_build() {
 #[test]
 fn only_the_deployer_deletes_and_only_on_the_images_repository() {
     let blocks = blocks();
-    let deleting = ["roles/artifactregistry.repoAdmin", "roles/artifactregistry.admin"];
+    let deleting = [
+        "roles/artifactregistry.repoAdmin",
+        "roles/artifactregistry.admin",
+    ];
     let mut found = Vec::new();
     for (identity, kind, body) in grants(&blocks) {
         let role = attr(body, "role");
@@ -158,7 +174,10 @@ fn only_the_deployer_deletes_and_only_on_the_images_repository() {
         if deleting.iter().any(|d| role == format!("\"{d}\"")) {
             found.push((identity, kind, attr(body, "repository")));
         } else {
-            assert_eq!(role, "\"roles/artifactregistry.writer\"", "{identity} {kind}");
+            assert_eq!(
+                role, "\"roles/artifactregistry.writer\"",
+                "{identity} {kind}"
+            );
         }
     }
     assert_eq!(
