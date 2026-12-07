@@ -26,19 +26,18 @@ pub fn takes_workspace_lints(manifest: &str) -> Result<(), String> {
     }
 }
 
-/// One line for every member of `metadata` (the members query's answer) whose manifest does not
-/// take the workspace's lints, naming the member, its manifest and why.
+/// Every member of `metadata` (the members query's answer): its name and its manifest's path.
 ///
 /// # Errors
 ///
-/// When the answer is not cargo's metadata or a manifest cannot be read.
-pub fn without_lints(metadata: &str) -> Result<Vec<String>, String> {
+/// When the answer is not cargo's metadata.
+pub fn manifests(metadata: &str) -> Result<Vec<(String, String)>, String> {
     let metadata: serde_json::Value =
         serde_json::from_str(metadata).map_err(|e| format!("cargo metadata: {e}"))?;
     let packages = metadata["packages"]
         .as_array()
         .ok_or("cargo metadata: no packages")?;
-    let mut refused = Vec::new();
+    let mut manifests = Vec::new();
     for package in packages {
         let (Some(name), Some(path)) =
             (package["name"].as_str(), package["manifest_path"].as_str())
@@ -47,6 +46,20 @@ pub fn without_lints(metadata: &str) -> Result<Vec<String>, String> {
                 "cargo metadata: a package without its name or manifest: {package}"
             ));
         };
+        manifests.push((name.to_owned(), path.to_owned()));
+    }
+    Ok(manifests)
+}
+
+/// One line for every member of `manifests` whose manifest does not take the workspace's lints,
+/// naming the member, its manifest and why.
+///
+/// # Errors
+///
+/// When a manifest cannot be read.
+pub fn without_lints(manifests: &[(String, String)]) -> Result<Vec<String>, String> {
+    let mut refused = Vec::new();
+    for (name, path) in manifests {
         let manifest = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         if let Err(why) = takes_workspace_lints(&manifest) {
             refused.push(format!("member `{name}` ({path}) {why}"));

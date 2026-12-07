@@ -10,10 +10,12 @@
 //! Every check and every test runs as its own process group, tests in parallel, so each one can be
 //! killed alone, with whatever it started (a `cargo` with its `rustc`s).
 //!
-//! Before any check, every member of the workspace must take the workspace's lints ([`members`]).
+//! Before any check, every member of the workspace must take the workspace's lints ([`members`]),
+//! and no file under the `src/` of a member may be over 500 lines ([`lengths`]).
 //! The run's last line names the commit it ran on and its exit status; the line before it, once
 //! the tests ran, their count.
 
+mod lengths;
 mod members;
 mod supervise;
 
@@ -213,10 +215,13 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
         };
     }
     let metadata = stage!(cargo(&members::QUERY), Capture::Stdout);
-    let refused = members::without_lints(&metadata).map_err(io::Error::other)?;
+    let manifests = members::manifests(&metadata).map_err(io::Error::other)?;
+    let mut refused = members::without_lints(&manifests).map_err(io::Error::other)?;
+    let root = std::env::current_dir()?;
+    refused.extend(lengths::over_limit(&manifests, &root).map_err(io::Error::other)?);
     if !refused.is_empty() {
-        for member in refused {
-            println!("ci: {member}");
+        for line in refused {
+            println!("ci: {line}");
         }
         return Ok(false);
     }

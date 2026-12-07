@@ -164,8 +164,9 @@ run from their recorded bundles.
 ## The gate
 
 The `ci` script of `t3.json` (`./scripts/ci.sh`) checks that every member
-takes the workspace's lints, then runs fmt, clippy with warnings denied and the
-tests, within the budget of time; the GitHub workflow runs the same.
+takes the workspace's lints and that no file under a member's `src/` is over
+500 lines, then runs fmt, clippy with warnings denied and the tests, within the
+budget of time; the GitHub workflow runs the same.
 
 ### The lints
 
@@ -195,7 +196,7 @@ only the server's binary declares (`common/server.rs` and the files it names),
 and an enum variant or a field the other binary never touches carries an
 `allow(dead_code)` saying which binary uses it.
 
-### The check of the members and the log
+### The checks of the members and the log
 
 Before any other check, `xtask ci` asks cargo for the members
 (`cargo metadata --no-deps`, so the `xtask` too) and reads each manifest
@@ -205,6 +206,15 @@ a dotted key or an inline table sets it. A manifest without it, with an empty
 `[lints]` table, with `workspace = false` or with the key under another table
 (`[package.metadata]`) fails the run before fmt, clippy or a test starts, one
 line per member, ``ci: member `<name>` (<manifest>) <why>``.
+
+Beside it, the length gate (`xtask/src/lengths.rs`, decision 14) walks the
+`src/` of every member (the directory beside its manifest), every directory
+under it and every file of any kind, and counts each file's lines as `wc -l`
+does (a last line without its newline counts too). Every file over 500 lines
+fails the run before fmt, clippy or a test starts, all of them named, one line
+each by path relative to the workspace's root, ``ci: <path> has <n> lines,
+over the limit of 500``. There is no list of exceptions. Files outside a
+`src/` (tests, scripts, documents) are not checked yet.
 
 The run's last line is its evidence: `ci: commit <sha>, exit <status>`, the
 `HEAD` the run checked (`with uncommitted changes` when the tree differs from

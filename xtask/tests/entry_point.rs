@@ -206,3 +206,91 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
         "cargo metadata --format-version 1 --no-deps --locked\n"
     );
 }
+
+/// Writes `n` lines to `path` under `root`, its directories created.
+fn lines(root: &Path, path: &str, n: usize) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, "line\n".repeat(n)).unwrap();
+}
+
+/// The built xtask's `ci` in the workspace at `root`, whose members `a` and `b` take the
+/// workspace's lints, with doubles for `git` and `cargo` (it answers the members query with their
+/// metadata, and fails every other call): its output and the calls of `cargo`.
+fn xtask_ci(root: &Path) -> (Output, String) {
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let mut packages = Vec::new();
+    for name in ["a", "b"] {
+        let manifest = root.join(name).join("Cargo.toml");
+        fs::create_dir_all(root.join(name)).unwrap();
+        let package = format!("[package]\nname = \"{name}\"\n\n[lints]\nworkspace = true\n");
+        fs::write(&manifest, package).unwrap();
+        packages.push(serde_json::json!({"name": name, "manifest_path": manifest}));
+    }
+    let metadata = serde_json::json!({ "packages": packages });
+    fs::write(root.join("metadata.json"), metadata.to_string()).unwrap();
+    let log = root.join("log");
+    script(
+        &bin,
+        "cargo",
+        "echo \"cargo $*\" >> \"$LOG\"\n[ \"$1\" = metadata ] && cat \"$METADATA\"\n",
+    );
+    git_double(&bin);
+    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .arg("ci")
+        .current_dir(root)
+        .env(
+            "PATH",
+            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+        )
+        .env("CARGO", bin.join("cargo"))
+        .env("LOG", &log)
+        .env("METADATA", root.join("metadata.json"))
+        .env_remove("SANDCASTLE_CI_START")
+        .env_remove("CI_BUDGET_SECONDS")
+        .env_remove("TEST_BUDGET_SECONDS")
+        .output()
+        .unwrap();
+    (out, fs::read_to_string(&log).unwrap())
+}
+
+#[test]
+fn the_runner_refuses_every_file_over_500_lines_under_a_src_before_any_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    lines(root, "a/src/lib.rs", 501);
+    lines(root, "b/src/nested/data.json", 640);
+    let (out, log) = xtask_ci(root);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert_eq!(
+        stdout,
+        format!(
+            "ci: a/src/lib.rs has 501 lines, over the limit of 500\n\
+             ci: b/src/nested/data.json has 640 lines, over the limit of 500\n\
+             ci: commit {SHA}, exit 1\n"
+        )
+    );
+    // the members query was the only call: no fmt, clippy or test ran
+    assert_eq!(
+        log,
+        "cargo metadata --format-version 1 --no-deps --locked\n"
+    );
+}
+
+#[test]
+fn the_runner_passes_a_file_of_500_lines_and_a_long_file_outside_src_on_to_fmt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    lines(root, "a/src/lib.rs", 500);
+    lines(root, "b/tests/long.rs", 900);
+    let (out, log) = xtask_ci(root);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("over the limit"), "{stdout}");
+    // the double's fmt fails: the run got past the length check to it, and stopped there
+    assert_eq!(
+        log,
+        "cargo metadata --format-version 1 --no-deps --locked\ncargo fmt --all --check\n"
+    );
+}
