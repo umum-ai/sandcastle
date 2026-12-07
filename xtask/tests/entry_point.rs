@@ -318,3 +318,109 @@ fn the_runner_passes_500_lines_the_exceptions_and_untracked_files_on_to_fmt() {
         "cargo metadata --format-version 1 --no-deps --locked\ncargo fmt --all --check\n"
     );
 }
+
+/// The test task `task` of `mise.toml` with `args`, run as mise runs it (its arguments after its
+/// command) from the repository: `scripts/ci.sh` with doubles for `git` and `cargo`, whose build
+/// puts the real xtask in place and whose test build names one test binary, a double listing the
+/// tests `hangs` (it never ends) and `quick` (it passes) under the filter. The output, and the
+/// calls of `cargo` and of the test binary.
+fn task(task: &str, args: &[&str]) -> (Output, String) {
+    let mise: toml::Table =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../mise.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+    let run = mise["tasks"][task]["run"].as_str().unwrap().to_owned();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let exe = root.join("it-test");
+    script(
+        root,
+        "it-test",
+        "echo \"it $*\" >> \"$LOG\"\ncase \"$1\" in\n--list) printf 'hangs: test\\nquick: test\\n' | grep -F -- \"$4\" ;;\n*) [ \"$2\" = quick ] || PATH=$REAL_PATH exec sleep 600 ;;\nesac\n",
+    );
+    let artifact = serde_json::json!({
+        "reason": "compiler-artifact",
+        "profile": {"test": true},
+        "executable": exe,
+        "manifest_path": root.join("Cargo.toml"),
+        "target": {"name": "it"},
+    });
+    script(
+        &bin,
+        "cargo",
+        &format!(
+            "echo \"cargo $*\" >> \"$LOG\"\ncase \"$1\" in\nbuild) mkdir -p \"$CARGO_TARGET_DIR/debug\" && cp \"$XTASK\" \"$CARGO_TARGET_DIR/debug/xtask\" ;;\ntest) echo '{artifact}' ;;\n*) exit 1 ;;\nesac\n"
+        ),
+    );
+    git_double(&bin);
+    let real_path = std::env::var("PATH").unwrap();
+    let log = root.join("log");
+    let out = Command::new("sh")
+        .args(["-c", &format!("{run} \"$@\""), "sh"])
+        .args(args)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+        .env("PATH", format!("{}:{real_path}", bin.display()))
+        .env("REAL_PATH", &real_path)
+        .env("LOG", &log)
+        .env("XTASK", env!("CARGO_BIN_EXE_xtask"))
+        .env("CARGO", bin.join("cargo"))
+        .env("CARGO_TARGET_DIR", root.join("target"))
+        .env("TEST_BUDGET_SECONDS", "1")
+        .env_remove("CI_BUDGET_SECONDS")
+        .env_remove("SANDCASTLE_CI_START")
+        .output()
+        .unwrap();
+    (out, fs::read_to_string(&log).unwrap())
+}
+
+#[test]
+fn a_test_task_kills_a_test_at_its_budget_and_fails() {
+    let (out, log) = task("test:unit", &["hang"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.starts_with("TIMEOUT it::hangs: reached TEST_BUDGET_SECONDS=1\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("\nci: 0 passed, 1 failed in "), "{stdout}");
+    assert!(
+        stdout.ends_with(&format!("\nci: commit {SHA}, exit 1\n")),
+        "{stdout}"
+    );
+    // the gate's build, cargo's selection of the task, the filter given to the listing
+    assert_eq!(
+        log,
+        "cargo build -q --locked -p xtask\n\
+         cargo test --workspace --locked --quiet --no-run --message-format=json --lib --bins\n\
+         it --list --format terse hang\n\
+         it --exact hangs --test-threads=1\n"
+    );
+}
+
+#[test]
+fn the_acceptance_task_runs_the_tests_its_filter_names() {
+    let (out, log) = task("test:acceptance", &["quick"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{stdout}");
+    assert!(stdout.starts_with("ok   it::quick ("), "{stdout}");
+    assert!(stdout.contains("\nci: 1 passed, 0 failed in "), "{stdout}");
+    assert!(log.contains("--message-format=json --test it\n"), "{log}");
+}
+
+#[test]
+fn the_acceptance_task_without_a_filter_is_refused() {
+    for args in [&[][..], &[""]] {
+        let (out, log) = task("test:acceptance", args);
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "xtask: test:acceptance needs a filter: the whole acceptance suite runs in the gate, ./scripts/ci.sh\n"
+        );
+        assert_eq!(out.stdout, b"");
+        // the xtask was built, and no test
+        assert_eq!(log, "cargo build -q --locked -p xtask\n");
+    }
+}
