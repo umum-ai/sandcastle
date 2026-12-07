@@ -22,13 +22,206 @@ umask 077 # the credential and the tokens are under GCP_DIR
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 source "$ROOT/scripts/stack-lib/gcp.sh"
 gcp_check
+cd "$ROOT"
 mkdir -p "$GCP_DIR"
+say() { echo "gcp-up: $*" >&2; }
+die() { say "$*; gcp-down.sh removes what was made"; exit 1; }
+P=(--project="$GCP_PROJECT")
+KEY="${GCP_LABEL%%=*}"
 
-# The steps (roadmap 46): no resource of the prefix owned by another key
-# (gcp_foreign); bootstrap/gcp's APIs, image repository and Cloud Build
-# source bucket; the image built on Cloud Build for linux/amd64; the
-# service and the converge job by digest; the fake GitHub on Cloud Run; the config seeded and
-# approved; the stand's Token Creator grant on the converge identity; then
-# gcp_env, into GCP_DIR/gcp.env and on stdout.
-echo "gcp-up: the Google Cloud stand of $EPIC_ID ($GCP_PREFIX in $GCP_PROJECT) is not built yet: bootstrap/gcp, its image and the fake GitHub on Cloud Run come first" >&2
-exit 1
+# 1. Nothing of the prefix owned by another key (or by none).
+gcp_apis || die "could not list the APIs of $GCP_PROJECT"
+foreign=""
+for kind in "${GCP_KINDS[@]}"; do
+  listed="$(gcp_list "$kind")" || die "could not list the $kind of $GCP_PROJECT"
+  foreign+="$(gcp_foreign <<<"$listed" | sed "s/^/  $kind: /")"$'\n'
+done
+[[ -z "${foreign//$'\n'/}" ]] || {
+  say "$GCP_PREFIX in $GCP_PROJECT holds what $EPIC_ID does not own:"
+  printf %s "$foreign" | sed '/^$/d' >&2
+  exit 1
+}
+
+# 2. The stand's secrets, made once: the App's (its key pair by the
+# sandcastle binary, SANDCASTLE_BIN or the workspace's), the fake GitHub's
+# credential and the demo accounts' tokens (USERS and BOTS of
+# sandcastle_local::fake_github).
+S="$GCP_DIR/secrets"
+mkdir -p "$S"
+random() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
+for f in github-app-client-secret github-webhook-secret stand-credential; do
+  [[ -s "$S/$f" ]] || random >"$S/$f"
+done
+[[ -s "$S/github-tokens" ]] || {
+  for login in demo-agent demo-outsider "$APPROVER" "$READER"; do echo "$login gho_$(random)"; done
+  echo "$DEMO_BOT ghs_$(random)"
+} >"$S/github-tokens"
+if [[ ! -s "$S/github-app-public-key" ]]; then
+  bin="${SANDCASTLE_BIN:-}"
+  if [[ -z "$bin" ]]; then
+    cargo build --locked -p sandcastle >&2 || die "could not build sandcastle"
+    bin="$ROOT/target/debug/sandcastle"
+  fi
+  rm -f "$S/github-app-key"
+  "$bin" app-key --data "$S" >"$S/github-app-public-key.partial" || die "could not make the App's key"
+  mv "$S/github-app-public-key.partial" "$S/github-app-public-key"
+fi
+token_of() { awk -v l="$1" '$1 == l {print $2}' "$S/github-tokens"; }
+
+# 3. The bootstrap's first step (image null), its state and data under GCP_DIR.
+number="$(gcloud projects describe "$GCP_PROJECT" --format='value(projectNumber)')" && [[ -n "$number" ]] ||
+  die "could not read the number of $GCP_PROJECT"
+GITHUB="$GCP_PREFIX-github"
+github_url="https://$GITHUB-$number.$GCP_REGION.run.app"
+M="$GCP_DIR/module"
+mkdir -p "$M"
+cp bootstrap/gcp/*.tf "$M/"
+j() { json_string "$1"; }
+cat >"$GCP_DIR/stand.tfvars.json" <<JSON
+{"project": $(j "$GCP_PROJECT"), "region": $(j "$GCP_REGION"), "prefix": $(j "$GCP_PREFIX"),
+ "labels": {$(j "$KEY"): $(j "$EPIC_ID")},
+ "github_url": $(j "$github_url"), "github_web": $(j "$github_url"),
+ "github_client_id": $(j "$APP_CLIENT_ID"), "github_bot": $(j "$BOT_LOGIN"),
+ "clients": [{"id": $(j "$DEMO_CLIENT"), "name": "Sandcastle demo client", "redirect_uris": [$(j "$(redirect_uri "$github_url")")]}],
+ "control_repo": $(j "$CONTROL_REPO"), "control_path": $(j "$CONTROL_PATH"), "approvers": $(j "$APPROVER"),
+ "github_app_id": $(j "$APP_ID"), "github_app_key": $(j "$(cat "$S/github-app-key")"),
+ "github_app_client_secret": $(j "$(cat "$S/github-app-client-secret")"),
+ "github_webhook_secret": $(j "$(cat "$S/github-webhook-secret")")}
+JSON
+tf() { tofu -chdir="$M" "$@"; }
+# A new API answers only after a while: a failed apply is tried again.
+apply() { gcp_check && gcp_retry 3 tf apply -input=false -no-color -auto-approve -var-file="$GCP_DIR/stand.tfvars.json" "$@" >&2; }
+tf init -input=false -no-color >&2 || die "tofu init failed"
+# Again on a live stand, the first step keeps the image it runs (else it
+# would remove serve and the job until the second).
+prior=()
+[[ ! -s "$GCP_DIR/image" ]] || prior=(-var="image=$(cat "$GCP_DIR/image")")
+apply "${prior[@]}" || die "the bootstrap's first step failed"
+out() { tf output -raw "$1"; }
+serve_url="$(out public_url)" && repo="$(out instance_repository)" && source_bucket="$(out source_bucket)" &&
+  builder="$(out builder_account)" && deployer="$(out deployer_account)" && store="$(out store_bucket)" &&
+  app_key_secret="$(out app_key_secret)" || die "could not read the bootstrap's outputs"
+
+# 4. The image, with the stand's control repository in it, built on Cloud
+# Build once per content of what goes into it (its tag).
+CONTROL_DIR="$ROOT/.stand/control"
+control_repo example.invalid || die "could not write the control repository"
+tag="src-$({ git ls-files -z -co --exclude-standard -- Cargo.toml Cargo.lock crates xtask skills demo/repos bootstrap/gcp/Dockerfile &&
+  find .stand -type f -print0; } | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
+if ! d="$(digest)" || [[ -z "$d" ]]; then
+  say "building $repo/sandcastle:$tag on Cloud Build"
+  gcloud builds submit . "${P[@]}" --config=bootstrap/gcp/cloudbuild.yaml \
+    --gcs-source-staging-dir="gs://$source_bucket/source" \
+    --substitutions="_IMAGE=$repo/sandcastle:$tag,_BUILDER=$builder" >&2 || die "the image's build failed"
+  d="$(digest)" && [[ -n "$d" ]] || die "no digest of $repo/sandcastle:$tag"
+fi
+image="$repo/sandcastle@$d"
+
+# 5. The fake GitHub on Cloud Run, outside the bootstrap's state: its
+# account, its secrets (and the App's client and webhook secrets of the
+# bootstrap's), each a volume of its own, mode 0400.
+account="$GITHUB@$GCP_PROJECT.iam.gserviceaccount.com"
+gcloud iam service-accounts describe "$account" "${P[@]}" >/dev/null 2>&1 ||
+  gcloud iam service-accounts create "$GITHUB" "${P[@]}" --display-name="Sandcastle stand's fake GitHub" \
+    --description="$GCP_LABEL" >&2 || die "could not create $account"
+SECRETS=(stand-credential github-tokens github-app-public-key github-app-client-secret github-webhook-secret)
+for f in "${SECRETS[@]:0:3}"; do
+  gcloud secrets describe "$GCP_PREFIX-$f" "${P[@]}" >/dev/null 2>&1 ||
+    gcloud secrets create "$GCP_PREFIX-$f" "${P[@]}" --replication-policy=automatic --labels="$KEY=$EPIC_ID" >&2 &&
+    gcloud secrets versions add "$GCP_PREFIX-$f" "${P[@]}" --data-file="$S/$f" >&2 || die "could not write the secret $GCP_PREFIX-$f"
+done
+for f in "${SECRETS[@]}"; do
+  gcp_retry 12 gcloud secrets add-iam-policy-binding "$GCP_PREFIX-$f" "${P[@]}" --member="serviceAccount:$account" \
+    --role=roles/secretmanager.secretAccessor --condition=None >/dev/null || die "could not let $account read $GCP_PREFIX-$f"
+done
+{
+  cat <<YAML
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: $GITHUB
+  labels: {$KEY: $(j "$EPIC_ID")}
+  annotations: {run.googleapis.com/invoker-iam-disabled: "true"}
+spec:
+  template:
+    metadata:
+      labels: {$KEY: $(j "$EPIC_ID")}
+      annotations: {autoscaling.knative.dev/minScale: "1", autoscaling.knative.dev/maxScale: "1", run.googleapis.com/cpu-throttling: "false"}
+    spec:
+      serviceAccountName: $account
+      containers:
+        - image: $image
+          ports: [{containerPort: $GCP_PORT}]
+          startupProbe: {httpGet: {path: /repos/demo/hello}}
+          args:
+YAML
+  gcp_github_args "$serve_url" | while IFS= read -r arg; do echo "            - $(j "$arg")"; done
+  echo "          volumeMounts:"
+  for f in "${SECRETS[@]}"; do echo "            - {name: $f, mountPath: $GCP_SECRETS/$f}"; done
+  echo "      volumes:"
+  for f in "${SECRETS[@]}"; do
+    echo "        - {name: $f, secret: {secretName: $GCP_PREFIX-$f, defaultMode: 256, items: [{key: latest, path: $f}]}}"
+  done
+} >"$GCP_DIR/github.yaml"
+# the account's reads of the secrets propagate within minutes
+gcp_retry 6 gcloud run services replace "$GCP_DIR/github.yaml" "${P[@]}" --region="$GCP_REGION" >&2 ||
+  die "the fake GitHub did not deploy"
+gcp_retry 30 curl -fsS -o /dev/null --max-time 10 "$github_url/repos/demo/hello" || die "the fake GitHub at $github_url did not answer"
+
+# 6. The bootstrap's second step: serve and the converge job by digest.
+apply -var="image=$image" || die "the bootstrap's second step failed"
+# Seen on Cloud Run: serve created with cpu_idle = false runs throttled (and
+# reads back so) until an update sets it, which a second apply makes.
+code=0
+tf plan -input=false -no-color -detailed-exitcode -var-file="$GCP_DIR/stand.tfvars.json" -var="image=$image" >&2 || code=$?
+((code == 0)) || { ((code == 2)) && apply -var="image=$image"; } || die "the bootstrap's second step did not settle"
+echo "$image" >"$GCP_DIR/image"
+gcp_retry 30 curl -fsS -o /dev/null --max-time 10 "$serve_url/v1/health" || die "serve at $serve_url did not answer"
+
+# 7. The seeded config approved by the approver, then demo-agent's token.
+exchange_at() { # github-token
+  local json re='"access_token":"([^"]+)"'
+  json="$(printf 'grant_type=%s&subject_token_type=%s&subject_token=%s' \
+    urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aaccess_token "$(urlencode "$1")" |
+    curl -sS --max-time 20 -H 'Content-Type: application/x-www-form-urlencoded' -H 'Accept: application/json' \
+      --data-binary @- "$serve_url/oauth/token")" || return 1
+  [[ "$json" =~ $re ]] || { say "the exchange answered: $json"; return 1; }
+  echo "${BASH_REMATCH[1]}"
+}
+# A call as <token>, kept out of the arguments; a POST says its empty body's
+# length (Cloud Run's front end answers 411 otherwise).
+call() { # token method path
+  local body=()
+  [[ "$2" != POST ]] || body=(--data-binary '')
+  printf 'header = "Authorization: Bearer %s"\n' "$1" | curl -fsS --max-time 20 -K - -X "$2" "${body[@]}" "$serve_url$3"
+}
+approver_token="$(exchange_at "$(token_of "$APPROVER")")" || die "the exchange of $APPROVER's GitHub token failed"
+approved() {
+  local json re='"pending":\{"id":"([^"]+)"'
+  json="$(call "$approver_token" GET /v1/config)" || return 1
+  if [[ "$json" =~ $re ]]; then
+    call "$approver_token" POST "/v1/config/${BASH_REMATCH[1]}" >&2
+  else
+    [[ "$json" == *'"current":{'* ]]
+  fi
+}
+gcp_retry 30 approved || die "no config of $CONTROL_REPO was approved"
+agent_token="$(exchange_at "$(token_of demo-agent)")" || die "the exchange of demo-agent's GitHub token failed"
+
+# 8. The stand's own grant: its gcloud account impersonates the converge
+# identity (the attempt commands); it goes with that account.
+me="$(gcloud config get account)" && [[ -n "$me" ]] || die "gcloud names no account"
+member="user:$me"
+[[ "$me" != *.gserviceaccount.com ]] || member="serviceAccount:$me"
+gcp_retry 6 gcloud iam service-accounts add-iam-policy-binding "$deployer" "${P[@]}" --member="$member" \
+  --role=roles/iam.serviceAccountTokenCreator --condition=None >/dev/null || die "could not let $me act as $deployer"
+# the attempts run as it once the grant has propagated (a minute or two)
+gcp_retry 18 gcloud auth print-access-token --impersonate-service-account="$deployer" >/dev/null 2>&1 ||
+  die "$me cannot act as $deployer yet"
+
+# 9. What it prints.
+gcp_env "$serve_url" "$github_url" "$(cat "$S/stand-credential")" "$(token_of demo-agent)" "$agent_token" \
+  "$(token_of "$APPROVER")" "$approver_token" "$deployer" "$store" "$app_key_secret" >"$GCP_DIR/gcp.env"
+cat "$GCP_DIR/gcp.env"
+say "the Google Cloud stand of $EPIC_ID is up at $serve_url"

@@ -97,10 +97,16 @@ pub fn router(
     let auth = auth::Auth::new(ops.clone(), key);
     let v1 = rest::router(ops.clone(), auth.clone());
     let tools = Tools::new(ops.clone(), &ops.settings.public_url, skills::load());
+    // rmcp takes only loopback Host headers (against DNS rebinding): the
+    // instance is reached at its public_url's host besides
+    let config = StreamableHttpServerConfig::default();
+    let public = url::Url::parse(&ops.settings.public_url).ok();
+    let public = public.and_then(|u| u.host_str().map(str::to_owned));
+    let hosts: Vec<_> = config.allowed_hosts.iter().cloned().chain(public).collect();
     let mcp: StreamableHttpService<Tools, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Arc::default(),
-        StreamableHttpServerConfig::default(),
+        config.with_allowed_hosts(hosts),
     );
     Router::new()
         .route_service("/mcp", mcp)

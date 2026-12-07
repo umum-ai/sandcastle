@@ -122,7 +122,13 @@ impl Installations {
     ) -> anyhow::Result<(String, Duration)> {
         let url = reqwest::Url::parse(&format!("{base}/app/installations/{id}/access_tokens"))?;
         let value = self
-            .call(client.post(url.clone()), &format!("POST {url}"))
+            .call(
+                // no body, said: Cloud Run's front end answers 411 to a POST without its length
+                client
+                    .post(url.clone())
+                    .header(reqwest::header::CONTENT_LENGTH, 0),
+                &format!("POST {url}"),
+            )
             .await?;
         let token = value["token"].as_str().filter(|t| !t.is_empty());
         let token = token.with_context(|| format!("POST {url}: an answer without token"))?;

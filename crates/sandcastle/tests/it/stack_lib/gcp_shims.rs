@@ -1,0 +1,190 @@
+//! The doubles of the Google Cloud stand's tools on `PATH`, each logging its
+//! calls and answering as the real tool's documented output formats do:
+//! `gcloud` (its `value(...)` listings, tab-separated), `tofu` (`output
+//! -raw`), `curl` (the bodies of the fake GitHub and serve) and the
+//! `sandcastle` binary's `app-key`.
+
+use super::*;
+
+/// What `gcloud` answers, by the start of its arguments; a listing reads the
+/// file `answers/<name>` (none: nothing listed).
+const GCLOUD: &str = r#"
+echo "$*" >>"$D/gcloud.log"
+while IFS= read -r p; do [[ "$*" == $p ]] && { echo "ERROR: refused: $*" >&2; exit 1; }; done <"$D/fail"
+answer() { cat "$D/answers/$1" 2>/dev/null || true; }
+case "$*" in
+  'auth print-access-token') cat "$D/token" ;;
+  'services list '*) answer apis ;;
+  'run services list '*) answer services ;;
+  'run jobs list '*) answer jobs ;;
+  'storage buckets list '*) answer buckets ;;
+  'artifacts repositories list '*) answer repositories ;;
+  'secrets list '*) answer secrets ;;
+  'iam service-accounts list '*) answer accounts ;;
+  'projects get-iam-policy '*) answer policy ;;
+  'projects describe '*) echo 123456789012 ;;
+  'config get account') echo stand@example.com ;;
+  'iam service-accounts describe '*uniqueId*) set -- $*; echo "id-${4%%@*}" ;;
+  'iam service-accounts describe '* | 'secrets describe '*) exit 1 ;;
+  'artifacts docker images describe '*) [[ -f "$D/built" ]] || exit 1; echo "sha256:$(printf '%064d' 7)" ;;
+  'builds submit '*) touch "$D/built" ;;
+esac
+exit 0
+"#;
+
+/// `tofu output -raw <name>` prints `outputs/<name>`; `apply` fails while
+/// `tofu-fails` exists.
+const TOFU: &str = r#"
+echo "$*" >>"$D/tofu.log"
+case "$*" in
+  *' output -raw '*) cat "$D/outputs/${*: -1}" ;;
+  *' apply '*) [[ ! -f "$D/tofu-fails" ]] ;;
+esac
+"#;
+
+/// The fake GitHub's and serve's answers by the URL's path; logs the URL,
+/// the arguments and what came on stdin (the body or a `-K -` config).
+const CURL: &str = r#"
+body="$(cat)"
+echo "${*: -1} args: $* stdin: $body" >>"$D/curl.log"
+case "${*: -1}" in
+  */oauth/token) echo "{\"access_token\":\"sc-${body##*subject_token=}\",\"token_type\":\"Bearer\"}" ;;
+  */v1/config) echo '{"current":null,"pending":{"id":"0123456789abcdef","commit":"c0","link":"l","problems":[]}}' ;;
+  */v1/config/*) echo '{"id":"0123456789abcdef","commit":"c0"}' ;;
+esac
+"#;
+
+/// `sandcastle app-key --data <dir>`: the private key there, the public
+/// key on stdout.
+const SANDCASTLE: &str = r#"
+[[ "$1 $2" == 'app-key --data' ]] || exit 2
+printf 'the-shims-app-key\n' >"$3/github-app-key"
+printf 'the-shims-public-key\n'
+"#;
+
+/// The bootstrap's outputs for the prefix of A and B.
+pub(super) const OUTPUTS: [(&str, &str); 7] = [
+    (
+        "public_url",
+        "https://sc-e4edd498-serve-123456789012.europe-west1.run.app",
+    ),
+    (
+        "instance_repository",
+        "europe-west1-docker.pkg.dev/fixmate-r0/sc-e4edd498-instance",
+    ),
+    ("source_bucket", "sc-e4edd498-source-123456789012"),
+    (
+        "builder_account",
+        "sc-e4edd498-builder@fixmate-r0.iam.gserviceaccount.com",
+    ),
+    (
+        "deployer_account",
+        "sc-e4edd498-deployer@fixmate-r0.iam.gserviceaccount.com",
+    ),
+    ("store_bucket", "sc-e4edd498-store-123456789012"),
+    ("app_key_secret", "sc-e4edd498-github-app-key"),
+];
+
+/// A state directory and a directory of the shims, which log to it.
+pub(super) struct Shims {
+    pub(super) dir: tempfile::TempDir,
+}
+
+impl Shims {
+    /// `gcloud auth print-access-token` prints `token` (nothing when empty).
+    pub(super) fn new(token: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for sub in ["bin", "answers", "outputs"] {
+            std::fs::create_dir(d.join(sub)).unwrap();
+        }
+        std::fs::write(d.join("token"), token).unwrap();
+        std::fs::write(d.join("fail"), "").unwrap();
+        for (name, value) in OUTPUTS {
+            std::fs::write(d.join("outputs").join(name), value).unwrap();
+        }
+        for (name, text) in [
+            ("gcloud", GCLOUD),
+            ("tofu", TOFU),
+            ("curl", CURL),
+            ("sandcastle", SANDCASTLE),
+        ] {
+            let path = d.join("bin").join(name);
+            let script = format!("#!/usr/bin/env bash\nD='{}'\n{text}", d.display());
+            std::fs::write(&path, script).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&path, mode).unwrap();
+        }
+        Self { dir }
+    }
+
+    /// What `gcloud` lists for `name` (`apis`, a kind of `GCP_KINDS`,
+    /// `policy`): `value(...)` lines, tab-separated.
+    pub(super) fn answer(&self, name: &str, lines: &str) {
+        std::fs::write(self.dir.path().join("answers").join(name), lines).unwrap();
+    }
+
+    /// `gcloud` fails each call whose arguments match the glob `pattern`.
+    pub(super) fn fail(&self, pattern: &str) {
+        let file = self.dir.path().join("fail");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, format!("{text}{pattern}\n")).unwrap();
+    }
+
+    /// Runs `script` in the repository as `EPIC_ID` `id` in the project
+    /// `project` (unset for `None`): its code, stdout and stderr.
+    pub(super) fn run(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        script: &str,
+    ) -> (i32, String, String) {
+        let bin = self.dir.path().join("bin");
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let mut bash = Command::new("bash");
+        bash.arg("-c")
+            .arg(script)
+            .current_dir(ROOT)
+            .env("PATH", path)
+            .env("XDG_STATE_HOME", self.dir.path())
+            .env("EPIC_ID", id)
+            .env("SANDCASTLE_BIN", bin.join("sandcastle"))
+            .env_remove("GOOGLE_OAUTH_ACCESS_TOKEN")
+            .env_remove("SANDCASTLE_GCP_TEST_PROJECT");
+        if let Some(project) = project {
+            bash.env("SANDCASTLE_GCP_TEST_PROJECT", project);
+        }
+        let out = bash.output().unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim().to_owned();
+        (
+            out.status.code().unwrap(),
+            text(out.stdout),
+            text(out.stderr),
+        )
+    }
+
+    /// Runs `script` after stack-lib.sh and gcp.sh in `fixmate-r0`.
+    pub(super) fn lib(&self, id: &str, script: &str) -> String {
+        let (code, out, err) = self.run(
+            id,
+            Some("fixmate-r0"),
+            &format!("source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; {script}"),
+        );
+        assert_eq!(code, 0, "{err}");
+        out
+    }
+
+    /// The calls of `tool` (`gcloud`, `tofu`, `curl`), one per line.
+    pub(super) fn log(&self, tool: &str) -> String {
+        std::fs::read_to_string(self.dir.path().join(format!("{tool}.log"))).unwrap_or_default()
+    }
+
+    /// The stand's directory of `id` in `project`.
+    pub(super) fn stand(&self, project: &str, id: &str) -> std::path::PathBuf {
+        self.dir
+            .path()
+            .join("sandcastle/gcp")
+            .join(project)
+            .join(id)
+    }
+}

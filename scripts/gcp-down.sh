@@ -12,12 +12,53 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 source "$ROOT/scripts/stack-lib/gcp.sh"
 gcp_check
+mkdir -p "$GCP_DIR"
+say() { echo "gcp-down: $*" >&2; }
+P=(--project="$GCP_PROJECT")
+failed=0
+# Runs a removal, noting its failure.
+rm_() { "$@" >&2 || { say "could not: gcloud ${*:2}"; failed=1; }; }
 
-# By kind, each listed with its owner and selected by gcp_owned (roadmap
-# 46): Cloud Run services and jobs, buckets with their soft-deleted
-# objects, Artifact Registry repositories, secrets, the project bindings of
-# owned service accounts (and their deleted: forms), service accounts. The
-# stand's grant goes with the converge identity. gcp-up.sh creates none of
-# them yet.
+# The project bindings of the owned accounts <email>..., and the deleted:
+# forms of every account this key removed (their ids, kept in GCP_DIR until
+# the end: a binding left by an earlier run is still known).
+unbind() { # email...
+  local email policy ids role member bad=0
+  for email in "$@"; do
+    gcloud iam service-accounts describe "$email" "${P[@]}" --format='value(uniqueId)' >>"$GCP_DIR/account-ids" || return 1
+  done
+  [[ -s "$GCP_DIR/account-ids" ]] || return 0
+  ids="$(tr '\n' ' ' <"$GCP_DIR/account-ids")"
+  policy="$(gcloud projects get-iam-policy "$GCP_PROJECT" --flatten='bindings[].members' \
+    --format='value(bindings.role,bindings.members)')" || return 1
+  while read -r role member; do
+    gcloud projects remove-iam-policy-binding "$GCP_PROJECT" --member="$member" --role="$role" --all >/dev/null ||
+      { say "could not remove $member's $role"; bad=1; }
+  done < <(awk -v emails=" $* " -v ids=" $ids " '{m = $2; sub(/^serviceAccount:/, "", m); id = $2; sub(/^deleted:serviceAccount:[^?]*[?]uid=/, "", id)}
+    index(emails, " " m " ") || ($2 ~ /^deleted:serviceAccount:/ && index(ids, " " id " ")) {print $1, $2}' <<<"$policy" | sort -u)
+  return "$bad"
+}
+
+# By kind (GCP_KINDS), each listed with its owner and selected by gcp_owned.
+gcp_apis || { say "could not list the APIs of $GCP_PROJECT; $GCP_DIR kept"; exit 1; }
+for kind in "${GCP_KINDS[@]}"; do
+  listed="$(gcp_list "$kind")" || { say "could not list the $kind"; failed=1; continue; }
+  mapfile -t owned < <(gcp_owned <<<"$listed")
+  # an account goes only once its project bindings are gone
+  [[ "$kind" != accounts ]] || unbind "${owned[@]}" || { failed=1; continue; }
+  for name in "${owned[@]}"; do
+    case "$kind" in
+      services | jobs) rm_ gcloud run "$kind" delete "$name" "${P[@]}" --region="$GCP_REGION" --quiet ;;
+      buckets) rm_ gcloud storage rm --recursive --all-versions "gs://$name" "${P[@]}" ;;
+      repositories) rm_ gcloud artifacts repositories delete "${name##*/}" "${P[@]}" --location="$GCP_REGION" --quiet ;;
+      secrets) rm_ gcloud secrets delete "${name##*/}" "${P[@]}" --quiet ;;
+      accounts) rm_ gcloud iam service-accounts delete "$name" "${P[@]}" --quiet ;;
+    esac
+  done
+done
+if ((failed)); then
+  say "$EPIC_ID ($GCP_PREFIX): not everything was removed from $GCP_PROJECT; $GCP_DIR kept, run gcp-down again"
+  exit 1
+fi
 rm -rf "$GCP_DIR"
-echo "gcp-down: $EPIC_ID ($GCP_PREFIX) removed from $GCP_PROJECT" >&2
+say "$EPIC_ID ($GCP_PREFIX) removed from $GCP_PROJECT"

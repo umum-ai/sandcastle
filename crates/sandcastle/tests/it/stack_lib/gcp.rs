@@ -1,83 +1,12 @@
-//! The Google Cloud stand of `scripts/stack-lib/gcp.sh`, `gcp-up.sh` and
-//! `gcp-down.sh`, run with `gcloud` and `tofu` shims on `PATH`: its keying by
-//! `EPIC_ID`, its credentials, what it prints and what `gcp-down` removes.
+//! The Google Cloud stand of `scripts/stack-lib/gcp.sh`, run with the
+//! shims of `gcp_shims` on `PATH`: its keying by `EPIC_ID`, its credentials
+//! and what it prints (`gcp_stand`: what `gcp-up` and `gcp-down` do).
 
-use super::*;
-
-/// A state directory and a directory of shims: `gcloud` appends its
-/// arguments to `gcloud.log` there and answers `auth print-access-token`
-/// with `token` (nothing when empty); `tofu` does nothing.
-struct Shims {
-    dir: tempfile::TempDir,
-}
-
-impl Shims {
-    fn new(token: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let log = dir.path().join("gcloud.log");
-        let gcloud = format!(
-            "#!/bin/sh\necho \"$*\" >>'{}'\n[ \"$*\" = 'auth print-access-token' ] && printf '%s' '{token}'\nexit 0\n",
-            log.display()
-        );
-        for (name, text) in [("gcloud", gcloud.as_str()), ("tofu", "#!/bin/sh\nexit 0\n")] {
-            let path = bin.join(name);
-            std::fs::write(&path, text).unwrap();
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(&path, mode).unwrap();
-        }
-        Self { dir }
-    }
-
-    /// Runs `script` in the repository as `EPIC_ID` `id` in the project
-    /// `project` (unset for `None`): its code, stdout and stderr.
-    fn run(&self, id: &str, project: Option<&str>, script: &str) -> (i32, String, String) {
-        let path = format!(
-            "{}:{}",
-            self.dir.path().join("bin").display(),
-            std::env::var("PATH").unwrap()
-        );
-        let mut bash = Command::new("bash");
-        bash.arg("-c")
-            .arg(script)
-            .current_dir(ROOT)
-            .env("PATH", path)
-            .env("XDG_STATE_HOME", self.dir.path())
-            .env("EPIC_ID", id)
-            .env_remove("GOOGLE_OAUTH_ACCESS_TOKEN")
-            .env_remove("SANDCASTLE_GCP_TEST_PROJECT");
-        if let Some(project) = project {
-            bash.env("SANDCASTLE_GCP_TEST_PROJECT", project);
-        }
-        let out = bash.output().unwrap();
-        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim().to_owned();
-        (
-            out.status.code().unwrap(),
-            text(out.stdout),
-            text(out.stderr),
-        )
-    }
-
-    /// Runs `script` after stack-lib.sh and gcp.sh in `fixmate-r0`.
-    fn lib(&self, id: &str, script: &str) -> String {
-        let (code, out, err) = self.run(
-            id,
-            Some("fixmate-r0"),
-            &format!("source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; {script}"),
-        );
-        assert_eq!(code, 0, "{err}");
-        out
-    }
-
-    fn gcloud_log(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("gcloud.log")).unwrap_or_default()
-    }
-}
+use super::gcp_shims::Shims;
 
 /// Two keys whose prefixes collide (32 bits of SHA-256).
-const A: &str = "000117ba";
-const B: &str = "0001a58b";
+pub(super) const A: &str = "000117ba";
+pub(super) const B: &str = "0001a58b";
 
 #[test]
 fn two_keys_are_apart_in_one_project_even_on_one_prefix() {
@@ -192,7 +121,7 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
     assert_eq!(values, "https://serve.run.app/mcp\ngh agent\ndemo-approver");
     let as_converge = "--impersonate-service-account=conv@p.iam.gserviceaccount.com";
     assert_eq!(
-        shims.gcloud_log().lines().collect::<Vec<_>>(),
+        shims.log("gcloud").lines().collect::<Vec<_>>(),
         [
             format!("storage cp - gs://store-b/trust/attempt {as_converge}"),
             format!("storage cp - gs://store-b/config/attempt {as_converge}"),
@@ -202,35 +131,6 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
             format!("storage cp - gs://store-b/attempts/converge {as_converge}"),
         ]
     );
-}
-
-#[test]
-fn gcp_down_removes_its_key_and_project_and_leaves_another() {
-    let shims = Shims::new("ya29.t");
-    let dir = |project: &str, id: &str| {
-        shims
-            .dir
-            .path()
-            .join("sandcastle/gcp")
-            .join(project)
-            .join(id)
-    };
-    // a partial start of A in fixmate-r0, B on the same prefix beside it
-    for id in [A, B] {
-        let (code, _, err) = shims.run(id, Some("fixmate-r0"), "scripts/gcp-up.sh");
-        assert_eq!(code, 1, "{err}");
-        std::fs::write(dir("fixmate-r0", id).join("gcp.env"), id).unwrap();
-    }
-    // A's removal in another project leaves fixmate-r0's state alone
-    let (code, _, err) = shims.run(A, Some("fixmate-r1"), "scripts/gcp-down.sh");
-    assert_eq!(code, 0, "{err}");
-    assert!(dir("fixmate-r0", A).join("gcp.env").exists());
-    let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
-    assert_eq!(code, 0, "{err}");
-    assert!(!dir("fixmate-r0", A).exists());
-    assert!(dir("fixmate-r0", B).join("gcp.env").exists());
-    // a second run, nothing left of the key, succeeds too
-    assert_eq!(shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh").0, 0);
 }
 
 /// With both stands, stack-up's stdout is a block within the tail a runner

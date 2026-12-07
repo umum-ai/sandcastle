@@ -84,7 +84,12 @@ impl HookDeliveries for HttpGitHub {
     async fn redeliver(&self, id: u64) -> anyhow::Result<()> {
         let url = format!("{}/app/hook/deliveries/{id}/attempts", self.base);
         let what = format!("POST {url}");
-        self.as_app(self.client.post(&url), &what).await?;
+        // no body, said: Cloud Run's front end answers 411 to a POST without its length
+        let request = self
+            .client
+            .post(&url)
+            .header(reqwest::header::CONTENT_LENGTH, 0);
+        self.as_app(request, &what).await?;
         Ok(())
     }
 }

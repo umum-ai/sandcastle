@@ -27,6 +27,7 @@ gets its row in the change that brings it.
 | `docs/cli.md` | a change touches the CLI |
 | `docs/github.md` | a change touches commands by comment, their composition or binding |
 | `docs/app.md` | a change touches the GitHub App: its credentials, webhook deliveries or replies |
+| `docs/gcp.md` | a change touches the Google Cloud adapter, its credentials, identities or settings, or `bootstrap/gcp` |
 | `skills/use-sandcastle/SKILL.md` | a change touches what an agent does on Sandcastle: requests, results, failures, cleanup (served over MCP) |
 | `skills/adopt-sandcastle/SKILL.md` | a change touches connecting a project: the stack, the config, what only a human does (served over MCP) |
 | `demo/README.md` | a change touches the stand or the demo, or you walk the product on it |
@@ -39,5 +40,6 @@ gets its row in the change that brings it.
 | `demo/pulls.md` | you walk `#<PR>` refs or commands by comment on pull requests on the stand |
 | `demo/basis.md` | you walk a basis given over the CLI, REST or MCP on the stand |
 | `demo/app.md` | you walk the GitHub App on the stand: installation tokens, redelivery, the newest command, replies by `reconcile`, compare links, a PR without its branch, the MCP skills |
+| `demo/gcp.md` | you walk the Google Cloud stand: `gcp-up`, `gcp-down`, what they print, the converge identity's attempts, the fake GitHub's credential |
 
 A big reference is read by section: `grep -n '^##' <file>`, then that section.

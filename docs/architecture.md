@@ -8,27 +8,28 @@ the [map](../CLAUDE.md#the-documents) names for it.
 
 One repository, one Cargo workspace, one binary `sandcastle` (`serve`,
 `converge`, `reconcile` and [the CLI](cli.md)). The crates are those of PRD
-§7.1 except `sandcastle-gcp`, which does not exist: a crate is added when the
-code first needs it.
+§7.1; a crate is added when the code first needs it.
 
 | Part | Area it owns |
 |---|---|
-| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`, and acting on GitHub as the App with its id and key from the secret area: [the App](app.md#the-apps-credentials)), the fake GitHub of the stand and its App key (`app-key`), the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
+| `crates/sandcastle` | the binary: `serve`, `converge`, `reconcile` (each started from the instance settings, `--settings`, on the adapter of their `cloud.adapter`, `local` or [`gcp`](gcp.md) (`serve.rs` picks it), and acting on GitHub as the App with its id and key from the secret area: [the App](app.md#the-apps-credentials)), the fake GitHub of the stand and its App key (`app-key`), the client commands of [the CLI](cli.md) and its offline `validate`; it puts the adapters and the core together |
 | `crates/sandcastle-core` | the domain model and records, the core operations (PRD §6.1) and the converge run, [the config](#the-config) and its approval, [trust](trust.md), [builds](builds.md), [bundles](bundles.md), [removal](removal.md), [reclamation](reclaim.md), refresh tokens, the replies to commands by comment and their publishing ([github](github.md)), the Store and the other provider traits (PRD §8), the injected clock, the fault-injection points |
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output, GitHub's webhook and the commands by comment ([github](github.md)) |
 | `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, a branch by name (`branches/{name}`), a pull request's head (its SHA, branch and fork), the GitHub App authenticating as itself (its JWT, each repository's installation, the installation tokens renewed before they expire and minted anew on a 401: `installations`), the bot's issue comments and collaborator permissions (`Bot`, with the installation's token), the App's webhook delivery log and its redeliveries, and the fetcher of clients' metadata documents |
 | `crates/sandcastle-iac` | running the stack with the bundle's binary, `tofu` or `terraform` (PRD §9.2), and the plugin cache of each run ([bundles](bundles.md#the-provider-plugin-cache)) |
-| `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the fake GitHub |
+| `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the fake GitHub (and its stand mode on Cloud Run) |
+| `crates/sandcastle-gcp` | the [Google Cloud adapter](gcp.md), on the APIs' REST endpoints: the credentials, the Store on Cloud Storage, the providers not built yet (refusing by name), and the in-process doubles of the APIs (feature `double`, tests only) |
+| `bootstrap/gcp` | the OpenTofu module that makes an instance in a Google Cloud project: its identities, buckets, repositories, secrets, settings, `serve` and the converge job, and the image ([gcp](gcp.md#the-bootstrap-module)) |
 | `xtask` | the runner of the gate (`xtask ci`) and its time budgets |
-| `scripts/` | the gate's entry (`ci.sh`) and [the stand](../demo/README.md) (`stack-up.sh`, `stack-down.sh`, `stack-lib.sh` and its parts in `stack-lib/`) |
+| `scripts/` | the gate's entry (`ci.sh`), [the stand](../demo/README.md) (`stack-up.sh`, `stack-down.sh`, `stack-lib.sh` and its parts in `stack-lib/`) and [the Google Cloud stand](../demo/gcp.md) (`gcp-up.sh`, `gcp-down.sh`, `stack-lib/gcp.sh`) |
 | `demo/` | the demo project the stand's fake GitHub serves |
 
 ## Which depends on which
 
 The core (`sandcastle-core`) depends only on the provider traits of PRD §8
-and on an injected clock; an adapter (`sandcastle-local`) implements them.
-`sandcastle-server`, `sandcastle-github`, `sandcastle-iac` and
-`sandcastle-local` each depend on the core and on no other crate of the
+and on an injected clock; an adapter (`sandcastle-local`, `sandcastle-gcp`)
+implements them. `sandcastle-server`, `sandcastle-github`, `sandcastle-iac`,
+`sandcastle-local` and `sandcastle-gcp` each depend on the core and on no other crate of the
 workspace; the binary `sandcastle` depends on all of them.
 
 ## The path of a request

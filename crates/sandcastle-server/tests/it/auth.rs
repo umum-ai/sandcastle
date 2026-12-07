@@ -99,6 +99,24 @@ async fn a_missing_or_garbage_token_gets_the_challenge_and_discovery_needs_no_be
     assert_eq!(status, 404);
 }
 
+/// MCP answers at the instance's `public_url` host as at a loopback one; any
+/// other Host is refused (rmcp's guard against DNS rebinding).
+#[tokio::test]
+async fn mcp_answers_at_the_public_host_and_refuses_another() {
+    let h = Harness::new();
+    let token = exchanged(&h.router, AGENT).await;
+    for (host, status) in [
+        ("sandcastle.test:8080", 200),
+        ("localhost", 200),
+        ("evil.example", 403),
+    ] {
+        let mut request = mcp(Some(&token), "tools/list", json!({}));
+        request.headers_mut().insert("host", host.parse().unwrap());
+        let response = h.router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status().as_u16(), status, "{host}");
+    }
+}
+
 #[tokio::test]
 async fn an_exchanged_token_names_the_instance_and_drives_the_tools() {
     let h = Harness::new();

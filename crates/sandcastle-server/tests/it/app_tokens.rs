@@ -21,7 +21,7 @@ use common::{
 use http_body_util::BodyExt;
 use sandcastle_core::{
     clock::Clock,
-    providers::{GitHub, IssueComments},
+    providers::{GitHub, HookDeliveries, IssueComments},
     staging::rfc3339,
 };
 use sandcastle_github::Bot;
@@ -335,4 +335,50 @@ async fn a_repository_the_app_is_not_installed_on_fails_the_operation_that_neede
     let refused = refused.unwrap_err();
     let named = refused.contains("demo/gone") && refused.contains("installation");
     assert!(named, "{refused}");
+}
+
+/// Cloud Run's front end answers 411 to a POST that does not say its length
+/// (RFC 9110 §8.6): the App's POSTs without a body (minting, redelivery)
+/// send `Content-Length: 0`.
+#[tokio::test]
+async fn the_apps_posts_without_a_body_say_their_length() {
+    let h = Harness::new();
+    let fake = router_with_app(
+        demo_repos(None),
+        None,
+        Some(installation(NOWHERE.into())),
+        h.clock.clone(),
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let proxy = axum::Router::new().fallback({
+        let seen = seen.clone();
+        move |request: Request| {
+            let length = request.headers().get("content-length").cloned();
+            let line = format!("{} {} {length:?}", request.method(), request.uri().path());
+            seen.lock().unwrap().push(line);
+            let fake = fake.clone();
+            async move { fake.oneshot(request).await.unwrap() }
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, proxy).await.unwrap() });
+    let github = as_app(&base, h.clock.clone());
+    github.default_branch("demo/hello").await.unwrap();
+    // delivery 1 does not exist: only the request matters
+    let _ = github.redeliver(1).await;
+    let posts: Vec<_> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.starts_with("POST"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        posts,
+        [
+            r#"POST /app/installations/1/access_tokens Some("0")"#,
+            r#"POST /app/hook/deliveries/1/attempts Some("0")"#,
+        ]
+    );
 }

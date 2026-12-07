@@ -17,6 +17,7 @@ The walks, each in its own document:
 - [pulls.md](pulls.md): [Pull requests on the stand](pulls.md#pull-requests-on-the-stand), [Commands by comment on pull requests](pulls.md#commands-by-comment-on-pull-requests)
 - [basis.md](basis.md): [A basis over the CLI, REST and MCP](basis.md#a-basis-over-the-cli-rest-and-mcp)
 - [app.md](app.md): [The GitHub App on the stand](app.md#the-github-app-on-the-stand)
+- [gcp.md](gcp.md): [The Google Cloud stand](gcp.md#the-google-cloud-stand), its counterpart in a Google Cloud project (`gcp-up.sh`, `gcp-down.sh`; run by `stack-up` and `stack-down` when `SANDCASTLE_GCP_TEST_PROJECT` is set)
 
 ## The stand: `stack-up` and `stack-down`
 

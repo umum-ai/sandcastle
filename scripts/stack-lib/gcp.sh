@@ -161,3 +161,45 @@ gcp_block() { # stack.env gcp.env
   )
   cat "$2"
 }
+
+# gcloud never asks: a question would hang the stand's scripts.
+export CLOUDSDK_CORE_DISABLE_PROMPTS=1
+
+# The kinds the stand creates, in the order gcp-down.sh removes them: the
+# services and jobs before the accounts they run as, the accounts last.
+GCP_KINDS=(services jobs buckets repositories secrets accounts)
+
+# The project's enabled APIs (GCP_APIS, space-separated): a kind whose API
+# is off holds nothing, and listing it would fail.
+gcp_apis() {
+  local apis
+  apis="$(gcloud services list --enabled --project="$GCP_PROJECT" --format='value(config.name)')" || return 1
+  GCP_APIS=" ${apis//$'\n'/ } "
+}
+
+# The `<name> <owner>` lines of one kind of GCP_KINDS in the project (what
+# gcp_owned and gcp_foreign read), after gcp_apis; nothing while its API is off.
+gcp_list() { # kind
+  local api cmd key="${GCP_LABEL%%=*}"
+  case "$1" in
+    services | jobs) api=run cmd=(run "$1" list --region="$GCP_REGION" --format="value(metadata.name,metadata.labels.$key)") ;;
+    buckets) api=storage cmd=(storage buckets list --format="value(name,labels.$key)") ;;
+    repositories) api=artifactregistry cmd=(artifacts repositories list --location="$GCP_REGION" --format="value(name,labels.$key)") ;;
+    secrets) api=secretmanager cmd=(secrets list --format="value(name,labels.$key)") ;;
+    accounts) api=iam cmd=(iam service-accounts list --format='value(email,description)') ;;
+    *) return 2 ;;
+  esac
+  [[ "$GCP_APIS" == *" $api.googleapis.com "* ]] || return 0
+  gcloud "${cmd[@]}" --project="$GCP_PROJECT"
+}
+
+# Runs a command until it succeeds, at most <tries> times 10s apart: what
+# IAM, a new API or a new Cloud Run revision take to propagate.
+gcp_retry() { # tries command...
+  local n="$1"
+  shift
+  until "$@"; do
+    ((--n > 0)) || return 1
+    sleep 10
+  done
+}
