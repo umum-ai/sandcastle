@@ -87,12 +87,14 @@ impl Comments {
         if let Some(from) = from {
             payload["changes"] = json!({"body": {"from": from}});
         }
-        let body = serde_json::to_vec(&payload).expect("JSON");
+        let body = serde_json::to_string(&payload).expect("JSON");
         let mut deliveries = self.deliveries.lock().unwrap();
         deliveries.insert(comment.id, body.clone());
         drop(deliveries);
-        let signed =
-            sandcastle_core::webhook::signature(installation.webhook_secret.as_bytes(), &body);
+        let signed = sandcastle_core::webhook::signature(
+            installation.webhook_secret.as_bytes(),
+            body.as_bytes(),
+        );
         let guid = random_hex(32);
         let guid = format!(
             "{}-{}-{}-{}-{}",

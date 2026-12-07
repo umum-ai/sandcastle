@@ -189,7 +189,7 @@ impl Repos {
     /// Pushes a new commit to the head branch of the same-repository PR
     /// `pull`: its tree with a greeting no earlier head had. Returns the
     /// commit's SHA and greeting.
-    fn push(&self, pull: &Pull) -> Option<(String, String)> {
+    pub(super) fn push(&self, pull: &Pull) -> Option<(String, String)> {
         let head = self.branch(pull.repo, pull.head)?;
         let mut pushes = self.pushes.lock().unwrap();
         let commits = pushes

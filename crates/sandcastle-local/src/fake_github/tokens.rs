@@ -21,6 +21,7 @@ use axum::{
 };
 use jsonwebtoken::DecodingKey;
 use sandcastle_core::{clock::Clock, staging::rfc3339};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -37,7 +38,8 @@ pub const TOKEN_LIFETIME: Duration = Duration::from_hours(1);
 
 /// The App's installation tokens and every `/repos/…` API request, by the
 /// token it came with, in memory: a restart forgets them (each token the
-/// product held is then unknown, as one GitHub revoked).
+/// product held is then unknown, as one GitHub revoked), unless the fake
+/// keeps them in its state directory (`persist`).
 pub(super) struct Tokens {
     pub(super) clock: Arc<dyn Clock>,
     /// The App's id, the key its JWTs are verified with, and its tokens'
@@ -48,13 +50,13 @@ pub(super) struct Tokens {
     pub(super) oauth: Arc<Oauth>,
     /// Whether the API reads are refused (503): the stand's switch.
     pub(super) reads_refused: AtomicBool,
-    record: Mutex<Record>,
+    pub(super) record: Mutex<Record>,
 }
 
 /// shortcut: every request is kept as long as the process lives; a stand
 /// makes a few per reconciler pass. Keep a window if one runs for weeks.
-#[derive(Default)]
-struct Record {
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub(super) struct Record {
     issued: Vec<Issued>,
     /// Requests refused for a token the fake does not know.
     unknown: Vec<Value>,
@@ -62,6 +64,7 @@ struct Record {
     anonymous: Vec<Value>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct Issued {
     token: String,
     minted: Duration,
@@ -75,6 +78,7 @@ struct Issued {
 }
 
 /// What a token minted with `repositories` or `permissions` may do.
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Scope {
     /// The `owner/repo` it reads; `None`: every repository of the installation.
     pub(super) repositories: Option<Vec<String>>,

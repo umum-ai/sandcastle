@@ -104,7 +104,7 @@ pub(super) async fn stand_page(
 ) -> Response {
     let entries = comments.log.listed(true, |e| {
         let mut value = summary(e);
-        let payload = serde_json::from_slice::<Value>(&e.sent.body).unwrap_or_default();
+        let payload = serde_json::from_str::<Value>(&e.sent.body).unwrap_or_default();
         value["comment_id"] = payload["comment"]["id"].clone();
         value
     });

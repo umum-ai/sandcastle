@@ -53,9 +53,10 @@ GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$GCP_PROJECT/$EPIC
 # Its last/<project>/<key> names the tag a key started last, kept beyond the
 # two weeks after which an image unused goes.
 GCP_IMAGES="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp-images"
-# The stand's TTL (its config's limits.ttl): 45 minutes when SANDCASTLE_TTL
-# is unset, so that one start serves a whole walk, its expiry included.
-TTL="${SANDCASTLE_TTL-45m}"
+# The stand's TTL (its config's limits.ttl): 20 minutes when SANDCASTLE_TTL
+# is unset, so that one start serves a whole walk, its expiry included,
+# within QA's hour (demo/gcp.md's timeline).
+TTL="${SANDCASTLE_TTL-20m}"
 
 # The sizes the stand deploys, each SANDCASTLE_GCP_<SIZE> of GCP_SIZES when
 # set, as Cloud Run takes them (a CPU such as 1, 2 or 1000m; a memory such as
@@ -157,11 +158,14 @@ gcp_image_build() { # image:tag kept-dir [build-json]
 # health GET /v1/health.
 GCP_SECRETS=/secrets
 GCP_PORT=8080
+# Where the fake GitHub keeps its state: its bucket's mount (gcp-up.sh).
+GCP_GITHUB_STATE=/state
 # The fake GitHub's arguments on Cloud Run (container args, one per line),
 # serving demo/repos and the stand's control repository, both in its image
 # at /stand/repos and /stand/control, as the local stand's github_launch
 # does but for the stand's mode: its credential and the demo accounts'
-# random tokens (stand-credential, github-tokens: `<login> <token>` per line).
+# random tokens (stand-credential, github-tokens: `<login> <token>` per line),
+# and its state kept at GCP_GITHUB_STATE across a replacement of its instance.
 # Health: GET /repos/demo/hello.
 gcp_github_args() { # serve-url
   local s="$GCP_SECRETS"
@@ -171,7 +175,8 @@ gcp_github_args() { # serve-url
     --webhook-url "$1$WEBHOOK_PATH" --webhook-secret-file "$s/github-webhook-secret/github-webhook-secret" \
     --app-id "$APP_ID" --app-public-key-file "$s/github-app-public-key/github-app-public-key" \
     --token-lifetime "$TOKEN_LIFETIME" \
-    --stand-credential-file "$s/stand-credential/stand-credential" --tokens-file "$s/github-tokens/github-tokens"
+    --stand-credential-file "$s/stand-credential/stand-credential" --tokens-file "$s/github-tokens/github-tokens" \
+    --state-dir "$GCP_GITHUB_STATE"
 }
 
 # The stand's config (stdout), the control repository's only branch, main:

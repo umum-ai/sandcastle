@@ -37,14 +37,17 @@ pub struct Repos {
     /// The file of default branches, if any.
     default_branches: Option<PathBuf>,
     /// The default branches moved by `/_stand/…/default-branch`, by
-    /// repository: over the file's, in memory (a restart forgets them).
-    moved: Mutex<BTreeMap<String, String>>,
+    /// repository: over the file's, in memory (and in the state directory).
+    pub(super) moved: Mutex<BTreeMap<String, String>>,
     /// The commits pushed to a branch (`/_stand/…/push`), oldest first, by
     /// repository and branch: the last is the branch's head.
     pub(super) pushes: Mutex<BTreeMap<(String, String), Vec<Branch>>>,
     /// Which issues and PRs were closed, reopened or merged
     /// (`/_stand/…`); shared with the comments' routes.
     pub(super) states: std::sync::Arc<super::states::States>,
+    /// Where the fake keeps what it records across a restart, if anywhere
+    /// ([`Repos::with_state_dir`]).
+    pub(super) state_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +107,7 @@ impl Repos {
             moved: Mutex::default(),
             pushes: Mutex::default(),
             states: std::sync::Arc::default(),
+            state_dir: None,
         })
     }
 
@@ -131,6 +135,16 @@ impl Repos {
     pub fn with_default_branches(self, file: PathBuf) -> Self {
         Self {
             default_branches: Some(file),
+            ..self
+        }
+    }
+
+    /// The same, keeping what the fake records (see [`super`]'s state
+    /// directory) in `dir`: read at the start, written after each change.
+    #[must_use]
+    pub fn with_state_dir(self, dir: PathBuf) -> Self {
+        Self {
+            state_dir: Some(dir),
             ..self
         }
     }

@@ -73,7 +73,7 @@
 //!   pushes to that branch since the fake started), under a SHA of its own;
 //!   → `{number, ref, sha, greeting}`; 404 for no such PR, 422 for a fork's.
 //!   The branch then resolves to the new commit; every earlier head stays
-//!   served by its SHA. Pushes live in memory: a restart forgets them
+//!   served by its SHA. Pushes live in memory (and in the state directory)
 //!
 //! - `GET /tampered-releases/{tag}/{file}`: a release source of `IaC`
 //!   binaries laid out as `OpenTofu`'s (tag `v<version>`, files `tofu_…`; an
@@ -173,7 +173,7 @@
 //!   GitHub's) on the fake's clock; both only with the App's JWT (RS256 by
 //!   its key, `iss` its id, `iat` not ahead of the clock by more than a
 //!   minute, `exp` after now and within ten minutes), else 401. Tokens live
-//!   in memory: a restart forgets them. The mint's optional body restricts
+//!   in memory (and in the state directory). The mint's optional body restricts
 //!   the token as GitHub documents: `repositories` (names without owner,
 //!   each every served repository of that name) and `permissions` (`{name:
 //!   level}`), answered with `repository_selection: "selected"` and
@@ -193,7 +193,7 @@
 //!   `POST /app/hook/deliveries/{id}/attempts` → 202 `{}`, and the entry's
 //!   request is sent again exactly, a new entry (a new `id`, the same
 //!   `guid`, `redelivery: true`); both 404 for an entry older than three
-//!   days. The log lives in memory: a restart forgets it
+//!   days. The log lives in memory (and in the state directory)
 //! - `GET /_stand/hook-deliveries` → the whole log, newest first, as a page
 //!   (id, guid, time, event and action, comment, status, redelivery, and a
 //!   button that redelivers it), or with `Accept: application/json` the
@@ -225,6 +225,14 @@
 //!   stand's credential as the password of HTTP Basic (any user name), else
 //!   401 with `WWW-Authenticate: Basic realm="sandcastle-stand"`; the API
 //!   routes are as above
+//!
+//! What the fake records lives in memory, and a restart forgets it, unless
+//! it has a state directory ([`Repos::with_state_dir`], `fake-github
+//! --state-dir`): then everything a request or a delivery changes (the
+//! comments and deliveries, the issues' and PRs' states, the pushes, the
+//! moved default branches, the user and installation tokens with their
+//! requests, the switches, the App's delivery log) is read from there at the
+//! start and written there after each change (`persist`).
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
@@ -265,6 +273,7 @@ mod issues;
 mod oauth;
 mod page;
 mod permissions;
+mod persist;
 mod pulls;
 mod repos;
 mod request;
@@ -303,7 +312,7 @@ pub fn router(repos: Repos) -> Router {
 ///
 /// # Panics
 ///
-/// When the installation's public key is no `SubjectPublicKeyInfo` PEM.
+/// As [`router_with_stand`].
 pub fn router_with_app(
     repos: Repos,
     app: Option<App>,
@@ -317,7 +326,9 @@ pub fn router_with_app(
 ///
 /// # Panics
 ///
-/// When the installation's public key is no `SubjectPublicKeyInfo` PEM.
+/// When the installation's public key is no `SubjectPublicKeyInfo` PEM, or
+/// the state directory of `repos` cannot be made or its state read
+/// ([`Repos::with_state_dir`]).
 pub fn router_with_stand(
     repos: Repos,
     app: Option<App>,
@@ -326,6 +337,7 @@ pub fn router_with_stand(
     stand: Option<Stand>,
 ) -> Router {
     let start = clock.now();
+    let state_dir = repos.state_dir.clone();
     let repos = Arc::new(repos);
     let digest = stand.as_ref().map(stand::digest);
     let oauth = Arc::new(Oauth {
@@ -352,7 +364,20 @@ pub fn router_with_stand(
         log,
         states: repos.states.clone(),
     });
+    let kept = state_dir.map(|dir| {
+        persist::Persist::start(
+            &dir,
+            repos.clone(),
+            oauth.clone(),
+            comments.clone(),
+            tokens.clone(),
+        )
+    });
     let router = routes::all(repos, oauth, comments, tokens);
+    let router = match kept {
+        Some(kept) => router.layer(axum::middleware::from_fn_with_state(kept, persist::layer)),
+        None => router,
+    };
     match digest {
         Some(digest) => router.layer(axum::middleware::from_fn_with_state(digest, stand::gate)),
         None => router,

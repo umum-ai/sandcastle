@@ -46,7 +46,7 @@ case "$*" in
   'projects describe '*) echo 123456789012 ;;
   'config get account') echo stand@example.com ;;
   'iam service-accounts describe '*uniqueId*) set -- $*; echo "id-${4%%@*}" ;;
-  'iam service-accounts describe '* | 'secrets describe '*) exit 1 ;;
+  'iam service-accounts describe '* | 'secrets describe '* | 'storage buckets describe '*) exit 1 ;;
   'artifacts repositories delete '*) set -- $*; rm -rf "$D/ar/$4"; drop repositories 1 "$4" ;;
   'artifacts docker images describe '*) set -- $*; cat "$D/ar/${5#*/*/}" 2>/dev/null || exit 1 ;;
   # the image's build by its tag, in the history that outlives a teardown

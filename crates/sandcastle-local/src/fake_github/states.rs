@@ -21,7 +21,7 @@ use super::{
 };
 
 /// Whether an issue or PR is open, and whether a PR was merged (then closed).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Status {
     pub(super) open: bool,
     pub(super) merged: bool,
@@ -36,7 +36,7 @@ impl Status {
 /// The current [`Status`] of every issue and PR that changed since the start;
 /// the others have their fixture's.
 #[derive(Debug, Default)]
-pub(super) struct States(Mutex<HashMap<(String, u64), Status>>);
+pub(super) struct States(pub(super) Mutex<HashMap<(String, u64), Status>>);
 
 /// What the fixtures say of `repo`'s issue or PR `number`; none if no such.
 fn initial(repo: &str, number: u64) -> Option<Status> {

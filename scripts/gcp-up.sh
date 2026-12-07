@@ -172,7 +172,12 @@ done
 
 # 5. The fake GitHub on Cloud Run, outside the bootstrap's state: its
 # account, its secrets (and the App's client and webhook secrets of the
-# bootstrap's), each a volume of its own, mode 0400.
+# bootstrap's), each a volume of its own, mode 0400, and its state.
+# Cloud Run replaces an instance at will, minimum instances or not: what
+# the fake records (its PRs' states, comments, tokens, delivery log, moved
+# branches) is kept in a bucket of the stand, mounted at GCP_GITHUB_STATE
+# (fake-github --state-dir, gcp_github_args), that only its account reads
+# and writes; gcp-down.sh removes it with the other buckets.
 account="$GITHUB@$GCP_PROJECT.iam.gserviceaccount.com"
 gcloud iam service-accounts describe "$account" "${P[@]}" >/dev/null 2>&1 ||
   gcloud iam service-accounts create "$GITHUB" "${P[@]}" --display-name="Sandcastle stand's fake GitHub" \
@@ -183,6 +188,12 @@ for f in "${SECRETS[@]:0:3}"; do
     gcloud secrets create "$GCP_PREFIX-$f" "${P[@]}" --replication-policy=automatic --labels="$KEY=$EPIC_ID" >&2 &&
     gcloud secrets versions add "$GCP_PREFIX-$f" "${P[@]}" --data-file="$S/$f" >&2 || die "could not write the secret $GCP_PREFIX-$f"
 done
+github_state="$GITHUB-state-$number"
+gcloud storage buckets describe "gs://$github_state" "${P[@]}" >/dev/null 2>&1 ||
+  gcloud storage buckets create "gs://$github_state" "${P[@]}" --location="$GCP_REGION" --uniform-bucket-level-access \
+    --public-access-prevention --soft-delete-duration=0 --labels="$KEY=$EPIC_ID" >&2 || die "could not create the bucket $github_state"
+gcp_retry 12 gcloud storage buckets add-iam-policy-binding "gs://$github_state" "${P[@]}" --member="serviceAccount:$account" \
+  --role=roles/storage.objectUser >/dev/null || die "could not let $account keep its state in $github_state"
 for f in "${SECRETS[@]}"; do
   gcp_retry 12 gcloud secrets add-iam-policy-binding "$GCP_PREFIX-$f" "${P[@]}" --member="serviceAccount:$account" \
     --role=roles/secretmanager.secretAccessor --condition=None >/dev/null || die "could not let $account read $GCP_PREFIX-$f"
@@ -199,7 +210,8 @@ spec:
   template:
     metadata:
       labels: {$KEY: $(j "$EPIC_ID")}
-      annotations: {autoscaling.knative.dev/minScale: "1", autoscaling.knative.dev/maxScale: "1", run.googleapis.com/cpu-throttling: "false"}
+      annotations: {autoscaling.knative.dev/minScale: "1", autoscaling.knative.dev/maxScale: "1", run.googleapis.com/cpu-throttling: "false",
+        run.googleapis.com/execution-environment: gen2}
     spec:
       serviceAccountName: $account
       containers:
@@ -212,10 +224,12 @@ YAML
   gcp_github_args "$serve_url" | while IFS= read -r arg; do echo "            - $(j "$arg")"; done
   echo "          volumeMounts:"
   for f in "${SECRETS[@]}"; do echo "            - {name: $f, mountPath: $GCP_SECRETS/$f}"; done
+  echo "            - {name: state, mountPath: $GCP_GITHUB_STATE}"
   echo "      volumes:"
   for f in "${SECRETS[@]}"; do
     echo "        - {name: $f, secret: {secretName: $GCP_PREFIX-$f, defaultMode: 256, items: [{key: latest, path: $f}]}}"
   done
+  echo "        - {name: state, csi: {driver: gcsfuse.run.googleapis.com, readOnly: false, volumeAttributes: {bucketName: $github_state}}}"
 } >"$GCP_DIR/github.yaml"
 # the account's reads of the secrets propagate within minutes
 gcp_retry 6 gcloud run services replace "$GCP_DIR/github.yaml" "${P[@]}" --region="$GCP_REGION" >&2 ||

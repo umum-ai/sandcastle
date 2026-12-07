@@ -12,6 +12,8 @@ pub(super) const APIS: &str = "run.googleapis.com\nstorage.googleapis.com\nartif
                     secretmanager.googleapis.com\niam.googleapis.com\ncloudscheduler.googleapis.com\ncloudresourcemanager.googleapis.com\n";
 pub(super) const P: &str = "--project=fixmate-r0";
 const GITHUB_URL: &str = "https://sc-e4edd498-github-123456789012.europe-west1.run.app";
+/// The bucket of the fake GitHub's state.
+pub(super) const GITHUB_STATE: &str = "sc-e4edd498-github-state-123456789012";
 
 pub(super) fn output(name: &str) -> &'static str {
     OUTPUTS.iter().find(|(n, _)| *n == name).unwrap().1
@@ -199,6 +201,16 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
             "run services replace {}/github.yaml {P} --region=europe-west1",
             dir.display()
         ),
+        // its state's bucket, labelled from its creation, its account's alone
+        format!(
+            "storage buckets create gs://{GITHUB_STATE} {P} --location=europe-west1 \
+             --uniform-bucket-level-access --public-access-prevention --soft-delete-duration=0 \
+             --labels=sandcastle-stand={A}"
+        ),
+        format!(
+            "storage buckets add-iam-policy-binding gs://{GITHUB_STATE} {P} \
+             --member=serviceAccount:{account} --role=roles/storage.objectUser"
+        ),
         format!(
             "iam service-accounts add-iam-policy-binding {} {P} --member=user:stand@example.com \
              --role=roles/iam.serviceAccountTokenCreator --condition=None",
@@ -238,7 +250,8 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
 fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
     let account = "sc-e4edd498-github@fixmate-r0.iam.gserviceaccount.com";
     // the fake GitHub: public without allUsers, one instance always on, its
-    // secrets each a volume, mode 0400, its args gcp_github_args's
+    // secrets each a volume, mode 0400, its args gcp_github_args's, its
+    // state on its bucket
     let service: serde_yaml::Value = serde_yaml::from_str(&read(dir.join("github.yaml"))).unwrap();
     let meta = &service["metadata"];
     assert_eq!(meta["name"], "sc-e4edd498-github");
@@ -252,6 +265,7 @@ fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
         ("autoscaling.knative.dev/minScale", "1"),
         ("autoscaling.knative.dev/maxScale", "1"),
         ("run.googleapis.com/cpu-throttling", "false"),
+        ("run.googleapis.com/execution-environment", "gen2"),
     ] {
         assert_eq!(template["metadata"]["annotations"][key], value);
     }
@@ -268,11 +282,21 @@ fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
     let expected = shims.lib(A, &format!("gcp_github_args {}", output("public_url")));
     assert_eq!(args, expected.lines().collect::<Vec<_>>());
     let volumes = spec["volumes"].as_sequence().unwrap();
-    assert_eq!(volumes.len(), 5);
-    for (volume, mount) in volumes
+    let mounts = container["volumeMounts"].as_sequence().unwrap();
+    assert_eq!((volumes.len(), mounts.len()), (6, 6));
+    let (state, secrets) = volumes.split_last().unwrap();
+    assert_eq!(state["name"], "state");
+    assert_eq!(state["csi"]["driver"], "gcsfuse.run.googleapis.com");
+    assert_eq!(state["csi"]["readOnly"], false);
+    assert_eq!(state["csi"]["volumeAttributes"]["bucketName"], GITHUB_STATE);
+    assert_eq!(mounts[5]["name"], "state");
+    assert_eq!(mounts[5]["mountPath"], "/state");
+    let flag = args
         .iter()
-        .zip(container["volumeMounts"].as_sequence().unwrap())
-    {
+        .position(|a| *a == "--state-dir")
+        .expect("--state-dir");
+    assert_eq!(args[flag + 1], "/state");
+    for (volume, mount) in secrets.iter().zip(mounts) {
         let name = volume["name"].as_str().unwrap();
         assert_eq!(mount["mountPath"], format!("/secrets/{name}").as_str());
         assert_eq!(

@@ -16,6 +16,7 @@ mod app;
 mod comments;
 mod contents;
 mod hooks;
+mod kept;
 mod oauth;
 mod pulls;
 mod scopes;

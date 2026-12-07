@@ -3,12 +3,13 @@
 //! outcome, in memory on the fake's clock.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 use axum::http::header;
 use sandcastle_core::{clock::Clock, staging::rfc3339};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// How long GitHub keeps a delivery in its log, and redelivers it: three
@@ -21,18 +22,21 @@ const ANSWER: Duration = Duration::from_secs(10);
 
 /// One request as first sent, kept to be sent again exactly: its delivery
 /// id (`X-GitHub-Delivery`), its headers and its bytes.
+#[derive(Serialize, Deserialize)]
 pub(super) struct Sent {
     pub(super) guid: String,
     pub(super) event: String,
     pub(super) action: String,
     pub(super) headers: Vec<(String, String)>,
-    pub(super) body: Vec<u8>,
+    /// The JSON sent, exactly.
+    pub(super) body: String,
     /// What it delivers, for the fake's log line (`issue_comment created of
     /// comment <id>`).
     pub(super) about: String,
 }
 
 /// One attempt and its outcome.
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Entry {
     pub(super) id: u64,
     pub(super) sent: Arc<Sent>,
@@ -46,13 +50,16 @@ pub(super) struct Entry {
     response: Option<(Vec<(String, String)>, String)>,
 }
 
-/// The log, and what it sends with. shortcut: entries live as long as the
-/// process, as the tokens' record does; a restart forgets them.
+/// The log, and what it sends with: in memory, and in the fake's state
+/// directory when it has one (`persist`).
 pub(super) struct HookLog {
     clock: Arc<dyn Clock>,
     http: reqwest::Client,
     url: Option<String>,
-    entries: Mutex<Vec<Entry>>,
+    pub(super) entries: Mutex<Vec<Entry>>,
+    /// Called after an attempt is logged, in the background: the state
+    /// directory's save.
+    pub(super) logged: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl HookLog {
@@ -63,6 +70,7 @@ impl HookLog {
             http: reqwest::Client::new(),
             url,
             entries: Mutex::default(),
+            logged: OnceLock::new(),
         }
     }
 
@@ -116,11 +124,16 @@ impl HookLog {
                 sent,
                 at,
                 redelivery,
-                duration: started.elapsed().as_secs_f64(),
+                // to the millisecond, so that the state directory keeps it exactly
+                duration: (started.elapsed().as_secs_f64() * 1000.0).round() / 1000.0,
                 status,
                 code,
                 response,
             });
+            drop(entries);
+            if let Some(logged) = log.logged.get() {
+                logged();
+            }
         });
     }
 
@@ -177,7 +190,7 @@ fn headers(list: &[(String, String)]) -> Value {
 
 fn detail(e: &Entry) -> Value {
     let mut value = summary(e);
-    let payload = serde_json::from_slice::<Value>(&e.sent.body).unwrap_or(Value::Null);
+    let payload = serde_json::from_str::<Value>(&e.sent.body).unwrap_or(Value::Null);
     value["request"] = json!({"headers": headers(&e.sent.headers), "payload": payload});
     value["response"] = e.response.as_ref().map_or_else(
         || json!({"headers": {}, "payload": null}),

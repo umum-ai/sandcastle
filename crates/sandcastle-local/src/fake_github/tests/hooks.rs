@@ -51,7 +51,7 @@ fn fake(url: &str, clock: Arc<ManualClock>) -> Router {
 
 /// The stand's log, as JSON, once it holds `n` entries (the deliveries go
 /// in the background).
-async fn log(router: &Router, n: usize) -> Vec<Value> {
+pub(super) async fn log(router: &Router, n: usize) -> Vec<Value> {
     for _ in 0..100_000 {
         let request = axum::http::Request::get("/_stand/hook-deliveries")
             .header(header::ACCEPT, "application/json");
@@ -66,7 +66,7 @@ async fn log(router: &Router, n: usize) -> Vec<Value> {
     panic!("the log never held {n} entries")
 }
 
-async fn comment(router: &Router, body: &str) -> u64 {
+pub(super) async fn comment(router: &Router, body: &str) -> u64 {
     let path = "/repos/demo/hello/issues/1/comments";
     let json = json!({ "body": body }).to_string();
     let (status, _, answer) = call(router, api("POST", path, USERS[0].1), &json).await;

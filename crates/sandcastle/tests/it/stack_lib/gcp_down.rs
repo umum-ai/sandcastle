@@ -4,7 +4,7 @@
 
 use super::gcp::{A, B};
 use super::gcp_shims::Shims;
-use super::gcp_stand::{APIS, P, gcp_up};
+use super::gcp_stand::{APIS, GITHUB_STATE, P, gcp_up};
 
 /// The removals gcp-down issued, in order.
 fn removals(shims: &Shims) -> Vec<String> {
@@ -217,4 +217,44 @@ fn a_partial_start_of_one_key_goes_and_another_keys_stays() {
         )]
     );
     assert!(!shims.log("gcloud").contains("delete sc-e4edd498-deployer"));
+}
+
+/// The bucket of the fake GitHub's state: made by gcp-up.sh with the key's
+/// label (`gcp_stand` checks its grant and its mount), removed by
+/// gcp-down.sh as one of the key's buckets and counted in its inventory,
+/// while it stays too.
+#[test]
+fn the_fake_githubs_state_bucket_goes_with_the_stand() {
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    let gcloud = shims.log("gcloud");
+    let created = format!("storage buckets create gs://{GITHUB_STATE} {P} ");
+    let line = gcloud.lines().find(|l| l.starts_with(&created));
+    let line = line.expect(&gcloud);
+    assert!(
+        line.ends_with(&format!(" --labels=sandcastle-stand={A}")),
+        "{line}"
+    );
+    shims.answer("buckets", &format!("{GITHUB_STATE}\t{A}\n"));
+    let removed = format!("storage rm --recursive --all-versions gs://{GITHUB_STATE} {P}");
+    for (live, code, counted) in [(false, 1, "buckets=1"), (true, 0, "buckets=0")] {
+        if live {
+            shims.live();
+        }
+        let (status, out, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
+        assert_eq!(status, code, "{err}");
+        assert!(
+            removals(&shims).contains(&removed),
+            "{:?}",
+            removals(&shims)
+        );
+        let inventory = out
+            .lines()
+            .find(|l| l.starts_with("SANDCASTLE_GCP_INVENTORY="));
+        assert!(inventory.expect(&out).contains(counted), "{out}");
+        let named = err.contains(&format!("still there: buckets {GITHUB_STATE}"));
+        assert_eq!(named, !live, "{err}");
+    }
 }

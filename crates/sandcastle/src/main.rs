@@ -159,6 +159,11 @@ struct FakeGithubArgs {
     /// `<login> <token>` per line, in place of the fixed ones.
     #[arg(long, requires = "stand_credential_file")]
     tokens_file: Option<PathBuf>,
+    /// A directory where the fake keeps what it records (comments, tokens,
+    /// the delivery log…) across a restart: read at the start, written
+    /// after each change (else it lives in memory only).
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -351,6 +356,9 @@ fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
     if let Some(file) = args.default_branches {
         repos = repos.with_default_branches(file);
     }
+    if let Some(dir) = args.state_dir {
+        repos = repos.with_state_dir(dir);
+    }
     let app = match (args.client_id, args.client_secret_file) {
         (Some(client_id), Some(file)) => Some(App {
             client_id,
@@ -421,5 +429,6 @@ mod tests {
         let mounted = |file: Option<PathBuf>| file.unwrap().starts_with("/secrets");
         assert!(mounted(args.stand_credential_file) && mounted(args.tokens_file));
         assert!(mounted(args.client_secret_file) && mounted(args.webhook_secret_file));
+        assert_eq!(args.state_dir, Some(PathBuf::from("/state")));
     }
 }

@@ -98,7 +98,7 @@ fn the_config_holds_the_three_services_and_the_limits() {
 
 /// The `stack-up` entry of t3.json, as the workflow runs it in a bare
 /// environment, starts the stands with 30s and 3 and no TTL, so that the
-/// Google Cloud stand's is its 45m. The walks of the local stand start it
+/// Google Cloud stand's is its 20m. The walks of the local stand start it
 /// without the project, with 30m: a staging awaiting a manual approval
 /// outlives a walk of a few minutes. The walks that wait for an expiry start
 /// a fresh stand with a 2m TTL instead. Both entries select the Google Cloud

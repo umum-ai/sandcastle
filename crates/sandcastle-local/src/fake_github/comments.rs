@@ -26,22 +26,21 @@ pub(super) struct Comments {
     pub(super) tokens: Arc<Tokens>,
     /// Every comment, in the order created.
     pub(super) posted: Mutex<Vec<Comment>>,
-    /// The next comment's id. shortcut: comments live as long as the
-    /// process; ids start at the start's Unix time in milliseconds, so a
-    /// restarted fake never gives an id again (a receipt's request id);
-    /// keep comments on disk if a walk needs them across a restart.
+    /// The next comment's id. Ids start at the start's Unix time in
+    /// milliseconds (or past the last one kept in the state directory), so
+    /// a restarted fake never gives an id again (a receipt's request id).
     pub(super) next_id: std::sync::atomic::AtomicU64,
     /// Whether the installation's token's comment writes are refused (503).
     pub(super) writes_refused: std::sync::atomic::AtomicBool,
     /// Each comment's last delivery, the exact bytes sent.
-    pub(super) deliveries: Mutex<std::collections::HashMap<u64, Vec<u8>>>,
+    pub(super) deliveries: Mutex<std::collections::HashMap<u64, String>>,
     /// The App's delivery log, and what sends to the webhook.
     pub(super) log: Arc<super::hook_log::HookLog>,
     /// The state of the issues and PRs, shared with the main routes.
     pub(super) states: Arc<States>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Comment {
     pub(super) id: u64,
     pub(super) number: u64,
