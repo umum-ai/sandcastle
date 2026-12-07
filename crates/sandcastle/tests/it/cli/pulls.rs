@@ -25,6 +25,7 @@ async fn create_and_wait_deploy_the_last_head_of_a_pr_whose_branch_was_deleted()
         url,
         router: f.router.clone(),
         tokens: tempfile::tempdir().unwrap(),
+        silent: Arc::default(),
     };
     let token = s.token_of(USERS[0].1).await;
     let env = [("SANDCASTLE_TOKEN", token.as_str())];

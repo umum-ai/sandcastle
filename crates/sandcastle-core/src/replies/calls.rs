@@ -20,7 +20,7 @@ impl Ops {
     }
 
     /// `call` to GitHub, failed once it goes [`GITHUB_ANSWER`] unanswered.
-    pub(crate) async fn bounded<T>(
+    pub async fn bounded<T>(
         &self,
         what: &str,
         call: impl Future<Output = anyhow::Result<T>>,

@@ -116,8 +116,9 @@ number of no PR `unresolved_ref`. `status` prints the ref as
   state brings the code, which it redeems with the same redirect URI and
   verifier for an access and a refresh token. An OAuth error (an account
   neither in `allow` nor an approver, or a token GitHub refuses at the exchange, a decline at
-  Sandcastle or at GitHub, a GitHub failure: GitHub refusing or not
-  answering the code exchange or the account's read gives
+  Sandcastle or at GitHub, a GitHub failure: GitHub refusing the code
+  exchange or the account's read, or not answering either within 10 s on
+  the instance's clock, gives
   `temporarily_unavailable: GitHub did not tell the account`) ends `login` with that error
   and stores nothing; the redirect's page in the browser shows the same
   error (`Sandcastle: the login failed: <code>: <description>`), sent

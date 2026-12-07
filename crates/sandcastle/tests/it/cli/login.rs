@@ -159,8 +159,16 @@ async fn a_browser_login_refused_ends_with_the_oauth_error_and_stores_nothing() 
             How::GitHubFails,
             "temporarily_unavailable: GitHub did not tell the account\n",
         ),
+        (
+            How::GitHubSilent("/login/oauth/access_token"),
+            "temporarily_unavailable: GitHub did not tell the account\n",
+        ),
+        (
+            How::GitHubSilent("/user"),
+            "temporarily_unavailable: GitHub did not tell the account\n",
+        ),
     ] {
-        let s = if matches!(how, How::GitHubFails) {
+        let s = if matches!(how, How::GitHubFails | How::GitHubSilent(_)) {
             Stand::on_fake().await
         } else {
             Stand::new().await

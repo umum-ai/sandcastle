@@ -20,7 +20,7 @@ use std::{
 use axum::Router;
 use common::{CONFIG, Harness, KEY, SETTINGS, browser::Browser, query_of};
 use sandcastle::cli::{Context, TOKEN_DIR, run};
-use sandcastle_core::config::Settings;
+use sandcastle_core::{config::Settings, replies::GITHUB_ANSWER};
 use sandcastle_github::HttpGitHub;
 use sandcastle_local::fake_github::{App, Repos, router_with_app};
 use serde_json::{Value, json};
@@ -131,6 +131,15 @@ struct Stand {
     url: String,
     router: Router,
     tokens: tempfile::TempDir,
+    silent: Arc<Silent>,
+}
+
+/// The path of the fake GitHub's ([`Stand::on_fake`]) that, once set, takes
+/// requests and never answers them; `held` is told of each one.
+#[derive(Default)]
+struct Silent {
+    path: Mutex<Option<&'static str>>,
+    held: tokio::sync::Notify,
 }
 
 impl Stand {
@@ -154,6 +163,20 @@ impl Stand {
             None,
             h.clock.clone(),
         );
+        let silent = Arc::<Silent>::default();
+        let fake = fake.layer(axum::middleware::from_fn({
+            let silent = silent.clone();
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
+                let silent = silent.clone();
+                async move {
+                    if *silent.path.lock().unwrap() == Some(request.uri().path()) {
+                        silent.held.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    next.run(request).await
+                }
+            }
+        }));
         serve(listener, fake);
         let github = HttpGitHub::new(&base).with_app(&base, FAKE_CLIENT, FAKE_SECRET);
         let (listener, url) = listen().await;
@@ -166,6 +189,7 @@ impl Stand {
             url,
             router,
             tokens: tempfile::tempdir().unwrap(),
+            silent,
         }
     }
 
@@ -178,6 +202,7 @@ impl Stand {
             url,
             router,
             tokens: tempfile::tempdir().unwrap(),
+            silent: Arc::default(),
         }
     }
 
@@ -327,6 +352,9 @@ enum How {
     /// On the fake GitHub ([`Stand::on_fake`]): the person signs in as
     /// demo-agent, then GitHub fails its API reads (the code exchange).
     GitHubFails,
+    /// The same, GitHub then never answering the request to this path (the
+    /// code exchange's or the user read's): its wait on the clock runs out.
+    GitHubSilent(&'static str),
 }
 
 /// The fake GitHub's App, the instance's upstream in [`Stand::on_fake`].
@@ -337,6 +365,20 @@ const FAKE_SECRET: &str = "the-stand-apps-client-secret-42";
 /// demo-agent; then the fake's API reads are switched off. Where GitHub
 /// sends the browser back.
 async fn fails_after_sign_in(url: &str) -> String {
+    let back = signed_in(url).await;
+    let reads = reqwest::Url::parse(url).unwrap().join("/_stand/api-reads");
+    let switched = http()
+        .post(reads.unwrap())
+        .form(&[("refused", "true")])
+        .send()
+        .await;
+    assert_eq!(switched.unwrap().status(), 200);
+    back
+}
+
+/// The person at the fake GitHub's authorization page `url` signs in as
+/// demo-agent: where GitHub sends the browser back.
+async fn signed_in(url: &str) -> String {
     let page = http().get(url).send().await.unwrap();
     assert_eq!(page.status(), 200);
     let url = reqwest::Url::parse(url).unwrap();
@@ -346,11 +388,7 @@ async fn fails_after_sign_in(url: &str) -> String {
     action.set_query(None);
     let back = http().post(action).form(&fields).send().await.unwrap();
     assert_eq!(back.status(), 302);
-    let back = back.headers()["location"].to_str().unwrap().to_owned();
-    let reads = url.join("/_stand/api-reads").unwrap();
-    let switched = http().post(reads).form(&[("refused", "true")]).send().await;
-    assert_eq!(switched.unwrap().status(), 200);
-    back
+    back.headers()["location"].to_str().unwrap().to_owned()
 }
 
 /// A browser `login`: the person follows the printed URL through the
@@ -391,20 +429,36 @@ async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>, String) {
     );
     let to_cli = match how {
         How::Decline => b.decide(&page, "decline").await.location.unwrap(),
-        How::Approve(_) | How::GitHubFails => {
+        How::Approve(_) | How::GitHubFails | How::GitHubSilent(_) => {
             let github = b.decide(&page, "approve").await.location.unwrap();
             let login = if let How::Approve(login) = how {
                 login
             } else {
                 "demo-agent"
             };
-            let back = if matches!(how, How::GitHubFails) {
-                fails_after_sign_in(&github).await
-            } else {
-                s.h.github.approve(&github, login)
+            let back = match how {
+                How::GitHubFails => fails_after_sign_in(&github).await,
+                How::GitHubSilent(path) => {
+                    let back = signed_in(&github).await;
+                    *s.silent.path.lock().unwrap() = Some(path);
+                    back
+                }
+                _ => s.h.github.approve(&github, login),
             };
             upstream.extend(query_of(&back).get("code").cloned());
-            b.get(&path(&back)).await.location.unwrap()
+            let back = path(&back);
+            let callback = b.get(&back);
+            if matches!(how, How::GitHubSilent(_)) {
+                let (clock, silent) = (s.h.clock.clone(), s.silent.clone());
+                let runs_out = async move {
+                    silent.held.notified().await;
+                    clock.until_sleeping_within(GITHUB_ANSWER).await;
+                    clock.advance(GITHUB_ANSWER);
+                };
+                tokio::join!(callback, runs_out).0.location.unwrap()
+            } else {
+                callback.await.location.unwrap()
+            }
         }
     };
     assert!(to_cli.starts_with(&format!("{redirect}?")), "{to_cli}");

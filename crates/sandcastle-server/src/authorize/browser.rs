@@ -258,13 +258,16 @@ pub async fn callback(
     let Some(verifier) = pending.upstream.as_deref() else {
         return no_pending();
     };
-    let github = &auth.ops.github;
-    // Neither port names the code or the token in its errors.
-    let token = match github.exchange_code(code, verifier, &auth.callback()).await {
+    let (ops, github) = (&auth.ops, &auth.ops.github);
+    // Neither port names the code or the token in its errors; each call is
+    // bounded on the clock, so a GitHub that never answers fails the login.
+    let callback = auth.callback();
+    let exchange = github.exchange_code(code, verifier, &callback);
+    let token = match ops.bounded("GitHub's code exchange", exchange).await {
         Ok(token) => token,
         Err(e) => return unavailable(&format!("GitHub's code exchange failed: {e:#}")),
     };
-    let account = match github.user(&token).await {
+    let account = match ops.bounded("GitHub's user read", github.user(&token)).await {
         Ok(Some(account)) => account,
         Ok(None) => return unavailable("GitHub refused the user token it issued"),
         Err(e) => return unavailable(&format!("GitHub did not tell the account: {e:#}")),
