@@ -11,7 +11,7 @@ use crate::{
     config::Output,
     events::What,
     faults::{during, fault},
-    providers::{Attempt, BuildRequest},
+    providers::{Attempt, BuildLog, BuildRequest},
     staging::{BuildRef, ImageBuild},
     store::StoreError,
     sweep::{self, Held, Take},
@@ -209,10 +209,7 @@ impl Run<'_> {
             }
             // Held as made, and indexed; an asset the registry no longer
             // holds (removed meanwhile) is built again, as an absent attempt.
-            if let Attempt::Finished {
-                digest,
-                output: log,
-            } = found
+            if let Attempt::Finished { digest, log } = found
                 && self.hold_made(&digest, output, &attempt).await?
             {
                 let holds = match output {
@@ -220,12 +217,12 @@ impl Run<'_> {
                     Output::Assets => "the registry holds its asset bundle",
                 };
                 let log = log.unwrap_or_else(|| {
-                    format!(
+                    BuildLog::Output(format!(
                         "The output of attempt {attempt} was lost with its execution {holder}: \
                          {holds} {digest}, no longer its output.\n"
-                    )
+                    ))
                 });
-                let link = self.keep(&log)?;
+                let link = self.link(log)?;
                 return Ok(self.index(&entry_key, generation, digest, link, from)?);
             }
             let claim = self.fresh_claim(&mut request)?;
@@ -259,7 +256,7 @@ impl Run<'_> {
                 .await?
                 .map_or(Attempt::Absent, |digest| Attempt::Finished {
                     digest,
-                    output: None,
+                    log: None,
                 })),
         }
     }
@@ -317,18 +314,16 @@ impl Run<'_> {
     /// there, and the push counts as done.
     async fn make(&self, svc: &str, request: &BuildRequest) -> Result<(String, String), Made> {
         let c = self.c;
-        let built = during!(c.faults, "mid-build", c.builder.build(request))
+        let (built, log) = during!(c.faults, "mid-build", c.builder.build(request))
             .await
             .map_err(Made::Failed)?;
         // Unknown, not failed: an image is already tagged, and its claim
         // stays for a takeover (or a removal) to settle that tag.
-        let link = self
-            .keep(&built.output)
-            .map_err(|e| Made::Unknown(e.into()))?;
+        let link = self.link(log).map_err(|e| Made::Unknown(e.into()))?;
         if request.output == Output::Image {
-            return Ok((built.value, link));
+            return Ok((built, link));
         }
-        let digest = self.push(svc, Path::new(&built.value), &request.attempt);
+        let digest = self.push(svc, Path::new(&built), &request.attempt);
         Ok((digest.await?, link))
     }
 

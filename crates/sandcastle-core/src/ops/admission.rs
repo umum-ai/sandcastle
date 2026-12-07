@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     clock::Clock,
     events::{self, Event, What},
-    staging::{Approval, Journal, Lease, StagingError, Status, Untrusted, rfc3339},
+    staging::{Approval, Journal, Lease, Op, StagingError, Status, Untrusted, rfc3339},
     store::{Store, StoreError},
     trust,
 };
@@ -32,6 +32,16 @@ pub(super) struct Slot {
     /// requests for one name share its slot, and neither frees it while
     /// the other is in flight.
     pub(super) receipts: BTreeSet<String>,
+}
+
+/// The repositories an execution of the journal's seq reads on GitHub: the
+/// admitted config's `repos` for a create or an update, none for a destroy
+/// (it runs from its bundles).
+pub(super) fn reads(journal: &Journal) -> anyhow::Result<Vec<String>> {
+    Ok(match journal.op {
+        Op::Up => journal.config.config()?.repos,
+        Op::Down => Vec::new(),
+    })
 }
 
 /// The seq the journal records for receipt `id`, if it admitted one.

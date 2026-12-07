@@ -15,7 +15,7 @@ use crate::{config::Output, staging::Outside};
 
 pub use github::{
     GitHub, HookDeliveries, HookDelivery, HookPage, Issue, IssueComment, IssueComments, OpenPull,
-    PullHead, Refused,
+    PullHead, Refused, RepoTokens,
 };
 
 mod github;
@@ -42,7 +42,12 @@ pub trait Executor: Send + Sync {
     /// that dies before the mark leaves a launch that never began (its start
     /// is claimed again, uncounted); after it, the start is used, even if no
     /// execution was ever spawned ([`Launch::Lost`]).
-    async fn start(&self, name: &str, seq: u64, key: &str) -> Result<String>;
+    ///
+    /// `repos`: the repositories the execution reads on GitHub: those of the
+    /// config `seq` was admitted under, none for a destroy (it runs from its
+    /// bundles). An adapter whose executions do not act as the App gives them
+    /// access to exactly these; the local one ignores it.
+    async fn start(&self, name: &str, seq: u64, key: &str, repos: &[String]) -> Result<String>;
     /// Whether the execution (or the process of `serve` or `sandcastle
     /// reconcile`) `id` still lives, also one an earlier `serve` launched; one
     /// that ended or was killed does not.
@@ -137,23 +142,30 @@ impl BuildRequest {
 pub enum Attempt {
     /// Still building.
     Running,
-    /// Built: the image's digest, and the build's output while the builder
+    /// Built: the image's digest, and the build's log while the builder
     /// still holds it.
     Finished {
         digest: String,
-        output: Option<String>,
+        log: Option<BuildLog>,
     },
     /// Never submitted, failed, or gone with the execution that ran it.
     Absent,
 }
 
+/// A build's log: its whole output, or the builder's own absolute link to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BuildLog {
+    Output(String),
+    Link(String),
+}
+
 #[async_trait]
 pub trait Builder: Send + Sync {
     /// Submits the build tagged with `request.attempt` and awaits it: the
-    /// image's digest, as the tool reports it, with the build's output. An
+    /// image's digest, as the tool reports it, with the build's log. An
     /// `assets` build writes the stage's files into
     /// [`BuildRequest::exported`] and gives that directory instead.
-    async fn build(&self, request: &BuildRequest) -> Result<Logged<String>>;
+    async fn build(&self, request: &BuildRequest) -> Result<(String, BuildLog)>;
     /// The image attempt tagged `attempt` (an asset attempt is found in the
     /// [`Registry`]).
     async fn find(&self, attempt: &str) -> Result<Attempt>;
@@ -162,6 +174,11 @@ pub trait Builder: Send + Sync {
     /// The tag the build of `attempt` issues to its image: the sweeper
     /// removes only tags Sandcastle issued.
     fn tag(&self, attempt: &str) -> String;
+    /// What the stack gets in `images{svc}` for the image `digest`: the
+    /// digest (local), or the complete reference in the adapter's registry.
+    fn reference(&self, digest: &str) -> String {
+        digest.to_owned()
+    }
 }
 
 /// The instance's OCI registry (PRD §8 `Registry`), which holds the asset
@@ -355,7 +372,8 @@ pub trait IacRunner: Send + Sync {
 }
 
 /// A container labelled with a staging and the instance: its name and its
-/// full id, as the daemon lists them.
+/// full id, as the daemon lists them. On Google Cloud it is a Cloud Run
+/// service: `name` its full resource name, `id` its `uid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Labelled {
     pub name: String,

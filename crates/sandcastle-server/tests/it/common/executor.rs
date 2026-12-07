@@ -27,6 +27,8 @@ pub type Hold = ((String, u64), oneshot::Receiver<Result<(), String>>);
 #[derive(Default)]
 pub struct FakeExecutor {
     pub starts: Mutex<Vec<(String, u64)>>,
+    /// The repositories each start was given, in the order of `starts`.
+    pub repos: Mutex<Vec<Vec<String>>>,
     pub ids: Mutex<Vec<String>>,
     pub alive: Mutex<BTreeSet<String>>,
     /// The keys whose launch began (the mark).
@@ -93,7 +95,13 @@ impl FakeExecutor {
 
 #[async_trait]
 impl Executor for FakeExecutor {
-    async fn start(&self, name: &str, seq: u64, key: &str) -> anyhow::Result<String> {
+    async fn start(
+        &self,
+        name: &str,
+        seq: u64,
+        key: &str,
+        repos: &[String],
+    ) -> anyhow::Result<String> {
         self.begun.lock().unwrap().insert(key.into());
         let fail = self.fail.lock().unwrap().clone();
         if let Some(message) = fail {
@@ -109,6 +117,7 @@ impl Executor for FakeExecutor {
         self.spawned.lock().unwrap().insert(key.into(), id.clone());
         self.keys.lock().unwrap().insert(key.into(), id.clone());
         self.starts.lock().unwrap().push((name.into(), seq));
+        self.repos.lock().unwrap().push(repos.to_vec());
         let held = {
             let mut hold = self.hold.lock().unwrap();
             match hold.take() {

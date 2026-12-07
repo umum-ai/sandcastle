@@ -241,10 +241,10 @@ impl FakeBuilder {
     /// The builder no longer holds the output of the finished `attempt`.
     pub fn forget_output(&self, attempt: &str) {
         let mut attempts = self.attempts.lock().unwrap();
-        let Some(Attempt::Finished { output, .. }) = attempts.get_mut(attempt) else {
+        let Some(Attempt::Finished { log, .. }) = attempts.get_mut(attempt) else {
             panic!("{attempt} is not finished");
         };
-        *output = None;
+        *log = None;
         drop(attempts);
     }
 

@@ -4,12 +4,13 @@
 
 use sandcastle_core::{
     events::{StagingLogs, What},
+    logs,
     staging::ResultBlock,
 };
 
 fn prefix(base: &str, links: &mut [String]) {
     for link in links {
-        link.insert_str(0, base);
+        logs::under(base, link);
     }
 }
 
@@ -24,7 +25,9 @@ pub fn logs(base: &str, mut logs: StagingLogs) -> StagingLogs {
         match &mut event.what {
             What::Ended { links, .. } => prefix(base, links),
             What::Failed(error) => prefix(base, &mut error.links),
-            What::Image { image, .. } | What::Asset { image, .. } => image.link.insert_str(0, base),
+            What::Image { image, .. } | What::Asset { image, .. } => {
+                logs::under(base, &mut image.link);
+            }
             _ => {}
         }
     }

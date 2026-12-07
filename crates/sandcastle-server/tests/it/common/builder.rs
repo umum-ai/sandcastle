@@ -12,7 +12,7 @@ use sandcastle_core::{
     clock::ManualClock,
     config::Output,
     process::ToolFailed,
-    providers::{Attempt, BuildRequest, Builder, Logged},
+    providers::{Attempt, BuildLog, BuildRequest, Builder},
 };
 use serde_json::Value;
 
@@ -58,6 +58,12 @@ pub struct FakeBuilder {
     pub version: Mutex<String>,
     /// Every `find`, by attempt.
     pub finds: Mutex<Vec<String>>,
+    /// The builder's own link, answered as every build's log in place of
+    /// its output (as Cloud Build's `logUrl`).
+    pub link: Mutex<Option<String>>,
+    /// The repository the stack gets each image in, as `<images>@<digest>`
+    /// (as on Cloud Build); none: the digest.
+    pub images: Mutex<Option<String>>,
     /// Greeting → the image ID its builds give.
     pub ids: Mutex<BTreeMap<String, String>>,
 }
@@ -69,6 +75,12 @@ impl FakeBuilder {
         builds.iter().map(|b| b.greeting.clone()).collect()
     }
 
+    /// A build's log: its output, or the builder's [`FakeBuilder::link`].
+    fn log(&self, output: String) -> BuildLog {
+        let link = self.link.lock().unwrap().clone();
+        link.map_or(BuildLog::Output(output), BuildLog::Link)
+    }
+
     fn output(built: &Built) -> String {
         format!("#1 building {}#2 DONE {}\n", built.greeting, built.digest)
     }
@@ -78,11 +90,13 @@ impl FakeBuilder {
         let tag = self.tag(&built.request.attempt);
         let docker = &self.docker;
         docker.build(&built.digest, &built.greeting, &tag, &self.instance);
+        // the image runs by its reference too, as a registry serves it
+        docker.load(&self.reference(&built.digest), &built.greeting);
         self.attempts.lock().unwrap().insert(
             built.request.attempt.clone(),
             Attempt::Finished {
                 digest: built.digest.clone(),
-                output: Some(output.clone()),
+                log: Some(self.log(output.clone())),
             },
         );
         output
@@ -104,7 +118,7 @@ impl Drop for Dies<'_> {
 
 #[async_trait]
 impl Builder for FakeBuilder {
-    async fn build(&self, request: &BuildRequest) -> anyhow::Result<Logged<String>> {
+    async fn build(&self, request: &BuildRequest) -> anyhow::Result<(String, BuildLog)> {
         let launch = self.launch.lock().unwrap().clone();
         if let Some(message) = launch {
             anyhow::bail!(message);
@@ -165,16 +179,11 @@ impl Builder for FakeBuilder {
             }
             let dest = request.exported();
             export(&request.context.join("public"), &dest, &request.args)?;
-            return Ok(Logged {
-                value: dest.display().to_string(),
-                output: Self::output(&built),
-            });
+            let log = self.log(Self::output(&built));
+            return Ok((dest.display().to_string(), log));
         }
         let output = self.finished(&built);
-        Ok(Logged {
-            value: built.digest,
-            output,
-        })
+        Ok((built.digest, self.log(output)))
     }
 
     async fn find(&self, attempt: &str) -> anyhow::Result<Attempt> {
@@ -189,6 +198,11 @@ impl Builder for FakeBuilder {
 
     fn tag(&self, attempt: &str) -> String {
         format!("sandcastle/{}-i/build:{attempt}", self.instance)
+    }
+
+    fn reference(&self, digest: &str) -> String {
+        let images = self.images.lock().unwrap().clone();
+        images.map_or_else(|| digest.to_owned(), |i| format!("{i}@{digest}"))
     }
 }
 

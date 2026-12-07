@@ -15,6 +15,7 @@ use crate::{
     faults::during,
     logs,
     process::ToolFailed,
+    providers::BuildLog,
     reclaim,
     staging::{Approval, Component, Journal, StagingError, Untrusted, rfc3339},
     store::StoreError,
@@ -99,6 +100,18 @@ impl Run<'_> {
         let link = logs::keep(&*self.c.store, self.name(), self.journal.result.seq, output)?;
         self.links.lock().unwrap().push(link.clone());
         Ok(link)
+    }
+
+    /// Links a build's log to the current step: its output kept, or the
+    /// builder's own link as it is.
+    pub(super) fn link(&self, log: BuildLog) -> Result<String, StoreError> {
+        match log {
+            BuildLog::Output(output) => self.keep(&output),
+            BuildLog::Link(url) => {
+                self.links.lock().unwrap().push(url.clone());
+                Ok(url)
+            }
+        }
     }
 
     /// The failure of a step: the failing tool's output kept, its end as the

@@ -402,11 +402,11 @@ impl ResultBlock {
     pub fn under(mut self, base: &str) -> Self {
         if let Some(error) = &mut self.error {
             for link in &mut error.links {
-                link.insert_str(0, base);
+                crate::logs::under(base, link);
             }
         }
         for image in self.builds.values_mut() {
-            image.link.insert_str(0, base);
+            crate::logs::under(base, &mut image.link);
         }
         self
     }

@@ -8,8 +8,8 @@ use std::path::Path;
 use anyhow::bail;
 use async_trait::async_trait;
 use sandcastle_core::providers::{
-    Attempt, BuildRequest, Builder, Collected, Executor, Image, Images, JobRun, Jobs, Labelled,
-    Launch, Logged, Recorder, Registry, Remnants, Result, Scan, StateBackend, StateLock, Took,
+    Attempt, BuildLog, BuildRequest, Builder, Collected, Executor, Image, Images, JobRun, Jobs,
+    Labelled, Launch, Recorder, Registry, Remnants, Result, Scan, StateBackend, StateLock, Took,
 };
 
 /// Refuses every call, naming its provider: `<provider> of the gcp adapter
@@ -23,7 +23,7 @@ fn missing<T>(provider: &str) -> Result<T> {
 
 #[async_trait]
 impl Executor for Missing {
-    async fn start(&self, _: &str, _: u64, _: &str) -> Result<String> {
+    async fn start(&self, _: &str, _: u64, _: &str, _: &[String]) -> Result<String> {
         missing("Executor (Cloud Run job executions)")
     }
     async fn alive(&self, _: &str) -> Result<bool> {
@@ -36,7 +36,7 @@ impl Executor for Missing {
 
 #[async_trait]
 impl Builder for Missing {
-    async fn build(&self, _: &BuildRequest) -> Result<Logged<String>> {
+    async fn build(&self, _: &BuildRequest) -> Result<(String, BuildLog)> {
         missing("Builder (Cloud Build)")
     }
     async fn find(&self, _: &str) -> Result<Attempt> {

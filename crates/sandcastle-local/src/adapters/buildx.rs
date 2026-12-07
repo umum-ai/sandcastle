@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use sandcastle_core::{
     config::Output,
     process::{Cmd, Launcher},
-    providers::{Attempt, BuildRequest, Builder, Logged},
+    providers::{Attempt, BuildLog, BuildRequest, Builder},
 };
 
 /// Builds with standalone `buildx` against the local Docker daemon.
@@ -94,7 +94,7 @@ impl Buildx {
 
 #[async_trait]
 impl Builder for Buildx {
-    async fn build(&self, request: &BuildRequest) -> anyhow::Result<Logged<String>> {
+    async fn build(&self, request: &BuildRequest) -> anyhow::Result<(String, BuildLog)> {
         let iidfile = Self::iidfile(request);
         let out = self
             .launcher
@@ -102,10 +102,8 @@ impl Builder for Buildx {
             .await?
             .check("buildx build")?;
         if request.output == Output::Assets {
-            return Ok(Logged {
-                value: request.exported().display().to_string(),
-                output: out.combined(),
-            });
+            let dir = request.exported().display().to_string();
+            return Ok((dir, BuildLog::Output(out.combined())));
         }
         let id = std::fs::read_to_string(&iidfile).map_err(|e| {
             anyhow::anyhow!("buildx wrote no image ID to {}: {e}", iidfile.display())
@@ -116,10 +114,7 @@ impl Builder for Buildx {
             "buildx wrote no image ID to {}: {id:?}",
             iidfile.display()
         );
-        Ok(Logged {
-            value: id.into(),
-            output: out.combined(),
-        })
+        Ok((id.into(), BuildLog::Output(out.combined())))
     }
 
     async fn find(&self, attempt: &str) -> anyhow::Result<Attempt> {
@@ -130,7 +125,7 @@ impl Builder for Buildx {
         let out = out.check("docker image inspect")?;
         Ok(Attempt::Finished {
             digest: out.stdout.trim().into(),
-            output: None,
+            log: None,
         })
     }
 

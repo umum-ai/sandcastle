@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     MAX_STARTS, OpError, Ops,
-    admission::{LIVE, Slot, closing, end, supersede},
+    admission::{LIVE, Slot, closing, end, reads, supersede},
     errors::err,
     guards::{Ended, Found},
     journal::{found, log_ended, millis, put, update},
@@ -236,6 +236,8 @@ impl Ops {
                 }
                 continue;
             }
+            let repos = reads(&journal)
+                .map_err(|e| err("internal", format!("the config of seq {seq}: {e:#}")))?;
             let claim = Lease {
                 holder: None,
                 launcher: self.me.clone(),
@@ -254,7 +256,7 @@ impl Ops {
                 supersede(store, &*self.clock, name, lease.seq, seq)?;
             }
             fault!(self.faults, "after-claim");
-            if let Some(launched) = self.launch(name, &claim).await? {
+            if let Some(launched) = self.launch(name, &claim, &repos).await? {
                 return Ok(Some(format!("seq {seq}: {found}; {launched}")));
             }
         }
@@ -299,12 +301,17 @@ impl Ops {
     /// newer seq it releases the claim and returns `None`, for the caller to
     /// launch for the newest. A claim replaced meanwhile changes nothing.
     /// Otherwise it returns what became of the launch.
-    async fn launch(&self, name: &str, claim: &Lease) -> Result<Option<String>, OpError> {
+    async fn launch(
+        &self,
+        name: &str,
+        claim: &Lease,
+        repos: &[String],
+    ) -> Result<Option<String>, OpError> {
         let store = &*self.store;
         let seq = claim.seq;
         let mine = |j: &Journal| j.lease.as_ref().is_some_and(|l| l.key == claim.key);
         let started = self.clock.now();
-        let e = match self.executor.start(name, seq, &claim.key).await {
+        let e = match self.executor.start(name, seq, &claim.key, repos).await {
             Ok(id) => {
                 fault!(self.faults, "after-launch");
                 let launched = format!("launched start {}", claim.start);

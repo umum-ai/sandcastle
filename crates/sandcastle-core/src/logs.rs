@@ -19,6 +19,14 @@ pub fn link(name: &str, seq: u64, id: &str) -> String {
     format!("/{LOGS}{name}/{seq}/{id}")
 }
 
+/// Puts a recorded link under `base` (the instance's `public_url`): a path
+/// `link` gives; a builder's own absolute link stays as it is.
+pub fn under(base: &str, link: &mut String) {
+    if link.starts_with('/') {
+        link.insert_str(0, base);
+    }
+}
+
 /// The Store key of a link's path, when the path is one `link` gives: a
 /// valid name, a seq and an id of 32 lowercase hex digits.
 #[must_use]

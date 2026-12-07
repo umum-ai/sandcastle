@@ -26,8 +26,8 @@ use crate::{
 };
 
 use super::{
-    admission::{Finish, Waiting, closing, finish, go_on, holds, supersede},
-    journal::{log_wait, put},
+    admission::{Finish, Waiting, closing, finish, go_on, holds, reads, supersede},
+    journal::{log_wait, put, update},
     read,
     run::Run,
 };
@@ -199,6 +199,9 @@ impl Converge {
             let seq = journal.result.seq;
             supersede(store, &*self.clock, name, from, seq)?;
             from = seq;
+            if self.uncovered(name, &journal)? {
+                return Ok(journal.result);
+            }
             let mut config = journal.config.config()?;
             if let Some(now) = &runtime {
                 (config.env, config.iac) = (now.env.clone(), now.iac.clone());
@@ -292,6 +295,24 @@ impl Converge {
                 Finish::Lost => return Err(lost()),
             }
         }
+    }
+
+    /// Whether this execution's GitHub access does not cover the seq of
+    /// `journal` (its token was minted for another config's repositories);
+    /// then its lease is released, before `enter` counts a start: the seq
+    /// stays converging, and the next pass launches an execution of its own
+    /// for it.
+    fn uncovered(&self, name: &str, journal: &Journal) -> anyhow::Result<bool> {
+        if self.github.covers(&reads(journal)?) {
+            return Ok(false);
+        }
+        let me = self.execution.as_str();
+        update(&*self.store, name, |j| {
+            if holds(j, me) {
+                j.lease = None;
+            }
+        })?;
+        Ok(true)
     }
 
     /// The journal of `name` with this execution holding the lease of its

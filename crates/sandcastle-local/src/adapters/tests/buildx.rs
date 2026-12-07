@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// The whole output a build's log holds: buildx's is never a link.
+fn output(log: BuildLog) -> String {
+    match log {
+        BuildLog::Output(output) => output,
+        BuildLog::Link(link) => panic!("buildx links its log: {link}"),
+    }
+}
+
 #[tokio::test]
 async fn a_failed_build_returns_its_whole_output_stdout_then_stderr() {
     let dir = tempfile::tempdir().unwrap();
@@ -17,9 +25,9 @@ async fn a_failed_build_returns_its_whole_output_stdout_then_stderr() {
         };
         std::fs::write(Buildx::iidfile(&request), format!("{IMAGE}\n")).unwrap();
         let output = match buildx.build(&request).await {
-            Ok(built) => {
-                assert_eq!(built.value, IMAGE);
-                built.output
+            Ok((digest, log)) => {
+                assert_eq!(digest, IMAGE);
+                output(log)
             }
             Err(e) => {
                 let failed = e.downcast_ref::<ToolFailed>().unwrap();
@@ -100,10 +108,10 @@ async fn buildx_builds_by_attempt_tag_with_the_configured_inputs_and_nothing_of_
         ]),
         ..request(&run)
     };
-    let built = buildx.build(&request).await.unwrap();
+    let (digest, log) = buildx.build(&request).await.unwrap();
     // the digest is the image ID buildx reported, never a tag's
-    assert_eq!(built.value, IMAGE);
-    assert!(built.output.contains("#5 DONE"));
+    assert_eq!(digest, IMAGE);
+    assert!(output(log).contains("#5 DONE"));
     let context = request.context.display().to_string();
     let iidfile = run.join("src/0123456789abcdef0123456789abcdef.iid");
     let cmd = launcher.cmds.lock().unwrap()[0].clone();
@@ -159,7 +167,7 @@ async fn buildx_builds_by_attempt_tag_with_the_configured_inputs_and_nothing_of_
             .unwrap(),
         Attempt::Finished {
             digest: IMAGE.into(),
-            output: None
+            log: None
         }
     );
     assert_eq!(buildx.find("ffff").await.unwrap(), Attempt::Absent);
@@ -208,11 +216,11 @@ async fn an_asset_build_exports_its_target_stage_into_a_directory_and_makes_no_i
         output: sandcastle_core::config::Output::Assets,
         ..request(&run)
     };
-    let built = buildx.build(&request).await.unwrap();
+    let (dir, log) = buildx.build(&request).await.unwrap();
     // the files are in the attempt's own directory, beside the context
     let exported = run.join("src/0123456789abcdef0123456789abcdef.assets");
-    assert_eq!(built.value, exported.display().to_string());
-    assert!(built.output.contains("#5 DONE"));
+    assert_eq!(dir, exported.display().to_string());
+    assert!(output(log).contains("#5 DONE"));
     let context = request.context.display().to_string();
     let cmd = launcher.cmds.lock().unwrap()[0].clone();
     assert_eq!(cmd.program, PathBuf::from("/tools/buildx"));

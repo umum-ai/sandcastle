@@ -86,6 +86,21 @@ pub trait GitHub: Send + Sync {
     /// token.
     async fn exchange_code(&self, code: &str, verifier: &str, redirect_uri: &str)
     -> Result<String>;
+    /// Whether this client may read every one of `repos`. A client acting as
+    /// the App may; one holding a token minted for some repositories, only
+    /// those.
+    fn covers(&self, _repos: &[String]) -> bool {
+        true
+    }
+}
+
+/// Mints GitHub access for an execution that may not act as the App (PRD
+/// §11.3).
+#[async_trait]
+pub trait RepoTokens: Send + Sync {
+    /// A token that reads the contents of `repos` (`owner/name`) and nothing
+    /// else.
+    async fn read_token(&self, repos: &[String]) -> Result<String>;
 }
 
 /// A comment of an issue, as GitHub lists it.

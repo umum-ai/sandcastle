@@ -64,7 +64,13 @@ impl LocalExecutor {
 
 #[async_trait]
 impl Executor for LocalExecutor {
-    async fn start(&self, name: &str, seq: u64, key: &str) -> anyhow::Result<String> {
+    async fn start(
+        &self,
+        name: &str,
+        seq: u64,
+        key: &str,
+        _repos: &[String],
+    ) -> anyhow::Result<String> {
         let launches = self.logs.join("launches");
         create_dir_synced(&launches)?;
         std::fs::File::create(launches.join(key))?.sync_all()?;

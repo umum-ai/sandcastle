@@ -102,6 +102,10 @@ impl Run<'_> {
         binary: &Path,
     ) -> anyhow::Result<ApplyRequest> {
         let mut inputs = bundle.inputs.clone();
+        // The bundle keeps the digest; only the request holds the reference.
+        for image in inputs.images.values_mut() {
+            *image = self.c.builder.reference(image);
+        }
         for (svc, asset) in &mut inputs.assets {
             let dest = self.work.join("assets").join(svc);
             let (registry, inc) = (&self.c.registry, self.inc());

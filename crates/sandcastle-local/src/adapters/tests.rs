@@ -8,7 +8,7 @@ use std::{
 
 use sandcastle_core::{
     process::{Output, ToolFailed},
-    providers::{Attempt, BuildRequest, Builder, Images, JobRun, Jobs, Remnants},
+    providers::{Attempt, BuildLog, BuildRequest, Builder, Images, JobRun, Jobs, Remnants},
 };
 
 use super::*;
@@ -185,7 +185,7 @@ async fn buildx_and_docker_run_as_tools_that_die_with_the_execution_and_converge
         settings: "/state/epic-a/settings.yaml".into(),
         logs: logs.path().into(),
     };
-    let id = executor.start("demo", 1, "demo.1.1.k").await.unwrap();
+    let id = executor.start("demo", 1, "demo.1.1.k", &[]).await.unwrap();
     assert!(executor.alive(&id).await.unwrap());
     // the launch is recorded: found by its key, also once it is dead
     let found = executor.launched("demo.1.1.k").await.unwrap();
@@ -285,7 +285,7 @@ async fn a_launch_is_marked_before_its_spawn_and_costs_its_start_from_then_on() 
         seen: Mutex::default(),
     });
     let e = executor(killed.clone(), logs)
-        .start("demo", 1, "demo.1.1.k")
+        .start("demo", 1, "demo.1.1.k", &[])
         .await
         .unwrap_err();
     assert!(e.to_string().contains("killed"), "{e}");

@@ -104,6 +104,8 @@ pub(super) fn demo_builder(
         version: Mutex::new("fake-builder 1".into()),
         finds: Mutex::default(),
         ids: Mutex::default(),
+        link: Mutex::default(),
+        images: Mutex::default(),
     })
 }
 
