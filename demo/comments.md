@@ -12,7 +12,9 @@ and the pull requests `#3` to `#6` ([above](README.md#pull-requests-of-demohello
 whose pages are `$SANDCASTLE_GITHUB_URL/demo/hello/pull/<n>` (`#3`'s
 printed as `SANDCASTLE_PR_PAGE`).
 A page shows the issue's comments (author, id, body), a form to post one as
-a chosen account, and the switch of Sandcastle's comment writes.
+a chosen account (and, optionally, at a chosen `created_at`, RFC 3339 UTC:
+a comment of an earlier second, [below](#a-late-comment-on-the-stand)), and
+the switch of Sandcastle's comment writes.
 
 The accounts, and what a command of each gets:
 
@@ -333,6 +335,29 @@ A comment delivered while `serve` itself is down is lost (no redelivery
 before milestone 39). 25: the other walks of this document (MCP, REST, the
 CLI, approvals, expiry, destroy) are unchanged by commands by comment; each
 starts on its own stand, as it says.
+
+### A late comment on the stand
+
+[The newest command wins](../docs/github.md#the-newest-command-wins): a
+comment's command is issued at its `created_at`, and one older than the
+newest command admitted for its staging is answered `superseded`, nothing
+admitted. The page's form posts a comment at a chosen `created_at` (GNU
+`date`; on macOS `date -u -v-1M +%Y-%m-%dT%H:%M:%SZ`), with the helpers of
+the walk above:
+
+```sh
+i=$(post 2 'sandcastle create late'); until_replied 2 "$i"
+"$cli" status late | grep '^seq'                 # seq: 1
+at=$(date -u -d '-1 min' +%Y-%m-%dT%H:%M:%SZ)
+curl -sS -o /dev/null -w '%{http_code}\n' --data-urlencode login=demo-agent \
+  --data-urlencode 'body=sandcastle destroy late' --data-urlencode "created_at=$at" \
+  "$SANDCASTLE_GITHUB_URL/demo/hello/issues/2"     # 303
+old=$(comments 2 | jq -r '[.[] | select(.user.login == "demo-agent")][-1].id')
+until_replied 2 "$old"; body 2 "$old"           # this command, issued at $at, is older than the newest command
+                                                #   admitted for staging late, …: seq 1 supersedes it, … (`superseded`)
+"$cli" status late | grep -E '^(seq|status)'     # seq: 1, not destroyed
+"$cli" destroy late && "$cli" wait late          # status: destroyed
+```
 
 ## Approvals by comment on the stand
 

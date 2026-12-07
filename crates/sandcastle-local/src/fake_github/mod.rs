@@ -114,7 +114,11 @@
 //!   /repos/{owner}/{repo}/issues/comments/{comment_id}` (`{"body"}`) edits
 //!   one, its author only; `GET /{owner}/{repo}/issues/{number}` is the
 //!   issue's page, its comments and a form that posts one as a chosen demo
-//!   account or a demo bot ([`BOTS`], `type: Bot`), and `GET
+//!   account or a demo bot ([`BOTS`], `type: Bot`), created at the clock's
+//!   second or at the form's `created_at` when given (RFC 3339 UTC, to the
+//!   second: a stand control GitHub has not, for a comment of an earlier
+//!   second; ids still in the order created; a malformed one 422, nothing
+//!   stored), and `GET
 //!   /{owner}/{repo}/pull/{number}` the same for a PR, showing its head
 //!   branch and state; the list takes GitHub's
 //!   `per_page` (default 30, at most 100) and `page` (from 1)

@@ -22,7 +22,9 @@ A command is answered 202 once its record is written. Each comment gets at
 most one reply. The record, `replies/<comment id>` in the Store, is written
 before the reply is first attempted, only if absent: the comment's id is
 its request id, beside its surface `comment`, the actor, the basis, the
-command line, `issued_at`, the reply's body, for a `create` or `destroy`
+command line, `issued_at` (the comment's `created_at`, which its receipt
+keeps: [the newest command wins](github.md#the-newest-command-wins)), the
+reply's body, for a `create` or `destroy`
 its command, and once posted, the reply comment's id. The same delivery
 received again finds the record and is answered 204, nothing admitted or
 posted.
@@ -50,7 +52,9 @@ two passes may not be shown. While the seq waits it shows
 the CLI or by comment resumes the seq, whose reply goes on. The reply ends at its
 seq's result as `get` shows it: `ready`; `failed` with its step, excerpt
 and links; `destroyed`; or `superseded` with `superseded_by` when a newer
-seq was admitted while it converged or waited. A reply showing its end, or
+seq was admitted while it converged or waited. A stale command, issued
+before the newest admitted one, is answered `superseded` at admission
+([GitHub](github.md#the-newest-command-wins)), its reply's end. A reply showing its end, or
 a refusal, is never edited again.
 
 The end belongs to the reply's own seq: when a newer seq replaces the

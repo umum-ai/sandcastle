@@ -68,11 +68,14 @@ order; any other is ignored (answered 204), nothing recorded and no reply:
 3. the author is not of type `Bot` (Sandcastle's own replies included);
 4. the first word of the body's first line is `sandcastle` (leading
    whitespace aside);
-5. the author is in the current config's `allow`, or, for `approve`,
+5. the comment's `created_at` is an RFC 3339 UTC time (`2026-12-07T10:00:00Z`,
+   as GitHub gives it): the command's `issued_at`
+   ([below](#the-newest-command-wins));
+6. the author is in the current config's `allow`, or, for `approve`,
    `approve-config` and `unlock` (the first word after `sandcastle`), is an
    approver ([trust](trust.md#approvers)): an approver needs no `allow`, as
    over REST;
-6. the author may write to the repository of the issue or pull request:
+7. the author may write to the repository of the issue or pull request:
    GitHub's collaborator permission (`GET
    /repos/{owner}/{repo}/collaborators/{user}/permission`, read with the
    bot's token) is `admin` or `write`.
@@ -147,6 +150,36 @@ that block under the comment's id (`answered`) until its reply has taken
 it: the same comment admitted again (its receipt's answer lost) is
 answered with it even once a create made the name live, and destroys
 nothing; two such comments each keep their own.
+
+### The newest command wins
+
+A comment's `create` or `destroy` is issued at its `created_at`, which its
+reply record and its receipt keep (`issued_at`), also when `serve`'s pass
+admits a record left without its receipt. A command over MCP, REST or the
+CLI is issued when its receipt is written, on `serve`'s clock. The journal
+of each name keeps a watermark across its incarnations: the newest second a
+command was admitted in, and the greatest comment id admitted in that
+second (GitHub numbers comments in the order it creates them). The
+conditional write that would admit a `create` or `destroy` decides with the
+watermark it reads (PRD §7.4):
+
+- a command of an older second is stale, whatever its surface;
+- in the same second, a comment whose id is below the kept comment id is
+  stale;
+- in the same second, a command of another surface is not stale, nor is a
+  comment beside one: such a command leaves the kept comment id as it is,
+  and a newer second replaces both.
+
+A stale command ends `superseded`: its receipt's state (not `rejected`),
+its answer the refusal `superseded`, whose message names the newest seq
+and both times; its reply says so and is never edited again. It allocates
+no seq and changes nothing: the composition, the seq and its execution
+stay. So a delivery that failed and comes again after a newer command was
+admitted (the same comment, or a lower comment id of the same second) never
+replaces that command, and the same delivery once more is answered 204.
+`serve` trusts GitHub's clock for comments and its own for the other
+surfaces: a command over REST sent within a second or two after a comment
+whose `created_at` GitHub stamped ahead of `serve`'s clock is stale.
 
 A reply quotes the command (`> sandcastle list`), then the answer as a YAML
 block or the reason in a sentence, and ends with the line `<!--

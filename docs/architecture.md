@@ -45,6 +45,13 @@ terminal status. The latest admitted command wins: a staging has at most one
 execution at a time (the holder of its lease in the journal, taken by the
 execution and released in its terminal write), which reads the journal
 between steps and converges the newest seq; older ones end superseded.
+A command issued before the newest one admitted for its name never
+becomes the newest: the journal's watermark (the newest second a command
+was admitted in, a comment's `created_at` or the receipt's time otherwise,
+and the greatest comment id admitted in it) is checked in the same
+conditional write that would admit a create or a destroy, and a stale
+command ends `superseded`, allocating no seq
+([GitHub](github.md#the-newest-command-wins)).
 Different stagings converge in parallel, at most `limits.stagings` live.
 
 An execution reads the current config when it starts and finishes on it,
