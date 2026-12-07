@@ -53,9 +53,8 @@ stagings.
   pending config the current one.
 - **control repository**: the repository, named in the instance settings,
   that holds the config file.
-- **delivery**: one POST of a GitHub event to `serve`'s webhook, kept three
-  days in the App's delivery log; a **failed** one (not 2xx, or unreachable)
-  is **redelivered** by a reconciler pass ([github](../github.md)).
+- **delivery**: one POST of a GitHub event to `serve`'s webhook, recorded in
+  the App's delivery log; a **redelivery** posts it again.
 - **execution**: one run of `sandcastle converge` for a staging, the holder of
   its lease ([architecture](../architecture.md#the-path-of-a-request)).
 - **fake GitHub**: the stand's stand-in for GitHub and the GitHub App, serving
@@ -67,9 +66,8 @@ stagings.
 - **incarnation**: a staging's name from a create to the destroy that ends it,
   named by the name and the seq of that create; everything a build makes or
   the staging applies belongs to one ([builds](../builds.md#one-incarnations-artifacts)).
-- **installation token**: the GitHub App's one-hour token for an
-  installation, minted with an App JWT signed by the App's private key; the
-  bot's every call to GitHub carries one ([github](../github.md)).
+- **installation token**: the GitHub App's token for one installation, minted
+  with an App JWT.
 - **instance**: one installed Sandcastle, known by its public URL, the issuer
   and audience of its tokens.
 - **instance settings**: the instance's own install-time file, local to
@@ -133,6 +131,4 @@ stagings.
   approval and its approver ([trust](../trust.md#trust-records)).
 - **`unlock`**: an approver's release of a lock on a staging's IaC state
   ([rest](../rest.md)).
-- **watermark**: the journal's mark of its newest admitted command (its
-  `issued_at` to the second, and a comment's id); an older command is stale,
-  answered superseded without a seq ([github](../github.md)).
+- **watermark**: the journal's mark of its newest admitted command.
