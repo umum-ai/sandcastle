@@ -34,9 +34,11 @@ impl Ops {
     }
 
     pub(super) fn issue_comments(&self) -> anyhow::Result<&Arc<dyn IssueComments>> {
-        self.comments
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("this instance has no GitHub bot token"))
+        self.comments.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "this instance has no GitHub App credentials (github-app-id, github-app-key)"
+            )
+        })
     }
 
     /// Whether `login` may write to `repo`: GitHub's collaborator permission
