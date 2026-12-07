@@ -159,6 +159,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use sandcastle_core::clock::{Clock, SystemClock};
+
 use axum::{
     Router,
     routing::{get, post},
@@ -206,24 +208,27 @@ use states::{close, merge, reopen};
 use tampered::tampered_release;
 use writes::{switch_writes, writes};
 
+/// The fake GitHub without an App, on the system's clock.
 pub fn router(repos: Repos) -> Router {
-    router_with_app(repos, None, None)
+    router_with_app(repos, None, None, Arc::new(SystemClock))
 }
 
 /// The fake GitHub with the user authorization of `app`.
 ///
 /// With `installation`, the deliveries of its issues' comments and the bot. Its
 /// comments' routes include the collaborator permission read and the
-/// `/_stand/comment-writes` switch (see the module's documentation).
+/// `/_stand/comment-writes` switch (see the module's documentation). Every
+/// time it shows or keeps (a comment's `created_at` and `updated_at`) is
+/// read from `clock`: the system's on the stand, the test's in tests.
 pub fn router_with_app(
     repos: Repos,
     app: Option<App>,
     installation: Option<Installation>,
+    clock: Arc<dyn Clock>,
 ) -> Router {
-    let start = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
+    let start = clock.now();
     let comments = Arc::new(Comments {
+        clock,
         installation,
         posted: Mutex::default(),
         next_id: u64::try_from(start.as_millis()).unwrap_or(u64::MAX).into(),

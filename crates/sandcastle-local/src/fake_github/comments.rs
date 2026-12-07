@@ -20,6 +20,7 @@ use super::{
 
 /// The issues' comments, in memory, and the deliveries of their events.
 pub(super) struct Comments {
+    pub(super) clock: Arc<dyn sandcastle_core::clock::Clock>,
     pub(super) installation: Option<Installation>,
     /// Every comment, in the order created.
     pub(super) posted: Mutex<Vec<Comment>>,
@@ -45,13 +46,6 @@ pub(super) struct Comment {
     pub(super) body: String,
     pub(super) created_at: String,
     pub(super) updated_at: String,
-}
-
-fn now() -> String {
-    let since = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    sandcastle_core::staging::rfc3339(std::time::Duration::from_secs(since.as_secs()))
 }
 
 pub(super) fn comment_json(base: &str, c: &Comment) -> serde_json::Value {
@@ -91,8 +85,14 @@ impl Comments {
         login == BOT_LOGIN && self.refused()
     }
 
+    /// The clock's time, to the second, as GitHub shows it.
+    pub(super) fn now(&self) -> String {
+        let since = self.clock.now();
+        sandcastle_core::staging::rfc3339(std::time::Duration::from_secs(since.as_secs()))
+    }
+
     pub(super) fn create(&self, base: &str, number: u64, login: &str, body: &str) -> Comment {
-        let at = now();
+        let at = self.now();
         let comment = Comment {
             id: self
                 .next_id
@@ -250,7 +250,7 @@ pub(super) async fn edit_comment(
                 .into_response();
         }
         let from = std::mem::replace(&mut comment.body, body);
-        comment.updated_at = now();
+        comment.updated_at = comments.now();
         let edited = (comment.clone(), from);
         drop(all);
         edited

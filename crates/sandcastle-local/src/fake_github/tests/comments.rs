@@ -9,12 +9,52 @@ const BOT_TOKEN: &str = "the installation's token";
 /// The fake with an installation whose deliveries go nowhere (a failed
 /// delivery is only logged).
 fn installed() -> Router {
+    installed_on(std::sync::Arc::new(
+        sandcastle_core::clock::ManualClock::new(std::time::Duration::from_secs(1_800_000_000)),
+    ))
+}
+
+/// The same, on `clock`.
+fn installed_on(clock: std::sync::Arc<dyn sandcastle_core::clock::Clock>) -> Router {
     let installation = Installation {
         webhook_url: "http://127.0.0.1:9/github/webhook".into(),
         webhook_secret: "the secret".into(),
         token: BOT_TOKEN.into(),
     };
-    router_with_app(demo(), None, Some(installation))
+    router_with_app(demo(), None, Some(installation), clock)
+}
+
+/// A comment's `created_at` and `updated_at` are the fake's clock's, to
+/// the second: the test's here, so no test waits for one.
+#[tokio::test]
+async fn a_comments_times_are_read_from_the_fakes_clock() {
+    use sandcastle_core::{clock::ManualClock, staging::rfc3339};
+    use std::time::Duration;
+    let clock = std::sync::Arc::new(ManualClock::new(Duration::from_millis(1_800_000_000_400)));
+    let router = installed_on(clock.clone());
+    let (status, _, body) = call(
+        &router,
+        api("POST", COMMENTS, USERS[0].1),
+        r#"{"body":"a"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let created: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let at = rfc3339(Duration::from_secs(1_800_000_000));
+    assert_eq!(
+        (&created["created_at"], &created["updated_at"]),
+        (&json!(at), &json!(at))
+    );
+    clock.advance(Duration::from_secs(90));
+    let path = format!("/repos/demo/hello/issues/comments/{}", created["id"]);
+    let (status, _, body) = call(&router, api("PATCH", &path, USERS[0].1), r#"{"body":"b"}"#).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let edited: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let later = rfc3339(Duration::from_secs(1_800_000_090));
+    assert_eq!(
+        (&edited["created_at"], &edited["updated_at"]),
+        (&json!(at), &json!(later))
+    );
 }
 
 fn api(method: &str, path: &str, token: &str) -> axum::http::request::Builder {

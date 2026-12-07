@@ -95,7 +95,14 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
         webhook_secret: secret.clone(),
         token: read("github-bot-token"),
     };
-    let fake = router_with_app(repos, None, Some(installation));
+    let fake = router_with_app(
+        repos,
+        None,
+        Some(installation),
+        std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
+            std::time::Duration::from_secs(1_800_000_000),
+        )),
+    );
     tokio::spawn(async move { axum::serve(github, fake).await.unwrap() });
 
     let mut c = Comments {

@@ -425,5 +425,10 @@ fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
         }),
         _ => None,
     };
-    Ok(router_with_app(repos, app, installation))
+    Ok(router_with_app(
+        repos,
+        app,
+        installation,
+        Arc::new(sandcastle_core::clock::SystemClock),
+    ))
 }

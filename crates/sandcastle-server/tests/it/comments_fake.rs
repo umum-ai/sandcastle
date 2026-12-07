@@ -44,13 +44,18 @@ async fn wired() -> Wired {
         webhook_secret: WEBHOOK_SECRET.into(),
         token: TOKEN.into(),
     };
-    let fake = router_with_app(Repos::load(&repos).unwrap(), None, Some(installation));
+    let h = Harness::new();
+    let fake = router_with_app(
+        Repos::load(&repos).unwrap(),
+        None,
+        Some(installation),
+        h.clock.clone(),
+    );
     tokio::spawn({
         let fake = fake.clone();
         async move { axum::serve(github, fake).await.unwrap() }
     });
 
-    let h = Harness::new();
     let bot = Bot {
         github: HttpGitHub::new(&base),
         token: TOKEN.into(),
@@ -201,10 +206,10 @@ async fn a_merged_pr_of_the_fake_is_pinned_to_its_head() {
     let repos = Repos::load(&repos).unwrap();
     let head = repos.resolve("demo/hello", "pr-merged").unwrap();
     assert_ne!(Some(&head), repos.resolve("demo/hello", "main").as_ref());
-    let fake = router_with_app(repos, None, None);
+    let h = Harness::new();
+    let fake = router_with_app(repos, None, None, h.clock.clone());
     tokio::spawn(async move { axum::serve(github, fake).await.unwrap() });
 
-    let h = Harness::new();
     let ops = Ops::new(
         Providers {
             settings: h.settings.clone(),

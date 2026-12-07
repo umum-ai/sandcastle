@@ -49,7 +49,14 @@ fn with_app() -> Router {
         client_id: "Iv23.x".into(),
         client_secret: "the-secret".into(),
     };
-    router_with_app(demo(), Some(app), None)
+    router_with_app(
+        demo(),
+        Some(app),
+        None,
+        std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
+            std::time::Duration::from_secs(1_800_000_000),
+        )),
+    )
 }
 
 async fn call(

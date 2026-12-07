@@ -196,7 +196,14 @@ async fn a_comment_written_with_the_bots_token_is_the_bots_and_delivered_signed(
         webhook_secret: "the secret".into(),
         token: "the bot's token".into(),
     };
-    let app = router_with_app(Repos::load(&repos).unwrap(), None, Some(installation));
+    let app = router_with_app(
+        Repos::load(&repos).unwrap(),
+        None,
+        Some(installation),
+        std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
+            std::time::Duration::from_secs(1_800_000_000),
+        )),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -281,7 +288,14 @@ async fn the_bot_reads_permissions_and_posts_and_lists_comments_on_the_fake() {
         webhook_secret: "the secret".into(),
         token: TOKEN.into(),
     };
-    let app = router_with_app(Repos::load(&repos).unwrap(), None, Some(installation));
+    let app = router_with_app(
+        Repos::load(&repos).unwrap(),
+        None,
+        Some(installation),
+        std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
+            std::time::Duration::from_secs(1_800_000_000),
+        )),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

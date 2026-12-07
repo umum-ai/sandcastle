@@ -16,7 +16,14 @@ async fn fake_with_app() -> String {
         client_id: CLIENT_ID.into(),
         client_secret: SECRET.into(),
     };
-    let router = router_with_app(Repos::load(&repos).unwrap(), Some(app), None);
+    let router = router_with_app(
+        Repos::load(&repos).unwrap(),
+        Some(app),
+        None,
+        std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
+            std::time::Duration::from_secs(1_800_000_000),
+        )),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
