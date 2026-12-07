@@ -31,6 +31,7 @@ mod commands;
 mod configs;
 mod guards;
 mod login;
+mod pulls;
 
 const ALLOWED: &str = "gho_demo_agent_secret";
 

@@ -11,7 +11,7 @@ use crate::common;
 use std::{path::PathBuf, sync::Arc};
 
 use axum::{body::Body, extract::Request, http::StatusCode, middleware::Next};
-use common::{Harness, KEY, WEBHOOK_SECRET};
+use common::{Harness, KEY, WEBHOOK_SECRET, as_app, installation};
 use http_body_util::BodyExt;
 use sandcastle_core::{
     ops::{Ops, Providers},
@@ -20,7 +20,7 @@ use sandcastle_core::{
     store::Store,
 };
 use sandcastle_github::{Bot, HttpGitHub};
-use sandcastle_local::fake_github::{BOT_LOGIN, Installation, Repos, USERS, router_with_app};
+use sandcastle_local::fake_github::{BOT_LOGIN, Repos, USERS, router_with_app};
 use tower::ServiceExt;
 
 /// The fake GitHub served with an installation delivering to `serve`'s
@@ -31,30 +31,6 @@ struct Wired {
     fake: axum::Router,
     ops: Arc<Ops>,
     answers: tokio::sync::mpsc::UnboundedReceiver<StatusCode>,
-}
-
-/// The App's id on the fake GitHub.
-pub const APP_ID: &str = "4242";
-/// The App's key pair (private, public), made once for every test.
-pub static APP_KEY: std::sync::LazyLock<(String, String)> =
-    std::sync::LazyLock::new(|| sandcastle_local::secrets::app_key_pair().unwrap());
-
-/// The App's installation on the fake, delivering to `webhook_url`, its
-/// tokens living GitHub's hour.
-pub fn installation(webhook_url: String) -> Installation {
-    Installation {
-        webhook_url,
-        webhook_secret: WEBHOOK_SECRET.into(),
-        app_id: APP_ID.into(),
-        public_key: APP_KEY.1.clone(),
-        token_lifetime: sandcastle_local::fake_github::TOKEN_LIFETIME,
-    }
-}
-
-/// GitHub at `base` as the App, on the test's clock.
-pub fn as_app(base: &str, clock: Arc<sandcastle_core::clock::ManualClock>) -> HttpGitHub {
-    let github = HttpGitHub::new(base).with_app_key(APP_ID, &APP_KEY.0, clock);
-    github.unwrap()
 }
 
 async fn wired() -> Wired {

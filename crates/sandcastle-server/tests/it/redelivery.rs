@@ -8,11 +8,7 @@
 //! receipts and replies admit a redelivered create once, with its
 //! composition, and an old one after a newer is answered superseded.
 
-use crate::{
-    app_tokens::{ops_on, repos},
-    comments_fake::{as_app, installation},
-    common,
-};
+use crate::common::{self, as_app, demo_repos as repos, installation, ops_on};
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -71,7 +67,7 @@ impl Stand {
             async move { axum::serve(github, fake).await.unwrap() }
         });
         let github = Arc::new(as_app(&base, h.clock.clone()));
-        let ops = Arc::new(ops_on(&h, &github).with_hooks(github));
+        let ops = Arc::new(ops_on(&h, h.settings.clone(), &github).with_hooks(github));
         let (answered, answers) = mpsc::unbounded_channel();
         Self {
             h,

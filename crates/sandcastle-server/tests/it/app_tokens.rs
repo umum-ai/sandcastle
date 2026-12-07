@@ -7,28 +7,25 @@
 //! `reconcile` asks of the fake goes without a token; and a repository the
 //! App is not installed on fails the operation that needed it.
 
-use crate::{
-    comments_fake::{APP_ID, APP_KEY, as_app, installation},
-    common,
-};
+use crate::common;
 
 use std::{
-    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use axum::{body::Body, extract::Request, http::StatusCode};
-use common::{CONFIG, Harness, KEY, WEBHOOK_SECRET};
+use common::{
+    APP_ID, APP_KEY, CONFIG, Harness, KEY, WEBHOOK_SECRET, as_app, demo_repos, installation, ops_on,
+};
 use http_body_util::BodyExt;
 use sandcastle_core::{
     clock::Clock,
-    ops::{Ops, Providers},
     providers::{GitHub, IssueComments},
     staging::rfc3339,
 };
-use sandcastle_github::{Bot, HttpGitHub};
-use sandcastle_local::fake_github::{BOT_LOGIN, ISSUE_REPO, Repos, USERS, router_with_app};
+use sandcastle_github::Bot;
+use sandcastle_local::fake_github::{BOT_LOGIN, ISSUE_REPO, USERS, router_with_app};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -70,38 +67,6 @@ impl Served {
     }
 }
 
-/// The demo repositories, and those of `extra` (`owner/repo/branch/files`).
-pub fn repos(extra: Option<&std::path::Path>) -> Repos {
-    let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
-    let demo = Repos::load(&demo).unwrap();
-    match extra {
-        Some(dir) => demo.with(Repos::load(dir).unwrap()).unwrap(),
-        None => demo,
-    }
-}
-
-/// Ops of `h` whose GitHub, and bot, is `github`.
-pub fn ops_on(h: &Harness, github: &Arc<HttpGitHub>) -> Ops {
-    let ops = Ops::new(
-        Providers {
-            settings: h.settings.clone(),
-            store: h.store.clone(),
-            github: github.clone(),
-            executor: h.executor.clone(),
-            images: h.images.clone(),
-            builder: h.builder.clone(),
-            registry: h.registry.clone(),
-            state: h.iac.clone(),
-            clock: h.clock.clone(),
-        },
-        h.executor.process(),
-    );
-    ops.with_comments(Arc::new(Bot {
-        github: github.clone(),
-        login: BOT_LOGIN.into(),
-    }))
-}
-
 /// The requests of a list of the page, as `METHOD path`.
 fn requests(list: &Value) -> Vec<String> {
     let list = list.as_array().unwrap().iter();
@@ -133,7 +98,7 @@ fn jwt(key: &str, now: Duration) -> String {
 async fn a_jwt_signed_by_another_key_is_refused_and_a_token_lives_an_hour() {
     let h = Harness::new();
     let fake = router_with_app(
-        repos(None),
+        demo_repos(None),
         None,
         Some(installation(NOWHERE.into())),
         h.clock.clone(),
@@ -180,7 +145,7 @@ async fn a_jwt_signed_by_another_key_is_refused_and_a_token_lives_an_hour() {
 async fn a_token_is_renewed_before_its_expires_at_and_a_write_after_carries_the_newer_one() {
     let h = Harness::new();
     let fake = router_with_app(
-        repos(None),
+        demo_repos(None),
         None,
         Some(installation(NOWHERE.into())),
         h.clock.clone(),
@@ -223,7 +188,7 @@ async fn a_token_the_fake_forgot_or_that_expired_is_refused_and_the_product_retr
     let h = Harness::new();
     let fresh = || {
         router_with_app(
-            repos(None),
+            demo_repos(None),
             None,
             Some(installation(NOWHERE.into())),
             h.clock.clone(),
@@ -284,14 +249,14 @@ async fn no_request_of_serve_converge_or_reconcile_reaches_the_fake_without_a_to
     let serve = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let webhook_url = format!("http://{}/github/webhook", serve.local_addr().unwrap());
     let fake = router_with_app(
-        repos(Some(control.path())),
+        demo_repos(Some(control.path())),
         None,
         Some(installation(webhook_url)),
         h.clock.clone(),
     );
     let served = Served::new(fake).await;
     let github = Arc::new(as_app(&served.base, h.clock.clone()));
-    let ops = Arc::new(ops_on(&h, &github));
+    let ops = Arc::new(ops_on(&h, h.settings.clone(), &github));
     let (answered, mut answers) = tokio::sync::mpsc::unbounded_channel();
     let router = sandcastle_server::router(ops.clone(), KEY, None, Some(WEBHOOK_SECRET)).layer(
         axum::middleware::from_fn(move |request: Request, next: axum::middleware::Next| {
@@ -357,10 +322,15 @@ async fn a_repository_the_app_is_not_installed_on_fails_the_operation_that_neede
     let config = CONFIG.replace("demo/web", "demo/gone");
     let h = Harness::with_config("test", Arc::default(), &config);
     let installed = Some(installation(NOWHERE.into()));
-    let fake = router_with_app(repos(None), None, installed, h.clock.clone());
+    let fake = router_with_app(demo_repos(None), None, installed, h.clock.clone());
     let served = Served::new(fake).await;
     let github = Arc::new(as_app(&served.base, h.clock.clone()));
-    let router = sandcastle_server::router(Arc::new(ops_on(&h, &github)), KEY, None, None);
+    let router = sandcastle_server::router(
+        Arc::new(ops_on(&h, h.settings.clone(), &github)),
+        KEY,
+        None,
+        None,
+    );
     let refused = common::call(router, "create_staging", json!({"name": "gone"})).await;
     let refused = refused.unwrap_err();
     let named = refused.contains("demo/gone") && refused.contains("installation");

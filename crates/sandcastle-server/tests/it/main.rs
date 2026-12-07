@@ -31,6 +31,7 @@ mod linked;
 mod parallel;
 mod pr_comments;
 mod pulls;
+mod pulls_fake;
 mod receipts;
 mod reclaim;
 mod recovery;

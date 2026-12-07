@@ -5,7 +5,9 @@
 //! the probes' targets, and the image store the sweeper untags. The `IaC` runner, the jobs, the remnant check,
 //! the images and the targets share a Docker daemon double, which two harnesses (two instances) may share too. Each
 //! double does what its real counterpart is documented to do, and nothing more.
+//! `app` serves a harness on the fake GitHub instead, as the GitHub App.
 
+pub mod app;
 pub mod browser;
 
 pub mod builder;
@@ -27,6 +29,7 @@ pub mod registry_calls;
 pub mod releases;
 pub mod router;
 
+pub use app::*;
 pub use builder::*;
 pub use closures::*;
 pub use comments::*;

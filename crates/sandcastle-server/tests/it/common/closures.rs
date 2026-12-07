@@ -109,7 +109,7 @@ pub fn service_closure(github: &FakeGitHub, config: &Config, svc: &str, sha: &st
     blocking(closure::service(dir.path(), module, &remotes, reader)).unwrap()
 }
 
-fn record_trust(store: &dyn Store, role: &str, digest: &str, component: Component) {
+pub(super) fn record_trust(store: &dyn Store, role: &str, digest: &str, component: Component) {
     let trust = Trust {
         role: role.into(),
         component,
