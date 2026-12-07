@@ -15,7 +15,7 @@ use crate::{
 
 use super::{
     OpError, Ops,
-    admission::{admitted, supersede, unclaimed},
+    admission::{admitted, pending, supersede, supersede_receipt, unclaimed},
     errors::err,
     journal::{fresh_journal, millis, put, secs},
     read,
@@ -106,7 +106,7 @@ impl Ops {
                 journal.keep(ended);
             }
             journal.watermark = watermark;
-            let unclaimed = unclaimed(&journal);
+            let (unclaimed, pending) = (unclaimed(&journal), pending(&journal));
             journal.next(Op::Up, approved.clone());
             if basis.is_some() {
                 journal.commented.insert(journal.result.seq);
@@ -126,6 +126,7 @@ impl Ops {
                 if let Some(old) = unclaimed {
                     supersede(&*self.store, &*self.clock, name, old, old + 1)?;
                 }
+                supersede_receipt(&*self.store, &journal, pending)?;
                 break journal.result;
             }
         };
@@ -343,7 +344,7 @@ impl Ops {
             }
             Self::binds(&journal, basis)?;
             self.clears(&journal, actor)?;
-            let unclaimed = unclaimed(&journal);
+            let (unclaimed, pending) = (unclaimed(&journal), pending(&journal));
             let (approved, _) = self.approved_or_refused()?;
             journal.next(Op::Down, approved);
             journal.watermark.admit(issued);
@@ -356,6 +357,7 @@ impl Ops {
                 if let Some(old) = unclaimed {
                     supersede(&*self.store, &*self.clock, name, old, old + 1)?;
                 }
+                supersede_receipt(&*self.store, &journal, pending)?;
                 return Ok((handle(&journal.result), Some(journal.result)));
             }
         }

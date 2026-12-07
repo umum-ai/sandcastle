@@ -443,3 +443,41 @@ async fn a_command_whose_journal_write_landed_is_recognized_without_a_resolve() 
         (&json!("superseded"), &json!(2))
     );
 }
+
+/// PRD §7.4: the admission of a newer create marks the older pending
+/// receipt superseded, before and after an execution claims it; a retry
+/// still answers its first handle.
+#[tokio::test]
+async fn a_newer_create_marks_the_older_receipt_superseded_keeping_its_answer() {
+    use sandcastle_core::receipts::{self, State};
+    let h = Harness::new();
+    let state = |id| receipts::read(&*h.store, id).unwrap().unwrap().1.state;
+    let first = h.create_with("r-1", "demo", json!({})).await;
+    assert_eq!(state("r-1"), State::Admitted);
+    let second = h
+        .create_with("r-2", "demo", json!({"web": "feature"}))
+        .await;
+    assert_eq!(second, Ok(handle("demo", 2, "r-2")));
+    assert_eq!(state("r-1"), State::Superseded);
+    assert_eq!(state("r-2"), State::Admitted);
+    replays(&h, h.create_with("r-1", "demo", json!({})), &first).await;
+
+    // an execution converging seq 2 meets seq 3 after its apply
+    let release = h.gates.hold("apply", "demo");
+    let converge = h.converge();
+    let run = converge.run("demo", 1);
+    let third = async {
+        h.gates.entered.notified().await;
+        let third = h
+            .create_with("r-3", "demo", json!({"hello": "feature"}))
+            .await;
+        assert_eq!(third, Ok(handle("demo", 3, "r-3")));
+        release.send(()).unwrap();
+    };
+    let (result, ()) = tokio::join!(run, third);
+    assert_eq!(result.unwrap().seq, 3);
+    assert_eq!(
+        (state("r-2"), state("r-3")),
+        (State::Superseded, State::Admitted)
+    );
+}

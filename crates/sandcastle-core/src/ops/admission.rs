@@ -229,3 +229,25 @@ pub(super) fn supersede(
     }
     Ok(())
 }
+
+/// The seq of `journal` still pending (converging, awaiting approval or
+/// needing attention), which the next admitted seq supersedes.
+pub(super) fn pending(journal: &Journal) -> Option<u64> {
+    journal.result.status.waits().then_some(journal.result.seq)
+}
+
+/// Marks the receipt that admitted the `pending` seq of `journal`
+/// superseded once a newer seq is admitted (PRD §7.4), its answer kept.
+// shortcut: a receipt whose admitter has not stored its answer yet stays
+// `received` and is stored `admitted` later; ending it superseded too would
+// need `settle` to read the journal's newest seq.
+pub(super) fn supersede_receipt(
+    store: &dyn Store,
+    journal: &Journal,
+    pending: Option<u64>,
+) -> Result<(), StoreError> {
+    match pending.and_then(|seq| journal.receipts.get(&seq)) {
+        Some(id) => crate::receipts::supersede(store, id),
+        None => Ok(()),
+    }
+}

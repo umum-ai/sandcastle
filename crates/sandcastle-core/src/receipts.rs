@@ -157,6 +157,26 @@ pub fn put(
     }
 }
 
+/// Marks the admitted receipt `id` superseded (PRD §7.4: its seq ended so
+/// by a newer one), its answer kept for retries; any other receipt is left
+/// as it is.
+///
+/// # Errors
+///
+/// When the Store fails or the receipt does not parse.
+pub fn supersede(store: &dyn Store, id: &str) -> Result<(), StoreError> {
+    while let Some((generation, mut receipt)) = read(store, id)? {
+        if receipt.state != State::Admitted {
+            break;
+        }
+        receipt.state = State::Superseded;
+        if put(store, id, &receipt, generation)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
