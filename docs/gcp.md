@@ -182,7 +182,7 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 
 | Identity | Runs | Can |
 |---|---|---|
-| service | `serve` | run the converge job with overrides and read its executions (`run.jobsExecutorWithOverrides` on the job); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records) |
+| service | `serve` | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records) |
 | deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit builds and deploy Cloud Run services (`cloudbuild.builds.editor`, `run.admin`); act as builder and runtime; push to the images repository |
 | builder | Cloud Build | push to the images and instance repositories; read the build source bucket; write logs |
 | runtime | the stagings' services | nothing yet |

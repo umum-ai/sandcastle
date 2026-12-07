@@ -213,3 +213,7 @@ SH
 
 Its exit status is the block's: 0 after the count `0`, nonzero with no
 count when a listing failed.
+`stack_lib::gcp_walk` runs this block and the approval's POST above as
+they are written here, on the shims of `gcloud` and `curl`: up, down, up,
+down with one build and a count of `0` after each teardown, a disabled API
+counted as empty, a failed listing ending it with no count.

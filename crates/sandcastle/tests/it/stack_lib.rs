@@ -15,6 +15,7 @@ mod gcp;
 mod gcp_seed;
 mod gcp_shims;
 mod gcp_stand;
+mod gcp_walk;
 mod id;
 mod login;
 mod registry;

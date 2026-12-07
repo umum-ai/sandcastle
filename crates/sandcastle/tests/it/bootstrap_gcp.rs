@@ -241,6 +241,38 @@ fn the_deployer_writes_the_source_and_the_service_reads_the_states() {
     );
 }
 
+/// `serve` starts the converge job's executions and reads them (their
+/// liveness, a launch found again), on the job alone.
+#[test]
+fn the_service_runs_and_reads_the_converge_jobs_executions_on_the_job() {
+    let blocks = blocks();
+    let service = grants(&blocks);
+    let service: Vec<_> = service.iter().filter(|(i, ..)| i == "service").collect();
+    let on_job: Vec<String> = service
+        .iter()
+        .filter(|(_, kind, _)| *kind == "google_cloud_run_v2_job_iam_member")
+        .map(|(_, _, body)| {
+            assert_eq!(
+                attr(body, "name"),
+                "google_cloud_run_v2_job.converge[0].name"
+            );
+            attr(body, "role")
+        })
+        .collect();
+    assert_eq!(
+        on_job,
+        [
+            "\"roles/run.jobsExecutorWithOverrides\"",
+            "\"roles/run.viewer\""
+        ]
+    );
+    for (_, kind, body) in &service {
+        if kind.starts_with("google_project_iam") {
+            assert!(!attr(body, "role").contains("roles/run."), "{kind}");
+        }
+    }
+}
+
 /// The job and the service run `var.image`, an image by digest.
 #[test]
 fn the_job_and_the_service_run_the_image_by_digest() {

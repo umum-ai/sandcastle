@@ -1,7 +1,8 @@
 //! The doubles of the Google Cloud stand's tools on `PATH`, each logging its
 //! calls and answering as the real tool's documented output formats do:
 //! `gcloud` (its `value(...)` listings, tab-separated), `tofu` (`output
-//! -raw`), `curl` (the bodies of the fake GitHub and serve), `crane` (an
+//! -raw`), `curl` (the bodies of the fake GitHub and serve, and the
+//! storage JSON API's soft-deleted buckets), `crane` (an
 //! OCI layout pulled, pushed back by its digest) and the `sandcastle`
 //! binary's `app-key`.
 
@@ -13,6 +14,13 @@ const GCLOUD: &str = r#"
 echo "$*" >>"$D/gcloud.log"
 while IFS= read -r p; do [[ "$*" == $p ]] && { echo "ERROR: refused: $*" >&2; exit 1; }; done <"$D/fail"
 answer() { cat "$D/answers/$1" 2>/dev/null || true; }
+# with `live`, a removal drops the lines whose field <n> (or its last
+# segment) is <name> from the listing of <kind>
+drop() { # kind n name
+  [[ -f "$D/live" && -f "$D/answers/$1" ]] || return 0
+  awk -F'\t' -v n="$2" -v x="$3" '{f = $n; sub(/.*\//, "", f)} $n != x && f != x' "$D/answers/$1" >"$D/answers/$1.new"
+  mv "$D/answers/$1.new" "$D/answers/$1"
+}
 case "$*" in
   'auth print-access-token') cat "$D/token" ;;
   'services list '*) answer apis ;;
@@ -23,12 +31,19 @@ case "$*" in
   'artifacts repositories list '*) answer repositories ;;
   'secrets list '*) answer secrets ;;
   'iam service-accounts list '*) answer accounts ;;
+  'projects get-iam-policy '*--format=json*) answer policy | jq -Rn '{bindings: [inputs | split("\t") | {role: .[0], members: [.[1]]}]}' ;;
   'projects get-iam-policy '*) answer policy ;;
+  'projects remove-iam-policy-binding '*) for a; do [[ "$a" != --member=* ]] || drop policy 2 "${a#--member=}"; done ;;
+  'run services delete '* | 'run jobs delete '*) set -- $*; drop "$2" 1 "$4" ;;
+  'scheduler jobs delete '*) set -- $*; drop schedules 1 "$4" ;;
+  'storage rm '*) set -- $*; drop buckets 1 "${5#gs://}" ;;
+  'secrets delete '*) set -- $*; drop secrets 1 "$3" ;;
+  'iam service-accounts delete '*) set -- $*; drop accounts 1 "$4" ;;
   'projects describe '*) echo 123456789012 ;;
   'config get account') echo stand@example.com ;;
   'iam service-accounts describe '*uniqueId*) set -- $*; echo "id-${4%%@*}" ;;
   'iam service-accounts describe '* | 'secrets describe '*) exit 1 ;;
-  'artifacts repositories delete '*) set -- $*; rm -rf "$D/ar/$4" ;;
+  'artifacts repositories delete '*) set -- $*; rm -rf "$D/ar/$4"; drop repositories 1 "$4" ;;
   'artifacts docker images describe '*) set -- $*; cat "$D/ar/${5#*/*/}" 2>/dev/null || exit 1 ;;
   'builds submit '*)
     set -- $*
@@ -61,7 +76,9 @@ esac
 const CURL: &str = r#"
 body="$(cat)"
 echo "${*: -1} args: $* stdin: $body" >>"$D/curl.log"
+printf '%q ' "$@" >>"$D/curl.argv" && echo >>"$D/curl.argv"
 case "${*: -1}" in
+  https://storage.googleapis.com/storage/v1/b) cat "$D/answers/soft-deleted" 2>/dev/null || echo '{}' ;;
   */oauth/token) echo "{\"access_token\":\"sc-${body##*subject_token=}\",\"token_type\":\"Bearer\"}" ;;
   */v1/config) echo '{"current":null,"pending":{"id":"0123456789abcdef","commit":"c0","link":"l","problems":[]}}' ;;
   */v1/config/*) echo '{"id":"0123456789abcdef","commit":"c0"}' ;;
@@ -190,6 +207,12 @@ impl Shims {
     /// `policy`): `value(...)` lines, tab-separated.
     pub(super) fn answer(&self, name: &str, lines: &str) {
         std::fs::write(self.dir.path().join("answers").join(name), lines).unwrap();
+    }
+
+    /// From now on a removal by `gcloud` drops what it removed from the
+    /// listings, as the cloud would.
+    pub(super) fn live(&self) {
+        std::fs::write(self.dir.path().join("live"), "").unwrap();
     }
 
     /// `gcloud` fails each call whose arguments match the glob `pattern`.

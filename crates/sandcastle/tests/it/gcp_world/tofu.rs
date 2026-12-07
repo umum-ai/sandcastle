@@ -160,11 +160,10 @@ impl TofuDouble {
         }
         let lock = format!("{prefix}/default.tflock");
         let native = !args.iter().any(|a| a == "-lock=false");
-        if native {
-            if let Err(refused) = self.native_lock(bucket, prefix, &format!("OperationType{verb}"))
-            {
-                return refused;
-            }
+        if native
+            && let Err(refused) = self.native_lock(bucket, prefix, &format!("OperationType{verb}"))
+        {
+            return refused;
         }
         let held = self
             .google

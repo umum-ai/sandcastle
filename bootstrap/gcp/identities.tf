@@ -33,12 +33,23 @@ resource "google_service_account" "runtime" {
 
 # --- service (serve) ---
 
-# Starts the converge job's executions with their args as overrides, and reads them.
+# Starts the converge job's executions with their args as overrides.
 resource "google_cloud_run_v2_job_iam_member" "service_runs_converge" {
   count    = local.deployed ? 1 : 0
   name     = google_cloud_run_v2_job.converge[0].name
   location = var.region
   role     = "roles/run.jobsExecutorWithOverrides"
+  member   = google_service_account.service.member
+}
+
+# Reads and lists the converge job's executions (run.executions.get and
+# .list, which the executor role lacks): a launch's liveness and the
+# execution of a launch its record does not name.
+resource "google_cloud_run_v2_job_iam_member" "service_reads_converge" {
+  count    = local.deployed ? 1 : 0
+  name     = google_cloud_run_v2_job.converge[0].name
+  location = var.region
+  role     = "roles/run.viewer"
   member   = google_service_account.service.member
 }
 
