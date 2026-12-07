@@ -15,8 +15,8 @@ const TEN: &str = "1796637600";
 /// Shims whose billing export holds `rows` (`<currency>,<key>,<hour>,<units>,<billed>`),
 /// each with the count of all, as the query answers.
 fn billed(rows: &[&str]) -> Shims {
-    let n = rows.len();
-    let body: String = rows.iter().map(|r| format!("{r},{n}\n")).collect();
+    let n = rows.len().to_string();
+    let body: String = rows.iter().flat_map(|r| [r, ",", &n, "\n"]).collect();
     exported(&body)
 }
 
