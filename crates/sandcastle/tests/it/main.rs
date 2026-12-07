@@ -2,6 +2,7 @@
 //! here, so the dependencies are linked once, not once per file.
 
 mod app_credentials;
+mod bootstrap_gcp;
 mod cli;
 #[path = "../../../sandcastle-server/tests/it/common/mod.rs"]
 mod common;

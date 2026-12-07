@@ -1,0 +1,111 @@
+variable "project" {
+  description = "The Google Cloud project of the instance."
+  type        = string
+}
+
+variable "region" {
+  description = "The region of the instance's Cloud Run, buckets and repositories."
+  type        = string
+  default     = "europe-west1"
+}
+
+variable "prefix" {
+  description = "The start of every name the module creates, e.g. sc-1a2b3c4d."
+  type        = string
+  validation {
+    # a service account id takes 6-30 characters: the longest is <prefix>-deployer
+    condition     = can(regex("^[a-z][a-z0-9-]{1,20}$", var.prefix))
+    error_message = "prefix: 2-21 characters of a-z, 0-9 and -, starting with a letter."
+  }
+}
+
+variable "labels" {
+  description = "The labels of every resource that takes labels; a service account carries them as its description (k=v, comma-separated)."
+  type        = map(string)
+  default     = {}
+}
+
+variable "image" {
+  description = "The sandcastle image by digest (...@sha256:...); null in the first step, which creates no Cloud Run service or job."
+  type        = string
+  default     = null
+  validation {
+    condition     = var.image == null || can(regex("@sha256:[0-9a-f]{64}$", var.image))
+    error_message = "image: an image by digest, <repository>@sha256:<64 hex>."
+  }
+}
+
+variable "github_url" {
+  description = "The GitHub REST API's base URL (settings github.url)."
+  type        = string
+}
+
+variable "github_web" {
+  description = "GitHub's web base URL (settings github.web)."
+  type        = string
+}
+
+variable "github_client_id" {
+  description = "The GitHub App's client id (settings github.client_id)."
+  type        = string
+}
+
+variable "github_bot" {
+  description = "The GitHub App's bot login, <app-slug>[bot] (settings github.bot)."
+  type        = string
+}
+
+variable "clients" {
+  description = "The OAuth clients pre-registered for the authorization code flow (settings clients)."
+  type = list(object({
+    id            = string
+    name          = string
+    redirect_uris = list(string)
+  }))
+  default = []
+}
+
+variable "allow_http_client_ids" {
+  description = "Whether a client id may be a plain http:// URL of its metadata document (settings allow_http_client_ids)."
+  type        = bool
+  default     = false
+}
+
+variable "control_repo" {
+  description = "The control repository, owner/name (settings control.repo)."
+  type        = string
+}
+
+variable "control_path" {
+  description = "The config file's path in the control repository (settings control.path)."
+  type        = string
+}
+
+variable "approvers" {
+  description = "serve's SANDCASTLE_APPROVERS: the GitHub logins of the approvers."
+  type        = string
+}
+
+variable "github_app_id" {
+  description = "The GitHub App's id."
+  type        = string
+  sensitive   = true
+}
+
+variable "github_app_key" {
+  description = "The GitHub App's private key, PKCS#8 PEM."
+  type        = string
+  sensitive   = true
+}
+
+variable "github_app_client_secret" {
+  description = "The GitHub App's client secret."
+  type        = string
+  sensitive   = true
+}
+
+variable "github_webhook_secret" {
+  description = "The secret GitHub signs webhook deliveries with."
+  type        = string
+  sensitive   = true
+}

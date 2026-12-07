@@ -1,0 +1,34 @@
+# The instance of Sandcastle in a Google Cloud project (PRD §8, §11.3), in two
+# steps: with image = null the APIs, identities, buckets, repositories and
+# secrets (the image is then built into the instance repository with the
+# build source bucket); with image set, serve's Cloud Run service and the
+# converge Cloud Run job run it.
+
+data "google_project" "this" {}
+
+# The APIs stay enabled after a destroy: other users of the project may need them.
+resource "google_project_service" "api" {
+  for_each = toset([
+    "artifactregistry.googleapis.com",
+    "cloudbuild.googleapis.com",
+    "cloudresourcemanager.googleapis.com",
+    "iam.googleapis.com",
+    "run.googleapis.com",
+    "secretmanager.googleapis.com",
+    "storage.googleapis.com",
+  ])
+  service            = each.value
+  disable_on_destroy = false
+}
+
+locals {
+  number       = data.google_project.this.number
+  deployed     = var.image != null
+  serve        = "${var.prefix}-serve"
+  converge_job = "${var.prefix}-converge"
+  # deterministic, so the settings hold it before the service exists
+  public_url = "https://${local.serve}-${local.number}.${var.region}.run.app"
+  # service accounts take no labels: the stand reads their owner here
+  owner    = join(",", [for k, v in var.labels : "${k}=${v}"])
+  registry = "${var.region}-docker.pkg.dev/${var.project}"
+}

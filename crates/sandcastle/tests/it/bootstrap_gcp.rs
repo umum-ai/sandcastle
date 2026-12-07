@@ -1,0 +1,265 @@
+//! `bootstrap/gcp`, read from its `.tf` files as blocks and attributes (no
+//! tofu): the settings it writes are `GcpCloud`'s, the converge identity
+//! never reads the App key nor writes the trust area, and the service and
+//! the job run the image by digest as PRD §11.3 and the stand need.
+
+use hcl::{Block, Body, Expression};
+use sandcastle_core::config::Settings;
+
+const MODULE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bootstrap/gcp");
+
+/// Every top-level block of the module's `.tf` files.
+fn blocks() -> Vec<Block> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(MODULE).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "tf") {
+            let body = hcl::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            out.extend(body.into_blocks());
+        }
+    }
+    out
+}
+
+/// The resources of a kind, by name.
+fn resources<'a>(blocks: &'a [Block], kind: &str) -> Vec<(&'a str, &'a Body)> {
+    blocks
+        .iter()
+        .filter(|b| b.identifier.as_str() == "resource" && b.labels[0].as_str() == kind)
+        .map(|b| (b.labels[1].as_str(), &b.body))
+        .collect()
+}
+
+fn resource<'a>(blocks: &'a [Block], kind: &str, name: &str) -> &'a Body {
+    resources(blocks, kind)
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("no {kind}.{name}"))
+        .1
+}
+
+/// The text of an attribute's expression (`var.image`, `0`, `"roles/x"`).
+fn attr(body: &Body, key: &str) -> String {
+    body.attributes()
+        .find(|a| a.key.as_str() == key)
+        .unwrap_or_else(|| panic!("no attribute {key}"))
+        .expr
+        .to_string()
+}
+
+/// The body of the first nested block of a path (`template`, `containers`).
+fn nested<'a>(body: &'a Body, path: &[&str]) -> &'a Body {
+    path.iter().fold(body, |b, ident| {
+        &b.blocks()
+            .find(|n| n.identifier.as_str() == *ident)
+            .unwrap_or_else(|| panic!("no block {ident}"))
+            .body
+    })
+}
+
+fn object(expr: &Expression) -> &hcl::Object<hcl::ObjectKey, Expression> {
+    let Expression::Object(object) = expr else {
+        panic!("not an object: {expr}")
+    };
+    object
+}
+
+fn value<'a>(object: &'a hcl::Object<hcl::ObjectKey, Expression>, key: &str) -> &'a Expression {
+    object
+        .iter()
+        .find(|(k, _)| k.to_string() == key)
+        .unwrap_or_else(|| panic!("no key {key}"))
+        .1
+}
+
+/// A `locals` attribute.
+fn local(blocks: &[Block], key: &str) -> Expression {
+    blocks
+        .iter()
+        .filter(|b| b.identifier.as_str() == "locals")
+        .flat_map(|b| b.body.attributes())
+        .find(|a| a.key.as_str() == key)
+        .unwrap_or_else(|| panic!("no local {key}"))
+        .expr
+        .clone()
+}
+
+/// The IAM grants of the module (`*_iam_member`), each with its kind and
+/// the identity it grants to (the module grants only to its own accounts).
+fn grants(blocks: &[Block]) -> Vec<(String, &str, &Body)> {
+    blocks
+        .iter()
+        .filter(|b| b.identifier.as_str() == "resource" && b.labels[0].as_str().contains("_iam_"))
+        .map(|b| {
+            let kind = b.labels[0].as_str();
+            assert!(
+                kind.ends_with("_iam_member"),
+                "{kind}: only _iam_member grants"
+            );
+            let member = attr(&b.body, "member");
+            let identity = member
+                .strip_prefix("google_service_account.")
+                .and_then(|m| m.strip_suffix(".member"))
+                .unwrap_or_else(|| panic!("{kind}: a member of the module's accounts: {member}"));
+            (identity.to_owned(), kind, &b.body)
+        })
+        .collect()
+}
+
+/// `cloud.gcp` holds exactly `GcpCloud`'s fields, and each is an output.
+#[test]
+fn settings_cloud_gcp_is_gcp_cloud_and_each_key_an_output() {
+    let blocks = blocks();
+    let settings = local(&blocks, "settings");
+    let cloud = object(value(object(&settings), "cloud"));
+    assert_eq!(value(cloud, "adapter").to_string(), "\"gcp\"");
+    assert_eq!(value(cloud, "gcp").to_string(), "local.gcp");
+    let gcp = local(&blocks, "gcp");
+    let keys: Vec<String> = object(&gcp).keys().map(ToString::to_string).collect();
+    // GcpCloud denies unknown fields and requires every one of its own
+    let fields = keys
+        .iter()
+        .fold(String::new(), |s, k| s + "    " + k + ": x\n");
+    let yaml = format!(
+        "version: 1\ncloud:\n  adapter: gcp\n  gcp:\n{fields}public_url: https://x.run.app\n\
+         github: {{url: https://api.github.com}}\ncontrol: {{repo: a/b, path: c.yaml}}\n"
+    );
+    Settings::from_yaml(&yaml).unwrap().gcp().unwrap();
+
+    let outputs: Vec<(&str, &Body)> = blocks
+        .iter()
+        .filter(|b| b.identifier.as_str() == "output")
+        .map(|b| (b.labels[0].as_str(), &b.body))
+        .collect();
+    let output = |name: &str| {
+        let (_, body) = outputs
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("no output {name}"));
+        attr(body, "value")
+    };
+    for key in &keys {
+        assert_eq!(output(key), format!("local.gcp.{key}"));
+    }
+    assert_eq!(
+        value(object(&settings), "public_url").to_string(),
+        "local.public_url"
+    );
+    assert_eq!(output("public_url"), "local.public_url");
+}
+
+/// The converge identity (deployer) reads the settings' secret only, and
+/// no project role gives it Secret Manager.
+#[test]
+fn the_converge_identity_never_reads_the_app_key() {
+    let blocks = blocks();
+    let grants = grants(&blocks);
+    let deployer: Vec<_> = grants.iter().filter(|(i, ..)| i == "deployer").collect();
+    let secrets: Vec<_> = deployer
+        .iter()
+        .filter(|(_, kind, _)| kind.starts_with("google_secret_manager_secret_iam"))
+        .collect();
+    assert_eq!(secrets.len(), 1);
+    for (_, _, body) in &secrets {
+        assert_eq!(
+            attr(body, "secret_id"),
+            "google_secret_manager_secret.secret[\"settings\"].id"
+        );
+    }
+    for (_, kind, body) in &deployer {
+        let text = hcl::format::to_string(*body).unwrap();
+        if kind.starts_with("google_project_iam") {
+            for refused in ["secretmanager", "roles/owner", "roles/editor"] {
+                assert!(!text.contains(refused), "{kind}: {text}");
+            }
+        }
+        assert!(!text.contains("github-app-key"), "{kind}: {text}");
+    }
+}
+
+/// Every write of the deployer on the Store's bucket excludes `trust/` and
+/// `config/` by its condition; it reads it unconditionally.
+#[test]
+fn the_converge_identity_cannot_write_the_trust_area() {
+    let blocks = blocks();
+    let store: Vec<_> = grants(&blocks)
+        .into_iter()
+        .filter(|(i, kind, body)| {
+            i == "deployer"
+                && *kind == "google_storage_bucket_iam_member"
+                && attr(body, "bucket") == "google_storage_bucket.bucket[\"store\"].name"
+        })
+        .collect();
+    let mut writes = 0;
+    for (_, _, body) in &store {
+        if attr(body, "role") == "\"roles/storage.objectViewer\"" {
+            continue;
+        }
+        writes += 1;
+        let condition = attr(nested(body, &["condition"]), "expression");
+        for area in ["trust", "config"] {
+            let refused = format!(
+                "!resource.name.startsWith(\"projects/_/buckets/${{local.buckets.store}}/objects/{area}/\")"
+            );
+            assert!(condition.contains(&refused), "{condition}");
+        }
+        assert_eq!(condition.matches("&&").count(), 1, "{condition}");
+        assert!(!condition.contains("||"), "{condition}");
+    }
+    assert_eq!(writes, 1);
+}
+
+/// The job and the service run `var.image`, an image by digest.
+#[test]
+fn the_job_and_the_service_run_the_image_by_digest() {
+    let blocks = blocks();
+    let job = resource(&blocks, "google_cloud_run_v2_job", "converge");
+    let serve = resource(&blocks, "google_cloud_run_v2_service", "serve");
+    let job_container = nested(job, &["template", "template", "containers"]);
+    let serve_container = nested(serve, &["template", "containers"]);
+    assert_eq!(attr(job_container, "image"), "var.image");
+    assert_eq!(attr(serve_container, "image"), "var.image");
+    let image = blocks
+        .iter()
+        .find(|b| b.identifier.as_str() == "variable" && b.labels[0].as_str() == "image")
+        .unwrap();
+    let condition = attr(nested(&image.body, &["validation"]), "condition");
+    assert!(condition.contains("@sha256:[0-9a-f]{64}$"), "{condition}");
+}
+
+/// One task, never retried.
+#[test]
+fn the_converge_job_never_retries() {
+    let blocks = blocks();
+    let job = resource(&blocks, "google_cloud_run_v2_job", "converge");
+    assert_eq!(attr(nested(job, &["template"]), "task_count"), "1");
+    assert_eq!(
+        attr(nested(job, &["template", "template"]), "max_retries"),
+        "0"
+    );
+}
+
+/// Soft delete off, uniform access, on every bucket.
+#[test]
+fn every_bucket_keeps_no_soft_deleted_object() {
+    let blocks = blocks();
+    let buckets = resources(&blocks, "google_storage_bucket");
+    assert_ne!(buckets.len(), 0);
+    for (name, body) in buckets {
+        let policy = nested(body, &["soft_delete_policy"]);
+        assert_eq!(attr(policy, "retention_duration_seconds"), "0", "{name}");
+        assert_eq!(attr(body, "uniform_bucket_level_access"), "true", "{name}");
+    }
+}
+
+/// serve is one instance, its CPU always allocated.
+#[test]
+fn serve_is_one_instance_with_cpu_always_allocated() {
+    let blocks = blocks();
+    let serve = resource(&blocks, "google_cloud_run_v2_service", "serve");
+    let scaling = nested(serve, &["template", "scaling"]);
+    assert_eq!(attr(scaling, "min_instance_count"), "1");
+    assert_eq!(attr(scaling, "max_instance_count"), "1");
+    let resources = nested(serve, &["template", "containers", "resources"]);
+    assert_eq!(attr(resources, "cpu_idle"), "false");
+}

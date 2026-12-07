@@ -1,0 +1,76 @@
+# cloud.gcp of the settings, key by key, and public_url.
+
+output "project" {
+  value = local.gcp.project
+}
+
+output "region" {
+  value = local.gcp.region
+}
+
+output "secrets" {
+  value = local.gcp.secrets
+}
+
+output "store_bucket" {
+  value = local.gcp.store_bucket
+}
+
+output "state_bucket" {
+  value = local.gcp.state_bucket
+}
+
+output "images_repository" {
+  value = local.gcp.images_repository
+}
+
+output "converge_job" {
+  value = local.gcp.converge_job
+}
+
+output "service_account" {
+  value = local.gcp.service_account
+}
+
+# The converge identity.
+output "deployer_account" {
+  value = local.gcp.deployer_account
+}
+
+output "builder_account" {
+  value = local.gcp.builder_account
+}
+
+output "runtime_account" {
+  value = local.gcp.runtime_account
+}
+
+output "public_url" {
+  value = local.public_url
+}
+
+# What the stand needs besides.
+
+output "serve_url" {
+  description = "serve's Cloud Run URL as Cloud Run gives it (null in the first step)."
+  value       = one(google_cloud_run_v2_service.serve[*].uri)
+}
+
+output "instance_repository" {
+  description = "Where the sandcastle image is pushed."
+  value       = "${local.registry}/${google_artifact_registry_repository.instance.repository_id}"
+}
+
+output "source_bucket" {
+  description = "The bucket Cloud Build stages the image's source in."
+  value       = google_storage_bucket.bucket["source"].name
+}
+
+output "app_key_secret" {
+  description = "The App key's secret id, which the converge identity cannot read."
+  value       = google_secret_manager_secret.secret["github-app-key"].secret_id
+}
+
+output "project_number" {
+  value = local.number
+}

@@ -1,0 +1,14 @@
+# The sandcastle image on Cloud Build, from the repository root:
+# gcloud builds submit --config bootstrap/gcp/cloudbuild.yaml \
+#   --gcs-source-staging-dir=gs://<source_bucket>/source \
+#   --substitutions=_IMAGE=<instance_repository>/sandcastle:<tag>,_BUILDER=<builder_account>
+steps:
+  - name: gcr.io/cloud-builders/docker
+    env: [DOCKER_BUILDKIT=1]
+    args: [build, --platform, linux/amd64, -f, bootstrap/gcp/Dockerfile, -t, $_IMAGE, .]
+images: [$_IMAGE]
+serviceAccount: projects/$PROJECT_ID/serviceAccounts/$_BUILDER
+timeout: 3600s
+options:
+  machineType: E2_HIGHCPU_32
+  logging: CLOUD_LOGGING_ONLY
