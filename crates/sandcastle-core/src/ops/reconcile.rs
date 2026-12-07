@@ -9,7 +9,7 @@ use crate::{
     sweep,
 };
 
-use super::{OpError, Ops, go_on_trusted, journal::put, read};
+use super::{OpError, Ops, admission::go_on_trusted, journal::put, read};
 
 impl Ops {
     /// The live stagings: every one not destroyed.

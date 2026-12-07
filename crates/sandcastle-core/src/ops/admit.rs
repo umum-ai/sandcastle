@@ -12,12 +12,12 @@ use crate::{
 };
 
 use super::{
-    OpError, Ops, admitted,
+    OpError, Ops,
+    admission::{admitted, supersede, unclaimed},
     errors::err,
     journal::{fresh_journal, millis, put, secs},
     read,
     refs::pr_number,
-    supersede, unclaimed,
 };
 
 impl Ops {

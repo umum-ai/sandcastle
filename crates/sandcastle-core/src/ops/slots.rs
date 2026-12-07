@@ -13,10 +13,12 @@ use crate::{
 };
 
 use super::{
-    Ended, Found, LIVE, MAX_STARTS, OpError, Ops, Slot, closing, end,
+    MAX_STARTS, OpError, Ops,
+    admission::{LIVE, Slot, closing, end, supersede},
     errors::err,
+    guards::{Ended, Found},
     journal::{found, log_ended, millis, put, update},
-    read, supersede,
+    read,
 };
 
 impl Ops {

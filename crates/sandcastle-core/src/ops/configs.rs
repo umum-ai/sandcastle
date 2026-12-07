@@ -16,8 +16,8 @@ use crate::{
 
 use super::{
     OpError, Ops,
+    admission::go_on_trusted,
     errors::{err, no_config},
-    go_on_trusted,
     journal::put,
     read,
 };

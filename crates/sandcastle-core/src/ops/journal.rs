@@ -18,7 +18,7 @@ use crate::{
     store::{Store, StoreError},
 };
 
-use super::{Ended, OpError, Waiting, errors::err};
+use super::{OpError, admission::Waiting, errors::err, guards::Ended};
 
 pub fn read(store: &dyn Store, name: &str) -> Result<Option<(u64, Journal)>, StoreError> {
     let Some(record) = store.get(&journal_key(name))? else {

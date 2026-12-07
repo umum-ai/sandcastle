@@ -8,7 +8,7 @@ use crate::{
     staging::{DestroyHandle, Handle, Journal, Op, ResultBlock, Status, rfc3339, valid_name},
 };
 
-use super::{Mark, OpError, Ops, Sender, errors::err, read};
+use super::{OpError, Ops, Sender, errors::err, guards::Mark, read};
 
 impl Ops {
     /// Creates or updates the staging `name` (as `admit_up` does) under

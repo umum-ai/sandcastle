@@ -5,12 +5,9 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     path::{Path, PathBuf},
-    pin::pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
-
-use serde::{Deserialize, Serialize};
 
 use crate::{
     binaries::{Binaries, Got, Resolved},
@@ -31,23 +28,26 @@ use crate::{
     },
     reclaim,
     staging::{
-        Approval, Attention, BuildRef, Cause, Component, HeldLock, ImageBuild, Journal, Lease,
-        Lock, Op, Outside, Pending, RESULT_VERSION, ResultBlock, StagingError, Status, Untrusted,
-        rfc3339,
+        Approval, Attention, BuildRef, Cause, Component, HeldLock, ImageBuild, Journal, Lock, Op,
+        Outside, Pending, RESULT_VERSION, ResultBlock, StagingError, Status, Untrusted, rfc3339,
     },
     store::{Store, StoreError},
     sweep::{self, Held, Take},
-    trust::{self},
+    trust,
 };
+use admission::{Finish, Waiting, closing, finish, go_on, holds, supersede};
+use guards::{Admitting, Launching, Made};
 use journal::{claim_taken, log_wait, millis, put, secs, update};
 
 pub use errors::OpError;
 pub(crate) use journal::{read, release};
 
+mod admission;
 mod admit;
 mod commands;
 mod configs;
 mod errors;
+mod guards;
 mod journal;
 mod reads;
 mod reconcile;
@@ -63,318 +63,6 @@ pub const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
 /// The starts one seq gets: when the last of them is dead, the seq ends
 /// `failed` (PRD §7.5, §10 "Repeated crashes").
 pub const MAX_STARTS: u32 = 3;
-
-/// The names that hold the slots of `limits.stagings`, each with the seq it
-/// took its slot for and the receipts of the admissions that took it: every
-/// create of a new or destroyed name adds itself here with compare-and-swap
-/// before its journal is written, so two creates racing for the last slot
-/// meet on this one record. A name counts until its journal is destroyed at
-/// that seq or later; while its journal is absent or still destroyed at an
-/// earlier seq, only as long as one of its receipts can be resumed (see
-/// [`Ops::held`]).
-const LIVE: &str = "live";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Slot {
-    seq: u64,
-    /// Every receipt whose admission may still write the journal: two
-    /// requests for one name share its slot, and neither frees it while
-    /// the other is in flight.
-    receipts: BTreeSet<String>,
-}
-
-/// The seq the journal records for receipt `id`, if it admitted one.
-fn admitted(journal: &Journal, id: &str) -> Option<u64> {
-    journal
-        .receipts
-        .iter()
-        .find(|(_, r)| *r == id)
-        .map(|(seq, _)| *seq)
-}
-
-/// Whether the execution `me` holds the staging's lease.
-fn holds(journal: &Journal, me: &str) -> bool {
-    journal.lease.as_ref().and_then(|l| l.holder.as_deref()) == Some(me)
-}
-
-/// How an attempt to end a seq went.
-enum Finish {
-    /// The seq ended; the lease is released: the record and the lease it
-    /// had.
-    Done(Journal, Lease),
-    /// A newer seq was admitted first: the record.
-    Newer(Journal),
-    /// The execution no longer holds the lease: nothing was written.
-    Lost,
-}
-
-/// Ends `seq` with `outcome` and releases the lease in the same write, only
-/// while `seq` is the latest and the execution `me` holds the lease; `mark`
-/// adds what the seq waits on. Its events are the caller's to append.
-fn finish(
-    store: &dyn Store,
-    name: &str,
-    seq: u64,
-    me: &str,
-    outcome: &Result<Status, StagingError>,
-    mark: impl Fn(&mut Journal),
-) -> Result<Finish, StoreError> {
-    loop {
-        let Some((generation, mut journal)) = read(store, name)? else {
-            return Ok(Finish::Lost);
-        };
-        if !holds(&journal, me) {
-            return Ok(Finish::Lost);
-        }
-        if journal.result.seq != seq {
-            return Ok(Finish::Newer(journal));
-        }
-        let lease = journal.lease.take().expect("held");
-        end(&mut journal, outcome);
-        mark(&mut journal);
-        if put(store, name, &journal, generation)? {
-            return Ok(Finish::Done(journal, lease));
-        }
-    }
-}
-
-/// Sets the terminal status of the record's seq.
-fn end(journal: &mut Journal, outcome: &Result<Status, StagingError>) {
-    match outcome {
-        Ok(status) => {
-            journal.result.status = *status;
-            match status {
-                Status::Destroyed => journal.result.urls.clear(),
-                Status::Ready => journal.ready = journal.result.seq,
-                _ => {}
-            }
-        }
-        Err(error) => {
-            journal.result.status = Status::Failed;
-            journal.result.error = Some(error.clone());
-        }
-    }
-}
-
-/// The events that end a seq: its failure, if any, and its terminal status.
-fn closing(outcome: &Result<Status, StagingError>, at: &str) -> Vec<Event> {
-    let mut events = Vec::new();
-    let status = match outcome {
-        Ok(status) => *status,
-        Err(error) => {
-            events.push(Event {
-                at: at.into(),
-                what: What::Failed(error.clone()),
-            });
-            Status::Failed
-        }
-    };
-    events.push(Event {
-        at: at.into(),
-        what: What::Finished { status },
-    });
-    events
-}
-
-/// The converging seq of `journal` that no launch has claimed (its admission
-/// crashed before the launch), or the seq waiting for approval or needing
-/// attention (its execution ended): a newer command ends its log as
-/// superseded, as no execution ever will.
-fn unclaimed(journal: &Journal) -> Option<u64> {
-    let waits = journal.result.status.waits();
-    (waits && journal.lease.is_none()).then_some(journal.result.seq)
-}
-
-/// What a seq waits on when its content is untrusted: the block's
-/// `approval` and the digests of its components with their roles.
-struct Waiting {
-    approval: Approval,
-    untrusted: Vec<Untrusted>,
-}
-
-/// Turns the seq `seq` waiting for approval on `id` back to converging, once
-/// its components are all trusted, with `lease` (none: for a launch to
-/// claim, or the lease of the execution that goes on itself). The journal's
-/// compare-and-swap lets one of two restarts win: `None` when the seq waits
-/// no longer (or not yet), or its components are not all trusted.
-fn go_on(
-    store: &dyn Store,
-    clock: &dyn Clock,
-    name: &str,
-    seq: u64,
-    id: &str,
-    lease: Option<&Lease>,
-) -> Result<Option<Journal>, StoreError> {
-    loop {
-        let Some((generation, mut journal)) = read(store, name)? else {
-            return Ok(None);
-        };
-        if journal.result.seq != seq || !journal.waits_on(id) || journal.lease.is_some() {
-            return Ok(None);
-        }
-        for u in &journal.untrusted {
-            if !trust::trusted(store, &u.digest)? {
-                return Ok(None);
-            }
-        }
-        journal.result.status = Status::Converging;
-        journal.result.approval = None;
-        journal.untrusted.clear();
-        journal.lease = lease.cloned();
-        if put(store, name, &journal, generation)? {
-            let what = What::Trusted { id: id.into() };
-            events::append(
-                store,
-                name,
-                seq,
-                &[Event {
-                    at: rfc3339(clock.now()),
-                    what,
-                }],
-            )?;
-            return Ok(Some(journal));
-        }
-    }
-}
-
-/// Turns the seq of `name` waiting for approval back to converging, for a
-/// launch to claim, when its components are all trusted now (see [`go_on`]):
-/// its seq, or `None`. Approve calls it for every staging after recording
-/// trust, and so does every reconciler pass, so an approval that died midway
-/// leaves no staging waiting on trusted content.
-fn go_on_trusted(
-    store: &dyn Store,
-    clock: &dyn Clock,
-    name: &str,
-) -> Result<Option<u64>, StoreError> {
-    let Some((_, journal)) = read(store, name)? else {
-        return Ok(None);
-    };
-    let Some(waits) = journal
-        .result
-        .approval
-        .filter(|_| journal.result.status == Status::AwaitingApproval)
-    else {
-        return Ok(None);
-    };
-    let seq = journal.result.seq;
-    Ok(go_on(store, clock, name, seq, &waits.id, None)?.map(|_| seq))
-}
-
-/// Ends the log of each seq from `from` up to, not including, `to` with its
-/// supersession by the seq after it.
-fn supersede(
-    store: &dyn Store,
-    clock: &dyn Clock,
-    name: &str,
-    from: u64,
-    to: u64,
-) -> Result<(), StoreError> {
-    let at = rfc3339(clock.now());
-    for seq in from..to {
-        let what = What::Superseded { by: seq + 1 };
-        let at = at.clone();
-        events::append(store, name, seq, &[Event { at, what }])?;
-    }
-    Ok(())
-}
-
-/// The request ids being admitted now in this `serve`, so that each receipt
-/// has one admitter at a time (the request, a retry of its id, the pass at
-/// start, the tick) and one verdict. A mark lives as long as its admitter's
-/// future, also one dropped mid-way (the client gone): the tick then admits
-/// the receipt.
-#[derive(Default)]
-pub(crate) struct Admitting {
-    ids: Mutex<BTreeSet<String>>,
-    released: tokio::sync::Notify,
-}
-
-pub(crate) struct Mark<'a>(&'a Admitting, String);
-
-impl Drop for Mark<'_> {
-    fn drop(&mut self) {
-        self.0.ids.lock().unwrap().remove(&self.1);
-        self.0.released.notify_waiters();
-    }
-}
-
-impl Admitting {
-    pub(crate) fn try_mark(&self, id: &str) -> Option<Mark<'_>> {
-        let mut ids = self.ids.lock().unwrap();
-        ids.insert(id.to_owned()).then(|| Mark(self, id.to_owned()))
-    }
-
-    /// Waits while another admitter holds the mark of `id`.
-    pub(crate) async fn mark(&self, id: &str) -> Mark<'_> {
-        loop {
-            let mut released = pin!(self.released.notified());
-            released.as_mut().enable();
-            if let Some(mark) = self.try_mark(id) {
-                return mark;
-            }
-            released.await;
-        }
-    }
-}
-
-/// The launches in flight in this process, by launch key: a lease this
-/// process claimed and has no holder yet is in flight while its launch's
-/// future lives (a dropped one, the client gone, launched nothing more).
-#[derive(Default)]
-struct Launching(Mutex<BTreeSet<String>>);
-
-struct Launch<'a>(&'a Launching, String);
-
-impl Drop for Launch<'_> {
-    fn drop(&mut self) {
-        self.0.0.lock().unwrap().remove(&self.1);
-    }
-}
-
-impl Launching {
-    fn begin(&self, key: &str) -> Launch<'_> {
-        self.0.lock().unwrap().insert(key.to_owned());
-        Launch(self, key.to_owned())
-    }
-
-    fn contains(&self, key: &str) -> bool {
-        self.0.lock().unwrap().contains(key)
-    }
-}
-
-/// Why an attempt made nothing: its build or push failed, or its push's fate
-/// is unknown (the claim stays, for whoever takes it over to find by tag).
-enum Made {
-    Failed(anyhow::Error),
-    Unknown(anyhow::Error),
-}
-
-/// What became of the execution of a staging's lease.
-enum Found {
-    /// It lives, or its launch is in flight.
-    Live,
-    /// Launched, its launcher died before recording it: it lives, with this id.
-    Unrecorded(String),
-    /// The execution with this id died (also one that died before anyone
-    /// recorded it): its start is used.
-    Dead(String),
-    /// Its launch began and no execution of it is known (none was spawned,
-    /// or one died before anyone recorded its id): its start is used.
-    Lost,
-    /// Never launched (its launcher died first): its start is not used.
-    Unlaunched,
-}
-
-/// How the lease of an ended execution ended: whether its start is used.
-enum Ended {
-    /// Its execution, with this id, died.
-    Dead(String),
-    /// Its launch began and nothing recorded an execution of it.
-    Lost,
-    /// Its launch never began: the same start is launched again.
-    Unlaunched,
-}
 
 /// Who sent a command, and how.
 pub struct Sender<'a> {
