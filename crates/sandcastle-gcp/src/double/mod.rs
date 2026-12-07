@@ -1,7 +1,8 @@
 //! The in-process double of the Google APIs this crate calls (PRD §13).
 //!
 //! Scripted from their documentation, it does nothing they do not: the
-//! metadata server's token of the default identity, and Cloud Storage's
+//! metadata server's token of the default identity, Google's OAuth token
+//! endpoint exchanging a refresh token (`/token`), and Cloud Storage's
 //! JSON API on objects (media download with `x-goog-generation`, media
 //! upload, delete, list by prefix in pages) with `ifGenerationMatch`. Its
 //! generations are as Cloud Storage's: nonzero, unique per object name over
@@ -21,7 +22,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use serde_json::json;
 
@@ -68,8 +69,10 @@ struct Inner {
     /// Counts the generations handed out, scrambled into each.
     written: u64,
     tokens: BTreeSet<String>,
-    /// The tokens the metadata server issued.
+    /// The tokens the metadata server and the token endpoint issued.
     issued: u64,
+    /// The refresh tokens the token endpoint takes.
+    refresh: BTreeSet<String>,
     /// The largest page a list answers (else Cloud Storage's 1000).
     page: Option<usize>,
 }
@@ -89,6 +92,15 @@ impl Google {
     /// When the lock on the double's state is poisoned.
     pub fn accept(&self, token: &str) {
         self.state.lock().unwrap().tokens.insert(token.into());
+    }
+
+    /// Takes `token` as a valid refresh token at the token endpoint.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn refresh_token(&self, token: &str) {
+        self.state.lock().unwrap().refresh.insert(token.into());
     }
 
     /// Lists at most `page` objects per answer.
@@ -126,6 +138,7 @@ impl Google {
     pub fn router(self: Arc<Self>) -> Router {
         Router::new()
             .route(TOKEN_PATH, get(token))
+            .route("/token", post(refresh))
             .merge(storage::routes())
             .merge(run::routes())
             .merge(services::routes())
@@ -165,6 +178,32 @@ async fn token(State(google): Shared, headers: HeaderMap) -> Response {
     let mut state = google.state.lock().unwrap();
     state.issued += 1;
     let token = format!("ya29.double-{}", state.issued);
+    state.tokens.insert(token.clone());
+    drop(state);
+    let body = json!({"access_token": token, "expires_in": TOKEN_SECONDS, "token_type": "Bearer"});
+    Json(body).into_response()
+}
+
+/// Google's OAuth token endpoint: a form of `grant_type=refresh_token`, the
+/// client's id and secret and a refresh token it takes gets an access token;
+/// else 400 `invalid_grant`.
+async fn refresh(State(google): Shared, body: String) -> Response {
+    let form: BTreeMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+        .into_owned()
+        .collect();
+    let field = |name: &str| form.get(name).filter(|v| !v.is_empty());
+    let mut state = google.state.lock().unwrap();
+    let valid = field("grant_type").is_some_and(|g| g == "refresh_token")
+        && field("client_id").is_some()
+        && field("client_secret").is_some()
+        && field("refresh_token").is_some_and(|t| state.refresh.contains(t));
+    if !valid {
+        drop(state);
+        let body = json!({"error": "invalid_grant", "error_description": "Bad Request"});
+        return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+    }
+    state.issued += 1;
+    let token = format!("ya29.user-{}", state.issued);
     state.tokens.insert(token.clone());
     drop(state);
     let body = json!({"access_token": token, "expires_in": TOKEN_SECONDS, "token_type": "Bearer"});

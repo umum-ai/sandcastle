@@ -369,7 +369,7 @@ fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
         repos = repos.with_state_dir(&dir)?;
     }
     if let Some(bucket) = args.state_bucket {
-        let credentials = Credentials::from_env(Arc::new(SystemClock));
+        let credentials = Credentials::from_env(Arc::new(SystemClock))?;
         let store = GcsStore::new(STORAGE, &bucket, Arc::new(credentials));
         repos = repos.with_state(Arc::new(store));
     }

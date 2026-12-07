@@ -77,18 +77,19 @@ pub struct World {
 
 impl World {
     /// Google's APIs with the credentials of the environment
-    /// (`GOOGLE_OAUTH_ACCESS_TOKEN`, else the metadata server), the system's
+    /// (`GOOGLE_OAUTH_ACCESS_TOKEN`, else an ADC file, else the metadata server), the system's
     /// clock and processes; `settings` is the path both `serve` and the
     /// converge job read (the same secret, mounted at the same path).
     ///
     /// # Errors
     ///
-    /// When an HTTP client cannot be made.
+    /// When an HTTP client cannot be made, or the ADC file named cannot be
+    /// read.
     pub fn google(settings: &Path) -> anyhow::Result<Self> {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         Ok(Self {
             apis: Endpoints::google(),
-            credentials: Arc::new(Credentials::from_env(clock.clone())),
+            credentials: Arc::new(Credentials::from_env(clock.clone())?),
             clock,
             launcher: Arc::new(SystemLauncher),
             prober: Arc::new(HttpProber::new()?),
