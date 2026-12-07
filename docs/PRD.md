@@ -402,7 +402,7 @@ The core depends only on these traits; an adapter implements all of them.
 |---|---|---|---|
 | `Store` | get / put-if-generation / create-if-absent / list / delete | Cloud Storage (generation preconditions) | filesystem with atomic rename + lock file |
 | `Executor` | start a converge execution with args; liveness; terminal state | Cloud Run job executions | child processes |
-| `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit, registry cache) | standalone `buildx` against the local Docker daemon |
+| `Builder` | submit a build with an attempt tag; find by tag; status, output digest, log link | Cloud Build (BuildKit; no registry cache export in 46: reuse is the build index's) | standalone `buildx` against the local Docker daemon |
 | `Registry` | in a repository per staging incarnation: push an artifact tagged with its attempt; find an attempt's digest by its tag; pull by digest into a directory; artifact exists by digest; delete an artifact (manifest and tags; its blobs in that repository when its incarnation is removed); free the stored bytes of given digests no repository still links (nothing more on Artifact Registry, which frees a deleted version's bytes itself) | Artifact Registry | the stand's OCI registry container (`registry:3.0.0`), plain HTTP without authentication, through `oci-client` |
 | `Secrets` | read a named secret | Secret Manager | env file |
 | `StateBackend` | backend config for a state prefix; read lock (id, generation); take the lock; release lock by generation | `gcs` backend | `local` backend, with Sandcastle's lock record beside its state (§10) |
