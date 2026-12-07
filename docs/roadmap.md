@@ -78,14 +78,15 @@ numbers: a line of this roadmap that a decision bounds names its number.
 42. The other 22 test files split by subject (largest 499, 731 tests kept), the length gate on every member's `tests/` — passed, #91.
 43. Decision 14 finished (the gate on every tracked file), a basis given over MCP, REST and the CLI with its comment, `basis` in `list` — passed in run 2 (34/34), #92.
 44. Open PRs linked to the basis in the composition, `down` when the basis closes, `approve`, `approve-config` and `unlock` by comment, 43's repairs — passed (19/19), #93; diff links and the watermark left out (now 45).
+45. The App as itself (installation tokens), redelivery by the reconciler, the watermark, `reconcile` publishing replies, compare links, a PR without its branch, `login`'s error page, the MCP skills — passed (14/14), #94.
 
 ## What still holds
 
-- Only `root`. The full CI is `./scripts/ci.sh` (781 tests and the doctests, about 10 s; budget 300 s); build and review loops tend to run raw Cargo instead, which skips the script's tracked-file scan and budgets: every task says the gate's evidence is the script's own run on the committed state after the last change, its log kept with the commit it ran on.
+- Only `root`. The full CI is `./scripts/ci.sh` (828 tests and the doctests, about 10 s; budget 300 s); build and review loops tend to run raw Cargo instead, which skips the script's tracked-file scan and budgets: every task says the gate's evidence is the script's own run on the committed state after the last change, its log kept with the commit it ran on.
 - Decision 14: every member under the workspace lints, every tracked file at most 500 lines but `Cargo.lock` and `docs/PRD.md` (the decision's exceptions); the gate skips symlinks and untracked files and counts an unterminated last line. A file near 500 is split by subject before it grows. A moved line counts twice in a milestone's 13,000 (decision 17); a split that leaves a file's own part in place counts only what moves. Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see. The layout of a split test file is the one [architecture](architecture.md) describes (41).
 - Decision 17: a milestone is filled to about 13,000 changed lines, unrelated steps of the roadmap taken together when one alone falls short.
 - GitHub's `ci` is no gate, `./scripts/ci.sh` is: a run red where `./scripts/ci.sh` is green is an anomaly, read from the checks of the program's pull request and repaired like any defect. A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
-- The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until a real App (48).
+- The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until a real App (49).
 - QA's headless Chromium often cannot start (host libraries): pages are checked over HTTP, their look unseen.
 - The walks' stand runs `SANDCASTLE_TTL=30m`, expiry pass 30 s, 3 stagings (45): a staging awaiting approval outlives a walk; a walk that waits for an expiry starts a fresh stand with `SANDCASTLE_TTL=2m` and says so. The stand's installation tokens live 8 minutes, so a walk sees one renewed.
 - Published ports are reached as `host.docker.internal` (`SANDCASTLE_PUBLISH_HOST`).
@@ -98,7 +99,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - A local build dies with its execution; recovery rebuilds it.
 - Trust: no revocation, records never removed, sharing the Store (app-only area: 46); `diff_url` is GitHub's compare view against the default branch (45); approvals over REST, the CLI and by comment.
 - `validate` checks nothing that needs the network (remote modules' contents, provider locks).
-- The choices of 20 confirmed by decision 12 are those [trust.md](trust.md) describes; the agents' choices of 21–44 (43's error codes of a basis; 44's `already_current` on approving the current config, linked PRs read in pages of 100, approvers commanding by comment outside `allow`, a claimed command lost in a crash not rerun, among them), reported in their issues and described in the system documents, stand until the owner corrects them.
+- The choices of 20 confirmed by decision 12 are those [trust.md](trust.md) describes; the agents' choices of 21–45 (45's: the stack's compare link against its own default branch, a reply POST retried after two minutes, the App's credentials required at startup, the watermark across surfaces; 43's error codes of a basis; 44's `already_current` on approving the current config, linked PRs read in pages of 100, approvers commanding by comment outside `allow`, a claimed command lost in a crash not rerun, among them), reported in their issues and described in the system documents, stand until the owner corrects them.
 - `docs/system/overview.md` is in every prompt: keep it short (what Sandcastle is, the glossary); stand fixtures differ by a file, not a copied tree.
 - A milestone that changes what every create goes through makes every test and stand walk that creates a staging meet it: plan that churn.
 - Accepted leaks of removal: Store tombstones, sweep records of hand-moved tags, empty registry repositories, a removal line lost on a crash; a reclamation stops the stand's registry for seconds.
@@ -111,15 +112,18 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - A reply lags `get` by about one pass (30–45 s on the stand) and may skip a state; an ended reply is never edited again.
 - The fake GitHub's PRs of `demo/hello` (3 open, 4 closed, 5 a fork's, 6 merged, 9 and 10 open, 11 merged with its head branch deleted), pushes to 3, its installation tokens and the App's delivery log live in its memory: a restart forgets the pushes, the tokens and the log.
 - `#N` of a PR whose head branch was deleted deploys its last head by its SHA, as GitHub's `refs/pull/N/head` keeps it (45); a basis PR without its branch composes each service not overridden from a linked PR or its default branch, no branch having its head branch's name (PRD §6.1 order).
-- No test or walk talks to real GitHub: the client's HTTPS (rustls) to `api.github.com` is unexercised until the owner gives a real App (open, 48).
+- No test or walk talks to real GitHub: the client's HTTPS (rustls) to `api.github.com` is unexercised until the owner gives a real App (open, 49).
+- `demo/app.md`'s same-second walk reads the comment's time while API reads are off, so it can pass without testing the same second: it takes the time from the posting response (repair in 46).
+- `converge` reads the App's private key on the local adapter; on Google Cloud the execution's identity may not (PRD §11.3): its GitHub access there is a short-lived read-only installation token limited to the config's repositories, minted by the service (the architect's pick, 46).
+- `fixmate-r0` (decision 4) has billing on and the stand's `gcloud` account is its owner; Cloud Run, Cloud Build, Artifact Registry, Secret Manager and Cloud Scheduler are not enabled there yet. The host is `aarch64`, Cloud Run runs `amd64`. A walk on Google Cloud tears down all it created.
 - `#0` and `#03` are branches, answered as any unknown branch; `#0` as a basis is `invalid_basis`.
 - A pending config is announced nowhere but `GET /v1/config` and `sandcastle config`: the PRD asks no comment for it.
 
 ## Ahead
 
-Forecast on 2026-12-07 (after 44): about four milestones (45 to 48).
+Forecast on 2026-12-07 (after 45): about four milestones (46 to 49).
 
-45. The GitHub App authenticating as itself (App JWT, installation tokens) with redelivery of failed deliveries by the reconciler, the watermark against a late old command, `reconcile` publishing replies, diff links to the compare view, a PR whose head branch was deleted, `login`'s page on a GitHub failure; the MCP skills extension and its two skills.
-46. Google Cloud adapter, `bootstrap/gcp`, example stack, contract tests on `fixmate-r0`; the trust area writable by the app only. Open: a remote build ending after its staging's removal leaves nothing behind.
-47. Long-lived infrastructure roots (§14).
-48. Release pipeline, documentation complete (the install guide's App by the manifest flow), the first `v*` release and scenario 6. Open: the owner's go-ahead for the tag; a check against a real GitHub App.
+46. Sandcastle on Google Cloud, part 1: the `gcp` adapter (Store, executions, Cloud Build images, `gcs` state and lock, secrets, identity, labelled Cloud Run services), `bootstrap/gcp` with the app-only trust area, an example stack of one service, a stand and contract tests on `fixmate-r0`, the executions' GitHub access without the App key; the same-second walk repaired.
+47. Sandcastle on Google Cloud, part 2: asset bundles in Artifact Registry and their removal, migration jobs, build secrets and package tokens, `env_secrets` and `read_state`, the two-service example (criterion 13), the full contract tests. Open: a remote build ending after its staging's removal leaves nothing behind.
+48. Long-lived infrastructure roots (§14).
+49. Release pipeline, documentation complete (the install guide's App by the manifest flow), the first `v*` release and scenario 6. Open: the owner's go-ahead for the tag; a check against a real GitHub App.
