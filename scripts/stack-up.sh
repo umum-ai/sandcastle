@@ -270,7 +270,7 @@
 # (logs/serve.log under SANDCASTLE_DATA_DIR) is appended to, never overwritten.
 # Running it again for a live instance prints the same values, the token too,
 # which may have expired (whether the stand lives is judged without it, see
-# `ready` in stack-lib.sh; starting the
+# `ready` in stack-lib/http.sh; starting the
 # registry's container again when it was stopped and no reclamation holds
 # the registry gate; while one does, it returns without failing and leaves
 # the registry to it); a stand it would remove and start anew (neither serve

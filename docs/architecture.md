@@ -20,7 +20,7 @@ code first needs it.
 | `crates/sandcastle-iac` | running the stack with the bundle's binary, `tofu` or `terraform` (PRD §9.2), and the plugin cache of each run ([bundles](bundles.md#the-provider-plugin-cache)) |
 | `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the fake GitHub |
 | `xtask` | the runner of the gate (`xtask ci`) and its time budgets |
-| `scripts/` | the gate's entry (`ci.sh`) and [the stand](../demo/README.md) (`stack-up.sh`, `stack-down.sh`, `stack-lib.sh`) |
+| `scripts/` | the gate's entry (`ci.sh`) and [the stand](../demo/README.md) (`stack-up.sh`, `stack-down.sh`, `stack-lib.sh` and its parts in `stack-lib/`) |
 | `demo/` | the demo project the stand's fake GitHub serves |
 
 ## Which depends on which
