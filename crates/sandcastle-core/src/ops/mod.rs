@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::{self, Write as _},
+    fmt::Write as _,
     path::{Path, PathBuf},
     pin::pin,
     sync::{Arc, Mutex},
@@ -41,6 +41,11 @@ use crate::{
     sweep::{self, Held, Take},
     trust::{self, Trust},
 };
+use errors::err;
+
+pub use errors::OpError;
+
+mod errors;
 
 /// How often `wait` re-reads the record and a failing probe is tried again.
 pub const POLL: Duration = Duration::from_secs(1);
@@ -51,37 +56,6 @@ pub const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
 /// The starts one seq gets: when the last of them is dead, the seq ends
 /// `failed` (PRD §7.5, §10 "Repeated crashes").
 pub const MAX_STARTS: u32 = 3;
-
-/// An error the caller gets back as `<code>: <message>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpError {
-    /// `invalid_name`, `unknown_service`, `unresolved_ref`, `fork_pr`, `staging_limit`,
-    /// `not_found`, `invalid_request_id`, `request_id_reused`,
-    /// `invalid_timeout`, `approver_required`, `not_waiting_on_lock`,
-    /// `wrong_lock`, `stale_lock`, `github` or `internal`, among others (the
-    /// one table is `docs/rest.md`'s).
-    pub code: String,
-    pub message: String,
-}
-
-impl fmt::Display for OpError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.code, self.message)
-    }
-}
-
-fn err(code: &str, message: impl Into<String>) -> OpError {
-    OpError {
-        code: code.into(),
-        message: message.into(),
-    }
-}
-
-impl From<StoreError> for OpError {
-    fn from(e: StoreError) -> Self {
-        err("internal", e.to_string())
-    }
-}
 
 /// The digits of a PR override `#N` (`#[1-9][0-9]*`), of any length; `None`
 /// for any other ref, a branch or a commit SHA.
