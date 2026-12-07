@@ -278,7 +278,8 @@ nothing was applied or destroyed for it. `attention.cause` says why (§10):
 dead execution of this staging left; `outside_state` lists in `resources`
 each container labelled with the staging and the instance that its IaC
 state does not hold: its `name`, its full container `id`, and `import`, the
-command that imports it into the staging's state, and `message` says to
+command that imports it into the staging's state (on `gcp`, besides,
+`delete`, the command that removes it instead), and `message` says to
 replace `<address>` in each command with the stack's resource address of
 that container. The event `needs_attention` carries the same fields.
 `list`'s entries are `{name, seq, status, approval, attention, expires_at,
@@ -561,8 +562,12 @@ that no shell assigns is passed too, then the bundle's kept IaC executable runs
 seq is the staging's latest), `-state` and `-var` inputs, the placeholder
 `<address>` and the container id as the import id, every word quoted.
 Sandcastle does not infer the address. No check runs before a destroy: the
-check after a destroy reports what remains. Only the local adapter's Docker
-containers are checked.
+check after a destroy reports what remains. On `gcp` the same check holds
+the Cloud Run services labelled with the staging and the instance by their
+`uid`; a service outside the state gets an `import` that stands alone (it
+reads the staging's recorded bundle, writes its `gcs` backend and runs
+`init` and `import` from a clean directory) and a `delete` that removes the
+service instead ([gcp](gcp.md)).
 
 **The local adapter's lock** is a record of the staging kept beside its state
 file, in the state directory (`<data>/state/`, `<data>` the instance
