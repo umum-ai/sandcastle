@@ -8,12 +8,20 @@ use super::gcp::A;
 use super::gcp_shims::Shims;
 use super::gcp_stand::APIS;
 
-/// 2026-12-07T09:00:00Z and 10:00, hours of usage.
+/// 2026-12-07T09:00:00Z and 10:00, billing windows.
 const NINE: &str = "1796634000";
 const TEN: &str = "1796637600";
 
-/// Shims whose billing export holds `rows` (`<currency>,<service>,<hour>,<billed>`).
-fn billed(rows: &str) -> Shims {
+/// Shims whose billing export holds `rows` (`<currency>,<key>,<hour>,<units>,<billed>`),
+/// each with the count of all, as the query answers.
+fn billed(rows: &[&str]) -> Shims {
+    let n = rows.len();
+    let body: String = rows.iter().map(|r| format!("{r},{n}\n")).collect();
+    exported(&body)
+}
+
+/// Shims whose billing export answers `body`, the CSV's rows as they are.
+fn exported(body: &str) -> Shims {
     let shims = Shims::new("ya29.t");
     shims.answer("apis", APIS);
     shims.answer(
@@ -25,15 +33,25 @@ fn billed(rows: &str) -> Shims {
         "bq-tables-billing",
         r#"[{"tableReference":{"tableId":"gcp_billing_export_resource_v1_0123AB_456789_ABCDEF"}},{"tableReference":{"tableId":"gcp_billing_export_v1_0123AB_456789_ABCDEF"}}]"#,
     );
-    shims.answer("bq-query", &format!("currency,service,hour,billed\n{rows}"));
+    shims.answer(
+        "bq-query",
+        &format!("currency,k,usage_hour,units,billed,row_count\n{body}"),
+    );
     shims
 }
 
-/// Cloud Monitoring's answer of one hourly sum starting at `start`.
-fn hour(start: &str, value: &str) -> String {
-    format!(
-        r#"{{"timeSeries":[{{"points":[{{"interval":{{"startTime":"{start}","endTime":"2026-12-07T23:00:00Z"}},"value":{value}}}]}}]}}"#
-    )
+/// Cloud Monitoring's answer of minute sums, each `(end, value)`.
+fn minutes(points: &[(&str, &str)]) -> String {
+    let points: Vec<String> = points
+        .iter()
+        .map(|(end, value)| format!(r#"{{"interval":{{"endTime":"{end}"}},"value":{value}}}"#))
+        .collect();
+    format!(r#"{{"timeSeries":[{{"points":[{}]}}]}}"#, points.join(","))
+}
+
+/// Cloud Monitoring's answer of one minute's sum ending at 08:01.
+fn hour(value: &str) -> String {
+    minutes(&[("2026-12-07T08:01:00Z", value)])
 }
 
 /// Runs `script` after the stand's libraries with the limit `limit`: its
@@ -52,7 +70,7 @@ fn spend(shims: &Shims, limit: &str, script: &str) -> (i32, String) {
 
 #[test]
 fn the_billed_spend_is_printed_against_ten_dollars() {
-    let shims = billed("USD,other,0,2.5\n");
+    let shims = billed(&["USD,other,0,0,2.5"]);
     let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
     assert_eq!(code, 0, "{err}");
     assert_eq!(
@@ -64,12 +82,15 @@ fn the_billed_spend_is_printed_against_ten_dollars() {
         bq.contains("FROM `fixmate-r0.billing.gcp_billing_export_v1_0123AB_456789_ABCDEF` WHERE project.id = 'fixmate-r0'"),
         "{bq}"
     );
-    // the estimate covers all since milestone 46, at each size's vCPU and GiB
+    assert!(bq.contains("--max_rows=1000000"), "{bq}");
+    // the estimate covers all since milestone 46, at each size's vCPU and
+    // GiB, by the minute, so that each sum lies in one billing window
     let curl = shims.log("curl");
     assert!(
         curl.contains("interval.startTime=2026-12-07T00:00:00Z"),
         "{curl}"
     );
+    assert!(curl.contains("aggregation.alignmentPeriod=60s"), "{curl}");
     for metric in ["cpu/allocation_time", "memory/allocation_time"] {
         assert!(curl.contains(metric), "{curl}");
     }
@@ -81,25 +102,32 @@ fn the_billed_spend_is_printed_against_ten_dollars() {
 }
 
 /// Google exports usage late and in no order: a later build's charge has
-/// arrived and an earlier one's has not. Only the missing build (and the
-/// hour the billing data holds less of than the estimate) is estimated, and
-/// takes the spend over the limit; each hour is counted once.
+/// arrived and an earlier one's has not, and of an hour of Cloud Run's vCPU
+/// only part is billed. The billed dollars all count; only the usage the
+/// billing data does not reach is estimated, and takes the spend over the
+/// limit.
 #[test]
 fn uncovered_recent_usage_takes_a_billed_spend_over_the_limit() {
-    let shims = billed(&format!(
-        "USD,other,0,3.00\nUSD,build,{TEN},0.20\nUSD,run,{NINE},0.10\n"
-    ));
-    // 9:00, 10,000 vCPU-s and 20,000 GiB-s: $0.29, more than the $0.10 billed
+    let shims = billed(&[
+        "USD,other,0,0,3.00",
+        &format!("USD,build:seconds,{TEN},90,0.20"),
+        &format!("USD,run:seconds,{NINE},4000,0.10"),
+    ]);
+    // the 9:00 window (10:00 ends its last minute), 10,000 vCPU-s ($0.24, of
+    // which 6,000 not billed: $0.144) and 20,000 GiB-s ($0.05, none billed)
     shims.answer(
         "monitoring",
-        &hour("2026-12-07T09:00:00Z", r#"{"doubleValue":10000}"#),
+        &minutes(&[
+            ("2026-12-07T09:01:00Z", r#"{"doubleValue":4000}"#),
+            ("2026-12-07T10:00:00.000Z", r#"{"int64Value":"6000"}"#),
+        ]),
     );
     shims.answer(
         "monitoring-memory",
-        &hour("2026-12-07T09:00:00.000Z", r#"{"int64Value":"20000"}"#),
+        &minutes(&[("2026-12-07T09:30:00Z", r#"{"int64Value":"20000"}"#)]),
     );
-    // E2_HIGHCPU_32: at 10:00 for 90 s ($0.128, billed $0.20), at 8:00 for
-    // 30 minutes ($1.92, not billed yet)
+    // E2_HIGHCPU_32: at 10:00 for 90 s (billed), at 8:00 for 30 minutes
+    // ($1.92, not billed yet)
     shims.answer(
         "builds",
         r#"[{"startTime":"2026-12-07T10:00:00.5Z","finishTime":"2026-12-07T10:01:30.5Z","options":{"machineType":"E2_HIGHCPU_32"}},
@@ -109,10 +137,74 @@ fn uncovered_recent_usage_takes_a_billed_spend_over_the_limit() {
     let (code, err) = spend(&shims, "5", "gcp_spend_check gcp-up");
     assert_eq!(code, 3, "{err}");
     assert!(
-        err.contains("so far is $5.41 of the limit $5.00 ($2.21 of it estimated at Google's published prices; source: billing+estimate)"),
+        err.contains("so far is $5.42 of the limit $5.00 ($2.12 of it estimated at Google's published prices; source: billing+estimate)"),
         "{err}"
     );
     assert!(err.ends_with("nothing started"), "{err}");
+}
+
+/// A 20-minute build from 9:50 to 10:10 ($1.28 on `E2_HIGHCPU_32`) is
+/// billed in both hourly windows it ran in, 600 s each. Fully billed, none
+/// of it is estimated and the start goes on under $10; with only its first
+/// window billed, its second is the estimate's.
+#[test]
+fn a_build_across_an_hour_is_matched_to_both_windows() {
+    let build = r#"[{"startTime":"2026-12-07T09:50:00Z","finishTime":"2026-12-07T10:10:00Z","options":{"machineType":"E2_HIGHCPU_32"}}]"#;
+    let first = format!("USD,build:seconds,{NINE},600,0.64");
+    let second = format!("USD,build:seconds,{TEN},600,0.64");
+    for (rows, said) in [
+        (
+            vec!["USD,other,0,0,8.20", first.as_str(), second.as_str()],
+            "$9.48 of the limit $10.00 ($0.00 of it estimated at Google's published prices; source: billing)",
+        ),
+        (
+            vec!["USD,other,0,0,8.20", first.as_str()],
+            "$9.48 of the limit $10.00 ($0.64 of it estimated at Google's published prices; source: billing+estimate)",
+        ),
+    ] {
+        let shims = billed(&rows);
+        shims.answer("builds", build);
+        let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains(said), "{err}");
+    }
+}
+
+/// Two 10-minute builds in one hour, $0.64 each, the billing data holding
+/// one of them: the billed one counts as billed, only the other is
+/// estimated.
+#[test]
+fn a_partly_billed_hour_estimates_only_its_unbilled_part() {
+    let shims = billed(&[&format!("USD,build:seconds,{NINE},600,0.64")]);
+    shims.answer(
+        "builds-regional",
+        r#"[{"startTime":"2026-12-07T09:00:00Z","finishTime":"2026-12-07T09:10:00Z","options":{"machineType":"E2_HIGHCPU_32"}},
+            {"startTime":"2026-12-07T09:20:00Z","finishTime":"2026-12-07T09:30:00Z","options":{"machineType":"E2_HIGHCPU_32"}}]"#,
+    );
+    let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("so far is $1.28 of the limit $10.00 ($0.64 of it estimated at Google's published prices; source: billing+estimate)"),
+        "{err}"
+    );
+}
+
+/// `bq query` returns 100 rows unless told more: 150 hourly windows all
+/// count. An answer with fewer rows than it counts cannot establish what
+/// was billed, and refuses rather than falls back to the estimate.
+#[test]
+fn every_billing_row_counts_and_a_cut_answer_refuses() {
+    let rows: Vec<String> = (0..150)
+        .map(|i| format!("USD,run:requests,{},10,0.01", 1_796_634_000 + 3600 * i))
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    let (code, err) = spend(&billed(&rows), "10", "gcp_spend_check gcp-up");
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains("so far is $1.50 of the limit"), "{err}");
+    let cut = exported("USD,other,0,0,1.00,2\n");
+    let (code, err) = spend(&cut, "10", "gcp_spend_check gcp-up");
+    assert_eq!(code, 3, "{err}");
+    assert!(err.contains("could not be measured"), "{err}");
 }
 
 /// Without billing data the whole spend is the estimate since milestone
@@ -121,14 +213,8 @@ fn uncovered_recent_usage_takes_a_billed_spend_over_the_limit() {
 #[test]
 fn without_billing_data_the_spend_is_an_estimate_and_says_so() {
     let shims = Shims::new("ya29.t");
-    shims.answer(
-        "monitoring",
-        &hour("2026-12-07T08:00:00Z", r#"{"int64Value":"1000"}"#),
-    );
-    shims.answer(
-        "monitoring-memory",
-        &hour("2026-12-07T08:00:00Z", r#"{"doubleValue":2000}"#),
-    );
+    shims.answer("monitoring", &hour(r#"{"int64Value":"1000"}"#));
+    shims.answer("monitoring-memory", &hour(r#"{"doubleValue":2000}"#));
     // the default machine for 10 minutes ($0.06); E2_HIGHCPU_8 for 10 ($0.16)
     shims.answer(
         "builds",
@@ -151,14 +237,8 @@ fn without_billing_data_the_spend_is_an_estimate_and_says_so() {
 #[test]
 fn a_larger_size_is_priced_at_its_size() {
     let shims = Shims::new("ya29.t");
-    shims.answer(
-        "monitoring",
-        &hour("2026-12-07T08:00:00Z", r#"{"doubleValue":14400}"#),
-    );
-    shims.answer(
-        "monitoring-memory",
-        &hour("2026-12-07T08:00:00Z", r#"{"doubleValue":57600}"#),
-    );
+    shims.answer("monitoring", &hour(r#"{"doubleValue":14400}"#));
+    shims.answer("monitoring-memory", &hour(r#"{"doubleValue":57600}"#));
     let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("so far is $0.49 of the limit"), "{err}");
@@ -205,7 +285,7 @@ fn an_unmeasurable_spend_refuses_and_is_never_zero() {
     for billing in [false, true] {
         for break_it in broken {
             let shims = if billing {
-                billed("USD,other,0,1\n")
+                billed(&["USD,other,0,0,1"])
             } else {
                 Shims::new("ya29.t")
             };
@@ -227,7 +307,7 @@ fn an_unmeasurable_spend_refuses_and_is_never_zero() {
 #[test]
 fn a_reached_limit_starts_neither_stand() {
     for script in ["scripts/stack-up.sh", "scripts/gcp-up.sh"] {
-        let shims = billed("USD,other,0,4.2\n");
+        let shims = billed(&["USD,other,0,0,4.2"]);
         let (code, out, err) = shims.run(
             A,
             Some("fixmate-r0"),

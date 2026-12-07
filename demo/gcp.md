@@ -39,21 +39,29 @@ part (`scripts/stack-lib/gcp-spend.sh`). The billing data is the Cloud
 Billing export to BigQuery: the table `SANDCASTLE_GCP_BILLING_TABLE`
 (`<project>.<dataset>.<table>`) when set, else the first standard usage
 cost export (`gcp_billing_export_v1_*`) in a dataset of the project, read
-with `bq`: the project's cost with its credits, Cloud Run's and Cloud
-Build's since milestone 46's first stand (2026-12-07) by the hour their
-usage starts in, the rest as a whole. The estimate covers all of Cloud Run
-and Cloud Build since that day: Cloud Run's vCPU-seconds and GiB-seconds
-from Cloud Monitoring (`run.googleapis.com/container/cpu/allocation_time`
-and `.../memory/allocation_time` of every service and job, so each at its
-own size; their last minutes not yet visible) at the request-based
-$0.000024 and $0.0000025, and each build of Cloud Build's history (the
-global one and the region's, each named) by its minutes, rounded up, at its
-machine's build-minute price ($0.006 the default, $0.016 `E2_HIGHCPU_8`,
-$0.064 `E2_HIGHCPU_32`), a running build until now. Each hour of each of
-the two counts once, the larger of what the billing data holds of it and
-the estimate: Google exports usage late and in no order, so an hour it
-holds nothing of, or less than the estimate, is the estimate's, whatever
-later hour it holds already. Free tiers are not deducted and the estimate
+with `bq` (all its rows: `--max_rows`, and an answer with fewer rows than
+it counts is a spend that cannot be measured): the project's cost with its
+credits, and of Cloud Run's and Cloud Build's since milestone 46's first
+stand (2026-12-07) the usage too, by its billing window (the clock hour the
+export reports it in) and its unit (`usage.unit`), the rest as a whole. The
+estimate covers all of Cloud Run and Cloud Build since that day: Cloud
+Run's vCPU-seconds and GiB-seconds from Cloud Monitoring
+(`run.googleapis.com/container/cpu/allocation_time` and
+`.../memory/allocation_time` of every service and job, so each at its own
+size, summed by the minute; their last minutes not yet visible) at the
+request-based $0.000024 and $0.0000025, and each build of Cloud Build's
+history (the global one and the region's, each named) by its minutes,
+rounded up, at its machine's build-minute price ($0.006 the default,
+$0.016 `E2_HIGHCPU_8`, $0.064 `E2_HIGHCPU_32`), a running build until now,
+spread over the hours it ran in. Each charge counts once: the billed
+dollars all count, and of the usage measured in a window only what its
+billed usage in the same unit does not reach is added, at the estimate's
+price (Cloud Run's vCPU as `seconds`, its memory as `byte-seconds`, Cloud
+Build's `seconds`). Google exports usage late and in no order, so a window
+it holds nothing or part of has the rest estimated, whatever later window
+it holds already. That the export names these units is unverified: usage
+it bills in another unit matches nothing, and is estimated besides.
+Free tiers are not deducted and the estimate
 is rounded up to the cent: it errs high. Storage, Artifact Registry,
 Secret Manager, Scheduler and logging, cents at most, are not estimated
 (the billing data counts them once it has them). A failed read of the

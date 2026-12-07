@@ -31,29 +31,33 @@ gcp_spend_limit_check() {
 # since milestone 46). Nonzero, saying why on stderr, when the spend cannot
 # be measured at all.
 #
-# Each charge counted once: Cloud Run and Cloud Build since GCP_SPEND_SINCE,
-# which the estimate covers, are compared hour by hour (the hour a charge's
-# usage starts in, `<service> <hour>`), and each hour counts the larger of
-# what the billing data holds of it and what the estimate makes of it, never
-# both. Google exports usage late and in no order, so an hour the billing
-# data holds nothing of, or less than the estimate, is the estimate's,
-# whatever later hour it already holds. The estimate errs high (the free
-# tiers not deducted, request-based prices, a build's minutes rounded up),
-# so the total is never below the estimate of all that usage. Everything
-# else of the billing data (other services, and what came before
-# GCP_SPEND_SINCE) counts as billed.
+# Each charge counted once: Cloud Run's and Cloud Build's usage since
+# GCP_SPEND_SINCE, which the estimate covers, is matched to the billing
+# data by its billing window (the clock hour Google's export reports it in,
+# long usage spread over the hours it ran in) and its usage unit
+# (`<service>:<unit>`: Cloud Run's vCPU `seconds` and memory
+# `byte-seconds`, Cloud Build's `seconds`). The billed dollars all count;
+# of what was measured in a window, only the part its billed usage does
+# not reach (in that unit) is added, at its estimate's dollars per unit.
+# Google exports usage late and in no order, so a window it holds nothing
+# of, or part of, has that part estimated, whatever later window it holds
+# already. Usage it bills in another unit matches nothing and is estimated
+# besides: the estimate errs high (the free tiers not deducted,
+# request-based prices, a build's minutes rounded up, the whole rounded up
+# to the cent). Everything else of the billing data (other services, other
+# units, and what came before GCP_SPEND_SINCE) counts as billed.
 gcp_spend() {
   local billing source=billing usage
-  billing="$(gcp_spend_billing)" || billing="" source=estimate
+  billing="$(gcp_spend_billing)" || { [[ $? == 1 ]] || return 1; billing="" source=estimate; }
   usage="$(gcp_spend_run "$GCP_SPEND_FROM")" && usage+=$'\n'"$(gcp_spend_builds "$GCP_SPEND_FROM")" || return 1
   printf '%s\n%s\n' "$billing" "$usage" | awk -v s="$source" '
-    NF != 4 {next}
+    NF != 5 {next}
     {k = $2 " " $3}
-    $1 == "billed" {b[k] += $4; next}
-    {e[k] += $4}
+    $1 == "billed" {bd[k] += $5; bu[k] += $4; next}
+    {ed[k] += $5; eu[k] += $4}
     END {
-      for (k in e) if (e[k] > b[k] + 0) {est += e[k]; delete b[k]}
-      for (k in b) billed += b[k]
+      for (k in bd) billed += bd[k]
+      for (k in ed) if (eu[k] > bu[k] + 0) est += ed[k] * (eu[k] - bu[k]) / eu[k]
       # the estimate rounded up to the cent: it errs high, never low
       c = est * 100 - 1e-6; est = (c <= 0 ? 0 : (c == int(c) ? c : int(c) + 1)) / 100
       if (s == "billing" && est > 0) s = "billing+estimate"
@@ -91,58 +95,67 @@ gcp_billing_table() {
   done | head -n 1 | grep .
 }
 
-# What the billing data holds of the project (stdout): `billed <service>
-# <hour> <dollars>` lines, the cost with its credits, <service> `run` or
-# `build` with the hour (seconds since the epoch) its usage starts in, for
-# Cloud Run's and Cloud Build's since GCP_SPEND_SINCE, else `other 0`.
-# Nonzero when it is unreadable (no export, no right to read it, `bq`
-# failing) or not in dollars.
+# What the billing data holds of the project (stdout): `billed <key>
+# <hour> <units> <dollars>` lines, the cost with its credits and the usage
+# in its unit, <key> `run:<unit>` or `build:<unit>` (the export's
+# usage.unit) with the hour (seconds since the epoch) of its billing window
+# for Cloud Run's and Cloud Build's since GCP_SPEND_SINCE, else `other 0`.
+# Exit 1 when it is unreadable (no export, no right to read it, `bq`
+# failing) or not in dollars; exit 2 when it answers in part: `bq query`
+# returns 100 rows unless told otherwise, so each row carries the count of
+# all, and fewer rows than that cannot establish what was billed.
 gcp_spend_billing() {
   local table csv
   table="$(gcp_billing_table)" && [[ "$table" =~ ^[a-z][a-z0-9-]*\.[A-Za-z0-9_]+\.[A-Za-z0-9_]+$ ]] || return 1
-  csv="$(bq query --project_id="$GCP_PROJECT" --nouse_legacy_sql --format=csv --quiet "SELECT currency, service, hour,
-      ROUND(SUM(cost), 6) AS billed
+  csv="$(bq query --project_id="$GCP_PROJECT" --nouse_legacy_sql --format=csv --quiet --max_rows=1000000 "SELECT currency, k, usage_hour,
+      ROUND(SUM(units), 6) AS units, ROUND(SUM(cost), 6) AS billed, COUNT(*) OVER () AS row_count
     FROM (SELECT currency,
-        IF(covered, IF(service.description = 'Cloud Run', 'run', 'build'), 'other') AS service,
-        IF(covered, UNIX_SECONDS(TIMESTAMP_TRUNC(usage_start_time, HOUR)), 0) AS hour,
+        IF(covered, CONCAT(IF(service.description = 'Cloud Run', 'run', 'build'), ':',
+          IFNULL(REPLACE(usage.unit, ' ', '-'), 'none')), 'other') AS k,
+        IF(covered, UNIX_SECONDS(TIMESTAMP_TRUNC(usage_start_time, HOUR)), 0) AS usage_hour,
+        IF(covered, IFNULL(usage.amount, 0), 0) AS units,
         cost + IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0) AS cost
       FROM (SELECT *, service.description IN ('Cloud Run', 'Cloud Build')
           AND usage_start_time >= TIMESTAMP('$GCP_SPEND_SINCE') AS covered
         FROM \`$table\` WHERE project.id = '$GCP_PROJECT'))
-    GROUP BY currency, service, hour")" || return 1
+    GROUP BY currency, k, usage_hour")" || return 1
   tail -n +2 <<<"$csv" | awk -F, '
+    function num(v) {return v ~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/}
     NF == 0 {next}
-    NF != 4 || $1 != "USD" || $2 !~ /^(run|build|other)$/ || $3 !~ /^[0-9]+$/ ||
-      $4 !~ /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$/ {bad = 1; exit}
-    {print "billed", $2, $3, $4}
-    END {exit bad}'
+    NF != 6 || $1 != "USD" || $2 !~ /^(other|(run|build):[A-Za-z0-9._-]+)$/ || $3 !~ /^[0-9]+$/ ||
+      !num($4) || !num($5) || $6 !~ /^[0-9]+$/ {bad = 1; exit}
+    {print "billed", $2, $3, $4, $5; n++; all = $6}
+    END {exit bad ? bad : (n != all + 0 ? 2 : 0)}'
 }
 
-# The estimate of Cloud Run since <from> (stdout, `estimated run <hour>
-# <dollars>` lines): the vCPU-seconds and GiB-seconds Cloud Monitoring
-# holds of every service and job of the project (whatever their sizes;
-# its last minutes not yet visible), by the hour each of its hourly sums
-# starts in, at GCP_PRICE_VCPU_SECOND and GCP_PRICE_GIB_SECOND. Nonzero
-# when Monitoring cannot be read, or answers in part (executionErrors,
-# unreachable, a next page).
+# The estimate of Cloud Run since <from> (stdout, `estimated run:seconds
+# <hour> <vCPU-seconds> <dollars>` and `estimated run:byte-seconds <hour>
+# <byte-seconds> <dollars>` lines): the vCPU-seconds and GiB-seconds Cloud
+# Monitoring holds of every service and job of the project (whatever their
+# sizes; its last minutes not yet visible), summed by the minute up to the
+# last whole one (the windows end at the interval's end, so each lies in
+# one clock hour), by the hour each minute lies in, at
+# GCP_PRICE_VCPU_SECOND and GCP_PRICE_GIB_SECOND. Nonzero when Monitoring
+# cannot be read, or answers in part (executionErrors, unreachable, a next
+# page).
 gcp_spend_run() { # from-epoch
-  local now metric price body points
-  now="$(date -u +%s)"
-  for metric in "cpu $GCP_PRICE_VCPU_SECOND" "memory $GCP_PRICE_GIB_SECOND"; do
-    read -r metric price <<<"$metric"
+  local end metric price unit per body points
+  end="$(date -u +%s)" && end=$((end - end % 60))
+  for metric in "cpu $GCP_PRICE_VCPU_SECOND seconds 1" "memory $GCP_PRICE_GIB_SECOND byte-seconds 1073741824"; do
+    read -r metric price unit per <<<"$metric"
     body="$(printf 'header = "Authorization: Bearer %s"\n' "$GOOGLE_OAUTH_ACCESS_TOKEN" |
       curl -fsS --max-time 30 -K - -G \
         --data-urlencode "filter=metric.type=\"run.googleapis.com/container/$metric/allocation_time\" AND resource.type=one_of(\"cloud_run_revision\",\"cloud_run_job\")" \
         --data-urlencode "interval.startTime=$(date -u -d "@$1" +%FT%TZ)" \
-        --data-urlencode "interval.endTime=$(date -u -d "@$now" +%FT%TZ)" \
-        --data-urlencode aggregation.alignmentPeriod=3600s \
+        --data-urlencode "interval.endTime=$(date -u -d "@$end" +%FT%TZ)" \
+        --data-urlencode aggregation.alignmentPeriod=60s \
         --data-urlencode aggregation.perSeriesAligner=ALIGN_SUM --data-urlencode aggregation.crossSeriesReducer=REDUCE_SUM \
         "https://monitoring.googleapis.com/v3/projects/$GCP_PROJECT/timeSeries")" || return 1
     points="$(jq -r 'if (.executionErrors // [] | length) > 0 or (.unreachable // [] | length) > 0 or (.nextPageToken // "") != ""
       then error("a partial answer of Cloud Monitoring") else .timeSeries[]?.points[]? end
-      | ((.interval.startTime // .interval.endTime) | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) as $t
+      | ((.interval.endTime | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) - 1) as $t
       | "\($t - $t % 3600) \(.value.doubleValue // (.value.int64Value | tonumber))"' <<<"$body")" || return 1
-    awk -v p="$price" 'NF == 2 {printf "estimated run %d %.9f\n", $1, $2 * p}' <<<"$points"
+    awk -v p="$price" -v u="$unit" -v per="$per" 'NF == 2 {printf "estimated run:%s %d %.6f %.9f\n", u, $1, $2 * per, $2 * p}' <<<"$points"
   done
 }
 
@@ -152,12 +165,13 @@ gcp_builds_since() { # time region
   gcloud builds list --project="$GCP_PROJECT" --region="$2" --limit=10000 --filter="createTime>=\"$1\"" --format=json
 }
 
-# The estimate of Cloud Build since <from> (stdout, `estimated build <hour>
-# <dollars>` lines): of each build of the project's history, global and in
-# GCP_REGION, the minutes it ran after <from> (until now while it runs),
-# rounded up, at its machine type's build-minute (the default machine,
-# e2-standard-2, $0.006), by the hour it started in. Nonzero when either
-# history cannot be read.
+# The estimate of Cloud Build since <from> (stdout, `estimated
+# build:seconds <hour> <seconds> <dollars>` lines): of each build of the
+# project's history, global and in GCP_REGION, the minutes it ran after
+# <from> (until now while it runs), rounded up, at its machine type's
+# build-minute (the default machine, e2-standard-2, $0.006), spread over
+# the clock hours it ran in by its seconds in each, as Google's export
+# reports long usage. Nonzero when either history cannot be read.
 gcp_spend_builds() { # from-epoch
   local since global regional
   # a build lasts at most its timeout, an hour: one created before <from> may run past it
@@ -169,7 +183,10 @@ gcp_spend_builds() { # from-epoch
     inputs[] | select(.startTime) # queued, never started
     | ([(.startTime | t), $from] | max) as $a | (if .finishTime then .finishTime | t else $now end) as $b
     | select($b > $a)
-    | "estimated build \($a - $a % 3600) \((($b - $a + 59) / 60 | floor) * (.options.machineType // "" | price))"'
+    | ((($b - $a + 59) / 60 | floor) * (.options.machineType // "" | price)) as $d
+    | range($a - $a % 3600; $b; 3600) as $h
+    | (([$h + 3600, $b] | min) - ([$h, $a] | max)) as $s
+    | "estimated build:seconds \($h) \($s) \($d * $s / ($b - $a))"'
 }
 
 # Measures the spend and says it on stderr as <who>, setting GCP_SPEND,

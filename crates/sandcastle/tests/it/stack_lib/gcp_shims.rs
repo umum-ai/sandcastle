@@ -101,14 +101,17 @@ esac
 
 /// `bq ls` (the project's datasets, a dataset's tables) and `bq query`
 /// answer `answers/bq-datasets`, `answers/bq-tables-<dataset>` and
-/// `answers/bq-query` (`--format=csv`: a header, then the rows), failing
-/// where there is none, as with no billing export or no right to read it.
+/// `answers/bq-query` (`--format=csv`: a header, then the rows, at most
+/// `--max_rows`, 100 when it is not given, as `bq` does), failing where
+/// there is none, as with no billing export or no right to read it.
 const BQ: &str = r#"
 echo "$*" >>"$D/bq.log"
 case "$1" in
   ls) last="${*: -1}"; f=bq-datasets; [[ "$last" != *:* ]] || f="bq-tables-${last#*:}"
       cat "$D/answers/$f" 2>/dev/null || exit 1 ;;
-  query) cat "$D/answers/bq-query" 2>/dev/null || exit 1 ;;
+  query) [[ -f "$D/answers/bq-query" ]] || exit 1
+    max=100; for a; do [[ "$a" != --max_rows=* ]] || max="${a#--max_rows=}"; done
+    head -n "$((max + 1))" "$D/answers/bq-query" ;;
   *) exit 2 ;;
 esac
 "#;
