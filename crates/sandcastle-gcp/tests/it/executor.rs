@@ -41,6 +41,10 @@ impl RepoTokens for Minter {
         anyhow::ensure!(!self.fails, "GitHub answered 503");
         Ok(format!("ghs_{}", repos.join("+")))
     }
+
+    async fn installation(&self, _repo: &str) -> anyhow::Result<u64> {
+        Ok(1)
+    }
 }
 
 struct World {

@@ -83,6 +83,19 @@ services:
 limits: {ttl: 1h, stagings: 2}
 ";
 
+/// The branch of the control repository whose config ([`two_installations`])
+/// a walk makes the default to pend it.
+pub const TWO_INSTALLATIONS: &str = "two-installations";
+
+/// [`CONFIG`] reading `demo-second/hello` too, the repository of the App's
+/// second installation: valid, but spanning two installations.
+pub fn two_installations() -> String {
+    CONFIG.replace(
+        "repos: [demo/infra-gcp, demo/hello]",
+        "repos: [demo/infra-gcp, demo/hello, demo-second/hello]",
+    )
+}
+
 pub struct Stand {
     pub dir: tempfile::TempDir,
     pub google: Arc<Google>,
@@ -185,6 +198,9 @@ async fn github(
     let control = dir.join("control/demo/control/main");
     std::fs::create_dir_all(&control).unwrap();
     std::fs::write(control.join("sandcastle.yaml"), CONFIG).unwrap();
+    let two = dir.join("control/demo/control").join(TWO_INSTALLATIONS);
+    std::fs::create_dir_all(&two).unwrap();
+    std::fs::write(two.join("sandcastle.yaml"), two_installations()).unwrap();
     let repos = Repos::load(&Path::new(ROOT).join("demo/repos")).unwrap();
     let repos = repos
         .with(Repos::load(&dir.join("control")).unwrap())
@@ -389,9 +405,13 @@ impl Stand {
         serde_json::from_slice(&body).unwrap()
     }
 
-    /// `POST path` of the fake GitHub's `/_stand` routes, as JSON.
-    pub async fn on_fake(&self, path: &str) -> Value {
-        let request = axum::http::Request::post(path).body(Body::empty()).unwrap();
+    /// `POST path` of the fake GitHub's `/_stand` routes with the form
+    /// `form`, as JSON.
+    pub async fn on_fake(&self, path: &str, form: &str) -> Value {
+        let request = axum::http::Request::post(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form.to_owned()))
+            .unwrap();
         let answer = self.fake.clone().oneshot(request).await.unwrap();
         assert_eq!(answer.status(), StatusCode::OK, "{path}");
         let body = answer.into_body().collect().await.unwrap().to_bytes();

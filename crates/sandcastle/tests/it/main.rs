@@ -13,6 +13,7 @@ mod demo_modules;
 mod gcp;
 mod gcp_builds;
 mod gcp_grace;
+mod gcp_installations;
 mod gcp_launch;
 mod gcp_module;
 mod gcp_recovery;

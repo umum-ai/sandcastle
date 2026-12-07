@@ -210,8 +210,10 @@ pub fn read(path: &Path) -> anyhow::Result<Settings> {
 /// `settings` on the `gcp` adapter in `world`, as a new process whose
 /// record is written.
 ///
-/// Its Ops launch the remover where a pass finds a removal owed; the
-/// caller keeps the process alive ([`Process::keep`]).
+/// Its Ops launch the remover where a pass finds a removal owed, and ask
+/// GitHub as the App for the installations of a config's repositories
+/// before `approve-config` approves it; the caller keeps the process alive
+/// ([`Process::keep`]).
 ///
 /// # Errors
 ///
@@ -240,7 +242,7 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
     );
     let settings = ops.settings.clone();
     Ok(Started {
-        ops: ops.with_hooks(http.clone()).with_remover(executor),
+        ops: (ops.with_hooks(http.clone()).with_remover(executor)).with_installations(http.clone()),
         settings,
         http,
         secrets,

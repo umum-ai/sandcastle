@@ -179,7 +179,7 @@ gcp_github_args() { # serve-url state-bucket
     --state-bucket "$2"
 }
 
-# The stand's config (stdout), the control repository's only branch, main:
+# The stand's config (stdout), the control repository's branch main:
 # the service hello of demo/hello built, deployed by Google Cloud's example
 # stack (demo/infra-gcp's stack/) as the runtime identity, with the stand's
 # accounts and limits.
@@ -200,6 +200,14 @@ services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
 limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $STAGINGS}
 YAML
+}
+
+# The same config reading demo-second/hello too, the repository of the fake
+# App's second installation (stdout): the control repository's branch
+# two-installations, which approve-config refuses (its repositories span two
+# installations) once a walk made it the default branch.
+gcp_control_two_installations() { # runtime-account
+  gcp_control "$1" | sed 's|^repos: \[demo/infra-gcp, demo/hello\]$|repos: [demo/infra-gcp, demo/hello, demo-second/hello]|'
 }
 
 # Of `<name>\t<owner>` lines of one kind of GCP_KINDS (gcp_list: gcloud's

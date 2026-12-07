@@ -13,7 +13,7 @@ use crate::{
     faults::Faults,
     providers::{
         Builder, Documents, Executor, GitHub, HookDeliveries, Images, IssueComments, NoDocuments,
-        Registry, Remover, StateBackend,
+        Registry, Remover, RepoTokens, StateBackend,
     },
     store::Store,
 };
@@ -116,6 +116,10 @@ pub struct Ops {
     /// Launches the removal a pass finds owed ([`Ops::with_remover`]);
     /// none: the pass removes it itself.
     pub remover: Option<Arc<dyn Remover>>,
+    /// The GitHub App, asked for the installation of each repository of a
+    /// config before it is approved ([`Ops::with_installations`]); none:
+    /// not asked.
+    pub installations: Option<Arc<dyn RepoTokens>>,
 }
 
 /// The variable of `serve`'s environment that names the approvers: GitHub
@@ -184,6 +188,7 @@ impl Ops {
             comments: None,
             hooks: None,
             remover: None,
+            installations: None,
         }
     }
 
@@ -221,6 +226,16 @@ impl Ops {
     pub fn with_remover(self, remover: Arc<dyn Remover>) -> Self {
         Self {
             remover: Some(remover),
+            ..self
+        }
+    }
+
+    /// The same, `approve-config` refusing a config whose repositories span
+    /// more than one installation of the GitHub App, as `app` finds them.
+    #[must_use]
+    pub fn with_installations(self, app: Arc<dyn RepoTokens>) -> Self {
+        Self {
+            installations: Some(app),
             ..self
         }
     }

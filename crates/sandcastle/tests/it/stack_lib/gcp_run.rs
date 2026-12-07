@@ -232,6 +232,28 @@ fn the_stands_ttl_is_20_minutes_unless_set() {
     assert_eq!(ttl("export SANDCASTLE_TTL=2m;"), r#"ttl: "2m""#);
 }
 
+/// The control repository's branch two-installations is its config reading
+/// demo-second/hello too, and nothing else changed.
+#[test]
+fn the_two_installations_config_reads_the_second_installations_repository_too() {
+    let shims = Shims::new("ya29.t");
+    let config = |function: &str| {
+        let script =
+            format!("source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; {function} r");
+        let (code, out, err) = shims.run(A, Some("fixmate-r0"), &script);
+        assert_eq!(code, 0, "{err}");
+        out
+    };
+    let main = config("gcp_control");
+    let repos = "repos: [demo/infra-gcp, demo/hello]";
+    let two = main.replace(
+        repos,
+        "repos: [demo/infra-gcp, demo/hello, demo-second/hello]",
+    );
+    assert_ne!(two, main);
+    assert_eq!(config("gcp_control_two_installations"), two);
+}
+
 /// gcp-down prints what the key still owns by kind, the Scheduler's and
 /// the Cloud Run jobs among them, and the spend after its teardown.
 #[test]

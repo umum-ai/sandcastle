@@ -33,7 +33,7 @@ async fn refused_then_ready(refusal: Refusal) -> (Value, String) {
 
     match refusal {
         Refusal::Revoked => {
-            let armed = stand.on_fake("/_stand/tokens/revoke-next").await;
+            let armed = stand.on_fake("/_stand/tokens/revoke-next", "").await;
             assert_eq!(armed, json!({"revoke_next": true}));
         }
         Refusal::Forbidden => stand.fetch_forbidden.store(true, SEQ_CST),

@@ -8,6 +8,7 @@ use crate::{
     control::{self, Current},
     events::{self, Event, What},
     faults::fault,
+    providers::RepoTokens,
     staging::{
         Approved, BuildRef, HeldLock, JOURNALS, Status, Unlock, Unlocked, rfc3339, valid_name,
     },
@@ -93,14 +94,18 @@ impl Ops {
     /// problem named) for the pending config when it has problems,
     /// `stale_config` for an id once pending and no longer, `already_current`
     /// for the current config's id, and
-    /// `unknown_config` for any other id ([`control::approve`]). It answers
+    /// `unknown_config` for any other id ([`control::approve`]); with the
+    /// GitHub App ([`Ops::with_installations`]), `config_problems` too for a
+    /// pending config without problems whose repositories span more than one
+    /// of its installations, asked of GitHub now (`github` when it cannot
+    /// be). It answers
     /// the config it made current, which applies from the next call, and
     /// wakes a background loop waiting out its interval.
     ///
     /// # Errors
     ///
-    /// With `not_approver`, `config_problems`, `stale_config`, `already_current` or `unknown_config` as
-    /// above, or when the Store fails.
+    /// With `not_approver`, `config_problems`, `stale_config`, `already_current`, `unknown_config` or
+    /// `github` as above, or when the Store fails.
     pub async fn approve_config(&self, actor: &str, id: &str) -> Result<CurrentConfig, OpError> {
         if !self.approver(actor) {
             return Err(err(
@@ -108,12 +113,51 @@ impl Ops {
                 format!("{actor} is not an approver of this instance"),
             ));
         }
+        if let Some(app) = &self.installations
+            && let Some(content) = control::approvable(&*self.store, id)?
+        {
+            let config = Config::from_yaml(&content).map_err(|e| err("internal", e.to_string()))?;
+            self.one_installation(&**app, id, &config.repos).await?;
+        }
         let current = control::approve(&*self.store, &self.faults, id).await?;
         self.approved.notify_waiters();
         Ok(CurrentConfig {
             id: current.id,
             commit: current.commit,
         })
+    }
+
+    /// Refuses `config_problems` when `repos`, of the config `id`, span more
+    /// than one installation of the GitHub App `app`, each named with its
+    /// repositories: an execution's token is minted on one.
+    async fn one_installation(
+        &self,
+        app: &dyn RepoTokens,
+        id: &str,
+        repos: &[String],
+    ) -> Result<(), OpError> {
+        let mut found = std::collections::BTreeMap::<u64, Vec<&str>>::new();
+        for repo in repos {
+            let what = format!("the GitHub App's installation on {repo}");
+            let installation = self.bounded(&what, app.installation(repo)).await;
+            let installation = installation.map_err(|e| err("github", format!("{e:#}")))?;
+            found.entry(installation).or_default().push(repo);
+        }
+        if found.len() < 2 {
+            return Ok(());
+        }
+        let each = found.iter().map(|(installation, repos)| {
+            format!("installation {installation} holds {}", repos.join(", "))
+        });
+        Err(err(
+            "config_problems",
+            format!(
+                "the config {id} has problems, and is not approved: its repositories span {} \
+                 installations of the GitHub App, and an execution's token reads one: {}",
+                found.len(),
+                each.collect::<Vec<_>>().join("; ")
+            ),
+        ))
     }
 
     /// Approves the pending manifest `id` as `actor` (PRD §11.1): refused

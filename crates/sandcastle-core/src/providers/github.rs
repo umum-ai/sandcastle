@@ -107,6 +107,10 @@ pub trait RepoTokens: Send + Sync {
     /// A token that reads the contents of `repos` (`owner/name`) and nothing
     /// else.
     async fn read_token(&self, repos: &[String]) -> Result<String>;
+    /// The id of the GitHub App's installation on `repo` (`owner/name`),
+    /// as the App asks GitHub. A token reads the repositories of one
+    /// installation only.
+    async fn installation(&self, repo: &str) -> Result<u64>;
 }
 
 /// A comment of an issue, as GitHub lists it.

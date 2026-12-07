@@ -111,7 +111,7 @@ converge identity (the stand's grant, outside the module) and waits until
 it can act as it; and prints `gcp.env`. Everything it makes carries the
 label `sandcastle-stand=<key>` (a service account: its description).
 
-The control repository's one config (`main`, `gcp_control`) stages one
+The control repository's config (`main`, `gcp_control`) stages one
 built service, `hello` of `demo/hello`, with Google Cloud's example stack,
 `stack/` of `demo/infra-gcp`: a Cloud Run service
 `<prefix>-<staging>-hello` running the built image by digest as the runtime
@@ -121,6 +121,13 @@ probe on the commit SHA. The config's `env` gives the stack the instance
 identity and the labels `{"sandcastle-stand" = "<key>"}`; the service
 carries them beside `sandcastle=<staging>` and
 `sandcastle-instance=<prefix>`.
+Its branch `two-installations` holds the same config reading
+`demo-second/hello` too, the repository of the fake App's second
+installation (a variant of `demo/hello`, `demo/repos/demo-second/hello/.variant`):
+a walk makes it the default branch (`POST
+/_stand/repos/demo/control/default-branch`, `branch=two-installations`),
+runs the reconcile job, sees it pending without problems and
+`approve-config` refuse it `config_problems`, and moves `main` back.
 
 The instance's image is kept on the host, an OCI layout under
 `~/.local/state/sandcastle/gcp-images/<tag>` (`crane pull`, its tag the hash

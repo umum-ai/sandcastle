@@ -85,7 +85,7 @@ impl Installations {
 
     /// `repo`'s installation id, looked up once with the JWT (`GET
     /// /repos/{owner}/{repo}/installation`).
-    async fn installation(
+    pub(crate) async fn installation(
         &self,
         client: &reqwest::Client,
         base: &str,

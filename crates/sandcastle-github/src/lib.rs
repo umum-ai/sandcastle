@@ -225,6 +225,14 @@ impl RepoTokens for HttpGitHub {
         let installations = installations.context("no GitHub App key (github-app-key)")?;
         installations.scoped(&self.client, &self.base, repos).await
     }
+
+    async fn installation(&self, repo: &str) -> anyhow::Result<u64> {
+        let installations = self.installations.as_ref();
+        let installations = installations.context("no GitHub App key (github-app-key)")?;
+        installations
+            .installation(&self.client, &self.base, repo)
+            .await
+    }
 }
 
 /// Unpacks a GitHub tarball into `dest`, without its top directory

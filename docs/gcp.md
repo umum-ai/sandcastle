@@ -123,10 +123,15 @@ config the seq was admitted under, and nothing else
 ([the App](app.md#the-apps-credentials)), and gives it in the execution's
 environment: `SANDCASTLE_GITHUB_TOKEN`, with `SANDCASTLE_GITHUB_REPOS` (the
 repositories, space separated). A failed mint is a failed `start`: the seq
-ends `failed` at `start`. A destroy reads nothing on GitHub and mints
-nothing, nor does the replay of the pending bundle a dead execution of the
-seq left (it runs from that bundle): its launch gives no environment. An
-execution that would hand over to a newer seq whose
+ends `failed` at `start`. The token is minted on one installation of
+the App, so the config's repositories must share one: `approve-config`
+on `gcp` asks GitHub as the App for each one's installation and refuses
+`config_problems` a config whose repositories span two
+([trust](trust.md#config-approval)); the mint refuses them still (no
+one installation holds them all), a failed `start`. A destroy reads
+nothing on GitHub and mints nothing, nor does the replay of the pending
+bundle a dead execution of the seq left (it runs from that bundle): its
+launch gives no environment. An execution that would hand over to a newer seq whose
 repositories its token does not cover ends there, its lease released, the
 seq converging: the next pass starts an execution with a token of its own.
 

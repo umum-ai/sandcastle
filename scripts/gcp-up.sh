@@ -129,7 +129,9 @@ rm -rf "$SRC" && mkdir -p "$SRC" &&
   git ls-files -z -co --exclude-standard -- Cargo.toml Cargo.lock crates xtask skills demo/repos bootstrap/gcp/Dockerfile bootstrap/gcp/cloudbuild.yaml |
   tar -cf - --null -T - | tar -xf - -C "$SRC" || die "could not stage the image's sources"
 main="$SRC/.stand/control/$CONTROL_REPO/main"
-mkdir -p "$main" && gcp_control "$runtime" >"$main/$CONTROL_PATH" || die "could not write the control repository"
+two="$SRC/.stand/control/$CONTROL_REPO/two-installations"
+mkdir -p "$main" "$two" && gcp_control "$runtime" >"$main/$CONTROL_PATH" &&
+  gcp_control_two_installations "$runtime" >"$two/$CONTROL_PATH" || die "could not write the control repository"
 tag="$(gcp_tag "$SRC")" || die "could not hash $SRC"
 digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
 kept="$GCP_IMAGES/$tag"
