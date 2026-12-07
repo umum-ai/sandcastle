@@ -1,0 +1,321 @@
+//! The admission of a create or a destroy into the staging's journal, with the
+//! refs it pins.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use crate::{
+    config::Config,
+    events::{self, Event, What},
+    faults::fault,
+    receipts::Answer,
+    staging::{Journal, Op, Pinned, ResultBlock, StackPin, Status, rfc3339, valid_name},
+};
+
+use super::{
+    OpError, Ops, admitted,
+    errors::err,
+    journal::{fresh_journal, millis, put, secs},
+    read,
+    refs::pr_number,
+    supersede, unclaimed,
+};
+
+impl Ops {
+    /// Resolves every ref to a SHA once and records the staging at its next
+    /// seq, admitted by receipt `id`: seq 1, the next seq of a destroyed one,
+    /// or an update of a live one (latest wins), whose TTL starts again. A
+    /// new or destroyed name takes a slot of `limits.stagings`. Returns the
+    /// seq and the block written; a receipt the journal already names
+    /// (admitted by another process meanwhile) keeps its seq, with no block. A staging that needs attention is
+    /// updated only by an approver ([`Ops::clears`]). A new incarnation is
+    /// bound to `basis` (a comment's issue); an update keeps the basis the
+    /// staging has, and a command by comment from another basis than the
+    /// one it is bound to is refused ([`Ops::binds`]). A refusal writes
+    /// nothing.
+    pub(super) async fn admit_up(
+        &self,
+        id: &str,
+        actor: &str,
+        name: &str,
+        overrides: &BTreeMap<String, String>,
+        basis: Option<&str>,
+        pull: bool,
+    ) -> Result<(u64, Option<ResultBlock>), OpError> {
+        if !valid_name(name) {
+            return Err(err(
+                "invalid_name",
+                format!("{name:?} is not [a-z][a-z0-9-]*, 2-29 characters"),
+            ));
+        }
+        // before any ref is resolved, so that a non-approver hears that an
+        // approver must act even while GitHub fails; checked again below,
+        // at the conditional write
+        if let Some((_, prior)) = read(&*self.store, name)?
+            && admitted(&prior, id).is_none()
+        {
+            Self::binds(&prior, basis)?;
+            self.clears(&prior, actor)?;
+        }
+        let (approved, config) = self.approved_or_refused()?;
+        if let Some(svc) = overrides
+            .keys()
+            .find(|svc| !config.services.contains_key(*svc))
+        {
+            return Err(err(
+                "unknown_service",
+                format!("no service {svc} in the config"),
+            ));
+        }
+        let started = self.clock.now();
+        let (composition, stack) = self.pin_all(&config, overrides, basis, pull).await?;
+
+        let created = self.clock.now();
+        let expires = created + config.limits.ttl;
+        let block = loop {
+            let prior = read(&*self.store, name)?;
+            if let Some(seq) = prior.as_ref().and_then(|(_, p)| admitted(p, id)) {
+                return Ok((seq, None));
+            }
+            if let Some((_, prior)) = &prior {
+                Self::binds(prior, basis)?;
+                self.clears(prior, actor)?;
+            }
+            let generation = prior.as_ref().map_or(0, |(g, _)| *g);
+            let ended = prior.as_ref().map(|(_, p)| p.result.clone());
+            let mut journal = fresh_journal(name, basis, &composition, &stack, expires, &approved);
+            self.carry(&mut journal, prior, name, id).await?;
+            // the prior seq's own block, not the one built here for this seq
+            if let Some(ended) = &ended {
+                journal.keep(ended);
+            }
+            let unclaimed = unclaimed(&journal);
+            journal.next(Op::Up, approved.clone());
+            if basis.is_some() {
+                journal.commented.insert(journal.result.seq);
+            }
+            if journal.created == 0 {
+                // a new incarnation: nothing an earlier one made is its own
+                journal.created = journal.result.seq;
+            }
+            journal.receipts.insert(journal.result.seq, id.into());
+            let resolve = secs(
+                created
+                    .checked_sub(started)
+                    .expect("overflow when subtracting durations"),
+            );
+            journal.result.phases.insert("resolve".into(), resolve);
+            if put(&*self.store, name, &journal, generation)? {
+                if let Some(old) = unclaimed {
+                    supersede(&*self.store, &*self.clock, name, old, old + 1)?;
+                }
+                break journal.result;
+            }
+        };
+        let seq = block.seq;
+        self.log_resolve(name, seq, started, created)?;
+        Ok((seq, Some(block)))
+    }
+
+    /// What the journal of the next seq of `name`, admitted by receipt `id`,
+    /// keeps of the `prior` one: an update all of a live staging's state; a
+    /// create (of a new or destroyed name) takes a slot of
+    /// `limits.stagings` and keeps the records of the earlier seqs only.
+    async fn carry(
+        &self,
+        journal: &mut Journal,
+        prior: Option<(u64, Journal)>,
+        name: &str,
+        id: &str,
+    ) -> Result<(), OpError> {
+        match prior {
+            Some((_, prior)) if prior.result.status != Status::Destroyed => {
+                // An update: what is deployed stays until this seq replaces it.
+                journal.result.seq = prior.result.seq;
+                journal.result.status = prior.result.status;
+                journal.result.urls = prior.result.urls;
+                journal.result.basis = prior.result.basis;
+                journal.bundles = prior.bundles;
+                journal.good = prior.good;
+                journal.lease = prior.lease;
+                journal.pending = prior.pending;
+                journal.locker = prior.locker;
+                journal.superseded = prior.superseded;
+                journal.receipts = prior.receipts;
+                (journal.commented, journal.kept) = (prior.commented, prior.kept);
+                journal.answered = prior.answered;
+                (journal.created, journal.ready) = (prior.created, prior.ready);
+            }
+            prior => {
+                let seq = prior.as_ref().map_or(0, |(_, p)| p.result.seq) + 1;
+                self.reserve(name, seq, id)?;
+                fault!(self.faults, "after-reservation");
+                if let Some((_, prior)) = prior {
+                    journal.result.seq = prior.result.seq;
+                    journal.lease = prior.lease;
+                    journal.pending = prior.pending;
+                    journal.locker = prior.locker;
+                    journal.superseded = prior.superseded;
+                    journal.receipts = prior.receipts;
+                    (journal.commented, journal.kept) = (prior.commented, prior.kept);
+                    journal.answered = prior.answered;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Each service's ref resolved to a SHA, `overrides` first, else the
+    /// branch named as `basis`'s head (a pull request's, with `pull`), else
+    /// its default branch; and the stack at its default branch.
+    async fn pin_all(
+        &self,
+        config: &Config,
+        overrides: &BTreeMap<String, String>,
+        basis: Option<&str>,
+        pull: bool,
+    ) -> Result<(BTreeMap<String, Pinned>, StackPin), OpError> {
+        // a pull request as basis: its head branch, sought in each service's
+        // repository below; an issue (or no basis) has none, and GitHub is
+        // not asked
+        let head = match basis {
+            Some(basis) if pull => self.head_branch(basis).await?,
+            _ => None,
+        };
+        let mut composition = BTreeMap::new();
+        for (svc, service) in &config.services {
+            let (requested, sha) = match overrides.get(svc) {
+                Some(reference) => match pr_number(reference) {
+                    Some(digits) => (reference.clone(), self.pull(&service.repo, digits).await?),
+                    None => (
+                        reference.clone(),
+                        self.resolve(&service.repo, reference).await?,
+                    ),
+                },
+                // a default branch is a branch, even one named like `#3`
+                None => {
+                    if let Some(pinned) = self.same_named(&service.repo, head.as_deref()).await? {
+                        pinned
+                    } else {
+                        let branch = self.default_branch(&service.repo).await?;
+                        let sha = self.resolve(&service.repo, &branch).await?;
+                        (branch, sha)
+                    }
+                }
+            };
+            composition.insert(svc.clone(), Pinned { requested, sha });
+        }
+        let stack = &config.stack;
+        let branch = self.default_branch(&stack.repo).await?;
+        let stack = StackPin {
+            repo: stack.repo.clone(),
+            path: stack.path.clone(),
+            sha: self.resolve(&stack.repo, &branch).await?,
+        };
+        Ok((composition, stack))
+    }
+
+    /// The resolve of `name`'s `seq`, from `started` to `created`, as the
+    /// first events of its log.
+    fn log_resolve(
+        &self,
+        name: &str,
+        seq: u64,
+        started: Duration,
+        created: Duration,
+    ) -> Result<(), OpError> {
+        // The resolve came first: an execution may already have logged this
+        // seq's steps or its supersession.
+        let step = || "resolve".to_owned();
+        events::prepend(
+            &*self.store,
+            name,
+            seq,
+            &[
+                Event {
+                    at: rfc3339(started),
+                    what: What::Started {
+                        step: step(),
+                        job: None,
+                    },
+                },
+                Event {
+                    at: rfc3339(created),
+                    what: What::Ended {
+                        step: step(),
+                        job: None,
+                        duration_ms: millis(
+                            created
+                                .checked_sub(started)
+                                .expect("overflow when subtracting durations"),
+                        ),
+                        links: Vec::new(),
+                    },
+                },
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Admits a `down` at the next seq of a live staging (latest wins: a
+    /// converging seq is superseded by it), by receipt `id`; returns its
+    /// handle and the block it wrote. A receipt the journal already names
+    /// keeps its seq. A destroyed one is answered as it is: nothing is
+    /// written but, for a comment, that end under the comment's id
+    /// ([`Journal::answered`]), which answers the same comment again. A
+    /// staging that needs attention is destroyed only by an approver
+    /// ([`Ops::clears`]). A command by comment from another basis than the
+    /// one the staging is bound to is refused ([`Ops::binds`]).
+    pub(super) fn admit_down(
+        &self,
+        id: &str,
+        actor: &str,
+        name: &str,
+        basis: Option<&str>,
+    ) -> Result<(Answer, Option<ResultBlock>), OpError> {
+        loop {
+            let journal = valid_name(name).then(|| read(&*self.store, name));
+            let Some((generation, mut journal)) = journal.transpose()?.flatten() else {
+                return Err(err("not_found", format!("no staging {name}")));
+            };
+            let handle = |block: &ResultBlock| Answer::Handle {
+                name: name.into(),
+                seq: block.seq,
+                status: block.status,
+            };
+            if let Some(seq) = admitted(&journal, id) {
+                let status = Status::Converging;
+                let name = name.into();
+                return Ok((Answer::Handle { name, seq, status }, None));
+            }
+            if let Some(ended) = journal.answered.get(id) {
+                return Ok((handle(ended), None));
+            }
+            if journal.result.status == Status::Destroyed {
+                if basis.is_none() {
+                    return Ok((handle(&journal.result), None));
+                }
+                journal.answered.insert(id.into(), journal.result.clone());
+                if put(&*self.store, name, &journal, generation)? {
+                    return Ok((handle(&journal.result), None));
+                }
+                continue;
+            }
+            Self::binds(&journal, basis)?;
+            self.clears(&journal, actor)?;
+            let unclaimed = unclaimed(&journal);
+            let (approved, _) = self.approved_or_refused()?;
+            journal.next(Op::Down, approved);
+            let seq = journal.result.seq;
+            journal.receipts.insert(seq, id.into());
+            if basis.is_some() {
+                journal.commented.insert(seq);
+            }
+            if put(&*self.store, name, &journal, generation)? {
+                if let Some(old) = unclaimed {
+                    supersede(&*self.store, &*self.clock, name, old, old + 1)?;
+                }
+                return Ok((handle(&journal.result), Some(journal.result)));
+            }
+        }
+    }
+}

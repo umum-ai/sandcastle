@@ -1,0 +1,290 @@
+//! Create, destroy and the commands under a receipt, settled once and
+//! answered again on a retry.
+
+use std::collections::BTreeMap;
+
+use crate::{
+    receipts::{self, Answer, Command, RECEIPTS, Receipt, State, new_request_id, valid_request_id},
+    staging::{DestroyHandle, Handle, Journal, Op, ResultBlock, Status, rfc3339, valid_name},
+};
+
+use super::{Mark, OpError, Ops, Sender, errors::err, read};
+
+impl Ops {
+    /// Creates or updates the staging `name` (as `admit_up` does) under
+    /// a receipt: the same request id with the same command answers the
+    /// first answer again, whatever happened since.
+    ///
+    /// # Errors
+    ///
+    /// With the refusal the command is answered with, or when the Store fails.
+    pub async fn create(
+        &self,
+        sender: &Sender<'_>,
+        name: &str,
+        overrides: &BTreeMap<String, String>,
+    ) -> Result<Handle, OpError> {
+        let command = Command {
+            op: Op::Up,
+            name: name.into(),
+            overrides: overrides.clone(),
+            basis: sender.basis.map(str::to_owned),
+            pull: false,
+        };
+        match self.command(sender, command, true).await? {
+            (request_id, Answer::Handle { name, seq, .. }, _) => Ok(Handle {
+                name,
+                seq,
+                request_id,
+            }),
+            (_, Answer::Refusal { code, message }, _) => Err(OpError { code, message }),
+        }
+    }
+
+    /// Destroys the staging `name` (as `admit_down` does) under a
+    /// receipt, as `create` does.
+    ///
+    /// # Errors
+    ///
+    /// With the refusal the command is answered with, or when the Store fails.
+    pub async fn destroy(&self, sender: &Sender<'_>, name: &str) -> Result<DestroyHandle, OpError> {
+        let command = Command {
+            op: Op::Down,
+            name: name.into(),
+            overrides: BTreeMap::new(),
+            basis: sender.basis.map(str::to_owned),
+            pull: false,
+        };
+        match self.command(sender, command, true).await? {
+            (request_id, Answer::Handle { name, seq, status }, _) => Ok(DestroyHandle {
+                name,
+                seq,
+                status,
+                request_id,
+            }),
+            (_, Answer::Refusal { code, message }, _) => Err(OpError { code, message }),
+        }
+    }
+
+    /// Records the command's receipt before anything else, then settles it;
+    /// a retry of its request id waits for an admission in progress. Returns
+    /// the request id, the receipt's answer and, when this call admitted a
+    /// seq, the block its admission wrote. A malformed request id or one
+    /// used for another command is refused, and nothing is written. Without
+    /// `launch`, a staging left converging gets no execution here: the
+    /// caller ensures it ([`Ops::ensure`]) once it has done what must come
+    /// first (a reply's body taken while its seq is still converging).
+    pub(crate) async fn command(
+        &self,
+        sender: &Sender<'_>,
+        command: Command,
+        launch: bool,
+    ) -> Result<(String, Answer, Option<ResultBlock>), OpError> {
+        self.config()?;
+        let id = match sender.request_id {
+            Some(id) if !valid_request_id(id) => {
+                return Err(err(
+                    "invalid_request_id",
+                    format!("{id:?} is not [A-Za-z0-9][A-Za-z0-9._-]{{0,127}}"),
+                ));
+            }
+            Some(id) => id.to_owned(),
+            None => new_request_id()?,
+        };
+        let receipt = Receipt {
+            actor: sender.actor.into(),
+            surface: sender.surface.into(),
+            command,
+            issued_at: rfc3339(self.clock.now()),
+            state: State::Received,
+            answer: None,
+            admitter: self.me.clone(),
+        };
+        let store = &*self.store;
+        if !receipts::put(store, &id, &receipt, 0)? {
+            // shortcut: another actor's retry with the same command gets the
+            // answer too (PRD §6.1 leaves it open); refuse it once it is settled.
+            let first = receipts::read(store, &id)?.map(|(_, r)| r.command);
+            if first.as_ref() != Some(&receipt.command) {
+                return Err(err(
+                    "request_id_reused",
+                    format!("request id {id} was used for another command"),
+                ));
+            }
+        }
+        let mark = self.admitting.mark(&id).await;
+        let by = format!("{} request {id}", sender.surface);
+        let (answer, _, first) = self.settle(&id, mark, &by, launch).await?;
+        Ok((id, answer, first))
+    }
+
+    /// The answer of receipt `id`, under its mark: the stored one, or the
+    /// verdict reached now and stored before an execution starts. A receipt
+    /// whose seq the journal names was admitted before its own update
+    /// landed: it is marked admitted at that seq without a resolve.
+    /// Otherwise its command is admitted as the newest of its name; a
+    /// refusal is stored as `rejected`. An internal error stores nothing: the
+    /// receipt stays `received` for the next pass. When another process
+    /// (`sandcastle reconcile` beside `serve`) stored its answer first, that
+    /// answer stands. Another process's receipt is settled only once that
+    /// admitter is dead, after taking it over: while it lives it alone
+    /// decides (`admission_in_progress`). With `launch`, a staging left
+    /// converging gets an execution if no live one holds its lease, launched as `by`; what that
+    /// did is returned beside the answer ([`Ops::ensure`]).
+    async fn settle(
+        &self,
+        id: &str,
+        _mark: Mark<'_>,
+        by: &str,
+        launch: bool,
+    ) -> Result<(Answer, Option<String>, Option<ResultBlock>), OpError> {
+        let store = &*self.store;
+        let (generation, mut receipt) = loop {
+            let (generation, mut receipt) = receipts::read(store, id)?
+                .ok_or_else(|| err("internal", format!("no receipt {id}")))?;
+            if let Some(answer) = receipt.answer {
+                return Ok((answer, None, None));
+            }
+            if receipt.admitter == self.me {
+                break (generation, receipt);
+            }
+            if self.lives(&receipt.admitter).await? {
+                return Err(err(
+                    "admission_in_progress",
+                    format!("{} is admitting request {id}", receipt.admitter),
+                ));
+            }
+            receipt.admitter = self.me.clone();
+            receipts::put(store, id, &receipt, generation)?;
+        };
+        let name = receipt.command.name.clone();
+        let evidence = if valid_name(&name) {
+            read(store, &name)?
+                .and_then(|(_, j)| j.receipts.into_iter().find(|(_, r)| r == id))
+                .map(|(seq, _)| seq)
+        } else {
+            None
+        };
+        let (answer, first) = match evidence {
+            Some(seq) => {
+                let status = Status::Converging;
+                (
+                    Answer::Handle {
+                        name: name.clone(),
+                        seq,
+                        status,
+                    },
+                    None,
+                )
+            }
+            None => match self
+                .admit_command(id, &receipt.actor, &receipt.command)
+                .await
+            {
+                Ok(admitted) => admitted,
+                Err(e) if e.code == "internal" => return Err(e),
+                Err(OpError { code, message }) => (Answer::Refusal { code, message }, None),
+            },
+        };
+        receipt.state = match answer {
+            Answer::Handle { .. } => State::Admitted,
+            Answer::Refusal { .. } => State::Rejected,
+        };
+        receipt.answer = Some(answer.clone());
+        let (answer, first) = if receipts::put(store, id, &receipt, generation)? {
+            (answer, first)
+        } else {
+            receipts::read(store, id)?
+                .and_then(|(_, r)| r.answer)
+                .map(|answer| (answer, None))
+                .ok_or_else(|| err("internal", format!("receipt {id} changed while settled")))?
+        };
+        if let Answer::Handle {
+            status: Status::Converging,
+            ..
+        } = answer
+            && launch
+        {
+            let done = self.ensure(&name, by).await?;
+            return Ok((answer, done.map(|d| format!("{name} {d}")), first));
+        }
+        Ok((answer, None, first))
+    }
+
+    /// Admits the command of receipt `id`, sent by `actor`: its answer and,
+    /// when it admitted a seq now, the block its admission wrote.
+    async fn admit_command(
+        &self,
+        id: &str,
+        actor: &str,
+        command: &Command,
+    ) -> Result<(Answer, Option<ResultBlock>), OpError> {
+        let name = command.name.clone();
+        let basis = command.basis.as_deref();
+        match command.op {
+            Op::Up => {
+                let overrides = &command.overrides;
+                let pull = command.pull;
+                let (seq, block) = self
+                    .admit_up(id, actor, &name, overrides, basis, pull)
+                    .await?;
+                let status = Status::Converging;
+                Ok((Answer::Handle { name, seq, status }, block))
+            }
+            Op::Down => self.admit_down(id, actor, &name, basis),
+        }
+    }
+
+    /// Refuses a command from `actor` on a staging that needs attention,
+    /// unless `actor` is an approver: only an approver clears it.
+    pub(super) fn clears(&self, journal: &Journal, actor: &str) -> Result<(), OpError> {
+        if journal.result.status == Status::NeedsAttention && !self.approver(actor) {
+            Err(journal.needs_approver(actor))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Refuses a command by comment from `basis` on a live staging bound to
+    /// another basis (`bound_elsewhere`), naming that basis.
+    pub(super) fn binds(journal: &Journal, basis: Option<&str>) -> Result<(), OpError> {
+        journal.bound_elsewhere(basis).map_or(Ok(()), |bound| {
+            Err(err(
+                "bound_elsewhere",
+                format!(
+                    "staging {} is bound to {bound} until it is destroyed: only a comment there may create or destroy it",
+                    journal.result.name
+                ),
+            ))
+        })
+    }
+
+    /// Settles every receipt still `received` that no admitter holds: the
+    /// pass at the start of `serve` and on each tick.
+    pub(super) async fn resume(&self, by: &str, done: &mut Vec<String>) -> Result<(), OpError> {
+        // shortcut: reads every receipt on each pass; index the received
+        // ones once an instance keeps many thousands of receipts.
+        for key in self.store.list(RECEIPTS)? {
+            let id = &key[RECEIPTS.len()..];
+            let pending =
+                receipts::read(&*self.store, id)?.is_some_and(|(_, r)| r.answer.is_none());
+            let Some(mark) = pending.then(|| self.admitting.try_mark(id)).flatten() else {
+                continue;
+            };
+            match self.settle(id, mark, by, true).await {
+                Ok((answer, launched, _)) => {
+                    done.push(match answer {
+                        Answer::Handle { name, seq, .. } => {
+                            format!("request {id}: admitted as {name} seq {seq}")
+                        }
+                        Answer::Refusal { code, .. } => format!("request {id}: refused ({code})"),
+                    });
+                    done.extend(launched);
+                }
+                Err(e) if e.code == "admission_in_progress" => {}
+                Err(e) => eprintln!("receipt {id}: {e}"),
+            }
+        }
+        Ok(())
+    }
+}
