@@ -33,7 +33,8 @@ unset SANDCASTLE_TOKEN
 root=$PWD cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL"
 printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
 "$SANDCASTLE_APPROVER_LOGIN"
-post() { "$SANDCASTLE_COMMENT" demo-agent "$1" "$2" | jq -r .id; }   # post <issue> <body>: demo-agent's comment on demo/hello#<issue>, its id
+posted() { "$SANDCASTLE_COMMENT" demo-agent "$1" "$2"; }   # posted <issue> <body>: demo-agent's comment on demo/hello#<issue> through the API, its JSON as created
+post() { posted "$1" "$2" | jq -r .id; }   # post <issue> <body>: the same, its id
 comments() { curl -sS "$gh/repos/demo/hello/issues/$1/comments?per_page=100" -H "Authorization: Bearer $SANDCASTLE_GITHUB_TOKEN"; }
 created() { comments "$1" | jq -r --argjson c "$2" '.[] | select(.id == $c) | .created_at'; }   # created <issue> <comment id>: its created_at
 post_at() {   # post_at <issue> <created_at> <body>: demo-agent's comment from the page's form, created at that second; its id
@@ -195,16 +196,21 @@ tries "$o4" | jq -c '.[-1]'                       # the same guid, delivered: st
 gone late
 # 5. two creates of one second, the lower comment id delivered after the higher was admitted: superseded
 reads true
-l5=$(post 1 'sandcastle create same hello=feature'); until_tried "$l5"; at=$(created 1 "$l5")
-until_tried "$l5" "$(tries "$l5" | jq length)"    # right after a pass
+j=$(posted 1 'sandcastle create same hello=feature'); l5=$(jq -r .id <<<"$j"); at=$(jq -r .created_at <<<"$j")
+echo "$at"                                        # <T>: from the comment as created, the reads being refused
+until_tried "$l5"; until_tried "$l5" "$(tries "$l5" | jq length)"   # right after a pass
 reads false
-h5=$(post_at 1 "$at" 'sandcastle create same hello=main'); until_replied 1 "$h5"   # the same second, a higher id: admitted, seq 1
+h5=$(post_at 1 "$at" 'sandcastle create same hello=main')
+[ "$(created 1 "$l5")" = "$at" ] && [ "$(created 1 "$h5")" = "$at" ] && [ "$l5" -lt "$h5" ] && echo same   # same: one second <T>, h5 the higher id
+until_replied 1 "$h5"                             # admitted, seq 1
 until_replied 1 "$l5"; body 1 "$l5"               # … (`superseded`): the lower id of that second
 "$cli" status same | grep '^seq'; "$cli" status same | pinned   # seq: 1 / requested: main
 # 5. the higher id delivered after the lower one was admitted: admitted as the newest
-l5b=$(post 1 'sandcastle create same hello=feature'); until_replied 1 "$l5b"; at=$(created 1 "$l5b")
-field 1 "$l5b" seq                                # 2
-h5b=$(post_at 1 "$at" 'sandcastle create same hello=main'); until_replied 1 "$h5b"
+j=$(posted 1 'sandcastle create same hello=feature'); l5b=$(jq -r .id <<<"$j"); at=$(jq -r .created_at <<<"$j")
+until_replied 1 "$l5b"; field 1 "$l5b" seq        # 2
+h5b=$(post_at 1 "$at" 'sandcastle create same hello=main')
+[ "$(created 1 "$l5b")" = "$at" ] && [ "$(created 1 "$h5b")" = "$at" ] && [ "$l5b" -lt "$h5b" ] && echo same   # same
+until_replied 1 "$h5b"
 field 1 "$h5b" seq; "$cli" status same | pinned   # 3 / requested: main: the newest
 gone same
 ```

@@ -1,5 +1,6 @@
-//! The credentials of every Google API call (PRD §8 `Identity`, §13): an
-//! OAuth access token, from `GOOGLE_OAUTH_ACCESS_TOKEN` when it is set (the
+//! The credentials of every Google API call (PRD §8 `Identity`, §13).
+//!
+//! An OAuth access token, from `GOOGLE_OAUTH_ACCESS_TOKEN` when it is set (the
 //! stand's host, `gcloud auth print-access-token`), else from the metadata
 //! server of the identity the process runs as (Cloud Run's).
 

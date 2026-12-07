@@ -7,6 +7,7 @@ mod cli;
 mod common;
 mod demo_infra;
 mod demo_modules;
+mod gcp;
 #[path = "stand/handler.rs"]
 mod handler;
 mod stack_lib;

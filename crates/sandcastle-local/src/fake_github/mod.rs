@@ -202,6 +202,14 @@
 //!   fake does not know, and those that came with no token; each request
 //!   `{at, request, status}`
 //!
+//! - with a [`Stand`] (the Google Cloud stand's mode, [`router_with_stand`]):
+//!   the demo accounts' and bots' tokens are the stand's in place of the
+//!   fixed ones, and the `/_stand/` routes, the sign-in form
+//!   (`/login/oauth/authorize`) and the issues' and PRs' pages require the
+//!   stand's credential as the password of HTTP Basic (any user name), else
+//!   401 with `WWW-Authenticate: Basic realm="sandcastle-stand"`; the API
+//!   routes are as above
+//!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
 //! A branch directory holding a file `.base` derives from the branch that
@@ -245,6 +253,7 @@ mod pulls;
 mod repos;
 mod request;
 mod routes;
+mod stand;
 mod states;
 mod tampered;
 mod tokens;
@@ -258,6 +267,7 @@ pub use page::escape;
 pub use permissions::ISSUE_REPO_PERMISSIONS;
 pub use pulls::{PULLS, Pull};
 pub use repos::{DEFAULT_BRANCH, Repos, USERS};
+pub use stand::Stand;
 pub use tampered::tampered;
 pub use tokens::TOKEN_LIFETIME;
 
@@ -284,10 +294,27 @@ pub fn router_with_app(
     installation: Option<Installation>,
     clock: Arc<dyn Clock>,
 ) -> Router {
+    router_with_stand(repos, app, installation, clock, None)
+}
+
+/// [`router_with_app`], in the Google Cloud stand's mode with `stand`.
+///
+/// # Panics
+///
+/// When the installation's public key is no `SubjectPublicKeyInfo` PEM.
+pub fn router_with_stand(
+    repos: Repos,
+    app: Option<App>,
+    installation: Option<Installation>,
+    clock: Arc<dyn Clock>,
+    stand: Option<Stand>,
+) -> Router {
     let start = clock.now();
     let repos = Arc::new(repos);
+    let digest = stand.as_ref().map(stand::digest);
     let oauth = Arc::new(Oauth {
         app,
+        accounts: stand.map(|s| s.tokens),
         ..Default::default()
     });
     let tokens = Arc::new(Tokens::new(
@@ -309,7 +336,11 @@ pub fn router_with_app(
         log,
         states: repos.states.clone(),
     });
-    routes::all(repos, oauth, comments, tokens)
+    let router = routes::all(repos, oauth, comments, tokens);
+    match digest {
+        Some(digest) => router.layer(axum::middleware::from_fn_with_state(digest, stand::gate)),
+        None => router,
+    }
 }
 
 #[cfg(test)]

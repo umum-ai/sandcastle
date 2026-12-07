@@ -29,6 +29,26 @@ use sandcastle_local::{
     store::FsStore,
 };
 
+/// GitHub as the App of `settings`, its id, private key and client secret
+/// read from the secret area `secrets`.
+///
+/// # Errors
+///
+/// When the area lacks the App's id or key, or a secret cannot be read.
+pub fn app_github(settings: &Settings, secrets: &Path) -> anyhow::Result<HttpGitHub> {
+    let (app_id, key) = app_credentials(secrets)?;
+    let github = &settings.github;
+    let mut http =
+        HttpGitHub::new(&github.url).with_app_key(&app_id, &key, Arc::new(SystemClock))?;
+    if let (Some(client_id), Some(app_secret)) =
+        (&github.client_id, secret(secrets, GITHUB_APP_SECRET)?)
+    {
+        let web = github.web.as_deref().unwrap_or(&github.url);
+        http = http.with_app(web, client_id, &app_secret);
+    }
+    Ok(http)
+}
+
 pub struct Local {
     pub settings: Arc<Settings>,
     pub data: PathBuf,
@@ -57,17 +77,7 @@ impl Local {
         let named = || format!("the instance settings {}", path.display());
         let settings = Settings::from_yaml(&text).with_context(named)?;
         let data = PathBuf::from(&settings.local().with_context(named)?.data);
-        let (app_id, key) = app_credentials(&data)?;
-        let github = &settings.github;
-        let mut http =
-            HttpGitHub::new(&github.url).with_app_key(&app_id, &key, Arc::new(SystemClock))?;
-        if let (Some(client_id), Some(app_secret)) =
-            (&github.client_id, secret(&data, GITHUB_APP_SECRET)?)
-        {
-            let web = github.web.as_deref().unwrap_or(&github.url);
-            http = http.with_app(web, client_id, &app_secret);
-        }
-        let http = Arc::new(http);
+        let http = Arc::new(app_github(&settings, &data)?);
         Ok(Self {
             store: Arc::new(FsStore::open(&data.join("store"))?),
             github: http.clone(),

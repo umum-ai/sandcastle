@@ -12,7 +12,7 @@ use axum::{
 use serde_json::json;
 
 use super::{
-    BOT_LOGIN, BOTS, ISSUE_REPO, Installation, USERS,
+    BOT_LOGIN, ISSUE_REPO, Installation,
     issues::{account, issue_title, page_path},
     request::{Params, RepoRef, base, not_found, presented},
     states::States,
@@ -75,8 +75,7 @@ impl Comments {
         if self.tokens.valid(token) {
             return Some(BOT_LOGIN.into());
         }
-        let user = USERS.iter().chain(&BOTS).find(|(_, t)| *t == token);
-        user.map(|(login, _)| login.to_string())
+        self.tokens.oauth.login_of(token)
     }
 
     pub(super) fn refused(&self) -> bool {

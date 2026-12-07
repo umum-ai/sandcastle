@@ -2070,6 +2070,7 @@ dependencies = [
  "libc",
  "reqwest",
  "sandcastle-core",
+ "sandcastle-gcp",
  "sandcastle-github",
  "sandcastle-iac",
  "sandcastle-local",
@@ -2109,6 +2110,7 @@ name = "sandcastle-gcp"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "reqwest",
  "sandcastle-core",

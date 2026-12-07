@@ -1,5 +1,6 @@
-//! The Store on Cloud Storage (PRD §8): one object per key in the Store's
-//! bucket, every write and delete conditional on the object's generation
+//! The Store on Cloud Storage (PRD §8).
+//!
+//! One object per key in the Store's bucket, every write and delete conditional on the object's generation
 //! (`ifGenerationMatch`, 0: only if absent), through the JSON API.
 //!
 //! The `Store` trait is synchronous: each call blocks its thread on the

@@ -16,7 +16,7 @@ use axum::{
 use serde_json::json;
 
 use super::{
-    USERS, escape,
+    BOTS, USERS, escape,
     page::page,
     request::{Params, presented},
 };
@@ -43,6 +43,25 @@ pub(super) struct Oauth {
     pub(super) app: Option<App>,
     pub(super) codes: Mutex<HashMap<String, Grant>>,
     pub(super) tokens: Mutex<HashMap<String, String>>,
+    /// The stand's `(login, token)` of each demo account or bot, in place of
+    /// the fixed ones.
+    pub(super) accounts: Option<Vec<(String, String)>>,
+}
+
+impl Oauth {
+    /// The demo account or bot whose token `token` is.
+    pub(super) fn login_of(&self, token: &str) -> Option<String> {
+        let fixed = || USERS.iter().chain(&BOTS).find(|(_, t)| *t == token);
+        self.accounts.as_ref().map_or_else(
+            || fixed().map(|(l, _)| (*l).to_owned()),
+            |accounts| {
+                accounts
+                    .iter()
+                    .find(|(_, t)| t == token)
+                    .map(|(l, _)| l.clone())
+            },
+        )
+    }
 }
 
 /// What a code was issued for.
@@ -55,10 +74,7 @@ pub(super) struct Grant {
 pub(super) async fn user(State(oauth): State<Arc<Oauth>>, headers: header::HeaderMap) -> Response {
     let presented = presented(&headers);
     let issued = oauth.tokens.lock().unwrap().get(presented).cloned();
-    let login = issued.or_else(|| {
-        let fixed = USERS.iter().find(|(_, token)| *token == presented);
-        fixed.map(|(login, _)| login.to_string())
-    });
+    let login = issued.or_else(|| oauth.login_of(presented));
     match login.and_then(|login| Some((USERS.iter().position(|(l, _)| *l == login)? + 1, login))) {
         Some((id, login)) => {
             Json(json!({"login": login, "id": id, "type": "User"})).into_response()

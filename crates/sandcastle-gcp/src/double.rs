@@ -1,5 +1,6 @@
-//! The in-process double of the Google APIs this crate calls (PRD §13),
-//! scripted from their documentation and doing nothing they do not: the
+//! The in-process double of the Google APIs this crate calls (PRD §13).
+//!
+//! Scripted from their documentation, it does nothing they do not: the
 //! metadata server's token of the default identity, and Cloud Storage's
 //! JSON API on objects (media download with `x-goog-generation`, media
 //! upload, delete, list by prefix in pages) with `ifGenerationMatch`. Its
@@ -100,7 +101,9 @@ impl Google {
     pub fn names(&self, bucket: &str) -> Vec<String> {
         let state = self.state.lock().unwrap();
         let keys = state.objects.keys().filter(|(b, _)| b == bucket);
-        keys.map(|(_, name)| name.clone()).collect()
+        let names = keys.map(|(_, name)| name.clone()).collect();
+        drop(state);
+        names
     }
 
     /// The double's routes.
@@ -160,6 +163,7 @@ async fn token(State(google): Shared, headers: HeaderMap) -> Response {
     state.issued += 1;
     let token = format!("ya29.double-{}", state.issued);
     state.tokens.insert(token.clone());
+    drop(state);
     let body = json!({"access_token": token, "expires_in": TOKEN_SECONDS, "token_type": "Bearer"});
     Json(body).into_response()
 }
@@ -173,13 +177,19 @@ async fn download(
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
-    let state = google.state.lock().unwrap();
-    let Some((generation, bytes)) = state.objects.get(&(bucket.clone(), object.clone())) else {
+    let found = google
+        .state
+        .lock()
+        .unwrap()
+        .objects
+        .get(&(bucket.clone(), object.clone()))
+        .cloned();
+    let Some((generation, bytes)) = found else {
         return error(StatusCode::NOT_FOUND, "No such object");
     };
     if q.alt.as_deref() == Some("media") {
         let header = [("x-goog-generation", generation.to_string())];
-        return (header, bytes.clone()).into_response();
+        return (header, bytes).into_response();
     }
     let body = json!({"bucket": bucket, "name": object, "generation": generation.to_string()});
     Json(body).into_response()
@@ -209,6 +219,7 @@ async fn upload(
     }
     let generation = state.generation();
     state.objects.insert(key, (generation, body.to_vec()));
+    drop(state);
     let body = json!({"bucket": bucket, "name": name, "generation": generation.to_string()});
     Json(body).into_response()
 }
@@ -236,6 +247,7 @@ async fn delete(
         );
     }
     state.objects.remove(&key);
+    drop(state);
     StatusCode::NO_CONTENT.into_response()
 }
 
@@ -265,12 +277,14 @@ async fn list(
         .take(page)
         .map(|n| json!({"name": n}))
         .collect();
+    let next = (names.len() > page).then(|| names[page - 1].clone());
+    drop(state);
     let mut body = json!({"kind": "storage#objects"});
     if !items.is_empty() {
         body["items"] = json!(items);
     }
-    if names.len() > page {
-        body["nextPageToken"] = json!(names[page - 1]);
+    if let Some(next) = next {
+        body["nextPageToken"] = json!(next);
     }
     Json(body).into_response()
 }

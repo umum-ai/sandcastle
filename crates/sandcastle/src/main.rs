@@ -10,20 +10,19 @@ use sandcastle::local::Local;
 use sandcastle_core::{
     binaries::{self, Binaries},
     clock::SystemClock,
-    config::parse_duration,
+    config::{Settings, parse_duration},
     faults::Faults,
     ops::{APPROVERS, Converge, approvers},
 };
-use sandcastle_github::HttpDocuments;
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
     adapters::{
         Buildx, DockerJobs, DockerRemnants, HttpFetch, HttpProber, LocalExecutor, LocalState,
         on_path,
     },
-    fake_github::{App, Installation, Repos, router_with_app},
+    fake_github::{App, Installation, Repos, Stand, router_with_stand},
     process::identity,
-    secrets::{GITHUB_WEBHOOK_SECRET, LINK_PASSWORD, app_key, secret, signing_key},
+    secrets::{app_key, secret},
 };
 
 #[derive(Parser)]
@@ -186,39 +185,18 @@ async fn main() -> anyhow::Result<()> {
 /// `serve`: the router over the instance `settings` names, with the
 /// background loop of its Ops started.
 fn serve(settings: &Path) -> anyhow::Result<axum::Router> {
-    let settings = std::path::absolute(settings)?;
-    let local = Local::load(&settings)?;
-    let key = signing_key(&local.data)?;
-    // Read once here; an unreadable, shared or empty file stops the start.
-    let link_password = secret(&local.data, LINK_PASSWORD)?;
-    let webhook_secret = secret(&local.data, GITHUB_WEBHOOK_SECRET)?;
-    // The App's bot reads permissions and writes replies of commands by comment.
-    let bot = Arc::new(local.bot()?);
-    let documents = Arc::new(HttpDocuments::default());
     let approvers = match std::env::var(APPROVERS) {
         Err(std::env::VarError::NotPresent) => Vec::new(),
         v => approvers(&v.with_context(|| format!("reading {APPROVERS}"))?),
     };
-    let ops = local.ops(settings)?.with_documents(documents);
-    let ops = Arc::new(ops.with_approvers(approvers).with_comments(bot));
-    tokio::spawn({
-        let ops = ops.clone();
-        async move { ops.background().await }
-    });
-    Ok(sandcastle_server::router(
-        ops,
-        &key,
-        link_password.as_deref(),
-        webhook_secret.as_deref(),
-    ))
+    let (ops, router) = sandcastle::serve::start(settings)?.router(approvers)?;
+    tokio::spawn(async move { ops.background().await });
+    Ok(router)
 }
 
 /// `reconcile`: one pass, its lines printed.
 async fn reconcile(settings: &Path) -> anyhow::Result<()> {
-    let settings = std::path::absolute(settings)?;
-    let local = Local::load(&settings)?;
-    let bot = Arc::new(local.bot()?);
-    let ops = local.ops(settings)?.with_comments(bot);
+    let ops = sandcastle::serve::start(settings)?.reconciler()?;
     // A reclamation's lines are printed as they happen.
     let ops = ops.saying(Arc::new(|line| println!("{line}")));
     for line in sandcastle_server::reconcile(&ops).await {
@@ -230,6 +208,12 @@ async fn reconcile(settings: &Path) -> anyhow::Result<()> {
 /// `converge`: the execution of the staging `name` at `seq`.
 async fn converge(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
     let settings = std::path::absolute(settings)?;
+    let text = std::fs::read_to_string(&settings)?;
+    if Settings::from_yaml(&text).is_ok_and(|s| s.cloud.adapter == "gcp") {
+        anyhow::bail!(
+            "converge on the gcp adapter is not built yet: its Executor, Builder, StateBackend, Remnants and Jobs come next"
+        );
+    }
     let local = Local::load(&settings)?;
     let executor = LocalExecutor {
         launcher: local.launcher.clone(),
@@ -299,10 +283,6 @@ fn read_secret(file: &Path) -> anyhow::Result<String> {
 /// `fake-github`: the router of a fake GitHub over the repositories in
 /// `args`.
 fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
-    // Roadmap 46 builds this mode next; until then it refuses to start open.
-    if args.stand_credential_file.is_some() {
-        anyhow::bail!("fake-github: the stand's credential and its tokens are not built yet");
-    }
     let mut dirs = args.repos.iter();
     let first = dirs.next().context("a directory of repositories")?;
     let mut repos = Repos::load(first)?;
@@ -335,11 +315,19 @@ fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
         }),
         _ => None,
     };
-    Ok(router_with_app(
+    let stand = match (args.stand_credential_file, args.tokens_file) {
+        (Some(credential), Some(tokens)) => Some(Stand::new(
+            read_secret(&credential)?,
+            &read_secret(&tokens)?,
+        )?),
+        _ => None,
+    };
+    Ok(router_with_stand(
         repos,
         app,
         installation,
         Arc::new(SystemClock),
+        stand,
     ))
 }
 

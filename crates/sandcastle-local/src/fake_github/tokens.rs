@@ -23,7 +23,7 @@ use sandcastle_core::{clock::Clock, staging::rfc3339};
 use serde_json::{Value, json};
 
 use super::{
-    BOTS, Installation, Repos, USERS,
+    Installation, Repos,
     comments::{bad_credentials, unavailable},
     escape,
     oauth::Oauth,
@@ -142,8 +142,8 @@ impl Tokens {
             };
         }
         drop(record);
-        let fixed = USERS.iter().chain(&BOTS).any(|(_, t)| *t == token);
-        if fixed || self.oauth.tokens.lock().unwrap().contains_key(token) {
+        let demo = self.oauth.login_of(token).is_some();
+        if demo || self.oauth.tokens.lock().unwrap().contains_key(token) {
             Presented::User
         } else {
             Presented::Unknown

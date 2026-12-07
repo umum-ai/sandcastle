@@ -6,4 +6,5 @@
 pub mod credentials;
 #[cfg(feature = "double")]
 pub mod double;
+pub mod missing;
 pub mod storage;

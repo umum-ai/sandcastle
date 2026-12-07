@@ -83,6 +83,36 @@ async fn the_page_posts_a_comment_at_a_chosen_created_at() {
     assert_eq!(listed(&router, "").await.len(), 2);
 }
 
+/// Two comments of one second (demo/app.md, 5): while the API reads are
+/// refused, a comment created over the API still answers its `created_at`,
+/// and the form posts another at that second, a higher id.
+#[tokio::test]
+async fn a_comment_created_while_the_api_reads_are_refused_answers_its_created_at() {
+    let router = installed();
+    let reads = |form: &'static str| call(&router, post("/_stand/api-reads"), form);
+    assert_eq!(reads("refused=true").await.0, StatusCode::OK);
+    let (status, first) = create(&router, USERS[0].1, "sandcastle create same").await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let at = sandcastle_core::staging::rfc3339(START);
+    assert_eq!(first["created_at"], json!(at));
+    let read = call(&router, api("GET", COMMENTS, USERS[0].1), "").await;
+    assert_eq!(read.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reads("refused=false").await.0, StatusCode::OK);
+    let form = format!("login=demo-agent&body=sandcastle+create+same&created_at={at}");
+    let posted = call(&router, post("/demo/hello/issues/1"), &form).await;
+    assert_eq!(posted.0, StatusCode::SEE_OTHER);
+    let all = listed(&router, "").await;
+    let [stored, second] = all.as_slice() else {
+        panic!("{all:#?}")
+    };
+    assert_eq!(
+        (&stored["id"], &stored["created_at"]),
+        (&first["id"], &json!(at))
+    );
+    assert_eq!(second["created_at"], json!(at));
+    assert!(first["id"].as_u64() < second["id"].as_u64());
+}
+
 const COMMENTS: &str = "/repos/demo/hello/issues/1/comments";
 
 async fn listed(router: &Router, query: &str) -> Vec<serde_json::Value> {
