@@ -34,5 +34,6 @@ gets its row in the change that brings it.
 | `demo/locks.md` | you walk a foreign lock, containers outside the state or the link password on the stand |
 | `demo/comments.md` | you walk commands by comment on the stand |
 | `demo/pulls.md` | you walk `#<PR>` refs or commands by comment on pull requests on the stand |
+| `demo/basis.md` | you walk a basis given over the CLI, REST or MCP on the stand |
 
 A big reference is read by section: `grep -n '^##' <file>`, then that section.

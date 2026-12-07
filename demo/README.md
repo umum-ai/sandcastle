@@ -15,6 +15,7 @@ The walks, each in its own document:
 - [locks.md](locks.md): [A foreign lock on the stand](locks.md#a-foreign-lock-on-the-stand), [Containers outside the state on the stand](locks.md#containers-outside-the-state-on-the-stand), [The link password on the stand](locks.md#the-link-password-on-the-stand)
 - [comments.md](comments.md): [Commands by comment](comments.md#commands-by-comment)
 - [pulls.md](pulls.md): [Pull requests on the stand](pulls.md#pull-requests-on-the-stand), [Commands by comment on pull requests](pulls.md#commands-by-comment-on-pull-requests)
+- [basis.md](basis.md): [A basis over the CLI, REST and MCP](basis.md#a-basis-over-the-cli-rest-and-mcp)
 
 ## The stand: `stack-up` and `stack-down`
 

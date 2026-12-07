@@ -138,6 +138,7 @@ fn the_t3_entry_starts_the_stand_with_short_limits() {
         "demo/rest-cli.md",
         "demo/comments.md",
         "demo/pulls.md",
+        "demo/basis.md",
     ] {
         let text = std::fs::read_to_string(format!("{ROOT}/{doc}")).unwrap();
         let starts: Vec<_> = text
