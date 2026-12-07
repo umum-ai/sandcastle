@@ -211,8 +211,11 @@ async fn a_stale_recreate_retrying_keeps_the_newer_reservation_of_its_name() {
     release_fresh.send(()).unwrap();
     assert_eq!(fresh.await.unwrap().unwrap()["seq"], 5);
     release_again.send(()).unwrap();
-    // the stale request finds old live again: an update
-    assert_eq!(stale.await.unwrap().unwrap()["seq"], 6);
+    // the stale request, issued before seq 5, is older than the journal's
+    // watermark: superseded, nothing admitted (PRD §7.4)
+    let refused = stale.await.unwrap().unwrap_err();
+    assert!(refused.starts_with("superseded:"), "{refused}");
+    assert_eq!(h.get("old").await.unwrap()["seq"], 5);
     let listed: Value = h.list().await.unwrap();
     assert_eq!(listed["stagings"].as_array().unwrap().len(), 3);
 }
