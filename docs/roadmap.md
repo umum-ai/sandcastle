@@ -73,11 +73,12 @@ numbers: a line of this roadmap that a decision bounds names its number.
 37. The server and the CLI under every clippy group, the gate refusing a member without the workspace lints, `cli.rs` and `authorize.rs` split — passed, #86.
 38. `fake_github.rs` split by what it holds (about 6,400 moved lines), largest file 380 — passed, #87.
 39. `ops.rs` split into 18 files under `ops/` (8,611 changed lines), largest 436, public paths kept — passed, #88.
+40. Every `src/` file at most 500 lines (eleven split, 12,143 changed lines), the length gate on every member's `src/` — passed, #89.
 
 ## What still holds
 
-- Only `root`. The full CI is `./scripts/ci.sh` (726 tests and the doctests, about 10 s; budget 300 s); build loops tend to run raw Cargo instead: every task says the gate's evidence is the script's own run on the committed state after the last change, its log kept with the commit it ran on.
-- Decision 14 after 39: every member under the workspace lints, the gate checks it. Over 500 lines: 11 files of `src/` (10,197 lines: `closure.rs` 1,925, `adapters.rs` 1,404, `sweep.rs` 1,206, eight of 508–867, `xtask/src/main.rs` among them), 25 test files (24,875, `tests/it/common/mod.rs` 3,567 and `stack_lib.rs` 3,231 the largest), `demo/README.md` 2,160, `scripts/stack-lib.sh` 1,205; `Cargo.lock` and `PRD.md` are the decision's exceptions. A moved line counts twice in a milestone's 13,000 (decision 17): 39 changed 8,611 lines for a 4,155-line file turned into a directory; a split that leaves a file's own part in place counts only what moves. Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see. No length gate on an area until its last file fits: the decision allows no list of exceptions for code.
+- Only `root`. The full CI is `./scripts/ci.sh` (731 tests and the doctests, about 10 s; budget 300 s); build loops tend to run raw Cargo instead: every task says the gate's evidence is the script's own run on the committed state after the last change, its log kept with the commit it ran on.
+- Decision 14 after 40: every member under the workspace lints and every `src/` file at most 500 lines, the gate checks both (it skips symlinks and counts an unterminated last line; `replies.rs` is at exactly 500). Over 500 lines: 25 test files (24,875 lines: `crates/sandcastle-server/tests/it/common/mod.rs` 3,567, `crates/sandcastle/tests/it/stack_lib.rs` 3,231, `crates/sandcastle/tests/it/cli.rs` 1,548, 22 of 530–1,063), `demo/README.md` 2,160, `scripts/stack-lib.sh` 1,205; `Cargo.lock` and `PRD.md` are the decision's exceptions. A moved line counts twice in a milestone's 13,000 (decision 17); a split that leaves a file's own part in place counts only what moves. Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see. No length gate on an area until its last file fits: the decision allows no list of exceptions for code.
 - Decision 17: a milestone is filled to about 13,000 changed lines, unrelated steps of the roadmap taken together when one alone falls short.
 - GitHub's `ci` is no gate, `./scripts/ci.sh` is: a run red where `./scripts/ci.sh` is green is an anomaly, read from the checks of the program's pull request and repaired like any defect. A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
 - The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until 46.
@@ -110,10 +111,11 @@ numbers: a line of this roadmap that a decision bounds names its number.
 
 ## Ahead
 
-Forecast on 2026-12-07 (after 39): about ten milestones (40 to 49), four of them decision 14's splits at up to 13,000 changed lines each (decision 17).
+Forecast on 2026-12-07 (after 40): about nine milestones (41 to 49), three of them decision 14's splits at up to 13,000 changed lines each (decision 17).
 
-40. Decision 14, all of `src/`: the eleven files over 500 lines split; the length gate on every `src/`.
-41–43. Decision 14, every test file, script and document at most 500 lines (about three milestones), the gate on every file with only the decision's exceptions with the last. `demo/README.md` becomes the stand's description: a walk that holds what no acceptance test holds becomes an end-to-end test on the stand, the others go.
+41. Decision 14: the three largest test files split (`common/mod.rs`, `stack_lib.rs`, `cli.rs`).
+42. Decision 14: every other test file split; the length gate on every `tests/`.
+43. Decision 14: `scripts/stack-lib.sh` and `demo/README.md` split, the gate on every file with only the decision's exceptions. `demo/README.md` becomes the stand's description: a walk that holds what no acceptance test holds becomes an end-to-end test on the stand, the others go.
 44. A basis given over MCP, REST and the CLI (name from the basis), `basis` in `list`, open PRs linked to the basis in the composition; a staging's status mirrored to a comment on its basis, `down` when the basis closes. Open: what links a PR to a basis.
 45. `approve`, `approve-config` and `unlock` by comment, a pending config announced by comment, diff links against approved content; the MCP skills extension and its two skills.
 46. The watermark against redelivered old commands, redelivery of failed deliveries, replies published by `reconcile`, real GitHub over TLS (App JWT, installation tokens), the login page on a GitHub failure, a PR whose head branch was deleted.
