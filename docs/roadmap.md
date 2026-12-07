@@ -30,7 +30,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - [11: no single-token revocation or scopes; `allow` checked on every call](agents/decisions.md#L33)
 - [12: trust choices of 20 confirmed; the architect decides what is open](agents/decisions.md#L37)
 - [14: a file of at most 500 lines, every clippy warning on; first](agents/decisions.md#L43)
-- [15: a milestone changes at most 10,000 lines](agents/decisions.md#L52)
+- [16: a milestone changes at most 10,000 lines](agents/decisions.md#L54)
 
 ## Done
 
@@ -76,7 +76,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 ## What still holds
 
 - Only `root`. The full CI is `./scripts/ci.sh` (726 tests and the doctests, about 10 s; budget 300 s); build loops tend to run raw Cargo instead: every task says the gate's evidence is the script's own run on the committed state after the last change, its log kept with the commit it ran on.
-- Decision 14 after 38: every member under the workspace lints, the gate checks it. Over 500 lines: 12 files of `src/` (14,352 lines: `ops.rs` 4,155, `closure.rs` 1,925, `adapters.rs` 1,404, `sweep.rs` 1,206, eight of 500–870), 25 test files (24,875, `tests/it/common/mod.rs` 3,567 and `stack_lib.rs` 3,231 the largest), `demo/README.md` 2,160, `scripts/stack-lib.sh` 1,205; `Cargo.lock` and `PRD.md` are the decision's exceptions. A split's moved lines count twice in an epic's 10,000 (decision 15). Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see. No length gate until the last file fits: the decision allows no list of exceptions for code.
+- Decision 14 after 38: every member under the workspace lints, the gate checks it. Over 500 lines: 12 files of `src/` (14,352 lines: `ops.rs` 4,155, `closure.rs` 1,925, `adapters.rs` 1,404, `sweep.rs` 1,206, eight of 500–870), 25 test files (24,875, `tests/it/common/mod.rs` 3,567 and `stack_lib.rs` 3,231 the largest), `demo/README.md` 2,160, `scripts/stack-lib.sh` 1,205; `Cargo.lock` and `PRD.md` are the decision's exceptions. A split's moved lines count twice in an epic's 10,000 (decision 16). Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see. No length gate until the last file fits: the decision allows no list of exceptions for code.
 - GitHub's `ci` is no gate, `./scripts/ci.sh` is: a run red where `./scripts/ci.sh` is green is an anomaly, read from the checks of the program's pull request and repaired like any defect. A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
 - The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until 51.
 - QA's headless Chromium often cannot start (host libraries): pages are checked over HTTP, their look unseen.
@@ -108,7 +108,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 
 ## Ahead
 
-Forecast on 2026-12-07 (after 38): about seventeen milestones (39 to 55), nine of them decision 14's splits at up to 10,000 changed lines each (decision 15).
+Forecast on 2026-12-07 (after 38): about seventeen milestones (39 to 55), nine of them decision 14's splits at up to 10,000 changed lines each (decision 16).
 
 39. Decision 14, `src/` 1: `ops.rs` split by what it holds.
 40. Decision 14, `src/` 2: `closure.rs`, `adapters.rs`, `sweep.rs`.
