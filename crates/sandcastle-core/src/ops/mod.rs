@@ -29,6 +29,7 @@ mod admission;
 mod admit;
 mod apply;
 mod build;
+mod closed;
 mod commands;
 mod configs;
 mod converge;

@@ -86,17 +86,35 @@ async fn a_linked_pr_composes_its_service_on_an_issue_basis_over_every_surface()
     assert_eq!(h.get("hello-1").await.unwrap()["composition"], want);
     h.destroyed("hello-1").await;
 
+    rest_create(&h, "r1", "demo/hello#1").await;
+    assert_eq!(h.get("hello-1").await.unwrap()["composition"], want);
+}
+
+/// A create over REST with the basis `basis` and the idempotency key `key`.
+async fn rest_create(h: &Harness, key: &str, basis: &str) {
     let token = common::token_for(common::KEY, "demo-agent", common::BASE, 4_000_000_000);
     let request = axum::http::Request::post("/v1/stagings")
         .header("authorization", format!("Bearer {token}"))
-        .header("idempotency-key", "r1")
-        .body(axum::body::Body::from(
-            json!({"basis": "demo/hello#1"}).to_string(),
-        ))
+        .header("idempotency-key", key)
+        .body(axum::body::Body::from(json!({"basis": basis}).to_string()))
         .unwrap();
     let (status, text) = h.send(request).await;
     assert_eq!(status, 200, "{text}");
-    assert_eq!(h.get("hello-1").await.unwrap()["composition"], want);
+}
+
+#[tokio::test]
+async fn on_a_pr_basis_given_over_mcp_and_rest_a_linked_pr_beats_the_same_named_branch() {
+    let h = harness();
+    let hello = link(&h, REPO, 12, "Fixes #3");
+    let want = json!({"hello": pinned("#12", &hello), "web": pinned(HEAD, &sha("demo/web-pr"))});
+
+    let mcp = json!({"basis": "demo/hello#3", "request_id": "m1"});
+    h.call("create_staging", mcp).await.unwrap();
+    assert_eq!(h.get("hello-3").await.unwrap()["composition"], want);
+    h.destroyed("hello-3").await;
+
+    rest_create(&h, "r1", "demo/hello#3").await;
+    assert_eq!(h.get("hello-3").await.unwrap()["composition"], want);
 }
 
 #[tokio::test]
@@ -183,6 +201,12 @@ async fn an_open_prs_read_that_fails_or_goes_unanswered_refuses_github() {
         .await
         .unwrap_err();
     assert!(refused.contains("github"), "{refused}");
+    // every service overridden: the open PRs are read all the same
+    let overridden = json!({"basis": "demo/hello#1", "request_id": "m0",
+        "overrides": {"hello": "main", "web": "main"}});
+    let refused = h.call("create_staging", overridden).await.unwrap_err();
+    assert!(refused.contains("github"), "{refused}");
+    assert!(!h.store.dump().contains_key("journal/hello-1"));
     h.github.list_fails.lock().unwrap().clear();
 
     let held = h.github.gates.hold("pulls", WEB);

@@ -27,8 +27,8 @@ pub struct Journal {
     /// When the current create expires, since the epoch, at the clock's full
     /// precision: no automatic `down` may start before it.
     pub expires: Duration,
-    /// The expiry check queued the current create's automatic `down`; it
-    /// queues one per create.
+    /// The expiry check, or the check of a closed basis, queued the current
+    /// create's automatic `down`; they queue one per create, together.
     pub expired: bool,
     /// The bundles (`bundles/<digest>`, PRD §9.4) whose apply may have
     /// written the `IaC` state, oldest first: each apply's bundle is added

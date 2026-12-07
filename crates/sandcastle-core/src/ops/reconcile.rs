@@ -86,7 +86,7 @@ impl Ops {
     /// next start of that seq, or `failed` after the last), a lease left on
     /// a terminal staging is cleared and the reservations nothing holds are
     /// returned; one automatic `down` is queued per create past its
-    /// `expires_at`; last, the sweeper removes what has been unreferenced for
+    /// `expires_at` or whose basis closed ([`Ops::close_down`]); last, the sweeper removes what has been unreferenced for
     /// more than twice `limits.ttl` ([`sweep`]). A part that fails is reported on stderr and the pass
     /// goes on. The starts it launches name `by` (`serve`, `sandcastle
     /// reconcile`) as their launcher; it returns one line per thing it did,
@@ -118,6 +118,9 @@ impl Ops {
         }
         if let Err(e) = self.expire(by, &mut done).await {
             eprintln!("expiry check: {e}");
+        }
+        if let Err(e) = self.close_down(by, &mut done).await {
+            eprintln!("closed bases: {e}");
         }
         let mut swept = Vec::new();
         let limits = &self.limits();

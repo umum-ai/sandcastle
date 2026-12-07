@@ -9,6 +9,7 @@ mod auth;
 mod authorize;
 mod builds;
 mod bundles;
+mod closed_basis;
 mod closure;
 mod comment_approvals;
 mod comment_stagings;

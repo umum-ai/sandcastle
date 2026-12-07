@@ -112,8 +112,13 @@ impl Journal {
     /// terminal; one waiting for approval expires as it waits; one that
     /// needs attention never does: it waits for an approver.
     pub(super) fn expired_at(&self, now: Duration) -> bool {
-        now >= self.expires
-            && !self.expired
+        now >= self.expires && self.down_due()
+    }
+
+    /// Terminal, not destroyed, and its create has not had its automatic
+    /// `down` yet (of expiry or of a closed basis: one per create).
+    pub(super) fn down_due(&self) -> bool {
+        !self.expired
             && matches!(
                 self.result.status,
                 Status::Ready | Status::Failed | Status::AwaitingApproval

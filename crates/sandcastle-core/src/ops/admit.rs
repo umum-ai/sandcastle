@@ -187,8 +187,17 @@ impl Ops {
         head: Option<&str>,
     ) -> Result<(BTreeMap<String, Pinned>, StackPin), OpError> {
         let mut composition = BTreeMap::new();
-        // one read of a repository's open PRs per admission
+        // one read of each service repository's open PRs per admission with a
+        // basis, overridden or not: a read that fails refuses the create
         let mut linked = BTreeMap::new();
+        if let Some(basis) = basis {
+            for service in config.services.values() {
+                if !linked.contains_key(&service.repo) {
+                    let found = self.linked(&service.repo, basis).await?;
+                    linked.insert(service.repo.clone(), found);
+                }
+            }
+        }
         for (svc, service) in &config.services {
             let (requested, sha) = if let Some(reference) = overrides.get(svc) {
                 match pr_number(reference) {
@@ -199,15 +208,7 @@ impl Ops {
                     ),
                 }
             } else {
-                let pull = match basis {
-                    Some(basis) if !linked.contains_key(&service.repo) => {
-                        let found = self.linked(&service.repo, basis).await?;
-                        linked.insert(service.repo.clone(), found);
-                        linked[&service.repo].clone()
-                    }
-                    Some(_) => linked[&service.repo].clone(),
-                    None => None,
-                };
+                let pull = linked.get(&service.repo).cloned().flatten();
                 self.unpinned(&service.repo, pull, head).await?
             };
             composition.insert(svc.clone(), Pinned { requested, sha });

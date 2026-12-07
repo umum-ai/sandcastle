@@ -135,3 +135,20 @@ async fn create_with_a_basis_composes_a_service_from_its_linked_pr() {
         json!({"requested": "#12", "sha": head})
     );
 }
+
+/// On a pull request basis given with `--basis`, an open PR of the basis's
+/// own repository whose body says `Fixes #3` composes its service before
+/// the branch named like the basis's head.
+#[tokio::test]
+async fn create_with_a_pr_basis_composes_a_service_from_its_linked_pr() {
+    let s = stand().await;
+    let head = common::sha("hello-linked");
+    s.h.github.link_pull(REPO, 13, "linked", &head, "Fixes #3");
+    s.cli(&["create", "--basis", "demo/hello#3"]).await.yaml();
+    let status = s.cli(&["status", "hello-3"]).await.yaml();
+    assert_eq!(
+        status["composition"]["hello"],
+        json!({"requested": "#13", "sha": head})
+    );
+    assert_eq!(status["composition"]["web"]["requested"], "pr-greeting");
+}
