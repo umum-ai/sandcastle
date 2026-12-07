@@ -337,3 +337,18 @@ name, beside `reconcile_job` (`<prefix>-reconcile`, the Cloud Run job of
 Scheduler job that runs it every 5 minutes). The stand overrides a size
 from `SANDCASTLE_GCP_<SIZE>` and prints what it deployed
 ([the stand](../demo/gcp.md#what-it-prints)).
+
+The stand's fake GitHub is no part of the module: `gcp-up.sh` deploys it
+beside it, one instance with CPU always allocated. That instance does not
+keep the fake's memory: Cloud Run replaces an instance at will, minimum
+instances or not (48's first walk saw it twice in ten minutes, with no
+change to the service), and a replacement starts empty. So the fake keeps
+what it records (the PRs' and issues' states and comments, the default
+branches the stand moved, the installation tokens with their reads, writes
+and refusals, the App's delivery log) in a state directory
+(`fake-github --state-dir`), read at its start and written after each
+change; on the stand that directory is a bucket of the stand,
+`<prefix>-github-state-<number>`, mounted into the service (Cloud
+Storage FUSE, the second-generation environment), whose objects only the
+fake's own account reads and writes, and which `gcp-down.sh` removes and
+counts with the other buckets.

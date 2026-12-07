@@ -23,9 +23,10 @@
 # Buckets: every bucket of a stand is created by bootstrap/gcp (the Store's,
 # the state's and, in its first step, the bucket Cloud Build stages the
 # image's source in: `gcloud builds submit --gcs-source-staging-dir=gs://<it>/source`,
-# never the shared <project>_cloudbuild), each with soft delete off from its
-# creation (soft_delete_policy.retention_duration_seconds = 0), so that no
-# object of the stand outlives its removal as a soft-deleted one.
+# never the shared <project>_cloudbuild), but the fake GitHub's state
+# (gcp-up.sh), each with soft delete off from its creation
+# (soft_delete_policy.retention_duration_seconds = 0, --soft-delete-duration=0),
+# so that no object of the stand outlives its removal as a soft-deleted one.
 #
 # The stagings: what the instance's stagings make lies in the key's own
 # resources (their IaC states and locks in the state bucket, their build
