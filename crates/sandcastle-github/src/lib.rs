@@ -10,7 +10,12 @@
 //! it they go without a token. `user` sends the caller's token, and
 //! `exchange_code` the App's client secret. With the App's key it also
 //! reads and redelivers the App's webhook delivery log as the App
-//! ([`sandcastle_core::providers::HookDeliveries`]).
+//! ([`sandcastle_core::providers::HookDeliveries`]), and mints the tokens
+//! an execution reads its repositories with ([`RepoTokens`]).
+//!
+//! An execution that may not act as the App holds one such token
+//! ([`HttpGitHub::with_token`]): it sends it for the repositories it was
+//! minted for and refuses, before sending anything, every other one.
 
 mod comments;
 mod documents;
@@ -24,8 +29,9 @@ use std::{
 };
 
 use anyhow::{Context, bail};
+use async_trait::async_trait;
 use reqwest::StatusCode;
-use sandcastle_core::clock::Clock;
+use sandcastle_core::{clock::Clock, providers::RepoTokens};
 
 pub use comments::Bot;
 pub use documents::HttpDocuments;
@@ -41,6 +47,20 @@ pub struct HttpGitHub {
     client: reqwest::Client,
     app: Option<App>,
     installations: Option<Installations>,
+    scope: Option<Scope>,
+}
+
+/// The one token of an execution and the repositories it was minted for.
+struct Scope {
+    token: Option<String>,
+    repos: Vec<String>,
+}
+
+impl Scope {
+    /// Whether this token reads `repo` (`owner/name`, any case).
+    fn covers(&self, repo: &str) -> bool {
+        self.token.is_some() && self.repos.iter().any(|r| r.eq_ignore_ascii_case(repo))
+    }
 }
 
 /// The GitHub App of the user authorization: GitHub's web base, its client
@@ -59,6 +79,7 @@ impl HttpGitHub {
             client: reqwest::Client::new(),
             app: None,
             installations: None,
+            scope: None,
         }
     }
 
@@ -97,21 +118,42 @@ impl HttpGitHub {
         })
     }
 
+    /// The same, reading GitHub with `token` alone, minted for `repos`
+    /// (`owner/name`): it never acts as the App (no JWT, no installation
+    /// token, no client secret), and refuses a request for any other
+    /// repository, or for every one when `token` is `None`, before sending.
+    #[must_use]
+    pub fn with_token(self, token: Option<String>, repos: Vec<String>) -> Self {
+        Self {
+            app: None,
+            installations: None,
+            scope: Some(Scope { token, repos }),
+            ..self
+        }
+    }
+
     fn app(&self) -> anyhow::Result<&App> {
         self.app
             .as_ref()
             .context("no GitHub App is configured (github.client_id and its client secret)")
     }
 
-    /// Sends the request `build` makes for `repo`. With the App's key, with
-    /// the installation token of `repo`; a 401 to it drops that token, and
-    /// the request is sent once more with a new one (GitHub revoked it, or
-    /// forgot it).
+    /// Sends the request `build` makes for `repo`. With an execution's token,
+    /// that token when it covers `repo`, else nothing is sent. With the App's
+    /// key, the installation token of `repo`; a 401 to it drops that token,
+    /// and the request is sent once more with a new one (GitHub revoked it,
+    /// or forgot it).
     async fn send(
         &self,
         repo: &str,
         build: impl Fn() -> reqwest::RequestBuilder + Send,
     ) -> anyhow::Result<reqwest::Response> {
+        if let Some(scope) = &self.scope {
+            let token = scope.token.as_ref().filter(|_| scope.covers(repo));
+            let token =
+                token.with_context(|| format!("this execution has no GitHub token for {repo}"))?;
+            return Ok(build().bearer_auth(token).send().await?);
+        }
         let Some(installations) = &self.installations else {
             return Ok(build().send().await?);
         };
@@ -159,6 +201,15 @@ impl HttpGitHub {
             bail!("GET {repo}: {status} {}", String::from_utf8_lossy(&body));
         }
         Ok(serde_json::from_slice(&body)?)
+    }
+}
+
+#[async_trait]
+impl RepoTokens for HttpGitHub {
+    async fn read_token(&self, repos: &[String]) -> anyhow::Result<String> {
+        let installations = self.installations.as_ref();
+        let installations = installations.context("no GitHub App key (github-app-key)")?;
+        installations.scoped(&self.client, &self.base, repos).await
     }
 }
 

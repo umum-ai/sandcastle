@@ -43,6 +43,7 @@ mod removal;
 mod reply_claims;
 mod rest;
 mod scoped;
+mod scoped_tokens;
 mod service_modules;
 mod skills;
 mod supersession;

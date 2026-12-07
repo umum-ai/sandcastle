@@ -1,6 +1,7 @@
 //! The installation tokens the App mints, the guard of the API routes that
 //! checks them (and refuses the API reads while the stand's switch says
-//! so), and `/_stand/tokens`, the record of both.
+//! so, and a scoped token's requests past its scope), and `/_stand/tokens`,
+//! the record of both.
 
 use std::{
     fmt::Write as _,
@@ -28,7 +29,7 @@ use super::{
     escape,
     oauth::Oauth,
     page::page,
-    request::{presented, wants_json},
+    request::{not_found, presented, wants_json},
 };
 
 /// How long an installation token lives on GitHub: one hour.
@@ -65,9 +66,49 @@ struct Issued {
     token: String,
     minted: Duration,
     expires: Duration,
+    scope: Option<Scope>,
+    /// The distinct `owner/repo` of the reads it was served.
+    repos_read: Vec<String>,
     reads: Vec<Value>,
     writes: Vec<Value>,
     refused: Vec<Value>,
+}
+
+/// What a token minted with `repositories` or `permissions` may do.
+pub(super) struct Scope {
+    /// The `owner/repo` it reads; `None`: every repository of the installation.
+    pub(super) repositories: Option<Vec<String>>,
+    pub(super) permissions: Value,
+}
+
+impl Scope {
+    /// GitHub's refusal of a request past this scope: 404 `Not Found` for a
+    /// repository outside it (GitHub hides what a token cannot see), 403
+    /// `Resource not accessible by integration` for a write.
+    ///
+    /// shortcut: the fake maps no route to its permission: a write is refused
+    /// unless some permission is `write`, a read in scope is served; map them
+    /// once a scoped token is minted with more than `contents: read`.
+    fn refusal(&self, repo: &str, write: bool) -> Option<Response> {
+        let outside = self
+            .repositories
+            .as_ref()
+            .is_some_and(|repos| !repos.iter().any(|r| r.eq_ignore_ascii_case(repo)));
+        let permissions = self.permissions.as_object();
+        let writes = permissions.is_some_and(|p| p.values().any(|level| level == "write"));
+        if outside {
+            Some(not_found("Not Found"))
+        } else if write && !writes {
+            let message = "Resource not accessible by integration";
+            Some((StatusCode::FORBIDDEN, Json(json!({"message": message}))).into_response())
+        } else {
+            None
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({"repositories": self.repositories, "permissions": self.permissions})
+    }
 }
 
 /// What a request's token is to the fake.
@@ -77,6 +118,8 @@ enum Presented {
     User,
     /// The installation token of that index, valid or expired.
     Valid(usize),
+    /// A valid one, presented past its scope.
+    Denied(usize),
     Expired(usize),
     Unknown,
 }
@@ -107,8 +150,9 @@ impl Tokens {
         self.reads_refused.load(Ordering::SeqCst)
     }
 
-    /// A new installation token: its value and its `expires_at`.
-    pub(super) fn issue(&self, lifetime: Duration) -> (String, Duration) {
+    /// A new installation token, restricted to `scope` if any: its value and
+    /// its `expires_at`.
+    pub(super) fn issue(&self, lifetime: Duration, scope: Option<Scope>) -> (String, Duration) {
         let token = format!("ghs_{}", super::oauth::random_hex(36));
         let issued_at = Duration::from_secs(self.clock.now().as_secs());
         let expires_at = issued_at + lifetime;
@@ -116,6 +160,8 @@ impl Tokens {
             token: token.clone(),
             minted: issued_at,
             expires: expires_at,
+            scope,
+            repos_read: Vec::new(),
             reads: Vec::new(),
             writes: Vec::new(),
             refused: Vec::new(),
@@ -150,19 +196,41 @@ impl Tokens {
         }
     }
 
-    /// Records the request `line` answered `status` where `presented` puts
-    /// it (a user token's are not recorded).
-    fn note(&self, presented: &Presented, write: bool, line: &str, status: u16) {
+    /// The refusal of the request to `repo` by the scope of the token
+    /// `presented`, if it has one and the request is past it.
+    fn past_scope(&self, presented: &Presented, repo: &str, write: bool) -> Option<Response> {
+        let Presented::Valid(i) = *presented else {
+            return None;
+        };
+        let record = self.record.lock().unwrap();
+        record.issued[i].scope.as_ref()?.refusal(repo, write)
+    }
+
+    /// Records the request `line` (to `repo`) answered `status` where
+    /// `presented` puts it (a user token's are not recorded).
+    fn note(&self, presented: &Presented, write: bool, line: &str, repo: &str, status: u16) {
         let entry = json!({"at": rfc3339(self.clock.now()), "request": line, "status": status});
         let mut record = self.record.lock().unwrap();
         match *presented {
             Presented::User => {}
             Presented::None => record.anonymous.push(entry),
             Presented::Unknown => record.unknown.push(entry),
-            Presented::Expired(i) => record.issued[i].refused.push(entry),
+            Presented::Expired(i) | Presented::Denied(i) => record.issued[i].refused.push(entry),
             Presented::Valid(i) if write => record.issued[i].writes.push(entry),
-            Presented::Valid(i) => record.issued[i].reads.push(entry),
+            Presented::Valid(i) => {
+                let issued = &mut record.issued[i];
+                if status < 400
+                    && !issued
+                        .repos_read
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(repo))
+                {
+                    issued.repos_read.push(repo.to_owned());
+                }
+                issued.reads.push(entry);
+            }
         }
+        drop(record);
     }
 }
 
@@ -180,8 +248,10 @@ fn api_read(method: &Method, path: &str, lookup: bool) -> bool {
 /// answered 503 (one with a token the fake refuses is still 401). Every
 /// `/repos/…` API route but the App's own installation lookup: a request
 /// with an installation token is served while it lives and recorded under
-/// it (a read or a write); an expired or unknown token is answered 401
-/// `Bad credentials`, recorded as refused; a request with no token is
+/// it (a read or a write), but one past a scoped token's scope (404 outside
+/// its repositories, 403 a write), recorded as refused; an expired or
+/// unknown token is answered 401 `Bad credentials`, recorded as refused; a
+/// request with no token is
 /// served, as GitHub serves a public repository, and recorded as anonymous;
 /// a user token's requests pass unrecorded.
 pub(super) async fn guard(
@@ -207,19 +277,33 @@ pub(super) async fn guard(
     );
     let write = ![Method::GET, Method::HEAD].contains(request.method());
     let has = request.headers().contains_key(header::AUTHORIZATION);
-    let presented = tokens.presented(has.then(|| presented(request.headers())));
-    let response = match presented {
-        Presented::Expired(_) | Presented::Unknown => bad_credentials(),
+    let mut presented = tokens.presented(has.then(|| presented(request.headers())));
+    let repo = path
+        .split('/')
+        .skip(2)
+        .take(2)
+        .collect::<Vec<_>>()
+        .join("/");
+    let past_scope = tokens.past_scope(&presented, &repo, write);
+    if let (Presented::Valid(i), Some(_)) = (&presented, &past_scope) {
+        presented = Presented::Denied(*i);
+    }
+    let response = match (&presented, past_scope) {
+        (Presented::Expired(_) | Presented::Unknown, _) => bad_credentials(),
         _ if refused => unavailable(),
+        (_, Some(refusal)) => refusal,
         _ => next.run(request).await,
     };
-    tokens.note(&presented, write, &line, response.status().as_u16());
+    let status = response.status().as_u16();
+    tokens.note(&presented, write, &line, &repo, status);
     response
 }
 
 /// `GET /_stand/tokens`: each installation token the fake issued (its
-/// non-secret id, a number from 1; its issue and expiry times; the reads and
-/// writes made with it and the requests it refused), the requests refused
+/// non-secret id, a number from 1; its issue and expiry times; its scope,
+/// `null` or `{repositories, permissions}`; the distinct `owner/repo` it was
+/// served reads of; the reads and writes made with it and the requests it
+/// refused), the requests refused
 /// for a token the fake does not know, and the API requests with no token:
 /// a page, or JSON with `Accept: application/json`.
 pub(super) async fn tokens_page(
@@ -236,6 +320,8 @@ pub(super) async fn tokens_page(
                 "id": i + 1,
                 "issued_at": rfc3339(t.minted),
                 "expires_at": rfc3339(t.expires),
+                "scope": t.scope.as_ref().map(Scope::json),
+                "repos_read": t.repos_read,
                 "reads": t.reads,
                 "writes": t.writes,
                 "refused": t.refused,
@@ -266,14 +352,41 @@ pub(super) async fn tokens_page(
         });
         format!("<h3>{title}</h3><ol>{items}</ol>")
     };
+    let names = |list: &Value| {
+        let names = list.as_array().into_iter().flatten();
+        names
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut body = String::new();
     for t in json["tokens"].as_array().into_iter().flatten() {
+        let scope = &t["scope"];
+        let scope = if scope.is_null() {
+            "the installation's".to_owned()
+        } else {
+            let permissions = scope["permissions"].as_object().into_iter().flatten();
+            let permissions = permissions
+                .map(|(name, level)| format!("{name}: {}", level.as_str().unwrap_or_default()));
+            let repositories = match names(&scope["repositories"]) {
+                _ if scope["repositories"].is_null() => "all".to_owned(),
+                listed => listed,
+            };
+            format!(
+                "repositories {repositories}; permissions {}",
+                permissions.collect::<Vec<_>>().join(", ")
+            )
+        };
         let _ = write!(
             body,
-            "<h2 class=\"token\">Token {}: issued {}, expires {}</h2>{}{}{}",
+            "<h2 class=\"token\">Token {}: issued {}, expires {}</h2>\
+             <p class=\"scope\">Scope: {}</p>\
+             <p class=\"repos-read\">Repositories read: {}</p>{}{}{}",
             t["id"],
             t["issued_at"].as_str().unwrap_or_default(),
             t["expires_at"].as_str().unwrap_or_default(),
+            escape(&scope),
+            escape(&names(&t["repos_read"])),
             list("Reads", &t["reads"]),
             list("Writes", &t["writes"]),
             list("Refused", &t["refused"]),

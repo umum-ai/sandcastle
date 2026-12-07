@@ -1,5 +1,6 @@
 //! The routes the GitHub App calls as itself, with a JWT: a repository's
-//! installation and its installation tokens.
+//! installation and its installation tokens, of every repository or scoped
+//! to some repositories and permissions.
 
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{
     request::{Repo, base, not_found, presented},
-    tokens::Tokens,
+    tokens::{Scope, Tokens},
 };
 
 /// The one installation's id: the App is installed on every repository the
@@ -103,11 +104,16 @@ pub(super) async fn repo_installation(
 /// `POST /app/installations/{id}/access_tokens` with the App's JWT: 201 and a
 /// new installation token `{token, expires_at, permissions,
 /// repository_selection}`, living the installation's token lifetime; 404 for
-/// another installation.
+/// another installation. The body, optional, restricts it as GitHub
+/// documents: `repositories` (names without owner) to those, `"selected"`
+/// and listed in `repositories` of the answer; `permissions` (`{name:
+/// level}`) to those; 422 for a repository the installation does not hold
+/// or a permission past its own, 400 for a body that is not JSON.
 pub(super) async fn installation_token(
     State(tokens): State<Arc<Tokens>>,
     headers: header::HeaderMap,
     UrlPath(id): UrlPath<String>,
+    body: axum::body::Bytes,
 ) -> Response {
     if let Err(refused) = tokens.verify(&headers) {
         return refused;
@@ -118,12 +124,85 @@ pub(super) async fn installation_token(
     if id != INSTALLATION_ID.to_string() {
         return not_found("Not Found");
     }
-    let (token, expires_at) = tokens.issue(*lifetime);
-    let body = json!({
-        "token": token,
-        "expires_at": rfc3339(expires_at),
-        "permissions": permissions(),
+    let asked = if body.is_empty() {
+        Ok(json!({}))
+    } else {
+        serde_json::from_slice::<Value>(&body)
+    };
+    let Ok(asked) = asked else {
+        let message = "Problems parsing JSON";
+        return (StatusCode::BAD_REQUEST, Json(json!({"message": message}))).into_response();
+    };
+    let scope = match scope(&tokens, &asked) {
+        Ok(scope) => scope,
+        Err(message) => {
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            return (status, Json(json!({"message": message}))).into_response();
+        }
+    };
+    let mut answer = json!({
+        "permissions": scope.as_ref().map_or_else(permissions, |s| s.permissions.clone()),
         "repository_selection": "all",
     });
-    (StatusCode::CREATED, Json(body)).into_response()
+    if let Some(repos) = scope.as_ref().and_then(|s| s.repositories.as_ref()) {
+        let listed = repos.iter().map(|full_name| {
+            let name = full_name.split_once('/').map_or("", |(_, name)| name);
+            json!({"name": name, "full_name": full_name})
+        });
+        answer["repository_selection"] = "selected".into();
+        answer["repositories"] = listed.collect();
+    }
+    let (token, expires_at) = tokens.issue(*lifetime, scope);
+    answer["token"] = token.into();
+    answer["expires_at"] = rfc3339(expires_at).into();
+    (StatusCode::CREATED, Json(answer)).into_response()
+}
+
+/// The scope a mint's body `asked` restricts its token to (`None`: no
+/// restriction), or the message of GitHub's 422.
+///
+/// shortcut: the one installation holds every owner's repositories, so a
+/// name is each served repository of that name; one per owner once
+/// [`INSTALLATION_ID`] is.
+fn scope(tokens: &Tokens, asked: &Value) -> Result<Option<Scope>, &'static str> {
+    let unknown = "There is at least one repository that does not exist or is not accessible to the parent installation.";
+    let repositories = match &asked["repositories"] {
+        Value::Null => None,
+        Value::Array(names) => {
+            let mut held = Vec::new();
+            for name in names {
+                let name = name.as_str().ok_or(unknown)?;
+                let found = tokens.repos.by_name.keys().filter(|full_name| {
+                    let own = full_name.split_once('/').map_or("", |(_, n)| n);
+                    own.eq_ignore_ascii_case(name)
+                });
+                let before = held.len();
+                held.extend(found.cloned());
+                if held.len() == before {
+                    return Err(unknown);
+                }
+            }
+            Some(held)
+        }
+        _ => return Err(unknown),
+    };
+    let rank = |level: &Value| ["read", "write", "admin"].iter().position(|l| level == l);
+    let own = permissions();
+    let permissions = match &asked["permissions"] {
+        Value::Null => own,
+        Value::Object(asked) => {
+            for (name, level) in asked {
+                if rank(level).is_none() || rank(level) > rank(&own[name]) {
+                    return Err("The permissions requested are not granted to this installation.");
+                }
+            }
+            Value::Object(asked.clone())
+        }
+        _ => return Err("The permissions requested are not granted to this installation."),
+    };
+    let restricted = !(asked["repositories"].is_null() && asked["permissions"].is_null());
+    Ok(restricted.then_some(Scope {
+        repositories,
+        permissions,
+    }))
 }

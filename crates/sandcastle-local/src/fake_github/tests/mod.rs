@@ -18,6 +18,7 @@ mod contents;
 mod hooks;
 mod oauth;
 mod pulls;
+mod scopes;
 mod stand;
 mod states;
 

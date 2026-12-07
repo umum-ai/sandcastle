@@ -217,6 +217,14 @@ impl GitHub for HttpGitHub {
         Ok(url.into())
     }
 
+    /// All of them, unless this client holds an execution's token
+    /// ([`HttpGitHub::with_token`]): then only those it was minted for.
+    fn covers(&self, repos: &[String]) -> bool {
+        self.scope
+            .as_ref()
+            .is_none_or(|scope| repos.iter().all(|r| scope.covers(r)))
+    }
+
     async fn exchange_code(
         &self,
         code: &str,

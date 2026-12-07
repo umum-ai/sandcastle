@@ -167,7 +167,12 @@
 //!   GitHub's) on the fake's clock; both only with the App's JWT (RS256 by
 //!   its key, `iss` its id, `iat` not ahead of the clock by more than a
 //!   minute, `exp` after now and within ten minutes), else 401. Tokens live
-//!   in memory: a restart forgets them
+//!   in memory: a restart forgets them. The mint's optional body restricts
+//!   the token as GitHub documents: `repositories` (names without owner,
+//!   each every served repository of that name) and `permissions` (`{name:
+//!   level}`), answered with `repository_selection: "selected"` and
+//!   `repositories: [{name, full_name}]`; 422 for a repository not served or
+//!   a permission past the installation's, 400 for a body not JSON
 //! - with an [`Installation`], the App's delivery log as GitHub documents
 //!   it, each route only with the App's JWT (else 401): `GET
 //!   /app/hook/deliveries` (`per_page`, default 30, at most 100; `cursor`)
@@ -193,11 +198,16 @@
 //! - every other `/repos/…` route: an installation token that expired or
 //!   that the fake does not know → 401 `Bad credentials`, refused; a live
 //!   one, a demo account's or bot's token, or none → served (the
-//!   repositories are public, as GitHub's)
+//!   repositories are public, as GitHub's); but a restricted token's request
+//!   to a repository outside it → 404 `Not Found`, and its write → 403
+//!   `Resource not accessible by integration` (unless a permission is
+//!   `write`), both refused
 //! - `GET /_stand/tokens` → a page, or with `Accept: application/json`
-//!   `{tokens: [{id, issued_at, expires_at, reads,
+//!   `{tokens: [{id, issued_at, expires_at, scope, repos_read, reads,
 //!   writes, refused}], unknown, anonymous}`: each installation token issued
-//!   (its id a number from 1, never the token), the `/repos/…` requests made
+//!   (its id a number from 1, never the token; `scope` `null`, or
+//!   `{repositories, permissions}` of a restricted one; `repos_read` the
+//!   distinct `owner/repo` it was served reads of), the `/repos/…` requests made
 //!   with it and those it was refused, the requests refused for a token the
 //!   fake does not know, and those that came with no token; each request
 //!   `{at, request, status}`

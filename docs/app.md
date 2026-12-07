@@ -48,6 +48,23 @@ repository's installation, minting a token, the delivery log
   token, mints a new one and is sent once more; a second 401 is the
   request's answer.
 
+An execution that may not act as the App (on Google Cloud its identity
+may not read the key, PRD §11.3) reads GitHub with a token of its own,
+minted for it as the App with the same installation's route and a body
+that restricts it: `{"repositories": [<the names, without owner>],
+"permissions": {"contents": "read"}}`, the repositories those of the
+config its seq was admitted under. Such a token is never kept nor renewed:
+each execution gets a new one, which lives GitHub's hour. The repositories
+must all be of one installation, else the mint fails naming them (one
+installation per config; a config spanning owners waits for a token per
+installation), and a mint for no repository is refused. The client holding
+the token sends it for those repositories only, compared in any case, and
+refuses any other repository, or all of them when it was given no token,
+before sending anything ("this execution has no GitHub token for
+`<owner/repo>`"); it never signs a JWT, mints, or sends the App's client
+secret. GitHub answers a request past the token's scope 404 for another
+repository and 403 for a write.
+
 The App's bot is the account its comments carry, `<app-slug>[bot]`, which
 the instance settings name in `github.bot` (the stand's is
 `sandcastle-stand[bot]`): `serve` and `sandcastle reconcile` do not start

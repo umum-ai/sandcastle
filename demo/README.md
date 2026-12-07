@@ -148,7 +148,7 @@ it lists:
 
 | page | what it shows or switches |
 |---|---|
-| `/_stand/tokens` | each installation token issued (a number, never the token; its issue and expiry times), the requests made with it and those refused, those refused for an unknown token, and those that came with none |
+| `/_stand/tokens` | each installation token issued (a number, never the token; its issue and expiry times; its scope, the installation's or the repositories and permissions it was minted for; the repositories it read), the requests made with it and those refused, those refused for an unknown token, and those that came with none |
 | `/_stand/hook-deliveries` | the App's delivery log, newest first: each attempt's id, guid, time, comment, status and whether it is a redelivery; `POST /_stand/hook-deliveries/<id>/redeliver` sends one again |
 | `/_stand/comment-writes` | `{refused}`; `-d refused=true` makes the fake refuse (503) the bot's comment writes, `false` restores them |
 | `/_stand/api-reads` | `{refused}`; `-d refused=true` makes the fake refuse (503) every API read (the repositories', `/user`, a login's code exchange) while its pages, the comment writes, the deliveries and the App's routes still work |

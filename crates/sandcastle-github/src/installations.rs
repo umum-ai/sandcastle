@@ -2,7 +2,8 @@
 //!
 //! Its JWT, each repository's installation, found when a request first needs
 //! that repository, and the installation tokens, minted with the JWT and
-//! renewed before they expire.
+//! renewed before they expire; and the tokens scoped to some repositories
+//! for an execution that may not act as the App, minted anew each time.
 
 use std::{
     collections::HashMap,
@@ -71,7 +72,7 @@ impl Installations {
         {
             return Ok(token);
         }
-        let (token, expires_at) = self.mint(client, base, id).await?;
+        let (token, expires_at) = self.mint(client, base, id, None).await?;
         let minted = (token.clone(), expires_at);
         self.tokens.lock().unwrap().insert(id, minted);
         Ok(token)
@@ -112,24 +113,57 @@ impl Installations {
         Ok(id)
     }
 
+    /// A token that reads the contents of `repos` (`owner/name`) and
+    /// nothing else: their installation's token restricted by `repositories`
+    /// and `permissions: {contents: read}`. Never cached: each execution gets
+    /// its own.
+    ///
+    /// shortcut: the repositories must share one installation (one account);
+    /// mint one token per installation once a config spans owners.
+    pub(crate) async fn scoped(
+        &self,
+        client: &reqwest::Client,
+        base: &str,
+        repos: &[String],
+    ) -> anyhow::Result<String> {
+        let mut ids = Vec::new();
+        for repo in repos {
+            ids.push(self.installation(client, base, repo).await?);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let [id] = ids[..] else {
+            bail!(
+                "no one installation of the GitHub App holds every one of [{}]",
+                repos.join(", ")
+            );
+        };
+        let names: Vec<&str> = repos
+            .iter()
+            .map(|r| r.split_once('/').map_or(r.as_str(), |(_, name)| name))
+            .collect();
+        let body = json!({"repositories": names, "permissions": {"contents": "read"}});
+        Ok(self.mint(client, base, id, Some(&body)).await?.0)
+    }
+
     /// A new token of the installation `id` and its `expires_at` (`POST
-    /// /app/installations/{id}/access_tokens`).
+    /// /app/installations/{id}/access_tokens`), restricted by `body` if any.
     async fn mint(
         &self,
         client: &reqwest::Client,
         base: &str,
         id: u64,
+        body: Option<&Value>,
     ) -> anyhow::Result<(String, Duration)> {
         let url = reqwest::Url::parse(&format!("{base}/app/installations/{id}/access_tokens"))?;
-        let value = self
-            .call(
-                // no body, said: Cloud Run's front end answers 411 to a POST without its length
-                client
-                    .post(url.clone())
-                    .header(reqwest::header::CONTENT_LENGTH, 0),
-                &format!("POST {url}"),
-            )
-            .await?;
+        // an empty body still says its length: Cloud Run's front end answers 411 to a POST without
+        let body = body.map(Value::to_string).unwrap_or_default();
+        let request = client
+            .post(url.clone())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header(reqwest::header::CONTENT_LENGTH, body.len())
+            .body(body);
+        let value = self.call(request, &format!("POST {url}")).await?;
         let token = value["token"].as_str().filter(|t| !t.is_empty());
         let token = token.with_context(|| format!("POST {url}: an answer without token"))?;
         let expires_at = value["expires_at"]
