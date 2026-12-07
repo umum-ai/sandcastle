@@ -74,6 +74,10 @@ pub struct Reply {
     /// With a `create` or `destroy`: the command admitted under the
     /// comment's id, its receipt's.
     pub staging: Option<Command>,
+    /// With an `approve`, `approve-config` or `unlock`: the command, run
+    /// once after this record is written, its answer then the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Privileged>,
     /// `body` is the reply's last (an answer, a refusal, or its seq's
     /// end): it is never computed again.
     pub ended: bool,
@@ -101,6 +105,23 @@ impl Reply {
         Basis::parse(&self.basis).map_err(|e| anyhow::anyhow!("{e}"))
     }
 }
+
+/// An approver's command by comment (PRD §6.5), the core's operation of
+/// the same name ([`crate::ops::Ops::approve`],
+/// [`crate::ops::Ops::approve_config`], [`crate::ops::Ops::unlock`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum Privileged {
+    Approve { id: String },
+    ApproveConfig { id: String },
+    Unlock { name: String, lock: String },
+}
+
+/// The answer of a privileged command whose record was written and whose
+/// answer was not (`serve` stopped in between): it is never run again.
+pub const MAY_NOT_HAVE_RUN: &str = "Sandcastle stopped while it ran this command: it may not have run. \
+Check its effect (`sandcastle config` for a config, `sandcastle status <name>` or `get` for a staging), \
+and repeat it with a new comment if it did not.";
 
 /// The last line of the reply whose [`Reply::key`] is `id` (a comment's id
 /// for a command by comment).

@@ -80,7 +80,10 @@ basis composes, at admission, each service not overridden from the newest
 open PR of its repository linked to the basis (`GitHub::open_pulls`, its
 body read by `Basis::closed_by`), else (a PR basis) its repository's branch
 named like the PR's head branch (`GitHub::branch`, which finds branches
-only), else its default branch; `serve`'s
+only), else its default branch; an approver's `approve`, `approve-config` or
+`unlock` runs the core's operation once, after its record is written, and
+records its answer (`Privileged`; a record left without one by a crash is
+answered "may not have run", never run again); `serve`'s
 background loop, after each reconciler pass, admits a record left without
 its receipt and edits the reply as its seq moves on (`Ops::publish`).
 

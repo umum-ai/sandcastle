@@ -7,14 +7,18 @@ use crate::{
     store::{Store, StoreError},
 };
 
-use super::{COMMENT, REPLIES, Reply, marker, put, read, same, shown};
+use super::{
+    COMMENT, MAY_NOT_HAVE_RUN, Privileged, REPLIES, Reply, marker, put, read, same, shown, yaml,
+};
 
 impl Ops {
     /// Records `reply` under its request id, then (a `create` or
     /// `destroy`) admits its command under the same id and computes its
-    /// body, then posts it; `false` when a record of that id was there
-    /// already (the same comment delivered again), which is left to the
-    /// pass. What fails here (the admission, the post) is left to the pass.
+    /// body, or (an `approve`, `approve-config` or `unlock`) runs it and
+    /// records its answer, then posts it; `false` when a record of that id
+    /// was there already (the same comment delivered again), which is left
+    /// to the pass and runs nothing again. What fails here (the admission,
+    /// the post) is left to the pass.
     ///
     /// # Errors
     ///
@@ -26,6 +30,15 @@ impl Ops {
             return Ok(false);
         }
         fault!(self.faults, "after-reply-record");
+        if let Some(run) = reply.run.clone().filter(|_| !reply.ended) {
+            let answer = self.privileged(&reply.actor, run).await;
+            let Some((generation, mut reply)) = read(&*self.store, &id)? else {
+                return Ok(true);
+            };
+            reply.body = format!("> {}\n\n{answer}", shown(&reply.command));
+            reply.ended = true;
+            put(&*self.store, &reply, generation)?;
+        }
         if let Err(e) = self.advance(&id, false).await {
             eprintln!("the reply to comment {id}: {e:#}");
         }
@@ -42,6 +55,13 @@ impl Ops {
         let Some((mut generation, mut reply)) = read(store, id)? else {
             return Ok(None);
         };
+        if reply.run.is_some() && !reply.ended {
+            // claimed, never answered: never run again
+            reply.body = format!("> {}\n\n{MAY_NOT_HAVE_RUN}", shown(&reply.command));
+            reply.ended = true;
+            generation = put(store, &reply, generation)?
+                .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
+        }
         if let Some(command) = reply.staging.clone().filter(|_| !reply.ended) {
             let progress = self.progress(&reply, command.clone()).await?;
             if progress.body != reply.body || progress.ended {
@@ -140,6 +160,16 @@ impl Ops {
         // another write first: another process recorded it
         put(&*self.store, &reply, generation)?;
         Ok(line)
+    }
+
+    /// Runs the privileged command `run` as `actor`, as REST and the CLI do:
+    /// its answer as the reply shows it, a YAML block or the refusal.
+    async fn privileged(&self, actor: &str, run: Privileged) -> String {
+        match run {
+            Privileged::Approve { id } => yaml(self.approve(actor, &id).await),
+            Privileged::ApproveConfig { id } => yaml(self.approve_config(actor, &id).await),
+            Privileged::Unlock { name, lock } => yaml(self.unlock(actor, &name, &lock).await),
+        }
     }
 
     /// Moves on every reply that no one in this process is moving on, in

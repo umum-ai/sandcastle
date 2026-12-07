@@ -225,7 +225,8 @@ command supersedes it as it does a converging seq (`wait` on it then answers
 
 ## Approvals
 
-An approval (over [REST](rest.md#calls) and [the CLI](cli.md) only) records
+An approval (over [REST](rest.md#calls), [the CLI](cli.md) and
+[by comment](github.md#approvals-and-unlock-by-comment), never MCP) records
 trust of every component of the manifest, each with its role, first, then
 turns every staging waiting on components now all trusted back to converging
 on the same seq (event `trusted`) and launches its execution (`approval <id>
@@ -245,7 +246,9 @@ seq <seq>: its content is trusted now`).
 Approvers are the GitHub logins of `SANDCASTLE_APPROVERS` in `serve`'s
 environment (separated by commas or whitespace; unset: none), never of the
 config. An approver calls with a Sandcastle token as any caller does, and
-gets one outside `allow` too ([authentication](auth.md#approvers-and-allow)):
+gets one outside `allow` too ([authentication](auth.md#approvers-and-allow)),
+and by comment an approver's `approve`, `approve-config` and `unlock` are
+taken from an approver outside `allow` too:
 the approvals, `approve-config` and the view of the configs admit an
 approver's token in `allow` or not, and while no config is approved; a
 staging operation still needs `allow`, being an approver grants none. An
@@ -283,8 +286,9 @@ so a slow pass never puts back a superseded config. It writes after every
 read that succeeds, also when nothing changed, so that a newer pass fences
 every older read still in flight.
 
-`approve-config <id>`, over [REST](rest.md#calls) and [the CLI](cli.md)
-only, by an approver makes the pending config current: `config/current`
+`approve-config <id>`, over [REST](rest.md#calls), [the CLI](cli.md) and
+[by comment](github.md#approvals-and-unlock-by-comment), never MCP, by an
+approver makes the pending config current: `config/current`
 holds its id, its commit and its content as approved, and every call,
 command and pass reads it from then on, as does every execution started
 after (a seq keeps the sources its pins were resolved against, which its

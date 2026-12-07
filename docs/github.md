@@ -3,7 +3,9 @@
 Commands by comment (PRD §6.5, §11.2 for comments, §7.5 for publishing
 replies): a person with write access to a repository runs `sandcastle create
 [name] [svc=ref …]`, `sandcastle destroy [name]`, `sandcastle status [name]`
-or `sandcastle list` from a comment on one of its issues or pull requests,
+or `sandcastle list`, and an approver `sandcastle approve <id>`, `sandcastle
+approve-config <id>` or `sandcastle unlock <name> <lock-id>`, from a comment
+on one of its issues or pull requests,
 and Sandcastle answers with one reply comment in that issue or pull
 request; the reply of a `create` or `destroy` is edited in place until it
 shows its seq's end. The issue or pull request is the command's basis; a
@@ -12,8 +14,9 @@ pull request with its head branch too ([below](#composition-from-a-basis)).
 A ref may name a pull request, `svc=#N`, on every surface
 ([below](#pull-request-refs)). A create or destroy over MCP, REST or the
 CLI may give a basis too, and is then the same command, with a comment of
-its own on the basis ([below](#a-basis-on-the-other-surfaces)). `approve`,
-`approve-config` and `unlock` by comment come later. On the stand, GitHub is the fake GitHub
+its own on the basis ([below](#a-basis-on-the-other-surfaces)). The
+approver's commands run the core's operations as REST and the CLI do
+([below](#approvals-and-unlock-by-comment)). On the stand, GitHub is the fake GitHub
 ([demo/comments.md](../demo/comments.md#commands-by-comment)).
 
 ## Pull request refs
@@ -74,7 +77,10 @@ order; any other is ignored (answered 204), nothing recorded and no reply:
 3. the author is not of type `Bot` (Sandcastle's own replies included);
 4. the first word of the body's first line is `sandcastle` (leading
    whitespace aside);
-5. the author is in the current config's `allow`;
+5. the author is in the current config's `allow`, or, for `approve`,
+   `approve-config` and `unlock` (the first word after `sandcastle`), is an
+   approver ([trust](trust.md#approvers)): an approver needs no `allow`, as
+   over REST;
 6. the author may write to the repository of the issue or pull request:
    GitHub's collaborator permission (`GET
    /repos/{owner}/{repo}/collaborators/{user}/permission`, read with the
@@ -124,6 +130,11 @@ the body's first line counts; its words after `sandcastle`:
   [from the basis](#composition-from-a-basis): a linked pull request, a
   pull request basis's head branch, else the default branch.
 - `destroy [name]`: the core's destroy, the name as for `create`.
+- `approve <id>`, `approve-config <id>`, `unlock <name> <lock-id>`: the
+  core's operations of those names, with REST's rules and answers
+  ([below](#approvals-and-unlock-by-comment)); another number of words is
+  answered with what is wrong (`sandcastle approve` takes one id, not 2),
+  nothing run.
 - anything else is answered with what is wrong, and nothing is admitted: no
   command, `status` or `destroy` with more than one name, an invalid name, a
   word after the name of a `create` not of the form `svc=ref` (`hello=`,
@@ -296,6 +307,41 @@ and the journal let it go shows the end the other holds. The record is written,
 under the reply's mark, before the receipt; a crash before its first post
 leaves it to `serve`'s pass, which posts it.
 
+## Approvals and unlock by comment
+
+`sandcastle approve <id>`, `sandcastle approve-config <id>` and `sandcastle
+unlock <name> <lock-id>` run the core's `approve`, `approve-config` and
+`unlock` (PRD §6.1, §11.1; [trust](trust.md#approvals)) as the comment's
+author, with the rules and answers of REST and the CLI: an account that is
+no approver is refused `not_approver`, and every other refusal is REST's
+(`unknown_approval`, `unknown_config`, `stale_config`, `already_current`,
+`config_problems`, `not_found`, `not_waiting_on_lock`, `wrong_lock`,
+`stale_lock`), changing nothing. The reply quotes the command, then shows
+the answer as REST answers it (YAML: the approval with its components and
+the stagings restarted; `{id, commit}`; `{name, seq, lock}`) or the
+refusal, and is never edited after. An approval by comment restarts the
+stagings waiting on it as over REST (PRD acceptance criterion 7), and the
+replies of their commands move on to their end. These commands are taken
+from an author in `allow` or among the approvers ([above](#which-comments-are-commands));
+every other rule holds: not a bot, write permission, a fork's PR answered
+`fork_pr`, nothing run.
+
+The comment's id is claimed before anything runs: its reply record is
+written first (`replies/<comment id>`, the command beside it), then the
+operation runs, then its answer is recorded and posted. The same delivery
+received again finds the record and is answered 204: it replays its first
+answer (the reply already holds it) and runs nothing again, even when the
+target changed since (a refused `approve-config` of an id that became
+pending later approves nothing; a new comment does). A `serve` that stops
+between the claim and the recorded answer (the points `after-reply-record`,
+`after-unlock` and the like) leaves the record without an answer:
+`serve`'s pass never runs it again, and posts a reply saying that the
+command may not have run, that its effect should be checked (`sandcastle
+config`, `get` or `sandcastle status <name>`) and that it can be repeated
+by a new comment.
+
+On the stand: [demo/comments.md](../demo/comments.md#approvals-by-comment-on-the-stand).
+
 ## Replies and how they are published
 
 A command is answered 202 once its record is written. Each comment gets at
@@ -326,8 +372,8 @@ pass computes its body again from the seq's block and edits the comment
 when it changed, with no deadline of its own. A state that passed between
 two passes may not be shown. While the seq waits it shows
 `awaiting_approval` (the approval's id and components) or `needs_attention`
-(`attention`); neither is an end, and an approval or an `unlock` over REST
-or the CLI resumes the seq, whose reply goes on. The reply ends at its
+(`attention`); neither is an end, and an approval or an `unlock` over REST,
+the CLI or by comment resumes the seq, whose reply goes on. The reply ends at its
 seq's result as `get` shows it: `ready`; `failed` with its step, excerpt
 and links; `destroyed`; or `superseded` with `superseded_by` when a newer
 seq was admitted while it converged or waited. A reply showing its end, or

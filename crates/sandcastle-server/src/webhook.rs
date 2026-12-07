@@ -7,7 +7,8 @@
 //! A taken delivery is a command by comment only when it is an
 //! `issue_comment` `created` on an issue or a pull request, sent by the
 //! comment's author, who is no bot, whose body starts with the word
-//! `sandcastle`, whose author is in `allow` and may write to the issue's
+//! `sandcastle`, whose author is in `allow` (or, for `approve`,
+//! `approve-config` and `unlock`, an approver) and may write to the issue's
 //! repository (GitHub's collaborator permission `admin` or `write`). Any
 //! other is ignored (204), nothing recorded. A permission that cannot be
 //! read is answered 502 `github_unavailable`, nothing recorded. On a pull
@@ -15,7 +16,8 @@
 //! and admits nothing; one that cannot be read is answered 502 as a
 //! permission is. A command is recorded with its reply
 //! ([`sandcastle_core::replies`]) and answered 202; the reply is posted
-//! then, or later by `serve`'s pass.
+//! then, or later by `serve`'s pass. An `approve`, `approve-config` or
+//! `unlock` runs only after its record is written, once.
 
 use std::sync::Arc;
 
@@ -31,7 +33,7 @@ use std::collections::BTreeMap;
 use sandcastle_core::{
     ops::{OpError, Ops},
     receipts::Command,
-    replies::{Reply, shown, yaml},
+    replies::{Privileged, Reply, shown, yaml},
     staging::{Op, rfc3339, valid_name},
     webhook::{EVENT_HEADER, ISSUE_COMMENT, IssueComment, SIGNATURE_HEADER, verifies},
 };
@@ -94,11 +96,18 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
     let author = &comment.user.login;
     let line = comment.body.trim_start().lines().next().unwrap_or_default();
     let mut words = line.split_whitespace();
+    let first = words.next();
+    let words: Vec<&str> = words.collect();
+    // an approver needs no `allow` for an approver's command, as over REST
+    let approvers = matches!(
+        words.first(),
+        Some(&("approve" | "approve-config" | "unlock"))
+    );
     let ignored = event.action != "created"
         || event.sender.login != *author
         || comment.user.kind == "Bot"
-        || words.next() != Some("sandcastle")
-        || !ops.allowed(author);
+        || first != Some("sandcastle")
+        || !(ops.allowed(author) || approvers && ops.approver(author));
     let repo = &event.repository.full_name;
     if ignored || !ops.writes(repo, author).await? {
         return Ok(false);
@@ -108,7 +117,6 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
     // a fork's PR runs nothing, whatever the command
     let fork = pull && ops.fork(repo, number).await?;
     let basis = format!("{repo}#{number}");
-    let words: Vec<&str> = words.collect();
     let line = line.trim();
     let quoted = format!("> {}\n\n", shown(line));
     let asked = if fork {
@@ -121,9 +129,10 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
     } else {
         answer(ops, &words, repo, number, pull)
     };
-    let (body, staging) = match asked {
-        Asked::Answer(answer) => (quoted + &answer, None),
-        Asked::Staging(command) => (quoted + "Admitting the command…", Some(command)),
+    let (body, staging, run) = match asked {
+        Asked::Answer(answer) => (quoted + &answer, None, None),
+        Asked::Staging(command) => (quoted + "Admitting the command…", Some(command), None),
+        Asked::Run(run) => (quoted + "Running the command…", None, Some(run)),
     };
     let reply = Reply {
         request_id: comment.id.to_string(),
@@ -134,18 +143,20 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
         issued_at: rfc3339(ops.clock.now()),
         body,
         comment: None,
-        ended: staging.is_none(),
+        ended: staging.is_none() && run.is_none(),
         staging,
+        run,
         shown: false,
     };
     ops.reply(reply).await
 }
 
-/// What a command by comment asks: an answer now, or a `create` or
-/// `destroy` to admit.
+/// What a command by comment asks: an answer now, a `create` or
+/// `destroy` to admit, or an approver's command to run.
 enum Asked {
     Answer(String),
     Staging(Command),
+    Run(Privileged),
 }
 
 /// What the command `words` (after `sandcastle`) of a comment on `repo`'s
@@ -153,7 +164,9 @@ enum Asked {
 /// Markdown.
 fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, pull: bool) -> Asked {
     const COMMANDS: &str = "commands by comment are `sandcastle create [name] [svc=ref …]`, \
-         `sandcastle destroy [name]`, `sandcastle status [name]` and `sandcastle list`";
+         `sandcastle destroy [name]`, `sandcastle status [name]`, `sandcastle list`, \
+         and for approvers `sandcastle approve <id>`, `sandcastle approve-config <id>` and \
+         `sandcastle unlock <name> <lock-id>`";
     let this = if pull {
         "This pull request"
     } else {
@@ -187,7 +200,7 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, pull: bool) -> Ask
                 .map(|r| links::result(&ops.settings.public_url, r)),
         ),
         Err(Asked::Answer(answer)) => answer,
-        Err(Asked::Staging(_)) => unreachable!("a name is no command"),
+        Err(Asked::Staging(_) | Asked::Run(_)) => unreachable!("a name is no command"),
     };
     let staging = |op: Op, given: Option<&str>, overrides| match name(given, verb(op)) {
         Ok(name) => Asked::Staging(Command {
@@ -228,6 +241,20 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, pull: bool) -> Ask
                 Err(wrong) => Asked::Answer(wrong),
             }
         }
+        ["approve", id] => Asked::Run(Privileged::Approve { id: (*id).into() }),
+        ["approve-config", id] => Asked::Run(Privileged::ApproveConfig { id: (*id).into() }),
+        ["unlock", name, lock] => Asked::Run(Privileged::Unlock {
+            name: (*name).into(),
+            lock: (*lock).into(),
+        }),
+        [verb @ ("approve" | "approve-config"), ..] => Asked::Answer(format!(
+            "`sandcastle {verb}` takes one id, not {}: `sandcastle {verb} <id>`.",
+            words.len() - 1
+        )),
+        ["unlock", ..] => Asked::Answer(format!(
+            "`sandcastle unlock` takes a name and a lock id, not {} words: `sandcastle unlock <name> <lock-id>`.",
+            words.len() - 1
+        )),
         [verb, ..] => Asked::Answer(format!("`{}` is not a command: {COMMANDS}.", shown(verb))),
     }
 }

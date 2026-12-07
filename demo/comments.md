@@ -332,3 +332,55 @@ A comment delivered while `serve` itself is down is lost (no redelivery
 before milestone 39). 25: the other walks of this document (MCP, REST, the
 CLI, approvals, expiry, destroy) are unchanged by commands by comment; each
 starts on its own stand, as it says.
+
+## Approvals by comment on the stand
+
+The walk of [`approve`, `approve-config` and `unlock` by
+comment](../docs/github.md#approvals-and-unlock-by-comment), numbered by the
+criteria of milestone 44, with the helpers of [the walk
+above](#each-criterion-on-the-stand) (`post`, `body`, `field`,
+`until_replied`, `until_shows`, `id`). It runs on a **freshly started**
+stand, whose first create waits for the approval of the stack and web's
+module. `demo-approver` (an approver, admin of `demo/hello`) and
+`demo-agent` (in `allow`, no approver) comment on issue `#2`.
+
+```sh
+as() { "$SANDCASTLE_COMMENT" "$1" 2 "$2" | jq -r .id; }   # as <login> <body>: a comment on demo/hello#2, its id
+
+# 11. approve by an allowed non-approver: one reply refusing it, the staging still waits
+c=$(post 2 'sandcastle create'); until_shows 2 "$c" awaiting_approval
+a11=$(as demo-agent "sandcastle approve $(id hello-2)"); until_replied 2 "$a11"
+body 2 "$a11"        # > sandcastle approve <id> / demo-agent is not an approver of this instance (`not_approver`)
+"$cli" status hello-2 | grep '^status'            # status: awaiting_approval
+
+# 12, 13. the same by the approver: one reply with the approval; the staging and its create's reply reach ready
+a12=$(as demo-approver "sandcastle approve $(id hello-2)"); until_replied 2 "$a12"
+body 2 "$a12"        # ```yaml id: <id> / components: … / restarted: [{name: hello-2, seq: 1}] ```
+"$cli" wait hello-2 | grep '^status'              # status: ready
+until_shows 2 "$c" ready                          # the create's reply moves on to its end
+
+# 14. approve-config by the approver: the pending config becomes current
+"$SANDCASTLE_CONFIG_CHANGE" low-stagings && "$SANDCASTLE_RECONCILE"
+pending=$("$cli" config | sed -n '/^pending:/,$s/^  id: //p')
+a14=$(as demo-approver "sandcastle approve-config $pending"); until_replied 2 "$a14"
+body 2 "$a14"        # ```yaml id: <pending> / commit: … ```
+"$cli" config | sed -n '/^current:/,/^pending/s/^  id: //p'   # <pending>: current now
+
+# 15. approve-config of the current id over the CLI: already current, nothing changed (exit 1)
+"$acli" approve-config "$pending"                 # already_current: <pending> is already the current config: nothing changed
+"$SANDCASTLE_CONFIG_CHANGE" && "$SANDCASTLE_RECONCILE" && "$acli" approve-config "$("$cli" config | sed -n '/^pending:/,$s/^  id: //p')"   # the stand's config again
+
+# 16, 17. unlock by comment, on a foreign lock as block 18 above sets it up
+state="$SANDCASTLE_DATA_DIR/data/state" lock=0123456789abcdef
+foreign() { flock "$state/$1.guard" sh -c 'test -e "$1" || printf "{\"id\": \"%s\", \"holder\": \"%s\"}\n" "$2" "$3" > "$1"' sh "$state/$1.lock" "$lock" me@laptop; }
+c=$(post 2 'sandcastle create hello-2'); until_shows 2 "$c" ready
+foreign hello-2
+u=$(post 2 'sandcastle create hello-2 hello=feature'); until_shows 2 "$u" needs_attention
+a16=$(as demo-approver 'sandcastle unlock hello-2 fedcba9876543210'); until_replied 2 "$a16"
+body 2 "$a16"        # … waits on the lock 0123456789abcdef (held by me@laptop), not fedcba9876543210 (`wrong_lock`), as "$acli" unlock answers
+cat "$state/hello-2.lock"                         # the lock stays
+a17=$(as demo-approver "sandcastle unlock hello-2 $lock"); until_replied 2 "$a17"
+body 2 "$a17"        # ```yaml name: hello-2 / seq: <n> / lock: {id: 0123456789abcdef, holder: me@laptop} ```
+until_shows 2 "$u" ready                          # the update goes on
+d=$(post 2 'sandcastle destroy'); until_shows 2 "$d" destroyed
+```

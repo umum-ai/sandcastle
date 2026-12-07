@@ -127,8 +127,8 @@ are empty or null. The status is never stored and never answered by `get` or
 
 **A staging that needs attention** (`needs_attention`, §10) is answered by
 `get`, `wait` and `list` with its `attention` (§6.6); `wait` ends on it at
-once, as on `awaiting_approval`. `unlock <name> <lock-id>` (REST and the CLI,
-never MCP, approvers only) answers `{name, seq, lock: {id, holder}}`, the seq
+once, as on `awaiting_approval`. `unlock <name> <lock-id>` (REST, the CLI and
+by comment, never MCP, approvers only) answers `{name, seq, lock: {id, holder}}`, the seq
 that goes on. It is refused, changing nothing and launching nothing, with
 `not_approver`; `not_found` (no such staging); `not_waiting_on_lock` (the
 staging's latest seq is not in `needs_attention` for a lock); `wrong_lock` (the
@@ -219,8 +219,9 @@ its default branch; a ref `#<PR>` (`svc=#N`, an explicit override only) on
 every surface, resolved at admission to the PR's last head commit whatever its
 state, a fork's PR refused `fork_pr` and a number of no PR `unresolved_ref`
 (docs/github.md); a basis given over MCP, REST or the CLI with its comment
-(milestone 43). Planned: `approve`, `approve-config`, `unlock` and `apply` by
-comment (docs/roadmap.md).
+(milestone 43); `approve`, `approve-config` and `unlock` by comment, from an
+approver outside `allow` too, each run once after its comment is claimed
+(milestone 44). Planned: `apply` by comment (docs/roadmap.md).
 
 ### 6.6 Result block
 

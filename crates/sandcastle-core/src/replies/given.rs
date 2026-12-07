@@ -50,6 +50,7 @@ impl Ops {
             staging: Some(command.clone()),
             ended: false,
             shown: false,
+            run: None,
         };
         let key = reply.key();
         let _mark = self.replying.mark(&key).await;

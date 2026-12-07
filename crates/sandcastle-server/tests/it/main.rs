@@ -10,6 +10,7 @@ mod authorize;
 mod builds;
 mod bundles;
 mod closure;
+mod comment_approvals;
 mod comment_stagings;
 mod comments;
 mod comments_fake;
