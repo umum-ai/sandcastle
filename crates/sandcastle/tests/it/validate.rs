@@ -22,6 +22,9 @@ use sandcastle::cli::{Context, run};
 use sandcastle_core::{clock::SystemClock, config::Config, staging::Status};
 use serde_json::json;
 
+mod reads;
+mod stack_contract;
+
 const INFRA: &str = "demo/infra";
 const WEB: &str = "demo/web";
 
@@ -275,77 +278,6 @@ async fn a_service_name_and_a_pinned_directory_leaving_its_repository_refuse_as_
     assert_eq!(checked.problem(), message);
 }
 
-/// A stack's directory outside the checkout, and test files linked to
-/// outside it, are refused; nothing outside is read (what is there would
-/// be a problem of its own when read).
-#[tokio::test]
-async fn reads_stay_inside_the_checkout() {
-    let dir = tempfile::tempdir().unwrap();
-    let outside = dir.path().join("outside");
-    std::fs::create_dir_all(&outside).unwrap();
-    std::fs::write(outside.join("main.tf"), "module {").unwrap();
-    std::fs::write(outside.join("a.tftest.hcl"), "run {").unwrap();
-    let repo = dir.path().join("repo");
-    for (path, text) in files(INFRA, "main", &[]) {
-        let file = repo.join(path);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text).unwrap();
-    }
-    let fake = Fake::load();
-    let web = fake.tree(WEB, "main");
-
-    let config = config_file(dir.path(), |y| {
-        replaced(&y, "path: stack}", "path: ../outside}")
-    });
-    let checked = validate(&config, &[(INFRA, &repo), (WEB, &web)]).await;
-    let expected = format!(
-        "{}: the stack's directory ../outside leaves the repository",
-        config.display()
-    );
-    assert_eq!(checked.problem(), expected);
-
-    // absolute, though `stack` is a directory of the checkout
-    let config = config_file(dir.path(), |y| {
-        replaced(&y, "path: stack}", "path: /stack}")
-    });
-    let checked = validate(&config, &[(INFRA, &repo), (WEB, &web)]).await;
-    let expected = format!(
-        "{}: the stack's directory /stack is absolute; it is a directory of the repository",
-        config.display()
-    );
-    assert_eq!(checked.problem(), expected);
-
-    // `link/..` is the parent of the link's target, outside: the stack's
-    // directory and a service's module path through it are refused
-    std::os::unix::fs::symlink(&outside, repo.join("link")).unwrap();
-    let web_copy = checkout(&files(WEB, "main", &[]));
-    std::os::unix::fs::symlink(&outside, web_copy.path().join("link")).unwrap();
-    let config = config_file(dir.path(), |y| {
-        let y = replaced(&y, "path: stack}", "path: link/../stack}");
-        replaced(&y, "module: deploy}", "module: link/../deploy}")
-    });
-    let checked = validate(&config, &[(INFRA, &repo), (WEB, web_copy.path())]).await;
-    let file = config.display();
-    assert_eq!(
-        checked.problems(),
-        [
-            format!(
-                "{file}: the stack's directory link/../stack is not a directory of the repository"
-            ),
-            format!(
-                "{file}: the service web (demo/web): the module path \"link/../deploy\" names no directory of the repository"
-            ),
-        ]
-    );
-    std::fs::remove_file(repo.join("link")).unwrap();
-
-    let config = config_file(dir.path(), |y| y);
-    std::os::unix::fs::symlink(&outside, repo.join("stack/tests")).unwrap();
-    let checked = validate(&config, &[(INFRA, &repo), (WEB, &web)]).await;
-    let expected = "the stack holds stack/tests, which is not a regular file";
-    assert_eq!(checked.problem(), expected);
-}
-
 /// The config: one that does not parse is the one problem; the stack's or
 /// a service's repository outside `repos` is refused with the text
 /// `Config::from_yaml` refuses with, the stand's broken config among them.
@@ -411,113 +343,6 @@ fn contract(dir: &str, kind: &str, name: &str) -> String {
     format!(
         "{dir}: the stack's directory declares no {kind} \"{name}\", which the stack contract needs (PRD §9.1)"
     )
-}
-
-/// The stack contract (PRD §9.1) in HCL and in JSON form, an override file
-/// declaring nothing, a `.tofu` file shadowing its `.tf`; the stack's
-/// calls of a service's module.
-#[tokio::test]
-async fn the_stack_contract_and_the_calls_of_service_modules() {
-    let dir = tempfile::tempdir().unwrap();
-    let config = config_file(dir.path(), |y| y);
-    let fake = Fake::load();
-    let web = fake.tree(WEB, "main");
-    let main = FAKE.files(INFRA, "main");
-    let main_tf = String::from_utf8(main["stack/main.tf"].clone()).unwrap();
-    let check = async |edits: &[(&str, Option<&str>)]| {
-        let infra = checkout(&files(INFRA, "main", edits));
-        validate(&config, &[(INFRA, infra.path()), (WEB, &web)]).await
-    };
-    let declaration = |kind: &str, name: &str| format!("{kind} \"{name}\" {{");
-    for (kind, name) in [
-        ("variable", "name"),
-        ("variable", "images"),
-        ("variable", "assets"),
-        ("variable", "refs"),
-        ("output", "sandcastle"),
-    ] {
-        let without = replaced(
-            &main_tf,
-            &declaration(kind, name),
-            &declaration(kind, "other"),
-        );
-        let checked = check(&[("stack/main.tf", Some(&without))]).await;
-        assert_eq!(
-            checked.problem(),
-            contract("stack", kind, name),
-            "{kind} {name}"
-        );
-        // declared only in an override file
-        let over = format!("{kind} \"{name}\" {{}}\n");
-        let edits = [
-            ("stack/main.tf", Some(without.as_str())),
-            ("stack/contract_override.tf", Some(&over)),
-        ];
-        let checked = check(&edits).await;
-        assert_eq!(
-            checked.problem(),
-            contract("stack", kind, name),
-            "override {kind} {name}"
-        );
-    }
-    // a .tofu file shadows its .tf
-    let without = replaced(
-        &main_tf,
-        &declaration("output", "sandcastle"),
-        &declaration("output", "other"),
-    );
-    let checked = check(&[("stack/main.tofu", Some(&without))]).await;
-    assert_eq!(checked.problem(), contract("stack", "output", "sandcastle"));
-
-    // the JSON form, in both shapes of a body
-    let json = json!({
-        "variable": {"name": {}, "images": {}, "assets": [{}], "refs": {}},
-        "output": [{"sandcastle": {"value": 1}}],
-    });
-    let only_json = |json: &serde_json::Value| {
-        [
-            ("stack/main.tf", None),
-            ("stack/main.tf.json", Some(json.to_string())),
-        ]
-    };
-    let edits = only_json(&json);
-    let edits: Vec<_> = edits.iter().map(|(p, t)| (*p, t.as_deref())).collect();
-    check(&edits).await.clean();
-    let wanted = ["name", "images", "assets", "refs"].map(|v| ("variable", v));
-    for (kind, name) in wanted.into_iter().chain([("output", "sandcastle")]) {
-        // removed, or given as an empty array of bodies: no block
-        let removed = |json: &mut serde_json::Value| match kind {
-            "variable" => json[kind].as_object_mut().unwrap().remove(name),
-            _ => json[kind][0].as_object_mut().unwrap().remove(name),
-        };
-        let mut gone = json.clone();
-        removed(&mut gone);
-        let mut empty = json.clone();
-        match kind {
-            "variable" => empty[kind][name] = json!([]),
-            _ => empty[kind][0][name] = json!([]),
-        }
-        for json in [gone, empty] {
-            let edits = only_json(&json);
-            let edits: Vec<_> = edits.iter().map(|(p, t)| (*p, t.as_deref())).collect();
-            assert_eq!(
-                check(&edits).await.problem(),
-                contract("stack", kind, name),
-                "json {name}: {json}"
-            );
-        }
-    }
-
-    // ../svc/<name> of no service, and of a service without a module
-    let calls = "module \"a\" {\n  source = \"../svc/nope\"\n}\nmodule \"b\" {\n  source = \"../svc/hello\"\n}\n";
-    let problems = check(&[("stack/svc.tf", Some(calls))]).await.problems();
-    assert_eq!(
-        problems,
-        [
-            "stack/svc.tf: module \"a\" has the source \"../svc/nope\", and no service nope exists",
-            "stack/svc.tf: module \"b\" has the source \"../svc/hello\", and the service hello has no module",
-        ]
-    );
 }
 
 /// One run reports every problem of a mixed input; a create of the same
