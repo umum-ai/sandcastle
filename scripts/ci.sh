@@ -5,6 +5,8 @@
 # under both budgets, counting from the same start (SANDCASTLE_CI_START). The last line of a run
 # names the commit it ran on and its exit status: the xtask's, or this script's when it stops first.
 # A budget refused below ends before the run starts, without that line.
+# The test tasks of mise.toml run through here too, under the same budgets: `ci.sh test unit
+# [<filter>]` and `ci.sh test acceptance <filter>` pass their arguments to the xtask in place of `ci`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -55,4 +57,5 @@ if [ "$built" -ne 0 ]; then
 fi
 # shortcut: assumes the default target layout or CARGO_TARGET_DIR; read cargo's artifact message
 # if a cargo config ever moves the target directory
-exec "${CARGO_TARGET_DIR:-target}/debug/xtask" ci
+[ $# -gt 0 ] || set -- ci
+exec "${CARGO_TARGET_DIR:-target}/debug/xtask" "$@"
