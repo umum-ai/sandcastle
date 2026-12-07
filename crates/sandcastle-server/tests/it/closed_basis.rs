@@ -1,8 +1,9 @@
 //! `down` when the basis closes (PRD §7.5), through the entry `sandcastle
 //! reconcile` calls, with the GitHub double's issue and PR states: a pass
 //! queues one `down` per create of a live staging whose basis is closed (a
-//! merged PR included), none for an open basis, a staging in
-//! `needs_attention` or a create whose automatic `down` failed; a read that
+//! merged PR included; a create still converging is superseded by it), none
+//! for an open basis, a staging in `needs_attention` or a create whose
+//! automatic `down` failed; a read that
 //! fails or goes unanswered skips only that staging; a read overtaken by a
 //! newer command admits nothing. No comment is written for that `down`.
 
@@ -185,4 +186,24 @@ async fn a_held_read_overtaken_by_a_rebind_or_an_update_admits_no_down() {
     // one down in all: the overlapping pass's, for the original create
     let starts = h.executor.starts();
     assert_eq!(starts.iter().filter(|s| s.1 == 2).count(), 1, "{starts:?}");
+}
+
+#[tokio::test]
+async fn a_create_still_converging_is_superseded_by_the_down_of_the_next_pass() {
+    let h = harness();
+    assert_eq!(admit(&h, "one", 1, "c1").await, 1);
+    h.github.close_issue(REPO, 1, true);
+    pass(&h).await;
+    assert_eq!(now(&h, "one").await, (2, Status::Converging));
+    // the seq-1 execution, still running, hands over to the down
+    let result = h.run("one", 1).await;
+    assert_eq!((result.seq, result.status), (2, Status::Destroyed));
+    let first = block(h.wait("one", 1, 0).await.unwrap());
+    assert_eq!(
+        (first.status, first.superseded_by),
+        (Status::Superseded, Some(2))
+    );
+    pass(&h).await;
+    assert_eq!(now(&h, "one").await, (2, Status::Destroyed));
+    assert_eq!(h.executor.starts(), [("one".into(), 1)]);
 }

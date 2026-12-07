@@ -264,8 +264,10 @@ expiry or of a closed basis: one that ended `failed` is not queued again,
 and a new create on the same basis, while it is still closed, gets its own
 from a later pass.
 
-- A staging in `needs_attention` is skipped, as expiry skips it; a staging
-  that converges waits for a pass that finds it terminal.
+- A staging in `needs_attention` is skipped, as expiry skips it. Unlike
+  expiry, a create that still converges does not wait for its end: the
+  `down` supersedes its seq, as a destroy would, and its execution hands
+  over to the `down`; a staging whose `destroy` converges gets none.
 - A read that fails, or goes unanswered within 10 s on the clock, skips
   that staging until the next pass; the pass goes on with the others.
 - The `down` is written only while the staging still has the binding, the

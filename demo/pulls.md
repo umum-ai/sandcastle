@@ -297,11 +297,14 @@ field 3 "$d9" basis # demo/hello#3
 "$cli" list | grep -c 'name: hello-3'             # 0
 
 # 10. the closed #4 and the merged #6: composed from their branches, as the
-# reply shows them at admission; a staging bound to a closed basis is downed
-# by the next reconciler pass (docs/github.md#when-the-basis-closes), so its
-# services are not looked at live
+# reply's first body shows them at admission; a staging bound to a closed
+# basis is downed by the next reconciler pass, a create still converging
+# superseded by it (docs/github.md#when-the-basis-closes), so neither
+# `ready` nor its services live are waited for. Read the reply at once:
+# when `serve`'s pass (every 30s) came first, it shows `superseded` and no
+# composition; post the create again (the staging is destroyed by then).
 for n in 4 6; do
-  i=$(post $n 'sandcastle create'); until_shows $n "$i" ready
+  i=$(post $n 'sandcastle create'); until_replied $n "$i"
   field $n "$i" name; field $n "$i" basis         # hello-<n> / demo/hello#<n>
   svc $n "$i" hello # requested: pr-closed (#4) or pr-merged (#6) / sha: <$(head_sha <n>)>
   svc $n "$i" web; svc $n "$i" site               # requested: main, each

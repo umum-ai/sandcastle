@@ -10,8 +10,8 @@ use super::{OpError, Ops, journal::put, read};
 impl Ops {
     /// One automatic `down` queued per create of each live staging bound
     /// to an issue or pull request that GitHub shows closed (a merged PR is
-    /// closed), as expiry queues one: a staging converging waits for a
-    /// later pass, one in `needs_attention` waits for an approver, one
+    /// closed), as expiry queues one: a create still converging is
+    /// superseded by it, one in `needs_attention` waits for an approver, one
     /// whose create already had its automatic `down` (ended `failed`
     /// included) gets none again. A read of the basis that fails or goes
     /// unanswered on the clock skips that staging until the next pass. No
@@ -61,7 +61,7 @@ impl Ops {
                     inspected.created,
                     inspected.result.seq,
                 )
-                && j.down_due()
+                && j.close_due()
         };
         let mut journal = inspected.clone();
         loop {
@@ -95,7 +95,7 @@ impl Ops {
 fn due(journal: &Journal) -> Option<Basis> {
     let basis = journal.result.basis.as_deref()?;
     journal
-        .down_due()
+        .close_due()
         .then(|| Basis::parse(basis).ok())
         .flatten()
 }

@@ -125,6 +125,18 @@ impl Journal {
             )
     }
 
+    /// Not destroyed, not on its way down, not waiting for an approver, and
+    /// its create has not had its automatic `down` yet: unlike expiry, a
+    /// create still converging is downed at once (its seq is superseded), so
+    /// a build spanning passes does not outlive its closed basis.
+    pub(super) const fn close_due(&self) -> bool {
+        !self.expired
+            && match self.result.status {
+                Status::Converging => matches!(self.op, Op::Up),
+                _ => self.down_due(),
+            }
+    }
+
     /// The refusal of a command from `actor`, no approver, while the seq
     /// waits on a human: an approver must act.
     pub(super) fn needs_approver(&self, actor: &str) -> OpError {
