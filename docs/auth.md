@@ -162,4 +162,4 @@ one. Links in answers look the same either way. The password and the
 output or answer.
 
 On the stand:
-[demo/README.md](../demo/README.md#the-link-password-on-the-stand).
+[demo/locks.md](../demo/locks.md#the-link-password-on-the-stand).

@@ -13,7 +13,7 @@ A ref may name a pull request, `svc=#N`, on every surface
 composition, a basis given over MCP, REST or the CLI, `approve`,
 `approve-config` and `unlock` by comment come later (milestones 36 and
 38). On the stand, GitHub is the fake GitHub
-([demo/README.md](../demo/README.md#commands-by-comment)).
+([demo/comments.md](../demo/comments.md#commands-by-comment)).
 
 ## Pull request refs
 

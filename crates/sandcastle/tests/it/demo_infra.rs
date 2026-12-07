@@ -3,7 +3,7 @@
 //! reads it on the stand (the stand's config, each ref's tree and the
 //! remote modules of `demo/modules` as the fake GitHub serves them, at its
 //! SHAs; no tofu). Each ref shows one case of the stand's walk
-//! (demo/README.md), with the outcome it states.
+//! (demo/stacks.md), with the outcome it states.
 
 use crate::common;
 use crate::handler;
@@ -291,7 +291,7 @@ const WEB: &str = "## The service module: `demo/web`";
 /// the real handler and converge (no tofu, no stand). Each pinned ref
 /// waits for an approval listing its `demo/modules` commit under the
 /// stack's component; each refusing ref of `demo/infra` and of `demo/web`
-/// fails at `trust` with exactly the message demo/README.md states for it.
+/// fails at `trust` with exactly the message demo/stacks.md states for it.
 #[tokio::test]
 async fn each_stand_ref_creates_as_demo_readme_states() {
     let h = stand_harness(&stand::yaml());
@@ -359,7 +359,7 @@ async fn approved(h: &common::Harness, overrides: serde_json::Value) -> (Approva
 /// the harness's doubles; the module refs of `demo/modules` are those the
 /// pinned stack refs above reach): the stack's refs that wait do so on
 /// ids of their own and, approved, reach the end the doubles give (ready;
-/// `read-outside` fails at apply, as demo/README.md states);
+/// `read-outside` fails at apply, as demo/stacks.md states);
 /// `outside-change` needs no approval once `main` is approved; web's
 /// `module-change` waits on the service's component alone; every ref of
 /// web, hello and site resolves to the fake's SHA and passes trust.

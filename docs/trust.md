@@ -258,7 +258,7 @@ staging waits on it: after its stagings ran, or moved on to other content (a
 newer seq waits on another id).
 
 Each case on the stand:
-[demo/README.md](../demo/README.md#the-stack-demoinfra).
+[demo/stacks.md](../demo/stacks.md#the-stack-demoinfra).
 
 ## Config approval
 

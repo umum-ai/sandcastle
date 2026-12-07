@@ -163,9 +163,9 @@ config's `env`:
   downloads its providers again.
 
 The real download over HTTPS is exercised only on the stand
-([demo/README.md](../demo/README.md#the-iac-binary-on-the-stand)); every test
+([demo/config.md](../demo/config.md#the-iac-binary-on-the-stand)); every test
 of `ci` replaces the fetch of a URL with a double.
 
 On the stand:
-[demo/README.md](../demo/README.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from);
-the lock: [a foreign lock on the stand](../demo/README.md#a-foreign-lock-on-the-stand).
+[demo/stacks.md](../demo/stacks.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from);
+the lock: [a foreign lock on the stand](../demo/locks.md#a-foreign-lock-on-the-stand).

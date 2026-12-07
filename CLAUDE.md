@@ -27,5 +27,12 @@ gets its row in the change that brings it.
 | `docs/cli.md` | a change touches the CLI |
 | `docs/github.md` | a change touches webhooks, comments or writes to GitHub |
 | `demo/README.md` | a change touches the stand or the demo, or you walk the product on it |
+| `demo/stacks.md` | you walk the stack, a module, the asset service, a slow build or GitHub down on the stand |
+| `demo/config.md` | you walk the config or the IaC binary on the stand |
+| `demo/validate.md` | you walk `validate`, the registry, removal or the sweeper on the stand |
+| `demo/rest-cli.md` | you walk REST or the CLI on the stand |
+| `demo/locks.md` | you walk a foreign lock, containers outside the state or the link password on the stand |
+| `demo/comments.md` | you walk commands by comment on the stand |
+| `demo/pulls.md` | you walk `#<PR>` refs or commands by comment on pull requests on the stand |
 
 A big reference is read by section: `grep -n '^##' <file>`, then that section.

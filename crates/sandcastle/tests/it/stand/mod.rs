@@ -285,17 +285,17 @@ pub fn service(
     ))
 }
 
-/// The text of `demo/README.md`.
-pub fn readme() -> String {
-    std::fs::read_to_string(Path::new(ROOT).join("demo/README.md")).unwrap()
+/// The text of `demo/stacks.md`, the walk of the stack and its modules.
+pub fn stacks_doc() -> String {
+    std::fs::read_to_string(Path::new(ROOT).join("demo/stacks.md")).unwrap()
 }
 
-/// The trust message `demo/README.md` states for the ref `r` in its table
+/// The trust message `demo/stacks.md` states for the ref `r` in its table
 /// under the heading `section`: the text quoted after "fails at the step
 /// `trust`: ".
 pub fn trust_message(section: &str, r: &str) -> String {
-    let readme = readme();
-    let (_, rest) = readme.split_once(&format!("{section}\n")).expect(section);
+    let doc = stacks_doc();
+    let (_, rest) = doc.split_once(&format!("{section}\n")).expect(section);
     let rest = rest.split("\n## ").next().unwrap();
     let row = rest.lines().find(|l| l.starts_with(&format!("| `{r}` |")));
     let row = row.unwrap_or_else(|| panic!("{section}: no row of {r}"));

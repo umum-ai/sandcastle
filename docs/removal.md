@@ -166,5 +166,5 @@ that names remnants, a failed staging) removes nothing; its bundles are needed
 again. Events and logs stay. Each removal is one line naming what was removed
 and the incarnation (name and seq), on the same channel as the sweeper's.
 
-On the stand: [demo/README.md](../demo/README.md#removal-with-the-staging),
-[the sweeper](../demo/README.md#the-sweeper).
+On the stand: [demo/validate.md](../demo/validate.md#removal-with-the-staging),
+[the sweeper](../demo/validate.md#the-sweeper).

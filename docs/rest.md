@@ -122,7 +122,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `github` | 502 | GitHub did not answer a resolve: a ref, a default branch, a basis pull request, or the lookup of a service's branch named like the basis PR's head branch ([GitHub](github.md#composition-from-a-pull-request)); nothing is admitted |
 
 A call of each route on the stand:
-[demo/README.md](../demo/README.md#rest-on-the-stand); `unlock` and the
+[demo/rest-cli.md](../demo/rest-cli.md#rest-on-the-stand); `unlock` and the
 refusals around `needs_attention`:
-[a foreign lock on the stand](../demo/README.md#a-foreign-lock-on-the-stand)
-and [containers outside the state on the stand](../demo/README.md#containers-outside-the-state-on-the-stand).
+[a foreign lock on the stand](../demo/locks.md#a-foreign-lock-on-the-stand)
+and [containers outside the state on the stand](../demo/locks.md#containers-outside-the-state-on-the-stand).

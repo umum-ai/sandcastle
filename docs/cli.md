@@ -142,8 +142,8 @@ number of no PR `unresolved_ref`. `status` prints the ref as
 ## On the stand
 
 Each command on the stand:
-[demo/README.md](../demo/README.md#the-cli-on-the-stand); `unlock`:
-[a foreign lock on the stand](../demo/README.md#a-foreign-lock-on-the-stand).
+[demo/rest-cli.md](../demo/rest-cli.md#the-cli-on-the-stand); `unlock`:
+[a foreign lock on the stand](../demo/locks.md#a-foreign-lock-on-the-stand).
 
 ## `validate`
 
@@ -219,4 +219,4 @@ parser's diagnostic, indented by two spaces), then `<n> problems in <file>
 and its checkouts`, exit 1. A usage error exits 2.
 
 On the stand:
-[demo/README.md](../demo/README.md#validate-on-the-stand).
+[demo/validate.md](../demo/validate.md#validate-on-the-stand).
