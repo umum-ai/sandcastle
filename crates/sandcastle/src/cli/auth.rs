@@ -215,13 +215,13 @@ async fn redirected(
                 return (StatusCode::BAD_REQUEST, "not the redirect of this login\n")
                     .into_response();
             }
-            let page = match failure_of(&params) {
-                None => {
+            let page = failure_of(&params).map_or_else(
+                || {
                     "Sandcastle: the login goes on in the terminal; this window can be closed.\n"
                         .to_owned()
-                }
-                Some(failure) => format!("Sandcastle: the login failed: {failure}\n"),
-            };
+                },
+                |failure| format!("Sandcastle: the login failed: {failure}\n"),
+            );
             let _ = tx.try_send(params);
             page.into_response()
         }

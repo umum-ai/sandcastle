@@ -337,38 +337,7 @@ impl Run<'_> {
                 .modules
                 .insert(name.clone(), (entry, closure.files));
         }
-        let mut untrusted = Vec::new();
-        let mut shown = Vec::new();
-        // only an untrusted component is shown: its repositories' default
-        // branches, each read once, are the bases of its compare links
-        let mut defaults = BTreeMap::new();
-        let github = &self.c.settings.github;
-        for (role, component, digest) in components {
-            if !trust::trusted(&*self.c.store, &digest).map_err(Stop::Store)? {
-                let role = role.into();
-                untrusted.push(Untrusted { digest, role });
-                let repos = std::iter::once(&component.repo)
-                    .chain(component.remotes.iter().map(|r| &r.repo));
-                for repo in repos {
-                    if !defaults.contains_key(repo) {
-                        let default = self.c.github.default_branch(repo).await;
-                        let default = default.map_err(|e| {
-                            fail(e.context(format!("reading the default branch of {repo}")))
-                        })?;
-                        defaults.insert(repo.clone(), default);
-                    }
-                }
-                let Shown {
-                    repo,
-                    sha,
-                    path,
-                    directories,
-                    remotes,
-                } = component;
-                let at = Component::at(github, &repo, &sha, &defaults[&repo], &path, &directories);
-                shown.push(at.with_remotes(github, &remotes, &defaults));
-            }
-        }
+        let (untrusted, shown) = self.untrusted(components).await?;
         if untrusted.is_empty() {
             return Ok(closures);
         }
@@ -381,6 +350,48 @@ impl Run<'_> {
             approval,
             untrusted,
         }))
+    }
+
+    /// The untrusted ones of `components`, and each as its approval shows
+    /// it. Only an untrusted component is shown: the default branches of
+    /// its repositories, each read once, are the bases of its compare links.
+    async fn untrusted(
+        &self,
+        components: Vec<(&'static str, Shown, String)>,
+    ) -> Result<(Vec<Untrusted>, Vec<Component>), Stop> {
+        let fail = |e: anyhow::Error| Stop::Failed(self.failure("trust", &e));
+        let (mut untrusted, mut shown) = (Vec::new(), Vec::new());
+        let mut defaults = BTreeMap::new();
+        let github = &self.c.settings.github;
+        for (role, component, digest) in components {
+            if trust::trusted(&*self.c.store, &digest).map_err(Stop::Store)? {
+                continue;
+            }
+            untrusted.push(Untrusted {
+                digest,
+                role: role.into(),
+            });
+            let repos =
+                std::iter::once(&component.repo).chain(component.remotes.iter().map(|r| &r.repo));
+            for repo in repos {
+                if !defaults.contains_key(repo) {
+                    let default = self.c.github.default_branch(repo).await.map_err(|e| {
+                        fail(e.context(format!("reading the default branch of {repo}")))
+                    })?;
+                    defaults.insert(repo.clone(), default);
+                }
+            }
+            let Shown {
+                repo,
+                sha,
+                path,
+                directories,
+                remotes,
+            } = component;
+            let at = Component::at(github, &repo, &sha, &defaults[&repo], &path, &directories);
+            shown.push(at.with_remotes(github, &remotes, &defaults));
+        }
+        Ok((untrusted, shown))
     }
 }
 
