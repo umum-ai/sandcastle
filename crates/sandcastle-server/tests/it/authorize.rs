@@ -285,14 +285,16 @@ async fn a_code_is_refused_with_invalid_grant_for_a_wrong_verifier_client_redire
         (400, Some("invalid_grant")),
         "{body}"
     );
-    // a code's 5 minutes start at its issue, not before GitHub answered
+    // a code's 5 minutes start at its issue, not before GitHub answered: the
+    // hold stays under the 10 s bound of GitHub's answer, past which the
+    // login fails instead
     let mut b = Browser::new(&h.router);
     let github = to_github(&mut b).await;
     let back = h.github.approve(&github, "demo-agent");
     let release = h.gates.hold("exchange_code", "");
     let (answer, ()) = tokio::join!(b.get(&back), async {
         h.gates.entered.notified().await;
-        h.advance(60);
+        h.advance(9);
         release.send(()).unwrap();
     });
     let code = answer.at_client()["code"].clone();
