@@ -87,6 +87,19 @@ answered "may not have run", never run again); `serve`'s
 background loop, after each reconciler pass, admits a record left without
 its receipt and edits the reply as its seq moves on (`Ops::publish`).
 
+## The skills of the MCP server
+
+The MCP server also serves the skills of the repository's `skills/`
+(`use-sandcastle`, `adopt-sandcastle`; PRD §6.3, §15) through `rmcp`'s
+`SkillCatalog` (`sandcastle-server`'s `skills.rs`): the extension
+`io.modelcontextprotocol/skills` in `server/discover`, `skills/list`,
+`skills/get`, and each file as the resource `skill://<skill>/<file>`; the
+server's `instructions` condense the same guidance. The directory is the one
+the environment variable `SANDCASTLE_SKILLS_DIR` names, else the workspace's
+`skills/` at its compile-time path; it is read once, when the router is
+built, never per request. A directory that cannot be read does not stop the
+server: it lists no skills.
+
 ## The reconciler
 
 The reconciler is a pass of `serve`'s background loop and of `sandcastle

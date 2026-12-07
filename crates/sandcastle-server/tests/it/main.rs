@@ -38,6 +38,7 @@ mod remote_modules;
 mod removal;
 mod rest;
 mod service_modules;
+mod skills;
 mod supersession;
 mod surface;
 mod surface_basis;

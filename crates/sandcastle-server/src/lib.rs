@@ -11,6 +11,7 @@ mod authorize;
 mod links;
 mod mcp;
 mod rest;
+mod skills;
 mod webhook;
 
 use std::sync::Arc;
@@ -91,7 +92,7 @@ pub fn router(
 ) -> Router {
     let auth = auth::Auth::new(ops.clone(), key);
     let v1 = rest::router(ops.clone(), auth.clone());
-    let tools = Tools::new(ops.clone(), &ops.settings.public_url);
+    let tools = Tools::new(ops.clone(), &ops.settings.public_url, skills::load());
     let mcp: StreamableHttpService<Tools, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(tools.clone()),
         Arc::default(),

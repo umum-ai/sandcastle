@@ -30,7 +30,7 @@ http-body-util = "0.1"
 # HS256 over the aws-lc-rs that rustls already brings.
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 libc = "0.2"
-rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server"] }
+rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server", "skills-fs"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

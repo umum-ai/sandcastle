@@ -27,6 +27,8 @@ gets its row in the change that brings it.
 | `docs/cli.md` | a change touches the CLI |
 | `docs/github.md` | a change touches commands by comment, their composition or binding |
 | `docs/app.md` | a change touches the GitHub App: its credentials, webhook deliveries or replies |
+| `skills/use-sandcastle/SKILL.md` | a change touches what an agent does on Sandcastle: requests, results, failures, cleanup (served over MCP) |
+| `skills/adopt-sandcastle/SKILL.md` | a change touches connecting a project: the stack, the config, what only a human does (served over MCP) |
 | `demo/README.md` | a change touches the stand or the demo, or you walk the product on it |
 | `demo/stacks.md` | you walk the stack, a module, the asset service, a slow build or GitHub down on the stand |
 | `demo/config.md` | you walk the config or the IaC binary on the stand |

@@ -10,12 +10,20 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use axum::http::request::Parts;
 use rmcp::{
-    ServerHandler,
+    ErrorData, RoleServer, ServerHandler,
     handler::server::{
+        skill_catalog::SkillCatalog,
         tool::Extension,
         wrapper::{Json, Parameters},
     },
-    schemars, tool, tool_handler, tool_router,
+    model::{
+        GetSkillRequestParams, GetSkillResult, ListResourcesResult, ListSkillsResult,
+        PaginatedRequestParams, ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult,
+        ReadResourceRequestParams, ReadResourceResponse, ServerConfig,
+    },
+    schemars,
+    service::{MaybeSendFuture, RequestContext},
+    tool, tool_handler, tool_router,
 };
 use sandcastle_core::{
     events::StagingLogs,
@@ -24,7 +32,7 @@ use sandcastle_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Account, links};
+use crate::{Account, links, skills};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateStaging {
@@ -96,13 +104,15 @@ const fn max_wait() -> u64 {
 pub struct Tools {
     ops: Arc<Ops>,
     base: Arc<str>,
+    skills: Option<Arc<SkillCatalog>>,
 }
 
 impl Tools {
-    pub fn new(ops: Arc<Ops>, base: &str) -> Self {
+    pub fn new(ops: Arc<Ops>, base: &str, skills: Option<Arc<SkillCatalog>>) -> Self {
         Self {
             ops,
             base: base.into(),
+            skills,
         }
     }
 
@@ -226,6 +236,7 @@ impl Tools {
     }
 }
 
+// `get_info` and the skills methods are ours too: see `skills.rs`.
 // `list_tools` is ours, not `tool_handler`'s: its expansion is an `async fn`
 // that never awaits, which the workspace lints refuse; a ready future is not.
 #[tool_handler]
@@ -248,5 +259,52 @@ impl ServerHandler for Tools {
             ttl_ms: supports_cache_hints.then_some(0),
             cache_scope: supports_cache_hints.then_some(rmcp::model::CacheScope::Public),
         }))
+    }
+
+    fn get_info(&self) -> ServerConfig {
+        skills::info()
+    }
+
+    fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListSkillsResult, ErrorData>> + MaybeSendFuture + '_ {
+        std::future::ready(Ok(skills::list(self.skills.as_deref())))
+    }
+
+    fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<GetSkillResult, ErrorData>> + MaybeSendFuture + '_ {
+        std::future::ready(skills::get(self.skills.as_deref(), &request.uri))
+    }
+
+    fn read_resource_directory(
+        &self,
+        request: ReadResourceDirectoryRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ReadResourceDirectoryResult, ErrorData>> + MaybeSendFuture + '_
+    {
+        std::future::ready(skills::directory(self.skills.as_deref(), &request.uri))
+    }
+
+    fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListResourcesResult, ErrorData>> + MaybeSendFuture + '_ {
+        std::future::ready(Ok(ListResourcesResult::with_all_items(skills::resources(
+            self.skills.as_deref(),
+        ))))
+    }
+
+    fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + MaybeSendFuture + '_ {
+        std::future::ready(skills::read(self.skills.as_deref(), &request.uri))
     }
 }

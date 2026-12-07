@@ -1,0 +1,154 @@
+---
+name: adopt-sandcastle
+description: Connect a project to Sandcastle (throwaway staging environments from chosen refs of several repositories). Use when asked to adopt, set up or onboard a repository or stack for Sandcastle - writing the OpenTofu stack and its output contract, asset stages in Dockerfiles, resource labels and the config, validating it, opening the pull requests, and asking a human for what only a human can do.
+---
+
+# Adopting Sandcastle
+
+Connecting a project has two kinds of work. **You** do the repository work and
+prove it with `sandcastle validate`. A **human** does what needs an account, a
+credential or an approval right. Do all of yours first, then ask the human for
+exactly their steps, in the order of section 3, one at a time and each with what
+it needs from them. Never do a human step yourself, never approve anything
+yourself, and never ask for more than is listed.
+
+## 1. What you do
+
+1. **Learn the repositories.** The stack lives in an infrastructure repository;
+   each service has its own repository. Note each service's name, repository,
+   Dockerfile and where its deploy module would live.
+
+2. **Write the stack**: an OpenTofu (or Terraform) root module in the
+   infrastructure repository (for example `stacks/staging`).
+   - It declares the variables `name` (the staging's name), `images` (map
+     service to image digest), `assets` (map service to a local directory of
+     built files) and `refs` (map service to commit SHA).
+   - It calls a service's module by the literal relative path `../svc/<name>`.
+     The service's repository holds that module in a directory named in the
+     config (`module:`); Sandcastle puts it at `svc/<name>`.
+   - It outputs `sandcastle`, the output contract:
+     ```hcl
+     output "sandcastle" {
+       value = {
+         urls    = { web = "https://...", api = "https://..." }
+         migrate = ["api-migrate-job"]    # migration jobs, in order
+         probes  = [{ url = "https://.../health", status = [200],
+                      contains = var.refs.api, timeout = "10s" }]
+       }
+     }
+     ```
+     Each service declares its own probes. Migrations run on every apply, so
+     they must be replay-safe (their own history table and lock).
+   - Relations between services (URLs, environment wiring, a database per
+     staging, DNS) live in the stack, derived from `var.name`, so every staging
+     has its own.
+   - **Label** every resource it creates with `sandcastle = var.name` where the
+     provider supports labels: teardown verification finds leftovers by it.
+   - Trust rules (a human approves this code, so keep it simple and
+     reviewable): module sources are local (`./`, `../`) inside the same
+     repository, or remote modules from a repository listed in the config's
+     `repos`, pinned to a full commit SHA. No expression or template in a
+     `source`; nothing leaves the repository; no symbolic links. Environment
+     reaches the IaC run only as `TF_VAR_*` and a closed list of provider
+     credentials.
+
+3. **Add asset stages to Dockerfiles** for services that ship static files: a
+   Dockerfile stage (for example `FROM scratch AS assets`) holding only the files
+   to publish. The config builds it with `target` and `output: assets`; the stack
+   receives its files at `var.assets["<service>"]`. Images are built from the
+   Dockerfile and given to the stack by digest in `var.images`. Build arguments
+   may use `{name}` (the staging's name), such as
+   `PUBLIC_URL: "https://{name}.staging.example.dev"`. The commit SHA never
+   reaches a build, only `var.refs` at runtime.
+
+4. **Write the config** (`sandcastle.yaml`, in the control repository the
+   instance names; it only takes effect once a human approves it):
+   ```yaml
+   version: 1
+   iac: {binary: tofu, version: 1.13.11}   # tofu (default) or terraform
+   allow: [alice, acme-agent]              # accounts that may create/destroy/read stagings
+   limits: {stagings: 6, ttl: 72h}
+   repos: [acme/infra, acme/api, acme/web] # every repository Sandcastle may fetch
+   env: {TF_VAR_example: "value"}          # only TF_VAR_* reach the IaC run
+   stack: {repo: acme/infra, path: stacks/staging}
+   services:
+     api: {repo: acme/api, module: deploy/terraform,
+           build: {dockerfile: Dockerfile}}
+     web: {repo: acme/web, module: deploy/terraform,
+           build: {dockerfile: Dockerfile, target: assets, output: assets,
+                   args: {PUBLIC_URL: "https://{name}.staging.example.dev"}}}
+   ```
+   `repos` must list the stack's repository and each service's (and each remote
+   module's); a config with problems is not approved. Put your agent's account in
+   `allow` (ask the human which account that is). Approvers are not in the
+   config: they are set at install. Keep cloud-specific keys (`cloud`,
+   `env_secrets`, `build_secrets`, `read_state`) to what the human gives you for
+   the chosen adapter.
+
+5. **Validate offline**, with local checkouts of the stack's repository and of
+   each service repository that has a `module`:
+   ```sh
+   sandcastle validate --config sandcastle.yaml \
+     --checkout acme/infra=../infra --checkout acme/api=../api --checkout acme/web=../web
+   ```
+   It checks the config, the trust rules on the stack's and each module's
+   closure, and the stack contract (variables `name`, `images`, `assets`, `refs`
+   and output `sandcastle`), reporting every problem in one run. Exit 0 and `no
+   problems` is the goal; fix and rerun until then. It needs no instance, token
+   or network. It does not run anything: it cannot say that a build or a probe
+   will pass.
+
+6. **Open the pull requests**: one in each repository you changed (the stack, the
+   Dockerfile and module changes of each service, the config in the control
+   repository). In each description say what the human must do next and link the
+   validate output. Do not merge approver-gated changes yourself: the config is
+   in effect only after a human approves it, from the commit at the head of the
+   control repository's default branch.
+
+## 2. What only a human can do
+
+- A cloud account and its billing (the adapter's project, such as a GCP project).
+- Applying the bootstrap module of the adapter (`bootstrap/gcp`): it deploys the
+  Sandcastle instance into their cloud. Sandcastle never manages its own
+  infrastructure.
+- Creating the GitHub App (through the manifest flow) and installing it on the
+  repositories of `repos`.
+- Choosing the approvers: the accounts of the instance's `SANDCASTLE_APPROVERS`,
+  set at install, not in the config.
+- Approving the first config (`sandcastle approve-config <id>`).
+- Approving the first IaC (`sandcastle approve <id>`): code that deploys with
+  deployer rights runs only after a human approved that content.
+
+An approver may be an account outside `allow`. MCP has no approval tool: an
+agent holding a human's token must not approve by any route.
+
+## 3. Ask the human, in this order
+
+Ask for the next step only when the one before is done, and say what you need
+back. Each step's answer is the input of the next.
+
+1. **Cloud account and billing**: ask for the project (name, region) and for
+   confirmation that billing is on. You need them for the config's `cloud`.
+2. **Apply the bootstrap**: ask them to apply `bootstrap/gcp` (or the adapter's)
+   with the project, then give you the instance URL (`public_url`).
+3. **Create and install the GitHub App**: ask them to create it through the
+   manifest flow and install it on every repository in `repos`.
+4. **Choose approvers**: ask for the GitHub accounts that approve, and set them
+   in the instance's environment; ask for the agent's account for `allow`.
+5. **Merge the PRs, then approve the first config**: once the config is on the
+   control repository's default branch, a reconciler pass (every 5 minutes, or on
+   demand) shows it as pending. Read it with `sandcastle config` (it works while
+   no config is approved; its `problems` must be empty), give the approver its
+   `id` and `link`, and ask them to run `sandcastle approve-config <id>`. Until
+   then every staging command is refused `no_config`.
+6. **Approve the first IaC**: create a smoke staging
+   (`create_staging` with no overrides, or `sandcastle create smoke`) and wait.
+   It ends `awaiting_approval` with `approval: {id, components}`: give the
+   approver the id and each component's `diff_url`, and ask them to run
+   `sandcastle approve <id>` (or comment `sandcastle approve <id>`). The same
+   seq then goes on: wait for it again until `ready`, test the `urls`, then
+   `destroy_staging smoke`. After this, any later change of the stack or a
+   module needs one more approval; service code does not.
+
+Failures at the smoke staging are yours to fix: read `error.step` and its
+excerpt (the `use-sandcastle` skill lists each kind), push the fix, create again.
