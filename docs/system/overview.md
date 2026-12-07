@@ -116,6 +116,8 @@ stagings.
   ([trust](../trust.md#a-services-module)).
 - **shipped binary**: the `tofu` the instance finds on its host, run when the
   config names no other binary or version ([bundles](../bundles.md)).
+- **skill**: a directory of `skills/` in the Agent Skills format
+  (`SKILL.md`), served over MCP's skills extension.
 - **stack**: the adopter's OpenTofu or Terraform code; its entry directory
   is `stack.path` in `stack.repo`.
 - **stand**: the local instance `stack-up` starts with the fake GitHub and the
@@ -123,8 +125,6 @@ stagings.
 - **staging**: a named throwaway environment composed of chosen refs.
 - **Store**: the durable records under keys, every write conditional on the
   generation read (PRD §8).
-- **skill**: a directory of `skills/` in the Agent Skills format
-  (`SKILL.md`), served over MCP's skills extension.
 - **sweeper**: the part of a reconciler pass that removes what a live
   incarnation no longer references ([removal](../removal.md#the-sweeper)).
 - **trust record**: `trust/<digest>` in the Store: the component, its role, the
