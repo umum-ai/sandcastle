@@ -108,15 +108,15 @@ token_request() { # name body [pair]
   fi
   return 1
 }
-# The fake GitHub's token of <account>: a demo account's, or the bot's (the
-# installation's, from its file).
+# The fake GitHub's token of <account>: a demo account's or the demo bot's
+# (Sandcastle's own bot has none: it writes with installation tokens alone).
 account_token() { # account
   case "$1" in
     demo-agent) echo "$GITHUB_TOKEN_ALLOWED" ;;
     demo-outsider) echo "$GITHUB_TOKEN_DENIED" ;;
     "$APPROVER") echo "$GITHUB_TOKEN_APPROVER" ;;
     "$READER") echo "$GITHUB_TOKEN_READER" ;;
-    "$BOT_LOGIN") cat "$BOT_TOKEN_FILE" ;;
+    "$DEMO_BOT") echo "$DEMO_BOT_TOKEN" ;;
     *) return 1 ;;
   esac
 }
@@ -138,7 +138,7 @@ comment() { # account <number>|edit <comment-id> body
     return 2
   fi
   token="$(account_token "$1")" || {
-    echo "comment: $1 is none of demo-agent, demo-outsider, $APPROVER, $READER, $BOT_LOGIN" >&2
+    echo "comment: $1 is none of demo-agent, demo-outsider, $APPROVER, $READER, $DEMO_BOT" >&2
     return 2
   }
   body="{\"body\":$(json_string "$body")}"

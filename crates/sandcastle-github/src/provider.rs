@@ -1,5 +1,6 @@
 //! The `GitHub` provider over the REST API: the repository contents, refs,
-//! pull requests and checkouts sandcastle reads.
+//! pull requests and checkouts sandcastle reads, each with the installation
+//! token of its repository when the client has the App's key.
 
 use std::path::Path;
 
@@ -71,23 +72,18 @@ impl GitHub for HttpGitHub {
         // every page of 100, newest first; a short page is the last
         let mut all = Vec::new();
         for page in 1.. {
-            let mut url = reqwest::Url::parse(&self.base)?;
-            url.path_segments_mut()
-                .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
-                .pop_if_empty()
-                .push("repos")
-                .extend(repo.splitn(2, '/'))
-                .push("pulls");
+            let mut url = self.repo_url(repo, &["pulls"])?;
             url.query_pairs_mut()
                 .append_pair("state", "open")
                 .append_pair("per_page", "100")
                 .append_pair("page", &page.to_string());
             let response = self
-                .client
-                .get(url.clone())
-                .header("accept", "application/vnd.github+json")
-                .header("user-agent", "sandcastle")
-                .send()
+                .send(repo, || {
+                    self.client
+                        .get(url.clone())
+                        .header("accept", "application/vnd.github+json")
+                        .header("user-agent", "sandcastle")
+                })
                 .await
                 .with_context(|| format!("GET {url}"))?;
             let status = response.status();
@@ -145,21 +141,18 @@ impl GitHub for HttpGitHub {
         // `contents/{path}?ref={sha}`, raw: the file's bytes; 404 when
         // nothing is there; a directory's listing comes as JSON whatever the
         // raw media type asks, and is no file
-        let mut url = reqwest::Url::parse(&self.base)?;
-        url.path_segments_mut()
-            .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
-            .pop_if_empty()
-            .push("repos")
-            .extend(repo.splitn(2, '/'))
-            .push("contents")
-            .extend(path.split('/').filter(|s| !s.is_empty()));
+        let parts: Vec<&str> = std::iter::once("contents")
+            .chain(path.split('/').filter(|s| !s.is_empty()))
+            .collect();
+        let mut url = self.repo_url(repo, &parts)?;
         url.query_pairs_mut().append_pair("ref", sha);
         let response = self
-            .client
-            .get(url.clone())
-            .header("accept", "application/vnd.github.raw+json")
-            .header("user-agent", "sandcastle")
-            .send()
+            .send(repo, || {
+                self.client
+                    .get(url.clone())
+                    .header("accept", "application/vnd.github.raw+json")
+                    .header("user-agent", "sandcastle")
+            })
             .await
             .with_context(|| format!("GET {url}"))?;
         match response.status() {

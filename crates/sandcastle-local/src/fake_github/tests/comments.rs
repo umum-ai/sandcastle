@@ -4,23 +4,17 @@ use serde_json::json;
 
 use super::{super::issues::MERGED_AT, *};
 
-const BOT_TOKEN: &str = "the installation's token";
-
 /// The fake with an installation whose deliveries go nowhere (a failed
 /// delivery is only logged).
 fn installed() -> Router {
     installed_on(std::sync::Arc::new(
-        sandcastle_core::clock::ManualClock::new(std::time::Duration::from_hours(500_000)),
+        sandcastle_core::clock::ManualClock::new(START),
     ))
 }
 
 /// The same, on `clock`.
 fn installed_on(clock: std::sync::Arc<dyn sandcastle_core::clock::Clock>) -> Router {
-    let installation = Installation {
-        webhook_url: "http://127.0.0.1:9/github/webhook".into(),
-        webhook_secret: "the secret".into(),
-        token: BOT_TOKEN.into(),
-    };
+    let installation = installation("http://127.0.0.1:9/github/webhook");
     router_with_app(demo(), None, Some(installation), clock)
 }
 
@@ -89,14 +83,6 @@ async fn the_page_posts_a_comment_at_a_chosen_created_at() {
     assert_eq!(listed(&router, "").await.len(), 2);
 }
 
-fn api(method: &str, path: &str, token: &str) -> axum::http::request::Builder {
-    axum::http::Request::builder()
-        .method(method)
-        .uri(path)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .header(header::CONTENT_TYPE, "application/json")
-}
-
 const COMMENTS: &str = "/repos/demo/hello/issues/1/comments";
 
 async fn listed(router: &Router, query: &str) -> Vec<serde_json::Value> {
@@ -159,7 +145,8 @@ async fn comments_are_created_listed_in_pages_and_edited_by_their_author_alone()
 #[tokio::test]
 async fn the_installations_comments_are_the_bots_and_the_demo_bot_posts_as_a_bot() {
     let router = installed();
-    let (_, by_bot) = create(&router, BOT_TOKEN, "a reply").await;
+    let token = installation_token(&router, START).await;
+    let (_, by_bot) = create(&router, &token, "a reply").await;
     assert_eq!(by_bot["user"]["login"], BOT_LOGIN);
     assert_eq!(by_bot["user"]["type"], "Bot");
     let (status, by_demo_bot) = create(&router, BOTS[0].1, "a bot's").await;
@@ -216,6 +203,7 @@ async fn a_comments_json_is_read_whatever_its_content_type() {
 #[tokio::test]
 async fn each_demo_account_has_its_permission_on_the_issues_repository() {
     let router = installed();
+    let token = installation_token(&router, START).await;
     let read = |login: &str, repo: &str, token: &str| {
         let path = format!("/repos/{repo}/collaborators/{login}/permission");
         let request = api("GET", &path, token);
@@ -223,7 +211,7 @@ async fn each_demo_account_has_its_permission_on_the_issues_repository() {
         async move { call(&router, request, "").await }
     };
     for (login, permission) in ISSUE_REPO_PERMISSIONS {
-        let (status, _, body) = read(login, ISSUE_REPO, BOT_TOKEN).await;
+        let (status, _, body) = read(login, ISSUE_REPO, &token).await;
         assert_eq!(status, StatusCode::OK, "{login}");
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["permission"], permission, "{login}");
@@ -235,11 +223,11 @@ async fn each_demo_account_has_its_permission_on_the_issues_repository() {
         assert!(body.contains(r#""permission":"none""#), "{body}");
     }
     assert_eq!(
-        read("nobody", ISSUE_REPO, BOT_TOKEN).await.0,
+        read("nobody", ISSUE_REPO, &token).await.0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
-        read("demo-agent", "demo/web", BOT_TOKEN).await.0,
+        read("demo-agent", "demo/web", &token).await.0,
         StatusCode::NOT_FOUND
     );
     assert_eq!(
@@ -251,7 +239,8 @@ async fn each_demo_account_has_its_permission_on_the_issues_repository() {
 #[tokio::test]
 async fn the_switch_refuses_the_bots_comment_writes_until_switched_back() {
     let router = installed();
-    let (_, reply) = create(&router, BOT_TOKEN, "a reply").await;
+    let token = installation_token(&router, START).await;
+    let (_, reply) = create(&router, &token, "a reply").await;
     let switch = |form: &'static str| {
         let router = router.clone();
         async move { call(&router, post("/_stand/comment-writes"), form).await }
@@ -271,11 +260,11 @@ async fn the_switch_refuses_the_bots_comment_writes_until_switched_back() {
     assert!(page.contains("comment writes: refused"), "{page}");
     let before = listed(&router, "").await;
     assert_eq!(
-        create(&router, BOT_TOKEN, "refused").await.0,
+        create(&router, &token, "refused").await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
     let path = format!("/repos/demo/hello/issues/comments/{}", reply["id"]);
-    let edit = call(&router, api("PATCH", &path, BOT_TOKEN), r#"{"body":"x"}"#).await;
+    let edit = call(&router, api("PATCH", &path, &token), r#"{"body":"x"}"#).await;
     assert_eq!(edit.0, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(listed(&router, "").await, before, "nothing stored");
     // only Sandcastle's writes are refused
@@ -291,10 +280,7 @@ async fn the_switch_refuses_the_bots_comment_writes_until_switched_back() {
     );
     let elsewhere = switch("refused=false&back=%2F%2Fevil.test").await;
     assert_eq!(elsewhere.0, StatusCode::OK);
-    assert_eq!(
-        create(&router, BOT_TOKEN, "back").await.0,
-        StatusCode::CREATED
-    );
+    assert_eq!(create(&router, &token, "back").await.0, StatusCode::CREATED);
 }
 
 /// The comments of the PR `number` (or issue), created with the demo

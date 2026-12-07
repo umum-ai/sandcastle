@@ -1,6 +1,6 @@
 //! The real parts against each other, in this process: a comment posted on
 //! the fake GitHub is delivered, signed, to `serve`'s router, whose bot
-//! (`HttpGitHub` with the installation's token) reads its author's
+//! (`HttpGitHub` as the App, with its installation token) reads its author's
 //! permission there and posts its reply; the reply is the bot's, in the
 //! issue, and its own delivery is ignored. The reply of a create is edited
 //! there in place, its edits' deliveries ignored too, and an edit the fake
@@ -33,22 +33,41 @@ struct Wired {
     answers: tokio::sync::mpsc::UnboundedReceiver<StatusCode>,
 }
 
+/// The App's id on the fake GitHub.
+pub const APP_ID: &str = "4242";
+/// The App's key pair (private, public), made once for every test.
+pub static APP_KEY: std::sync::LazyLock<(String, String)> =
+    std::sync::LazyLock::new(|| sandcastle_local::secrets::app_key_pair().unwrap());
+
+/// The App's installation on the fake, delivering to `webhook_url`, its
+/// tokens living GitHub's hour.
+pub fn installation(webhook_url: String) -> Installation {
+    Installation {
+        webhook_url,
+        webhook_secret: WEBHOOK_SECRET.into(),
+        app_id: APP_ID.into(),
+        public_key: APP_KEY.1.clone(),
+        token_lifetime: sandcastle_local::fake_github::TOKEN_LIFETIME,
+    }
+}
+
+/// GitHub at `base` as the App, on the test's clock.
+pub fn as_app(base: &str, clock: Arc<sandcastle_core::clock::ManualClock>) -> HttpGitHub {
+    let github = HttpGitHub::new(base).with_app_key(APP_ID, &APP_KEY.0, clock);
+    github.unwrap()
+}
+
 async fn wired() -> Wired {
-    const TOKEN: &str = "the bot's token";
     let serve = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let github = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", github.local_addr().unwrap());
     let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
-    let installation = Installation {
-        webhook_url: format!("http://{}/github/webhook", serve.local_addr().unwrap()),
-        webhook_secret: WEBHOOK_SECRET.into(),
-        token: TOKEN.into(),
-    };
+    let webhook_url = format!("http://{}/github/webhook", serve.local_addr().unwrap());
     let h = Harness::new();
     let fake = router_with_app(
         Repos::load(&repos).unwrap(),
         None,
-        Some(installation),
+        Some(installation(webhook_url)),
         h.clock.clone(),
     );
     tokio::spawn({
@@ -57,8 +76,7 @@ async fn wired() -> Wired {
     });
 
     let bot = Bot {
-        github: HttpGitHub::new(&base),
-        token: TOKEN.into(),
+        github: Arc::new(as_app(&base, h.clock.clone())),
         login: BOT_LOGIN.into(),
     };
     let ops = Arc::new(h.new_ops().with_comments(Arc::new(bot)));

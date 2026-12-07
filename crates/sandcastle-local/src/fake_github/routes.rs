@@ -1,0 +1,119 @@
+//! The fake GitHub's routes, each over the state it serves from.
+
+use std::sync::Arc;
+
+use axum::{
+    Router,
+    routing::{get, post},
+};
+
+use super::app::{installation_token, repo_installation};
+use super::comments::{Comments, create_comment, edit_comment, list_comments};
+use super::commits::{branch, commit, download, repository, tarball};
+use super::compare::compare;
+use super::contents::{blob, contents, tree, tree_root};
+use super::deliveries::delivery;
+use super::documents::client_document;
+use super::issue_page::{issue_page, issue_post};
+use super::oauth::{Oauth, access_token, authorize_decision, authorize_page, demo_callback, user};
+use super::permissions::permission;
+use super::pulls::{pull_request, pulls, push};
+use super::states::{close, merge, reopen};
+use super::tampered::tampered_release;
+use super::tokens::{Tokens, guard, tokens_page};
+use super::writes::{switch_writes, writes};
+use super::{issues, repos::Repos};
+
+/// Every route of the fake: the repositories', the user authorization's,
+/// the comments' and the App's, behind the guard of installation tokens.
+pub(super) fn all(
+    repos: Arc<Repos>,
+    oauth: Arc<Oauth>,
+    comments: Arc<Comments>,
+    tokens: Arc<Tokens>,
+) -> Router {
+    let comments = Router::new()
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/comments",
+            get(list_comments).post(create_comment),
+        )
+        .route(
+            "/repos/{owner}/{repo}/issues/comments/{comment_id}",
+            axum::routing::patch(edit_comment),
+        )
+        .route(
+            "/repos/{owner}/{repo}/collaborators/{username}/permission",
+            get(permission),
+        )
+        .route("/_stand/comment-writes", get(writes).post(switch_writes))
+        .route("/_stand/deliveries/{comment_id}", get(delivery))
+        .route(
+            "/{owner}/{repo}/issues/{number}",
+            get(issue_page).post(issue_post),
+        )
+        .route(
+            "/{owner}/{repo}/pull/{number}",
+            get(issue_page).post(issue_post),
+        )
+        .with_state(comments);
+    let app = Router::new()
+        .route("/repos/{owner}/{repo}/installation", get(repo_installation))
+        .route(
+            "/app/installations/{id}/access_tokens",
+            post(installation_token),
+        )
+        .route("/_stand/tokens", get(tokens_page))
+        .with_state(tokens.clone());
+    let authorize = get(authorize_page).post(authorize_decision);
+    let oauth = Router::new()
+        .route("/login/oauth/authorize", authorize)
+        .route(
+            "/login/oauth/access_token",
+            axum::routing::post(access_token),
+        )
+        .route("/user", get(user))
+        .route("/demo/callback", get(demo_callback))
+        .route("/clients/{name}", get(client_document))
+        .with_state(oauth);
+    Router::new()
+        .route("/repos/{owner}/{repo}", get(repository))
+        .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
+        .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
+        .route("/repos/{owner}/{repo}/pulls", get(pulls))
+        .route("/repos/{owner}/{repo}/pulls/{number}", get(pull_request))
+        .route("/repos/{owner}/{repo}/issues/{number}", get(issues::issue))
+        .route(
+            "/_stand/repos/{owner}/{repo}/pulls/{number}/push",
+            post(push),
+        )
+        .route(
+            "/_stand/repos/{owner}/{repo}/pulls/{number}/merge",
+            post(merge),
+        )
+        .route(
+            "/_stand/repos/{owner}/{repo}/issues/{number}/close",
+            post(close),
+        )
+        .route(
+            "/_stand/repos/{owner}/{repo}/issues/{number}/reopen",
+            post(reopen),
+        )
+        .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
+        .route("/repos/{owner}/{repo}/contents/{*path}", get(contents))
+        .route("/{owner}/{repo}/blob/{reference}/{*path}", get(blob))
+        .route("/{owner}/{repo}/compare/{*spec}", get(compare))
+        .route("/{owner}/{repo}/tree/{reference}", get(tree_root))
+        .route("/{owner}/{repo}/tree/{reference}/", get(tree_root))
+        .route("/{owner}/{repo}/tree/{reference}/{*path}", get(tree))
+        .route(
+            "/codeload/{owner}/{repo}/legacy.tar.gz/{reference}",
+            get(download),
+        )
+        .route("/tampered-releases/{tag}/{file}", get(tampered_release))
+        .route("/silent-releases/{*rest}", get(std::future::pending::<()>))
+        .with_state(repos)
+        .merge(oauth)
+        .merge(comments)
+        .merge(app)
+        .layer(axum::middleware::from_fn_with_state(tokens, guard))
+}

@@ -16,12 +16,14 @@ use super::{
     issues::{account, issue_title, page_path},
     request::{Params, RepoRef, base, not_found, presented},
     states::States,
+    tokens::Tokens,
 };
 
 /// The issues' comments, in memory, and the deliveries of their events.
 pub(super) struct Comments {
     pub(super) clock: Arc<dyn sandcastle_core::clock::Clock>,
     pub(super) installation: Option<Installation>,
+    pub(super) tokens: Arc<Tokens>,
     /// Every comment, in the order created.
     pub(super) posted: Mutex<Vec<Comment>>,
     /// The next comment's id. shortcut: comments live as long as the
@@ -64,11 +66,12 @@ pub(super) fn comment_json(base: &str, c: &Comment) -> serde_json::Value {
 
 impl Comments {
     /// The author of a comment written with the request's token: a demo
-    /// account's or bot's, or the installation's (the bot). shortcut: the user
-    /// tokens the authorization issues (`ghu_`) write no comments.
+    /// account's or bot's, or a live installation token's (the bot).
+    /// shortcut: the user tokens the authorization issues (`ghu_`) write no
+    /// comments.
     pub(super) fn author(&self, headers: &header::HeaderMap) -> Option<String> {
         let token = presented(headers);
-        if self.installation.as_ref().is_some_and(|i| i.token == token) {
+        if self.tokens.valid(token) {
             return Some(BOT_LOGIN.into());
         }
         let user = USERS.iter().chain(&BOTS).find(|(_, t)| *t == token);

@@ -61,8 +61,9 @@ fn stack_env_prints_the_issue_pages_the_webhook_the_bot_and_the_comment_command(
 }
 
 /// The printed comment command, run as copied, posts and edits comments on
-/// the demo issues through the fake GitHub as each account, the bot's
-/// included, and the issue's page posts one too; the fake GitHub delivers
+/// the demo issues through the fake GitHub as each account, a demo bot's
+/// included (Sandcastle's own has no token but installation tokens), and the
+/// issue's page posts one too; the fake GitHub delivers
 /// each as an `issue_comment` event in GitHub's shape, signed over the
 /// exact bytes sent with the stand's webhook secret, to its webhook URL.
 #[tokio::test(flavor = "multi_thread")]
@@ -93,7 +94,9 @@ async fn the_printed_comment_command_posts_and_edits_comments_that_are_delivered
     let installation = Installation {
         webhook_url: evaluated(&s, "SANDCASTLE_WEBHOOK_URL"),
         webhook_secret: secret.clone(),
-        token: read("github-bot-token"),
+        app_id: read("github-app-id").trim().into(),
+        public_key: sandcastle_local::secrets::app_key_pair().unwrap().1,
+        token_lifetime: sandcastle_local::fake_github::TOKEN_LIFETIME,
     };
     let fake = router_with_app(
         repos,
@@ -203,10 +206,10 @@ async fn comments_are_created_edited_and_by_the_bot(c: &mut Comments) -> u64 {
     );
     assert_eq!(event["comment"]["body"], "sandcastle status");
 
-    let (code, out, err) = c.comment("'sandcastle-stand[bot]' 2 'a reply'").await;
+    let (code, out, err) = c.comment("'demo-bot[bot]' 2 'a reply'").await;
     assert_eq!(code, Some(0), "{err}");
     let bot: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(bot["user"]["login"], "sandcastle-stand[bot]");
+    assert_eq!(bot["user"]["login"], "demo-bot[bot]");
     assert_eq!(bot["user"]["type"], "Bot");
     let event = c.next().await;
     assert_eq!(event["sender"]["type"], "Bot");

@@ -6,32 +6,24 @@ use std::{
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
+use sandcastle::local::Local;
 use sandcastle_core::{
     binaries::{self, Binaries},
     clock::SystemClock,
-    config::Settings,
+    config::parse_duration,
     faults::Faults,
-    ops::{APPROVERS, Converge, Ops, Providers, approvers},
-    process::Launcher,
-    providers::GitHub,
-    store::Store,
+    ops::{APPROVERS, Converge, approvers},
 };
-use sandcastle_github::{Bot, HttpDocuments, HttpGitHub};
+use sandcastle_github::HttpDocuments;
 use sandcastle_iac::Tofu;
 use sandcastle_local::{
     adapters::{
-        Buildx, DockerImages, DockerJobs, DockerRemnants, HttpFetch, HttpProber, LocalExecutor,
-        LocalState, on_path,
+        Buildx, DockerJobs, DockerRemnants, HttpFetch, HttpProber, LocalExecutor, LocalState,
+        on_path,
     },
     fake_github::{App, Installation, Repos, router_with_app},
-    gate::RegistryGate,
-    process::{SystemLauncher, identity},
-    registry::OciRegistry,
-    secrets::{
-        GITHUB_APP_SECRET, GITHUB_BOT_TOKEN, GITHUB_WEBHOOK_SECRET, LINK_PASSWORD, secret,
-        signing_key,
-    },
-    store::FsStore,
+    process::identity,
+    secrets::{GITHUB_WEBHOOK_SECRET, LINK_PASSWORD, app_key, secret, signing_key},
 };
 
 #[derive(Parser)]
@@ -51,9 +43,10 @@ enum Command {
     /// (`config/current` of the Store, read at each use: an approval applies
     /// without a restart; with none, staging operations are refused) and
     /// reading the control repository's config at each reconciler pass, the
-    /// first at its start (the GitHub App's client secret, the webhook
-    /// secret, the bot's token and the optional link password are read from
-    /// the data directory's secret area; the approvers from `SANDCASTLE_APPROVERS`, GitHub logins
+    /// first at its start (the GitHub App's id, private key and client
+    /// secret, the webhook secret and the optional link password are read
+    /// from the data directory's secret area, and it does not start without
+    /// the App's id and key; the approvers from `SANDCASTLE_APPROVERS`, GitHub logins
     /// separated by commas or spaces); resume the commands
     /// received and not admitted at its start, and again with the expiry
     /// check every `limits.expiry_interval`.
@@ -71,7 +64,9 @@ enum Command {
     /// the commands received and not admitted, start an execution for every
     /// staging whose latest seq converges without a live one, queue the
     /// expired ones' destroy, sweep what has been unreferenced for more than
-    /// twice `limits.ttl`. The executions it starts outlive it.
+    /// twice `limits.ttl`. The executions it starts outlive it. As `serve`,
+    /// it acts on GitHub as the App and does not start without its id and
+    /// key.
     Reconcile {
         #[arg(long)]
         settings: PathBuf,
@@ -94,9 +89,17 @@ enum Command {
     /// only), with the user authorization of a GitHub App when given its
     /// client id and the file of its client secret (read at the start), and
     /// its installation when given the webhook URL, the file of the webhook
-    /// secret and the file of the bot's token (read at the start).
+    /// secret, the App's id and the file of its public key (read at the
+    /// start).
     #[command(hide = true)]
     FakeGithub(FakeGithubArgs),
+    /// Make the GitHub App's private key in the secret area `data` once
+    /// (local stack only; kept when it is there), and print its public key.
+    #[command(hide = true)]
+    AppKey {
+        #[arg(long)]
+        data: PathBuf,
+    },
 }
 
 /// What `fake-github` is given.
@@ -113,118 +116,24 @@ struct FakeGithubArgs {
     client_secret_file: Option<PathBuf>,
     /// Where comments' `issue_comment` events are delivered (serve's
     /// `/github/webhook`).
-    #[arg(long, requires_all = ["webhook_secret_file", "bot_token_file"])]
+    #[arg(long, requires_all = ["webhook_secret_file", "app_id", "app_public_key_file"])]
     webhook_url: Option<String>,
     #[arg(long, requires = "webhook_url")]
     webhook_secret_file: Option<PathBuf>,
+    /// The App's id, the `iss` of its JWTs.
     #[arg(long, requires = "webhook_url")]
-    bot_token_file: Option<PathBuf>,
+    app_id: Option<String>,
+    /// The App's public key (`SubjectPublicKeyInfo` PEM) its JWTs are
+    /// verified with.
+    #[arg(long, requires = "webhook_url")]
+    app_public_key_file: Option<PathBuf>,
+    /// How long an installation token lives, as `90s`, `5m` or `1h`.
+    #[arg(long, default_value = "1h", value_parser = parse_duration)]
+    token_lifetime: std::time::Duration,
     /// A file of default branches, `<owner>/<repo> <branch>` per line,
     /// read at every request (else every default branch is `main`).
     #[arg(long)]
     default_branches: Option<PathBuf>,
-}
-
-/// The parts of the local adapter `serve` and `converge` share.
-struct Local {
-    settings: Arc<Settings>,
-    data: PathBuf,
-    store: Arc<dyn Store>,
-    github: Arc<dyn GitHub>,
-    launcher: Arc<dyn Launcher>,
-}
-
-impl Local {
-    /// The instance settings of `path`. The config is not read here: every
-    /// use reads the approved one, `config/current` of the Store, and each
-    /// reconciler pass reads the control repository's file.
-    fn load(path: &Path) -> anyhow::Result<Self> {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        // refused, naming the file, before anything of the data directory is opened
-        let named = || format!("the instance settings {}", path.display());
-        let settings = Settings::from_yaml(&text).with_context(named)?;
-        let data = PathBuf::from(&settings.local().with_context(named)?.data);
-        let github: Arc<dyn GitHub> = Arc::new(HttpGitHub::new(&settings.github.url));
-        Ok(Self {
-            store: Arc::new(FsStore::open(&data.join("store"))?),
-            github,
-            launcher: Arc::new(SystemLauncher),
-            settings: Arc::new(settings),
-            data,
-        })
-    }
-
-    /// The Ops of `serve` and `sandcastle reconcile`: executions are this
-    /// binary's `converge` on the same settings.
-    fn ops(self, settings: PathBuf) -> anyhow::Result<Ops> {
-        let executor = LocalExecutor {
-            launcher: self.launcher.clone(),
-            exe: std::env::current_exe().context("the path of this binary")?,
-            settings,
-            logs: self.data.join("logs"),
-        };
-        let images = DockerImages {
-            launcher: self.launcher.clone(),
-            binary: "docker".into(),
-            instance: self.instance(),
-        };
-        let registry = self.oci_registry();
-        let builder = Buildx {
-            launcher: self.launcher.clone(),
-            binary: "buildx".into(),
-            docker: "docker".into(),
-            instance: self.instance(),
-        };
-        Ok(Ops::new(
-            Providers {
-                settings: self.settings,
-                store: self.store,
-                github: self.github,
-                executor: Arc::new(executor),
-                images: Arc::new(images),
-                builder: Arc::new(builder),
-                registry: Arc::new(registry),
-                state: Arc::new(LocalState {
-                    state_dir: self.data.join("state"),
-                }),
-                clock: Arc::new(SystemClock),
-            },
-            identity(std::process::id())?,
-        ))
-    }
-
-    /// The local `Registry`, with the gate of `cloud.local.registry_container`
-    /// when the settings name one.
-    fn oci_registry(&self) -> OciRegistry {
-        let mut registry = OciRegistry::new(self.registry(), &self.instance());
-        let local = self.settings.cloud.local.as_ref();
-        registry.gate = local
-            .and_then(|l| l.registry_container.clone())
-            .map(|container| RegistryGate {
-                launcher: self.launcher.clone(),
-                binary: "docker".into(),
-                instance: self.instance(),
-                container,
-                clock: Arc::new(SystemClock),
-            });
-        registry
-    }
-
-    /// `cloud.local.registry`, if the settings name one.
-    fn registry(&self) -> Option<String> {
-        let local = self.settings.cloud.local.as_ref();
-        local.and_then(|l| l.registry.clone())
-    }
-
-    fn instance(&self) -> String {
-        self.settings
-            .cloud
-            .local
-            .as_ref()
-            .map(|l| l.instance.clone())
-            .unwrap_or_default()
-    }
 }
 
 #[tokio::main]
@@ -246,6 +155,10 @@ async fn main() -> anyhow::Result<()> {
             let listen = args.listen;
             (fake_github(args)?, listen)
         }
+        Command::AppKey { data } => {
+            print!("{}", app_key(&data)?);
+            return Ok(());
+        }
     };
     let listener = tokio::net::TcpListener::bind(listen)
         .await
@@ -265,42 +178,20 @@ async fn main() -> anyhow::Result<()> {
 /// background loop of its Ops started.
 fn serve(settings: &Path) -> anyhow::Result<axum::Router> {
     let settings = std::path::absolute(settings)?;
-    let mut local = Local::load(&settings)?;
+    let local = Local::load(&settings)?;
     let key = signing_key(&local.data)?;
     // Read once here; an unreadable, shared or empty file stops the start.
     let link_password = secret(&local.data, LINK_PASSWORD)?;
     let webhook_secret = secret(&local.data, GITHUB_WEBHOOK_SECRET)?;
-    // The bot's token: commands by comment read permissions and
-    // write replies with it; without one every command is answered 502.
-    let bot_token = secret(&local.data, GITHUB_BOT_TOKEN)?;
-    let github = &local.settings.github;
-    let local_github_url = github.url.clone();
-    let bot_login = github.bot.clone();
-    if let (Some(client_id), Some(app_secret)) =
-        (&github.client_id, secret(&local.data, GITHUB_APP_SECRET)?)
-    {
-        let web = github.web.as_deref().unwrap_or(&github.url);
-        let http = HttpGitHub::new(&github.url).with_app(web, client_id, &app_secret);
-        local.github = Arc::new(http);
-    }
+    // The App's bot reads permissions and writes replies of commands by comment.
+    let bot = Arc::new(local.bot()?);
     let documents = Arc::new(HttpDocuments::default());
     let approvers = match std::env::var(APPROVERS) {
         Err(std::env::VarError::NotPresent) => Vec::new(),
         v => approvers(&v.with_context(|| format!("reading {APPROVERS}"))?),
     };
     let ops = local.ops(settings)?.with_documents(documents);
-    let mut ops = ops.with_approvers(approvers);
-    if let Some(token) = bot_token {
-        let github = HttpGitHub::new(&local_github_url);
-        let login =
-            bot_login.with_context(|| format!("{GITHUB_BOT_TOKEN} is there, github.bot is not"))?;
-        ops = ops.with_comments(Arc::new(Bot {
-            github,
-            token,
-            login,
-        }));
-    }
-    let ops = Arc::new(ops);
+    let ops = Arc::new(ops.with_approvers(approvers).with_comments(bot));
     tokio::spawn({
         let ops = ops.clone();
         async move { ops.background().await }
@@ -316,7 +207,9 @@ fn serve(settings: &Path) -> anyhow::Result<axum::Router> {
 /// `reconcile`: one pass, its lines printed.
 async fn reconcile(settings: &Path) -> anyhow::Result<()> {
     let settings = std::path::absolute(settings)?;
-    let ops = Local::load(&settings)?.ops(settings)?;
+    let local = Local::load(&settings)?;
+    let bot = Arc::new(local.bot()?);
+    let ops = local.ops(settings)?.with_comments(bot);
     // A reclamation's lines are printed as they happen.
     let ops = ops.saying(Arc::new(|line| println!("{line}")));
     for line in sandcastle_server::reconcile(&ops).await {
@@ -416,12 +309,16 @@ fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
     let installation = match (
         args.webhook_url,
         args.webhook_secret_file,
-        args.bot_token_file,
+        args.app_id,
+        args.app_public_key_file,
     ) {
-        (Some(webhook_url), Some(secret), Some(token)) => Some(Installation {
+        (Some(webhook_url), Some(secret), Some(app_id), Some(public_key)) => Some(Installation {
             webhook_url,
             webhook_secret: read_secret(&secret)?,
-            token: read_secret(&token)?,
+            app_id,
+            public_key: std::fs::read_to_string(&public_key)
+                .with_context(|| format!("reading {}", public_key.display()))?,
+            token_lifetime: args.token_lifetime,
         }),
         _ => None,
     };
@@ -429,6 +326,6 @@ fn fake_github(args: FakeGithubArgs) -> anyhow::Result<axum::Router> {
         repos,
         app,
         installation,
-        Arc::new(sandcastle_core::clock::SystemClock),
+        Arc::new(SystemClock),
     ))
 }

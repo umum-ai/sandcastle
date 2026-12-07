@@ -22,7 +22,11 @@ const REPO: &str = "demo/hello";
 
 /// Delivers comment `id` with `body` on issue `number` of [`REPO`].
 async fn comment(h: &Harness, id: u64, number: u64, body: &str) -> u16 {
-    deliver_to(h.router.clone(), &comment_event(id, REPO, number, body)).await
+    deliver_to(
+        h.router.clone(),
+        &comment_event(id, REPO, number, body, h.now()),
+    )
+    .await
 }
 
 /// The one comment of issue `number` ending with the marker of comment
@@ -58,7 +62,7 @@ async fn two_publishers_with_a_blocked_post_and_an_advanced_clock_post_one_reply
     let _release = h.comments.hold();
     let (router, event) = (
         h.router.clone(),
-        comment_event(3001, REPO, 1, "sandcastle list"),
+        comment_event(3001, REPO, 1, "sandcastle list", h.now()),
     );
     let delivery = tokio::spawn(async move { deliver_to(router, &event).await });
     h.comments.holding.notified().await;
@@ -134,7 +138,7 @@ async fn a_post_whose_comment_shows_after_the_takeover_is_adopted_by_its_marker(
     let _release = h.comments.hold();
     let (router, event) = (
         h.router.clone(),
-        comment_event(3201, REPO, 1, "sandcastle list"),
+        comment_event(3201, REPO, 1, "sandcastle list", h.now()),
     );
     let serve = tokio::spawn(async move { deliver_to(router, &event).await });
     h.comments.holding.notified().await;

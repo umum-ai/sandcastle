@@ -2,6 +2,7 @@
 //! here, so the dependencies are linked once, not once per file.
 
 mod acceptance;
+mod app_tokens;
 mod asset_sweep;
 mod assets;
 mod attention;

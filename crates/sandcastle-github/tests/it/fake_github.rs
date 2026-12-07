@@ -20,6 +20,31 @@ async fn fake() -> HttpGitHub {
     HttpGitHub::new(&base)
 }
 
+/// The fake GitHub with the App installed (delivering to `webhook_url`),
+/// served here on a test clock, and the client authenticated as that App.
+async fn installed(webhook_url: String) -> (String, HttpGitHub) {
+    use sandcastle_local::fake_github::{Installation, TOKEN_LIFETIME, router_with_app};
+    let (private, public) = sandcastle_local::secrets::app_key_pair().unwrap();
+    let installation = Installation {
+        webhook_url,
+        webhook_secret: "the secret".into(),
+        app_id: "1".into(),
+        public_key: public,
+        token_lifetime: TOKEN_LIFETIME,
+    };
+    let clock = std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
+        std::time::Duration::from_hours(500_000),
+    ));
+    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+    let repos = Repos::load(&repos).unwrap();
+    let app = router_with_app(repos, None, Some(installation), clock.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let github = HttpGitHub::new(&base).with_app_key("1", &private, clock);
+    (base, github.unwrap())
+}
+
 fn read(dir: &Path, file: &str) -> String {
     std::fs::read_to_string(dir.join(file)).unwrap()
 }
@@ -177,7 +202,7 @@ async fn a_comment_written_with_the_bots_token_is_the_bots_and_delivered_signed(
     use sandcastle_core::webhook::{
         EVENT_HEADER, ISSUE_COMMENT, IssueComment, SIGNATURE_HEADER, verifies,
     };
-    use sandcastle_local::fake_github::{BOT_LOGIN, ISSUE_REPO, Installation, router_with_app};
+    use sandcastle_local::fake_github::{BOT_LOGIN, ISSUE_REPO};
 
     let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
     let hook = axum::Router::new().route(
@@ -189,30 +214,9 @@ async fn a_comment_written_with_the_bots_token_is_the_bots_and_delivered_signed(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let webhook_url = format!("http://{}/github/webhook", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, hook).await.unwrap() });
+    let (base, github) = installed(webhook_url).await;
 
-    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
-    let installation = Installation {
-        webhook_url,
-        webhook_secret: "the secret".into(),
-        token: "the bot's token".into(),
-    };
-    let app = router_with_app(
-        Repos::load(&repos).unwrap(),
-        None,
-        Some(installation),
-        std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
-            std::time::Duration::from_hours(500_000),
-        )),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let github = HttpGitHub::new(&base);
-
-    let id = github
-        .comment("the bot's token", ISSUE_REPO, 1, "the reply")
-        .await
-        .unwrap();
+    let id = github.comment(ISSUE_REPO, 1, "the reply").await.unwrap();
     let (headers, body) = received.recv().await.unwrap();
     assert_eq!(headers[EVENT_HEADER], ISSUE_COMMENT);
     let signed = headers[SIGNATURE_HEADER].to_str().unwrap();
@@ -237,8 +241,8 @@ async fn a_comment_written_with_the_bots_token_is_the_bots_and_delivered_signed(
     let none = reqwest::get(format!("{base}/_stand/deliveries/1")).await;
     assert_eq!(none.unwrap().status(), 404);
 
-    // any other token writes nothing
-    let refused = github.comment("not a token", ISSUE_REPO, 1, "x").await;
+    // without the App's token nothing is written
+    let refused = HttpGitHub::new(&base).comment(ISSUE_REPO, 1, "x").await;
     assert!(refused.unwrap_err().to_string().contains("401"));
 }
 
@@ -261,7 +265,7 @@ async fn a_comment_write_pins_the_api_version() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let id = HttpGitHub::new(&base)
-        .comment("t", "demo/hello", 1, "x")
+        .comment("demo/hello", 1, "x")
         .await
         .unwrap();
     assert_eq!(id, 7);
@@ -277,31 +281,11 @@ async fn a_comment_write_pins_the_api_version() {
 async fn the_bot_reads_permissions_and_posts_and_lists_comments_on_the_fake() {
     use sandcastle_core::providers::IssueComments;
     use sandcastle_github::Bot;
-    use sandcastle_local::fake_github::{
-        BOT_LOGIN, ISSUE_REPO, ISSUE_REPO_PERMISSIONS, Installation, router_with_app,
-    };
+    use sandcastle_local::fake_github::{BOT_LOGIN, ISSUE_REPO, ISSUE_REPO_PERMISSIONS};
 
-    const TOKEN: &str = "the bot's token";
-    let repos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
-    let installation = Installation {
-        webhook_url: "http://127.0.0.1:9/github/webhook".into(),
-        webhook_secret: "the secret".into(),
-        token: TOKEN.into(),
-    };
-    let app = router_with_app(
-        Repos::load(&repos).unwrap(),
-        None,
-        Some(installation),
-        std::sync::Arc::new(sandcastle_core::clock::ManualClock::new(
-            std::time::Duration::from_hours(500_000),
-        )),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (base, github) = installed("http://127.0.0.1:9/github/webhook".into()).await;
     let bot = Bot {
-        github: HttpGitHub::new(&base),
-        token: TOKEN.into(),
+        github: std::sync::Arc::new(github),
         login: BOT_LOGIN.into(),
     };
 
@@ -313,7 +297,7 @@ async fn the_bot_reads_permissions_and_posts_and_lists_comments_on_the_fake() {
         "{:#}",
         bot.permission(ISSUE_REPO, "nobody").await.unwrap_err()
     );
-    assert!(error.contains("404") && !error.contains(TOKEN), "{error}");
+    assert!(error.contains("404") && !error.contains("ghs_"), "{error}");
 
     let id = bot.post(ISSUE_REPO, 2, "a reply").await.unwrap();
     let [reply] = bot

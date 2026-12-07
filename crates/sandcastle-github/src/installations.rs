@@ -1,0 +1,155 @@
+//! The GitHub App authenticating as itself.
+//!
+//! Its JWT, each repository's installation, found when a request first needs
+//! that repository, and the installation tokens, minted with the JWT and
+//! renewed before they expire.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::{Context, bail};
+use jsonwebtoken::{Algorithm, EncodingKey, Header};
+use reqwest::StatusCode;
+use sandcastle_core::{clock::Clock, watermark::second};
+use serde_json::{Value, json};
+
+use crate::API_VERSION;
+
+/// How long before its `expires_at` an installation token is renewed: a
+/// request that finds less left mints a new one first.
+pub const RENEWAL_MARGIN: Duration = Duration::from_mins(5);
+
+/// The App's id and key, and what they found and minted, in memory.
+pub(crate) struct Installations {
+    app_id: String,
+    key: EncodingKey,
+    clock: Arc<dyn Clock>,
+    /// Each repository's installation id, by its lowercase `owner/repo`.
+    found: Mutex<HashMap<String, u64>>,
+    /// Each installation's token and its `expires_at`.
+    tokens: Mutex<HashMap<u64, (String, Duration)>>,
+}
+
+impl Installations {
+    pub(crate) fn new(app_id: &str, key_pem: &str, clock: Arc<dyn Clock>) -> anyhow::Result<Self> {
+        let key = EncodingKey::from_rsa_pem(key_pem.as_bytes())
+            .map_err(|e| anyhow::anyhow!("the GitHub App's key is no RSA key in PEM: {e}"))?;
+        Ok(Self {
+            app_id: app_id.into(),
+            key,
+            clock,
+            found: Mutex::default(),
+            tokens: Mutex::default(),
+        })
+    }
+
+    /// The App's JWT: RS256, `iss` the App's id, issued a minute ago (for
+    /// clock drift) and expiring in nine minutes (GitHub takes ten at most).
+    fn jwt(&self) -> anyhow::Result<String> {
+        let now = self.clock.now().as_secs();
+        let claims = json!({"iat": now.saturating_sub(60), "exp": now + 540, "iss": self.app_id});
+        jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &self.key)
+            .map_err(|e| anyhow::anyhow!("signing the GitHub App's JWT: {e}"))
+    }
+
+    /// The installation token for `repo`: the one held while more than
+    /// [`RENEWAL_MARGIN`] is left of it on the clock, else a new one.
+    pub(crate) async fn token(
+        &self,
+        client: &reqwest::Client,
+        base: &str,
+        repo: &str,
+    ) -> anyhow::Result<String> {
+        let id = self.installation(client, base, repo).await?;
+        let now = self.clock.now();
+        let held = self.tokens.lock().unwrap().get(&id).cloned();
+        if let Some((token, expires_at)) = held
+            && now + RENEWAL_MARGIN < expires_at
+        {
+            return Ok(token);
+        }
+        let (token, expires_at) = self.mint(client, base, id).await?;
+        let minted = (token.clone(), expires_at);
+        self.tokens.lock().unwrap().insert(id, minted);
+        Ok(token)
+    }
+
+    /// Drops `token`, which GitHub refused: the next request mints anew.
+    pub(crate) fn forget(&self, token: &str) {
+        self.tokens.lock().unwrap().retain(|_, (t, _)| t != token);
+    }
+
+    /// `repo`'s installation id, looked up once with the JWT (`GET
+    /// /repos/{owner}/{repo}/installation`).
+    async fn installation(
+        &self,
+        client: &reqwest::Client,
+        base: &str,
+        repo: &str,
+    ) -> anyhow::Result<u64> {
+        let name = repo.to_ascii_lowercase();
+        if let Some(id) = self.found.lock().unwrap().get(&name) {
+            return Ok(*id);
+        }
+        let mut url = reqwest::Url::parse(base)?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("{base} cannot be a base"))?
+            .pop_if_empty()
+            .push("repos")
+            .extend(repo.splitn(2, '/'))
+            .push("installation");
+        let value = self
+            .call(client.get(url.clone()), &format!("GET {url}"))
+            .await
+            .map_err(|e| e.context(format!("finding the GitHub App's installation on {repo}")))?;
+        let id = value["id"]
+            .as_u64()
+            .with_context(|| format!("GET {url}: an installation without id"))?;
+        self.found.lock().unwrap().insert(name, id);
+        Ok(id)
+    }
+
+    /// A new token of the installation `id` and its `expires_at` (`POST
+    /// /app/installations/{id}/access_tokens`).
+    async fn mint(
+        &self,
+        client: &reqwest::Client,
+        base: &str,
+        id: u64,
+    ) -> anyhow::Result<(String, Duration)> {
+        let url = reqwest::Url::parse(&format!("{base}/app/installations/{id}/access_tokens"))?;
+        let value = self
+            .call(client.post(url.clone()), &format!("POST {url}"))
+            .await?;
+        let token = value["token"].as_str().filter(|t| !t.is_empty());
+        let token = token.with_context(|| format!("POST {url}: an answer without token"))?;
+        let expires_at = value["expires_at"]
+            .as_str()
+            .and_then(second)
+            .map(Duration::from_secs);
+        let expires_at =
+            expires_at.with_context(|| format!("POST {url}: an answer without expires_at"))?;
+        Ok((token.into(), expires_at))
+    }
+
+    /// Sends `request` with the JWT and reads its JSON. The errors name the
+    /// URL and the status, never the JWT.
+    async fn call(&self, request: reqwest::RequestBuilder, what: &str) -> anyhow::Result<Value> {
+        let response = request
+            .bearer_auth(self.jwt()?)
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", API_VERSION)
+            .header("user-agent", "sandcastle")
+            .send()
+            .await
+            .with_context(|| what.to_owned())?;
+        match response.status() {
+            status if status.is_success() => Ok(serde_json::from_slice(&response.bytes().await?)?),
+            StatusCode::NOT_FOUND => bail!("{what}: 404: the GitHub App is not installed there"),
+            status => bail!("{what}: {status}"),
+        }
+    }
+}

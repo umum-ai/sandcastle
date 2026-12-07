@@ -89,15 +89,30 @@ DEFAULT_BRANCHES="$STACK_DIR/default-branches"
 APP_CLIENT_ID=Iv23.sandcastle-stand
 APP_SECRET_FILE="$STACK_DIR/data/github-app-client-secret"
 # The App's installation, the fake GitHub's: the secret it signs webhook
-# deliveries with and the token serve writes comments with as the App's bot
-# (BOT_LOGIN), files of the same secret area (app_secret makes them), read by
-# serve and the fake GitHub alike; the fake GitHub delivers each comment's
+# deliveries with, a file of the same secret area (app_secret makes it), read
+# by serve and the fake GitHub alike; the fake GitHub delivers each comment's
 # issue_comment event to serve's WEBHOOK_PATH. Comments are on the issues
 # ISSUES or the pull requests PULLS of ISSUE_REPO (ISSUES, PULLS and
 # ISSUE_REPO of `sandcastle_local::fake_github`), each with its page (issue_page, pull_page).
 WEBHOOK_SECRET_FILE="$STACK_DIR/data/github-webhook-secret"
-BOT_TOKEN_FILE="$STACK_DIR/data/github-bot-token"
+# The App authenticating as itself: its id (APP_ID, in the secret area's
+# APP_ID_FILE, which app_secret writes) and its private key (APP_KEY_FILE,
+# which app_key makes once with the stand's binary), with which serve,
+# reconcile and converge sign its JWTs, mint installation tokens and act on
+# the fake GitHub as the App's bot (BOT_LOGIN). The fake GitHub verifies the
+# JWTs with the public key (APP_PUBLIC_KEY_FILE, beside the stand: no secret)
+# and its tokens live TOKEN_LIFETIME, a few minutes, so a walk sees one
+# expire and its successor minted before it did (GitHub's live an hour).
+APP_ID=4242
+APP_ID_FILE="$STACK_DIR/data/github-app-id"
+APP_KEY_FILE="$STACK_DIR/data/github-app-key"
+APP_PUBLIC_KEY_FILE="$STACK_DIR/github-app-public-key.pem"
+TOKEN_LIFETIME=8m
 BOT_LOGIN='sandcastle-stand[bot]'
+# A demo bot of the fake GitHub (BOTS of `sandcastle_local::fake_github`):
+# another App's bot, whose comments Sandcastle ignores as it does any bot's.
+DEMO_BOT='demo-bot[bot]'
+DEMO_BOT_TOKEN=ghs_fake_demo_bot_0123456789abcdefgh
 WEBHOOK_PATH=/github/webhook
 ISSUE_REPO=demo/hello
 ISSUES="1 2 7 8"
@@ -119,17 +134,27 @@ redirect_uri() { echo "$1/demo/callback"; } # github-url
 # `sandcastle_local::fake_github`; stack-up's header lists them).
 document_client() { echo "$1/clients/demo.json"; } # github-url
 
-# Makes the App's client secret, its webhook secret and its installation's
-# token once per stand (each random, readable only by its owner); a later
-# call keeps them. Nothing prints them.
+# Makes the App's client secret and its webhook secret once per stand (each
+# random, readable only by its owner), and writes its id; a later call keeps
+# them. Nothing prints them.
 app_secret() {
   local file
-  for file in "$APP_SECRET_FILE" "$WEBHOOK_SECRET_FILE" "$BOT_TOKEN_FILE"; do
+  for file in "$APP_SECRET_FILE" "$WEBHOOK_SECRET_FILE"; do
     [[ -s "$file" ]] && continue
     mkdir -p "${file%/*}"
     (umask 077 && od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$file.partial") &&
       mv "$file.partial" "$file" || return 1
   done
+  [[ -s "$APP_ID_FILE" ]] || (umask 077 && echo "$APP_ID" >"$APP_ID_FILE")
+}
+
+# Makes the App's key pair once per stand with the stand's binary (BIN
+# app-key: an RSA key of aws-lc-rs, no host openssl): the private key in the
+# secret area, its public key in APP_PUBLIC_KEY_FILE; a later call keeps both.
+app_key() {
+  [[ -s "$APP_PUBLIC_KEY_FILE" ]] && return 0
+  "$BIN" app-key --data "$STACK_DIR/data" >"$APP_PUBLIC_KEY_FILE.partial" &&
+    mv "$APP_PUBLIC_KEY_FILE.partial" "$APP_PUBLIC_KEY_FILE"
 }
 
 # A PKCE verifier (RFC 7636: 64 hex digits) and the S256 challenge of one.

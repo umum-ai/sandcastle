@@ -109,7 +109,7 @@
 //!   201 and the comment `{id, node_id, url, html_url, issue_url, body,
 //!   user: {login, id, type}, created_at, updated_at}`, authored by the
 //!   demo account whose token it presents, or by [`BOT_LOGIN`] (`type: Bot`)
-//!   for the installation's token; another token → 401 `Bad credentials`;
+//!   for a live installation token; another token → 401 `Bad credentials`;
 //!   `GET` of the same path lists them, oldest first; `PATCH
 //!   /repos/{owner}/{repo}/issues/comments/{comment_id}` (`{"body"}`) edits
 //!   one, its author only; `GET /{owner}/{repo}/issues/{number}` is the
@@ -126,10 +126,10 @@
 //!   `{permission, role_name, user}` of [`ISSUE_REPO`]'s collaborators
 //!   ([`ISSUE_REPO_PERMISSIONS`]; `none` for the bots), 404 for any other
 //!   login or repository, 401 without a token the fake knows (the
-//!   installation's, a demo account's or a demo bot's)
+//!   live installation token, a demo account's or a demo bot's)
 //! - `GET /_stand/comment-writes` → `{refused}`; `POST` of the form
 //!   `refused=true|false` (and optionally `back`, a local path to 303 to)
-//!   switches it: while refused, Sandcastle's bot (the installation's token)
+//!   switches it: while refused, Sandcastle's bot (an installation token)
 //!   creating or editing a comment is answered 503, nothing stored or
 //!   delivered; the issue pages show it and a button flips it
 //! - `GET /_stand/deliveries/{comment_id}` → the exact bytes of the
@@ -145,6 +145,28 @@
 //!   of a PR's comment has `pull_request` (`url`, `html_url`, `diff_url`,
 //!   `patch_url`, `merged_at`), its `title` and `state` are the PR's, and an
 //!   issue's has no `pull_request`
+//!
+//! - with an [`Installation`], the App authenticating as itself: `GET
+//!   /repos/{owner}/{repo}/installation` → the installation `{id,
+//!   account, app_id, app_slug, access_tokens_url, permissions, …}` (one, id
+//!   1, holding every repository served; 404 for any other), and `POST
+//!   /app/installations/1/access_tokens` → 201 `{token, expires_at,
+//!   permissions, repository_selection}`, a token (`ghs_…`) living the
+//!   installation's `token_lifetime` ([`TOKEN_LIFETIME`] by default, as
+//!   GitHub's) on the fake's clock; both only with the App's JWT (RS256 by
+//!   its key, `iss` its id, `iat` not ahead of the clock by more than a
+//!   minute, `exp` after now and within ten minutes), else 401. Tokens live
+//!   in memory: a restart forgets them
+//! - every other `/repos/…` route: an installation token that expired or
+//!   that the fake does not know → 401 `Bad credentials`, refused; a live
+//!   one, a demo account's or bot's token, or none → served (the
+//!   repositories are public, as GitHub's)
+//! - `GET /_stand/tokens` → `{tokens: [{id, issued_at, expires_at, reads,
+//!   writes, refused}], unknown, anonymous}`: each installation token issued
+//!   (its id a number from 1, never the token), the `/repos/…` requests made
+//!   with it and those it was refused, the requests refused for a token the
+//!   fake does not know, and those that came with no token; each request
+//!   `{at, request, status}`
 //!
 //! An unknown repository or branch answers 404 `{message}` as GitHub does.
 //!
@@ -165,11 +187,13 @@ use std::sync::{Arc, Mutex};
 
 use sandcastle_core::clock::{Clock, SystemClock};
 
-use axum::{
-    Router,
-    routing::{get, post},
-};
+use comments::Comments;
+use oauth::Oauth;
+use tokens::Tokens;
 
+use axum::Router;
+
+mod app;
 mod comments;
 mod commits;
 mod compare;
@@ -184,8 +208,10 @@ mod permissions;
 mod pulls;
 mod repos;
 mod request;
+mod routes;
 mod states;
 mod tampered;
+mod tokens;
 mod writes;
 
 pub use comments::MAX_COMMENT_CHARS;
@@ -197,20 +223,7 @@ pub use permissions::ISSUE_REPO_PERMISSIONS;
 pub use pulls::{PULLS, Pull};
 pub use repos::{DEFAULT_BRANCH, Repos, USERS};
 pub use tampered::tampered;
-
-use comments::{Comments, create_comment, edit_comment, list_comments};
-use commits::{branch, commit, download, repository, tarball};
-use compare::compare;
-use contents::{blob, contents, tree, tree_root};
-use deliveries::delivery;
-use documents::client_document;
-use issue_page::{issue_page, issue_post};
-use oauth::{Oauth, access_token, authorize_decision, authorize_page, demo_callback, user};
-use permissions::permission;
-use pulls::{pull_request, pulls, push};
-use states::{close, merge, reopen};
-use tampered::tampered_release;
-use writes::{switch_writes, writes};
+pub use tokens::TOKEN_LIFETIME;
 
 /// The fake GitHub without an App, on the system's clock.
 pub fn router(repos: Repos) -> Router {
@@ -219,11 +232,15 @@ pub fn router(repos: Repos) -> Router {
 
 /// The fake GitHub with the user authorization of `app`.
 ///
-/// With `installation`, the deliveries of its issues' comments and the bot. Its
-/// comments' routes include the collaborator permission read and the
+/// With `installation`, the deliveries of its issues' comments, the App's JWT
+/// routes and its installation tokens, the bot's. Its comments' routes include the collaborator permission read and the
 /// `/_stand/comment-writes` switch (see the module's documentation). Every
 /// time it shows or keeps (a comment's `created_at` and `updated_at`) is
 /// read from `clock`: the system's on the stand, the test's in tests.
+///
+/// # Panics
+///
+/// When the installation's public key is no `SubjectPublicKeyInfo` PEM.
 pub fn router_with_app(
     repos: Repos,
     app: Option<App>,
@@ -231,9 +248,21 @@ pub fn router_with_app(
     clock: Arc<dyn Clock>,
 ) -> Router {
     let start = clock.now();
+    let repos = Arc::new(repos);
+    let oauth = Arc::new(Oauth {
+        app,
+        ..Default::default()
+    });
+    let tokens = Arc::new(Tokens::new(
+        clock.clone(),
+        installation.as_ref(),
+        repos.clone(),
+        oauth.clone(),
+    ));
     let comments = Arc::new(Comments {
         clock,
         installation,
+        tokens: tokens.clone(),
         posted: Mutex::default(),
         next_id: u64::try_from(start.as_millis()).unwrap_or(u64::MAX).into(),
         writes_refused: false.into(),
@@ -241,84 +270,7 @@ pub fn router_with_app(
         http: reqwest::Client::new(),
         states: repos.states.clone(),
     });
-    let comments = Router::new()
-        .route(
-            "/repos/{owner}/{repo}/issues/{number}/comments",
-            get(list_comments).post(create_comment),
-        )
-        .route(
-            "/repos/{owner}/{repo}/issues/comments/{comment_id}",
-            axum::routing::patch(edit_comment),
-        )
-        .route(
-            "/repos/{owner}/{repo}/collaborators/{username}/permission",
-            get(permission),
-        )
-        .route("/_stand/comment-writes", get(writes).post(switch_writes))
-        .route("/_stand/deliveries/{comment_id}", get(delivery))
-        .route(
-            "/{owner}/{repo}/issues/{number}",
-            get(issue_page).post(issue_post),
-        )
-        .route(
-            "/{owner}/{repo}/pull/{number}",
-            get(issue_page).post(issue_post),
-        )
-        .with_state(comments);
-    let oauth = Arc::new(Oauth {
-        app,
-        ..Default::default()
-    });
-    let authorize = get(authorize_page).post(authorize_decision);
-    let oauth = Router::new()
-        .route("/login/oauth/authorize", authorize)
-        .route(
-            "/login/oauth/access_token",
-            axum::routing::post(access_token),
-        )
-        .route("/user", get(user))
-        .route("/demo/callback", get(demo_callback))
-        .route("/clients/{name}", get(client_document))
-        .with_state(oauth);
-    Router::new()
-        .route("/repos/{owner}/{repo}", get(repository))
-        .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
-        .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
-        .route("/repos/{owner}/{repo}/pulls", get(pulls))
-        .route("/repos/{owner}/{repo}/pulls/{number}", get(pull_request))
-        .route("/repos/{owner}/{repo}/issues/{number}", get(issues::issue))
-        .route(
-            "/_stand/repos/{owner}/{repo}/pulls/{number}/push",
-            post(push),
-        )
-        .route(
-            "/_stand/repos/{owner}/{repo}/pulls/{number}/merge",
-            post(merge),
-        )
-        .route(
-            "/_stand/repos/{owner}/{repo}/issues/{number}/close",
-            post(close),
-        )
-        .route(
-            "/_stand/repos/{owner}/{repo}/issues/{number}/reopen",
-            post(reopen),
-        )
-        .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
-        .route("/repos/{owner}/{repo}/contents/{*path}", get(contents))
-        .route("/{owner}/{repo}/blob/{reference}/{*path}", get(blob))
-        .route("/{owner}/{repo}/compare/{*spec}", get(compare))
-        .route("/{owner}/{repo}/tree/{reference}", get(tree_root))
-        .route("/{owner}/{repo}/tree/{reference}/", get(tree_root))
-        .route("/{owner}/{repo}/tree/{reference}/{*path}", get(tree))
-        .route(
-            "/codeload/{owner}/{repo}/legacy.tar.gz/{reference}",
-            get(download),
-        )
-        .route("/tampered-releases/{tag}/{file}", get(tampered_release))
-        .route("/silent-releases/{*rest}", get(std::future::pending::<()>))
-        .with_state(Arc::new(repos))
-        .merge(oauth)
-        .merge(comments)
+    routes::all(repos, oauth, comments, tokens)
 }
 
 #[cfg(test)]

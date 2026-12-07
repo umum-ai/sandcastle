@@ -12,11 +12,62 @@ use tower::ServiceExt;
 
 use super::*;
 
+mod app;
 mod comments;
 mod contents;
 mod oauth;
 mod pulls;
 mod states;
+
+/// The test clocks' start.
+const START: std::time::Duration = std::time::Duration::from_hours(500_000);
+const APP_ID: &str = "4242";
+/// The App's key pair (private, public), made once for every test.
+static APP_KEY: std::sync::LazyLock<(String, String)> =
+    std::sync::LazyLock::new(|| crate::secrets::app_key_pair().unwrap());
+
+/// The App's installation, delivering to `webhook_url`.
+fn installation(webhook_url: &str) -> Installation {
+    Installation {
+        webhook_url: webhook_url.into(),
+        webhook_secret: "the secret".into(),
+        app_id: APP_ID.into(),
+        public_key: APP_KEY.1.clone(),
+        token_lifetime: TOKEN_LIFETIME,
+    }
+}
+
+/// A JWT of the App `iss` signed with the private key `key`, issued a minute
+/// before `now` and expiring nine minutes after.
+fn jwt(iss: &str, key: &str, now: std::time::Duration) -> String {
+    use jsonwebtoken::{Algorithm, EncodingKey, Header};
+    let now = now.as_secs();
+    let claims = serde_json::json!({"iat": now - 60, "exp": now + 540, "iss": iss});
+    let key = EncodingKey::from_rsa_pem(key.as_bytes()).unwrap();
+    jsonwebtoken::encode(&Header::new(Algorithm::RS256), &claims, &key).unwrap()
+}
+
+/// A new installation token of `router`, minted as the App at `now`.
+async fn installation_token(router: &Router, now: std::time::Duration) -> String {
+    let request = axum::http::Request::post("/app/installations/1/access_tokens").header(
+        header::AUTHORIZATION,
+        format!("Bearer {}", jwt(APP_ID, &APP_KEY.0, now)),
+    );
+    let request = request.body(Body::empty()).unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    body["token"].as_str().unwrap().to_owned()
+}
+
+fn api(method: &str, path: &str, token: &str) -> axum::http::request::Builder {
+    axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+}
 
 fn demo() -> Repos {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");

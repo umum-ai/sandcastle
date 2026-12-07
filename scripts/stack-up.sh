@@ -145,8 +145,12 @@
 #   demo repository of the issues, so its commands by comment are refused),
 #   SANDCASTLE_READER_GITHUB_TOKEN (its fake GitHub token),
 #   SANDCASTLE_BOT (sandcastle-stand[bot]: Sandcastle's bot account, type
-#   Bot, the author of what serve writes to the fake GitHub with the token
-#   of its secret area, $SANDCASTLE_DATA_DIR/data/github-bot-token),
+#   Bot, the author of what serve writes to the fake GitHub as the App: with
+#   installation tokens it mints with the App's JWT, signed by the key of
+#   $SANDCASTLE_DATA_DIR/data/github-app-key (its id in github-app-id); the
+#   fake GitHub's tokens live 8 minutes, and $SANDCASTLE_GITHUB_URL/_stand/tokens
+#   shows each token's id, issue and expiry times, the requests made with
+#   it and those refused, and the API requests that came with no token),
 #   SANDCASTLE_WEBHOOK_URL (serve's GitHub webhook endpoint,
 #   $SANDCASTLE_URL/github/webhook: the fake GitHub delivers there each
 #   comment created or edited as an issue_comment event, created or edited,
@@ -163,7 +167,7 @@
 #   their numbers),
 #   SANDCASTLE_COMMENT (the path of a script, run as copied with an account
 #   (demo-agent, demo-outsider, demo-approver, demo-reader or
-#   sandcastle-stand[bot]), an issue or pull request number (1 to 6) and a
+#   demo-bot[bot], another App's bot), an issue or pull request number (1 to 6) and a
 #   body: posts that comment on the issue or PR through the fake GitHub's
 #   API and prints its JSON,
 #   its id among it; with edit and a comment id in place of the number,
@@ -346,6 +350,7 @@ fi
 deadline=$((SECONDS + 60))
 TEARDOWN=1 # a failed start removes what it started
 app_secret || fail "could not make the GitHub App's client secret"
+app_key || fail "could not make the GitHub App's key"
 control_repo "$PUBLISH_HOST" || fail "could not write the control repository of $EPIC_ID"
 # serve's port first: the fake GitHub delivers webhooks to it
 SERVE_PORT="$(free_port)" || fail "found no free port for serve"

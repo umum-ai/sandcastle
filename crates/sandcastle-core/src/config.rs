@@ -211,7 +211,7 @@ pub struct GitHub {
     #[serde(default)]
     pub client_id: Option<String>,
     /// The login of the GitHub App's bot account (`<app-slug>[bot]`), the
-    /// author of Sandcastle's replies: required once `serve` has a bot token.
+    /// author of Sandcastle's replies: required by `serve` and `reconcile`.
     #[serde(default)]
     pub bot: Option<String>,
 }

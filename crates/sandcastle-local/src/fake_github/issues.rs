@@ -45,12 +45,17 @@ pub(super) const ISSUE_AUTHOR: &str = "demo-approver";
 ///
 /// The App's installation on the demo repositories: the URL it delivers
 /// webhooks to, the secret it signs them with (`X-Hub-Signature-256`), and
-/// the installation's token, with which Sandcastle writes as [`BOT_LOGIN`].
+/// the App itself: its id and public key, which verify its JWTs, and the
+/// lifetime of the installation tokens they mint ([`super::TOKEN_LIFETIME`]
+/// as GitHub's), with which Sandcastle writes as [`BOT_LOGIN`].
 #[derive(Debug, Clone)]
 pub struct Installation {
     pub webhook_url: String,
     pub webhook_secret: String,
-    pub token: String,
+    pub app_id: String,
+    /// `SubjectPublicKeyInfo` PEM.
+    pub public_key: String,
+    pub token_lifetime: std::time::Duration,
 }
 
 /// A demo account or the bot as GitHub shows a user.

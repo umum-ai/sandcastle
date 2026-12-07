@@ -17,6 +17,8 @@ sandcastle-github = { path = "crates/sandcastle-github" }
 sandcastle-iac = { path = "crates/sandcastle-iac" }
 anyhow = "1"
 async-trait = "0.1"
+# The GitHub App's RSA key pair the stand makes (rustls brings it already).
+aws-lc-rs = "1"
 axum = "0.8"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
@@ -27,8 +29,9 @@ hcl-rs = "0.20"
 # GitHub's webhook signature, HMAC-SHA256 (PRD §13).
 hmac = "0.13"
 http-body-util = "0.1"
-# HS256 over the aws-lc-rs that rustls already brings.
-jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+# HS256, and the GitHub App's RS256 with its PEM keys, over the aws-lc-rs
+# that rustls already brings.
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 libc = "0.2"
 rmcp = { version = "3.12", features = ["server", "macros", "transport-streamable-http-server", "skills-fs"] }
 schemars = "1"

@@ -248,13 +248,16 @@ github_stop() {
 # repository (CONTROL_DIR) with the stand's
 # App (its client id, and the file of its client secret, which it reads at
 # every start) and its installation (delivering to serve's WEBHOOK_PATH at
-# <serve-port>, with the files of the webhook secret and the bot's token),
-# and prints its port.
+# <serve-port> with the file of the webhook secret; the App's id and the
+# file of its public key, its tokens living TOKEN_LIFETIME), and prints its
+# port.
 github_launch() { # address serve-port
   start github "$1" "$BIN" fake-github --repos "$ROOT/demo/repos" --repos "$CONTROL_DIR" \
     --client-id "$APP_CLIENT_ID" --client-secret-file "$APP_SECRET_FILE" \
     --webhook-url "$(instance_url "$2")$WEBHOOK_PATH" \
-    --webhook-secret-file "$WEBHOOK_SECRET_FILE" --bot-token-file "$BOT_TOKEN_FILE" \
+    --webhook-secret-file "$WEBHOOK_SECRET_FILE" \
+    --app-id "$APP_ID" --app-public-key-file "$APP_PUBLIC_KEY_FILE" \
+    --token-lifetime "$TOKEN_LIFETIME" \
     --default-branches "$DEFAULT_BRANCHES"
 }
 

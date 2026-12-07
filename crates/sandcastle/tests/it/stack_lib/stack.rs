@@ -155,13 +155,14 @@ fn the_settings_name_the_app_and_the_two_demo_clients() {
     assert!(c.allow_http_client_ids);
 }
 
-/// The App's client secret, its webhook secret and its installation's token
-/// (the bot's) are made once each, readable only by their owner, in the
-/// secret area of serve's data directory; the fake GitHub is given their
-/// files at a fresh start (before serve), at github-start and at a restore,
-/// and none is in an output, in settings.yaml or stack.env, or in serve's
-/// environment (serve reads the webhook secret and the token from the
-/// area).
+/// The App's client secret and its webhook secret are made once each,
+/// readable only by their owner, in the secret area of serve's data
+/// directory, beside the App's id; its key pair is made once by the stand's
+/// binary (`app-key`, the private key in the area, the public one beside
+/// the stand). The fake GitHub is given their files (the public key, never
+/// the private one) at a fresh start (before serve), at github-start and at
+/// a restore, and no secret is in an output, in settings.yaml or stack.env,
+/// or in serve's environment (serve reads them from the area).
 #[test]
 fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
     use std::os::unix::fs::PermissionsExt;
@@ -173,20 +174,21 @@ fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
         outputs.push(format!("{out}\n{err}"));
     };
     run(&s, "app_secret");
-    let names = [
-        "github-app-client-secret",
-        "github-webhook-secret",
-        "github-bot-token",
-    ];
+    let names = ["github-app-client-secret", "github-webhook-secret"];
+    let mode = |name: &str| {
+        let file = s.dir().join("data").join(name);
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777
+    };
     let secrets = names.map(|name| {
         let file = s.dir().join("data").join(name);
         let secret = std::fs::read_to_string(&file).unwrap();
         assert!(secret.len() >= 32, "{name}: {secret:?}");
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "{name}");
+        assert_eq!(mode(name), 0o600, "{name}");
         secret
     });
-    assert!(secrets[0] != secrets[1] && secrets[1] != secrets[2]);
+    assert_ne!(secrets[0], secrets[1]);
+    let id = std::fs::read_to_string(s.dir().join("data/github-app-id")).unwrap();
+    assert_eq!((id.as_str(), mode("github-app-id")), ("4242\n", 0o600));
     run(&s, "app_secret");
     for (name, secret) in names.iter().zip(&secrets) {
         let file = s.dir().join("data").join(name);
@@ -196,17 +198,28 @@ fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
 
     s.bin(concat!(
         r#"cmd=$1; env >"$0.env.$cmd"; "#,
+        r#"[[ $cmd != app-key ]] || { echo "$*" >>"$0.app-key"; echo "the public key"; exit; }; "#,
         r#"for ((i = 1; i < $#; i++)); do j=$((i + 1)); [[ ${!i} != --*-file ]] || cat "${!j}" >>"$0.given"; done; "#,
         r#"echo "listening on ${*: -1}"; exec sleep 60"#
     ));
+    // the key pair: made once, by the stand's binary
+    run(&s, "app_key; app_key");
+    let keygen = std::fs::read_to_string(s.dir().join("bin/sandcastle.app-key")).unwrap();
+    let data = s.dir().join("data");
+    assert_eq!(keygen, format!("app-key --data {}\n", data.display()));
+    let public = s.dir().join("github-app-public-key.pem");
+    assert_eq!(std::fs::read_to_string(public).unwrap(), "the public key\n");
     let given_file = s.dir().join("bin/sandcastle.given");
     let given = || std::fs::read_to_string(&given_file).unwrap();
+    let secret = format!("{secret}the public key\n");
     // the fresh start: the secret first, then the fake GitHub, then serve
     run(&s, "github_launch 127.0.0.1:0 4242");
     assert_eq!(given(), secret);
     let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
     let at = |line: &str| up.find(line).unwrap_or_else(|| panic!("{line}"));
-    assert!(at("app_secret ||") < at("github_launch 127.0.0.1:0"));
+    assert!(at("app_secret ||") < at("app_key ||"));
+    assert!(at("app_key ||") < at("github_launch 127.0.0.1:0"));
+    assert!(at("cp target/debug/sandcastle") < at("app_key ||"));
     assert!(at("github_launch 127.0.0.1:0") < at("serve_fresh "));
     // github-start, and the restore of a stand whose fake GitHub is gone
     run(&s, "github_stop; github_start");
