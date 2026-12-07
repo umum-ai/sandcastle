@@ -78,6 +78,55 @@ impl From<Basis> for String {
     }
 }
 
+/// GitHub's closing keywords, lowercase; a body matches them in any case.
+const CLOSING: [&str; 9] = [
+    "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
+];
+
+impl Basis {
+    /// Whether the body of a pull request of `repo` names this basis after
+    /// a closing keyword (PRD §6.1): a keyword of [`CLOSING`] in any case, as
+    /// a word of its own, an optional `:`, whitespace, then `owner/repo#N`
+    /// (the repository in any case) or, for a PR of the basis's own
+    /// repository, `#N`; the number ends there (`#70` is not `#7`) and has
+    /// no leading zero.
+    #[must_use]
+    pub fn closed_by(&self, body: &str, repo: &str) -> bool {
+        let lower = body.to_ascii_lowercase();
+        let own = repo.eq_ignore_ascii_case(&self.repo);
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        lower.char_indices().any(|(at, _)| {
+            if word(lower[..at].chars().next_back()) {
+                return false;
+            }
+            CLOSING.iter().any(|keyword| {
+                let Some(rest) = lower[at..].strip_prefix(keyword) else {
+                    return false;
+                };
+                let rest = rest.strip_prefix(':').unwrap_or(rest);
+                let reference = rest.trim_start();
+                if reference.len() == rest.len() {
+                    return false;
+                }
+                let (named, number) = reference.split_once('#').unwrap_or((reference, ""));
+                let repo_matches = if named.is_empty() {
+                    own
+                } else {
+                    named.eq_ignore_ascii_case(&self.repo)
+                };
+                let digits = number
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(number.len());
+                let ends = !word(number[digits..].chars().next());
+                repo_matches
+                    && ends
+                    && !number.starts_with('0')
+                    && number[..digits].parse() == Ok(self.number)
+            })
+        })
+    }
+}
+
 /// The name a command on the issue or PR `number` of `repo` takes when it
 /// names none, as [`Basis::name`].
 #[must_use]
@@ -119,6 +168,56 @@ mod tests {
         ] {
             let e = Basis::parse(bad).unwrap_err();
             assert_eq!(e.code, "invalid_basis", "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_closing_keyword_in_any_case_names_the_basis() {
+        let basis = Basis::parse("demo/hello#7").unwrap();
+        for keyword in super::CLOSING {
+            for k in [keyword.to_owned(), keyword.to_uppercase(), {
+                let mut c = keyword.chars();
+                c.next().unwrap().to_uppercase().chain(c).collect()
+            }] {
+                let body = format!("Some text.\n\n{k} demo/hello#7");
+                assert!(basis.closed_by(&body, "demo/web"), "{body}");
+                let own = format!("{k} #7.");
+                assert!(basis.closed_by(&own, "demo/hello"), "{own}");
+                assert!(basis.closed_by(&own, "Demo/Hello"), "{own}");
+            }
+        }
+        for good in [
+            "Closes: demo/hello#7",
+            "fixes  Demo/HELLO#7, and more",
+            "(resolved demo/hello#7)",
+            "closes demo/hello#8 closes demo/hello#7",
+        ] {
+            assert!(basis.closed_by(good, "demo/web"), "{good}");
+        }
+    }
+
+    #[test]
+    fn near_misses_name_no_basis() {
+        let basis = Basis::parse("demo/hello#7").unwrap();
+        for (body, repo) in [
+            ("closes #7", "demo/web"),
+            ("closes demo/hello#70", "demo/web"),
+            ("closes demo/hello#07", "demo/web"),
+            ("closes demo/hello#7a", "demo/web"),
+            ("closes demo/hello#8", "demo/web"),
+            ("closes demo/web#7", "demo/web"),
+            ("closes other/hello#7", "demo/web"),
+            ("closesdemo/hello#7", "demo/web"),
+            ("unfixes demo/hello#7", "demo/web"),
+            ("closing demo/hello#7", "demo/web"),
+            ("refs demo/hello#7", "demo/web"),
+            ("demo/hello#7", "demo/web"),
+            ("closes #7", "demo/hellos"),
+            ("closes:#7", "demo/hello"),
+            ("close demo/hello #7", "demo/web"),
+            ("", "demo/hello"),
+        ] {
+            assert!(!basis.closed_by(body, repo), "{body} in {repo}");
         }
     }
 }

@@ -178,7 +178,7 @@ pass unchanged, each on its own stand as it says.
 
 ## Commands by comment on pull requests
 
-The walk of [commands by comment on a pull request](../docs/github.md#composition-from-a-pull-request),
+The walk of [commands by comment on a pull request](../docs/github.md#composition-from-a-basis),
 the PR as basis, numbered by the criteria of milestone 35. A command on
 `#3` (open, head `pr-greeting`) composes `hello-3`: `hello` at `#3`'s head
 branch, `web` at `demo/web`'s branch of the same name (`pr-greeting`, whose
@@ -337,3 +337,50 @@ curl -sS "$SANDCASTLE_PR_PAGE" | grep -o '<p id="pull">[^<]*'   # <p id="pull">h
 basis the issue, default name `<repo>-<N>`, overrides and default branches
 only) and of `#<PR>` refs ([above](#pull-requests-on-the-stand)) pass
 unchanged, each on its own stand as it says.
+
+## Linked pull requests on the stand
+
+The walk of [the open PRs linked to a basis](../docs/github.md#composition-from-a-basis),
+numbered by the criteria of milestone 44, on [the stand's fixtures for
+them](README.md#pull-requests-of-demohello): issue `#7` of `demo/hello`,
+closed by `demo/web#1` and the newer `demo/web#2` (both open); issue `#8`,
+named only by the closed `demo/web#3`, the merged `#4` and the fork's `#5`;
+the PR `#9` (head `pr-basis`), which the open `#10` (head `pr-fixes`)
+names with `Fixes #9`. It runs on a stand started as `t3.json` starts it,
+with the helpers of [the walk above](#commands-by-comment-on-pull-requests)
+(`post`, `until_shows`, `svc`, `field`, `id`); on a fresh stand approve
+the first wait as there. Each block destroys what it created.
+
+```sh
+pull_sha() { curl -sS "$gh/repos/$1/pulls/$2" | jq -r .head.sha; }   # pull_sha <repo> <n>
+ready() { "$cli" wait "$1" || { "$acli" approve "$(id "$1")" && "$cli" wait "$1"; }; }   # ready <name>, approving a first wait
+ready_on() { local i; i=$(post "$1" "$2"); until [ "$(field "$1" "$i" status)" = awaiting_approval ] || [ "$(field "$1" "$i" status)" = ready ]; do sleep 2; done; [ "$(field "$1" "$i" status)" = ready ] || "$acli" approve "$(id "hello-$1")"; until_shows "$1" "$i" ready; echo "$i"; }
+
+# 1. a create by comment on #7: web from the newer linked PR, #2, not #1
+i=$(ready_on 7 'sandcastle create')
+svc 7 "$i" web       # requested: '#2' / sha: <$(pull_sha demo/web 2)>, not $(pull_sha demo/web 1)
+curl -sS "$(url 7 "$i" web)"                      # web from linked-newer
+svc 7 "$i" hello     # requested: main: hello has no PR linked to #7
+
+# 4. an override wins over the linked PR
+i=$(ready_on 7 'sandcastle create web=main')
+svc 7 "$i" web       # requested: main
+d=$(post 7 'sandcastle destroy'); until_shows 7 "$d" destroyed
+
+# 2. the same issue as a basis over the CLI: web from #2 too
+"$cli" create --basis demo/hello#7 && ready hello-7
+"$cli" status hello-7 | grep -A2 '^  web:$'      # requested: '#2' / sha: <$(pull_sha demo/web 2)>
+"$cli" destroy hello-7 --basis demo/hello#7 && "$cli" wait hello-7   # status: destroyed
+
+# 3. #8: its closed, merged and fork's PRs are not linked: web from its default branch
+i=$(ready_on 8 'sandcastle create')
+svc 8 "$i" web       # requested: main / sha: <$(branch_sha demo/web main)>
+d=$(post 8 'sandcastle destroy'); until_shows 8 "$d" destroyed
+
+# 5. the PR #9 as basis: hello from #10, which says `Fixes #9`, not from #9's branch pr-basis
+i=$(ready_on 9 'sandcastle create')
+svc 9 "$i" hello     # requested: '#10' / sha: <$(pull_sha demo/hello 10)>, not $(branch_sha demo/hello pr-basis)
+curl -sS "$(url 9 "$i" hello)"                    # hello from pr-fixes
+svc 9 "$i" web       # requested: main: demo/web has no PR linked to #9 nor a branch pr-basis
+d=$(post 9 'sandcastle destroy'); until_shows 9 "$d" destroyed
+```

@@ -75,7 +75,9 @@ impl Ops {
             Some(given) => self.basis_head(given, pull).await?,
             None => None,
         };
-        let (composition, stack) = self.pin_all(&config, overrides, head.as_deref()).await?;
+        let (composition, stack) = self
+            .pin_all(&config, overrides, given, head.as_deref())
+            .await?;
 
         let created = self.clock.now();
         let expires = created + config.limits.ttl;
@@ -172,35 +174,41 @@ impl Ops {
         Ok(())
     }
 
-    /// Each service's ref resolved to a SHA, `overrides` first, else the
-    /// branch named as `head` (a pull request basis's head branch), else
-    /// its default branch; and the stack at its default branch.
+    /// Each service's ref resolved to a SHA (PRD §6.1), `overrides` first,
+    /// else the newest open PR of its repository linked to `basis`
+    /// ([`Ops::linked`]), else the branch named as `head` (a pull request
+    /// basis's head branch), else its default branch; and the stack at its
+    /// default branch, never a linked PR's.
     async fn pin_all(
         &self,
         config: &Config,
         overrides: &BTreeMap<String, String>,
+        basis: Option<&Basis>,
         head: Option<&str>,
     ) -> Result<(BTreeMap<String, Pinned>, StackPin), OpError> {
         let mut composition = BTreeMap::new();
+        // one read of a repository's open PRs per admission
+        let mut linked = BTreeMap::new();
         for (svc, service) in &config.services {
-            let (requested, sha) = match overrides.get(svc) {
-                Some(reference) => match pr_number(reference) {
+            let (requested, sha) = if let Some(reference) = overrides.get(svc) {
+                match pr_number(reference) {
                     Some(digits) => (reference.clone(), self.pull(&service.repo, digits).await?),
                     None => (
                         reference.clone(),
                         self.resolve(&service.repo, reference).await?,
                     ),
-                },
-                // a default branch is a branch, even one named like `#3`
-                None => {
-                    if let Some(pinned) = self.same_named(&service.repo, head).await? {
-                        pinned
-                    } else {
-                        let branch = self.default_branch(&service.repo).await?;
-                        let sha = self.resolve(&service.repo, &branch).await?;
-                        (branch, sha)
-                    }
                 }
+            } else {
+                let pull = match basis {
+                    Some(basis) if !linked.contains_key(&service.repo) => {
+                        let found = self.linked(&service.repo, basis).await?;
+                        linked.insert(service.repo.clone(), found);
+                        linked[&service.repo].clone()
+                    }
+                    Some(_) => linked[&service.repo].clone(),
+                    None => None,
+                };
+                self.unpinned(&service.repo, pull, head).await?
             };
             composition.insert(svc.clone(), Pinned { requested, sha });
         }
@@ -212,6 +220,26 @@ impl Ops {
             sha: self.resolve(&stack.repo, &branch).await?,
         };
         Ok((composition, stack))
+    }
+
+    /// The ref of a service of `repo` not overridden: the linked PR `pull`,
+    /// else the branch named as `head`, else the default branch (a branch,
+    /// even one named like `#3`).
+    async fn unpinned(
+        &self,
+        repo: &str,
+        pull: Option<(String, String)>,
+        head: Option<&str>,
+    ) -> Result<(String, String), OpError> {
+        if let Some(pinned) = pull {
+            return Ok(pinned);
+        }
+        if let Some(pinned) = self.same_named(repo, head).await? {
+            return Ok(pinned);
+        }
+        let branch = self.default_branch(repo).await?;
+        let sha = self.resolve(repo, &branch).await?;
+        Ok((branch, sha))
     }
 
     /// The resolve of `name`'s `seq`, from `started` to `created`, as the

@@ -117,3 +117,21 @@ async fn a_basis_refused_over_the_cli_says_why_and_writes_no_comment() {
     assert_eq!(s.h.comments.on(REPO, 1), []);
     assert_eq!(s.cli(&["status", "hello-3"]).await.yaml()["seq"], 1);
 }
+
+/// An open PR of `demo/web` whose body closes the issue composes `web` from
+/// its head, shown as `#N` with its SHA, on an issue basis given with
+/// `--basis`.
+#[tokio::test]
+async fn create_with_a_basis_composes_a_service_from_its_linked_pr() {
+    let s = stand().await;
+    let head = common::sha("web-linked");
+    s.h.github
+        .link_pull("demo/web", 12, "linked", &head, "Closes demo/hello#1");
+    let created = s.cli(&["create", "--basis", "demo/hello#1"]).await.yaml();
+    assert_eq!(created["name"], "hello-1");
+    let status = s.cli(&["status", "hello-1"]).await.yaml();
+    assert_eq!(
+        status["composition"]["web"],
+        json!({"requested": "#12", "sha": head})
+    );
+}

@@ -68,13 +68,36 @@ impl Ops {
     async fn is_pull(&self, basis: &Basis) -> Result<bool, OpError> {
         let read = self.github.issue(&basis.repo, basis.number);
         match self.bounded(&format!("issue {basis}"), read).await {
-            Ok(Some(pull)) => Ok(pull),
+            Ok(Some(issue)) => Ok(issue.pull),
             Ok(None) => Err(err(
                 "unknown_basis",
                 format!("{basis} is no issue or pull request of a repository Sandcastle may read"),
             )),
             Err(e) => Err(err("github", format!("{basis}: {e:#}"))),
         }
+    }
+
+    /// The newest open pull request of `repo` linked to `basis` (PRD §6.1),
+    /// as `#N` and its head SHA: one not a fork's whose body names `basis`
+    /// after a closing keyword ([`Basis::closed_by`]); the newest is the one
+    /// created last, the highest number in one repository. `None` when no
+    /// PR is linked. A read of the open PRs that fails or goes unanswered on
+    /// the clock is refused `github`.
+    pub(super) async fn linked(
+        &self,
+        repo: &str,
+        basis: &Basis,
+    ) -> Result<Option<(String, String)>, OpError> {
+        let read = self.github.open_pulls(repo);
+        let open = match self.bounded(&format!("the open PRs of {repo}"), read).await {
+            Ok(open) => open,
+            Err(e) => return Err(err("github", format!("{repo} pulls: {e:#}"))),
+        };
+        let newest = open
+            .into_iter()
+            .filter(|p| !p.head.fork && basis.closed_by(&p.body, repo))
+            .max_by_key(|p| p.number);
+        Ok(newest.map(|p| (format!("#{}", p.number), p.head.sha)))
     }
 
     /// The branch `branch` of `repo` and its SHA, when `repo` has a branch of

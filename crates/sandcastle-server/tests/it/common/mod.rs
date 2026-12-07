@@ -19,6 +19,7 @@ pub mod documents;
 pub mod executor;
 pub mod gates;
 pub mod github;
+pub mod github_pulls;
 pub mod iac;
 pub mod iac_runs;
 pub mod registry;

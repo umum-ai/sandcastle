@@ -7,13 +7,13 @@ or `sandcastle list` from a comment on one of its issues or pull requests,
 and Sandcastle answers with one reply comment in that issue or pull
 request; the reply of a `create` or `destroy` is edited in place until it
 shows its seq's end. The issue or pull request is the command's basis; a
-pull request also composes the staging ([below](#composition-from-a-pull-request)).
+basis composes the staging with the open pull requests linked to it, and a
+pull request with its head branch too ([below](#composition-from-a-basis)).
 A ref may name a pull request, `svc=#N`, on every surface
 ([below](#pull-request-refs)). A create or destroy over MCP, REST or the
 CLI may give a basis too, and is then the same command, with a comment of
-its own on the basis ([below](#a-basis-on-the-other-surfaces)). Open PRs
-linked to the basis in the composition, `approve`, `approve-config` and
-`unlock` by comment come later. On the stand, GitHub is the fake GitHub
+its own on the basis ([below](#a-basis-on-the-other-surfaces)). `approve`,
+`approve-config` and `unlock` by comment come later. On the stand, GitHub is the fake GitHub
 ([demo/comments.md](../demo/comments.md#commands-by-comment)).
 
 ## Pull request refs
@@ -120,9 +120,9 @@ the body's first line counts; its words after `sandcastle`:
   after `create` without a `=`; without one it is the basis's, as for
   `status`. Each `svc=ref` overrides a service of the config with a branch,
   a commit SHA or a pull request `#N` ([below](#pull-request-refs)),
-  resolved at admission; the services not overridden follow their default
-  branches on an issue, and [the PR's head branch](#composition-from-a-pull-request)
-  on a pull request.
+  resolved at admission; the services not overridden are composed
+  [from the basis](#composition-from-a-basis): a linked pull request, a
+  pull request basis's head branch, else the default branch.
 - `destroy [name]`: the core's destroy, the name as for `create`.
 - anything else is answered with what is wrong, and nothing is admitted: no
   command, `status` or `destroy` with more than one name, an invalid name, a
@@ -152,44 +152,67 @@ sandcastle-reply: <comment id> -->`. The YAML block of a `create` or
 `destroy` is its seq's result block as `get` answers it (links absolute),
 `basis` included.
 
-## Composition from a pull request
+## Composition from a basis
 
-A `create` by comment on a pull request composes the staging from that PR
-(PRD §6.1, without its step of linked PRs, which milestone 36 adds). At
-admission the basis PR is read (`GET /repos/{owner}/{repo}/pulls/{N}`,
-whatever its state: open, closed or merged; only for a basis the delivery
-marked as a pull request, which the recorded command keeps, so an issue's
-create never asks GitHub for a PR) for its head branch's name
-(`head.ref`, say `pr-greeting`); then, per service of the config:
+A `create` with a basis (by comment, or given over MCP, REST or the CLI)
+composes the staging from it (PRD §6.1). Per service of the config, in this
+order:
 
 1. an explicit override `svc=ref` wins;
-2. else, when the service's repository has a **branch** of that name
-   (`GET /repos/{owner}/{repo}/branches/{name}`), that branch: `requested`
-   is the branch name and `sha` its commit now. Only a branch matches: a
-   name of hex digits (`decade12`) is never taken as a commit SHA or a SHA
-   prefix;
-3. else the service's default branch.
+2. else the newest open pull request of the service's repository **linked**
+   to the basis: `requested` is `#N` and `sha` its head commit now;
+3. else, on a pull request basis, the service's repository's **branch**
+   named like the basis PR's head branch: `requested` is the branch name and
+   `sha` its commit now;
+4. else the service's default branch.
 
-So a service of the PR's own repository deploys the PR's head branch, and
-another service whose repository has a branch of that name deploys it. The
-stack stays on its default branch, even when its repository has a branch
-of that name. Only a branch that does not exist falls through to the
-default branch: a lookup that fails (GitHub errors or does not answer within 10 s on the
-clock), as a read of the basis PR that fails,
+A pull request is linked to the basis when it is open, its head is not a
+fork's (as for [a ref](#pull-request-refs)), it is a PR of the service's
+repository, and its body names the basis after one of GitHub's closing
+keywords (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`,
+`resolves`, `resolved`, in any case, as a word of its own, an optional `:`
+and whitespace after it) as `owner/repo#N` (the repository in any case),
+or as `#N` when the PR is of the basis's own repository; the number ends
+there (`#70` names no `#7`, `#07` none). A closed or merged PR, a fork's, or
+one naming the basis without a closing keyword (`Refs demo/hello#7`) is
+not linked. Of several linked PRs of one repository the newest wins: the
+one created last, the highest number. At admission each service's
+repository is read once for its open PRs (GitHub's `GET
+/repos/{owner}/{repo}/pulls?state=open`, every page of 100), on an issue
+basis and a pull request basis alike. The stack is never composed from a
+linked PR, nor from a branch named like the head: it stays on its default
+branch, even when a service of the stack's own repository takes a linked
+PR.
+
+For a pull request basis the basis PR is read (`GET
+/repos/{owner}/{repo}/pulls/{N}`, whatever its state: open, closed or
+merged; only for a basis the delivery marked as a pull request, which the
+recorded command keeps, so an issue's create never asks GitHub for a PR)
+for its head branch's name (`head.ref`, say `pr-greeting`); step 3 looks
+up that branch (`GET /repos/{owner}/{repo}/branches/{name}`). Only a branch
+matches: a name of hex digits (`decade12`) is never taken as a commit SHA
+or a SHA prefix. So a service of the PR's own repository deploys the PR's
+head branch unless another open PR of it says `Fixes #<the basis>`, and
+another service whose repository has a branch of that name deploys it.
+
+Only a branch that does not exist, or no linked PR, falls through to the
+next step: a read that fails (GitHub errors or does not answer within 10 s
+on the clock) of a repository's open PRs, of a branch, or of the basis PR
 refuses the command at admission with `github`, nothing admitted, and the
-reply carries the refusal; a fork's PR is refused `fork_pr` there too
-(a comment on it never gets that far).
+reply carries the refusal; a fork's PR as the basis is refused `fork_pr`
+there too (a comment on it never gets that far).
 
-Every ref resolves once, at admission, as every ref does: a head moved
-after the admission does not change that seq; a push and then a `create`
-again from the PR deploys the new commit. A command recovered after a crash
-before its admission ([below](#replies-and-how-they-are-published)) keeps
-its PR basis and resolves its refs at the admission that recovery makes.
+Every ref resolves once, at admission, as every ref does: a linked PR
+opened, closed or pushed to after the admission does not change that seq;
+a `create` again composes anew. A command recovered after a crash before
+its admission ([below](#replies-and-how-they-are-published)) keeps its
+basis and resolves its refs at the admission that recovery makes.
 
-A command by comment on an issue composes as before, from overrides and
-default branches. Composition follows the command's own basis: an update
-over MCP, REST or the CLI (no basis) of a staging bound to a PR composes
-from overrides and default branches, and the staging keeps its basis.
+Composition follows the command's own basis: an update over MCP, REST or
+the CLI without a basis of a staging bound to an issue or PR composes from
+overrides and default branches, and the staging keeps its basis.
+
+On the stand: [demo/pulls.md](../demo/pulls.md#linked-pull-requests-on-the-stand).
 
 ## Binding
 
@@ -235,7 +258,7 @@ the command is the one a comment on that issue or pull request gives:
   number, or a repository Sandcastle may not read) is refused
   `unknown_basis`, a fork's pull request `fork_pr`, and a read that fails
   or goes unanswered within 10 s `github`; a pull request composes as by
-  comment ([above](#composition-from-a-pull-request)), explicit overrides
+  comment ([above](#composition-from-a-basis)), explicit overrides
   winning, its head read once for the fork check and the composition;
 - the actor needs only to be in `allow`, as for every command on these
   surfaces: no permission on the basis's repository is read.

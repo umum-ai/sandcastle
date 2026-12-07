@@ -16,6 +16,24 @@ pub struct PullHead {
     pub fork: bool,
 }
 
+/// An open pull request, as [`GitHub::open_pulls`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPull {
+    pub number: u64,
+    pub head: PullHead,
+    /// Its description (`body`); empty when it has none.
+    pub body: String,
+}
+
+/// An issue or pull request, as [`GitHub::issue`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Issue {
+    /// It is a pull request (GitHub's `pull_request` is set).
+    pub pull: bool,
+    /// Its `state` is `open`; a merged PR is `closed`.
+    pub open: bool,
+}
+
 /// The part of GitHub the core reads.
 #[async_trait]
 pub trait GitHub: Send + Sync {
@@ -32,12 +50,16 @@ pub trait GitHub: Send + Sync {
     /// and whether that head lives in another repository (a fork); `None`
     /// when `repo` has no such PR (an issue's number answers 404 there).
     async fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullHead>>;
-    /// Whether `number` of `repo` is a pull request or an issue (GitHub's
-    /// `GET /repos/{repo}/issues/{number}`, which answers for both, a PR
-    /// with its `pull_request`): `Some(true)` for a PR, `Some(false)` for an
-    /// issue, `None` when GitHub shows neither (404: no such number, or a
-    /// repository it does not show), an error when GitHub fails.
-    async fn issue(&self, repo: &str, number: u64) -> Result<Option<bool>>;
+    /// Every open pull request of `repo` (GitHub's `GET
+    /// /repos/{repo}/pulls?state=open`, every page): its number, head and
+    /// body. An error when GitHub fails.
+    async fn open_pulls(&self, repo: &str) -> Result<Vec<OpenPull>>;
+    /// Whether `number` of `repo` is a pull request or an issue, and whether
+    /// it is open (GitHub's `GET /repos/{repo}/issues/{number}`, which
+    /// answers for both, a PR with its `pull_request`); `None` when GitHub
+    /// shows neither (404 or 410: no such number, or a repository it does
+    /// not show), an error when GitHub fails.
+    async fn issue(&self, repo: &str, number: u64) -> Result<Option<Issue>>;
     /// Writes the tree of `repo` at `sha` into the empty directory `dest`.
     async fn fetch(&self, repo: &str, sha: &str, dest: &std::path::Path) -> Result<()>;
     /// The bytes of the file `path` (relative to the root, `/`-separated)

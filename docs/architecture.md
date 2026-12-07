@@ -75,10 +75,12 @@ answers every command `fork_pr`), answers `status` or `list` as `get` and
 writes the record of the command and its reply (`replies/<comment id>`)
 before it posts the reply with the bot's token. A `create` or `destroy` is
 admitted after that record, as the same core operation as over MCP and REST
-under the comment's id (its receipt), the issue or PR as its basis; a PR
-basis composes, at admission, each service not overridden from its
-repository's branch named like the PR's head branch, else its default
-branch (`GitHub::branch`, which finds branches only); `serve`'s
+under the comment's id (its receipt), the issue or PR as its basis; a
+basis composes, at admission, each service not overridden from the newest
+open PR of its repository linked to the basis (`GitHub::open_pulls`, its
+body read by `Basis::closed_by`), else (a PR basis) its repository's branch
+named like the PR's head branch (`GitHub::branch`, which finds branches
+only), else its default branch; `serve`'s
 background loop, after each reconciler pass, admits a record left without
 its receipt and edits the reply as its seq moves on (`Ops::publish`).
 

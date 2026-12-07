@@ -23,6 +23,7 @@ mod events;
 mod failures;
 mod iac;
 mod lifecycle;
+mod linked;
 mod parallel;
 mod pr_comments;
 mod pulls;

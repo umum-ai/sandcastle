@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::StatusCode;
-use sandcastle_core::providers::{GitHub, PullHead};
+use sandcastle_core::providers::{GitHub, Issue, OpenPull, PullHead};
 use serde_json::Value;
 
 use crate::{HttpGitHub, unpack};
@@ -62,18 +62,58 @@ impl GitHub for HttpGitHub {
             status if status.is_success() => serde_json::from_slice(&response.bytes().await?)?,
             status => bail!("GET {path}: {status}"),
         };
-        let sha = value["head"]["sha"].as_str();
-        let sha = sha.with_context(|| format!("GET {path}: a PR without head.sha"))?;
-        let branch = value["head"]["ref"].as_str();
-        let branch = branch.with_context(|| format!("GET {path}: a PR without head.ref"))?;
-        Ok(Some(PullHead {
-            sha: sha.into(),
-            branch: branch.into(),
-            fork: !same_repository(&value["head"]["repo"], &value["base"]["repo"]),
-        }))
+        head_of(&value)
+            .map(Some)
+            .with_context(|| format!("GET {path}"))
     }
 
-    async fn issue(&self, repo: &str, number: u64) -> anyhow::Result<Option<bool>> {
+    async fn open_pulls(&self, repo: &str) -> anyhow::Result<Vec<OpenPull>> {
+        // every page of 100, newest first; a short page is the last
+        let mut all = Vec::new();
+        for page in 1.. {
+            let mut url = reqwest::Url::parse(&self.base)?;
+            url.path_segments_mut()
+                .map_err(|()| anyhow::anyhow!("{} cannot be a base", self.base))?
+                .pop_if_empty()
+                .push("repos")
+                .extend(repo.splitn(2, '/'))
+                .push("pulls");
+            url.query_pairs_mut()
+                .append_pair("state", "open")
+                .append_pair("per_page", "100")
+                .append_pair("page", &page.to_string());
+            let response = self
+                .client
+                .get(url.clone())
+                .header("accept", "application/vnd.github+json")
+                .header("user-agent", "sandcastle")
+                .send()
+                .await
+                .with_context(|| format!("GET {url}"))?;
+            let status = response.status();
+            if !status.is_success() {
+                bail!("GET {url}: {status}");
+            }
+            let value: Value = serde_json::from_slice(&response.bytes().await?)?;
+            let listed = value
+                .as_array()
+                .with_context(|| format!("GET {url}: pull requests that are no list"))?;
+            for pull in listed {
+                let number = pull["number"].as_u64();
+                all.push(OpenPull {
+                    number: number.with_context(|| format!("GET {url}: a PR without number"))?,
+                    head: head_of(pull).with_context(|| format!("GET {url}"))?,
+                    body: pull["body"].as_str().unwrap_or_default().into(),
+                });
+            }
+            if listed.len() < 100 {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    async fn issue(&self, repo: &str, number: u64) -> anyhow::Result<Option<Issue>> {
         // `issues/{n}` answers for an issue and a PR alike, a PR with its
         // `pull_request`; 404 for no such number or a repository not shown,
         // 410 for an issue deleted (or a repository without issues)
@@ -84,9 +124,10 @@ impl GitHub for HttpGitHub {
             status if status.is_success() => serde_json::from_slice(&response.bytes().await?)?,
             status => bail!("GET {repo} issues/{number}: {status}"),
         };
-        Ok(Some(
-            value.get("pull_request").is_some_and(|p| !p.is_null()),
-        ))
+        Ok(Some(Issue {
+            pull: value.get("pull_request").is_some_and(|p| !p.is_null()),
+            open: value["state"] == "open",
+        }))
     }
 
     async fn fetch(&self, repo: &str, sha: &str, dest: &Path) -> anyhow::Result<()> {
@@ -229,6 +270,22 @@ impl GitHub for HttpGitHub {
             _ => bail!("POST {url}: an answer without access_token"),
         }
     }
+}
+
+/// The head of the PR `value` as GitHub shapes it: `head.sha`, `head.ref`
+/// and whether it lives in a fork.
+fn head_of(value: &Value) -> anyhow::Result<PullHead> {
+    let sha = value["head"]["sha"]
+        .as_str()
+        .context("a PR without head.sha")?;
+    let branch = value["head"]["ref"]
+        .as_str()
+        .context("a PR without head.ref")?;
+    Ok(PullHead {
+        sha: sha.into(),
+        branch: branch.into(),
+        fork: !same_repository(&value["head"]["repo"], &value["base"]["repo"]),
+    })
 }
 
 /// Whether a PR's head repository is its base repository: the same id, or

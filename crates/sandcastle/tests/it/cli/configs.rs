@@ -11,8 +11,7 @@ const APPROVER: &str = "gho_second_agent_secret";
 /// of REST's table: `not_approver` for demo-agent; for the approver
 /// `config_problems` naming each problem (the current config unchanged),
 /// `stale_config` for an id once pending, `unknown_config` for any other;
-/// and it approves the pending config, printed as REST answers it; the
-/// current id again is `already_current`, changing nothing.
+/// and it approves the pending config, printed as REST answers it.
 #[tokio::test]
 async fn config_shows_the_configs_and_approve_config_refuses_and_approves_as_rest_does() {
     use sandcastle_core::config::config_id;
@@ -106,17 +105,28 @@ async fn config_shows_the_configs_and_approve_config_refuses_and_approves_as_res
     assert_eq!(approved, json!({"id": id, "commit": commit}));
     let configs = s.cli(&["config"]).await.yaml();
     assert_eq!(configs, json!({"current": approved, "pending": null}));
+}
 
-    // the current id again: already current, nothing changed
-    let again = s
-        .rest(
-            Some(&approver_token),
-            "POST",
-            &format!("/config/{id}"),
-            None,
-            None,
-        )
+/// `approve-config` of the current config's id is `already_current` over
+/// REST and the CLI, saying so plainly, and changes nothing.
+#[tokio::test]
+async fn approve_config_of_the_current_id_answers_that_it_is_already_current() {
+    use sandcastle_core::config::config_id;
+    let s = Stand::new().await;
+    s.login().await;
+    let before = s.cli(&["config"]).await.yaml();
+    let id = config_id(CONFIG.replace("{instance}", "test").as_bytes());
+    assert_eq!(before["current"]["id"], id.as_str());
+    let dir = tempfile::tempdir().unwrap();
+    let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
+    let login = ["login", "--github-token"];
+    let out = s
+        .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
         .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let token = s.token_of(APPROVER).await;
+    let path = format!("/config/{id}");
+    let again = s.rest(Some(&token), "POST", &path, None, None).await;
     assert_eq!(again.0, 409, "{again:?}");
     assert_eq!(again.1["code"], "already_current");
     let message = again.1["message"].as_str().unwrap();
@@ -127,5 +137,5 @@ async fn config_shows_the_configs_and_approve_config_refuses_and_approves_as_res
     s.cli_with(&as_approver, "", &["approve-config", &id])
         .await
         .refused(&again);
-    assert_eq!(s.cli(&["config"]).await.yaml(), configs);
+    assert_eq!(s.cli(&["config"]).await.yaml(), before);
 }

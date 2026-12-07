@@ -81,7 +81,7 @@ of the command, so the same key with another basis is `request_id_reused`.
 A REST create or destroy without a basis may update or destroy a staging
 bound to an issue or a pull request, which keeps its basis; such an update
 composes from its overrides and default branches, never from that basis
-([GitHub](github.md#composition-from-a-pull-request)). One with a basis is
+([GitHub](github.md#composition-from-a-basis)). One with a basis is
 [the command a comment on it gives](github.md#a-basis-on-the-other-surfaces).
 
 ## Errors
@@ -124,7 +124,7 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `request_id_reused` | 422 | the request id was used for another command |
 | `config_problems` | 422 | `approve-config` of the pending config while it has problems, each named in the message; the current config is unchanged |
 | `internal` | 500 | Sandcastle failed (the Store, the executor) |
-| `github` | 502 | GitHub did not answer a resolve: a ref, a default branch, the read of a basis (whether it is an issue or a pull request, and a PR's head), or the lookup of a service's branch named like the basis PR's head branch ([GitHub](github.md#composition-from-a-pull-request)); nothing is admitted |
+| `github` | 502 | GitHub did not answer a resolve: a ref, a default branch, the read of a basis (whether it is an issue or a pull request, and a PR's head), the read of a service repository's open PRs (for the PRs linked to a basis), or the lookup of a service's branch named like the basis PR's head branch ([GitHub](github.md#composition-from-a-basis)); nothing is admitted |
 
 A call of each route on the stand:
 [demo/rest-cli.md](../demo/rest-cli.md#rest-on-the-stand); `unlock` and the

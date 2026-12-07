@@ -85,3 +85,45 @@ async fn the_tool_descriptions_say_how_request_ids_and_superseded_seqs_behave() 
     );
     assert!(output.to_string().contains("\"superseded\""), "{output}");
 }
+
+/// `create_staging` and its `overrides` input state the composition order
+/// (PRD §6.1): an override, a linked PR, a branch named like a PR basis's
+/// head branch, the default branch.
+#[tokio::test]
+async fn create_stagings_description_states_the_composition_order() {
+    let harness = Harness::new();
+    let (_, body) = harness
+        .send(mcp(Some(&TOKEN), "tools/list", json!({})))
+        .await;
+    let listed = common::rpc_result(&body);
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let create = tools
+        .iter()
+        .find(|t| t["name"] == "create_staging")
+        .unwrap();
+    let description = create["description"].as_str().unwrap();
+    let order = [
+        "an override always wins",
+        "the newest open pull request of its repository linked to the basis",
+        "else (a pull request basis) from its branch named like the PR's head branch",
+        "else from its default branch",
+    ];
+    let at: Vec<usize> = order
+        .iter()
+        .map(|said| description.find(said).unwrap_or_else(|| panic!("{said}")))
+        .collect();
+    assert!(at.is_sorted(), "{at:?}");
+    let input = create["inputSchema"]["properties"]["overrides"]["description"]
+        .as_str()
+        .unwrap();
+    let order = [
+        "an override wins",
+        "the newest open pull\nrequest",
+        "else its branch named like a\npull request basis's head branch",
+        "else its repository's default\nbranch",
+    ];
+    let flat = input.replace('\n', " ");
+    for said in order {
+        assert!(flat.contains(&said.replace('\n', " ")), "{said} in {input}");
+    }
+}

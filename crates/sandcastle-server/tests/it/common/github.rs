@@ -8,7 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use sandcastle_core::providers::{GitHub, PullHead};
+use sandcastle_core::providers::{GitHub, Issue, OpenPull, PullHead};
 
 use super::{CONTROL_REPO, Gates};
 
@@ -31,6 +31,14 @@ pub struct FakeGitHub {
     pub pulls: Mutex<BTreeMap<(String, u64), Pull>>,
     /// Each repository's issues (PRs are issues too: [`Self::pulls`]).
     pub issues: Mutex<BTreeSet<(String, u64)>>,
+    /// The issues closed (a PR's state is its own, [`Self::pulls`]).
+    pub closed: Mutex<BTreeSet<(String, u64)>>,
+    /// Each PR's body, where it has one.
+    pub bodies: Mutex<BTreeMap<(String, u64), String>>,
+    /// The repositories whose open PRs cannot be listed, and the issues
+    /// that cannot be read, as when GitHub errors on that call alone.
+    pub list_fails: Mutex<BTreeSet<String>>,
+    pub issue_fails: Mutex<BTreeSet<(String, u64)>>,
     /// The branch lookups that fail (repository, branch), as when GitHub
     /// errors on that call alone.
     pub branch_fails: Mutex<BTreeSet<(String, String)>>,
@@ -253,18 +261,43 @@ impl GitHub for FakeGitHub {
     }
 
     /// An issue set, or a PR's number (a PR is an issue too), as GitHub's
-    /// `issues/{n}` answers; none for any other number.
-    async fn issue(&self, repo: &str, number: u64) -> anyhow::Result<Option<bool>> {
+    /// `issues/{n}` answers, open unless closed (a merged PR is closed);
+    /// none for any other number. Held by `gates` at (`issue`,
+    /// `<repo>#<number>`).
+    async fn issue(&self, repo: &str, number: u64) -> anyhow::Result<Option<Issue>> {
         self.count(repo);
+        self.gates.pass("issue", &format!("{repo}#{number}")).await;
         let down = self.down.lock().unwrap().clone();
         if let Some(message) = down {
             anyhow::bail!(message);
         }
         let key = (repo.to_owned(), number);
-        if self.pulls.lock().unwrap().contains_key(&key) {
-            return Ok(Some(true));
+        if self.issue_fails.lock().unwrap().contains(&key) {
+            anyhow::bail!("502 Bad Gateway: GET {repo} issues/{number}");
         }
-        Ok(self.issues.lock().unwrap().contains(&key).then_some(false))
+        if let Some(pull) = self.pulls.lock().unwrap().get(&key) {
+            let open = pull.2 == "open";
+            return Ok(Some(Issue { pull: true, open }));
+        }
+        let open = !self.closed.lock().unwrap().contains(&key);
+        let issue = self.issues.lock().unwrap().contains(&key);
+        Ok(issue.then_some(Issue { pull: false, open }))
+    }
+
+    /// The open PRs of `repo`, as GitHub lists them (every page), heads as
+    /// [`Self::pull_request`] reads them. Held by `gates` at (`pulls`,
+    /// `repo`).
+    async fn open_pulls(&self, repo: &str) -> anyhow::Result<Vec<OpenPull>> {
+        self.count(repo);
+        self.gates.pass("pulls", repo).await;
+        let down = self.down.lock().unwrap().clone();
+        if let Some(message) = down {
+            anyhow::bail!(message);
+        }
+        if self.list_fails.lock().unwrap().contains(repo) {
+            anyhow::bail!("502 Bad Gateway: GET {repo} pulls");
+        }
+        Ok(self.listed(repo))
     }
 
     /// A branch only: never a commit SHA, nor a prefix of one.
