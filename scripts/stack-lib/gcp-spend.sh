@@ -43,7 +43,7 @@ gcp_spend() {
   build="$(gcp_spend_builds "$build_from")" || return 1
   # the estimate rounded up to the cent: it errs high, never low
   estimated="$(awk -v r="$run" -v b="$build" 'BEGIN {c = (r + b) * 100; printf "%.2f", (c == int(c) ? c : int(c) + 1) / 100}')"
-  [[ "$source" == estimate || "$estimated" == 0.00 ]] || source=billing+estimate
+  [[ "$source" == estimate || "$estimated" == 0.00 ]] || source="billing+estimate"
   awk -v b="$billed" -v e="$estimated" -v s="$source" 'BEGIN {printf "%.2f %.2f %s\n", b + e, e, s}'
 }
 
