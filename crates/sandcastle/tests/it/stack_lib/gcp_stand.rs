@@ -361,6 +361,7 @@ fn gcp_down_removes_each_kind_of_its_key_alone() {
     let dir = shims.stand("fixmate-r0", A);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("account-ids"), "id-old\n").unwrap();
+    shims.live();
 
     let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
     assert_eq!(code, 0, "{err}");
@@ -462,10 +463,15 @@ fn a_partial_start_of_one_key_goes_and_another_keys_stays() {
     assert!(!err.contains("store-2"), "{err}");
     assert_eq!(shims.log("tofu").matches(" apply ").count(), applies);
 
-    // A's removal in another project leaves fixmate-r0's state alone
+    // A's removal in another project, which holds nothing of A, leaves
+    // fixmate-r0's state alone
+    let buckets = format!("sc-e4edd498-store-1\t{A}\nsc-e4edd498-store-2\t{B}\n");
+    shims.answer("buckets", &format!("sc-e4edd498-store-2\t{B}\n"));
     let (code, _, err) = shims.run(A, Some("fixmate-r1"), "scripts/gcp-down.sh");
     assert_eq!(code, 0, "{err}");
     assert!(shims.stand("fixmate-r0", A).exists());
+    shims.answer("buckets", &buckets);
+    shims.live();
     let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
     assert_eq!(code, 0, "{err}");
     assert!(!shims.stand("fixmate-r0", A).exists());

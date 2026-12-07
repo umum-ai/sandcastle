@@ -21,7 +21,8 @@
 # ownership, the stagings, buckets, how Cloud Run starts the containers) and
 # is removed by gcp-down.sh, also after a partial start. It refuses to start while gcp_foreign names a resource
 # of its prefix owned by another key. Before anything, it measures the
-# project's spend and refuses (exit 3, nothing made) when it is unknown or
+# project's spend (under stack-up, takes stack-up's measure: gcp_stack_up)
+# and refuses (exit 3, nothing made) when it is unknown or
 # has reached SANDCASTLE_GCP_SPEND_LIMIT. Exits 2 on a bad EPIC_ID, project,
 # spend limit or size, 1 when a step fails.
 set -euo pipefail
@@ -42,7 +43,7 @@ gcp_apis || die "could not list the APIs of $GCP_PROJECT"
 foreign=""
 for kind in "${GCP_KINDS[@]}"; do
   listed="$(gcp_list "$kind")" || die "could not list the $kind of $GCP_PROJECT"
-  foreign+="$(gcp_foreign <<<"$listed" | sed "s/^/  $kind: /")"$'\n'
+  foreign+="$(gcp_foreign "$kind" <<<"$listed" | sed "s/^/  $kind: /")"$'\n'
 done
 [[ -z "${foreign//$'\n'/}" ]] || {
   say "$GCP_PREFIX in $GCP_PROJECT holds what $EPIC_ID does not own:"

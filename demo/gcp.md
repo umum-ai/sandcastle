@@ -29,7 +29,9 @@ prints it on stderr against the limit, `SANDCASTLE_GCP_SPEND_LIMIT`
 (dollars, 10 when unset: decision 18's $10, which a value may lower and
 never raise; above 10 is refused, exit 2); a spend at or past the limit,
 or one it cannot measure, starts nothing, neither the local stand nor this
-one (exit 3). `gcp-up.sh` checks it again, first, when run alone. The spend
+one (exit 3); that one measure decides for both, `gcp-up.sh` taking it
+from `stack-up` rather than measuring again, so that no refusal comes once
+the local stand runs. Run alone, `gcp-up.sh` measures it first. The spend
 is Google's billing data where the `gcloud` account can read it, plus an
 estimate at Google's published prices of what that data does not cover
 yet; otherwise all of it is that estimate; the output names the estimated
@@ -40,8 +42,12 @@ start serves a whole walk, its expiry included; the `stack-up` entry of
 default: `SERVE_CPU` / `SERVE_MEMORY` (1 / 512Mi), `RECONCILE_CPU` /
 `RECONCILE_MEMORY` (1 / 512Mi), `CONVERGE_CPU` / `CONVERGE_MEMORY` (1 /
 1Gi), `GITHUB_CPU` / `GITHUB_MEMORY` (1 / 512Mi, the fake GitHub); to
-raise one, e.g. `SANDCASTLE_GCP_CONVERGE_MEMORY=2Gi`, start with it set (a
-value Cloud Run does not take is refused, exit 2).
+raise one, e.g. `SANDCASTLE_GCP_CONVERGE_MEMORY=2Gi`, start with it set.
+A malformed value (a CPU not like `1`, `0.5` or `1000m`, a memory not like
+`512Mi` or `1Gi`, an empty one) is refused before anything starts, exit 2;
+whether Cloud Run supports a well-formed size, and in that combination
+(e.g. `0Mi`, or a memory too large for the CPU), Cloud Run checks when it
+deploys it, and a size it refuses fails that step of `gcp-up.sh`, exit 1.
 
 `gcp-up.sh`, in order: refuses while a resource of its prefix
 (`sc-` and 8 hex of the key's SHA-256) belongs to another key; makes the
@@ -94,11 +100,15 @@ key's label, their IaC states and locks with the state bucket, their build
 sources with the source bucket, their images with the images repository.
 It works after a partial start, leaves the project's APIs enabled, the
 image kept on the host and anything of another key alone; it exits 1 and
-keeps its directory when something stays. Then it lists each kind again and
+keeps its directory when something stays. Then it lists each kind again,
+and that inventory decides: anything the key still owns, or a kind it could
+not list again, fails it (exit 1) and keeps its directory. It
 prints, `eval`-able, `SANDCASTLE_GCP_INVENTORY` (`<kind>=<count>` of what
 the key still owns: `schedules`, the Scheduler job, and `jobs`, the
 converge and reconcile jobs, among them; each one left is named on stderr),
-`SANDCASTLE_GCP_LEFT` (their sum, 0 when nothing of the stand remains) and
+`SANDCASTLE_GCP_LEFT` (their sum, 0 only when every kind was listed and
+nothing of the stand remains; `unknown`, and that kind `<kind>=unknown`, when
+a kind could not be listed) and
 the spend after the teardown (`SANDCASTLE_GCP_SPEND*` as below); a spend it
 cannot measure fails it.
 
@@ -122,8 +132,9 @@ decimals), `_SPEND_ESTIMATED` (the part of it that is an estimate),
 `_SPEND_SOURCE` (`billing`, `billing+estimate` or `estimate`) and
 `_SPEND_LIMIT`; `SANDCASTLE_GCP_TTL`; `SANDCASTLE_GCP_RECONCILE_JOB` (the
 Cloud Run job of `sandcastle reconcile`: its executions' logs are the
-passes', `gcloud run jobs execute "$SANDCASTLE_GCP_RECONCILE_JOB" --region
-"$SANDCASTLE_GCP_REGION" --wait` runs one by hand) and
+passes', `gcloud run jobs execute "$SANDCASTLE_GCP_RECONCILE_JOB" --project
+"$SANDCASTLE_GCP_PROJECT" --region "$SANDCASTLE_GCP_REGION" --wait` runs one
+by hand) and
 `SANDCASTLE_GCP_SCHEDULER_JOB` (the Cloud Scheduler job that runs it every
 5 minutes); `SANDCASTLE_GCP_IMAGE` (the sandcastle image by digest),
 `_IMAGE_BUILD` (`built` by this start, or `reused`: found in the repository

@@ -310,16 +310,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 if [[ -n "${SANDCASTLE_GCP_TEST_PROJECT:-}" ]]; then
   source "$ROOT/scripts/stack-lib/gcp.sh"
   gcp_check
-  gcp_spend_check stack-up || exit
-  mkdir -p "$GCP_DIR"
-  echo "stack-up: the logs of both stands of $EPIC_ID are in $GCP_DIR/stack-up.log" >&2
-  code=0
-  { env -u SANDCASTLE_GCP_TEST_PROJECT "$ROOT/scripts/stack-up.sh" >/dev/null &&
-    "$ROOT/scripts/gcp-up.sh" >/dev/null; } 2>"$GCP_DIR/stack-up.log" || code=$?
-  if ((code)); then
-    tail -n 40 "$GCP_DIR/stack-up.log" >&2
-    exit "$code"
-  fi
+  gcp_stack_up "$ROOT/scripts/gcp-up.sh" env -u SANDCASTLE_GCP_TEST_PROJECT "$ROOT/scripts/stack-up.sh" || exit
   gcp_block "$STACK_DIR/stack.env" "$GCP_DIR/gcp.env"
   exit 0
 fi

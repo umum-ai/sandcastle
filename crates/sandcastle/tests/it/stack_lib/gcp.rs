@@ -25,31 +25,55 @@ fn two_keys_are_apart_in_one_project_even_on_one_prefix() {
     // apart from the local stand's directory, which a local teardown removes
     assert!(!a[2].contains("/stacks/"));
 
-    // ownership is the exact key: a label value or a description, a short
-    // name or a full path; the prefix alone owns nothing
-    let listed = format!(
+    // ownership is the exact owner of the kind: a label value the key, a
+    // description (schedules, accounts) exactly GCP_LABEL; a short name or a
+    // full path; the prefix alone owns nothing
+    let select = |id: &str, f: &str, kind: &str, listed: &str| {
+        let file = shims.dir.path().join("listed");
+        std::fs::write(&file, listed).unwrap();
+        shims.lib(id, &format!("{f} {kind} <{file:?}"))
+    };
+    let labelled = format!(
         "sc-e4edd498-serve\t{A}\n\
          sc-e4edd498-serve-b\t{B}\n\
          projects/p/locations/r/repositories/sc-e4edd498-images\t{A}\n\
-         sc-e4edd498-converge@p.iam.gserviceaccount.com\tsandcastle-stand={A}\n\
+         sc-e4edd498-labelled\tsandcastle-stand={A}\n\
          sc-e4edd498-bare\n\
          sc-e4edd498-near\t{A}0\n\
          other-serve\t{A}\n"
     );
-    let file = shims.dir.path().join("listed");
-    std::fs::write(&file, listed).unwrap();
-    let select = |id: &str, f: &str| shims.lib(id, &format!("{f} <{file:?}"));
     assert_eq!(
-        select(A, "gcp_owned"),
+        select(A, "gcp_owned", "services", &labelled),
         "sc-e4edd498-serve\n\
-         projects/p/locations/r/repositories/sc-e4edd498-images\n\
-         sc-e4edd498-converge@p.iam.gserviceaccount.com"
+         projects/p/locations/r/repositories/sc-e4edd498-images"
     );
-    assert_eq!(select(B, "gcp_owned"), "sc-e4edd498-serve-b");
     assert_eq!(
-        select(A, "gcp_foreign"),
-        "sc-e4edd498-serve-b\nsc-e4edd498-bare\nsc-e4edd498-near"
+        select(B, "gcp_owned", "services", &labelled),
+        "sc-e4edd498-serve-b"
     );
+    assert_eq!(
+        select(A, "gcp_foreign", "services", &labelled),
+        "sc-e4edd498-serve-b\nsc-e4edd498-labelled\nsc-e4edd498-bare\nsc-e4edd498-near"
+    );
+    let cs = "projects/p/locations/r/jobs";
+    let described = format!(
+        "{cs}/sc-e4edd498-tick\tsandcastle-stand={A}\n\
+         {cs}/sc-e4edd498-tick-id\t{A}\n\
+         {cs}/sc-e4edd498-tick-notes\tsandcastle-stand={A} notes\n\
+         {cs}/sc-e4edd498-tick-b\tsandcastle-stand={B}\n"
+    );
+    for kind in ["schedules", "accounts"] {
+        assert_eq!(
+            select(A, "gcp_owned", kind, &described),
+            format!("{cs}/sc-e4edd498-tick")
+        );
+        assert_eq!(
+            select(A, "gcp_foreign", kind, &described),
+            format!(
+                "{cs}/sc-e4edd498-tick-id\n{cs}/sc-e4edd498-tick-notes\n{cs}/sc-e4edd498-tick-b"
+            )
+        );
+    }
 }
 
 #[test]

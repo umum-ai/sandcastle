@@ -67,7 +67,9 @@ GCP_SIZES=(SERVE_CPU SERVE_MEMORY RECONCILE_CPU RECONCILE_MEMORY CONVERGE_CPU CO
 GCP_GITHUB_CPU="${SANDCASTLE_GCP_GITHUB_CPU-1}"
 GCP_GITHUB_MEMORY="${SANDCASTLE_GCP_GITHUB_MEMORY-512Mi}"
 
-# Checks each SANDCASTLE_GCP_<SIZE> that is set (exit code 2 on a bad one).
+# Checks the form of each SANDCASTLE_GCP_<SIZE> that is set (exit code 2 on
+# a malformed one); whether Cloud Run supports a size, and with the other,
+# it checks when it deploys it (a failed step of gcp-up.sh).
 gcp_sizes_check() {
   local size v re
   for size in "${GCP_SIZES[@]}"; do
@@ -76,7 +78,7 @@ gcp_sizes_check() {
     re='^[0-9]+(Mi|Gi)$'
     [[ "$size" != *_CPU ]] || re='^([0-9]+(\.[0-9]+)?|[0-9]+m)$'
     [[ "${!v}" =~ $re ]] || {
-      echo "$v must be a size Cloud Run takes (a CPU such as 1 or 1000m, a memory such as 512Mi or 1Gi): '${!v}'" >&2
+      echo "$v must be a CPU such as 1 or 1000m, or a memory such as 512Mi or 1Gi: '${!v}'" >&2
       return 2
     }
   done
@@ -160,12 +162,15 @@ limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $
 YAML
 }
 
-# Of `<name> <owner>` lines (gcloud's value(name, labels…) or value(email,
-# description); a name may be a full resource path, its last segment is
-# matched), the names of the prefix owned by this key (the owner its
-# EPIC_ID or GCP_LABEL), and those of the prefix owned by any other or none.
-gcp_owned() { awk -v p="$GCP_PREFIX" -v k="$EPIC_ID" -v l="$GCP_LABEL" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 == k || $2 == l) {print $1}'; }
-gcp_foreign() { awk -v p="$GCP_PREFIX" -v k="$EPIC_ID" -v l="$GCP_LABEL" '{n = split($1, s, "/")} index(s[n], p) == 1 && $2 != k && $2 != l {print $1}'; }
+# Of `<name>\t<owner>` lines of one kind of GCP_KINDS (gcp_list: gcloud's
+# value(name, labels…) or, for the schedules and the accounts, which take no
+# labels, value(name, description); a name may be a full resource path, its
+# last segment is matched), the names of the prefix owned by this key (the
+# owner exactly EPIC_ID as a label value, exactly GCP_LABEL as a
+# description), and those of the prefix owned by any other or none.
+gcp_owner() { if [[ " schedules accounts " == *" $1 "* ]]; then echo "$GCP_LABEL"; else echo "$EPIC_ID"; fi; }
+gcp_owned() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") == o {print $1}'; } # kind
+gcp_foreign() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") != o {print $1}'; } # kind
 
 # Checks the project and the tools, and exports GOOGLE_OAUTH_ACCESS_TOKEN
 # from the host's gcloud (what tofu's google provider and sandcastle-gcp read).
@@ -236,7 +241,8 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
 # The rest of what gcp-up.sh prints (stdout, after gcp_env's and the spend's
 # lines of gcp_spend_env): the TTL, the reconcile job and the Cloud
 # Scheduler job that runs it every 5 minutes (each run's log is its job's,
-# and `gcloud run jobs execute <job>` runs a pass by hand), the image by
+# and `gcloud run jobs execute <job> --project <project> --region <region>
+# --wait` runs a pass by hand), the image by
 # digest and the Cloud Build build that made it (SANDCASTLE_GCP_IMAGE_BUILD
 # `built` when this start built it, `reused` when it found it in the
 # repository or pushed it from the host; the build's id and duration in
@@ -282,6 +288,26 @@ gcp_block() { # stack.env gcp.env
       SANDCASTLE_GCP_ENV "$2"
   )
   grep -v '^SANDCASTLE_GCP_ATTEMPT_' "$2"
+}
+
+# stack-up.sh's start of both stands: one measure of the spend decides for
+# both before either starts (gcp_spend_check; refused, it returns 3 and
+# starts nothing), then <local-up...> and <gcp-up>, which takes that measure
+# (_SANDCASTLE_GCP_SPEND_MEASURED) rather than measure again, so that no
+# refusal can come once the local stand runs. Their logs go to
+# GCP_DIR/stack-up.log, its last 40 lines to stderr on a failure.
+gcp_stack_up() { # gcp-up local-up...
+  local gcp_up="$1" code=0
+  shift
+  unset _SANDCASTLE_GCP_SPEND_MEASURED # stack-up measures for itself
+  gcp_spend_check stack-up || return
+  mkdir -p "$GCP_DIR"
+  echo "stack-up: the logs of both stands of $EPIC_ID are in $GCP_DIR/stack-up.log" >&2
+  { "$@" >/dev/null &&
+    _SANDCASTLE_GCP_SPEND_MEASURED="$GCP_SPEND $GCP_SPEND_ESTIMATED $GCP_SPEND_SOURCE" "$gcp_up" >/dev/null; } \
+    2>"$GCP_DIR/stack-up.log" || code=$?
+  ((code == 0)) || tail -n 40 "$GCP_DIR/stack-up.log" >&2
+  return "$code"
 }
 
 source "$ROOT/scripts/stack-lib/gcp-spend.sh"

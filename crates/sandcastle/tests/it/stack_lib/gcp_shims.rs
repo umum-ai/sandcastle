@@ -60,14 +60,23 @@ esac
 exit 0
 "#;
 
-/// `tofu output -raw <name>` prints `outputs/<name>`, its prefix the
+/// `tofu output -raw <name>` prints the variable `<name>` of the key's last
+/// applied `-var-file` where it sets one (the size outputs echo their
+/// variables), else `outputs/<name>` (the module's default), its prefix the
 /// running key's own (each start has its own cloud prefix); `apply` fails
 /// while `tofu-fails` exists.
 const TOFU: &str = r#"
 echo "$*" >>"$D/tofu.log"
+applied="$D/applied-$EPIC_ID.json"
 case "$*" in
-  *' output -raw '*) sed "s/sc-e4edd498/sc-$(printf %s "$EPIC_ID" | sha256sum | cut -c1-8)/g" "$D/outputs/${*: -1}" ;;
-  *' apply '*) [[ ! -f "$D/tofu-fails" ]] ;;
+  *' output -raw '*)
+    v="$(jq -r --arg n "${*: -1}" '.[$n] // empty | strings' "$applied" 2>/dev/null)"
+    if [[ -n "$v" ]]; then printf %s "$v"; else
+      sed "s/sc-e4edd498/sc-$(printf %s "$EPIC_ID" | sha256sum | cut -c1-8)/g" "$D/outputs/${*: -1}"
+    fi ;;
+  *' apply '*)
+    [[ ! -f "$D/tofu-fails" ]] || exit 1
+    for a; do [[ "$a" != -var-file=* ]] || cp "${a#-var-file=}" "$applied"; done ;;
 esac
 "#;
 

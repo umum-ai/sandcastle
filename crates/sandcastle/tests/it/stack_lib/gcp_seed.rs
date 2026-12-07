@@ -75,6 +75,7 @@ async fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_
     let ar = "projects/fixmate-r0/locations/europe-west1/repositories";
     shims.answer("repositories", &format!("{ar}/{instance}\t{A}\n"));
     shims.answer("services", &format!("sc-e4edd498-walk-hello\t{A}\n"));
+    shims.live();
     let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
     assert_eq!(code, 0, "{err}");
     assert!(

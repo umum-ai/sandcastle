@@ -1,7 +1,8 @@
 # The project's spend, which the Google Cloud stand watches (decision 18's
 # $10 for the program's whole spend on SANDCASTLE_GCP_TEST_PROJECT); sourced
-# by stack-lib/gcp.sh. stack-up.sh checks it before it starts either stand,
-# gcp-up.sh again before it creates anything (so before any image build),
+# by stack-lib/gcp.sh. stack-up.sh checks it once before it starts either
+# stand (gcp_stack_up of stack-lib/gcp.sh), gcp-up.sh run alone before it
+# creates anything (so before any image build),
 # and gcp-down.sh prints it after its teardown.
 #
 # The limit is SANDCASTLE_GCP_SPEND_LIMIT, dollars (e.g. 4 or 2.50), 10 when
@@ -37,16 +38,24 @@ gcp_spend() {
 
 # Measures the spend and says it on stderr as <who>, setting GCP_SPEND,
 # GCP_SPEND_ESTIMATED and GCP_SPEND_SOURCE (what gcp_spend_env prints);
-# returns 3 when it cannot be measured.
+# returns 3 when it cannot be measured: gcp_spend failed, or its output is
+# not exactly one record of two amounts and one of the three sources. Under
+# stack-up's combined start (gcp_stack_up), gcp-up.sh takes stack-up's
+# record, _SANDCASTLE_GCP_SPEND_MEASURED, instead of measuring again: one
+# measure decides for both stands. stack-up alone sets it.
 gcp_spend_measure() { # who
-  local line
-  line="$(gcp_spend)" && read -r GCP_SPEND GCP_SPEND_ESTIMATED GCP_SPEND_SOURCE <<<"$line" &&
-    [[ "$GCP_SPEND $GCP_SPEND_ESTIMATED" =~ ^[0-9]+\.[0-9]{2}\ [0-9]+\.[0-9]{2}$ &&
-      " billing billing+estimate estimate " == *" $GCP_SPEND_SOURCE "* ]] || {
+  local line taken=""
+  if [[ -v _SANDCASTLE_GCP_SPEND_MEASURED ]]; then
+    line="$_SANDCASTLE_GCP_SPEND_MEASURED" taken=" (stack-up's measure)"
+  else
+    line="$(gcp_spend)" || line=""
+  fi
+  [[ "$line" =~ ^[0-9]+\.[0-9]{2}\ [0-9]+\.[0-9]{2}\ (billing|billing\+estimate|estimate)$ ]] || {
     echo "$1: the spend of $GCP_PROJECT could not be measured" >&2
     return 3
   }
-  echo "$1: the spend of $GCP_PROJECT so far is \$$GCP_SPEND of the limit \$$(printf '%.2f' "$GCP_SPEND_LIMIT") (\$$GCP_SPEND_ESTIMATED of it estimated at Google's published prices; source: $GCP_SPEND_SOURCE)" >&2
+  read -r GCP_SPEND GCP_SPEND_ESTIMATED GCP_SPEND_SOURCE <<<"$line"
+  echo "$1: the spend of $GCP_PROJECT so far is \$$GCP_SPEND of the limit \$$(printf '%.2f' "$GCP_SPEND_LIMIT") (\$$GCP_SPEND_ESTIMATED of it estimated at Google's published prices; source: $GCP_SPEND_SOURCE)$taken" >&2
 }
 
 # gcp_spend_measure, then returns 3, saying that nothing started, when the

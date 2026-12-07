@@ -7,18 +7,20 @@
 # Creator grant on the converge identity, the instance's schedules (Cloud
 # Scheduler's jobs, by their description), and what the stagings made (their
 # Cloud Run services by the key's label, their states, locks, build sources
-# and images with the key's buckets and repositories); then its GCP_DIR (of
-# this project and key only). Then it prints (stdout, shell-quoted
-# KEY=value lines, `eval`-able) the inventory of what the key still owns,
-# listed again by kind (SANDCASTLE_GCP_INVENTORY: `<kind>=<count>` of each of
-# GCP_KINDS, the Cloud Scheduler job and the Cloud Run jobs, converge and
-# reconcile, among them; SANDCASTLE_GCP_LEFT the count of them all, 0 when
-# nothing of the stand remains) and the project's spend after the teardown
-# (gcp_spend_env of stack-lib/gcp-spend.sh); a spend it cannot measure
-# fails it. The instance's image kept on the host
-# (GCP_IMAGES) stays for the next start. The project-wide APIs stay
-# enabled; nothing of another key is touched. Exits nonzero, keeping GCP_DIR,
-# when something could not be removed, so that it can run again.
+# and images with the key's buckets and repositories). Then it lists each
+# kind again and prints (stdout, shell-quoted KEY=value lines, `eval`-able)
+# the inventory of what the key still owns (SANDCASTLE_GCP_INVENTORY:
+# `<kind>=<count>` of each of GCP_KINDS, the Cloud Scheduler job and the
+# Cloud Run jobs, converge and reconcile, among them, `<kind>=unknown` for a
+# kind it could not list; SANDCASTLE_GCP_LEFT the count of them all, 0 only
+# when every kind was listed and nothing of the stand remains, else a count
+# or `unknown`) and the project's spend after the teardown (gcp_spend_env of
+# stack-lib/gcp-spend.sh); a spend it cannot measure fails it. Only with
+# that inventory empty does it remove its GCP_DIR (of this project and key
+# only); otherwise it exits 1, keeping GCP_DIR, so that it can run again.
+# The instance's image kept on the host (GCP_IMAGES) stays for the next
+# start. The project-wide APIs stay enabled; nothing of another key is
+# touched.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 source "$ROOT/scripts/stack-lib/gcp.sh"
@@ -54,7 +56,7 @@ unbind() { # email...
 gcp_apis || { say "could not list the APIs of $GCP_PROJECT; $GCP_DIR kept"; exit 1; }
 for kind in "${GCP_KINDS[@]}"; do
   listed="$(gcp_list "$kind")" || { say "could not list the $kind"; failed=1; continue; }
-  mapfile -t owned < <(gcp_owned <<<"$listed")
+  mapfile -t owned < <(gcp_owned "$kind" <<<"$listed")
   # an account goes only once its project bindings are gone
   [[ "$kind" != accounts ]] || unbind "${owned[@]}" || { failed=1; continue; }
   for name in "${owned[@]}"; do
@@ -68,21 +70,24 @@ for kind in "${GCP_KINDS[@]}"; do
     esac
   done
 done
+# The inventory after the teardown, which decides it: LEFT is 0 only when
+# every kind was listed again and the key owns nothing of any; another key's
+# resources are not counted (gcp_owned). Then the spend, also after a
+# failed teardown.
+inventory="" left=0
+for kind in "${GCP_KINDS[@]}"; do
+  listed="$(gcp_list "$kind")" || { say "could not list the $kind again"; failed=1 inventory+=" $kind=unknown" left=unknown; continue; }
+  mapfile -t owned < <(gcp_owned "$kind" <<<"$listed")
+  inventory+=" $kind=${#owned[@]}"
+  [[ "$left" == unknown ]] || left=$((left + ${#owned[@]}))
+  for name in "${owned[@]}"; do say "still there: $kind $name"; failed=1; done
+done
 if ((failed)); then
   say "$EPIC_ID ($GCP_PREFIX): not everything was removed from $GCP_PROJECT; $GCP_DIR kept, run gcp-down again"
 else
   rm -rf "$GCP_DIR"
   say "$EPIC_ID ($GCP_PREFIX) removed from $GCP_PROJECT"
 fi
-
-# The inventory after the teardown, and the spend.
-inventory="" left=0
-for kind in "${GCP_KINDS[@]}"; do
-  listed="$(gcp_list "$kind")" || { say "could not list the $kind again"; failed=1; continue; }
-  mapfile -t owned < <(gcp_owned <<<"$listed")
-  inventory+=" $kind=${#owned[@]}" left=$((left + ${#owned[@]}))
-  for name in "${owned[@]}"; do say "still there: $kind $name"; done
-done
 printf '%s=%q\n' SANDCASTLE_GCP_INVENTORY "${inventory# }" SANDCASTLE_GCP_LEFT "$left"
 gcp_spend_measure gcp-down && gcp_spend_env || failed=1
 exit "$failed"

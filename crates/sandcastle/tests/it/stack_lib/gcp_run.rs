@@ -85,7 +85,7 @@ fn gcp_up_prints_the_spend_the_jobs_the_build_and_the_sizes() {
             output("reconcile_memory"),
         ),
         ("SANDCASTLE_GCP_CONVERGE_CPU", output("converge_cpu")),
-        ("SANDCASTLE_GCP_CONVERGE_MEMORY", output("converge_memory")),
+        ("SANDCASTLE_GCP_CONVERGE_MEMORY", "2Gi"),
         ("SANDCASTLE_GCP_GITHUB_CPU", "1"),
         ("SANDCASTLE_GCP_GITHUB_MEMORY", "1Gi"),
     ];
@@ -133,11 +133,14 @@ fn gcp_up_prints_the_spend_the_jobs_the_build_and_the_sizes() {
     assert_eq!(code, 0, "{err}");
     let again = env(&shims, &out);
     assert_eq!(again["SANDCASTLE_GCP_IMAGE_BUILD"], "reused");
+    // the override unset, the module's default is deployed again
+    assert_eq!(again["SANDCASTLE_GCP_CONVERGE_MEMORY"], "1Gi");
+    assert_eq!(again["SANDCASTLE_GCP_GITHUB_MEMORY"], "512Mi");
     assert_spend(&again, "10.00");
     build(&again);
 }
 
-/// A limit that is no lowering of $10, or a size Cloud Run does not take,
+/// A limit that is no lowering of $10, or a malformed size,
 /// starts nothing: neither stand, no call to Google Cloud.
 #[test]
 fn a_limit_above_ten_or_a_bad_size_starts_nothing() {
@@ -203,6 +206,9 @@ fn the_spend_refuses_at_the_limit_and_when_it_cannot_be_measured() {
         Some(""),
         Some("0 0 estimate"),
         Some("1.00 0.00 guess"),
+        Some("0.00 0.00 billing+estimate estimate"),
+        Some("0.00 0.00 estimate\n0.00 0.00 estimate"),
+        Some("0.00 0.00 estimates"),
     ] {
         let (code, err) = checked("10", unmeasured, "gcp_spend_check gcp-up");
         assert_eq!(code, 3, "{unmeasured:?}: {err}");
@@ -256,18 +262,86 @@ fn gcp_down_prints_the_inventory_and_the_spend_after_its_teardown() {
         "{err}"
     );
 
-    // what stays is counted and named
-    let shims = Shims::new("ya29.t");
-    shims.answer("apis", APIS);
-    shims.answer("jobs", &format!("sc-e4edd498-reconcile\t{A}\n"));
-    shims.fail("run jobs delete *");
-    let (code, out, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
-    assert_eq!(code, 1, "{err}");
-    let printed = env(&shims, &out);
-    assert_eq!(printed["SANDCASTLE_GCP_LEFT"], "1");
-    assert!(printed["SANDCASTLE_GCP_INVENTORY"].contains(" jobs=1 "));
-    assert!(
-        err.contains("still there: jobs sc-e4edd498-reconcile"),
-        "{err}"
-    );
+    assert!(!shims.stand("fixmate-r0", A).exists());
+
+    // what the key still owns fails it, keeps its directory and is counted
+    // and named: a removal that failed, one that said it succeeded while
+    // the job is still listed; a kind not listed again leaves LEFT unknown
+    for (fail, jobs, left) in [
+        (Some("run jobs delete *"), "jobs=1", "1"),
+        (None, "jobs=1", "1"),
+        (Some("run jobs list *"), "jobs=unknown", "unknown"),
+    ] {
+        let shims = Shims::new("ya29.t");
+        shims.answer("apis", APIS);
+        shims.answer("jobs", &format!("sc-e4edd498-reconcile\t{A}\n"));
+        if let Some(pattern) = fail {
+            shims.fail(pattern);
+        }
+        let (code, out, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
+        assert_eq!(code, 1, "{fail:?}: {err}");
+        let printed = env(&shims, &out);
+        assert_eq!(printed["SANDCASTLE_GCP_LEFT"], left, "{fail:?}");
+        assert!(
+            printed["SANDCASTLE_GCP_INVENTORY"].contains(&format!(" {jobs} ")),
+            "{fail:?}: {}",
+            printed["SANDCASTLE_GCP_INVENTORY"]
+        );
+        assert_spend(&printed, "10.00");
+        assert!(shims.stand("fixmate-r0", A).exists(), "{fail:?}");
+        if left == "1" {
+            assert!(
+                err.contains("still there: jobs sc-e4edd498-reconcile"),
+                "{err}"
+            );
+        }
+    }
+}
+
+/// stack-up's start of both stands measures the spend once, before either
+/// starts: refused, neither starts (a measure inherited from outside is not
+/// taken); let through, gcp-up.sh takes that measure and does not measure
+/// again, so that it cannot refuse once the local stand runs.
+#[test]
+fn one_measure_of_the_spend_decides_for_both_stands() {
+    let up = |spend: &str, inherited: &str| {
+        let shims = Shims::new("ya29.t");
+        shims.answer("apis", APIS);
+        let local = shims.dir.path().join("local-up");
+        let script = format!(
+            "export SANDCASTLE_GCP_SPEND_LIMIT=4 {inherited}; unset SANDCASTLE_TTL
+             source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh
+             gcp_spend() {{ echo '{spend}'; }}
+             gcp_check && gcp_stack_up scripts/gcp-up.sh touch {local:?}"
+        );
+        let (code, _, err) = shims.run(A, Some("fixmate-r0"), &script);
+        (shims, local.exists(), code, err)
+    };
+    for inherited in ["", "_SANDCASTLE_GCP_SPEND_MEASURED='0.00 0.00 billing'"] {
+        let (shims, local, code, err) = up("4.00 0.00 billing", inherited);
+        assert_eq!(code, 3, "{err}");
+        assert!(
+            err.contains("stack-up: the spend of fixmate-r0 so far is $4.00"),
+            "{err}"
+        );
+        assert!(!local, "{inherited}");
+        // the token alone (gcp_check), nothing of the project
+        assert_eq!(shims.log("gcloud"), "auth print-access-token\n");
+        assert!(!shims.stand("fixmate-r0", A).exists());
+    }
+    let (shims, local, code, err) = up("3.99 0.00 billing", "");
+    assert_eq!(code, 0, "{err}");
+    assert!(local);
+    let dir = shims.stand("fixmate-r0", A);
+    let printed = env(&shims, &read(dir.join("gcp.env")));
+    assert_eq!(printed["SANDCASTLE_GCP_SPEND"], "3.99");
+    assert_eq!(printed["SANDCASTLE_GCP_SPEND_SOURCE"], "billing");
+    let log = read(dir.join("stack-up.log"));
+    assert!(log.contains("gcp-up: the spend of fixmate-r0 so far is $3.99 of the limit $4.00 ($0.00 of it estimated at Google's published prices; source: billing) (stack-up's measure)"), "{log}");
+    // stack-up.sh starts both stands this way, and gcp-up.sh no other
+    let stack_up = read(format!("{}/scripts/stack-up.sh", super::ROOT));
+    assert!(stack_up.contains(
+        r#"gcp_stack_up "$ROOT/scripts/gcp-up.sh" env -u SANDCASTLE_GCP_TEST_PROJECT "$ROOT/scripts/stack-up.sh""#
+    ));
+    assert_eq!(stack_up.matches("gcp-up.sh").count(), 1, "{stack_up}");
 }
