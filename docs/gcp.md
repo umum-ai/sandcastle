@@ -130,6 +130,20 @@ execution that would hand over to a newer seq whose
 repositories its token does not cover ends there, its lease released, the
 seq converging: the next pass starts an execution with a token of its own.
 
+GitHub may refuse that token on a read: 401 (revoked, or forgotten) or
+403 (forbidden). The execution then ends as a crash, whatever step the
+read failed: it writes nothing terminal, the seq is not failed, its lease
+stays its own, and it exits with an error (`GitHub refused this
+execution's token: …`). Its start is counted in the journal as any
+crash's: the next pass finds the execution dead (`seq N: holder … is
+dead; launched start 2`) and starts the seq again, its launcher minting a
+new token; a crash of the last of the three starts fails the seq, as any
+crash does. On the stand, the fake GitHub revokes a token by its id
+(`POST /_stand/tokens/{id}/revoke`) or, armed beforehand (`POST
+/_stand/tokens/revoke-next`), the next token minted with a scope, as it
+is issued: an execution's, never the App's own; a walk arms it before
+the command whose execution it means to crash.
+
 ## Recovery
 
 A pass recovers a dead execution on `gcp` as on the local adapter (PRD

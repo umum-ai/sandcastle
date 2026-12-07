@@ -225,6 +225,13 @@ impl GitHub for HttpGitHub {
             .is_none_or(|scope| repos.iter().all(|r| scope.covers(r)))
     }
 
+    /// Whether GitHub answered this execution's token 401 or 403.
+    fn refused(&self) -> bool {
+        self.scope
+            .as_ref()
+            .is_some_and(|scope| scope.refused.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     async fn exchange_code(
         &self,
         code: &str,

@@ -21,6 +21,7 @@ mod gcp_remnants;
 mod gcp_removal;
 mod gcp_serve;
 mod gcp_staging;
+mod gcp_token;
 mod gcp_world;
 #[path = "stand/handler.rs"]
 mod handler;

@@ -15,7 +15,8 @@
 //!
 //! An execution that may not act as the App holds one such token
 //! ([`HttpGitHub::with_token`]): it sends it for the repositories it was
-//! minted for and refuses, before sending anything, every other one.
+//! minted for and refuses, before sending anything, every other one; once
+//! GitHub answers it 401 or 403, it says so ([`refused`](sandcastle_core::providers::GitHub::refused)).
 
 mod comments;
 mod documents;
@@ -54,6 +55,8 @@ pub struct HttpGitHub {
 struct Scope {
     token: Option<String>,
     repos: Vec<String>,
+    /// GitHub answered a request with it 401 or 403.
+    refused: std::sync::atomic::AtomicBool,
 }
 
 impl Scope {
@@ -127,7 +130,11 @@ impl HttpGitHub {
         Self {
             app: None,
             installations: None,
-            scope: Some(Scope { token, repos }),
+            scope: Some(Scope {
+                token,
+                repos,
+                refused: false.into(),
+            }),
             ..self
         }
     }
@@ -139,7 +146,8 @@ impl HttpGitHub {
     }
 
     /// Sends the request `build` makes for `repo`. With an execution's token,
-    /// that token when it covers `repo`, else nothing is sent. With the App's
+    /// that token when it covers `repo`, else nothing is sent; a 401 or 403
+    /// to it is remembered ([`refused`](sandcastle_core::providers::GitHub::refused)). With the App's
     /// key, the installation token of `repo`; a 401 to it drops that token,
     /// and the request is sent once more with a new one (GitHub revoked it,
     /// or forgot it).
@@ -152,7 +160,13 @@ impl HttpGitHub {
             let token = scope.token.as_ref().filter(|_| scope.covers(repo));
             let token =
                 token.with_context(|| format!("this execution has no GitHub token for {repo}"))?;
-            return Ok(build().bearer_auth(token).send().await?);
+            let response = build().bearer_auth(token).send().await?;
+            if [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN].contains(&response.status()) {
+                scope
+                    .refused
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            return Ok(response);
         }
         let Some(installations) = &self.installations else {
             return Ok(build().send().await?);

@@ -91,6 +91,9 @@ pub struct Stand {
     pub fake: Router,
     /// While set, the fake answers 503 to every installation token request.
     pub mint_down: Arc<AtomicBool>,
+    /// While set, the fake answers 403 to every tarball read with a token,
+    /// as GitHub answers a token it forbids (a suspended installation's).
+    pub fetch_forbidden: Arc<AtomicBool>,
     pub clock: Arc<ManualClock>,
     pub tofu: Arc<TofuDouble>,
     /// The instance settings of `serve` and `reconcile`.
@@ -174,7 +177,11 @@ pub fn ship(dir: &Path) {
 
 /// The fake GitHub of the demo repositories and the control repository
 /// holding [`CONFIG`], the App installed: its router, served, and its URL.
-async fn github(dir: &Path, mint_down: Arc<AtomicBool>) -> (Router, String) {
+async fn github(
+    dir: &Path,
+    mint_down: Arc<AtomicBool>,
+    forbidden: Arc<AtomicBool>,
+) -> (Router, String) {
     let control = dir.join("control/demo/control/main");
     std::fs::create_dir_all(&control).unwrap();
     std::fs::write(control.join("sandcastle.yaml"), CONFIG).unwrap();
@@ -194,9 +201,16 @@ async fn github(dir: &Path, mint_down: Arc<AtomicBool>) -> (Router, String) {
             && request.method() == Method::POST
             && request.uri().path().starts_with("/app/installations/")
             && request.uri().path().ends_with("/access_tokens");
+        let forbid = forbidden.load(Ordering::SeqCst)
+            && request.uri().path().contains("/tarball/")
+            && request.headers().contains_key("authorization");
         async move {
             if down {
                 return (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
+            }
+            if forbid {
+                let message = r#"{"message": "Resource not accessible by integration"}"#;
+                return (StatusCode::FORBIDDEN, message).into_response();
             }
             next.run(request).await
         }
@@ -239,8 +253,13 @@ impl Stand {
         write_secret(&secrets, GITHUB_APP_KEY, &APP_KEY.0);
         write_secret(&secrets, GITHUB_APP_SECRET, "app secret");
         write_secret(&secrets, GITHUB_WEBHOOK_SECRET, "hook");
-        let mint_down = Arc::new(AtomicBool::new(false));
-        let (fake, url) = github(dir.path(), mint_down.clone()).await;
+        let (mint_down, fetch_forbidden) = (Arc::default(), Arc::default());
+        let (fake, url) = github(
+            dir.path(),
+            Arc::clone(&mint_down),
+            Arc::clone(&fetch_forbidden),
+        )
+        .await;
         let google = Arc::new(Google::default());
         google.accept(TOKEN);
         google.run.job(JOB);
@@ -256,6 +275,7 @@ impl Stand {
             base,
             fake,
             mint_down,
+            fetch_forbidden,
             clock: Arc::new(ManualClock::new(Duration::from_hours(500_000))),
             tofu,
             faults: Faults::new(),
@@ -365,6 +385,15 @@ impl Stand {
             .body(Body::empty())
             .unwrap();
         let answer = self.fake.clone().oneshot(request).await.unwrap();
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// `POST path` of the fake GitHub's `/_stand` routes, as JSON.
+    pub async fn on_fake(&self, path: &str) -> Value {
+        let request = axum::http::Request::post(path).body(Body::empty()).unwrap();
+        let answer = self.fake.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK, "{path}");
         let body = answer.into_body().collect().await.unwrap().to_bytes();
         serde_json::from_slice(&body).unwrap()
     }

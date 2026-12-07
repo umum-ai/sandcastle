@@ -92,6 +92,12 @@ pub trait GitHub: Send + Sync {
     fn covers(&self, _repos: &[String]) -> bool {
         true
     }
+    /// Whether GitHub refused this client's token (401 or 403) since it was
+    /// made: an execution's token revoked or forbidden. A client acting as
+    /// the App mints anew instead, and is never refused.
+    fn refused(&self) -> bool {
+        false
+    }
 }
 
 /// Mints GitHub access for an execution that may not act as the App (PRD
