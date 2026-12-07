@@ -61,6 +61,12 @@
 //!   change (reopening a merged PR, merging a closed one). The state is in
 //!   memory, as pushes are, and every route that shows a state shows the
 //!   current one: the issues and pulls reads, the pages, the deliveries
+//! - `POST /_stand/repos/{owner}/{repo}/default-branch` (form
+//!   `branch=<name>`, a branch directory of the repository) makes that
+//!   branch the repository's default branch → `{full_name, default_branch,
+//!   sha}`; 404 for an unknown repository, 422 for another name. In memory,
+//!   over the file of default branches: the Google Cloud stand's way to move
+//!   `demo/infra-gcp` to `module-change` (its local module changed alone)
 //! - `POST /_stand/repos/{owner}/{repo}/pulls/{number}/push` pushes a new
 //!   commit to a same-repository PR's head branch: its tree with the
 //!   greeting `<repo> from pull request <number>, push <k>` (k counting the

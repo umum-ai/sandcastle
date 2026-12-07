@@ -277,7 +277,8 @@
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
 # limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
 # SANDCASTLE_STAGINGS sets limits.stagings (a positive number; unset: 6).
-# The `stack-up` entry of t3.json runs it with 2m, 30s and 3.
+# The `stack-up` entry of t3.json runs it with 30s and 3 and no TTL (the
+# Google Cloud stand's is then 45m, stack-lib/gcp.sh); the local walks set 30m.
 # The registry's content is on a volume: it lives as long as the stand, through
 # restarts of serve and of the registry's container. serve's log
 # (logs/serve.log under SANDCASTLE_DATA_DIR) is appended to, never overwritten.
@@ -301,10 +302,15 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 # starts as without it. Both stands' logs go to GCP_DIR/stack-up.log (its
 # last 40 lines to stderr on a failure, which fails stack-up), their full
 # lines to the local stack.env and GCP_DIR/gcp.env, and stdout is one
-# bounded block (gcp_block): what QA needs of both, and those two paths.
+# bounded block (gcp_block): what QA needs of both, and those two paths,
+# the spend, the sizes and the image's build among gcp.env's lines. Before
+# either starts, it says the project's spend against the limit on stderr
+# and, when the spend is unknown or has reached SANDCASTLE_GCP_SPEND_LIMIT,
+# exits 3 and starts nothing (stack-lib/gcp-spend.sh).
 if [[ -n "${SANDCASTLE_GCP_TEST_PROJECT:-}" ]]; then
   source "$ROOT/scripts/stack-lib/gcp.sh"
   gcp_check
+  gcp_spend_check stack-up || exit
   mkdir -p "$GCP_DIR"
   echo "stack-up: the logs of both stands of $EPIC_ID are in $GCP_DIR/stack-up.log" >&2
   code=0

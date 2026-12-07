@@ -7,7 +7,7 @@
 The walk of `#<PR>` refs on [the stand's pull requests](README.md#pull-requests-of-demohello),
 over the CLI, REST, MCP and by comment, numbered by the criteria of
 milestone 33; the blocks marked 34 (a number past `u64`, the merged `#6`)
-are milestone 34's. It runs on a stand started as `t3.json` starts it
+are milestone 34's. It runs on a stand started as the walks start it
 (`limits.ttl` 30m, `limits.stagings` 3); on a fresh one the first create
 waits for the approval of the stack and web's module, which `ready`
 gives at once. Each staging that stands alone is destroyed before the next
@@ -183,7 +183,7 @@ the PR as basis, numbered by the criteria of milestone 35. A command on
 `#3` (open, head `pr-greeting`) composes `hello-3`: `hello` at `#3`'s head
 branch, `web` at `demo/web`'s branch of the same name (`pr-greeting`, whose
 page shows `web from pr-greeting`), `site` at its default branch, the stack
-at its own. It runs on a stand started as `t3.json` starts it (`limits.ttl`
+at its own. It runs on a stand started as the walks start it (`limits.ttl`
 30m, `limits.expiry_interval` 30s, `limits.stagings` 3); on a **fresh**
 stand the first create waits for the approval of the stack and web's
 module, approved as in [the PR-ref walk](#pull-requests-on-the-stand), and
@@ -352,7 +352,7 @@ them](README.md#pull-requests-of-demohello): issue `#7` of `demo/hello`,
 closed by `demo/web#1` and the newer `demo/web#2` (both open); issue `#8`,
 named only by the closed `demo/web#3`, the merged `#4` and the fork's `#5`;
 the PR `#9` (head `pr-basis`), which the open `#10` (head `pr-fixes`)
-names with `Fixes #9`. It runs on a stand started as `t3.json` starts it,
+names with `Fixes #9`. It runs on a stand started as the walks start it,
 with the helpers of [the walk above](#commands-by-comment-on-pull-requests)
 (`post`, `until_shows`, `svc`, `field`, `id`); on a fresh stand approve
 the first wait as there. Each block destroys what it created.
@@ -402,7 +402,7 @@ d=$(post 9 'sandcastle destroy'); until_shows 9 "$d" destroyed
 The walk of [the `down` of a closed basis](../docs/github.md#when-the-basis-closes),
 numbered by the criteria 6 to 10 of milestone 44, with the helpers of
 [the walk above](#linked-pull-requests-on-the-stand), on a stand started
-as `t3.json` starts it (`limits.ttl` 30m, `limits.expiry_interval` 30s): a
+as the walks start it (`limits.ttl` 30m, `limits.expiry_interval` 30s): a
 close and the pass after it run back to back, well within the TTL, and when
 `serve`'s own pass came between them it is that pass that queued the
 `down` (the reconcile then names none, and `get` shows the same). On a

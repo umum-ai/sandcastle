@@ -106,7 +106,7 @@ printf 'the-shims-public-key\n'
 "#;
 
 /// The bootstrap's outputs for the prefix of A and B.
-pub(super) const OUTPUTS: [(&str, &str); 11] = [
+pub(super) const OUTPUTS: [(&str, &str); 19] = [
     (
         "public_url",
         "https://sc-e4edd498-serve-123456789012.europe-west1.run.app",
@@ -136,6 +136,14 @@ pub(super) const OUTPUTS: [(&str, &str); 11] = [
         "europe-west1-docker.pkg.dev/fixmate-r0/sc-e4edd498-images",
     ),
     ("converge_job", "sc-e4edd498-converge"),
+    ("reconcile_job", "sc-e4edd498-reconcile"),
+    ("scheduler_job", "sc-e4edd498-tick"),
+    ("serve_cpu", "1"),
+    ("serve_memory", "512Mi"),
+    ("reconcile_cpu", "1"),
+    ("reconcile_memory", "512Mi"),
+    ("converge_cpu", "1"),
+    ("converge_memory", "1Gi"),
 ];
 
 /// A state directory and a directory of the shims, which log to it.

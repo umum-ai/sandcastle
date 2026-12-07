@@ -222,3 +222,14 @@ the project, region, prefix, labels (every resource that takes labels; a
 service account's description holds them), the image, the settings' GitHub
 part and the control repository, the approvers (`serve`'s
 `SANDCASTLE_APPROVERS`) and the App's secrets.
+
+The sizes are variables too, each with the default of milestone 48 (as
+Cloud Run takes them: a CPU such as `1` or `1000m`, a memory such as
+`512Mi` or `1Gi`): `serve_cpu` / `serve_memory` (1 / 512Mi),
+`reconcile_cpu` / `reconcile_memory` (1 / 512Mi, the reconcile job) and
+`converge_cpu` / `converge_memory` (1 / 1Gi); each is an output of the same
+name, beside `reconcile_job` (`<prefix>-reconcile`, the Cloud Run job of
+`sandcastle reconcile`) and `scheduler_job` (`<prefix>-tick`, the Cloud
+Scheduler job that runs it every 5 minutes). The stand overrides a size
+from `SANDCASTLE_GCP_<SIZE>` and prints what it deployed
+([the stand](../demo/gcp.md#what-it-prints)).

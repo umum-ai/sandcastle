@@ -97,11 +97,12 @@ fn the_config_holds_the_three_services_and_the_limits() {
 }
 
 /// The `stack-up` entry of t3.json, as the workflow runs it in a bare
-/// environment, starts the stand for the walks with 30m, 30s and 3: a
-/// staging awaiting a manual approval outlives a walk of a few minutes. The
-/// walks that wait for an expiry start a fresh stand with a 2m TTL instead.
-/// Both entries select the Google Cloud stand's project, fixmate-r0; the
-/// walks of the local stand start it without.
+/// environment, starts the stands with 30s and 3 and no TTL, so that the
+/// Google Cloud stand's is its 45m. The walks of the local stand start it
+/// without the project, with 30m: a staging awaiting a manual approval
+/// outlives a walk of a few minutes. The walks that wait for an expiry start
+/// a fresh stand with a 2m TTL instead. Both entries select the Google Cloud
+/// stand's project, fixmate-r0.
 #[test]
 fn the_t3_entry_starts_the_stand_with_the_walks_limits() {
     let t3: serde_json::Value =
@@ -121,14 +122,14 @@ fn the_t3_entry_starts_the_stand_with_the_walks_limits() {
     assert_eq!(
         entry("stack-up"),
         format!(
-            "env {project}SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
+            "env {project}SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
         )
     );
     assert_eq!(
         entry("stack-down"),
         format!("env {project}./scripts/stack-down.sh")
     );
-    let command = &entry("stack-up").replace(project, "");
+    let command = &entry("stack-up").replace(project, "SANDCASTLE_TTL=30m ");
     let short = command.replace("TTL=30m", "TTL=2m");
 
     // A command's own environment in an empty one, with stack-up's limit

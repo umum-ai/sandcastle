@@ -9,7 +9,7 @@ use axum::{
 
 use super::app::{installation_token, repo_installation};
 use super::comments::{Comments, create_comment, edit_comment, list_comments};
-use super::commits::{branch, commit, download, repository, tarball};
+use super::commits::{branch, commit, download, move_default, repository, tarball};
 use super::compare::compare;
 use super::contents::{blob, contents, tree, tree_root};
 use super::deliveries::delivery;
@@ -91,6 +91,10 @@ pub(super) fn all(
         .route("/repos/{owner}/{repo}/pulls", get(pulls))
         .route("/repos/{owner}/{repo}/pulls/{number}", get(pull_request))
         .route("/repos/{owner}/{repo}/issues/{number}", get(issues::issue))
+        .route(
+            "/_stand/repos/{owner}/{repo}/default-branch",
+            post(move_default),
+        )
         .route(
             "/_stand/repos/{owner}/{repo}/pulls/{number}/push",
             post(push),

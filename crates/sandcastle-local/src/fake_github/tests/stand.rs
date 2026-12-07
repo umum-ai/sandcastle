@@ -106,3 +106,52 @@ async fn the_stands_tokens_replace_the_fixed_ones() {
         assert!(Stand::new(CREDENTIAL.into(), wrong).is_err(), "{wrong}");
     }
 }
+
+/// The stand moves `demo/infra-gcp`'s default branch, with its credential,
+/// to `module-change`, whose tree differs from `main`'s in the stack's
+/// local module alone; another name is 422, another repository 404.
+#[tokio::test]
+async fn the_stand_moves_a_default_branch_to_a_changed_local_module() {
+    let router = on_stand();
+    let move_to = |repo: &str, branch: &str, auth: Option<String>| {
+        let mut request = post(&format!("/_stand/repos/{repo}/default-branch"));
+        if let Some(auth) = auth {
+            request = request.header(header::AUTHORIZATION, auth);
+        }
+        let router = router.clone();
+        let form = format!("branch={branch}");
+        async move { call(&router, request, &form).await }
+    };
+    let (status, ..) = move_to("demo/infra-gcp", "module-change", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let auth = || Some(basic(&format!("stand:{CREDENTIAL}")));
+    let (status, _, body) = move_to("demo/infra-gcp", "module-change", auth()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let moved: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(moved["full_name"], "demo/infra-gcp");
+    assert_eq!(moved["default_branch"], "module-change");
+    let (_, repo) = get_from(router.clone(), "/repos/demo/infra-gcp").await;
+    let repo: serde_json::Value = serde_json::from_slice(&repo).unwrap();
+    assert_eq!(repo["default_branch"], "module-change");
+    let (_, branch) = get_from(
+        router.clone(),
+        "/repos/demo/infra-gcp/branches/module-change",
+    )
+    .await;
+    let branch: serde_json::Value = serde_json::from_slice(&branch).unwrap();
+    assert_eq!(branch["commit"]["sha"], moved["sha"]);
+    let main = tarball(router.clone(), "demo/infra-gcp", "main").await;
+    let changed = tarball(router.clone(), "demo/infra-gcp", "module-change").await;
+    let paths: std::collections::BTreeSet<_> = changed.keys().chain(main.keys()).collect();
+    let differing: Vec<_> = paths
+        .into_iter()
+        .filter(|path| main.get(*path) != changed.get(*path))
+        .collect();
+    assert_eq!(differing, ["modules/run/main.tf"]);
+    let (status, ..) = move_to("demo/infra-gcp", "nowhere", auth()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let (status, ..) = move_to("demo/nowhere", "main", auth()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, body) = move_to("demo/infra-gcp", "main", auth()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

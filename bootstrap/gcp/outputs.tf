@@ -79,3 +79,39 @@ output "app_key_secret" {
 output "project_number" {
   value = local.number
 }
+
+output "reconcile_job" {
+  description = "The Cloud Run job of `sandcastle reconcile`."
+  value       = local.reconcile_job
+}
+
+output "scheduler_job" {
+  description = "The Cloud Scheduler job that runs the reconcile job every 5 minutes."
+  value       = local.scheduler_job
+}
+
+# The sizes the module deploys (the stand prints them).
+
+output "serve_cpu" {
+  value = var.serve_cpu
+}
+
+output "serve_memory" {
+  value = var.serve_memory
+}
+
+output "reconcile_cpu" {
+  value = var.reconcile_cpu
+}
+
+output "reconcile_memory" {
+  value = var.reconcile_memory
+}
+
+output "converge_cpu" {
+  value = var.converge_cpu
+}
+
+output "converge_memory" {
+  value = var.converge_memory
+}

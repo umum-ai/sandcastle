@@ -312,7 +312,48 @@ fn the_converge_job_has_the_memory_and_time_of_a_build_and_an_apply() {
     let task = nested(job, &["template", "template"]);
     assert_eq!(attr(task, "timeout"), "\"3600s\"");
     let limits = attr(nested(task, &["containers", "resources"]), "limits");
-    assert!(limits.contains("memory = \"2Gi\""), "{limits}");
+    assert!(limits.contains("memory = var.converge_memory"), "{limits}");
+}
+
+/// Each size is a variable with its default and an output of its own, the
+/// stand's to override and print; the jobs' names are outputs too.
+#[test]
+fn the_sizes_are_variables_with_their_defaults_and_outputs() {
+    let blocks = blocks();
+    let block = |kind: &str, name: &str| {
+        let found = blocks
+            .iter()
+            .find(|b| b.identifier.as_str() == kind && b.labels[0].as_str() == name);
+        &found.unwrap_or_else(|| panic!("no {kind} {name}")).body
+    };
+    for (name, default) in [
+        ("serve_cpu", "1"),
+        ("serve_memory", "512Mi"),
+        ("reconcile_cpu", "1"),
+        ("reconcile_memory", "512Mi"),
+        ("converge_cpu", "1"),
+        ("converge_memory", "1Gi"),
+    ] {
+        assert_eq!(
+            attr(block("variable", name), "default"),
+            format!("\"{default}\"")
+        );
+        assert_eq!(attr(block("output", name), "value"), format!("var.{name}"));
+    }
+    assert_eq!(
+        attr(block("output", "reconcile_job"), "value"),
+        "local.reconcile_job"
+    );
+    assert_eq!(
+        attr(block("output", "scheduler_job"), "value"),
+        "local.scheduler_job"
+    );
+    let serve = resource(&blocks, "google_cloud_run_v2_service", "serve");
+    let limits = attr(
+        nested(serve, &["template", "containers", "resources"]),
+        "limits",
+    );
+    assert!(limits.contains("var.serve_cpu"), "{limits}");
 }
 
 /// Soft delete off, uniform access, on every bucket.

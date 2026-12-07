@@ -73,7 +73,7 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
     // again: the same image, not built twice
     let (code, again, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(again.lines().count(), 25);
+    assert_eq!(again.lines().count(), 44);
     assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
     // its first step keeps the image serve runs
     let tofu = shims.log("tofu");
@@ -144,7 +144,7 @@ fn printed(dir: &std::path::Path, out: &str) -> (String, String) {
         assert_eq!(env[key], value, "{key}");
     }
     assert!(env["SANDCASTLE_GCP_ATTEMPT_TRUST"].contains(output("deployer_account")));
-    assert_eq!(env.len(), 25);
+    assert_eq!(env.len(), 44);
     (agent.clone(), approver.clone())
 }
 

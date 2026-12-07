@@ -28,6 +28,10 @@ resource "google_cloud_run_v2_service" "serve" {
       }
       resources {
         cpu_idle = false
+        limits = {
+          cpu    = var.serve_cpu
+          memory = var.serve_memory
+        }
       }
       startup_probe {
         http_get {
@@ -80,8 +84,8 @@ resource "google_cloud_run_v2_job" "converge" {
         args  = ["converge", "--settings", "/secrets/settings/settings.yaml"]
         resources {
           limits = {
-            cpu    = "1"
-            memory = "2Gi"
+            cpu    = var.converge_cpu
+            memory = var.converge_memory
           }
         }
         volume_mounts {

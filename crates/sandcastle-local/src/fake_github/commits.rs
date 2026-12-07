@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
     Json,
-    extract::{Path as UrlPath, State},
+    extract::{Form, Path as UrlPath, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -14,7 +14,7 @@ use serde_json::json;
 use super::{
     Repos,
     repos::File,
-    request::{Repo, RepoRef, not_found},
+    request::{Params, Repo, RepoRef, not_found},
 };
 
 fn no_commit(reference: &str) -> Response {
@@ -39,6 +39,32 @@ pub(super) async fn repository(
         "default_branch": repos.default_branch(&format!("{owner}/{repo}")),
     }))
     .into_response()
+}
+
+/// `POST /_stand/repos/{owner}/{repo}/default-branch`: the form `branch=<name>`,
+/// a branch directory of the repository, becomes its default branch (in
+/// memory, over the file of default branches) → `{full_name,
+/// default_branch, sha}`; 404 for an unknown repository, 422 `{message}`
+/// for another branch name.
+pub(super) async fn move_default(
+    State(repos): State<Arc<Repos>>,
+    UrlPath((owner, repo)): Repo,
+    Form(params): Form<Params>,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
+    if !repos.by_name.contains_key(&full_name) {
+        return not_found("Not Found");
+    }
+    let branch = params.get("branch").map_or("", String::as_str);
+    let Some(sha) = repos.move_default(&full_name, branch) else {
+        let message = format!("{full_name} has no branch '{branch}'");
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"message": message})),
+        )
+            .into_response();
+    };
+    Json(json!({"full_name": full_name, "default_branch": branch, "sha": sha})).into_response()
 }
 
 pub(super) async fn branch(

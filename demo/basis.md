@@ -10,7 +10,7 @@ the comment each writes on the basis's page, the refusals, and `list` with
 `basis`, on [the stand's pull requests and issues](README.md#pull-requests-of-demohello)
 (`#3` open from `pr-greeting`, which `demo/web` has too and `demo/site` has
 not; `#5` a fork's; issues 1 and 2). Its blocks are numbered by the criteria
-of milestone 43. It runs on a stand started as `t3.json` starts it
+of milestone 43. It runs on a stand started as the walks start it
 (`limits.ttl` 30m, `limits.stagings` 3); on a fresh one the first create
 waits for the approval of the stack and web's module. A comment is posted
 at admission and edited by `serve`'s pass, every few seconds: reload the

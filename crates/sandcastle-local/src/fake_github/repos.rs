@@ -36,6 +36,9 @@ pub struct Repos {
     derived: Mutex<BTreeMap<String, BTreeMap<String, Branch>>>,
     /// The file of default branches, if any.
     default_branches: Option<PathBuf>,
+    /// The default branches moved by `/_stand/…/default-branch`, by
+    /// repository: over the file's, in memory (a restart forgets them).
+    moved: Mutex<BTreeMap<String, String>>,
     /// The commits pushed to a branch (`/_stand/…/push`), oldest first, by
     /// repository and branch: the last is the branch's head.
     pub(super) pushes: Mutex<BTreeMap<(String, String), Vec<Branch>>>,
@@ -98,6 +101,7 @@ impl Repos {
             by_name: repos,
             derived: Mutex::default(),
             default_branches: None,
+            moved: Mutex::default(),
             pushes: Mutex::default(),
             states: std::sync::Arc::default(),
         })
@@ -133,6 +137,9 @@ impl Repos {
 
     /// The default branch of a known repository.
     pub(super) fn default_branch(&self, full_name: &str) -> String {
+        if let Some(branch) = self.moved.lock().unwrap().get(full_name) {
+            return branch.clone();
+        }
         let text = self
             .default_branches
             .as_ref()
@@ -146,6 +153,20 @@ impl Repos {
             .map(|(_, branch)| branch.to_owned())
             .last()
             .unwrap_or_else(|| DEFAULT_BRANCH.into())
+    }
+
+    /// Makes `branch`, a branch directory of the known repository
+    /// `full_name`, its default branch: the branch's head SHA now, or
+    /// `None` for another name.
+    pub(super) fn move_default(&self, full_name: &str, branch: &str) -> Option<String> {
+        if !self.by_name[full_name].contains_key(branch) {
+            return None;
+        }
+        let sha = self.branch(full_name, branch)?.sha;
+        let mut moved = self.moved.lock().unwrap();
+        moved.insert(full_name.to_owned(), branch.to_owned());
+        drop(moved);
+        Some(sha)
     }
 
     /// The tree a ref of `owner/repo` resolves to, as its tarball serves

@@ -153,7 +153,12 @@ fn the_block_of_both_stands_is_bounded() {
         &format!(
             "gcp_env {url} {url} cred gh-agent {jwt} gh-approver {jwt} \
              sc-e4edd498-converge@fixmate-r0.iam.gserviceaccount.com sc-e4edd498-store sc-e4edd498-github-app-key \
-             sc-e4edd498-state-123456789012 europe-west1-docker.pkg.dev/fixmate-r0/sc-e4edd498-images sc-e4edd498-converge"
+             sc-e4edd498-state-123456789012 europe-west1-docker.pkg.dev/fixmate-r0/sc-e4edd498-images sc-e4edd498-converge
+             GCP_SPEND=10.00 GCP_SPEND_ESTIMATED=10.00 GCP_SPEND_SOURCE=billing+estimate gcp_spend_env
+             for s in \"${{GCP_SIZES[@]}}\"; do printf -v \"GCP_$s\" 1000Mi; done
+             gcp_run_env sc-e4edd498-reconcile sc-e4edd498-tick \
+               europe-west1-docker.pkg.dev/fixmate-r0/sc-e4edd498-instance/sandcastle@sha256:{} built 0123456789abcdef 1000s",
+            "e".repeat(64)
         ),
     );
     let (stack_env, gcp_env) = (
@@ -186,9 +191,15 @@ fn the_block_of_both_stands_is_bounded() {
         "SANDCASTLE_GCP_APPROVER_TOKEN",
         "SANDCASTLE_GCP_GITHUB_URL",
         "SANDCASTLE_GCP_GITHUB_CREDENTIAL",
-        "SANDCASTLE_GCP_ATTEMPT_STORE",
+        "SANDCASTLE_GCP_SPEND",
+        "SANDCASTLE_GCP_SPEND_LIMIT",
+        "SANDCASTLE_GCP_SCHEDULER_JOB",
+        "SANDCASTLE_GCP_IMAGE_BUILD_DURATION",
+        "SANDCASTLE_GCP_GITHUB_MEMORY",
     ] {
         assert!(keys.contains(&key), "{key} in {block}");
     }
     assert!(block.contains(&format!("SANDCASTLE_TOKEN={jwt}\n")));
+    // the attempt commands stay in the file alone
+    assert!(!block.contains("SANDCASTLE_GCP_ATTEMPT_"), "{block}");
 }

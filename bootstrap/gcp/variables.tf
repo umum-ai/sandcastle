@@ -109,3 +109,42 @@ variable "github_webhook_secret" {
   type        = string
   sensitive   = true
 }
+
+# The sizes, as Cloud Run takes them (a CPU such as 1 or 1000m, a memory such
+# as 512Mi or 1Gi); the stand overrides each from SANDCASTLE_GCP_<SIZE>.
+
+variable "serve_cpu" {
+  description = "serve's vCPU."
+  type        = string
+  default     = "1"
+}
+
+variable "serve_memory" {
+  description = "serve's memory."
+  type        = string
+  default     = "512Mi"
+}
+
+variable "reconcile_cpu" {
+  description = "The reconcile job's vCPU."
+  type        = string
+  default     = "1"
+}
+
+variable "reconcile_memory" {
+  description = "The reconcile job's memory."
+  type        = string
+  default     = "512Mi"
+}
+
+variable "converge_cpu" {
+  description = "The converge job's vCPU."
+  type        = string
+  default     = "1"
+}
+
+variable "converge_memory" {
+  description = "The converge job's memory: an execution waits on Cloud Build and runs tofu with the google provider."
+  type        = string
+  default     = "1Gi"
+}

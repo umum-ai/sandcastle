@@ -17,7 +17,7 @@ command wins](../docs/github.md#the-newest-command-wins), [compare
 links](../docs/trust.md), [`#<PR>` refs](../docs/github.md#pull-request-refs)
 and [the skills of the MCP
 server](../docs/architecture.md#the-skills-of-the-mcp-server). It runs on a
-**freshly started** stand, started as `t3.json` starts it (`limits.ttl`
+**freshly started** stand, started as the walks start it (`limits.ttl`
 30m, `limits.expiry_interval` 30s, `limits.stagings` 3, installation tokens
 of 8 minutes), in bash from the repository's root, blocks in order: block 14 comes
 first, on the fresh stand's one approval wait (the stack and web's module),

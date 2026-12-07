@@ -26,6 +26,10 @@ locals {
   deployed     = var.image != null
   serve        = "${var.prefix}-serve"
   converge_job = "${var.prefix}-converge"
+  # the Cloud Run job of `sandcastle reconcile`, and the Cloud Scheduler job
+  # that runs it every 5 minutes
+  reconcile_job = "${var.prefix}-reconcile"
+  scheduler_job = "${var.prefix}-tick"
   # deterministic, so the settings hold it before the service exists
   public_url = "https://${local.serve}-${local.number}.${var.region}.run.app"
   # service accounts take no labels: the stand reads their owner here

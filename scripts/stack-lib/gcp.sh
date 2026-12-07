@@ -52,6 +52,46 @@ GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$GCP_PROJECT/$EPIC
 # Its last/<project>/<key> names the tag a key started last, kept beyond the
 # two weeks after which an image unused goes.
 GCP_IMAGES="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp-images"
+# The stand's TTL (its config's limits.ttl): 45 minutes when SANDCASTLE_TTL
+# is unset, so that one start serves a whole walk, its expiry included.
+TTL="${SANDCASTLE_TTL-45m}"
+
+# The sizes the stand deploys, each SANDCASTLE_GCP_<SIZE> of GCP_SIZES when
+# set, as Cloud Run takes them (a CPU such as 1, 2 or 1000m; a memory such as
+# 512Mi or 1Gi): those of serve, the reconcile job and the converge job are
+# bootstrap/gcp's variables <size> (lowercase; gcp-up.sh passes only those
+# set, the module's defaults are 1 vCPU / 512Mi, 1 / 512Mi, 1 / 1Gi), the
+# fake GitHub's are the stand's own (default 1 vCPU / 512Mi). gcp-up.sh
+# prints each deployed size under the same name.
+GCP_SIZES=(SERVE_CPU SERVE_MEMORY RECONCILE_CPU RECONCILE_MEMORY CONVERGE_CPU CONVERGE_MEMORY GITHUB_CPU GITHUB_MEMORY)
+GCP_GITHUB_CPU="${SANDCASTLE_GCP_GITHUB_CPU-1}"
+GCP_GITHUB_MEMORY="${SANDCASTLE_GCP_GITHUB_MEMORY-512Mi}"
+
+# Checks each SANDCASTLE_GCP_<SIZE> that is set (exit code 2 on a bad one).
+gcp_sizes_check() {
+  local size v re
+  for size in "${GCP_SIZES[@]}"; do
+    v="SANDCASTLE_GCP_$size"
+    [[ -v "$v" ]] || continue
+    re='^[0-9]+(Mi|Gi)$'
+    [[ "$size" != *_CPU ]] || re='^([0-9]+(\.[0-9]+)?|[0-9]+m)$'
+    [[ "${!v}" =~ $re ]] || {
+      echo "$v must be a size Cloud Run takes (a CPU such as 1 or 1000m, a memory such as 512Mi or 1Gi): '${!v}'" >&2
+      return 2
+    }
+  done
+}
+
+# The overrides of bootstrap/gcp's sizes (stdout): `, "<size>": "<value>"`
+# for each SANDCASTLE_GCP_<SIZE> set but the fake GitHub's, to close the
+# stand's tfvars.
+gcp_size_vars() {
+  local size v
+  for size in "${GCP_SIZES[@]}"; do
+    v="SANDCASTLE_GCP_$size"
+    [[ "$size" == GITHUB_* || ! -v "$v" ]] || printf ', "%s": %s' "${size,,}" "$(json_string "${!v}")"
+  done
+}
 
 # The tag of the image of the staged inputs under <dir> (stdout): the hash of
 # each entry's type, mode, path and symlink target, and of each file's bytes,
@@ -135,6 +175,8 @@ gcp_check() {
     echo "SANDCASTLE_GCP_TEST_PROJECT must name a Google Cloud project: '$GCP_PROJECT'" >&2
     return 2
   }
+  gcp_spend_limit_check || return
+  gcp_sizes_check || return
   for tool in gcloud tofu crane; do
     command -v "$tool" >/dev/null || { echo "$tool is not on PATH" >&2; return 1; }
   done
@@ -191,11 +233,37 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
     SANDCASTLE_GCP_ATTEMPT_STORE "$(gcp_write_as "$8" "$9" attempts/converge)"
 }
 
+# The rest of what gcp-up.sh prints (stdout, after gcp_env's and the spend's
+# lines of gcp_spend_env): the TTL, the reconcile job and the Cloud
+# Scheduler job that runs it every 5 minutes (each run's log is its job's,
+# and `gcloud run jobs execute <job>` runs a pass by hand), the image by
+# digest and the Cloud Build build that made it (SANDCASTLE_GCP_IMAGE_BUILD
+# `built` when this start built it, `reused` when it found it in the
+# repository or pushed it from the host; the build's id and duration in
+# seconds, e.g. 431s, `unknown` when no record of it is left), and each
+# deployed size of GCP_SIZES (from GCP_<SIZE>, set by gcp-up.sh).
+gcp_run_env() { # reconcile-job scheduler-job image built|reused build-id build-duration
+  local size v
+  printf '%s=%q\n' \
+    SANDCASTLE_GCP_TTL "$TTL" \
+    SANDCASTLE_GCP_RECONCILE_JOB "$1" \
+    SANDCASTLE_GCP_SCHEDULER_JOB "$2" \
+    SANDCASTLE_GCP_IMAGE "$3" \
+    SANDCASTLE_GCP_IMAGE_BUILD "$4" \
+    SANDCASTLE_GCP_IMAGE_BUILD_ID "$5" \
+    SANDCASTLE_GCP_IMAGE_BUILD_DURATION "$6"
+  for size in "${GCP_SIZES[@]}"; do
+    v="GCP_$size"
+    printf '%s=%q\n' "SANDCASTLE_GCP_$size" "${!v}"
+  done
+}
+
 # stack-up's stdout with both stands: what QA needs of the local one (its
 # URLs, the tokens of the allowed account and the approver, the fake
-# GitHub's URL and tokens) and the whole of gcp.env, small enough for the
-# tail a runner keeps; SANDCASTLE_STACK_ENV and SANDCASTLE_GCP_ENV name the
-# files of all the lines.
+# GitHub's URL and tokens) and gcp.env but its attempt commands
+# (SANDCASTLE_GCP_ATTEMPT_*, 47's walk), small enough for the tail a runner
+# keeps; SANDCASTLE_STACK_ENV and SANDCASTLE_GCP_ENV name the files of all
+# the lines.
 gcp_block() { # stack.env gcp.env
   (
     source "$1"
@@ -213,8 +281,10 @@ gcp_block() { # stack.env gcp.env
       SANDCASTLE_STACK_ENV "$1" \
       SANDCASTLE_GCP_ENV "$2"
   )
-  cat "$2"
+  grep -v '^SANDCASTLE_GCP_ATTEMPT_' "$2"
 }
+
+source "$ROOT/scripts/stack-lib/gcp-spend.sh"
 
 # gcloud never asks: a question would hang the stand's scripts.
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1

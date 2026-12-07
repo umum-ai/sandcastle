@@ -8,7 +8,14 @@
 # Scheduler's jobs, by their description), and what the stagings made (their
 # Cloud Run services by the key's label, their states, locks, build sources
 # and images with the key's buckets and repositories); then its GCP_DIR (of
-# this project and key only). The instance's image kept on the host
+# this project and key only). Then it prints (stdout, shell-quoted
+# KEY=value lines, `eval`-able) the inventory of what the key still owns,
+# listed again by kind (SANDCASTLE_GCP_INVENTORY: `<kind>=<count>` of each of
+# GCP_KINDS, the Cloud Scheduler job and the Cloud Run jobs, converge and
+# reconcile, among them; SANDCASTLE_GCP_LEFT the count of them all, 0 when
+# nothing of the stand remains) and the project's spend after the teardown
+# (gcp_spend_env of stack-lib/gcp-spend.sh); a spend it cannot measure
+# fails it. The instance's image kept on the host
 # (GCP_IMAGES) stays for the next start. The project-wide APIs stay
 # enabled; nothing of another key is touched. Exits nonzero, keeping GCP_DIR,
 # when something could not be removed, so that it can run again.
@@ -63,7 +70,19 @@ for kind in "${GCP_KINDS[@]}"; do
 done
 if ((failed)); then
   say "$EPIC_ID ($GCP_PREFIX): not everything was removed from $GCP_PROJECT; $GCP_DIR kept, run gcp-down again"
-  exit 1
+else
+  rm -rf "$GCP_DIR"
+  say "$EPIC_ID ($GCP_PREFIX) removed from $GCP_PROJECT"
 fi
-rm -rf "$GCP_DIR"
-say "$EPIC_ID ($GCP_PREFIX) removed from $GCP_PROJECT"
+
+# The inventory after the teardown, and the spend.
+inventory="" left=0
+for kind in "${GCP_KINDS[@]}"; do
+  listed="$(gcp_list "$kind")" || { say "could not list the $kind again"; failed=1; continue; }
+  mapfile -t owned < <(gcp_owned <<<"$listed")
+  inventory+=" $kind=${#owned[@]}" left=$((left + ${#owned[@]}))
+  for name in "${owned[@]}"; do say "still there: $kind $name"; done
+done
+printf '%s=%q\n' SANDCASTLE_GCP_INVENTORY "${inventory# }" SANDCASTLE_GCP_LEFT "$left"
+gcp_spend_measure gcp-down && gcp_spend_env || failed=1
+exit "$failed"

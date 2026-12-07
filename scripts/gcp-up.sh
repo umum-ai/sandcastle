@@ -12,18 +12,24 @@
 # the converge identity, the Store's bucket and the App key's secret; the
 # state bucket, the images repository and the converge job; and the
 # attempt commands as the converge identity; the same lines go to
-# GCP_DIR/gcp.env. The seeded config (gcp_control) stages demo/hello with
+# GCP_DIR/gcp.env; then the spend's (stack-lib/gcp-spend.sh: gcp_spend_env)
+# and the rest (gcp_run_env): the TTL, the reconcile job and its Cloud
+# Scheduler job, the image and the build that made it (its duration, or that
+# it was reused), the deployed sizes. The seeded config (gcp_control) stages demo/hello with
 # Google Cloud's example stack. Everything it creates is named from
 # GCP_PREFIX, carries GCP_LABEL from its creation (stack-lib/gcp.sh:
 # ownership, the stagings, buckets, how Cloud Run starts the containers) and
 # is removed by gcp-down.sh, also after a partial start. It refuses to start while gcp_foreign names a resource
-# of its prefix owned by another key. Exits 2 on a bad EPIC_ID or project,
-# 1 when a step fails.
+# of its prefix owned by another key. Before anything, it measures the
+# project's spend and refuses (exit 3, nothing made) when it is unknown or
+# has reached SANDCASTLE_GCP_SPEND_LIMIT. Exits 2 on a bad EPIC_ID, project,
+# spend limit or size, 1 when a step fails.
 set -euo pipefail
 umask 077 # the credential and the tokens are under GCP_DIR
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 source "$ROOT/scripts/stack-lib/gcp.sh"
 gcp_check
+gcp_spend_check gcp-up || exit
 cd "$ROOT"
 mkdir -p "$GCP_DIR"
 say() { echo "gcp-up: $*" >&2; }
@@ -88,7 +94,7 @@ cat >"$GCP_DIR/stand.tfvars.json" <<JSON
  "control_repo": $(j "$CONTROL_REPO"), "control_path": $(j "$CONTROL_PATH"), "approvers": $(j "$APPROVER"),
  "github_app_id": $(j "$APP_ID"), "github_app_key": $(j "$(cat "$S/github-app-key")"),
  "github_app_client_secret": $(j "$(cat "$S/github-app-client-secret")"),
- "github_webhook_secret": $(j "$(cat "$S/github-webhook-secret")")}
+ "github_webhook_secret": $(j "$(cat "$S/github-webhook-secret")")$(gcp_size_vars)}
 JSON
 tf() { tofu -chdir="$M" "$@"; }
 # A new API answers only after a while: a failed apply is tried again.
@@ -103,7 +109,13 @@ out() { tf output -raw "$1"; }
 serve_url="$(out public_url)" && repo="$(out instance_repository)" && source_bucket="$(out source_bucket)" &&
   builder="$(out builder_account)" && deployer="$(out deployer_account)" && store="$(out store_bucket)" &&
   app_key_secret="$(out app_key_secret)" && runtime="$(out runtime_account)" && state="$(out state_bucket)" &&
-  images="$(out images_repository)" && job="$(out converge_job)" || die "could not read the bootstrap's outputs"
+  images="$(out images_repository)" && job="$(out converge_job)" && reconcile_job="$(out reconcile_job)" &&
+  scheduler_job="$(out scheduler_job)" || die "could not read the bootstrap's outputs"
+# the module's sizes (GCP_<SIZE>, gcp_run_env), the fake GitHub's the stand's
+for size in "${GCP_SIZES[@]:0:6}"; do
+  value="$(out "${size,,}")" || die "could not read the bootstrap's output ${size,,}"
+  printf -v "GCP_$size" %s "$value"
+done
 
 # 4. The image, with the stand's control repository in it, built on Cloud
 # Build once per content of what goes into it (its tag), and kept on the
@@ -126,6 +138,9 @@ crane_() {
     printf '{"auths":{%s:{"auth":"%s"}}}' "$(j "${repo%%/*}")" "$(printf 'oauth2accesstoken:%s' "$GOOGLE_OAUTH_ACCESS_TOKEN" | base64 -w0)" \
       >"$GCP_DIR/docker/config.json" && DOCKER_CONFIG="$GCP_DIR/docker" crane "$@"
 }
+# stub: the build's id and duration (Cloud Build's history by the tag, or the
+# record kept beside the image on the host) are built next in this epic.
+built=reused build_id=unknown build_duration=unknown
 if ! d="$(digest)" || [[ -z "$d" ]]; then
   if [[ -s "$kept/index.json" ]]; then
     say "pushing $repo/sandcastle:$tag from $kept"
@@ -135,10 +150,12 @@ if ! d="$(digest)" || [[ -z "$d" ]]; then
     gcloud builds submit "$SRC" "${P[@]}" --config="$SRC/bootstrap/gcp/cloudbuild.yaml" \
       --gcs-source-staging-dir="gs://$source_bucket/source" \
       --substitutions="_IMAGE=$repo/sandcastle:$tag,_BUILDER=$builder" >&2 || die "the image's build failed"
+    built=built
   fi
   d="$(digest)" && [[ -n "$d" ]] || die "no digest of $repo/sandcastle:$tag"
 fi
 image="$repo/sandcastle@$d"
+say "the image $image was $built; its Cloud Build build $build_id took $build_duration"
 if [[ ! -s "$kept/index.json" ]]; then
   rm -rf "$kept.partial" && mkdir -p "$GCP_IMAGES" && crane_ pull --format=oci "$image" "$kept.partial" >&2 &&
     mv -T "$kept.partial" "$kept" || die "could not keep $image under $kept"
@@ -187,6 +204,7 @@ spec:
       containers:
         - image: $image
           ports: [{containerPort: $GCP_PORT}]
+          resources: {limits: {cpu: $(j "$GCP_GITHUB_CPU"), memory: $(j "$GCP_GITHUB_MEMORY")}}
           startupProbe: {httpGet: {path: /repos/demo/hello}}
           args:
 YAML
@@ -256,6 +274,10 @@ gcp_retry 18 gcloud auth print-access-token --impersonate-service-account="$depl
 
 # 9. What it prints.
 gcp_env "$serve_url" "$github_url" "$(cat "$S/stand-credential")" "$(token_of demo-agent)" "$agent_token" \
-  "$(token_of "$APPROVER")" "$approver_token" "$deployer" "$store" "$app_key_secret" "$state" "$images" "$job" >"$GCP_DIR/gcp.env"
+  "$(token_of "$APPROVER")" "$approver_token" "$deployer" "$store" "$app_key_secret" "$state" "$images" "$job" >"$GCP_DIR/gcp.env" &&
+  gcp_spend_env >>"$GCP_DIR/gcp.env" &&
+  gcp_run_env "$reconcile_job" "$scheduler_job" "$image" "$built" "$build_id" "$build_duration" >>"$GCP_DIR/gcp.env" ||
+  die "could not write $GCP_DIR/gcp.env"
 cat "$GCP_DIR/gcp.env"
-say "the Google Cloud stand of $EPIC_ID is up at $serve_url"
+say "sizes: serve $GCP_SERVE_CPU vCPU / $GCP_SERVE_MEMORY, the reconcile job $GCP_RECONCILE_CPU / $GCP_RECONCILE_MEMORY, the converge job $GCP_CONVERGE_CPU / $GCP_CONVERGE_MEMORY, the fake GitHub $GCP_GITHUB_CPU / $GCP_GITHUB_MEMORY"
+say "the Google Cloud stand of $EPIC_ID is up at $serve_url; $scheduler_job runs $reconcile_job every 5 minutes"

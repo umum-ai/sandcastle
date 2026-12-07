@@ -24,6 +24,25 @@ entries of `t3.json` set it): `stack-up` then prints the local stand's
 main lines and the whole of `gcp.env` (`scripts/stack-lib/gcp.sh`,
 `gcp_block`), its log in the stand's directory.
 
+Before either stand starts, `stack-up` measures the project's spend and
+prints it on stderr against the limit, `SANDCASTLE_GCP_SPEND_LIMIT`
+(dollars, 10 when unset: decision 18's $10, which a value may lower and
+never raise; above 10 is refused, exit 2); a spend at or past the limit,
+or one it cannot measure, starts nothing, neither the local stand nor this
+one (exit 3). `gcp-up.sh` checks it again, first, when run alone. The spend
+is Google's billing data where the `gcloud` account can read it, plus an
+estimate at Google's published prices of what that data does not cover
+yet; otherwise all of it is that estimate; the output names the estimated
+part (`scripts/stack-lib/gcp-spend.sh`). The stand's TTL (its config's
+`limits.ttl`) is 45 minutes unless `SANDCASTLE_TTL` is set, so that one
+start serves a whole walk, its expiry included; the `stack-up` entry of
+`t3.json` sets none. Each size is `SANDCASTLE_GCP_<SIZE>`, unset for its
+default: `SERVE_CPU` / `SERVE_MEMORY` (1 / 512Mi), `RECONCILE_CPU` /
+`RECONCILE_MEMORY` (1 / 512Mi), `CONVERGE_CPU` / `CONVERGE_MEMORY` (1 /
+1Gi), `GITHUB_CPU` / `GITHUB_MEMORY` (1 / 512Mi, the fake GitHub); to
+raise one, e.g. `SANDCASTLE_GCP_CONVERGE_MEMORY=2Gi`, start with it set (a
+value Cloud Run does not take is refused, exit 2).
+
 `gcp-up.sh`, in order: refuses while a resource of its prefix
 (`sc-` and 8 hex of the key's SHA-256) belongs to another key; makes the
 stand's secrets under its directory
@@ -75,7 +94,13 @@ key's label, their IaC states and locks with the state bucket, their build
 sources with the source bucket, their images with the images repository.
 It works after a partial start, leaves the project's APIs enabled, the
 image kept on the host and anything of another key alone; it exits 1 and
-keeps its directory when something stays.
+keeps its directory when something stays. Then it lists each kind again and
+prints, `eval`-able, `SANDCASTLE_GCP_INVENTORY` (`<kind>=<count>` of what
+the key still owns: `schedules`, the Scheduler job, and `jobs`, the
+converge and reconcile jobs, among them; each one left is named on stderr),
+`SANDCASTLE_GCP_LEFT` (their sum, 0 when nothing of the stand remains) and
+the spend after the teardown (`SANDCASTLE_GCP_SPEND*` as below); a spend it
+cannot measure fails it.
 
 ## What it prints
 
@@ -90,8 +115,32 @@ identity, the Store's bucket, the App key's secret; the state bucket
 (`SANDCASTLE_GCP_STATE_BUCKET`), the images repository
 (`SANDCASTLE_GCP_IMAGES_REPOSITORY`, `<region>-docker.pkg.dev/<project>/<prefix>-images`)
 and the converge job (`SANDCASTLE_GCP_CONVERGE_JOB`), beside the region
-and the prefix (`SANDCASTLE_GCP_REGION`, `SANDCASTLE_GCP_PREFIX`); and the
-attempt commands `SANDCASTLE_GCP_ATTEMPT_*`.
+and the prefix (`SANDCASTLE_GCP_REGION`, `SANDCASTLE_GCP_PREFIX`); the
+attempt commands `SANDCASTLE_GCP_ATTEMPT_*` (in `gcp.env` alone, not in
+`stack-up`'s block); the spend: `SANDCASTLE_GCP_SPEND` (dollars, two
+decimals), `_SPEND_ESTIMATED` (the part of it that is an estimate),
+`_SPEND_SOURCE` (`billing`, `billing+estimate` or `estimate`) and
+`_SPEND_LIMIT`; `SANDCASTLE_GCP_TTL`; `SANDCASTLE_GCP_RECONCILE_JOB` (the
+Cloud Run job of `sandcastle reconcile`: its executions' logs are the
+passes', `gcloud run jobs execute "$SANDCASTLE_GCP_RECONCILE_JOB" --region
+"$SANDCASTLE_GCP_REGION" --wait` runs one by hand) and
+`SANDCASTLE_GCP_SCHEDULER_JOB` (the Cloud Scheduler job that runs it every
+5 minutes); `SANDCASTLE_GCP_IMAGE` (the sandcastle image by digest),
+`_IMAGE_BUILD` (`built` by this start, or `reused`: found in the repository
+or pushed from the host), `_IMAGE_BUILD_ID` and `_IMAGE_BUILD_DURATION`
+(the Cloud Build build that made it, its duration in seconds such as
+`431s`; `unknown` when no record of it is left); and the deployed sizes
+`SANDCASTLE_GCP_<SIZE>` of each name above. Its stderr says the spend
+first, then the image's build and the sizes.
+
+The fake GitHub moves `demo/infra-gcp`'s default branch to `module-change`,
+a commit whose only change is the stack's local module (`modules/run`), and
+back to `main`:
+
+```sh
+curl -sS -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" -d branch=module-change \
+  "$SANDCASTLE_GCP_GITHUB_URL/_stand/repos/demo/infra-gcp/default-branch"   # {"full_name":"demo/infra-gcp","default_branch":"module-change","sha":…}
+```
 
 ## The walk
 
