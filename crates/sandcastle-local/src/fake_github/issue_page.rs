@@ -60,8 +60,12 @@ pub(super) async fn issue_page(
         page_path(number),
         if refused { "Allow" } else { "Refuse" }
     );
-    let head = pull(number).map_or(String::new(), |p| {
-        format!("<p id=\"pull\">head {}, {}</p>", escape(p.head), p.state)
+    let state = comments
+        .states
+        .current(ISSUE_REPO, number)
+        .map_or("open", |s| s.state());
+    let head = pull(ISSUE_REPO, number).map_or(String::new(), |p| {
+        format!("<p id=\"pull\">head {}, {state}</p>", escape(p.head))
     });
     let body = format!(
         "{switch}<p>{ISSUE_REPO}#{number}</p>{head}<ol id=\"comments\">{shown}</ol><form method=\"post\"><label>As <select name=\"login\">{accounts}</select></label><br><textarea name=\"body\" rows=\"4\" cols=\"60\"></textarea><br><button>Comment</button></form>"

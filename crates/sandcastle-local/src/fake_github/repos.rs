@@ -39,6 +39,9 @@ pub struct Repos {
     /// The commits pushed to a branch (`/_stand/…/push`), oldest first, by
     /// repository and branch: the last is the branch's head.
     pub(super) pushes: Mutex<BTreeMap<(String, String), Vec<Branch>>>,
+    /// Which issues and PRs were closed, reopened or merged
+    /// (`/_stand/…`); shared with the comments' routes.
+    pub(super) states: std::sync::Arc<super::states::States>,
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +99,7 @@ impl Repos {
             derived: Mutex::default(),
             default_branches: None,
             pushes: Mutex::default(),
+            states: std::sync::Arc::default(),
         })
     }
 

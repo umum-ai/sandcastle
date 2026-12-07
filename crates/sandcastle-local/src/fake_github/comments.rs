@@ -15,6 +15,7 @@ use super::{
     BOT_LOGIN, BOTS, ISSUE_REPO, Installation, USERS,
     issues::{account, issue_title, page_path},
     request::{Params, RepoRef, base, not_found, presented},
+    states::States,
 };
 
 /// The issues' comments, in memory, and the deliveries of their events.
@@ -32,6 +33,8 @@ pub(super) struct Comments {
     /// Each comment's last delivery, the exact bytes sent.
     pub(super) deliveries: Mutex<std::collections::HashMap<u64, Vec<u8>>>,
     pub(super) http: reqwest::Client,
+    /// The state of the issues and PRs, shared with the main routes.
+    pub(super) states: Arc<States>,
 }
 
 #[derive(Debug, Clone)]

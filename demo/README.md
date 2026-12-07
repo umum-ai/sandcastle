@@ -151,7 +151,7 @@ The slow refs otherwise behave like `main`: the staging ends `ready`.
 
 ### Pull requests of `demo/hello`
 
-The fake GitHub serves four pull requests of `demo/hello` on GitHub's
+The fake GitHub serves pull requests of `demo/hello` (`#3` to `#6`, `#9`, `#10`) on GitHub's
 route, `GET $SANDCASTLE_GITHUB_URL/repos/demo/hello/pulls/<n>`, numbered
 apart from its issues (1 and 2, whose numbers answer 404 there, as on
 GitHub): a ref `hello=#<n>` deploys the PR's head commit
@@ -190,3 +190,32 @@ curl -sS -X POST "$SANDCASTLE_GITHUB_URL/_stand/repos/demo/hello/pulls/3/push"
 #   {"number":3,"ref":"pr-greeting","sha":"<40 hex>","greeting":"hello from pull request 3, push 1"}
 curl -sS "$SANDCASTLE_GITHUB_URL/repos/demo/hello/pulls/3" | jq -r .head.sha   # that SHA
 ```
+
+More fixtures name issues in their bodies, as GitHub's closing keywords do,
+and the fake's state of an issue or PR can be changed from a shell. PR
+numbers are per repository.
+
+| fixture | what it is |
+|---|---|
+| issue `demo/hello#7` | open; named by `demo/web#1` (head `linked-older`, body `Closes demo/hello#7`) and `demo/web#2` (head `linked-newer`, body `Adds a newer greeting.` then `closes demo/hello#7`), both open |
+| issue `demo/hello#8` | open; named only by `demo/web#3` (closed, not merged; head `linked-closed`; `Fixes demo/hello#8`), `demo/web#4` (merged; head `linked-merged`; `Resolves demo/hello#8`) and `demo/web#5` (open, from the fork `demo-fork/web`; head `patch-8`; `Closes demo/hello#8`) |
+| PR `demo/hello#9` | open; head `pr-basis`, no body: a PR as a basis |
+| PR `demo/hello#10` | open; head `pr-fixes`, body `Fixes #9` |
+
+The heads in `demo/web` and `demo/hello` greet `web from <branch>` and `hello
+from <branch>`. Only the issues and PRs of `demo/hello` take comments.
+
+```sh
+curl -s -X POST "$SANDCASTLE_GITHUB_URL/_stand/repos/demo/hello/issues/7/close"    # {"number":7,"state":"closed"}
+curl -s -X POST "$SANDCASTLE_GITHUB_URL/_stand/repos/demo/hello/issues/7/reopen"   # {"number":7,"state":"open"}
+curl -s -X POST "$SANDCASTLE_GITHUB_URL/_stand/repos/demo/web/issues/2/close"      # a PR, closed not merged: also "merged":false
+curl -s -X POST "$SANDCASTLE_GITHUB_URL/_stand/repos/demo/hello/pulls/9/merge"     # {"number":9,"state":"closed","merged":true}
+curl -s "$SANDCASTLE_GITHUB_URL/repos/demo/web/pulls?state=open&per_page=2&page=1" # open PRs, newest first; a Link header names the next page
+```
+
+Reopening a merged PR, or merging a closed one, answers 422 `{message}`; an
+unknown number, or an issue's to `merge`, 404. The state is kept in the fake
+GitHub's memory like pushes: a restart returns every issue and PR to its
+fixture's. The reads (`GET …/issues/<n>`, `…/pulls/<n>`, the open-PRs
+list `GET …/pulls?state=open|closed|all`, `per_page` default 30, at most
+100), the pages and the deliveries all show the current state.

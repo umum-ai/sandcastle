@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{
     Json,
-    extract::{Path as UrlPath, State},
+    extract::{Path as UrlPath, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -14,8 +14,9 @@ use sha1::{Digest, Sha1};
 
 use super::{
     ISSUE_REPO, Repos,
+    issues::pull,
     repos::{Branch, File, commit_sha},
-    request::{RepoRef, base, not_found},
+    request::{Params, Repo, RepoRef, base, not_found},
 };
 
 /// A pull request the fake serves (`GET …/pulls/{number}`).
@@ -23,6 +24,8 @@ pub struct Pull {
     pub repo: &'static str,
     pub number: u64,
     pub title: &'static str,
+    /// Its description, where closing keywords name issues.
+    pub body: &'static str,
     /// Its head branch.
     pub head: &'static str,
     /// `open` or `closed`.
@@ -34,17 +37,21 @@ pub struct Pull {
     pub fork: Option<&'static str>,
 }
 
-/// The stand's pull requests of [`ISSUE_REPO`].
+/// The stand's pull requests, numbered per repository.
 ///
-/// The stand's pull requests of [`ISSUE_REPO`], numbered apart from its
-/// issues ([`ISSUES`](super::ISSUES)): 3 open, its head greeting differently from `main`;
-/// 4 closed, with a head of its own; 5 from a fork; 6 merged, with a head of
-/// its own.
-pub const PULLS: [Pull; 4] = [
+/// Those of [`ISSUE_REPO`], numbered apart from its issues
+/// ([`ISSUES`](super::ISSUES)): 3 open, its head greeting differently from
+/// `main`; 4 closed, with a head of its own; 5 from a fork; 6 merged, with a
+/// head of its own; 9 open, a basis for a command; 10 open, its body `Fixes
+/// #9`. Those of `demo/web` (1 and 2 open, 3 closed, 4 merged, 5 from a
+/// fork) name issues 7 and 8 of `demo/hello` in their bodies, as GitHub's
+/// closing keywords do.
+pub const PULLS: [Pull; 11] = [
     Pull {
         repo: ISSUE_REPO,
         number: 3,
         title: "A new greeting",
+        body: "",
         head: "pr-greeting",
         state: "open",
         merged: false,
@@ -54,6 +61,7 @@ pub const PULLS: [Pull; 4] = [
         repo: ISSUE_REPO,
         number: 4,
         title: "A greeting that was never merged",
+        body: "",
         head: "pr-closed",
         state: "closed",
         merged: false,
@@ -63,6 +71,7 @@ pub const PULLS: [Pull; 4] = [
         repo: ISSUE_REPO,
         number: 5,
         title: "A greeting from a fork",
+        body: "",
         head: "patch-1",
         state: "open",
         merged: false,
@@ -72,10 +81,81 @@ pub const PULLS: [Pull; 4] = [
         repo: ISSUE_REPO,
         number: 6,
         title: "A greeting that was merged",
+        body: "",
         head: "pr-merged",
         state: "closed",
         merged: true,
         fork: None,
+    },
+    Pull {
+        repo: ISSUE_REPO,
+        number: 9,
+        title: "A pull request as a basis",
+        body: "",
+        head: "pr-basis",
+        state: "open",
+        merged: false,
+        fork: None,
+    },
+    Pull {
+        repo: ISSUE_REPO,
+        number: 10,
+        title: "A pull request that fixes another",
+        body: "Fixes #9",
+        head: "pr-fixes",
+        state: "open",
+        merged: false,
+        fork: None,
+    },
+    Pull {
+        repo: "demo/web",
+        number: 1,
+        title: "An older greeting",
+        body: "Closes demo/hello#7",
+        head: "linked-older",
+        state: "open",
+        merged: false,
+        fork: None,
+    },
+    Pull {
+        repo: "demo/web",
+        number: 2,
+        title: "A newer greeting",
+        body: "Adds a newer greeting.\n\ncloses demo/hello#7",
+        head: "linked-newer",
+        state: "open",
+        merged: false,
+        fork: None,
+    },
+    Pull {
+        repo: "demo/web",
+        number: 3,
+        title: "A greeting closed unmerged",
+        body: "Fixes demo/hello#8",
+        head: "linked-closed",
+        state: "closed",
+        merged: false,
+        fork: None,
+    },
+    Pull {
+        repo: "demo/web",
+        number: 4,
+        title: "A greeting merged",
+        body: "Resolves demo/hello#8",
+        head: "linked-merged",
+        state: "closed",
+        merged: true,
+        fork: None,
+    },
+    Pull {
+        repo: "demo/web",
+        number: 5,
+        title: "A greeting from a fork of web",
+        body: "Closes demo/hello#8",
+        head: "patch-8",
+        state: "open",
+        merged: false,
+        fork: Some("demo-fork/web"),
     },
 ];
 
@@ -112,10 +192,7 @@ impl Repos {
 
 /// The pull request `number` of `owner/repo`, if the fake serves one.
 fn pull_of(owner: &str, repo: &str, number: &str) -> Option<&'static Pull> {
-    let full_name = format!("{owner}/{repo}");
-    PULLS
-        .iter()
-        .find(|p| p.repo == full_name && number.parse() == Ok(p.number))
+    pull(&format!("{owner}/{repo}"), number.parse().ok()?)
 }
 
 /// A repository as a PR's `head.repo` or `base.repo` shows it; its id a
@@ -127,27 +204,15 @@ fn repo_json(full_name: &str) -> serde_json::Value {
     json!({"id": id, "name": name, "full_name": full_name, "owner": {"login": owner}})
 }
 
-/// `GET /repos/{owner}/{repo}/pulls/{number}`.
-pub(super) async fn pull_request(
-    State(repos): State<Arc<Repos>>,
-    headers: header::HeaderMap,
-    UrlPath((owner, repo, number)): RepoRef,
-) -> Response {
-    let Some(pull) = pull_of(&owner, &repo, &number) else {
-        return not_found("Not Found");
-    };
+/// The pull request as GitHub shapes it, its state the current one; none
+/// when a branch it names is missing.
+fn pull_json(repos: &Repos, base: &str, pull: &Pull) -> Option<serde_json::Value> {
     let default = repos.default_branch(pull.repo);
-    let Some(base_head) = repos.branch(pull.repo, &default) else {
-        return not_found("Not Found");
-    };
+    let base_head = repos.branch(pull.repo, &default)?;
     let (head_repo, head_sha) = match pull.fork {
         Some(fork) => (fork, commit_sha(fork, pull.head, &BTreeMap::new())),
-        None => match repos.branch(pull.repo, pull.head) {
-            Some(head) => (pull.repo, head.sha),
-            None => return not_found("Not Found"),
-        },
+        None => (pull.repo, repos.branch(pull.repo, pull.head)?.sha),
     };
-    let base = base(&headers);
     let n = pull.number;
     let label = |full_name: &str, branch: &str| {
         format!(
@@ -155,13 +220,15 @@ pub(super) async fn pull_request(
             full_name.split('/').next().unwrap_or_default()
         )
     };
-    Json(json!({
+    let status = repos.states.current(pull.repo, n)?;
+    Some(json!({
         "url": format!("{base}/repos/{}/pulls/{n}", pull.repo),
         "html_url": format!("{base}/{}/pull/{n}", pull.repo),
         "number": n,
-        "state": pull.state,
+        "state": status.state(),
         "title": pull.title,
-        "merged": pull.merged,
+        "body": pull.body,
+        "merged": status.merged,
         "head": {
             "label": label(head_repo, pull.head),
             "ref": pull.head,
@@ -175,7 +242,74 @@ pub(super) async fn pull_request(
             "repo": repo_json(pull.repo),
         },
     }))
-    .into_response()
+}
+
+/// `GET /repos/{owner}/{repo}/pulls/{number}`.
+pub(super) async fn pull_request(
+    State(repos): State<Arc<Repos>>,
+    headers: header::HeaderMap,
+    UrlPath((owner, repo, number)): RepoRef,
+) -> Response {
+    pull_of(&owner, &repo, &number)
+        .and_then(|pull| pull_json(&repos, &base(&headers), pull))
+        .map_or_else(|| not_found("Not Found"), |json| Json(json).into_response())
+}
+
+/// `GET /repos/{owner}/{repo}/pulls?state=open|closed|all`: the repository's
+/// PRs in that state, newest (the highest number) first, a page of them
+/// (`per_page`, default 30, at most 100; `page` from 1) with the `Link`
+/// header of the next and last pages, as GitHub does; 404 for an unknown
+/// repository, 422 for another `state`.
+pub(super) async fn pulls(
+    State(repos): State<Arc<Repos>>,
+    headers: header::HeaderMap,
+    UrlPath((owner, repo)): Repo,
+    Query(params): Query<Params>,
+) -> Response {
+    let full_name = format!("{owner}/{repo}");
+    if !repos.by_name.contains_key(&full_name) {
+        return not_found("Not Found");
+    }
+    let state = params.get("state").map_or("open", String::as_str);
+    if !["open", "closed", "all"].contains(&state) {
+        let message = json!({"message": "Validation Failed", "errors": [{"resource": "Issue", "code": "invalid", "field": "state"}]});
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(message)).into_response();
+    }
+    let number_of = |name: &str, default: usize| {
+        let given = params.get(name).and_then(|v| v.parse::<usize>().ok());
+        given.filter(|n| *n > 0).unwrap_or(default)
+    };
+    let (per_page, page) = (number_of("per_page", 30).min(100), number_of("page", 1));
+    let mut matching: Vec<_> = PULLS
+        .iter()
+        .filter(|p| p.repo == full_name)
+        .filter(|p| {
+            let current = repos.states.current(p.repo, p.number);
+            current.is_some_and(|s| state == "all" || s.state() == state)
+        })
+        .collect();
+    matching.sort_by_key(|p| std::cmp::Reverse(p.number));
+    let base = base(&headers);
+    let listed: Vec<_> = matching
+        .iter()
+        .skip((page - 1).saturating_mul(per_page))
+        .take(per_page)
+        .filter_map(|p| pull_json(&repos, &base, p))
+        .collect();
+    let mut response = Json(listed).into_response();
+    let last = matching.len().div_ceil(per_page);
+    if page < last {
+        let link = |n: usize, rel: &str| {
+            format!(
+                "<{base}/repos/{full_name}/pulls?state={state}&per_page={per_page}&page={n}>; rel=\"{rel}\""
+            )
+        };
+        let value = format!("{}, {}", link(page + 1, "next"), link(last, "last"));
+        response
+            .headers_mut()
+            .insert(header::LINK, value.parse().expect("a header value"));
+    }
+    response
 }
 
 /// `POST /_stand/repos/{owner}/{repo}/pulls/{number}/push`.

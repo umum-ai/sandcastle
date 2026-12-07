@@ -42,7 +42,8 @@ impl Comments {
             .filter(|c| c.number == comment.number)
             .count();
         let (owner, name) = ISSUE_REPO.split_once('/').unwrap_or_default();
-        let pull = pull(comment.number);
+        let pull = pull(ISSUE_REPO, comment.number);
+        let status = self.states.current(ISSUE_REPO, comment.number);
         let title = ISSUES.iter().find(|(n, _)| *n == comment.number);
         let title = pull.map(|p| p.title).or_else(|| title.map(|(_, t)| *t));
         let mut payload = json!({
@@ -52,7 +53,7 @@ impl Comments {
                 "node_id": format!("I_{}", comment.number),
                 "number": comment.number,
                 "title": title.unwrap_or_default(),
-                "state": pull.map_or("open", |p| p.state),
+                "state": status.map_or("open", |s| s.state()),
                 "url": format!("{base}/repos/{ISSUE_REPO}/issues/{}", comment.number),
                 "html_url": format!("{base}{}", page_path(comment.number)),
                 "user": account(ISSUE_AUTHOR),
@@ -79,7 +80,7 @@ impl Comments {
                 "html_url": format!("{base}/{ISSUE_REPO}/pull/{n}"),
                 "diff_url": format!("{base}/{ISSUE_REPO}/pull/{n}.diff"),
                 "patch_url": format!("{base}/{ISSUE_REPO}/pull/{n}.patch"),
-                "merged_at": pull.merged.then_some(MERGED_AT),
+                "merged_at": status.is_some_and(|s| s.merged).then_some(MERGED_AT),
             });
         }
         if let Some(from) = from {

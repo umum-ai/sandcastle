@@ -16,6 +16,7 @@ mod comments;
 mod contents;
 mod oauth;
 mod pulls;
+mod states;
 
 fn demo() -> Repos {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");

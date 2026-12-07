@@ -10,7 +10,7 @@ fn stack_env_prints_the_issue_pages_the_webhook_the_bot_and_the_comment_command(
     use sandcastle_local::fake_github::{BOT_LOGIN, ISSUE_REPO, ISSUES};
     let s = Stand::with(4242, "http://127.0.0.1:4343");
     assert_eq!(ISSUE_REPO, "demo/hello");
-    assert_eq!(ISSUES.map(|(n, _)| n), [1, 2]);
+    assert_eq!(ISSUES.map(|(n, _)| n), [1, 2, 7, 8]);
     assert_eq!(
         evaluated(&s, "SANDCASTLE_ISSUE_PAGE"),
         "http://127.0.0.1:4343/demo/hello/issues/1"
@@ -255,7 +255,7 @@ async fn comments_are_refused(c: &Comments, id: u64) {
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("403"), "{err}");
     assert_eq!(c.comment("someone 1 'sandcastle list'").await.0, Some(2));
-    let (code, _, err) = c.comment("demo-agent 7 'sandcastle list'").await;
+    let (code, _, err) = c.comment("demo-agent 99 'sandcastle list'").await;
     assert_eq!(code, Some(1), "{err}");
     assert!(err.contains("404"), "{err}");
 }

@@ -34,9 +34,26 @@
 //! - `GET /repos/{owner}/{repo}/pulls/{number}` → the pull request as
 //!   GitHub shapes it (`{url, html_url, number, state, title, merged, head:
 //!   {label, ref, sha, repo}, base: {label, ref, sha, repo}}`, each `repo`
-//!   `{id, name, full_name, owner: {login}}`) for the PRs of [`PULLS`]; 404
-//!   for any other number, an issue's too. A same-repository PR's head is
-//!   its head branch as it is now (pushes included)
+//!   `{id, name, full_name, owner: {login}}`, and `body`) for the PRs of
+//!   [`PULLS`], numbered per repository (those of `demo/web` too); 404 for
+//!   any other number, an issue's too. A same-repository PR's head is its
+//!   head branch as it is now (pushes included); `state` and `merged` are
+//!   the current ones (below)
+//! - `GET /repos/{owner}/{repo}/pulls?state=open|closed|all` (default `open`;
+//!   `per_page`, default 30, at most 100; `page` from 1) → an array of the
+//!   repository's PRs in that state, newest (highest number) first, each
+//!   shaped as the single answer; a `Link` header with `rel="next"` and
+//!   `rel="last"` when a next page exists; `[]` for a known repository
+//!   without PRs, 404 for an unknown one, 422 for another `state`
+//! - `POST /_stand/repos/{owner}/{repo}/issues/{number}/close` closes an
+//!   issue or a PR (not merged), `…/reopen` reopens an issue or a closed,
+//!   unmerged PR, `POST /_stand/repos/{owner}/{repo}/pulls/{number}/merge`
+//!   merges an open PR (it becomes closed and merged); each answers
+//!   `{number, state}` (and `merged` for a PR); 404 for no such issue or PR
+//!   (an issue's number to `merge` too), 422 `{message}` for an impossible
+//!   change (reopening a merged PR, merging a closed one). The state is in
+//!   memory, as pushes are, and every route that shows a state shows the
+//!   current one: the issues and pulls reads, the pages, the deliveries
 //! - `POST /_stand/repos/{owner}/{repo}/pulls/{number}/push` pushes a new
 //!   commit to a same-repository PR's head branch: its tree with the
 //!   greeting `<repo> from pull request <number>, push <k>` (k counting the
@@ -78,8 +95,9 @@
 //!   (a PR is an issue to the comments API, as on GitHub) and their
 //!   comments, in memory: `GET /repos/{owner}/{repo}/issues/{number}` →
 //!   the issue `{number, title, state, html_url, user}`, or a PR the same
-//!   with `pull_request` (`url`, `html_url`, `merged_at`), as GitHub's
-//!   issues API answers both; 404 for any other number;
+//!   with `pull_request` (`url`, `html_url`, `merged_at`, set once merged),
+//!   as GitHub's issues API answers both (also for the PRs of `demo/web`);
+//!   404 for any other number; only [`ISSUE_REPO`]'s have comments and pages;
 //!   `POST /repos/{owner}/{repo}/issues/{number}/comments` (`{"body"}`) →
 //!   201 and the comment `{id, node_id, url, html_url, issue_url, body,
 //!   user: {login, id, type}, created_at, updated_at}`, authored by the
@@ -134,7 +152,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    routing::{get, post},
+};
 
 mod comments;
 mod commits;
@@ -149,6 +170,7 @@ mod permissions;
 mod pulls;
 mod repos;
 mod request;
+mod states;
 mod tampered;
 mod writes;
 
@@ -170,7 +192,8 @@ use documents::client_document;
 use issue_page::{issue_page, issue_post};
 use oauth::{Oauth, access_token, authorize_decision, authorize_page, demo_callback, user};
 use permissions::permission;
-use pulls::{pull_request, push};
+use pulls::{pull_request, pulls, push};
+use states::{close, merge, reopen};
 use tampered::tampered_release;
 use writes::{switch_writes, writes};
 
@@ -198,6 +221,7 @@ pub fn router_with_app(
         writes_refused: false.into(),
         deliveries: Mutex::default(),
         http: reqwest::Client::new(),
+        states: repos.states.clone(),
     });
     let comments = Router::new()
         .route(
@@ -242,11 +266,24 @@ pub fn router_with_app(
         .route("/repos/{owner}/{repo}", get(repository))
         .route("/repos/{owner}/{repo}/branches/{branch}", get(branch))
         .route("/repos/{owner}/{repo}/commits/{reference}", get(commit))
+        .route("/repos/{owner}/{repo}/pulls", get(pulls))
         .route("/repos/{owner}/{repo}/pulls/{number}", get(pull_request))
         .route("/repos/{owner}/{repo}/issues/{number}", get(issues::issue))
         .route(
             "/_stand/repos/{owner}/{repo}/pulls/{number}/push",
-            axum::routing::post(push),
+            post(push),
+        )
+        .route(
+            "/_stand/repos/{owner}/{repo}/pulls/{number}/merge",
+            post(merge),
+        )
+        .route(
+            "/_stand/repos/{owner}/{repo}/issues/{number}/close",
+            post(close),
+        )
+        .route(
+            "/_stand/repos/{owner}/{repo}/issues/{number}/reopen",
+            post(reopen),
         )
         .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
         .route("/repos/{owner}/{repo}/contents/{*path}", get(contents))

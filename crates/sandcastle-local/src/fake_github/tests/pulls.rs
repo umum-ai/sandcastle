@@ -71,7 +71,7 @@ async fn the_pulls_route_answers_the_stands_prs_as_github_and_404_for_an_issues_
         "/repos/demo/hello/pulls/2",
         "/repos/demo/hello/pulls/99",
         "/repos/demo/hello/pulls/x",
-        "/repos/demo/web/pulls/3",
+        "/repos/demo/web/pulls/6",
     ] {
         assert_eq!(json_of(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
     }
@@ -131,7 +131,7 @@ async fn the_issues_route_answers_the_stands_issues_and_prs_and_404_for_any_othe
     assert_eq!(status, StatusCode::OK);
     assert_eq!(issue["number"], 1);
     assert!(issue.get("pull_request").is_none(), "{issue}");
-    for number in [3, 4, 5, 6] {
+    for number in [3, 4, 5, 6, 9, 10] {
         let (status, pr) = json_of(&app, &format!("/repos/demo/hello/issues/{number}")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(pr["number"], number);
@@ -139,9 +139,86 @@ async fn the_issues_route_answers_the_stands_issues_and_prs_and_404_for_any_othe
     }
     for path in [
         "/repos/demo/hello/issues/999",
-        "/repos/demo/web/issues/1",
+        "/repos/demo/web/issues/6",
+        "/repos/demo/web/issues/7",
         "/repos/demo/hello/issues/x",
     ] {
         assert_eq!(json_of(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+fn numbers(list: &serde_json::Value) -> Vec<u64> {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["number"].as_u64().unwrap())
+        .collect()
+}
+
+async fn link_of(app: &Router, path: &str) -> Option<String> {
+    let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let link = response.headers().get(header::LINK);
+    link.map(|l| l.to_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn the_open_list_of_a_repository_is_newest_first_in_pages_with_a_link_to_the_next() {
+    let app = router(demo());
+    let (status, web) = json_of(&app, "/repos/demo/web/pulls?state=open").await;
+    assert_eq!(status, StatusCode::OK);
+    // 3 is closed and 4 merged: out; 5 is a fork's, open: in
+    assert_eq!(numbers(&web), [5, 2, 1]);
+    assert_eq!(web[2]["body"], "Closes demo/hello#7");
+    assert_eq!(
+        web[1]["body"],
+        "Adds a newer greeting.\n\ncloses demo/hello#7"
+    );
+    assert_eq!(web[0]["head"]["repo"]["full_name"], "demo-fork/web");
+    assert_eq!(web[0]["head"]["ref"], "patch-8");
+    // the default state is open, and the list is shaped as the single answer
+    let (_, same) = json_of(&app, "/repos/demo/web/pulls").await;
+    assert_eq!(same, web);
+    let (_, one) = json_of(&app, "/repos/demo/web/pulls/2").await;
+    assert_eq!(web[1], one);
+    let (_, all) = json_of(&app, "/repos/demo/web/pulls?state=all").await;
+    assert_eq!(numbers(&all), [5, 4, 3, 2, 1]);
+    let (_, closed) = json_of(&app, "/repos/demo/web/pulls?state=closed").await;
+    assert_eq!(numbers(&closed), [4, 3]);
+    let (_, hello) = json_of(&app, "/repos/demo/hello/pulls").await;
+    assert_eq!(numbers(&hello), [10, 9, 5, 3]);
+    assert_eq!(hello[0]["body"], "Fixes #9");
+    // pages
+    let first = "/repos/demo/web/pulls?per_page=1";
+    let (_, page) = json_of(&app, first).await;
+    assert_eq!(numbers(&page), [5]);
+    let link = link_of(&app, first).await.unwrap();
+    assert!(
+        link.contains("pulls?state=open&per_page=1&page=2>; rel=\"next\""),
+        "{link}"
+    );
+    assert!(link.contains("page=3>; rel=\"last\""), "{link}");
+    assert!(
+        link.starts_with("<http://127.0.0.1/repos/demo/web/"),
+        "{link}"
+    );
+    let (_, page) = json_of(&app, "/repos/demo/web/pulls?per_page=1&page=3").await;
+    assert_eq!(numbers(&page), [1]);
+    assert_eq!(
+        link_of(&app, "/repos/demo/web/pulls?per_page=1&page=3").await,
+        None
+    );
+    assert_eq!(link_of(&app, "/repos/demo/web/pulls").await, None);
+    // a known repository without PRs, an unknown one, a bad state
+    let (status, none) = json_of(&app, "/repos/demo/site/pulls").await;
+    assert_eq!((status, none), (StatusCode::OK, json!([])));
+    for (path, expected) in [
+        ("/repos/demo/nothing/pulls", StatusCode::NOT_FOUND),
+        (
+            "/repos/demo/web/pulls?state=x",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        assert_eq!(json_of(&app, path).await.0, expected, "{path}");
     }
 }

@@ -262,8 +262,8 @@ async fn a_pull_requests_number_takes_comments_as_an_issues_and_another_is_404()
     );
     // not the issue 1's
     assert_eq!(listed_on(&router, 1).await, Vec::<serde_json::Value>::new());
-    assert_eq!(comment_on(&router, 7, "x").await.0, StatusCode::NOT_FOUND);
-    let path = "/repos/demo/hello/issues/7/comments";
+    assert_eq!(comment_on(&router, 99, "x").await.0, StatusCode::NOT_FOUND);
+    let path = "/repos/demo/hello/issues/99/comments";
     let (status, ..) = call(&router, api("GET", path, USERS[0].1), "").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
@@ -371,10 +371,10 @@ async fn a_pull_requests_page_shows_its_head_and_comments_and_its_form_posts_and
         (&json!("sandcastle list"), &json!("demo-agent"))
     );
     assert_eq!(listed_on(&router, 1).await, Vec::<serde_json::Value>::new());
-    let (status, ..) = call(&router, post("/demo/hello/pull/7"), form).await;
+    let (status, ..) = call(&router, post("/demo/hello/pull/99"), form).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(
-        get_from(router, "/demo/hello/pull/7").await.0,
+        get_from(router, "/demo/hello/pull/99").await.0,
         StatusCode::NOT_FOUND
     );
 }

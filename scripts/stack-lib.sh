@@ -100,8 +100,8 @@ BOT_TOKEN_FILE="$STACK_DIR/data/github-bot-token"
 BOT_LOGIN='sandcastle-stand[bot]'
 WEBHOOK_PATH=/github/webhook
 ISSUE_REPO=demo/hello
-ISSUES="1 2"
-PULLS="3 4 5 6"
+ISSUES="1 2 7 8"
+PULLS="3 4 5 6 9 10"
 issue_page() { echo "$1/$ISSUE_REPO/issues/$2"; } # github-url number
 pull_page() { echo "$1/$ISSUE_REPO/pull/$2"; } # github-url number
 # The stand's pre-registered OAuth clients, both with the redirect URI of the
