@@ -230,7 +230,7 @@ that failed (`serve` unreachable, or answering other than 2xx) redelivered
 from the App's delivery log by the next reconciler pass, once per pass,
 within three days, and admitted once (§7.5; milestone 45, docs/app.md);
 the App authenticating as itself, its JWT signed with its key from the
-secret area and installation tokens minted per repository, renewed before
+secret area and installation tokens minted for each repository's installation, renewed before
 they expire and minted anew on a 401 (milestone 45, docs/app.md); the
 newest command winning by the journal's watermark, a stale create or
 destroy answered `superseded` with no seq allocated (milestone 45,
