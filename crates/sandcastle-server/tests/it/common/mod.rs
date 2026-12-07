@@ -56,6 +56,7 @@ use sandcastle_core::{
     config::{Config, Settings},
     faults::Faults,
     ops::{Converge, Ops, Providers},
+    providers::GitHub,
     staging::ResultBlock,
 };
 use serde_json::{Value, json};
@@ -352,11 +353,16 @@ impl Harness {
     }
 
     pub fn router_from(&self, settings: &Settings, key: &[u8]) -> Router {
+        self.router_on(settings, key, self.github.clone())
+    }
+
+    /// The same, its GitHub `github` (the fake GitHub's client).
+    pub fn router_on(&self, settings: &Settings, key: &[u8], github: Arc<dyn GitHub>) -> Router {
         let ops = Ops::new(
             Providers {
                 settings: Arc::new(settings.clone()),
                 store: self.store.clone(),
-                github: self.github.clone(),
+                github,
                 executor: self.executor.clone(),
                 images: self.images.clone(),
                 builder: self.builder.clone(),

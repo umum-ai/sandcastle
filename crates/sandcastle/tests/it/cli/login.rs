@@ -160,7 +160,11 @@ async fn a_browser_login_refused_ends_with_the_oauth_error_and_stores_nothing() 
             "temporarily_unavailable: GitHub did not tell the account\n",
         ),
     ] {
-        let s = Stand::new().await;
+        let s = if matches!(how, How::GitHubFails) {
+            Stand::on_fake().await
+        } else {
+            Stand::new().await
+        };
         let (out, secrets, page) = browser_login(&s, how).await;
         assert_eq!((out.code, out.stderr.as_str()), (1, said), "{out:?}");
         // the browser's page says what the command printed

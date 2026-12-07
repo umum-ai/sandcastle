@@ -20,6 +20,9 @@ use std::{
 use axum::Router;
 use common::{CONFIG, Harness, KEY, SETTINGS, browser::Browser, query_of};
 use sandcastle::cli::{Context, TOKEN_DIR, run};
+use sandcastle_core::config::Settings;
+use sandcastle_github::HttpGitHub;
+use sandcastle_local::fake_github::{App, Repos, router_with_app};
 use serde_json::{Value, json};
 
 mod approvals;
@@ -132,6 +135,37 @@ struct Stand {
 impl Stand {
     async fn new() -> Self {
         Self::with(Harness::new()).await
+    }
+
+    /// The same, its GitHub the fake GitHub with its App, served in this
+    /// process on the harness's clock.
+    async fn on_fake() -> Self {
+        let h = Harness::new();
+        let (listener, base) = listen().await;
+        let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../demo/repos");
+        let app = App {
+            client_id: FAKE_CLIENT.into(),
+            client_secret: FAKE_SECRET.into(),
+        };
+        let fake = router_with_app(
+            Repos::load(&demo).unwrap(),
+            Some(app),
+            None,
+            h.clock.clone(),
+        );
+        serve(listener, fake);
+        let github = HttpGitHub::new(&base).with_app(&base, FAKE_CLIENT, FAKE_SECRET);
+        let (listener, url) = listen().await;
+        let settings = SETTINGS.replace("http://sandcastle.test:8080/", &url);
+        let settings = Settings::from_yaml(&settings.replace("{instance}", &h.instance)).unwrap();
+        let router = h.router_on(&settings, KEY, Arc::new(github));
+        serve(listener, router.clone());
+        Self {
+            h,
+            url,
+            router,
+            tokens: tempfile::tempdir().unwrap(),
+        }
     }
 
     async fn with(h: Harness) -> Self {
@@ -289,7 +323,33 @@ async fn cli(h: &Harness, vars: BTreeMap<String, String>, stdin: &str, args: &[&
 enum How {
     Approve(&'static str),
     Decline,
+    /// On the fake GitHub ([`Stand::on_fake`]): the person signs in as
+    /// demo-agent, then GitHub fails its API reads (the code exchange).
     GitHubFails,
+}
+
+/// The fake GitHub's App, the instance's upstream in [`Stand::on_fake`].
+const FAKE_CLIENT: &str = "Iv23.stand-app";
+const FAKE_SECRET: &str = "the-stand-apps-client-secret-42";
+
+/// The person at the fake GitHub's authorization page `url` signs in as
+/// demo-agent; then the fake's API reads are switched off. Where GitHub
+/// sends the browser back.
+async fn fails_after_sign_in(url: &str) -> String {
+    let page = http().get(url).send().await.unwrap();
+    assert_eq!(page.status(), 200);
+    let url = reqwest::Url::parse(url).unwrap();
+    let mut fields: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    fields.push(("login".into(), "demo-agent".into()));
+    let mut action = url.clone();
+    action.set_query(None);
+    let back = http().post(action).form(&fields).send().await.unwrap();
+    assert_eq!(back.status(), 302);
+    let back = back.headers()["location"].to_str().unwrap().to_owned();
+    let reads = url.join("/_stand/api-reads").unwrap();
+    let switched = http().post(reads).form(&[("refused", "true")]).send().await;
+    assert_eq!(switched.unwrap().status(), 200);
+    back
 }
 
 /// A browser `login`: the person follows the printed URL through the
@@ -320,6 +380,7 @@ async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>, String) {
     assert!(redirect.starts_with("http://127.0.0.1:") && redirect.ends_with("/callback"));
     let path = |url: &str| url.strip_prefix(&s.url).unwrap().to_owned();
     let mut b = Browser::new(&s.router);
+    let mut upstream = Vec::new();
     let page = b.get(&path(&url)).await;
     assert_eq!(page.status, 200, "{page:?}");
     assert!(
@@ -336,10 +397,12 @@ async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>, String) {
             } else {
                 "demo-agent"
             };
-            let back = s.h.github.approve(&github, login);
-            if matches!(how, How::GitHubFails) {
-                *s.h.github.down.lock().unwrap() = Some("connection refused".into());
-            }
+            let back = if matches!(how, How::GitHubFails) {
+                fails_after_sign_in(&github).await
+            } else {
+                s.h.github.approve(&github, login)
+            };
+            upstream.extend(query_of(&back).get("code").cloned());
             b.get(&path(&back)).await.location.unwrap()
         }
     };
@@ -350,6 +413,7 @@ async fn browser_login(s: &Stand, how: How) -> (Out, Vec<String>, String) {
     let code = login.await.unwrap();
     let mut secrets: Vec<String> = s.h.github.issued.lock().unwrap().clone();
     secrets.extend(query_of(&to_cli).get("code").cloned());
+    secrets.extend(upstream);
     let out = Out {
         code,
         stdout: out.text(),
