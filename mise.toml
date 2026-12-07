@@ -2,6 +2,8 @@
 rust = { version = "1.100.0", components = "rustfmt,clippy" }
 opentofu = "1.13.11"
 "github:docker/buildx" = { version = "0.39.1", bin = "buildx" }
+# The Google Cloud stand keeps its instance image on the host and pushes it by digest (gcp-up.sh).
+crane = "0.22.0"
 
 # The tests while you work, with a filter: `mise run test:unit -- <filter>`.
 # They build what the gate builds, so the build in target/ is reused; any other

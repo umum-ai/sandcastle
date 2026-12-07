@@ -32,7 +32,8 @@ demo accounts); applies the module's first step (the image null) from a
 copy of it there, its state there too; stages the image's sources there
 (`src/`, with the control repository at `src/.stand/control`, so two keys
 starting at once each build their own) and builds the image on Cloud Build for `linux/amd64`
-(skipped when the image of the same inputs is there); deploys the fake
+(skipped when the image of the same inputs is in the repository; pushed by
+its digest from the host when it is kept there, below); deploys the fake
 GitHub on Cloud Run (`<prefix>-github`, its own account and secrets,
 outside the module's state); applies the second step with the image by
 digest; waits for `/v1/health` over HTTPS; approves the seeded config as
@@ -41,14 +42,36 @@ converge identity (the stand's grant, outside the module) and waits until
 it can act as it; and prints `gcp.env`. Everything it makes carries the
 label `sandcastle-stand=<key>` (a service account: its description).
 
+The control repository's one config (`main`, `gcp_control`) stages one
+built service, `hello` of `demo/hello`, with Google Cloud's example stack,
+`stack/` of `demo/infra-gcp`: a Cloud Run service
+`<prefix>-<staging>-hello` running the built image by digest as the runtime
+identity, public with the invoker check off, its URL in `urls.hello` and its
+probe on the commit SHA. The config's `env` gives the stack the instance
+(`TF_VAR_instance`, the prefix), the project, the region, the runtime
+identity and the labels `{"sandcastle-stand" = "<key>"}`; the service
+carries them beside `sandcastle=<staging>` and
+`sandcastle-instance=<prefix>`.
+
+The instance's image is kept on the host, an OCI layout under
+`~/.local/state/sandcastle/gcp-images/<tag>` (`crane pull`, its tag the hash
+of the image's inputs), outside every key's directory and project: a start
+whose repository lacks it, after a teardown, pushes it from there with the
+same digest (`crane push`) instead of building it. Up, down, up with the
+same inputs submits one build. An image unused for two weeks goes.
+
 `gcp-down.sh` removes, by kind and without the module's state, what that
-label selects: Cloud Run services and jobs, the buckets with every object
+label selects: Cloud Run jobs (first, so no execution makes a service
+after the services are listed) and services, the stagings' among them, the buckets with every object
 version, the Artifact Registry repositories, the secrets, the project
 bindings of its service accounts (their `deleted:` forms too), the accounts
 (the stand's grant goes with the converge identity); then the stand's
-directory. It works after a partial start, leaves the project's APIs
-enabled and touches nothing of another key; it exits 1 and keeps its
-directory when something stays.
+directory. What the stagings made goes with them: their services by the
+key's label, their IaC states and locks with the state bucket, their build
+sources with the source bucket, their images with the images repository.
+It works after a partial start, leaves the project's APIs enabled, the
+image kept on the host and anything of another key alone; it exits 1 and
+keeps its directory when something stays.
 
 ## What it prints
 
@@ -59,8 +82,12 @@ password of HTTP Basic, any user name, on the fake GitHub's `/_stand/`
 routes, its sign-in form and its issue and PR pages); the GitHub and
 Sandcastle tokens of demo-agent (`_GITHUB_TOKEN`, `_TOKEN`) and of the
 approver (`_APPROVER_GITHUB_TOKEN`, `_APPROVER_TOKEN`); the converge
-identity, the Store's bucket, the App key's secret; and the attempt
-commands `SANDCASTLE_GCP_ATTEMPT_*`.
+identity, the Store's bucket, the App key's secret; the state bucket
+(`SANDCASTLE_GCP_STATE_BUCKET`), the images repository
+(`SANDCASTLE_GCP_IMAGES_REPOSITORY`, `<region>-docker.pkg.dev/<project>/<prefix>-images`)
+and the converge job (`SANDCASTLE_GCP_CONVERGE_JOB`), beside the region
+and the prefix (`SANDCASTLE_GCP_REGION`, `SANDCASTLE_GCP_PREFIX`); and the
+attempt commands `SANDCASTLE_GCP_ATTEMPT_*`.
 
 ## The walk
 
@@ -92,17 +119,43 @@ done                                                                    # 401 20
 The Sandcastle tokens live an hour; a new one is a token exchange of the
 GitHub token, as on the local stand.
 
-After `gcp-down.sh`, nothing of the prefix is left, by kind:
+After `gcp-down.sh`, nothing of the prefix is left: the inventory lists
+Cloud Run services and jobs in the stand's region, the scheduler's jobs,
+the buckets and the soft-deleted ones (Cloud Storage's JSON API: `gcloud
+storage buckets list` takes no `--soft-deleted`), the Artifact Registry
+repositories, the secrets, the service accounts and the project's IAM
+members, and prints how many name the prefix. A kind whose API is not in
+the project's enabled list is empty; any other failed listing ends it
+nonzero with no count. Run it in bash (a pasted function in zsh would mask
+a failure):
 
 ```sh
-p=fixmate-r0 x=sc-…   # the prefix gcp-up printed (SANDCASTLE_GCP_PREFIX)
-{ gcloud run services list --project $p --format='value(metadata.name)'
-  gcloud run jobs list --project $p --region europe-west1 --format='value(metadata.name)'
-  gcloud storage buckets list --project $p --format='value(name)'
-  gcloud storage buckets list --project $p --soft-deleted --format='value(name)'
-  gcloud artifacts repositories list --project $p --location europe-west1 --format='value(name)'
-  gcloud secrets list --project $p --format='value(name)'
-  gcloud iam service-accounts list --project $p --format='value(email)'
-  gcloud projects get-iam-policy $p --format=json | jq -r '.bindings[].members[]'
-} | grep -c "$x"                                                        # 0
+bash -s fixmate-r0 europe-west1 sc-… <<'SH'   # the prefix gcp-up printed (SANDCASTLE_GCP_PREFIX)
+(
+  set -euo pipefail
+  p=$1 r=$2 x=$3 t="$(mktemp)"
+  trap 'rm -f "$t"' EXIT
+  apis="$(gcloud services list --enabled --project "$p" --format='value(config.name)' </dev/null)"
+  on() { grep -qx "$1.googleapis.com" <<<"$apis"; }
+  {
+    if on run; then
+      gcloud run services list --project "$p" --region "$r" --format='value(metadata.name)'
+      gcloud run jobs list --project "$p" --region "$r" --format='value(metadata.name)'
+    fi
+    if on cloudscheduler; then gcloud scheduler jobs list --project "$p" --location "$r" --format='value(name)'; fi
+    if on storage; then
+      gcloud storage buckets list --project "$p" --format='value(name)'
+      curl -fsS -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+        "https://storage.googleapis.com/storage/v1/b?project=$p&softDeleted=true&maxResults=1000&fields=items(name)" |
+        jq -r '.items[]?.name'
+    fi
+    if on artifactregistry; then gcloud artifacts repositories list --project "$p" --location "$r" --format='value(name)'; fi
+    if on secretmanager; then gcloud secrets list --project "$p" --format='value(name)'; fi
+    if on iam; then gcloud iam service-accounts list --project "$p" --format='value(email)'; fi
+    gcloud projects get-iam-policy "$p" --format=json | jq -r '.bindings[].members[]'
+  } </dev/null >"$t"
+  grep -c -- "$x" "$t" || true
+)
+SH
+echo $?                                                                 # 0 after the count 0
 ```

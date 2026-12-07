@@ -4,8 +4,11 @@
 # owns (gcp_owned of stack-lib/gcp.sh: named from GCP_PREFIX and carrying
 # GCP_LABEL, never by the prefix alone), also after a partial start and
 # what lies outside the bootstrap's state, with the stand's own Token
-# Creator grant on the converge identity; then its GCP_DIR (of this project
-# and key only). The project-wide APIs stay
+# Creator grant on the converge identity, and what the stagings made (their
+# Cloud Run services by the key's label, their states, locks, build sources
+# and images with the key's buckets and repositories); then its GCP_DIR (of
+# this project and key only). The instance's image kept on the host
+# (GCP_IMAGES) stays for the next start. The project-wide APIs stay
 # enabled; nothing of another key is touched. Exits nonzero, keeping GCP_DIR,
 # when something could not be removed, so that it can run again.
 set -euo pipefail

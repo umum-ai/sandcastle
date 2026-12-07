@@ -75,7 +75,8 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
     let printed = shims.lib(
         "epic-a",
         "gcp_env https://serve.run.app https://gh.run.app cred 'gh agent' tok-a gh-approver tok-p \
-         conv@p.iam.gserviceaccount.com store-b app-key",
+         conv@p.iam.gserviceaccount.com store-b app-key state-b \
+         europe-west1-docker.pkg.dev/p/images converge",
     );
     let keys: Vec<_> = printed
         .lines()
@@ -102,6 +103,9 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
             "SANDCASTLE_GCP_CONVERGE_IDENTITY",
             "SANDCASTLE_GCP_STORE_BUCKET",
             "SANDCASTLE_GCP_APP_KEY_SECRET",
+            "SANDCASTLE_GCP_STATE_BUCKET",
+            "SANDCASTLE_GCP_IMAGES_REPOSITORY",
+            "SANDCASTLE_GCP_CONVERGE_JOB",
             "SANDCASTLE_GCP_ATTEMPT_TRUST",
             "SANDCASTLE_GCP_ATTEMPT_CONFIG",
             "SANDCASTLE_GCP_ATTEMPT_APP_KEY",
@@ -148,7 +152,8 @@ fn the_block_of_both_stands_is_bounded() {
         A,
         &format!(
             "gcp_env {url} {url} cred gh-agent {jwt} gh-approver {jwt} \
-             sc-e4edd498-converge@fixmate-r0.iam.gserviceaccount.com sc-e4edd498-store sc-e4edd498-github-app-key"
+             sc-e4edd498-converge@fixmate-r0.iam.gserviceaccount.com sc-e4edd498-store sc-e4edd498-github-app-key \
+             sc-e4edd498-state-123456789012 europe-west1-docker.pkg.dev/fixmate-r0/sc-e4edd498-images sc-e4edd498-converge"
         ),
     );
     let (stack_env, gcp_env) = (

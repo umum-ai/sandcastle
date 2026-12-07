@@ -9,12 +9,14 @@
 # stand's credential for it (the password of HTTP Basic, any user name, on
 # its /_stand/ routes and its sign-in and comment forms); the fake GitHub
 # tokens and Sandcastle tokens of demo-agent (allowed) and of the approver;
-# the converge identity, the Store's bucket and the App key's secret; and
-# the attempt commands as the converge identity; the same lines go to
-# GCP_DIR/gcp.env. Everything it creates is named from GCP_PREFIX, carries
-# GCP_LABEL from its creation (stack-lib/gcp.sh: ownership, buckets, how
-# Cloud Run starts the containers) and is removed by gcp-down.sh, also after
-# a partial start. It refuses to start while gcp_foreign names a resource
+# the converge identity, the Store's bucket and the App key's secret; the
+# state bucket, the images repository and the converge job; and the
+# attempt commands as the converge identity; the same lines go to
+# GCP_DIR/gcp.env. The seeded config (gcp_control) stages demo/hello with
+# Google Cloud's example stack. Everything it creates is named from
+# GCP_PREFIX, carries GCP_LABEL from its creation (stack-lib/gcp.sh:
+# ownership, the stagings, buckets, how Cloud Run starts the containers) and
+# is removed by gcp-down.sh, also after a partial start. It refuses to start while gcp_foreign names a resource
 # of its prefix owned by another key. Exits 2 on a bad EPIC_ID or project,
 # 1 when a step fails.
 set -euo pipefail
@@ -100,28 +102,49 @@ apply "${prior[@]}" || die "the bootstrap's first step failed"
 out() { tf output -raw "$1"; }
 serve_url="$(out public_url)" && repo="$(out instance_repository)" && source_bucket="$(out source_bucket)" &&
   builder="$(out builder_account)" && deployer="$(out deployer_account)" && store="$(out store_bucket)" &&
-  app_key_secret="$(out app_key_secret)" || die "could not read the bootstrap's outputs"
+  app_key_secret="$(out app_key_secret)" && runtime="$(out runtime_account)" && state="$(out state_bucket)" &&
+  images="$(out images_repository)" && job="$(out converge_job)" || die "could not read the bootstrap's outputs"
 
 # 4. The image, with the stand's control repository in it, built on Cloud
-# Build once per content of what goes into it (its tag). Its context is
-# staged under GCP_DIR/src, the key's own: two keys starting at once each
-# upload and approve their own config.
+# Build once per content of what goes into it (its tag), and kept on the
+# host under GCP_IMAGES: a start whose repository lacks it (after a
+# teardown) pushes it from there by its digest rather than build it again.
+# Its context is staged under GCP_DIR/src, the key's own: two keys starting
+# at once each upload and approve their own config.
 SRC="$GCP_DIR/src"
 rm -rf "$SRC" && mkdir -p "$SRC" &&
   git ls-files -z -co --exclude-standard -- Cargo.toml Cargo.lock crates xtask skills demo/repos bootstrap/gcp/Dockerfile bootstrap/gcp/cloudbuild.yaml |
   tar -cf - --null -T - | tar -xf - -C "$SRC" || die "could not stage the image's sources"
-CONTROL_DIR="$SRC/.stand/control"
-control_repo example.invalid || die "could not write the control repository"
+main="$SRC/.stand/control/$CONTROL_REPO/main"
+mkdir -p "$main" && gcp_control "$runtime" >"$main/$CONTROL_PATH" || die "could not write the control repository"
 tag="src-$(cd "$SRC" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
 digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
+kept="$GCP_IMAGES/$tag"
+# crane speaks to Artifact Registry with the host's token, its config the key's.
+crane_() {
+  mkdir -p "$GCP_DIR/docker" &&
+    printf '{"auths":{%s:{"auth":"%s"}}}' "$(j "${repo%%/*}")" "$(printf 'oauth2accesstoken:%s' "$GOOGLE_OAUTH_ACCESS_TOKEN" | base64 -w0)" \
+      >"$GCP_DIR/docker/config.json" && DOCKER_CONFIG="$GCP_DIR/docker" crane "$@"
+}
 if ! d="$(digest)" || [[ -z "$d" ]]; then
-  say "building $repo/sandcastle:$tag on Cloud Build"
-  gcloud builds submit "$SRC" "${P[@]}" --config="$SRC/bootstrap/gcp/cloudbuild.yaml" \
-    --gcs-source-staging-dir="gs://$source_bucket/source" \
-    --substitutions="_IMAGE=$repo/sandcastle:$tag,_BUILDER=$builder" >&2 || die "the image's build failed"
+  if [[ -s "$kept/index.json" ]]; then
+    say "pushing $repo/sandcastle:$tag from $kept"
+    crane_ push "$kept" "$repo/sandcastle:$tag" >&2 || die "could not push $kept"
+  else
+    say "building $repo/sandcastle:$tag on Cloud Build"
+    gcloud builds submit "$SRC" "${P[@]}" --config="$SRC/bootstrap/gcp/cloudbuild.yaml" \
+      --gcs-source-staging-dir="gs://$source_bucket/source" \
+      --substitutions="_IMAGE=$repo/sandcastle:$tag,_BUILDER=$builder" >&2 || die "the image's build failed"
+  fi
   d="$(digest)" && [[ -n "$d" ]] || die "no digest of $repo/sandcastle:$tag"
 fi
 image="$repo/sandcastle@$d"
+if [[ ! -s "$kept/index.json" ]]; then
+  rm -rf "$kept.partial" && mkdir -p "$GCP_IMAGES" && crane_ pull --format=oci "$image" "$kept.partial" >&2 &&
+    mv -T "$kept.partial" "$kept" || die "could not keep $image under $kept"
+fi
+# The images of other inputs go after two weeks unused.
+touch "$kept" && find "$GCP_IMAGES" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} + || die "could not prune $GCP_IMAGES"
 
 # 5. The fake GitHub on Cloud Run, outside the bootstrap's state: its
 # account, its secrets (and the App's client and webhook secrets of the
@@ -227,6 +250,6 @@ gcp_retry 18 gcloud auth print-access-token --impersonate-service-account="$depl
 
 # 9. What it prints.
 gcp_env "$serve_url" "$github_url" "$(cat "$S/stand-credential")" "$(token_of demo-agent)" "$agent_token" \
-  "$(token_of "$APPROVER")" "$approver_token" "$deployer" "$store" "$app_key_secret" >"$GCP_DIR/gcp.env"
+  "$(token_of "$APPROVER")" "$approver_token" "$deployer" "$store" "$app_key_secret" "$state" "$images" "$job" >"$GCP_DIR/gcp.env"
 cat "$GCP_DIR/gcp.env"
 say "the Google Cloud stand of $EPIC_ID is up at $serve_url"

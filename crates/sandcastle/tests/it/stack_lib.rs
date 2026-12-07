@@ -12,6 +12,7 @@ mod control;
 mod docker_context;
 mod gate;
 mod gcp;
+mod gcp_seed;
 mod gcp_shims;
 mod gcp_stand;
 mod id;

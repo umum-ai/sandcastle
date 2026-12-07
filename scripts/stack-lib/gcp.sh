@@ -23,6 +23,15 @@
 # never the shared <project>_cloudbuild), each with soft delete off from its
 # creation (soft_delete_policy.retention_duration_seconds = 0), so that no
 # object of the stand outlives its removal as a soft-deleted one.
+#
+# The stagings: what the instance's stagings make lies in the key's own
+# resources (their IaC states and locks in the state bucket, their build
+# sources in the source bucket, their images in the images repository), but
+# their Cloud Run services: the example stack (demo/infra-gcp, seeded by
+# gcp_control) names each <prefix>-<staging>-<service> and labels it with
+# the config's labels (GCP_LABEL among them) beside sandcastle=<staging> and
+# sandcastle-instance=<prefix>, so that gcp_owned selects it as it does the
+# stand's own.
 GCP_PROJECT="${SANDCASTLE_GCP_TEST_PROJECT:-}"
 GCP_REGION=europe-west1
 # 8 hex of SHA-256 of the key: short enough for every kind's name limit (a
@@ -34,6 +43,11 @@ GCP_LABEL="sandcastle-stand=$EPIC_ID"
 # project and the key: a run in another project never reuses or removes it.
 # Apart from the local stand's STACK_DIR, which a local teardown removes.
 GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$GCP_PROJECT/$EPIC_ID"
+# The instance's images kept on the host, each an OCI layout under its tag
+# (the hash of its inputs), outside every key's GCP_DIR and project: a
+# teardown removes the repository it was built in, and the next start of
+# the same inputs pushes it from here, by its digest, instead of building it.
+GCP_IMAGES="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp-images"
 
 # How Cloud Run starts the stand's containers, both of the sandcastle image
 # (it sets no USER: its process is root, the owner of the mounted files).
@@ -69,6 +83,29 @@ gcp_github_args() { # serve-url
     --stand-credential-file "$s/stand-credential/stand-credential" --tokens-file "$s/github-tokens/github-tokens"
 }
 
+# The stand's config (stdout), the control repository's only branch, main:
+# the service hello of demo/hello built, deployed by Google Cloud's example
+# stack (demo/infra-gcp's stack/) as the runtime identity, with the stand's
+# accounts and limits.
+gcp_control() { # runtime-account
+  cat <<YAML
+version: 1
+iac: {binary: tofu, version: 1.13.11}
+allow: [demo-agent, $APPROVER, $READER]
+repos: [demo/infra-gcp, demo/hello]
+env:
+  TF_VAR_instance: $(q "$GCP_PREFIX")
+  TF_VAR_project: $(q "$GCP_PROJECT")
+  TF_VAR_region: $(q "$GCP_REGION")
+  TF_VAR_service_account: $(q "$1")
+  TF_VAR_labels: $(q "{\"${GCP_LABEL%%=*}\" = \"$EPIC_ID\"}")
+stack: {repo: demo/infra-gcp, path: stack}
+services:
+  hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
+limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $STAGINGS}
+YAML
+}
+
 # Of `<name> <owner>` lines (gcloud's value(name, labels…) or value(email,
 # description); a name may be a full resource path, its last segment is
 # matched), the names of the prefix owned by this key (the owner its
@@ -84,7 +121,7 @@ gcp_check() {
     echo "SANDCASTLE_GCP_TEST_PROJECT must name a Google Cloud project: '$GCP_PROJECT'" >&2
     return 2
   }
-  for tool in gcloud tofu; do
+  for tool in gcloud tofu crane; do
     command -v "$tool" >/dev/null || { echo "$tool is not on PATH" >&2; return 1; }
   done
   GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" && [[ -n "$GOOGLE_OAUTH_ACCESS_TOKEN" ]] || {
@@ -111,7 +148,7 @@ gcp_read_as() { # converge-identity secret
 # CONFIG (a write under trust/ and config/ of the Store's bucket) and APP_KEY
 # (a read of the App key's secret) are refused (nonzero), STORE (a write
 # under attempts/ of the same bucket) succeeds.
-gcp_env() { # url github-url github-credential agent-github-token agent-token approver-github-token approver-token converge-identity store-bucket app-key-secret
+gcp_env() { # url github-url github-credential agent-github-token agent-token approver-github-token approver-token converge-identity store-bucket app-key-secret state-bucket images-repository converge-job
   printf '%s=%q\n' \
     SANDCASTLE_GCP_EPIC_ID "$EPIC_ID" \
     SANDCASTLE_GCP_PROJECT "$GCP_PROJECT" \
@@ -131,6 +168,9 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
     SANDCASTLE_GCP_CONVERGE_IDENTITY "$8" \
     SANDCASTLE_GCP_STORE_BUCKET "$9" \
     SANDCASTLE_GCP_APP_KEY_SECRET "${10}" \
+    SANDCASTLE_GCP_STATE_BUCKET "${11}" \
+    SANDCASTLE_GCP_IMAGES_REPOSITORY "${12}" \
+    SANDCASTLE_GCP_CONVERGE_JOB "${13}" \
     SANDCASTLE_GCP_ATTEMPT_TRUST "$(gcp_write_as "$8" "$9" trust/attempt)" \
     SANDCASTLE_GCP_ATTEMPT_CONFIG "$(gcp_write_as "$8" "$9" config/attempt)" \
     SANDCASTLE_GCP_ATTEMPT_APP_KEY "$(gcp_read_as "$8" "${10}")" \
@@ -166,8 +206,10 @@ gcp_block() { # stack.env gcp.env
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1
 
 # The kinds the stand creates, in the order gcp-down.sh removes them: the
-# services and jobs before the accounts they run as, the accounts last.
-GCP_KINDS=(services jobs buckets repositories secrets accounts)
+# jobs first, so that no execution starts and makes a staging's service
+# after the services are listed; the services and jobs before the accounts
+# they run as, the accounts last.
+GCP_KINDS=(jobs services buckets repositories secrets accounts)
 
 # The project's enabled APIs (GCP_APIS, space-separated): a kind whose API
 # is off holds nothing, and listing it would fail.

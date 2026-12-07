@@ -1,27 +1,28 @@
 //! What `gcp-up.sh` and `gcp-down.sh` do in a project, with the shims of
 //! `gcp_shims` in place of `gcloud`, `tofu`, `curl` and the binary: the
 //! bring-up and what it prints, the refusal of another key's resources, the
-//! removal of each kind, and a partial start removed beside another key.
+//! removal of each kind, and a partial start removed beside another key
+//! (`gcp_seed`: the config it seeds and the image it keeps).
 
 use std::collections::BTreeMap;
 
 use super::gcp::{A, B};
 use super::gcp_shims::{OUTPUTS, Shims};
 
-const APIS: &str = "run.googleapis.com\nstorage.googleapis.com\nartifactregistry.googleapis.com\n\
+pub(super) const APIS: &str = "run.googleapis.com\nstorage.googleapis.com\nartifactregistry.googleapis.com\n\
                     secretmanager.googleapis.com\niam.googleapis.com\n";
 const P: &str = "--project=fixmate-r0";
 const GITHUB_URL: &str = "https://sc-e4edd498-github-123456789012.europe-west1.run.app";
 
-fn output(name: &str) -> &'static str {
+pub(super) fn output(name: &str) -> &'static str {
     OUTPUTS.iter().find(|(n, _)| *n == name).unwrap().1
 }
 
-fn read(path: impl AsRef<std::path::Path>) -> String {
+pub(super) fn read(path: impl AsRef<std::path::Path>) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-fn gcp_up(shims: &Shims, id: &str) -> (i32, String, String) {
+pub(super) fn gcp_up(shims: &Shims, id: &str) -> (i32, String, String) {
     shims.run(id, Some("fixmate-r0"), "scripts/gcp-up.sh")
 }
 
@@ -72,7 +73,7 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
     // again: the same image, not built twice
     let (code, again, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(again.lines().count(), 22);
+    assert_eq!(again.lines().count(), 25);
     assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
     // its first step keeps the image serve runs
     let tofu = shims.log("tofu");
@@ -132,12 +133,18 @@ fn printed(dir: &std::path::Path, out: &str) -> (String, String) {
         ),
         ("SANDCASTLE_GCP_STORE_BUCKET", output("store_bucket")),
         ("SANDCASTLE_GCP_APP_KEY_SECRET", output("app_key_secret")),
+        ("SANDCASTLE_GCP_STATE_BUCKET", output("state_bucket")),
+        (
+            "SANDCASTLE_GCP_IMAGES_REPOSITORY",
+            output("images_repository"),
+        ),
+        ("SANDCASTLE_GCP_CONVERGE_JOB", output("converge_job")),
     ];
     for (key, value) in expected {
         assert_eq!(env[key], value, "{key}");
     }
     assert!(env["SANDCASTLE_GCP_ATTEMPT_TRUST"].contains(output("deployer_account")));
-    assert_eq!(env.len(), 22);
+    assert_eq!(env.len(), 25);
     (agent.clone(), approver.clone())
 }
 
@@ -299,7 +306,10 @@ fn gcp_down_removes_each_kind_of_its_key_alone() {
     let ar = "projects/fixmate-r0/locations/europe-west1/repositories";
     shims.answer(
         "services",
-        &format!("sc-e4edd498-serve\t{A}\nsc-e4edd498-github\t{A}\nsc-e4edd498-web\t{B}\n"),
+        &format!(
+            "sc-e4edd498-serve\t{A}\nsc-e4edd498-github\t{A}\nsc-e4edd498-walk-hello\t{A}\n\
+             sc-e4edd498-web\t{B}\n"
+        ),
     );
     shims.answer(
         "jobs",
@@ -352,9 +362,10 @@ fn gcp_down_removes_each_kind_of_its_key_alone() {
     assert_eq!(
         removals(&shims),
         [
+            format!("run jobs delete sc-e4edd498-converge {P} {region}"),
             format!("run services delete sc-e4edd498-serve {P} {region}"),
             format!("run services delete sc-e4edd498-github {P} {region}"),
-            format!("run jobs delete sc-e4edd498-converge {P} {region}"),
+            format!("run services delete sc-e4edd498-walk-hello {P} {region}"),
             format!("storage rm --recursive --all-versions gs://sc-e4edd498-store-1 {P}"),
             format!(
                 "artifacts repositories delete sc-e4edd498-instance {P} --location=europe-west1 --quiet"
@@ -468,30 +479,4 @@ fn a_partial_start_of_one_key_goes_and_another_keys_stays() {
         )]
     );
     assert!(!shims.log("gcloud").contains("delete sc-e4edd498-deployer"));
-}
-
-#[test]
-fn two_keys_starting_at_once_each_build_and_approve_their_own_config() {
-    let shims = Shims::new("ya29.t");
-    shims.answer("apis", APIS);
-    // B's whole start runs while A's source waits for its upload
-    shims.meanwhile(B);
-    let (code, _, err) = gcp_up(&shims, A);
-    assert_eq!(code, 0, "{err}");
-    let b = read(shims.dir.path().join("meanwhile.code"));
-    assert_eq!(
-        b.trim(),
-        "0",
-        "{}",
-        read(shims.dir.path().join("meanwhile.err"))
-    );
-    for (id, other) in [(A, B), (B, A)] {
-        let config = shims.submitted(id);
-        assert!(
-            config.contains(&format!("TF_VAR_instance: \"{id}\"")),
-            "{config}"
-        );
-        assert!(!config.contains(other), "{config}");
-    }
-    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 2);
 }

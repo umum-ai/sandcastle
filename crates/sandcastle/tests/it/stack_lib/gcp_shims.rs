@@ -1,8 +1,9 @@
 //! The doubles of the Google Cloud stand's tools on `PATH`, each logging its
 //! calls and answering as the real tool's documented output formats do:
 //! `gcloud` (its `value(...)` listings, tab-separated), `tofu` (`output
-//! -raw`), `curl` (the bodies of the fake GitHub and serve) and the
-//! `sandcastle` binary's `app-key`.
+//! -raw`), `curl` (the bodies of the fake GitHub and serve), `crane` (an
+//! OCI layout pulled, pushed back by its digest) and the `sandcastle`
+//! binary's `app-key`.
 
 use super::*;
 
@@ -26,6 +27,7 @@ case "$*" in
   'config get account') echo stand@example.com ;;
   'iam service-accounts describe '*uniqueId*) set -- $*; echo "id-${4%%@*}" ;;
   'iam service-accounts describe '* | 'secrets describe '*) exit 1 ;;
+  'artifacts repositories delete '*) rm -f "$D"/built-* ;;
   'artifacts docker images describe '*) set -- $*; [[ -f "$D/built-${5##*:}" ]] || exit 1; echo "sha256:$(printf '%064d' 7)" ;;
   'builds submit '*)
     set -- $*
@@ -40,12 +42,13 @@ esac
 exit 0
 "#;
 
-/// `tofu output -raw <name>` prints `outputs/<name>`; `apply` fails while
-/// `tofu-fails` exists.
+/// `tofu output -raw <name>` prints `outputs/<name>`, its prefix the
+/// running key's own (each start has its own cloud prefix); `apply` fails
+/// while `tofu-fails` exists.
 const TOFU: &str = r#"
 echo "$*" >>"$D/tofu.log"
 case "$*" in
-  *' output -raw '*) cat "$D/outputs/${*: -1}" ;;
+  *' output -raw '*) sed "s/sc-e4edd498/sc-$(printf %s "$EPIC_ID" | sha256sum | cut -c1-8)/g" "$D/outputs/${*: -1}" ;;
   *' apply '*) [[ ! -f "$D/tofu-fails" ]] ;;
 esac
 "#;
@@ -62,6 +65,18 @@ case "${*: -1}" in
 esac
 "#;
 
+/// `crane pull --format=oci <image> <dir>` writes the layout (its
+/// credential logged), `crane push <dir> <image:tag>` makes the tag's image
+/// exist again.
+const CRANE: &str = r#"
+echo "$* auth: $(cat "$DOCKER_CONFIG/config.json")" >>"$D/crane.log"
+case "$1" in
+  pull) mkdir "${*: -1}" && echo '{"manifests":[]}' >"${*: -1}/index.json" ;;
+  push) touch "$D/built-${3##*:}" ;;
+  *) exit 2 ;;
+esac
+"#;
+
 /// `sandcastle app-key --data <dir>`: the private key there, the public
 /// key on stdout.
 const SANDCASTLE: &str = r#"
@@ -71,7 +86,7 @@ printf 'the-shims-public-key\n'
 "#;
 
 /// The bootstrap's outputs for the prefix of A and B.
-pub(super) const OUTPUTS: [(&str, &str); 7] = [
+pub(super) const OUTPUTS: [(&str, &str); 11] = [
     (
         "public_url",
         "https://sc-e4edd498-serve-123456789012.europe-west1.run.app",
@@ -91,6 +106,16 @@ pub(super) const OUTPUTS: [(&str, &str); 7] = [
     ),
     ("store_bucket", "sc-e4edd498-store-123456789012"),
     ("app_key_secret", "sc-e4edd498-github-app-key"),
+    (
+        "runtime_account",
+        "sc-e4edd498-runtime@fixmate-r0.iam.gserviceaccount.com",
+    ),
+    ("state_bucket", "sc-e4edd498-state-123456789012"),
+    (
+        "images_repository",
+        "europe-west1-docker.pkg.dev/fixmate-r0/sc-e4edd498-images",
+    ),
+    ("converge_job", "sc-e4edd498-converge"),
 ];
 
 /// A state directory and a directory of the shims, which log to it.
@@ -127,6 +152,7 @@ impl Shims {
             ("gcloud", GCLOUD),
             ("tofu", TOFU),
             ("curl", CURL),
+            ("crane", CRANE),
             ("sandcastle", SANDCASTLE),
         ] {
             let path = d.join("bin").join(name);
