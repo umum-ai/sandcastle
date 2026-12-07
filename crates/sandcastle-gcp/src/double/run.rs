@@ -278,7 +278,7 @@ impl Execution {
 }
 
 pub(super) fn routes() -> Router<Arc<Google>> {
-    const JOB: &str = "/v2/projects/{p}/locations/{l}/jobs/{job}";
+    const JOB: &str = "/v2/projects/{project}/locations/{location}/jobs/{job}";
     Router::new()
         .route(JOB, post(run))
         .route(&format!("{JOB}/executions"), get(list))
