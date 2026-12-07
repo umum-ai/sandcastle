@@ -416,16 +416,19 @@ logs job job_name "$SANDCASTLE_GCP_RECONCILE_JOB" | grep 'remover'      # launch
 gcloud run jobs executions describe <X> "${R[@]}" --format='value(spec.template.spec.serviceAccountName,status.succeededCount)'   # the deployer, 1
 logs job job_name "$SANDCASTLE_GCP_CONVERGE_JOB" "labels.\"run.googleapis.com/execution_name\"=\"<X>\""   # removed … image sha256:…, its tags
 gcloud artifacts docker tags list "$SANDCASTLE_GCP_IMAGES_REPOSITORY/build" --format='value(tag,version)'   # none of one's tags; two's tag and version stay
+gcloud artifacts docker images list "$SANDCASTLE_GCP_IMAGES_REPOSITORY/build" --include-tags --format='value(version,tags)'   # no version left untagged by the removal
 gcloud logging read 'protoPayload.serviceName="artifactregistry.googleapis.com" AND protoPayload.methodName:"Delete"' \
   --project "$SANDCASTLE_GCP_PROJECT" --freshness=2h --format='value(protoPayload.methodName,protoPayload.authenticationInfo.principalEmail)'   # the deployer
 curl -sS "$(api /stagings/two | jq -r .urls.hello)"                       # two still answers: 2
 api /stagings -d '{"name":"two","overrides":{"hello":"main"}}' | jq -c .seq; wait1 two 2 | jq -r .status   # ready
 ```
 
-The deletions of tags and versions are Artifact Registry's data writes: when
-the audit query shows none, the project logs no Data Access audit logs for
-Artifact Registry, and the remover's log and the execution's identity are
-the evidence of 3.
+Google logs a tag's delete (`DeleteTag`) as an Admin Activity, always
+written, and a version's (`DeleteVersion`) as a Data Access, written only
+where the project enables Artifact Registry's Data Access logs: the audit
+query shows the deployer's `DeleteTag` in any case, its `DeleteVersion`
+only with those logs on; the listing of versions above is the evidence of
+the versions' removal.
 
 4, the service identity on Artifact Registry and Cloud Build: no binding
 names it, at the project or on either repository:
