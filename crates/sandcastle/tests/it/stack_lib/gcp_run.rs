@@ -362,7 +362,7 @@ fn the_images_build_is_said_and_its_reuse_after_a_teardown() {
         );
         assert_eq!(code, 0, "{err}");
         let printed = env(&shims, &out);
-        let said = format!("was {expected}; its Cloud Build build build-1 took 431s",);
+        let said = format!("was {expected}; its Cloud Build build build-1 took 431s");
         assert!(err.contains(&said), "{err}");
         assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD"], expected);
         assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_ID"], "build-1");
