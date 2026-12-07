@@ -1,27 +1,109 @@
 # Google Cloud
 
 The `gcp` adapter (PRD §8, its GCP column) and `bootstrap/gcp`, the module
-that makes an instance in a Google Cloud project. Roadmap 46 builds it in
-three epics; this document says what is built so far. The stand that runs
+that makes an instance in a Google Cloud project. Roadmaps 46 to 48 build
+it; this document says what is built so far. The stand that runs
 one in a project is [demo/gcp.md](../demo/gcp.md).
 
 ## What is built, what is not
 
-Built: the instance itself. `serve` and `reconcile` start from `gcp`
-settings, on the Store in Cloud Storage, acting on GitHub as the App with
-the secrets Cloud Run mounts; `/v1/health`, the sign-in, MCP, REST, the
-config and its approval work as on the local adapter.
+Built: the instance itself and a one-service staging from create to
+destroy. `serve` and `reconcile` start from `gcp` settings, on the Store
+in Cloud Storage, acting on GitHub as the App with the secrets Cloud Run
+mounts; `/v1/health`, the sign-in, MCP, REST, the config and its approval
+work as on the local adapter. A create or destroy launches an execution of
+the converge job (`Executor`, `executor.rs`), which builds its image on
+Cloud Build (`Builder`, `build.rs`), applies the stack with `tofu` on the
+`gcs` backend (`sandcastle-iac`'s `gcs.rs`) under Sandcastle's lock on the
+state bucket (`StateBackend`, `state.rs`), and lists the labelled Cloud
+Run services outside the state (`Remnants`, `remnants.rs`).
 
 Not built yet, each refusing by name (`sandcastle-gcp`'s `Missing`: "the
-`<provider>` of the gcp adapter is not built yet"): the `Executor` (Cloud
-Run job executions), the `Builder` (Cloud Build), the `StateBackend`
-(`gcs`), `Images` and the `Registry` (Artifact Registry), `Remnants`
-(labelled Cloud Run services) and `Jobs`. A create on `gcp` is admitted and
-its seq ends `failed` at `start`, its error naming the `Executor`; a
-reconciler pass's sweep and reclamation fail naming theirs. `sandcastle
-converge` on `gcp` settings refuses to start. The executions' GitHub token
-(an installation token minted by `serve`, [roadmap](roadmap.md)), the
-scheduler's tick, the example stack and the contract tests come next.
+`<provider>` of the gcp adapter is not built yet"): `Images` and the
+`Registry` (Artifact Registry: an `assets` build is refused naming the
+`Registry`, a reconciler pass's sweep and reclamation fail naming theirs)
+and `Jobs` (migrations). The scheduler's tick, image removal, recovery
+walked on Google Cloud and the contract tests come next
+([roadmap](roadmap.md)).
+
+## Processes and executions
+
+`serve` and `reconcile` are each a process of their own identity,
+`process.<32 hex>`, random at each start (`process.rs`): a restart in the
+same revision is another identity. It is the `me` of their Ops, which
+holds launch, reply and sweep claims. A process lives while its record
+`processes/<32 hex>` of the Store, `{"expires": <seconds>}`, has not
+expired: written at its start, renewed every 30 s, lasting 90 s. Once a
+dead process's record expired, a successor takes its claims over through
+the core's paths, as on the local adapter; a process removes the records
+already expired when it starts.
+
+An execution is a Cloud Run execution of the converge job, its id the
+execution's own name (`CLOUD_RUN_EXECUTION` in its container); no such name
+holds a dot, so the two kinds of id never meet. Its launcher marks the
+launch in the Store (`launches/<key>` = `{}`, only while absent), runs the
+job (`jobs.run`) with the container overrides `args` (`converge --settings
+… --name … --seq … --launch <key>`, in place of the job's) and `env`, then
+records the execution over the mark (`{"execution": <id>}`). A launcher
+dead between the two leaves the mark: the next pass finds the execution by
+the `--launch <key>` of the job's executions, or reads the launch as lost
+(its start used). An execution lives until it completes or counts its one
+task succeeded, failed or cancelled; one Cloud Run does not know is dead.
+`launches/` records are never removed.
+
+## The execution's GitHub token
+
+An execution never acts as the App: the converge job mounts no secret but
+the settings, and `converge` reads none. Before the mark, its launcher
+mints an installation token reading the contents of the repositories of the
+config the seq was admitted under, and nothing else
+([the App](app.md#the-apps-credentials)), and gives it in the execution's
+environment: `SANDCASTLE_GITHUB_TOKEN`, with `SANDCASTLE_GITHUB_REPOS` (the
+repositories, space separated). A failed mint is a failed `start`: the seq
+ends `failed` at `start`. A destroy reads nothing on GitHub and mints
+nothing. An execution that would hand over to a newer seq whose
+repositories its token does not cover ends there, its lease released, the
+seq converging: the next pass starts an execution with a token of its own.
+
+## Builds, state and remnants
+
+A build's context is staged as a gzipped tar at `contexts/<attempt>.tgz` of
+the source bucket and built by the builder identity with one `docker
+build` step for `linux/amd64` (the shape of `bootstrap/gcp/cloudbuild.yaml`,
+logging to Cloud Logging only), pushed to
+`<images_repository>/build:<attempt>` and found again by the build's tag
+`<attempt>`; the context is removed whatever the end. The stack gets each
+image as `<images_repository>/build@<digest>`; the bundle and `builds/`
+keep the digest ([builds](builds.md#build-keys)). A build's log is Cloud
+Build's own `logUrl`, linked as it is.
+
+Each staging's state is the object `<name>/default.tfstate` of the state
+bucket: the `gcs` backend, prefix `<name>`, written into the stack's root
+module as `sandcastle_backend_override.tf.json` before `init`. Every
+`tofu` command runs with `-lock=false`; the one lock on a state is
+Sandcastle's record, written where the backend writes its own,
+`<name>/default.tflock`, only while absent and released only at the
+generation read, in the shape of `OpenTofu`'s lock info (`"Operation":
+"sandcastle"`). Not a second object beside a live native lock: an
+execution killed mid-apply would leave the native lock, failing every
+later apply with nobody to `force-unlock` it, while Sandcastle's record is
+released by the next start. At the native object a hand-run `tofu`,
+locking on, is refused by Sandcastle's record, and one holding the lock is
+another writer's to Sandcastle: `needs_attention` and `unlock` work as on
+the local adapter.
+
+The remnants are the Cloud Run services labelled `sandcastle=<name>` and
+`sandcastle-instance=<instance>` (all of the region's, read page by page:
+the API filters nothing); a state holds a service by its `uid`, and one it
+does not hold is outside it, ending the seq `needs_attention`.
+
+## The Store's and the buckets' keys
+
+Besides the core's records, the Store holds `processes/<32 hex>` (a
+process's record) and `launches/<key>` (a launch's mark, then its
+execution). The state bucket holds `<name>/default.tfstate` and
+`<name>/default.tflock`; the source bucket, `contexts/<attempt>.tgz` while
+a build runs (the context of an execution that died stays there).
 
 ## The REST clients and the credentials
 
@@ -45,9 +127,13 @@ trait is synchronous: each call blocks its thread with `block_in_place`, so
 it needs a multi-threaded runtime (the binary's).
 
 The tests point the clients at in-process doubles by base URL
-(`double.rs`, feature `double`): the metadata server's token and Cloud
-Storage's objects, scripted from the APIs' documentation, handing out
-nonsequential generations and lists in pages. No test talks to Google.
+(`double/`, feature `double`): the metadata server's token, Cloud
+Storage's objects, Cloud Run's job executions and services and Cloud
+Build's builds, scripted from the APIs' documentation, handing out
+nonsequential generations and lists in pages. `sandcastle`'s acceptance
+tests run `serve` and `converge` on them, with a double of `tofu` on the
+`gcs` backend whose native lock is the storage double's object. No test
+talks to Google.
 
 ## The settings
 
@@ -92,8 +178,8 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 
 | Identity | Runs | Can |
 |---|---|---|
-| service | `serve` | run the converge job with overrides and read its executions (`run.jobsExecutorWithOverrides` on the job); read every instance secret, the App key among them; write the whole Store bucket |
-| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; read the settings secret alone, never the App key's; submit builds and deploy Cloud Run services (`cloudbuild.builds.editor`, `run.admin`); act as builder and runtime; push to the images repository |
+| service | `serve` | run the converge job with overrides and read its executions (`run.jobsExecutorWithOverrides` on the job); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records) |
+| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit builds and deploy Cloud Run services (`cloudbuild.builds.editor`, `run.admin`); act as builder and runtime; push to the images repository |
 | builder | Cloud Build | push to the images and instance repositories; read the build source bucket; write logs |
 | runtime | the stagings' services | nothing yet |
 

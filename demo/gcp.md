@@ -6,9 +6,10 @@ with the fake GitHub on Cloud Run beside it. It runs in the project
 `SANDCASTLE_GCP_TEST_PROJECT` (`fixmate-r0`, decision 4), keyed by
 `EPIC_ID` so that two run side by side; the host's `gcloud` gives the
 credentials (`GOOGLE_OAUTH_ACCESS_TOKEN` from `gcloud auth
-print-access-token`) and `tofu` applies the module. Staging operations are
-not built on Google Cloud yet ([gcp](../docs/gcp.md#what-is-built-what-is-not)):
-a create ends `failed`, naming the `Executor`.
+print-access-token`) and `tofu` applies the module. A one-service staging
+goes from create to destroy there ([a staging](#a-staging-create-to-destroy));
+what is not built on Google Cloud yet refuses by name
+([gcp](../docs/gcp.md#what-is-built-what-is-not)).
 
 ## Up and down
 
@@ -121,6 +122,41 @@ done                                                                    # 401 20
 
 The Sandcastle tokens live an hour; a new one is a token exchange of the
 GitHub token, as on the local stand.
+
+## A staging, create to destroy
+
+The stand's config stages `hello` with the example stack: a create waits
+for the stack's approval, an approval restarts it to `ready` (its image on
+Cloud Build, its service on Cloud Run, its state and lock in the state
+bucket), every execution reads GitHub with a token of its own, and a
+destroy leaves nothing labelled. In bash, after the walk above:
+
+```sh
+api() { curl -sS "$SANDCASTLE_GCP_REST_URL$1" -H "Authorization: Bearer $SANDCASTLE_GCP_TOKEN" -H 'content-type: application/json' "${@:2}"; }
+wait1() { api "/stagings/walk/wait?seq=$1&timeout_seconds=900"; }
+api /stagings -d '{"name":"walk"}' | jq -c .                              # {"name":"walk","seq":1,…}
+id="$(wait1 1 | jq -r .approval.id)"; echo "$id"                         # awaiting_approval: the stack's approval id
+curl -sS -X POST "$SANDCASTLE_GCP_REST_URL/approvals/$id" -H "Authorization: Bearer $SANDCASTLE_GCP_APPROVER_TOKEN" | jq -c .restarted   # [{"name":"walk","seq":1}]
+# while its events show the apply started: Sandcastle's record at the native lock's object
+gcloud storage cat "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/default.tflock"   # {"ID":…,"Who":"<execution>",…,"Operation":"sandcastle",…}
+wait1 1 | jq -c '{status, urls, link: .builds.hello.link}'               # ready, the service's URL, Cloud Build's logUrl as it is
+curl -sS "$(api /stagings/walk | jq -r .urls.hello)"                       # the service answers
+gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # default.tfstate alone: the lock released
+gcloud run jobs executions list --job "$SANDCASTLE_GCP_CONVERGE_JOB" --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT"   # one per start, each completed
+link="$(api /stagings/walk | jq -r .builds.hello.link)"; build="${link##*/}"; build="${build%%\?*}"
+gcloud builds describe "$build" --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --format='value(status,results.images[0].name,results.images[0].digest)'   # SUCCESS, <images>/build:<attempt>, the digest of builds.hello
+curl -sS -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" -H 'accept: application/json' "$SANDCASTLE_GCP_GITHUB_URL/_stand/tokens" \
+  | jq -c '.tokens[] | select(.scope) | {scope, repos_read}'               # one per execution: contents read on the config's repositories, read only those
+api /stagings/walk -X DELETE | jq -c .                                    # seq 2
+wait1 2 | jq -r .status                                                   # destroyed
+gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # nothing: state and lock gone
+gcloud run services list --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --filter='metadata.labels.sandcastle=walk' --format='value(metadata.name)'   # nothing
+```
+
+A destroy mints no token: `/_stand/tokens` shows none for its execution.
+A process's identity (`process.<hex>`) and its record are in the Store
+(`gcloud storage ls "gs://$SANDCASTLE_GCP_STORE_BUCKET/processes/"`), each
+launch's record at `launches/<key>`, naming its execution.
 
 After `gcp-down.sh`, nothing of the prefix is left: the inventory lists
 Cloud Run services and jobs in the stand's region, the scheduler's jobs,

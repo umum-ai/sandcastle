@@ -40,6 +40,6 @@ gets its row in the change that brings it.
 | `demo/pulls.md` | you walk `#<PR>` refs or commands by comment on pull requests on the stand |
 | `demo/basis.md` | you walk a basis given over the CLI, REST or MCP on the stand |
 | `demo/app.md` | you walk the GitHub App on the stand: installation tokens, redelivery, the newest command, replies by `reconcile`, compare links, a PR without its branch, the MCP skills |
-| `demo/gcp.md` | you walk the Google Cloud stand: `gcp-up`, `gcp-down`, what they print, the converge identity's attempts, the fake GitHub's credential |
+| `demo/gcp.md` | you walk the Google Cloud stand: `gcp-up`, `gcp-down`, what they print, the converge identity's attempts, the fake GitHub's credential, a staging from create to destroy |
 
 A big reference is read by section: `grep -n '^##' <file>`, then that section.

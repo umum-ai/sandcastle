@@ -29,7 +29,13 @@ hit (an update reuses what an earlier seq of it built: `from` names that seq);
 a miss is claimed create-if-absent and built once, others of the incarnation
 needing the key wait for it; a failed or abandoned claim does not block the
 key, a live one is never taken over. The stack runs each image by its digest,
-never by a reusable tag.
+never by a reusable tag: on the local adapter `images{svc}` is the digest;
+on Google Cloud, the complete reference `<images_repository>/build@<digest>`
+in Artifact Registry, composed only for the IaC run (the bundle and the
+`builds/` entry keep the digest). A build's log is its whole output, kept
+and linked under the `public_url`, or the builder's own absolute link
+(Cloud Build's `logUrl`), linked as it is in the result block and the
+events ([gcp](gcp.md#builds-state-and-remnants)).
 
 ## Asset bundles
 
