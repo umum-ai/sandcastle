@@ -21,9 +21,11 @@ async fn send(router: &Router, method: &str, path: &str, auth: Option<&str>) -> 
 }
 
 async fn page(router: &Router) -> serde_json::Value {
-    let (status, body) = get_from(router.clone(), "/_stand/tokens").await;
+    let request =
+        axum::http::Request::get("/_stand/tokens").header(header::ACCEPT, "application/json");
+    let (status, _, body) = call(router, request, "").await;
     assert_eq!(status, StatusCode::OK);
-    serde_json::from_slice(&body).unwrap()
+    serde_json::from_str(&body).unwrap()
 }
 
 /// The JWT routes take only the App's JWT on the fake's clock: another key,

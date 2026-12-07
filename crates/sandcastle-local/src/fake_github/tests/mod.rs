@@ -15,6 +15,7 @@ use super::*;
 mod app;
 mod comments;
 mod contents;
+mod hooks;
 mod oauth;
 mod pulls;
 mod states;

@@ -49,17 +49,30 @@ pub(super) async fn issue_page(
             let _ = write!(out, "<option value=\"{login}\">{login}</option>");
             out
         });
-    let refused = comments.refused();
-    let (state, flipped) = if refused {
-        ("refused", "false")
-    } else {
-        ("allowed", "true")
+    let switch = |id: &str, what: &str, refused: bool| {
+        let (state, flipped, button) = if refused {
+            ("refused", "false", "Allow")
+        } else {
+            ("allowed", "true", "Refuse")
+        };
+        format!(
+            "<p id=\"{id}\">{what}: {state}</p><form method=\"post\" action=\"/_stand/{id}\"><input type=\"hidden\" name=\"refused\" value=\"{flipped}\"><input type=\"hidden\" name=\"back\" value=\"{}\"><button>{button}</button></form>",
+            page_path(number),
+        )
     };
-    let switch = format!(
-        "<p id=\"writes\">Sandcastle's comment writes: {state}</p><form method=\"post\" action=\"/_stand/comment-writes\"><input type=\"hidden\" name=\"refused\" value=\"{flipped}\"><input type=\"hidden\" name=\"back\" value=\"{}\"><button>{}</button></form>",
-        page_path(number),
-        if refused { "Allow" } else { "Refuse" }
-    );
+    let switch = [
+        switch(
+            "comment-writes",
+            "Sandcastle's comment writes",
+            comments.refused(),
+        ),
+        switch(
+            "api-reads",
+            "GitHub's API reads",
+            comments.tokens.reads_refused(),
+        ),
+    ]
+    .concat();
     let state = comments
         .states
         .current(ISSUE_REPO, number)

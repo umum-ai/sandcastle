@@ -14,6 +14,7 @@ use serde_json::json;
 use super::{
     ISSUE_REPO, ISSUES,
     comments::{Comment, Comments, comment_json},
+    hook_log::{Sent, delivery_headers},
     issues::{ISSUE_AUTHOR, MERGED_AT, account, page_path, pull},
     oauth::random_hex,
 };
@@ -21,8 +22,8 @@ use super::{
 impl Comments {
     /// Delivers the `issue_comment` event `action` of `comment` by `sender`,
     /// as GitHub does, in the background: its JSON signed over the exact
-    /// bytes sent. Nothing is delivered without an installation; a failed
-    /// delivery is logged, not retried.
+    /// bytes sent, each attempt in the App's delivery log (`hook_log`).
+    /// Nothing is delivered without an installation.
     pub(super) fn deliver(
         &self,
         base: &str,
@@ -101,24 +102,14 @@ impl Comments {
             &guid[16..20],
             &guid[20..]
         );
-        let (http, id, action) = (self.http.clone(), comment.id, action.to_owned());
-        tokio::spawn(async move {
-            let sent = http
-                .post(&installation.webhook_url)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::USER_AGENT, "GitHub-Hookshot/fake")
-                .header(sandcastle_core::webhook::EVENT_HEADER, "issue_comment")
-                .header(sandcastle_core::webhook::DELIVERY_HEADER, &guid)
-                .header(sandcastle_core::webhook::SIGNATURE_HEADER, signed)
-                .body(body)
-                .send()
-                .await;
-            let outcome = match sent {
-                Ok(answer) => answer.status().to_string(),
-                Err(e) => format!("failed: {e}"),
-            };
-            eprintln!("delivery {guid}: issue_comment {action} of comment {id}: {outcome}");
-        });
+        let sent = Sent {
+            headers: delivery_headers("issue_comment", &guid, signed),
+            guid,
+            event: "issue_comment".into(),
+            action: action.into(),
+            body,
+        };
+        self.log.send(Arc::new(sent), false);
     }
 }
 

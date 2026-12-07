@@ -37,7 +37,7 @@ impl Tokens {
     /// key, `iss` its id, issued no later than now (a minute's skew) and
     /// expiring after now and within ten minutes, on the fake's clock. Else
     /// GitHub's 401.
-    fn verify(&self, headers: &header::HeaderMap) -> Result<(), Response> {
+    pub(super) fn verify(&self, headers: &header::HeaderMap) -> Result<(), Response> {
         let refused = || {
             let message = "A JSON web token could not be decoded";
             (StatusCode::UNAUTHORIZED, Json(json!({"message": message}))).into_response()

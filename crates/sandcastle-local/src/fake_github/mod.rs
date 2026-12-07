@@ -132,6 +132,14 @@
 //!   switches it: while refused, Sandcastle's bot (an installation token)
 //!   creating or editing a comment is answered 503, nothing stored or
 //!   delivered; the issue pages show it and a button flips it
+//! - `GET /_stand/api-reads` → `{refused}`; `POST` the same form switches
+//!   it: while refused, every API read is answered 503 `{message: "Service
+//!   Unavailable"}` (a `GET` of `/repos/…`, `GET /user`, and `POST
+//!   /login/oauth/access_token`, the user authorization's code exchange;
+//!   a token the fake refuses is still 401), while the HTML pages, the
+//!   authorization page, the comment writes and their deliveries, the App's
+//!   own routes (`/app/…`, the installation lookup) and the `/_stand`
+//!   controls still work; the issue pages show it and a button flips it
 //! - `GET /_stand/deliveries/{comment_id}` → the exact bytes of the
 //!   comment's last delivery (404 when none was sent), for a walk that
 //!   sends the same delivery again
@@ -141,7 +149,10 @@
 //!   `X-GitHub-Event`, `X-GitHub-Delivery`, and `X-Hub-Signature-256` over
 //!   the exact bytes sent ([`sandcastle_core::webhook`]); the payload has
 //!   `action`, `issue`, `comment`, `repository`, `sender` and
-//!   `installation`; a failed delivery is logged, not retried; the `issue`
+//!   `installation`; each attempt is an entry of the App's delivery log
+//!   (below), a failure when the webhook answered other than 2xx, could not
+//!   be reached or did not answer within 10 seconds (the fake's clock),
+//!   never retried by the fake itself; the `issue`
 //!   of a PR's comment has `pull_request` (`url`, `html_url`, `diff_url`,
 //!   `patch_url`, `merged_at`), its `title` and `state` are the PR's, and an
 //!   issue's has no `pull_request`
@@ -157,11 +168,34 @@
 //!   its key, `iss` its id, `iat` not ahead of the clock by more than a
 //!   minute, `exp` after now and within ten minutes), else 401. Tokens live
 //!   in memory: a restart forgets them
+//! - with an [`Installation`], the App's delivery log as GitHub documents
+//!   it, each route only with the App's JWT (else 401): `GET
+//!   /app/hook/deliveries` (`per_page`, default 30, at most 100; `cursor`)
+//!   → the entries of the last three days on the fake's clock, newest first,
+//!   each `{id, guid, delivered_at, redelivery, duration, status,
+//!   status_code, event, action, installation_id, repository_id,
+//!   throttled_at}` (`status` `OK` for a 2xx, else `Invalid HTTP
+//!   Response: <code>`, `failed to connect to host` or `timed out`, with
+//!   `status_code` 0), and `Link: <…?per_page=…&cursor=…>; rel="next"`
+//!   while more remain; `GET /app/hook/deliveries/{id}` → the same with
+//!   `request: {headers, payload}` and `response: {headers, payload}`;
+//!   `POST /app/hook/deliveries/{id}/attempts` → 202 `{}`, and the entry's
+//!   request is sent again exactly, a new entry (a new `id`, the same
+//!   `guid`, `redelivery: true`); both 404 for an entry older than three
+//!   days. The log lives in memory: a restart forgets it
+//! - `GET /_stand/hook-deliveries` → the whole log, newest first, as a page
+//!   (id, guid, time, event and action, comment, status, redelivery, and a
+//!   button that redelivers it), or with `Accept: application/json` the
+//!   list entries with `comment_id`; `POST
+//!   /_stand/hook-deliveries/{id}/redeliver` sends the entry's request again
+//!   exactly as first sent, as `/attempts` does but whatever its age, `back`
+//!   as the switches' → 202 `{id, guid}`; 404 for no such entry
 //! - every other `/repos/…` route: an installation token that expired or
 //!   that the fake does not know → 401 `Bad credentials`, refused; a live
 //!   one, a demo account's or bot's token, or none → served (the
 //!   repositories are public, as GitHub's)
-//! - `GET /_stand/tokens` → `{tokens: [{id, issued_at, expires_at, reads,
+//! - `GET /_stand/tokens` → a page, or with `Accept: application/json`
+//!   `{tokens: [{id, issued_at, expires_at, reads,
 //!   writes, refused}], unknown, anonymous}`: each installation token issued
 //!   (its id a number from 1, never the token), the `/repos/…` requests made
 //!   with it and those it was refused, the requests refused for a token the
@@ -200,6 +234,8 @@ mod compare;
 mod contents;
 mod deliveries;
 mod documents;
+mod hook_log;
+mod hooks;
 mod issue_page;
 mod issues;
 mod oauth;
@@ -234,7 +270,8 @@ pub fn router(repos: Repos) -> Router {
 ///
 /// With `installation`, the deliveries of its issues' comments, the App's JWT
 /// routes and its installation tokens, the bot's. Its comments' routes include the collaborator permission read and the
-/// `/_stand/comment-writes` switch (see the module's documentation). Every
+/// `/_stand/comment-writes` and `/_stand/api-reads` switches and the App's
+/// delivery log (see the module's documentation). Every
 /// time it shows or keeps (a comment's `created_at` and `updated_at`) is
 /// read from `clock`: the system's on the stand, the test's in tests.
 ///
@@ -259,6 +296,8 @@ pub fn router_with_app(
         repos.clone(),
         oauth.clone(),
     ));
+    let url = installation.as_ref().map(|i| i.webhook_url.clone());
+    let log = Arc::new(hook_log::HookLog::new(clock.clone(), url));
     let comments = Arc::new(Comments {
         clock,
         installation,
@@ -267,7 +306,7 @@ pub fn router_with_app(
         next_id: u64::try_from(start.as_millis()).unwrap_or(u64::MAX).into(),
         writes_refused: false.into(),
         deliveries: Mutex::default(),
-        http: reqwest::Client::new(),
+        log,
         states: repos.states.clone(),
     });
     routes::all(repos, oauth, comments, tokens)

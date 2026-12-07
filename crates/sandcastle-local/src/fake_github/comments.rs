@@ -35,7 +35,8 @@ pub(super) struct Comments {
     pub(super) writes_refused: std::sync::atomic::AtomicBool,
     /// Each comment's last delivery, the exact bytes sent.
     pub(super) deliveries: Mutex<std::collections::HashMap<u64, Vec<u8>>>,
-    pub(super) http: reqwest::Client,
+    /// The App's delivery log, and what sends to the webhook.
+    pub(super) log: Arc<super::hook_log::HookLog>,
     /// The state of the issues and PRs, shared with the main routes.
     pub(super) states: Arc<States>,
 }
@@ -168,7 +169,7 @@ pub(super) fn bad_credentials() -> Response {
         .into_response()
 }
 
-fn unavailable() -> Response {
+pub(super) fn unavailable() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(json!({"message": "Service Unavailable"})),

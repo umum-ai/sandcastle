@@ -21,8 +21,8 @@ use super::pulls::{pull_request, pulls, push};
 use super::states::{close, merge, reopen};
 use super::tampered::tampered_release;
 use super::tokens::{Tokens, guard, tokens_page};
-use super::writes::{switch_writes, writes};
-use super::{issues, repos::Repos};
+use super::writes::{reads, switch_reads, switch_writes, writes};
+use super::{hooks, issues, repos::Repos};
 
 /// Every route of the fake: the repositories', the user authorization's,
 /// the comments' and the App's, behind the guard of installation tokens.
@@ -46,7 +46,16 @@ pub(super) fn all(
             get(permission),
         )
         .route("/_stand/comment-writes", get(writes).post(switch_writes))
+        .route("/_stand/api-reads", get(reads).post(switch_reads))
         .route("/_stand/deliveries/{comment_id}", get(delivery))
+        .route("/app/hook/deliveries", get(hooks::list))
+        .route("/app/hook/deliveries/{id}", get(hooks::one))
+        .route("/app/hook/deliveries/{id}/attempts", post(hooks::attempts))
+        .route("/_stand/hook-deliveries", get(hooks::stand_page))
+        .route(
+            "/_stand/hook-deliveries/{id}/redeliver",
+            post(hooks::stand_redeliver),
+        )
         .route(
             "/{owner}/{repo}/issues/{number}",
             get(issue_page).post(issue_post),

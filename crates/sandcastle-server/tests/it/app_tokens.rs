@@ -63,7 +63,8 @@ impl Served {
 
     /// The fake's `/_stand/tokens`.
     async fn tokens(&self) -> Value {
-        let request = Request::get("/_stand/tokens").body(Body::empty()).unwrap();
+        let request = Request::get("/_stand/tokens").header("accept", "application/json");
+        let request = request.body(Body::empty()).unwrap();
         let answer = self.fake().oneshot(request).await.unwrap();
         serde_json::from_slice(&answer.into_body().collect().await.unwrap().to_bytes()).unwrap()
     }

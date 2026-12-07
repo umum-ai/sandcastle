@@ -31,6 +31,21 @@ pub(super) fn presented(headers: &header::HeaderMap) -> &str {
         .unwrap_or_default()
 }
 
+/// Whether the request asks for JSON (`Accept: application/json`), where a
+/// stand page is HTML by default.
+pub(super) fn wants_json(headers: &header::HeaderMap) -> bool {
+    let accept = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok());
+    accept.is_some_and(|a| a.contains("application/json"))
+}
+
+/// The form's `back` when it is a local path: no other site, and `/\` is
+/// `//` to a browser.
+pub(super) fn local(params: &Params) -> Option<String> {
+    let back = params.get("back")?;
+    let local = back.starts_with('/') && !back.starts_with("//") && !back.starts_with("/\\");
+    local.then(|| back.clone())
+}
+
 /// The base URL of the fake as the request reached it (`Host`).
 pub(super) fn base(headers: &header::HeaderMap) -> String {
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
