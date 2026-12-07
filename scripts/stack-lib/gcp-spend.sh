@@ -153,6 +153,7 @@ gcp_spend_billing() {
 # page).
 gcp_spend_run() { # from-epoch
   local end metric price unit per body points
+  gcp_token || return 1 # it comes after every long step of gcp-up and gcp-down
   end="$(date -u +%s)" && end=$((end - end % 60))
   for metric in "cpu $GCP_PRICE_VCPU_SECOND seconds 1" "memory $GCP_PRICE_GIB_SECOND byte-seconds 1073741824"; do
     read -r metric price unit per <<<"$metric"

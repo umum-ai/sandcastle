@@ -6,7 +6,9 @@ with the fake GitHub on Cloud Run beside it. It runs in the project
 `SANDCASTLE_GCP_TEST_PROJECT` (`fixmate-r0`, decision 4), keyed by
 `EPIC_ID` so that two run side by side; the host's `gcloud` gives the
 credentials (`GOOGLE_OAUTH_ACCESS_TOKEN` from `gcloud auth
-print-access-token`) and `tofu` applies the module. A one-service staging
+print-access-token`, minted again right before each use that follows a
+step which may outlast it: each `apply`, each `crane` call after the
+image's build, each measure of the spend) and `tofu` applies the module. A one-service staging
 goes from create to destroy there ([a staging](#a-staging-create-to-destroy));
 what is not built on Google Cloud yet refuses by name
 ([gcp](../docs/gcp.md#what-is-built-what-is-not)).

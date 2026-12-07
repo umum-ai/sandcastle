@@ -226,8 +226,19 @@ gcp_owner() { if [[ " schedules tags accounts " == *" $1 "* ]]; then echo "$GCP_
 gcp_owned() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") == o {print $1}'; } # kind
 gcp_foreign() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") != o {print $1}'; } # kind
 
-# Checks the project and the tools, and exports GOOGLE_OAUTH_ACCESS_TOKEN
-# from the host's gcloud (what tofu's google provider and sandcastle-gcp read).
+# Exports GOOGLE_OAUTH_ACCESS_TOKEN newly from the host's gcloud (what
+# tofu's google provider, sandcastle-gcp, crane and the spend read): a step
+# that may outlast a token (a build, an apply) calls it right before its use,
+# since gcloud hands back its cached token, which may have minutes left.
+gcp_token() {
+  GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" && [[ -n "$GOOGLE_OAUTH_ACCESS_TOKEN" ]] || {
+    echo "gcloud gave no access token: run gcloud auth login" >&2
+    return 1
+  }
+  export GOOGLE_OAUTH_ACCESS_TOKEN
+}
+
+# Checks the project and the tools, and exports the token (gcp_token).
 gcp_check() {
   local tool
   [[ "$GCP_PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || {
@@ -240,11 +251,7 @@ gcp_check() {
   for tool in gcloud tofu crane; do
     command -v "$tool" >/dev/null || { echo "$tool is not on PATH" >&2; return 1; }
   done
-  GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" && [[ -n "$GOOGLE_OAUTH_ACCESS_TOKEN" ]] || {
-    echo "gcloud gave no access token: run gcloud auth login" >&2
-    return 1
-  }
-  export GOOGLE_OAUTH_ACCESS_TOKEN
+  gcp_token
 }
 
 # The command of one attempt as the converge identity (gcloud impersonating

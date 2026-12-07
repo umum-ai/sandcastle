@@ -144,6 +144,35 @@ async fn validated(shims: &Shims, text: &str) {
 }
 
 /// The archives kept under `images`, by tag.
+/// The host's token gcloud handed back at the start may expire while the
+/// image builds: the pull after the build mints a token anew, never the one
+/// exported at the start, and so does each measure of the spend.
+#[test]
+fn the_pull_and_the_spend_after_the_build_mint_a_new_token() {
+    let shims = Shims::new("ya29.start");
+    shims.answer("apis", APIS);
+    std::fs::write(shims.dir.path().join("token-after-build"), "ya29.later").unwrap();
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    let crane = shims.log("crane");
+    let pull = crane.lines().find(|l| l.starts_with("pull ")).unwrap();
+    let auth =
+        |token: &str| shims.lib(A, &format!("printf oauth2accesstoken:{token} | base64 -w0"));
+    assert!(pull.contains(&auth("ya29.later")), "{crane}");
+    assert!(!crane.contains(&auth("ya29.start")), "{crane}");
+    // the spend (gcp-down's, after its teardown) mints its own too
+    shims.lib(
+        A,
+        "GOOGLE_OAUTH_ACCESS_TOKEN=ya29.start gcp_spend_run 0 >/dev/null",
+    );
+    let curl = shims.log("curl");
+    let spend = curl
+        .lines()
+        .filter(|l| l.starts_with("https://monitoring."));
+    let last = spend.last().unwrap();
+    assert!(last.contains("Bearer ya29.later"), "{curl}");
+}
+
 fn archives(images: &std::path::Path) -> Vec<String> {
     let names = std::fs::read_dir(images)
         .unwrap()

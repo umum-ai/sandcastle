@@ -71,6 +71,8 @@ case "$*" in
       EPIC_ID="$other" scripts/gcp-up.sh >/dev/null 2>"$D/meanwhile.err"; echo $? >"$D/meanwhile.code"
     fi
     cp "$3/.stand/control/demo/control/main/sandcastle.yaml" "$D/submitted-$EPIC_ID"
+    # gcloud refreshes its cached token while a long build runs
+    [[ ! -f "$D/token-after-build" ]] || mv "$D/token-after-build" "$D/token"
     # a digest of its own: a build of the same inputs again gives another
     for a; do [[ "$a" != --substitutions=* ]] || image="${a#*_IMAGE=}"; done; image="${image%%,*}"; ref="${image#*/*/}"
     mkdir -p "$D/ar/${ref%%/*}" && echo "sha256:$(echo "$image $RANDOM$RANDOM" | sha256sum | cut -c1-64)" >"$D/ar/$ref"

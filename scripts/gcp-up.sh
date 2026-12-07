@@ -135,9 +135,10 @@ mkdir -p "$main" "$two" && gcp_control "$runtime" >"$main/$CONTROL_PATH" &&
 tag="$(gcp_tag "$SRC")" || die "could not hash $SRC"
 digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
 kept="$GCP_IMAGES/$tag"
-# crane speaks to Artifact Registry with the host's token, its config the key's.
+# crane speaks to Artifact Registry with the host's token, minted at each
+# call (a pull follows the Cloud Build wait), its config the key's.
 crane_() {
-  mkdir -p "$GCP_DIR/docker" &&
+  gcp_token && mkdir -p "$GCP_DIR/docker" &&
     printf '{"auths":{%s:{"auth":"%s"}}}' "$(j "${repo%%/*}")" "$(printf 'oauth2accesstoken:%s' "$GOOGLE_OAUTH_ACCESS_TOKEN" | base64 -w0)" \
       >"$GCP_DIR/docker/config.json" && DOCKER_CONFIG="$GCP_DIR/docker" crane "$@"
 }
