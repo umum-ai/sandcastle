@@ -57,3 +57,9 @@ a retired number is not reused, and its line names what replaced it.
    size, not split into small pieces (the owner: «подними лимит еще, до 13к
    строк (если будет небольшое превышение - не страшно). тебе надо переделать
    роадмэп под эти реалии»).
+18. 2026-12-07: the Google Cloud stand is approved, on a budget of $10; it is
+   the proof that the deploy works and the tool lives in real life, and the
+   `gcloud` given is logged in with sufficient rights (the owner: «стенд в gcp
+   одобряю, бюджет 10$, стенд - по сути доказательство того, что деплой
+   работает и утилита живет в реальной жизни, для этой цели тебе уже дан
+   залогиненный gcloud с достаточными правами»).
