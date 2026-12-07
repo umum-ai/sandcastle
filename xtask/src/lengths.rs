@@ -1,27 +1,31 @@
-//! The gate's check of the length of a file (decision 14): no file under the `src/` of a member of
-//! the workspace holds more than [`LIMIT`] lines, whatever its kind and however deep it lies. There
-//! is no list of exceptions; files outside a `src/` are not checked yet.
+//! The gate's check of the length of a file (decision 14): no file under the `src/` or the `tests/`
+//! of a member of the workspace holds more than [`LIMIT`] lines, whatever its kind and however deep
+//! it lies. There is no list of exceptions; files outside them (scripts, documents) are not checked
+//! yet.
 
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-/// The most lines a file under a `src/` may hold.
+/// The most lines a file under a `src/` or a `tests/` may hold.
 pub const LIMIT: usize = 500;
 
-/// One line for every file over [`LIMIT`] lines under the `src/` of a member of `manifests` (name,
-/// manifest), `<path> has <n> lines, over the limit of 500`, the path relative to `root`, by path.
+/// One line for every file over [`LIMIT`] lines under the `src/` or the `tests/` of a member of
+/// `manifests` (name, manifest), `<path> has <n> lines, over the limit of 500`, the path relative to
+/// `root`, by path. A `src/` or `tests/` that is itself a symbolic link is not followed.
 ///
 /// # Errors
 ///
-/// When a directory or a file under a `src/` cannot be read.
+/// When a directory or a file under a `src/` or a `tests/` cannot be read.
 pub fn over_limit(manifests: &[(String, String)], root: &Path) -> Result<Vec<String>, String> {
     let mut over = Vec::new();
     for (_, manifest) in manifests {
-        let src = Path::new(manifest).with_file_name("src");
-        if src.is_dir() {
-            walk(&src, &mut over)?;
+        for dir in ["src", "tests"] {
+            let dir = Path::new(manifest).with_file_name(dir);
+            if fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+                walk(&dir, &mut over)?;
+            }
         }
     }
     // a member nested in another's directory is walked once
@@ -88,11 +92,13 @@ mod tests {
         write(root, "a/src/lib.rs", 501);
         write(root, "b/src/nested/deep/table.csv", 777);
         write(root, "b/src/main.rs", 500);
+        write(root, "b/tests/it/main.rs", 501);
         assert_eq!(
             over_limit(&members(root), root),
             Ok(vec![
                 "a/src/lib.rs has 501 lines, over the limit of 500".to_owned(),
                 "b/src/nested/deep/table.csv has 777 lines, over the limit of 500".to_owned(),
+                "b/tests/it/main.rs has 501 lines, over the limit of 500".to_owned(),
             ])
         );
     }
@@ -102,8 +108,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write(root, "a/src/lib.rs", 500);
-        write(root, "a/tests/long.rs", 900);
+        write(root, "a/scripts/long.sh", 900);
         write(root, "b/README.md", 600);
+        // a `tests/` that is a symbolic link is not followed
+        write(root, "elsewhere/long.rs", 900);
+        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("b/tests")).unwrap();
         assert_eq!(over_limit(&members(root), root), Ok(vec![]));
     }
 

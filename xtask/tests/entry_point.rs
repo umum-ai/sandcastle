@@ -261,6 +261,7 @@ fn the_runner_refuses_every_file_over_500_lines_under_a_src_before_any_check() {
     let root = dir.path();
     lines(root, "a/src/lib.rs", 501);
     lines(root, "b/src/nested/data.json", 640);
+    lines(root, "b/tests/it/main.rs", 700);
     let (out, log) = xtask_ci(root);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
@@ -269,6 +270,7 @@ fn the_runner_refuses_every_file_over_500_lines_under_a_src_before_any_check() {
         format!(
             "ci: a/src/lib.rs has 501 lines, over the limit of 500\n\
              ci: b/src/nested/data.json has 640 lines, over the limit of 500\n\
+             ci: b/tests/it/main.rs has 700 lines, over the limit of 500\n\
              ci: commit {SHA}, exit 1\n"
         )
     );
@@ -284,7 +286,7 @@ fn the_runner_passes_a_file_of_500_lines_and_a_long_file_outside_src_on_to_fmt()
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     lines(root, "a/src/lib.rs", 500);
-    lines(root, "b/tests/long.rs", 900);
+    lines(root, "b/README.md", 900);
     let (out, log) = xtask_ci(root);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stdout.contains("over the limit"), "{stdout}");

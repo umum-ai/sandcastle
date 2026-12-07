@@ -11,7 +11,7 @@
 //! killed alone, with whatever it started (a `cargo` with its `rustc`s).
 //!
 //! Before any check, every member of the workspace must take the workspace's lints ([`members`]),
-//! and no file under the `src/` of a member may be over 500 lines ([`lengths`]).
+//! and no file under the `src/` or the `tests/` of a member may be over 500 lines ([`lengths`]).
 //! The run's last line names the commit it ran on and its exit status; the line before it, once
 //! the tests ran, their count.
 
