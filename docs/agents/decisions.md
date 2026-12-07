@@ -63,3 +63,9 @@ a retired number is not reused, and its line names what replaced it.
    одобряю, бюджет 10$, стенд - по сути доказательство того, что деплой
    работает и утилита живет в реальной жизни, для этой цели тебе уже дан
    залогиненный gcloud с достаточными правами»).
+19. 2026-12-08: every local run of tests is bounded like the gate: one test
+   at most `TEST_BUDGET_SECONDS` (20 seconds), a whole run of a test task at
+   most `CI_BUDGET_SECONDS` (5 minutes), its compilation included. What does
+   not fit runs in the gate (`./scripts/ci.sh`, which the review loop runs
+   between agent sessions), and the whole acceptance suite runs only in the
+   gate: no agent waits for it.

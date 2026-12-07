@@ -20,7 +20,7 @@ One repository, one Cargo workspace, one binary `sandcastle` (`serve`,
 | `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the fake GitHub (and its stand mode on Cloud Run) |
 | `crates/sandcastle-gcp` | the [Google Cloud adapter](gcp.md), on the APIs' REST endpoints: the credentials, the Store on Cloud Storage, the processes' identities and records (`process`), the executions on Cloud Run jobs (`executor`), the builds on Cloud Build (`build`), the images on Artifact Registry (`images`), the state locks on the state bucket (`state`), the labelled Cloud Run services (`remnants`), the providers not built yet (`missing`, refusing by name), and the in-process doubles of the APIs (`double`, feature `double`, tests only) |
 | `bootstrap/gcp` | the OpenTofu module that makes an instance in a Google Cloud project: its identities, buckets, repositories, secrets, settings, `serve` and the converge job, and the image ([gcp](gcp.md#the-bootstrap-module)) |
-| `xtask` | the runner of the gate (`xtask ci`) and its time budgets |
+| `xtask` | the runner of the gate (`xtask ci`) and of the test tasks (`xtask test`), and their time budgets |
 | `scripts/` | the gate's entry (`ci.sh`), [the stand](../demo/README.md) (`stack-up.sh`, `stack-down.sh`, `stack-lib.sh` and its parts in `stack-lib/`) and [the Google Cloud stand](../demo/gcp.md) (`gcp-up.sh`, `gcp-down.sh`, `stack-lib/gcp.sh`) |
 | `demo/` | the demo project the stand's fake GitHub serves |
 
@@ -215,6 +215,11 @@ The `ci` script of `t3.json` (`./scripts/ci.sh`) checks that every member
 takes the workspace's lints and that no file the repository tracks is over
 500 lines (but `Cargo.lock` and `docs/PRD.md`), then runs fmt, clippy with warnings denied and
 the tests, within the budget of time; the GitHub workflow runs the same.
+The test tasks of `mise.toml` run through the same script, runner and budgets
+(`./scripts/ci.sh test unit|acceptance <filter>`): only the tests cargo's
+selection of the task holds whose name holds the filter, without the checks
+before them or the doc tests; `test acceptance` refuses to run without a
+filter (decision 19).
 
 ### The lints
 
