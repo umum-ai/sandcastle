@@ -6,7 +6,10 @@ use std::{
 
 use anyhow::Context;
 use clap::{Args, Parser, Subcommand};
-use sandcastle::local::Local;
+use sandcastle::{
+    gcp::{self, Execution, World},
+    local::Local,
+};
 use sandcastle_core::{
     binaries::{self, Binaries},
     clock::SystemClock,
@@ -14,7 +17,11 @@ use sandcastle_core::{
     faults::Faults,
     ops::{APPROVERS, Converge, approvers},
 };
+use sandcastle_gcp::executor::{REPOS_VAR, TOKEN_VAR};
 use sandcastle_iac::Tofu;
+
+/// The variable in which Cloud Run gives a job's execution its own name.
+const EXECUTION: &str = "CLOUD_RUN_EXECUTION";
 use sandcastle_local::{
     adapters::{
         Buildx, DockerJobs, DockerRemnants, HttpFetch, HttpProber, LocalExecutor, LocalState,
@@ -210,9 +217,7 @@ async fn converge(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
     let settings = std::path::absolute(settings)?;
     let text = std::fs::read_to_string(&settings)?;
     if Settings::from_yaml(&text).is_ok_and(|s| s.cloud.adapter == "gcp") {
-        anyhow::bail!(
-            "converge on the gcp adapter is not built yet: its Executor, Builder, StateBackend, Remnants and Jobs come next"
-        );
+        return converge_gcp(&settings, name, seq).await;
     }
     let local = Local::load(&settings)?;
     let executor = LocalExecutor {
@@ -268,6 +273,27 @@ async fn converge(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
         github: local.github,
     };
     let result = converge.run(name, seq).await?;
+    eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
+    Ok(())
+}
+
+/// `converge` as an execution of the converge job: its name and GitHub
+/// access from the environment Cloud Run gives it.
+async fn converge_gcp(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
+    let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+    let execution = Execution {
+        id: var(EXECUTION).with_context(|| {
+            format!("{EXECUTION} is not set: converge on gcp runs as a Cloud Run job execution")
+        })?,
+        token: var(TOKEN_VAR),
+        repos: var(REPOS_VAR)
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+    };
+    let world = World::google(settings)?;
+    let result = gcp::converge(gcp::read(settings)?, &world, execution, name, seq).await?;
     eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
     Ok(())
 }

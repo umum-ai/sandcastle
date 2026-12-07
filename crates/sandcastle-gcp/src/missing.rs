@@ -1,4 +1,5 @@
-//! The providers of the `gcp` adapter not built yet (roadmap 46's next epics).
+//! The providers of the `gcp` adapter not built yet (roadmap 47's next
+//! epics): `Images` and the `Registry` (Artifact Registry), and `Jobs`.
 //!
 //! Each call is refused with an error naming the provider, so that
 //! a staging operation on `gcp` ends naming what is not there, never hangs.
@@ -8,8 +9,7 @@ use std::path::Path;
 use anyhow::bail;
 use async_trait::async_trait;
 use sandcastle_core::providers::{
-    Attempt, BuildLog, BuildRequest, Builder, Collected, Executor, Image, Images, JobRun, Jobs,
-    Labelled, Launch, Recorder, Registry, Remnants, Result, Scan, StateBackend, StateLock, Took,
+    Collected, Image, Images, JobRun, Jobs, Recorder, Registry, Result, Scan,
 };
 
 /// Refuses every call, naming its provider: `<provider> of the gcp adapter
@@ -19,48 +19,6 @@ pub struct Missing;
 /// The refusal of `provider`.
 fn missing<T>(provider: &str) -> Result<T> {
     bail!("the {provider} of the gcp adapter is not built yet")
-}
-
-#[async_trait]
-impl Executor for Missing {
-    async fn start(&self, _: &str, _: u64, _: &str, _: &[String]) -> Result<String> {
-        missing("Executor (Cloud Run job executions)")
-    }
-    async fn alive(&self, _: &str) -> Result<bool> {
-        missing("Executor (Cloud Run job executions)")
-    }
-    async fn launched(&self, _: &str) -> Result<Launch> {
-        missing("Executor (Cloud Run job executions)")
-    }
-}
-
-#[async_trait]
-impl Builder for Missing {
-    async fn build(&self, _: &BuildRequest) -> Result<(String, BuildLog)> {
-        missing("Builder (Cloud Build)")
-    }
-    async fn find(&self, _: &str) -> Result<Attempt> {
-        missing("Builder (Cloud Build)")
-    }
-    async fn version(&self) -> Result<String> {
-        missing("Builder (Cloud Build)")
-    }
-    fn tag(&self, attempt: &str) -> String {
-        attempt.into()
-    }
-}
-
-#[async_trait]
-impl StateBackend for Missing {
-    async fn lock(&self, _: &str) -> Result<Option<StateLock>> {
-        missing("StateBackend (gcs)")
-    }
-    async fn take(&self, _: &str, _: &str) -> Result<Took> {
-        missing("StateBackend (gcs)")
-    }
-    async fn release(&self, _: &str, _: u64) -> Result<bool> {
-        missing("StateBackend (gcs)")
-    }
 }
 
 #[async_trait]
@@ -101,13 +59,6 @@ impl Registry for Missing {
     }
     async fn free(&self, _: &[String], _: &Collected<'_>) -> Result<Scan> {
         missing("Registry (Artifact Registry)")
-    }
-}
-
-#[async_trait]
-impl Remnants for Missing {
-    async fn containers(&self, _: &str) -> Result<Vec<Labelled>> {
-        missing("Remnants (labelled Cloud Run services)")
     }
 }
 

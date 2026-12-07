@@ -1,82 +1,207 @@
-//! What `serve` and `reconcile` start from on the `gcp` adapter.
+//! `serve`, `reconcile` and `converge` on the `gcp` adapter.
 //!
-//! The instance settings' `cloud.gcp`, the Store on Cloud Storage, and GitHub as
-//! the App, its secrets read from the files Cloud Run mounts
-//! (`cloud.gcp.secrets`, the layout of `sandcastle-local`'s secret area).
-//! The providers not built yet refuse by name ([`Missing`]).
+//! `serve` and `reconcile` start from the instance settings' `cloud.gcp`:
+//! the Store on Cloud Storage, GitHub as the App (its secrets read from the
+//! files Cloud Run mounts, `cloud.gcp.secrets`, the layout of
+//! `sandcastle-local`'s secret area), executions on the converge job
+//! (`CloudRun`, which mints each one's GitHub token), builds on Cloud Build
+//! and the state locks on the state bucket. Each is a process of its own
+//! identity ([`Process`]), kept alive by its record in the Store.
+//! `converge` ([`converge()`]) is one execution of the job: it reads GitHub
+//! only with the token it was given, never as the App.
+//! `Images`, the `Registry` and `Jobs` are not built yet and refuse by name
+//! ([`Missing`]).
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context;
 use sandcastle_core::{
     clock::{Clock, SystemClock},
-    config::Settings,
+    config::{GcpCloud, Settings},
     ops::{Ops, Providers},
+    process::Launcher,
+    providers::{Fetch, Prober},
+    store::Store,
 };
 use sandcastle_gcp::{
-    credentials::Credentials,
-    missing::Missing,
-    storage::{GcsStore, STORAGE},
+    Endpoints, build::CloudBuild, credentials::Credentials, executor::CloudRun, missing::Missing,
+    process::Process, state::GcsState, storage::GcsStore,
 };
-use sandcastle_local::process::identity;
+use sandcastle_local::{
+    adapters::{HttpFetch, HttpProber, on_path},
+    process::SystemLauncher,
+};
 
 use crate::{local::app_github, serve::Started};
 
-/// The settings of `path` on the `gcp` adapter, with Cloud Storage's API
-/// and the credentials of the environment (`GOOGLE_OAUTH_ACCESS_TOKEN`, else
-/// the metadata server).
-///
-/// # Errors
-///
-/// When the settings cannot be read or have no `cloud.gcp`, or GitHub as the
-/// App cannot be made (as [`start`]).
-pub fn load(path: &Path) -> anyhow::Result<Started> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let named = || format!("the instance settings {}", path.display());
-    let settings = Settings::from_yaml(&text).with_context(named)?;
-    let credentials = Arc::new(Credentials::from_env(Arc::new(SystemClock)));
-    start(settings, STORAGE, credentials, Arc::new(SystemClock)).with_context(named)
+mod converge;
+
+pub use converge::{Execution, converge};
+
+/// Everything outside the product that the gcp adapter reaches.
+pub struct World {
+    pub apis: Endpoints,
+    pub credentials: Arc<Credentials>,
+    pub clock: Arc<dyn Clock>,
+    /// Runs `tofu` in `converge`.
+    pub launcher: Arc<dyn Launcher>,
+    pub prober: Arc<dyn Prober>,
+    /// Fetches the `IaC` binaries the image does not ship.
+    pub fetch: Arc<dyn Fetch>,
+    /// The `tofu` the image ships, if any.
+    pub tofu: Option<PathBuf>,
+    /// `converge`'s scratch space: its sources, `IaC` binaries and plugins.
+    pub work: PathBuf,
+    /// The `--settings` path of the converge job's container.
+    pub settings_path: String,
 }
 
-/// `settings` on the `gcp` adapter, its Store in `cloud.gcp.store_bucket` of
-/// the Cloud Storage API at `storage`, called with `credentials`, its Ops on
-/// `clock`.
+impl World {
+    /// Google's APIs with the credentials of the environment
+    /// (`GOOGLE_OAUTH_ACCESS_TOKEN`, else the metadata server), the system's
+    /// clock and processes; `settings` is the path both `serve` and the
+    /// converge job read (the same secret, mounted at the same path).
+    ///
+    /// # Errors
+    ///
+    /// When an HTTP client cannot be made.
+    pub fn google(settings: &Path) -> anyhow::Result<Self> {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        Ok(Self {
+            apis: Endpoints::google(),
+            credentials: Arc::new(Credentials::from_env(clock.clone())),
+            clock,
+            launcher: Arc::new(SystemLauncher),
+            prober: Arc::new(HttpProber::new()?),
+            fetch: Arc::new(HttpFetch::new()?),
+            tofu: on_path("tofu"),
+            work: std::env::temp_dir().join("sandcastle"),
+            settings_path: settings.display().to_string(),
+        })
+    }
+
+    /// The Store of `bucket`.
+    fn bucket(&self, bucket: &str) -> Arc<dyn Store> {
+        Arc::new(GcsStore::new(
+            &self.apis.storage,
+            bucket,
+            self.credentials.clone(),
+        ))
+    }
+
+    /// The Builder on Cloud Build of `gcp`.
+    fn builder(&self, gcp: &GcpCloud) -> CloudBuild {
+        CloudBuild {
+            base: self.apis.build.clone(),
+            parent: format!("projects/{}/locations/{}", gcp.project, gcp.region),
+            images: gcp.images_repository.clone(),
+            builder: format!(
+                "projects/{}/serviceAccounts/{}",
+                gcp.project, gcp.builder_account
+            ),
+            source: self.bucket(&gcp.source_bucket),
+            source_bucket: gcp.source_bucket.clone(),
+            instance: gcp.instance.clone(),
+            credentials: self.credentials.clone(),
+            clock: self.clock.clone(),
+        }
+    }
+
+    /// The executions of the converge job of `gcp`, recorded in `store`;
+    /// `tokens` mints their GitHub access (none in `converge`).
+    fn executor(
+        &self,
+        gcp: &GcpCloud,
+        store: Arc<dyn Store>,
+        tokens: Option<Arc<dyn sandcastle_core::providers::RepoTokens>>,
+    ) -> CloudRun {
+        CloudRun {
+            base: self.apis.run.clone(),
+            job: format!(
+                "projects/{}/locations/{}/jobs/{}",
+                gcp.project, gcp.region, gcp.converge_job
+            ),
+            settings: self.settings_path.clone(),
+            credentials: self.credentials.clone(),
+            store,
+            clock: self.clock.clone(),
+            tokens,
+        }
+    }
+
+    /// The lock records on the state bucket of `gcp`.
+    fn state(&self, gcp: &GcpCloud) -> GcsState {
+        GcsState {
+            objects: self.bucket(&gcp.state_bucket),
+            clock: self.clock.clone(),
+        }
+    }
+}
+
+/// The settings of `path` on the `gcp` adapter, on Google's APIs; the
+/// process's record is renewed in the background for as long as it runs.
 ///
 /// # Errors
 ///
-/// When the settings have no `cloud.gcp`, or its secrets lack the App's id
-/// or key (the error names which).
-pub fn start(
-    settings: Settings,
-    storage: &str,
-    credentials: Arc<Credentials>,
-    clock: Arc<dyn Clock>,
-) -> anyhow::Result<Started> {
-    let gcp = settings.gcp()?;
+/// When the settings cannot be read or have no `cloud.gcp`, or the
+/// instance cannot start (as [`start`]).
+pub fn load(path: &Path) -> anyhow::Result<Started> {
+    let named = || format!("the instance settings {}", path.display());
+    let settings = read(path).with_context(named)?;
+    let (started, process) = start(settings, &World::google(path)?).with_context(named)?;
+    tokio::spawn(async move { process.keep().await });
+    Ok(started)
+}
+
+/// The instance settings of `path`.
+///
+/// # Errors
+///
+/// When the file cannot be read or holds no valid settings.
+pub fn read(path: &Path) -> anyhow::Result<Settings> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(Settings::from_yaml(&text)?)
+}
+
+/// `settings` on the `gcp` adapter in `world`, as a new process whose
+/// record is written: its Ops, and the process, which the caller keeps
+/// alive ([`Process::keep`]).
+///
+/// # Errors
+///
+/// When the settings have no `cloud.gcp`, its secrets lack the App's id or
+/// key (the error names which), or the process's record cannot be written.
+pub fn start(settings: Settings, world: &World) -> anyhow::Result<(Started, Arc<Process>)> {
+    let gcp = settings.gcp()?.clone();
     let secrets = Path::new(&gcp.secrets).to_path_buf();
-    let store = Arc::new(GcsStore::new(storage, &gcp.store_bucket, credentials));
+    let store = world.bucket(&gcp.store_bucket);
     let http = Arc::new(app_github(&settings, &secrets)?);
-    let settings = Arc::new(settings);
+    let process = Arc::new(Process::begin(store.clone(), world.clock.clone())?);
     let missing = Arc::new(Missing);
     let ops = Ops::new(
         Providers {
-            settings: settings.clone(),
-            store,
+            settings: Arc::new(settings),
+            store: store.clone(),
             github: http.clone(),
-            executor: missing.clone(),
+            executor: Arc::new(world.executor(&gcp, store, Some(http.clone()))),
             images: missing.clone(),
-            builder: missing.clone(),
-            registry: missing.clone(),
-            state: missing,
-            clock,
+            builder: Arc::new(world.builder(&gcp)),
+            registry: missing,
+            state: Arc::new(world.state(&gcp)),
+            clock: world.clock.clone(),
         },
-        identity(std::process::id())?,
+        process.id().to_owned(),
     );
-    Ok(Started {
+    let settings = ops.settings.clone();
+    let started = Started {
         ops: ops.with_hooks(http.clone()),
         settings,
         http,
         secrets,
-    })
+    };
+    Ok((started, process))
 }

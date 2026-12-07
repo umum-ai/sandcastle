@@ -1,12 +1,12 @@
 //! `serve` on `gcp` settings (`sandcastle::gcp::start`), its Store on the
 //! Cloud Storage double and GitHub the stand's fake one, on a loopback port
 //! each: `/v1/health` answers, an approver approves the seeded config and
-//! it shows current, an allowed account signs in over MCP, and a create ends
-//! naming the provider the adapter does not have yet.
+//! it shows current, and an allowed account signs in over MCP. A staging's
+//! life on gcp is `gcp_staging`'s.
 
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
-use axum::{Router, body::Body, http::Request};
+use axum::{body::Body, http::Request};
 use sandcastle_core::{
     clock::{ManualClock, SystemClock},
     config::config_id,
@@ -16,11 +16,11 @@ use sandcastle_local::{
     fake_github::{App, Installation, Repos, router_with_app},
     secrets::{GITHUB_APP_ID, GITHUB_APP_SECRET, GITHUB_WEBHOOK_SECRET, app_key},
 };
-use sandcastle_server::auth::{ACCESS_TOKEN, TOKEN_EXCHANGE};
 use serde_json::{Value, json};
 
 use crate::{
     common::router::{mcp, rpc_result, send},
+    gcp_world::{self, exchange, rest, tofu::TofuDouble},
     stand::ROOT,
 };
 
@@ -72,38 +72,8 @@ async fn github(dir: &Path, secrets: &Path, public_key: String) -> String {
     url
 }
 
-async fn rest(router: &Router, method: &str, path: &str, token: &str, body: Value) -> (u16, Value) {
-    let request = Request::builder()
-        .method(method)
-        .uri(path)
-        .header("authorization", format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    let (status, body) = send(router.clone(), request).await;
-    (
-        status,
-        serde_json::from_str(&body).unwrap_or(Value::String(body)),
-    )
-}
-
-/// A Sandcastle token for the GitHub token `github`, by token exchange.
-async fn exchange(router: &Router, github: &str) -> String {
-    let form = format!(
-        "grant_type={TOKEN_EXCHANGE}&subject_token={github}&subject_token_type={ACCESS_TOKEN}"
-    );
-    let request = Request::post("/oauth/token")
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(Body::from(form))
-        .unwrap();
-    let (status, body) = send(router.clone(), request).await;
-    assert_eq!(status, 200, "{body}");
-    let body: Value = serde_json::from_str(&body).unwrap();
-    body["access_token"].as_str().unwrap().into()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn serve_on_gcp_settings_approves_a_config_signs_in_and_refuses_a_create_by_name() {
+async fn serve_on_gcp_settings_approves_a_config_and_signs_in() {
     let dir = tempfile::tempdir().unwrap();
     let secrets = dir.path().join("secrets");
     std::fs::create_dir_all(&secrets).unwrap();
@@ -132,7 +102,9 @@ control: {{repo: demo/control, path: sandcastle.yaml}}
     let settings = sandcastle_core::config::Settings::from_yaml(&settings).unwrap();
     let clock = Arc::new(ManualClock::new(Duration::from_hours(500_000)));
     let credentials = Arc::new(Credentials::fixed("ya29.serve", clock.clone()));
-    let started = sandcastle::gcp::start(settings, &storage, credentials, clock).unwrap();
+    let tofu = TofuDouble::new(google.clone(), "projects/p/locations/europe-west1", "sc");
+    let world = gcp_world::world(&storage, credentials, clock, dir.path(), Arc::new(tofu));
+    let (started, _process) = sandcastle::gcp::start(settings, &world).unwrap();
     let (ops, router) = started.router(vec!["demo-approver".into()]).unwrap();
 
     let health = Request::get("/v1/health").body(Body::empty()).unwrap();
@@ -166,15 +138,4 @@ control: {{repo: demo/control, path: sandcastle.yaml}}
         rpc_result(&body)["result"]["tools"].as_array().is_some(),
         "{body}"
     );
-
-    // a create ends naming what the adapter does not have yet
-    let create = json!({"name": "first"});
-    let (status, handle) = rest(&router, "POST", "/v1/stagings", &agent, create).await;
-    assert_eq!(status, 200, "{handle}");
-    sandcastle_server::reconcile(&ops).await;
-    let (_, result) = rest(&router, "GET", "/v1/stagings/first", &agent, Value::Null).await;
-    assert_eq!(result["status"], "failed", "{result:#}");
-    let error = result["error"].to_string();
-    let named = "the Executor (Cloud Run job executions) of the gcp adapter is not built yet";
-    assert!(error.contains(named), "{result:#}");
 }
