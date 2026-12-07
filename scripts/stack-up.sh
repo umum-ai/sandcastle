@@ -318,6 +318,7 @@ if [[ -f "$STACK_DIR/stack.env" ]]; then
       ((SECONDS < deadline)) || fail "the registry $SANDCASTLE_REGISTRY did not answer in 60s"
       pause
     done
+    cli_lines
     cat "$STACK_DIR/stack.env"
     exit 0
   fi

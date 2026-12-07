@@ -81,7 +81,17 @@ directory of the stand, `SANDCASTLE_CLI_TOKENS`, each unless the caller
 exports another; it sets no `SANDCASTLE_TOKEN`) and `SANDCASTLE_LOGIN`, which
 logs that CLI in as demo-agent (its `login --github-token` with demo-agent's
 GitHub token): `"$SANDCASTLE_LOGIN"` once, then `"$SANDCASTLE_CLI" list`
-acts as demo-agent. Its header says how to set
+acts as demo-agent. Every start (fresh, reused, or with
+`SANDCASTLE_UNAPPROVED=1`) names each CLI and its login on stderr, the
+approver's logged in only after a fresh approved start, demo-agent's left
+for its walk to log in:
+
+```text
+stack-up: demo-approver's CLI ("$SANDCASTLE_APPROVER_CLI") is logged in; "$SANDCASTLE_APPROVER_LOGIN" logs it in again
+stack-up: demo-agent's CLI ("$SANDCASTLE_CLI") is not logged in: run "$SANDCASTLE_LOGIN" once (or export SANDCASTLE_TOKEN) to act as demo-agent
+```
+
+A CLI whose token directory holds a login shows as logged in. `stack-up`'s header says how to set
 and unset [the link password](locks.md#the-link-password-on-the-stand) and where to
 search for its leak.
 

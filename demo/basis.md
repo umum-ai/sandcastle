@@ -22,12 +22,18 @@ gives its request id.
 demo-agent's CLI logs in with the printed `SANDCASTLE_LOGIN` (its
 `login --github-token` with demo-agent's GitHub token, into
 `SANDCASTLE_CLI_TOKENS`), the approver's with `SANDCASTLE_APPROVER_LOGIN`.
+`stack-up` says so as it starts (34):
+
+```text
+stack-up: demo-approver's CLI ("$SANDCASTLE_APPROVER_CLI") is logged in; "$SANDCASTLE_APPROVER_LOGIN" logs it in again
+stack-up: demo-agent's CLI ("$SANDCASTLE_CLI") is not logged in: run "$SANDCASTLE_LOGIN" once (or export SANDCASTLE_TOKEN) to act as demo-agent
+```
 
 ```sh
 eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL"
-"$SANDCASTLE_LOGIN"                               # 34. logged in to http://127.0.0.1:<port>: "$cli" acts as demo-agent
+"$SANDCASTLE_LOGIN"                               # logged in to http://127.0.0.1:<port>: "$cli" acts as demo-agent
 "$SANDCASTLE_APPROVER_LOGIN"                      # "$acli" acts as demo-approver
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
 ready() { "$cli" wait "$1" || { "$acli" approve "$(id "$1")" && "$cli" wait "$1"; }; }   # ready <name>, approving a first wait

@@ -142,7 +142,25 @@ fresh_env() { # serve-port github-url registry
   fi
   approver="$(SANDCASTLE_URL="$(instance_url "$1")" exchange "$GITHUB_TOKEN_APPROVER")" ||
     fail "the exchange of $APPROVER's GitHub token failed"
+  cli_lines
   stack_env "$1" "$2" "$token" "$3" "$approver"
+}
+
+# Names each CLI of the stand and how it logs in, on stderr, at every start
+# of stack-up (fresh or reused): a CLI is logged in when its token
+# directory holds a login. demo-agent's stays logged out at a fresh start.
+cli_lines() {
+  cli_line "$APPROVER" SANDCASTLE_APPROVER_CLI SANDCASTLE_APPROVER_LOGIN "$STACK_DIR/approver-cli-tokens" ""
+  cli_line demo-agent SANDCASTLE_CLI SANDCASTLE_LOGIN "$STACK_DIR/cli-tokens" " (or export SANDCASTLE_TOKEN)"
+}
+
+cli_line() { # account cli-var login-var token-dir alternative
+  local cli="\"\$$2\"" login="\"\$$3\""
+  if [[ -n "$(ls -A "$4" 2>/dev/null)" ]]; then
+    echo "stack-up: $1's CLI ($cli) is logged in; $login logs it in again" >&2
+  else
+    echo "stack-up: $1's CLI ($cli) is not logged in: run $login once$5 to act as $1" >&2
+  fi
 }
 
 # Fails when a process stack-up started (pids) has exited.
@@ -174,8 +192,9 @@ pending_id() {
 # `approve-config`. Never the Store: what an approver does on any instance.
 approve_first_config() { # serve-port
   local out id=""
-  printf %s "$GITHUB_TOKEN_APPROVER" | approver_cli "$1" login --github-token >&2 ||
-    fail "the login of $APPROVER's CLI failed"
+  # the CLI's own "logged in to <url>" names no account: cli_lines says whose
+  out="$(printf %s "$GITHUB_TOKEN_APPROVER" | approver_cli "$1" login --github-token 2>&1)" ||
+    fail "the login of $APPROVER's CLI failed: $out"
   until out="$(approver_cli "$1" config 2>&1)" && id="$(pending_id <<<"$out")" && [[ -n "$id" ]]; do
     alive_all
     ((SECONDS < deadline)) || fail "no config of $CONTROL_REPO showed as pending in 60s: $out"

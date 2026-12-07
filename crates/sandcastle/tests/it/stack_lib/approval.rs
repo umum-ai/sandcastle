@@ -10,7 +10,8 @@ const PENDING: &str = "1234567890123456";
 /// The stand's binary as a double of the CLI against the stand: each call
 /// is a line of `<bin>.calls` (its arguments, then `SANDCASTLE_URL`,
 /// `SANDCASTLE_TOKEN_DIR` and `SANDCASTLE_TOKEN`, `|`-separated), `login`'s
-/// standard input goes to `<bin>.login`; `config` answers no pending config
+/// standard input goes to `<bin>.login` and a token file to its token
+/// directory; `config` answers no pending config
 /// `nulls` times, then [`PENDING`]; `approve-config` of that id writes the
 /// file `approved` and prints `{id, commit}`, of any other id refuses it
 /// (`unknown_config`, exit 1); `serve` listens.
@@ -19,7 +20,7 @@ fn approving_bin(s: &Stand, approved: &Path, nulls: usize) {
         r#"printf '%s|%s|%s|%s\n' "$*" "${{SANDCASTLE_URL-}}" "${{SANDCASTLE_TOKEN_DIR-}}" "${{SANDCASTLE_TOKEN-unset}}" >>"$0.calls"
 case $1 in
   serve) echo "listening on ${{*: -1}}"; exec sleep 60 ;;
-  login) cat >"$0.login"; echo "logged in to $SANDCASTLE_URL" >&2 ;;
+  login) cat >"$0.login"; mkdir -p "$SANDCASTLE_TOKEN_DIR"; touch "$SANDCASTLE_TOKEN_DIR/t"; echo "logged in to $SANDCASTLE_URL" >&2 ;;
   config)
     if (($(grep -c '^config|' "$0.calls") <= {nulls})); then printf 'current: null\npending: null\n'
     else printf "current: null\npending:\n  commit: abc\n  id: '{PENDING}'\n  link: http://gh/demo/control/blob/abc/sandcastle.yaml\n  problems: []\n"; fi ;;
@@ -30,6 +31,20 @@ case $1 in
 esac"#,
         approved.display()
     ));
+}
+
+/// The line naming demo-approver's CLI as logged in.
+const APPROVER_IN: &str = r#"stack-up: demo-approver's CLI ("$SANDCASTLE_APPROVER_CLI") is logged in; "$SANDCASTLE_APPROVER_LOGIN" logs it in again"#;
+/// The line naming demo-agent's CLI as not logged in, with its login.
+const AGENT_OUT: &str = r#"stack-up: demo-agent's CLI ("$SANDCASTLE_CLI") is not logged in: run "$SANDCASTLE_LOGIN" once (or export SANDCASTLE_TOKEN) to act as demo-agent"#;
+
+/// stderr names each CLI as `lines` say, and prints no subject-less
+/// `logged in to <url>` of the CLI.
+fn names_the_clis(err: &str, lines: &[&str]) {
+    for line in lines {
+        assert!(err.lines().any(|l| l == *line), "{line}\n{err}");
+    }
+    assert!(!err.lines().any(|l| l.starts_with("logged in")), "{err}");
 }
 
 /// The calls the [`approving_bin`] got, each a line.
@@ -49,7 +64,8 @@ fn calls(s: &Stand) -> Vec<String> {
 /// (the reconciler pass at serve's start reads it), `approve-config` of that
 /// id. Only then does it exchange demo-agent's GitHub token, which the
 /// double refuses before the approval as serve does, and prints that token,
-/// judging the stand ready without any token.
+/// judging the stand ready without any token. It names each CLI and how
+/// it logs in: the approver's logged in, demo-agent's not.
 #[test]
 fn the_fresh_start_approves_the_pending_config_as_the_approver_then_prints_demo_agents_token() {
     let marks = tempfile::tempdir().unwrap();
@@ -68,6 +84,7 @@ fn the_fresh_start_approves_the_pending_config_as_the_approver_then_prints_demo_
         )),
         "{err}"
     );
+    names_the_clis(&err, &[APPROVER_IN, AGENT_OUT]);
     let tokens = s.dir().join("approver-cli-tokens");
     let as_approver = format!("|http://127.0.0.1:{port}|{}|unset", tokens.display());
     let config = format!("config{as_approver}");
@@ -102,7 +119,8 @@ fn the_fresh_start_approves_the_pending_config_as_the_approver_then_prints_demo_
 
 /// With `SANDCASTLE_UNAPPROVED=1` a fresh start approves nothing and asks
 /// nothing of the CLI: `SANDCASTLE_TOKEN` is printed empty, demo-agent's
-/// exchange never sent, the approver's token printed as always. Any value
+/// exchange never sent, the approver's token printed as always, and neither
+/// CLI logged in, each line saying how it logs in. Any value
 /// but 1 (or unset) is refused.
 #[test]
 fn a_fresh_start_with_nothing_approved_prints_no_agent_token() {
@@ -122,6 +140,8 @@ fn a_fresh_start_with_nothing_approved_prints_no_agent_token() {
         "{env}"
     );
     assert!(err.contains("SANDCASTLE_UNAPPROVED=1"), "{err}");
+    let approver_out = r#"stack-up: demo-approver's CLI ("$SANDCASTLE_APPROVER_CLI") is not logged in: run "$SANDCASTLE_APPROVER_LOGIN" once to act as demo-approver"#;
+    names_the_clis(&err, &[approver_out, AGENT_OUT]);
     assert_eq!(calls(&s), Vec::<String>::new());
     assert!(!approved.exists());
     let allowed = sandcastle_local::fake_github::USERS[0].1;
@@ -190,4 +210,28 @@ fn a_restart_of_serve_approves_nothing_with_another_config_pending() {
     let shown = String::from_utf8(out.stdout).unwrap();
     assert!(shown.contains(&format!("id: '{PENDING}'")), "{shown}");
     assert!(!approved.exists());
+}
+
+/// The reuse of a running stand names each CLI as its token directory
+/// shows it before it prints stack.env again: logged in after a login.
+#[test]
+fn the_reuse_of_a_running_stand_names_each_cli_and_its_login() {
+    let s = Stand::new();
+    let (code, _, err) = s.up("cli_lines");
+    assert_eq!(code, 0, "{err}");
+    let approver_out = r#"stack-up: demo-approver's CLI ("$SANDCASTLE_APPROVER_CLI") is not logged in: run "$SANDCASTLE_APPROVER_LOGIN" once to act as demo-approver"#;
+    names_the_clis(&err, &[approver_out, AGENT_OUT]);
+    for dir in ["approver-cli-tokens", "cli-tokens"] {
+        std::fs::create_dir_all(s.dir().join(dir)).unwrap();
+        std::fs::write(s.dir().join(dir).join("t"), "").unwrap();
+    }
+    let (code, _, err) = s.up("cli_lines");
+    assert_eq!(code, 0, "{err}");
+    let agent_in = r#"stack-up: demo-agent's CLI ("$SANDCASTLE_CLI") is logged in; "$SANDCASTLE_LOGIN" logs it in again"#;
+    names_the_clis(&err, &[APPROVER_IN, agent_in]);
+    let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
+    assert!(
+        up.contains("    cli_lines\n    cat \"$STACK_DIR/stack.env\"\n    exit 0"),
+        "the reuse path prints no cli_lines"
+    );
 }
