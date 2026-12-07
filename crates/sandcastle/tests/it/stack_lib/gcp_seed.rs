@@ -3,6 +3,7 @@
 //! key's own when two start at once, and the instance's image kept on the
 //! host across a teardown, so that the next start builds nothing.
 
+use super::ROOT;
 use super::gcp::A;
 use super::gcp_shims::Shims;
 use super::gcp_stand::{APIS, gcp_up, output, read};
@@ -14,8 +15,8 @@ fn prefix(shims: &Shims, id: &str) -> String {
     shims.lib(id, r#"echo "$GCP_PREFIX""#)
 }
 
-#[test]
-fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_teardown() {
+#[tokio::test]
+async fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_teardown() {
     let shims = Shims::new("ya29.t");
     shims.answer("apis", APIS);
     let (code, _, err) = gcp_up(&shims, A);
@@ -27,6 +28,7 @@ fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_teardo
     // as serve parses it
     let parsed = sandcastle_core::config::Config::from_yaml(&text).unwrap();
     assert_eq!(parsed.stack.path, "stack");
+    validated(&shims, &text).await;
     let config: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
     assert_eq!(config["stack"]["repo"], "demo/infra-gcp");
     assert_eq!(config["stack"]["path"], "stack");
@@ -47,16 +49,16 @@ fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_teardo
         format!(r#"{{"sandcastle-stand" = "{A}"}}"#).as_str()
     );
 
-    // the image kept on the host, read with the host's token
+    // the image kept on the host by its tag, read with the host's token
     let images = shims.dir.path().join("sandcastle/gcp-images");
-    let kept: Vec<_> = std::fs::read_dir(&images).unwrap().collect();
-    assert_eq!(kept.len(), 1);
+    let instance = "sc-e4edd498-instance";
+    let held = shims.images(instance);
+    assert_eq!(held.len(), 1, "{held:?}");
+    let (tag, digest) = held.into_iter().next().unwrap();
+    let tag = tag.strip_prefix("sandcastle:").unwrap().to_owned();
+    let image = format!("{}/sandcastle@{digest}", output("instance_repository"));
+    assert_eq!(archives(&images), std::slice::from_ref(&tag));
     let crane = shims.log("crane");
-    let image = format!(
-        "{}/sandcastle@sha256:{:064}",
-        output("instance_repository"),
-        7
-    );
     assert!(
         crane.starts_with(&format!("pull --format=oci {image} ")),
         "{crane}"
@@ -65,9 +67,13 @@ fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_teardo
     let config = format!(r#"{{"auths":{{"europe-west1-docker.pkg.dev":{{"auth":"{auth}"}}}}}}"#);
     assert!(crane.contains(&config), "{crane}");
 
-    // down: the repository goes, with the staging's service; the image stays on the host
+    // down: the repository goes, with the staging's service, and not another
+    // key's; the image stays on the host
+    let other = shims.dir.path().join("ar/sc-0000000-images");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("sandcastle:x"), "sha256:0").unwrap();
     let ar = "projects/fixmate-r0/locations/europe-west1/repositories";
-    shims.answer("repositories", &format!("{ar}/sc-e4edd498-instance\t{A}\n"));
+    shims.answer("repositories", &format!("{ar}/{instance}\t{A}\n"));
     shims.answer("services", &format!("sc-e4edd498-walk-hello\t{A}\n"));
     let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
     assert_eq!(code, 0, "{err}");
@@ -76,22 +82,34 @@ fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_teardo
             .log("gcloud")
             .contains("run services delete sc-e4edd498-walk-hello")
     );
-    assert!(
-        images
-            .join(kept[0].as_ref().unwrap().file_name())
-            .join("index.json")
-            .exists()
-    );
+    assert!(shims.images(instance).is_empty());
+    assert_eq!(shims.images("sc-0000000-images").len(), 1);
+    assert!(images.join(&tag).join("index.json").exists());
 
-    // up again: pushed from the host by its digest, not built
+    // weeks later, another key's start keeps A's last image, not an image
+    // nobody's last
+    shims.answer("repositories", "");
     shims.answer("services", "");
+    std::fs::create_dir(images.join("src-0000000000000000")).unwrap();
+    let old = format!(
+        "touch -d '20 days ago' {0}/{tag} {0}/src-0000000000000000",
+        images.display()
+    );
+    shims.lib(A, &old);
+    let (code, _, err) = gcp_up(&shims, C);
+    assert_eq!(code, 0, "{err}");
+    let theirs = archives(&images);
+    assert!(theirs.contains(&tag), "{theirs:?}");
+    assert!(!theirs.contains(&"src-0000000000000000".to_owned()));
+
+    // up again: pushed from the host with its digest, not built
     let (code, _, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
-    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
+    // A's once, C's once
+    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 2);
     let crane = shims.log("crane");
     let pushes: Vec<_> = crane.lines().filter(|l| l.starts_with("push ")).collect();
     assert_eq!(pushes.len(), 1, "{crane}");
-    let tag = kept[0].as_ref().unwrap().file_name().into_string().unwrap();
     assert!(
         pushes[0].starts_with(&format!(
             "push {} {}/sandcastle:{tag} ",
@@ -100,7 +118,7 @@ fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_teardo
         )),
         "{crane}"
     );
-    assert_eq!(crane.lines().filter(|l| l.starts_with("pull ")).count(), 1);
+    assert_eq!(shims.images(instance)[&format!("sandcastle:{tag}")], digest);
     let tofu = shims.log("tofu");
     assert!(
         tofu.lines()
@@ -109,6 +127,57 @@ fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_teardo
             .contains(&format!("-var=image={image}")),
         "{tofu}"
     );
+}
+
+/// The seeded config as `sandcastle validate` checks it, with the example
+/// stack's checkout: the trust check and the stack contract pass.
+async fn validated(shims: &Shims, text: &str) {
+    let file = shims.dir.path().join("seeded.yaml");
+    std::fs::write(&file, text).unwrap();
+    let stack = format!("demo/infra-gcp={ROOT}/demo/repos/demo/infra-gcp/main");
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = sandcastle::validate::validate(&file, &[stack], &mut out, &mut err)
+        .await
+        .unwrap();
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+}
+
+/// The archives kept under `images`, by tag.
+fn archives(images: &std::path::Path) -> Vec<String> {
+    let names = std::fs::read_dir(images)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap());
+    let mut tags: Vec<_> = names.filter(|n| n.starts_with("src-")).collect();
+    tags.sort();
+    tags
+}
+
+/// The tag of the staged inputs changes with a file's bytes, its mode
+/// alone and a link's target alone.
+#[test]
+fn the_image_tag_hashes_modes_and_links() {
+    let shims = Shims::new("ya29.t");
+    let dir = shims.dir.path().join("staged");
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::write(dir.join("a/migrate.sh"), "true\n").unwrap();
+    let tag = || shims.lib(A, &format!("gcp_tag {}", dir.display()));
+    let mut seen = vec![tag()];
+    assert!(
+        seen[0].starts_with("src-") && seen[0].len() == 20,
+        "{seen:?}"
+    );
+    for step in [
+        "chmod +x a/migrate.sh",
+        "ln -s migrate.sh a/link",
+        "ln -sfn other a/link",
+        "echo false >a/migrate.sh",
+    ] {
+        shims.lib(A, &format!("cd {} && {step}", dir.display()));
+        let now = tag();
+        assert!(!seen.contains(&now), "{step}: {now}");
+        seen.push(now);
+    }
+    assert_eq!(tag(), seen[seen.len() - 1]);
 }
 
 #[test]

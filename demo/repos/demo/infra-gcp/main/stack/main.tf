@@ -23,6 +23,13 @@ variable "images" {
   type = map(string)
 }
 
+# The stack contract's (PRD §9.1): no service of this stack exports assets,
+# the runner gives it {}.
+variable "assets" {
+  type    = map(string)
+  default = {}
+}
+
 variable "refs" {
   type = map(string)
 }

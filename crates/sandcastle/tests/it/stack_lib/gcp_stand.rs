@@ -10,7 +10,7 @@ use super::gcp::{A, B};
 use super::gcp_shims::{OUTPUTS, Shims};
 
 pub(super) const APIS: &str = "run.googleapis.com\nstorage.googleapis.com\nartifactregistry.googleapis.com\n\
-                    secretmanager.googleapis.com\niam.googleapis.com\n";
+                    secretmanager.googleapis.com\niam.googleapis.com\ncloudscheduler.googleapis.com\n";
 const P: &str = "--project=fixmate-r0";
 const GITHUB_URL: &str = "https://sc-e4edd498-github-123456789012.europe-west1.run.app";
 
@@ -157,11 +157,10 @@ fn bootstrapped(shims: &Shims, dir: &std::path::Path) -> String {
     assert!(tofu.lines().all(|l| l.starts_with(&module)), "{tofu}");
     assert_eq!(applies.len(), 2, "{tofu}");
     assert!(!applies[0].contains("image="));
-    let image = format!(
-        "{}/sandcastle@sha256:{:064}",
-        output("instance_repository"),
-        7
-    );
+    let held = shims.images("sc-e4edd498-instance");
+    assert_eq!(held.len(), 1, "{held:?}");
+    let digest = held.values().next().unwrap();
+    let image = format!("{}/sandcastle@{digest}", output("instance_repository"));
     assert!(
         applies[1].ends_with(&format!(" -var=image={image}")),
         "{}",
@@ -315,6 +314,14 @@ fn gcp_down_removes_each_kind_of_its_key_alone() {
         "jobs",
         &format!("sc-e4edd498-converge\t{A}\nsc-e4edd498-converge-b\t{B}\n"),
     );
+    let cs = "projects/fixmate-r0/locations/europe-west1/jobs";
+    shims.answer(
+        "schedules",
+        &format!(
+            "{cs}/sc-e4edd498-tick\tsandcastle-stand={A}\n{cs}/sc-e4edd498-tick-b\tsandcastle-stand={B}\n\
+             {cs}/sc-e4edd498-other\n"
+        ),
+    );
     shims.answer(
         "buckets",
         &format!("sc-e4edd498-store-1\t{A}\nsc-e4edd498-store-2\t{B}\nsc-e4edd498-x\n"),
@@ -362,6 +369,7 @@ fn gcp_down_removes_each_kind_of_its_key_alone() {
     assert_eq!(
         removals(&shims),
         [
+            format!("scheduler jobs delete sc-e4edd498-tick {P} --location=europe-west1 --quiet"),
             format!("run jobs delete sc-e4edd498-converge {P} {region}"),
             format!("run services delete sc-e4edd498-serve {P} {region}"),
             format!("run services delete sc-e4edd498-github {P} {region}"),

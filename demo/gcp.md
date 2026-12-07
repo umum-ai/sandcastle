@@ -58,11 +58,14 @@ The instance's image is kept on the host, an OCI layout under
 of the image's inputs), outside every key's directory and project: a start
 whose repository lacks it, after a teardown, pushes it from there with the
 same digest (`crane push`) instead of building it. Up, down, up with the
-same inputs submits one build. An image unused for two weeks goes.
+same inputs submits one build (the image's mode bits and symlink targets
+are in its tag). An image unused for two weeks goes, but the last one of
+each key (`gcp-images/last/<project>/<key>` names its tag) stays.
 
 `gcp-down.sh` removes, by kind and without the module's state, what that
-label selects: Cloud Run jobs (first, so no execution makes a service
-after the services are listed) and services, the stagings' among them, the buckets with every object
+label selects: the instance's Cloud Scheduler jobs (first, so no tick
+starts a job; their description is `sandcastle-stand=<key>`), Cloud Run
+jobs (so no execution makes a service after the services are listed) and services, the stagings' among them, the buckets with every object
 version, the Artifact Registry repositories, the secrets, the project
 bindings of its service accounts (their `deleted:` forms too), the accounts
 (the stand's grant goes with the converge identity); then the stand's
@@ -145,9 +148,15 @@ bash -s fixmate-r0 europe-west1 sc-… <<'SH'   # the prefix gcp-up printed (SAN
     if on cloudscheduler; then gcloud scheduler jobs list --project "$p" --location "$r" --format='value(name)'; fi
     if on storage; then
       gcloud storage buckets list --project "$p" --format='value(name)'
-      curl -fsS -H "Authorization: Bearer $(gcloud auth print-access-token)" \
-        "https://storage.googleapis.com/storage/v1/b?project=$p&softDeleted=true&maxResults=1000&fields=items(name)" |
-        jq -r '.items[]?.name'
+      token="$(gcloud auth print-access-token)" page=""
+      while :; do   # every page: a failed one fails the inventory
+        json="$(curl -fsS -G -H "Authorization: Bearer $token" --data-urlencode "project=$p" \
+          --data-urlencode softDeleted=true --data-urlencode 'fields=items(name),nextPageToken' \
+          ${page:+--data-urlencode "pageToken=$page"} https://storage.googleapis.com/storage/v1/b)"
+        jq -r '.items[]?.name' <<<"$json"
+        page="$(jq -r '.nextPageToken // empty' <<<"$json")"
+        [[ -n "$page" ]] || break
+      done
     fi
     if on artifactregistry; then gcloud artifacts repositories list --project "$p" --location "$r" --format='value(name)'; fi
     if on secretmanager; then gcloud secrets list --project "$p" --format='value(name)'; fi
@@ -157,5 +166,7 @@ bash -s fixmate-r0 europe-west1 sc-… <<'SH'   # the prefix gcp-up printed (SAN
   grep -c -- "$x" "$t" || true
 )
 SH
-echo $?                                                                 # 0 after the count 0
 ```
+
+Its exit status is the block's: 0 after the count `0`, nonzero with no
+count when a listing failed.

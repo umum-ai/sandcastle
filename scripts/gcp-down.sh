@@ -4,7 +4,8 @@
 # owns (gcp_owned of stack-lib/gcp.sh: named from GCP_PREFIX and carrying
 # GCP_LABEL, never by the prefix alone), also after a partial start and
 # what lies outside the bootstrap's state, with the stand's own Token
-# Creator grant on the converge identity, and what the stagings made (their
+# Creator grant on the converge identity, the instance's schedules (Cloud
+# Scheduler's jobs, by their description), and what the stagings made (their
 # Cloud Run services by the key's label, their states, locks, build sources
 # and images with the key's buckets and repositories); then its GCP_DIR (of
 # this project and key only). The instance's image kept on the host
@@ -51,6 +52,7 @@ for kind in "${GCP_KINDS[@]}"; do
   [[ "$kind" != accounts ]] || unbind "${owned[@]}" || { failed=1; continue; }
   for name in "${owned[@]}"; do
     case "$kind" in
+      schedules) rm_ gcloud scheduler jobs delete "${name##*/}" "${P[@]}" --location="$GCP_REGION" --quiet ;;
       services | jobs) rm_ gcloud run "$kind" delete "$name" "${P[@]}" --region="$GCP_REGION" --quiet ;;
       buckets) rm_ gcloud storage rm --recursive --all-versions "gs://$name" "${P[@]}" ;;
       repositories) rm_ gcloud artifacts repositories delete "${name##*/}" "${P[@]}" --location="$GCP_REGION" --quiet ;;

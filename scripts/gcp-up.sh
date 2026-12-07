@@ -117,7 +117,7 @@ rm -rf "$SRC" && mkdir -p "$SRC" &&
   tar -cf - --null -T - | tar -xf - -C "$SRC" || die "could not stage the image's sources"
 main="$SRC/.stand/control/$CONTROL_REPO/main"
 mkdir -p "$main" && gcp_control "$runtime" >"$main/$CONTROL_PATH" || die "could not write the control repository"
-tag="src-$(cd "$SRC" && find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
+tag="$(gcp_tag "$SRC")" || die "could not hash $SRC"
 digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
 kept="$GCP_IMAGES/$tag"
 # crane speaks to Artifact Registry with the host's token, its config the key's.
@@ -143,8 +143,14 @@ if [[ ! -s "$kept/index.json" ]]; then
   rm -rf "$kept.partial" && mkdir -p "$GCP_IMAGES" && crane_ pull --format=oci "$image" "$kept.partial" >&2 &&
     mv -T "$kept.partial" "$kept" || die "could not keep $image under $kept"
 fi
-# The images of other inputs go after two weeks unused.
-touch "$kept" && find "$GCP_IMAGES" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} + || die "could not prune $GCP_IMAGES"
+# The images of other inputs go after two weeks unused, but the last of
+# each key (GCP_IMAGES/last/<project>/<key>, which outlives the teardown).
+mkdir -p "$GCP_IMAGES/last/$GCP_PROJECT" && echo "$tag" >"$GCP_IMAGES/last/$GCP_PROJECT/$EPIC_ID" && touch "$kept" &&
+  last=" $(cat "$GCP_IMAGES"/last/*/* | tr '\n' ' ') " && old="$(find "$GCP_IMAGES" -mindepth 1 -maxdepth 1 -name 'src-*' -mtime +14 -printf '%f\n')" ||
+  die "could not list $GCP_IMAGES"
+for o in $old; do
+  [[ "$last" == *" $o "* ]] || rm -rf "${GCP_IMAGES:?}/$o" || die "could not prune $GCP_IMAGES/$o"
+done
 
 # 5. The fake GitHub on Cloud Run, outside the bootstrap's state: its
 # account, its secrets (and the App's client and webhook secrets of the

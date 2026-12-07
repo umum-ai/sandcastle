@@ -9,7 +9,9 @@
 # give sc-e4edd498). What the stand creates carries GCP_LABEL from its
 # creation: as a label where the kind takes labels (Cloud Run services and
 # jobs, buckets, Artifact Registry repositories, secrets), as its
-# description where it takes none (service accounts). A binding is owned
+# description where it takes none (service accounts, Cloud Scheduler jobs:
+# the description `sandcastle-stand=<key>` is reserved for it, so that the
+# instance's scheduled reconcile goes with its key). A binding is owned
 # through an owned resource: a project binding by its member, an owned
 # service account (removed before the account, and as its deleted: form
 # after); a binding on an owned resource, the stand's Token Creator grant on
@@ -47,7 +49,19 @@ GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$GCP_PROJECT/$EPIC
 # (the hash of its inputs), outside every key's GCP_DIR and project: a
 # teardown removes the repository it was built in, and the next start of
 # the same inputs pushes it from here, by its digest, instead of building it.
+# Its last/<project>/<key> names the tag a key started last, kept beyond the
+# two weeks after which an image unused goes.
 GCP_IMAGES="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp-images"
+
+# The tag of the image of the staged inputs under <dir> (stdout): the hash of
+# each entry's type, mode, path and symlink target, and of each file's bytes,
+# so that an executable bit or a link changed alone gives another tag.
+gcp_tag() { # dir
+  (cd "$1" && {
+    find . -printf '%y %m %p %l\0' | LC_ALL=C sort -z
+    find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum
+  } | sha256sum | sed 's/^\(.\{16\}\).*/src-\1/')
+}
 
 # How Cloud Run starts the stand's containers, both of the sandcastle image
 # (it sets no USER: its process is root, the owner of the mounted files).
@@ -206,10 +220,11 @@ gcp_block() { # stack.env gcp.env
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1
 
 # The kinds the stand creates, in the order gcp-down.sh removes them: the
-# jobs first, so that no execution starts and makes a staging's service
-# after the services are listed; the services and jobs before the accounts
-# they run as, the accounts last.
-GCP_KINDS=(jobs services buckets repositories secrets accounts)
+# schedules (Cloud Scheduler's jobs, in the stand's region) first, so that no
+# tick starts a job; then the Cloud Run jobs, so that no execution starts and
+# makes a staging's service after the services are listed; the services and
+# jobs before the accounts they run as, the accounts last.
+GCP_KINDS=(schedules jobs services buckets repositories secrets accounts)
 
 # The project's enabled APIs (GCP_APIS, space-separated): a kind whose API
 # is off holds nothing, and listing it would fail.
@@ -224,6 +239,7 @@ gcp_apis() {
 gcp_list() { # kind
   local api cmd key="${GCP_LABEL%%=*}"
   case "$1" in
+    schedules) api=cloudscheduler cmd=(scheduler jobs list --location="$GCP_REGION" --format='value(name,description)') ;;
     services | jobs) api=run cmd=(run "$1" list --region="$GCP_REGION" --format="value(metadata.name,metadata.labels.$key)") ;;
     buckets) api=storage cmd=(storage buckets list --format="value(name,labels.$key)") ;;
     repositories) api=artifactregistry cmd=(artifacts repositories list --location="$GCP_REGION" --format="value(name,labels.$key)") ;;

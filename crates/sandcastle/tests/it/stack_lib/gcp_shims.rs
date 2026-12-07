@@ -18,6 +18,7 @@ case "$*" in
   'services list '*) answer apis ;;
   'run services list '*) answer services ;;
   'run jobs list '*) answer jobs ;;
+  'scheduler jobs list '*) answer schedules ;;
   'storage buckets list '*) answer buckets ;;
   'artifacts repositories list '*) answer repositories ;;
   'secrets list '*) answer secrets ;;
@@ -27,8 +28,8 @@ case "$*" in
   'config get account') echo stand@example.com ;;
   'iam service-accounts describe '*uniqueId*) set -- $*; echo "id-${4%%@*}" ;;
   'iam service-accounts describe '* | 'secrets describe '*) exit 1 ;;
-  'artifacts repositories delete '*) rm -f "$D"/built-* ;;
-  'artifacts docker images describe '*) set -- $*; [[ -f "$D/built-${5##*:}" ]] || exit 1; echo "sha256:$(printf '%064d' 7)" ;;
+  'artifacts repositories delete '*) set -- $*; rm -rf "$D/ar/$4" ;;
+  'artifacts docker images describe '*) set -- $*; cat "$D/ar/${5#*/*/}" 2>/dev/null || exit 1 ;;
   'builds submit '*)
     set -- $*
     # another key's gcp-up.sh, once, while this one's source waits for upload
@@ -37,7 +38,9 @@ case "$*" in
       EPIC_ID="$other" scripts/gcp-up.sh >/dev/null 2>"$D/meanwhile.err"; echo $? >"$D/meanwhile.code"
     fi
     cp "$3/.stand/control/demo/control/main/sandcastle.yaml" "$D/submitted-$EPIC_ID"
-    image="${*##*_IMAGE=}"; image="${image%%,*}"; touch "$D/built-${image##*:}" ;;
+    # a digest of its own: a build of the same inputs again gives another
+    for a; do [[ "$a" != --substitutions=* ]] || image="${a#*_IMAGE=}"; done; image="${image%%,*}"; ref="${image#*/*/}"
+    mkdir -p "$D/ar/${ref%%/*}" && echo "sha256:$(echo "$image $RANDOM$RANDOM" | sha256sum | cut -c1-64)" >"$D/ar/$ref" ;;
 esac
 exit 0
 "#;
@@ -65,14 +68,14 @@ case "${*: -1}" in
 esac
 "#;
 
-/// `crane pull --format=oci <image> <dir>` writes the layout (its
-/// credential logged), `crane push <dir> <image:tag>` makes the tag's image
-/// exist again.
+/// `crane pull --format=oci <image@digest> <dir>` writes the layout of that
+/// digest (its credential logged), `crane push <dir> <image:tag>` makes the
+/// tag's image exist again with the layout's digest.
 const CRANE: &str = r#"
 echo "$* auth: $(cat "$DOCKER_CONFIG/config.json")" >>"$D/crane.log"
 case "$1" in
-  pull) mkdir "${*: -1}" && echo '{"manifests":[]}' >"${*: -1}/index.json" ;;
-  push) touch "$D/built-${3##*:}" ;;
+  pull) mkdir "${*: -1}" && printf '{"manifests":[{"digest":"%s"}]}\n' "${3##*@}" >"${*: -1}/index.json" ;;
+  push) ref="${3#*/*/}"; mkdir -p "$D/ar/${ref%%/*}" && sed 's/.*"digest":"\([^"]*\)".*/\1/' "$2/index.json" >"$D/ar/$ref" ;;
   *) exit 2 ;;
 esac
 "#;
@@ -134,6 +137,25 @@ impl Shims {
     /// Cloud Build, as it was when the upload began.
     pub(super) fn submitted(&self, id: &str) -> String {
         std::fs::read_to_string(self.dir.path().join(format!("submitted-{id}"))).unwrap()
+    }
+
+    /// The digests Artifact Registry holds in the repository `name` (its
+    /// last segment), by `<image>:<tag>`.
+    pub(super) fn images(&self, name: &str) -> std::collections::BTreeMap<String, String> {
+        let dir = self.dir.path().join("ar").join(name);
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return std::collections::BTreeMap::default();
+        };
+        entries
+            .map(|e| {
+                let e = e.unwrap();
+                let digest = std::fs::read_to_string(e.path()).unwrap();
+                (
+                    e.file_name().into_string().unwrap(),
+                    digest.trim().to_owned(),
+                )
+            })
+            .collect()
     }
 
     /// `gcloud auth print-access-token` prints `token` (nothing when empty).
