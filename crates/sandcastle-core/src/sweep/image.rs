@@ -1,15 +1,13 @@
-//! The removal of an unreferenced image: its tags untagged, its build
-//! entries and its sweep record removed.
+//! The removal of an unreferenced image: its tags untagged, the image
+//! deleted once no tag is left on it, its build entries and its sweep
+//! record removed.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{providers::Images, store::Store};
+use crate::{faults::fault, providers::Images, store::Store};
 
 use super::{
-    Entries, entries_of,
+    Entries, Sweeper, entries_of,
     holds::{Of, finish, judge, mark, remove_keys},
     read,
 };
@@ -36,13 +34,12 @@ impl ImageSweep<'_> {
         key: &str,
         of: &Of<'_>,
         entries: &mut Option<Entries>,
-        now: Duration,
-        grace: Duration,
+        s: &Sweeper<'_>,
         done: &mut Vec<String>,
     ) -> anyhow::Result<()> {
         let store = self.store;
         let refs = of.refs(|l| &l.images);
-        let Some((generation, mut record)) = judge(store, key, refs, now, grace)? else {
+        let Some((generation, mut record)) = judge(store, key, refs, s.now, s.grace)? else {
             return Ok(());
         };
         let id = record.artifact.clone();
@@ -75,6 +72,11 @@ impl ImageSweep<'_> {
             if let Err(e) = self.images.untag(&tag).await {
                 anyhow::bail!("image {id}: untagging {tag}: {e:#}; a later pass tries again");
             }
+        }
+        // Still marked: a crash from here leaves the delete to a later pass.
+        fault!(s.faults, "after-untag");
+        if let Err(e) = self.images.delete(&id).await {
+            anyhow::bail!("image {id}: deleting it: {e:#}; a later pass tries again");
         }
         let removal = record.removing.as_ref().expect("marked");
         let line = |entry: &str| format!("{} {entry} (image {id})", of.verb());

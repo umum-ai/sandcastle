@@ -49,7 +49,10 @@ marks the record removing, conditional on the generation it checked references
 against; the mark records what it saw (those tags, the entries and the bundle
 at the generations it read), and it and every pass that takes it up remove
 only that: the tags by tag (never by ID or with force), each only while docker
-shows it on that ID and the mark still lists it, and the keys at the recorded
+shows it on that ID and the mark still lists it, then the image itself by
+ID, never forced (`Images::delete`: the local store deleted it with its last
+tag; Artifact Registry keeps a version until it is deleted, and keeps one
+another tag still carries), and the keys at the recorded
 generations (every Store deletes conditional on a generation, and a key's
 generations go on past a delete, so a generation read before never matches
 again). A hold taken first makes the removal lose and the artifact stays. A
@@ -63,7 +66,9 @@ off the mark's, its writes get generations the mark does not name, so it
 outlives that removal; the removal then ends by dropping the mark and keeping
 the record with the new holds, instead of deleting it. An image that still
 carries another tag stays and is no longer a candidate; one the tool refuses
-to untag stays marked, and a later pass takes the removal up. A mark is named
+to untag or delete stays marked, and a later pass takes the removal up: a
+crash after the last untag (the fault point `after-untag`) leaves the
+record marked, and the next pass finds no tag left and deletes the image. A mark is named
 by the record generation it was written at, and a pass untags and ends only
 the removal it marked or took up, never a later one of the same record.
 
@@ -150,8 +155,10 @@ the incarnation, never in its journal (a destroy clears the journal's
 bundles): a record is deleted only after what it names is gone. A pass lists
 the incarnations in the Store before it reads the journals, so one created
 meanwhile is never taken for destroyed. A claim's entry is first rewritten to
-name what its attempt made (its tag, or its asset's digest), so every pass
-that takes it up removes the same thing. Each thing has one owner, decided by
+name what its attempt made (its tag with its image's ID, or its asset's
+digest), so every pass that takes it up removes the same thing: the tag, then
+the image by that ID (as above, `after-untag` between them), then the
+entry. Each thing has one owner, decided by
 that rewrite: a tag an image record issued is that record's to remove and
 name, as is one already gone; any other tag the claim names, and the pass that
 wins the claim's delete names it in the claim's line. An asset's digest goes
@@ -165,6 +172,25 @@ takeover or by the removal. A seq that does not end `destroyed` (a destroy
 that names remnants, a failed staging) removes nothing; its bundles are needed
 again. Events and logs stay. Each removal is one line naming what was removed
 and the incarnation (name and seq), on the same channel as the sweeper's.
+
+## Passes that only judge, and the remover
+
+Where the reconciler's identity may not remove (gcp: only the deployer's
+deletes images), a pass is given a remover and removes nothing, bundles
+included: it judges every record as a removing pass does (recording when it
+was first found unreferenced) and says whether a removal is owed: anything
+left of a destroyed incarnation, or a record of a live one that is due or
+marked. Owed, it launches the remover, an execution that runs one removing
+pass, unless one runs. The Store record `remover` names the launcher and
+the launch key of the last one; the `Executor` finds its execution by the
+key. Its execution alive, or none found while its launcher lives, launches
+none; else the record is replaced, conditional on the generation read (a
+pass that loses launches none), and the remover launched, the pass's line
+`removal is owed: launched the remover as execution <id>`. A launch that
+fails leaves the record to the next pass, its launcher being dead by then.
+Two removers at once still remove each thing once (the marks and the
+conditional deletes); the record only saves executions. Locally no pass has
+a remover: every pass removes.
 
 On the stand: [demo/validate.md](../demo/validate.md#removal-with-the-staging),
 [the sweeper](../demo/validate.md#the-sweeper).

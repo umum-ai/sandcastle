@@ -290,6 +290,9 @@ pub struct Sweeper<'a> {
     /// `limits.expiry_interval`: how long a dead remover's *deleting* stays
     /// its own.
     pub interval: Duration,
+    /// This pass removes what is due; else it only judges and says whether
+    /// a removal is owed (where its identity may not remove: gcp).
+    pub removes: bool,
 }
 
 /// One sweep, incarnation by incarnation.
@@ -297,13 +300,14 @@ pub struct Sweeper<'a> {
 /// Every bundle, image and asset due is removed, one line each (and one per image's `builds/` entry),
 /// naming what and its last holder; of a destroyed incarnation, everything,
 /// each line naming the incarnation. What fails is reported on stderr and
-/// left to a later pass.
+/// left to a later pass. A pass that does not remove ([`Sweeper::removes`])
+/// only judges: whether a removal is owed, which it returns.
 ///
 /// # Errors
 ///
 /// When the Store fails to list the incarnations or the journals, or a
 /// record does not parse.
-pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<(), StoreError> {
+pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<bool, StoreError> {
     // Listed before the journals are read: an incarnation created after
     // the listing is not in it, and one created before is live in its
     // journal, so only an incarnation that ended is taken as destroyed.
@@ -314,16 +318,24 @@ pub async fn sweep(s: &Sweeper<'_>, done: &mut Vec<String>) -> Result<(), StoreE
         images: s.images,
         listed: None,
     };
+    let mut owed = false;
     for inc in incarnations {
         let of = Of {
             inc: &inc,
             live: live.get(&inc),
         };
+        if !s.removes {
+            match holds::owed(s.store, &of, s.now, s.grace) {
+                Ok(o) => owed |= o,
+                Err(e) => eprintln!("judging {inc}: {e}"),
+            }
+            continue;
+        }
         if let Err(e) = s.incarnation(&of, &mut images, done).await {
             eprintln!("sweeping {inc}: {e:#}");
         }
     }
-    Ok(())
+    Ok(owed)
 }
 
 /// Every incarnation the Store holds something of: sweep records, build

@@ -55,7 +55,8 @@ archive's published SHA-256) or `iac_reused` (`binary`, `version`,
 start of an execution logs `execution_started` (`start`, `by`); one that
 died ends with `dead_holder` (`start`, `holder`), or with `lost_start`
 (`start`) when its launcher died with it before anyone recorded it
-([architecture](architecture.md#the-reconciler)). Around
+([architecture](architecture.md#the-reconciler)). The destroy of an expired
+staging opens with `expired` (`by`: the pass and its process). Around
 the state's lock ([bundles](bundles.md#the-state-lock)) it logs
 `lock_released` (`lock`, `generation`, `holder`: a dead execution's record, or
 the one an approver unlocked, deleted), `needs_attention` (the `attention`

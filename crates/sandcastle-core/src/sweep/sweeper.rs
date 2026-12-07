@@ -39,7 +39,7 @@ impl Sweeper<'_> {
         }
         let mut entries = None;
         for key in store.list(&records(inc, "images"))? {
-            let image = images.image(&key, of, &mut entries, self.now, self.grace, done);
+            let image = images.image(&key, of, &mut entries, self, done);
             if let Err(e) = image.await {
                 eprintln!("sweeping {key}: {e:#}");
             }
@@ -140,13 +140,14 @@ impl Sweeper<'_> {
                 Entry::Claimed {
                     attempt, output, ..
                 } => {
-                    let Some(gone) = self.made(of.inc, &attempt, output).await? else {
+                    let Some((gone, image)) = self.made(of.inc, &attempt, output).await? else {
                         return Ok(());
                     };
                     let removing = Entry::Removing {
                         attempt,
                         output,
                         gone,
+                        image,
                     };
                     builds::write(self.store, key, &removing, generation)?;
                     continue;
@@ -155,6 +156,7 @@ impl Sweeper<'_> {
                     attempt,
                     output,
                     gone,
+                    image,
                 } => {
                     let claim = format!("{key} (claim of attempt {attempt}");
                     match (output, gone) {
@@ -165,6 +167,10 @@ impl Sweeper<'_> {
                         // delete names it, whichever untagged it
                         (Output::Image, Some(tag)) => {
                             self.images.untag(&tag).await?;
+                            fault!(self.faults, "after-untag");
+                            if let Some(image) = &image {
+                                self.images.delete(image).await?;
+                            }
                             format!("{claim}; untagged {tag})")
                         }
                         (Output::Assets, Some(digest)) => {
@@ -218,7 +224,7 @@ impl Sweeper<'_> {
     /// image's tag, unless an image record issued it (that record removes
     /// and names it) or it is gone (a record removed it); an asset bundle's
     /// digest (pushed tagged with the attempt); `Some(None)` when nothing;
-    /// `None` while it still runs. Decided once, as the claim is rewritten,
+    /// `None` while it still runs. With an image's tag, the image's ID. Decided once, as the claim is rewritten,
     /// so that each tag has one owner: no record gains a tag once its
     /// incarnation is destroyed, and a record goes only after its untag.
     async fn made(
@@ -226,24 +232,25 @@ impl Sweeper<'_> {
         inc: &str,
         attempt: &str,
         output: Output,
-    ) -> anyhow::Result<Option<Option<String>>> {
+    ) -> anyhow::Result<Option<(Option<String>, Option<String>)>> {
         Ok(Some(match output {
             Output::Image => match self.builder.find(attempt).await? {
                 Attempt::Running => return Ok(None),
-                Attempt::Finished { .. } => {
+                Attempt::Finished { digest, .. } => {
                     let tag = self.builder.tag(attempt);
                     let issued = self.issued(inc, &tag)?;
                     let there = || async {
                         let images = self.images.list().await?;
                         anyhow::Ok(images.iter().any(|i| i.tags.contains(&tag)))
                     };
-                    (!issued && there().await?).then_some(tag)
+                    let ours = !issued && there().await?;
+                    (ours.then_some(tag), ours.then_some(digest))
                 }
-                Attempt::Absent => None,
+                Attempt::Absent => (None, None),
             },
             Output::Assets => {
                 let found = answered(self.clock, self.registry.find(inc, attempt)).await;
-                found.ok_or_else(no_answer)??
+                (found.ok_or_else(no_answer)??, None)
             }
         }))
     }

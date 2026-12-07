@@ -21,7 +21,8 @@
 //! asset bundle, `sweep-after-mark`, `sweep-after-entries` (its `builds/`
 //! entries deleted), `sweep-after-deleting` (the record set *deleting*),
 //! `sweep-after-registry-delete` and `sweep-after-record-delete` (its line
-//! not written yet); in the removal of a destroyed incarnation,
+//! not written yet); `after-untag` (an image's last tag, or a claim's,
+//! removed, the image not deleted); in the removal of a destroyed incarnation,
 //! `remove-after-claim` (a claim's attempt tag or pushed artifact removed,
 //! its entry not deleted) and `remove-after-blob` (a recorded blob deleted
 //! from its repository, the blob record not deleted). A `mid-` point stops the run once

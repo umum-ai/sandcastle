@@ -12,7 +12,7 @@ use crate::{
     store::{Store, StoreError},
 };
 
-use super::{REGISTRY_ANSWER, Record, Removal, put, read};
+use super::{REGISTRY_ANSWER, Record, Removal, put, read, records};
 
 /// What a [`hold`] came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +225,34 @@ pub(super) fn judge(
         Some(since) if now.saturating_sub(since) > grace => Ok(Some((generation, record))),
         Some(_) => Ok(None),
     }
+}
+
+/// Whether something of the incarnation is to be removed now: whatever is
+/// left of a destroyed one; of a live one, a record due or marked
+/// ([`judge`], which records `since` as a removing pass does, so every
+/// record is judged).
+pub(super) fn owed(
+    store: &dyn Store,
+    of: &Of<'_>,
+    now: Duration,
+    grace: Duration,
+) -> Result<bool, StoreError> {
+    // listed only because a sweep record, a build entry or a bundle is left
+    if of.live.is_none() {
+        return Ok(true);
+    }
+    let kinds = [
+        ("bundles", of.refs(|l| &l.bundles)),
+        ("images", of.refs(|l| &l.images)),
+        ("assets", of.refs(|l| &l.assets)),
+    ];
+    let mut owed = false;
+    for (kind, refs) in kinds {
+        for key in store.list(&records(of.inc, kind))? {
+            owed |= judge(store, &key, refs, now, grace)?.is_some();
+        }
+    }
+    Ok(owed)
 }
 
 /// Marks `record` removing `tags` and what `keys` read, conditional on the

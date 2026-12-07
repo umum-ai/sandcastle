@@ -4,8 +4,10 @@ use std::pin::pin;
 
 use crate::{
     config::Limits,
-    control, reclaim,
-    staging::{JOURNALS, Live, Op, Status},
+    control,
+    events::{self, Event, What},
+    reclaim,
+    staging::{JOURNALS, Live, Op, Status, rfc3339},
     sweep,
 };
 
@@ -88,8 +90,10 @@ impl Ops {
     /// next start of that seq, or `failed` after the last), a lease left on
     /// a terminal staging is cleared and the reservations nothing holds are
     /// returned; one automatic `down` is queued per create past its
-    /// `expires_at` or whose basis closed ([`Ops::close_down`]); last, the sweeper removes what has been unreferenced for
-    /// more than twice `limits.ttl` ([`sweep`]). A part that fails is reported on stderr and the pass
+    /// `expires_at` (its destroy's log opens with `expired`, naming `by` and
+    /// this process) or whose basis closed ([`Ops::close_down`]); last, the sweeper removes what has been unreferenced for
+    /// more than twice `limits.ttl` ([`sweep`]; with [`Ops::with_remover`] it only
+    /// judges, and the remover is launched when a removal is owed). A part that fails is reported on stderr and the pass
     /// goes on. The starts it launches name `by` (`serve`, `sandcastle
     /// reconcile`) as their launcher; it returns one line per thing it did,
     /// none when it found nothing to do. Each part adds its lines to the
@@ -141,9 +145,19 @@ impl Ops {
             now: self.clock.now(),
             grace: limits.ttl * 2,
             interval: limits.expiry_interval,
+            removes: self.remover.is_none(),
         };
-        if let Err(e) = sweep::sweep(&sweeper, &mut swept).await {
-            eprintln!("sweep: {e}");
+        match sweep::sweep(&sweeper, &mut swept).await {
+            Ok(true) => {
+                if let Some(remover) = &self.remover {
+                    match self.launch_remover(&**remover).await {
+                        Ok(line) => swept.extend(line),
+                        Err(e) => eprintln!("the remover: {e:#}"),
+                    }
+                }
+            }
+            Ok(false) => {}
+            Err(e) => eprintln!("sweep: {e}"),
         }
         let said = std::sync::atomic::AtomicUsize::new(0);
         let say = |line: &str| {
@@ -204,6 +218,14 @@ impl Ops {
                 journal.next(Op::Down, config);
                 if put(&*self.store, &name, &journal, generation)? {
                     let seq = journal.result.seq;
+                    let what = What::Expired {
+                        by: format!("{by} {}", self.me),
+                    };
+                    let at = rfc3339(now);
+                    if let Err(e) = events::append(&*self.store, &name, seq, &[Event { at, what }])
+                    {
+                        eprintln!("{name} seq {seq}: logging its expiry: {e}");
+                    }
                     done.push(format!("{name}: expired; queued its destroy as seq {seq}"));
                     let launched = self.ensure(&name, by).await?;
                     done.extend(launched.map(|l| format!("{name} {l}")));

@@ -13,7 +13,7 @@ use crate::{
     faults::Faults,
     providers::{
         Builder, Documents, Executor, GitHub, HookDeliveries, Images, IssueComments, NoDocuments,
-        Registry, StateBackend,
+        Registry, Remover, StateBackend,
     },
     store::Store,
 };
@@ -24,6 +24,7 @@ pub(crate) use commands::request_id;
 pub use converge::{Converge, superseded};
 pub use errors::OpError;
 pub(crate) use journal::{read, release};
+pub use remover::REMOVER;
 
 mod admission;
 mod admit;
@@ -42,6 +43,7 @@ mod reads;
 mod reconcile;
 mod redeliver;
 mod refs;
+mod remover;
 mod run;
 mod slots;
 
@@ -111,6 +113,9 @@ pub struct Ops {
     /// redeliver what failed ([`Ops::with_hooks`]); none: nothing is
     /// redelivered.
     pub hooks: Option<Arc<dyn HookDeliveries>>,
+    /// Launches the removal a pass finds owed ([`Ops::with_remover`]);
+    /// none: the pass removes it itself.
+    pub remover: Option<Arc<dyn Remover>>,
 }
 
 /// The variable of `serve`'s environment that names the approvers: GitHub
@@ -178,6 +183,7 @@ impl Ops {
             launching: Launching::default(),
             comments: None,
             hooks: None,
+            remover: None,
         }
     }
 
@@ -205,6 +211,16 @@ impl Ops {
     pub fn with_hooks(self, hooks: Arc<dyn HookDeliveries>) -> Self {
         Self {
             hooks: Some(hooks),
+            ..self
+        }
+    }
+
+    /// The same, each reconciler pass only judging what is to be removed
+    /// and launching `remover` when a removal is owed.
+    #[must_use]
+    pub fn with_remover(self, remover: Arc<dyn Remover>) -> Self {
+        Self {
+            remover: Some(remover),
             ..self
         }
     }

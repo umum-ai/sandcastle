@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 mod destroyed;
 mod races;
+mod remover;
 mod tags;
 
 const GRACE: u64 = 2 * TTL;

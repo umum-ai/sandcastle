@@ -129,7 +129,8 @@ delivery log, as the App, back three days and asks once for each delivery
 that failed and was never delivered; a log it cannot read is reported on
 stderr the same way. The rest of the pass runs on the current config (the default limits
 while none is approved): it resumes receipts, restarts a seq waiting for approval on
-content now trusted, queues expiry and the `down` of a staging whose basis
+content now trusted, queues expiry (the destroy's events open with `expired`, its `by` naming
+the pass and its process: `sandcastle reconcile <process id>`) and the `down` of a staging whose basis
 closed ([github](github.md#when-the-basis-closes); neither for a staging in
 `needs_attention`, which keeps its slot and waits for an approver) and starts a new execution for a staging
 whose desired seq is not reached and whose lease holder is dead (the

@@ -52,6 +52,9 @@ pub enum What {
     /// The seq was superseded by the newer seq `by` (latest wins): its run
     /// ends here, or never started.
     Superseded { by: u64 },
+    /// The seq is the destroy of an expired staging; `by` is the pass that
+    /// queued it and its process (`sandcastle reconcile <process id>`).
+    Expired { by: String },
     /// An execution was launched for this seq, or a live one moved on to it:
     /// its start number among the seq's starts (the third that dies ends the
     /// seq `failed`); `by` launched it (see [`Lease::by`]).

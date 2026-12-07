@@ -56,10 +56,14 @@ pub enum Entry {
     /// pass that wins the entry's delete; none when an image record issued
     /// it, or it is gone), the digest of its asset bundle (removed, and
     /// named, through its sweep record), none when it made nothing.
+    /// `image`: the ID of the image whose tag `gone` is, deleted after its
+    /// untag ([`crate::providers::Images::delete`]).
     Removing {
         attempt: String,
         output: Output,
         gone: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<String>,
     },
 }
 

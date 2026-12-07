@@ -38,8 +38,8 @@ number of no PR `unresolved_ref`. `status` prints the ref as
 - `logs` prints the events as REST answers them: the steps (`iac` among
   them, where the IaC binary is resolved), the IaC binary's
   `iac_downloaded` or `iac_reused`, and each start's `execution_started`,
-  followed by `dead_holder` or `lost_start` for one that died
-  ([rest](rest.md#calls)).
+  followed by `dead_holder` or `lost_start` for one that died, and an
+  expired staging's destroy its `expired` ([rest](rest.md#calls)).
 
 ## Output and exit codes
 
