@@ -139,9 +139,7 @@ crane_() {
     printf '{"auths":{%s:{"auth":"%s"}}}' "$(j "${repo%%/*}")" "$(printf 'oauth2accesstoken:%s' "$GOOGLE_OAUTH_ACCESS_TOKEN" | base64 -w0)" \
       >"$GCP_DIR/docker/config.json" && DOCKER_CONFIG="$GCP_DIR/docker" crane "$@"
 }
-# stub: the build's id and duration (Cloud Build's history by the tag, or the
-# record kept beside the image on the host) are built next in this epic.
-built=reused build_id=unknown build_duration=unknown
+built=reused
 if ! d="$(digest)" || [[ -z "$d" ]]; then
   if [[ -s "$kept/index.json" ]]; then
     say "pushing $repo/sandcastle:$tag from $kept"
@@ -156,11 +154,12 @@ if ! d="$(digest)" || [[ -z "$d" ]]; then
   d="$(digest)" && [[ -n "$d" ]] || die "no digest of $repo/sandcastle:$tag"
 fi
 image="$repo/sandcastle@$d"
-say "the image $image was $built; its Cloud Build build $build_id took $build_duration"
 if [[ ! -s "$kept/index.json" ]]; then
   rm -rf "$kept.partial" && mkdir -p "$GCP_IMAGES" && crane_ pull --format=oci "$image" "$kept.partial" >&2 &&
     mv -T "$kept.partial" "$kept" || die "could not keep $image under $kept"
 fi
+read -r build_id build_duration < <(gcp_image_build "$repo/sandcastle:$tag" "$kept") || die "could not read the build of $image"
+say "the image $image was $built; its Cloud Build build $build_id took $build_duration"
 # The images of other inputs go after two weeks unused, but the last of
 # each key (GCP_IMAGES/last/<project>/<key>, which outlives the teardown).
 mkdir -p "$GCP_IMAGES/last/$GCP_PROJECT" && echo "$tag" >"$GCP_IMAGES/last/$GCP_PROJECT/$EPIC_ID" && touch "$kept" &&
@@ -231,6 +230,10 @@ tf plan -input=false -no-color -detailed-exitcode -var-file="$GCP_DIR/stand.tfva
 ((code == 0)) || { ((code == 2)) && apply -var="image=$image"; } || die "the bootstrap's second step did not settle"
 echo "$image" >"$GCP_DIR/image"
 gcp_retry 30 curl -fsS -o /dev/null --max-time 10 "$serve_url/v1/health" || die "serve at $serve_url did not answer"
+# serve runs no reconciler of its own on gcp: one pass of the reconcile job
+# finds the seeded config now, rather than the first tick.
+gcp_retry 3 gcloud run jobs execute "$reconcile_job" "${P[@]}" --region="$GCP_REGION" --wait >&2 ||
+  die "the reconcile job $reconcile_job did not run"
 
 # 7. The seeded config approved by the approver, then demo-agent's token.
 exchange_at() { # github-token

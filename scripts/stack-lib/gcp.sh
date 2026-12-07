@@ -105,6 +105,27 @@ gcp_tag() { # dir
   } | sha256sum | sed 's/^\(.\{16\}\).*/src-\1/')
 }
 
+# The Cloud Build build that made the image <image:tag> (stdout, `<id>
+# <duration>`, the duration in seconds such as 431s): Cloud Build's history
+# by the image's tag, which outlives the teardown of its repository, then
+# recorded as <kept>/build beside the image kept on the host; else that
+# record (an image another key built, pushed from the host); else `unknown
+# unknown`. Nonzero when the history cannot be read.
+gcp_image_build() { # image:tag kept-dir
+  local found id start finish
+  found="$(gcloud builds list --project="$GCP_PROJECT" --filter="status=SUCCESS AND images:\"$1\"" \
+    --sort-by=~createTime --limit=1 --format='value(id,startTime,finishTime)')" || return 1
+  IFS=$'\t' read -r id start finish <<<"$found"
+  if [[ -n "$id" && -n "$start" && -n "$finish" ]]; then
+    start="$(date -u -d "$start" +%s)" && finish="$(date -u -d "$finish" +%s)" || return 1
+    echo "$id $((finish - start))s" | tee "$2/build"
+  elif [[ -s "$2/build" ]]; then
+    cat "$2/build"
+  else
+    echo unknown unknown
+  fi
+}
+
 # How Cloud Run starts the stand's containers, both of the sandcastle image
 # (it sets no USER: its process is root, the owner of the mounted files).
 # Each secret file <file> (the names of sandcastle-local's secrets.rs, and

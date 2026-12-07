@@ -35,7 +35,25 @@ the local stand runs. Run alone, `gcp-up.sh` measures it first. The spend
 is Google's billing data where the `gcloud` account can read it, plus an
 estimate at Google's published prices of what that data does not cover
 yet; otherwise all of it is that estimate; the output names the estimated
-part (`scripts/stack-lib/gcp-spend.sh`). The stand's TTL (its config's
+part (`scripts/stack-lib/gcp-spend.sh`). The billing data is the Cloud
+Billing export to BigQuery: the table `SANDCASTLE_GCP_BILLING_TABLE`
+(`<project>.<dataset>.<table>`) when set, else the first standard usage
+cost export (`gcp_billing_export_v1_*`) in a dataset of the project, read
+with `bq`: the project's cost with its credits, and the end of the last
+hour it covers of Cloud Run and of Cloud Build. The estimate counts what
+ran after that end (since milestone 46's first stand, 2026-12-07, without
+billing data), so that each charge is counted once: Cloud Run's billable
+instance time from Cloud Monitoring
+(`run.googleapis.com/container/billable_instance_time`, every service and
+job; its last three minutes not yet visible) at $0.000029 an
+instance-second (1 vCPU and 2 GiB, the largest size the stand ran), and
+each build of Cloud Build's history (global and the region) by its minutes,
+rounded up, at its machine's build-minute price ($0.006 the default,
+$0.016 `E2_HIGHCPU_8`, $0.064 `E2_HIGHCPU_32`); free tiers are not
+deducted and the estimate is rounded up to the cent: it errs high. Storage,
+Artifact Registry, Secret Manager, Scheduler and logging, cents at most,
+are not estimated. A failed read of Monitoring or of the build history is a
+spend that cannot be measured. The stand's TTL (its config's
 `limits.ttl`) is 45 minutes unless `SANDCASTLE_TTL` is set, so that one
 start serves a whole walk, its expiry included; the `stack-up` entry of
 `t3.json` sets none. Each size is `SANDCASTLE_GCP_<SIZE>`, unset for its
@@ -62,7 +80,10 @@ starting at once each build their own) and builds the image on Cloud Build for `
 its digest from the host when it is kept there, below); deploys the fake
 GitHub on Cloud Run (`<prefix>-github`, its own account and secrets,
 outside the module's state); applies the second step with the image by
-digest; waits for `/v1/health` over HTTPS; approves the seeded config as
+digest; waits for `/v1/health` over HTTPS; runs the reconcile job once
+and waits for it (`gcloud run jobs execute … --wait`: `serve` runs no
+reconciler on `gcp`, and that pass finds the seeded config rather than the
+first tick); approves the seeded config as
 the approver; grants the host's `gcloud` account Token Creator on the
 converge identity (the stand's grant, outside the module) and waits until
 it can act as it; and prints `gcp.env`. Everything it makes carries the
@@ -140,7 +161,10 @@ by hand) and
 `_IMAGE_BUILD` (`built` by this start, or `reused`: found in the repository
 or pushed from the host), `_IMAGE_BUILD_ID` and `_IMAGE_BUILD_DURATION`
 (the Cloud Build build that made it, its duration in seconds such as
-`431s`; `unknown` when no record of it is left); and the deployed sizes
+`431s`, Cloud Build's own start to finish: from its history by the image's
+tag, which outlives a teardown, and then recorded as `build` in the image's
+layout kept on the host, which says it when the history does not, as for an
+image another key built; `unknown` when no record of it is left); and the deployed sizes
 `SANDCASTLE_GCP_<SIZE>` of each name above. Its stderr says the spend
 first, then the image's build and the sizes.
 

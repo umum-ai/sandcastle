@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::gcp::A;
 use super::gcp_shims::Shims;
-use super::gcp_stand::{APIS, output, read};
+use super::gcp_stand::{APIS, gcp_up, output, read};
 
 /// The `KEY=value` lines of `out`, unquoted by bash.
 fn env(shims: &Shims, out: &str) -> BTreeMap<String, String> {
@@ -344,4 +344,70 @@ fn one_measure_of_the_spend_decides_for_both_stands() {
         r#"gcp_stack_up "$ROOT/scripts/gcp-up.sh" env -u SANDCASTLE_GCP_TEST_PROJECT "$ROOT/scripts/stack-up.sh""#
     ));
     assert_eq!(stack_up.matches("gcp-up.sh").count(), 1, "{stack_up}");
+}
+
+/// The image's build on an up, down, up: the first start builds it and says
+/// how long Cloud Build took; after the teardown the next start pushes it
+/// from the host, says it was reused and names that build, from Cloud
+/// Build's history and, without it, from the record kept beside the image.
+#[test]
+fn the_images_build_is_said_and_its_reuse_after_a_teardown() {
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    let built = |expected: &str| {
+        let (code, out, err) = shims.run(
+            A,
+            Some("fixmate-r0"),
+            "env -u SANDCASTLE_TTL scripts/gcp-up.sh",
+        );
+        assert_eq!(code, 0, "{err}");
+        let printed = env(&shims, &out);
+        let said = format!(
+            "was {expected}; its Cloud Build build build-1 took 431s",
+        );
+        assert!(err.contains(&said), "{err}");
+        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD"], expected);
+        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_ID"], "build-1");
+        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_DURATION"], "431s");
+    };
+    let down = || {
+        let repository = "projects/fixmate-r0/locations/europe-west1/repositories/sc-e4edd498-instance";
+        shims.answer("repositories", &format!("{repository}\t{A}\n"));
+        shims.live();
+        let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
+        assert_eq!(code, 0, "{err}");
+        assert!(shims.images("sc-e4edd498-instance").is_empty());
+    };
+    built("built");
+    down();
+    built("reused");
+    // Cloud Build's history gone, the record beside the kept image says it
+    down();
+    std::fs::remove_file(shims.dir.path().join("history")).unwrap();
+    built("reused");
+    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
+}
+
+/// serve runs no reconciler on gcp: gcp-up runs the reconcile job once
+/// after deploying and waits for it, before it asks for the seeded config.
+#[test]
+fn gcp_up_runs_the_reconcile_job_once_after_deploying() {
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    let gcloud = shims.log("gcloud");
+    let run = "run jobs execute sc-e4edd498-reconcile --project=fixmate-r0 --region=europe-west1 --wait";
+    assert_eq!(gcloud.matches("run jobs execute").count(), 1, "{gcloud}");
+    assert!(gcloud.contains(run), "{gcloud}");
+    // after serve and the job are deployed (the fake GitHub before them)
+    assert!(
+        gcloud.find("run services replace").unwrap() < gcloud.find(run).unwrap(),
+        "{gcloud}"
+    );
+    assert!(!shims.dir.path().join("config-before-a-pass").exists());
+    assert!(
+        err.contains("sc-e4edd498-tick runs sc-e4edd498-reconcile every 5 minutes"),
+        "{err}"
+    );
 }

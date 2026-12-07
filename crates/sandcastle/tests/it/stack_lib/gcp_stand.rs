@@ -50,6 +50,7 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
     assert_eq!(
         curl,
         [
+            "https://monitoring.googleapis.com/v3/projects/fixmate-r0/timeSeries".to_owned(),
             format!("{GITHUB_URL}/repos/demo/hello"),
             format!("{serve}/v1/health"),
             format!("{serve}/oauth/token"),

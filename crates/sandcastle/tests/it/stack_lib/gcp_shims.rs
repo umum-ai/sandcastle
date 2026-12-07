@@ -2,7 +2,8 @@
 //! calls and answering as the real tool's documented output formats do:
 //! `gcloud` (its `value(...)` listings, tab-separated), `tofu` (`output
 //! -raw`), `curl` (the bodies of the fake GitHub and serve, and the
-//! storage JSON API's soft-deleted buckets), `crane` (an
+//! storage JSON API's soft-deleted buckets, Cloud Monitoring's time
+//! series), `bq` (the billing export), `crane` (an
 //! OCI layout pulled, pushed back by its digest) and the `sandcastle`
 //! binary's `app-key`.
 
@@ -45,6 +46,14 @@ case "$*" in
   'iam service-accounts describe '* | 'secrets describe '*) exit 1 ;;
   'artifacts repositories delete '*) set -- $*; rm -rf "$D/ar/$4"; drop repositories 1 "$4" ;;
   'artifacts docker images describe '*) set -- $*; cat "$D/ar/${5#*/*/}" 2>/dev/null || exit 1 ;;
+  # the image's build by its tag, in the history that outlives a teardown
+  'builds list '*'images:'*)
+    for a; do [[ "$a" != --filter=* ]] || image="${a#*images:\"}"; done
+    awk -F'\t' -v i="${image%\"}" '$1 == i {l = $2 "\t" $3 "\t" $4} END {if (l != "") print l}' "$D/history" 2>/dev/null ;;
+  'builds list '*--region=*) answer builds-regional ;;
+  # serve runs no reconciler: only a pass of the reconcile job finds the seeded config
+  'run jobs execute '*) touch "$D/reconciled-$EPIC_ID" ;;
+  'builds list '*) answer builds ;;
   'builds submit '*)
     set -- $*
     # another key's gcp-up.sh, once, while this one's source waits for upload
@@ -55,7 +64,10 @@ case "$*" in
     cp "$3/.stand/control/demo/control/main/sandcastle.yaml" "$D/submitted-$EPIC_ID"
     # a digest of its own: a build of the same inputs again gives another
     for a; do [[ "$a" != --substitutions=* ]] || image="${a#*_IMAGE=}"; done; image="${image%%,*}"; ref="${image#*/*/}"
-    mkdir -p "$D/ar/${ref%%/*}" && echo "sha256:$(echo "$image $RANDOM$RANDOM" | sha256sum | cut -c1-64)" >"$D/ar/$ref" ;;
+    mkdir -p "$D/ar/${ref%%/*}" && echo "sha256:$(echo "$image $RANDOM$RANDOM" | sha256sum | cut -c1-64)" >"$D/ar/$ref"
+    # its record in Cloud Build's history: 431 s long
+    n=$(($(wc -l <"$D/history" 2>/dev/null || echo 0) + 1))
+    printf '%s\tbuild-%s\t2026-12-07T10:00:00.123Z\t2026-12-07T10:07:11.123Z\n' "$image" "$n" >>"$D/history" ;;
 esac
 exit 0
 "#;
@@ -80,6 +92,20 @@ case "$*" in
 esac
 "#;
 
+/// `bq ls` (the project's datasets, a dataset's tables) and `bq query`
+/// answer `answers/bq-datasets`, `answers/bq-tables-<dataset>` and
+/// `answers/bq-query` (`--format=csv`: a header, then the row), failing
+/// where there is none, as with no billing export or no right to read it.
+const BQ: &str = r#"
+echo "$*" >>"$D/bq.log"
+case "$1" in
+  ls) last="${*: -1}"; f=bq-datasets; [[ "$last" != *:* ]] || f="bq-tables-${last#*:}"
+      cat "$D/answers/$f" 2>/dev/null || exit 1 ;;
+  query) cat "$D/answers/bq-query" 2>/dev/null || exit 1 ;;
+  *) exit 2 ;;
+esac
+"#;
+
 /// The fake GitHub's and serve's answers by the URL's path; logs the URL,
 /// the arguments and what came on stdin (the body or a `-K -` config).
 const CURL: &str = r#"
@@ -89,8 +115,10 @@ printf '%q ' "$@" >>"$D/curl.argv" && echo >>"$D/curl.argv"
 case "${*: -1}" in
   https://storage.googleapis.com/storage/v1/b) cat "$D/answers/soft-deleted" 2>/dev/null || echo '{}' ;;
   */oauth/token) echo "{\"access_token\":\"sc-${body##*subject_token=}\",\"token_type\":\"Bearer\"}" ;;
-  */v1/config) echo '{"current":null,"pending":{"id":"0123456789abcdef","commit":"c0","link":"l","problems":[]}}' ;;
+  */v1/config) [[ -f "$D/reconciled-$EPIC_ID" ]] || { touch "$D/config-before-a-pass"; exit 22; }
+    echo '{"current":null,"pending":{"id":"0123456789abcdef","commit":"c0","link":"l","problems":[]}}' ;;
   */v1/config/*) echo '{"id":"0123456789abcdef","commit":"c0"}' ;;
+  https://monitoring.googleapis.com/*) [[ ! -f "$D/monitoring-fails" ]] || exit 22; cat "$D/answers/monitoring" 2>/dev/null || echo '{}' ;;
 esac
 "#;
 
@@ -209,6 +237,7 @@ impl Shims {
             ("tofu", TOFU),
             ("curl", CURL),
             ("crane", CRANE),
+            ("bq", BQ),
             ("sandcastle", SANDCASTLE),
         ] {
             let path = d.join("bin").join(name);
