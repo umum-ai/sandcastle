@@ -80,6 +80,7 @@ fn tar_of((files, links): &Export) -> Vec<u8> {
     for (path, target) in links {
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
         tar.append_link(&mut header, path, target)
             .expect("a tar in memory");
     }

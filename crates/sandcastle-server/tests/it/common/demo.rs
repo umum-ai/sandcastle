@@ -108,6 +108,7 @@ pub(super) fn demo_builder(
         images: Mutex::default(),
         publishes: Mutex::default(),
         published: Mutex::default(),
+        links: Mutex::default(),
     })
 }
 

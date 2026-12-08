@@ -74,6 +74,9 @@ pub struct FakeBuilder {
     pub publishes: Mutex<Option<Arc<FakeRegistry>>>,
     /// Each attempt that published, by attempt: its incarnation.
     pub published: Mutex<BTreeMap<String, String>>,
+    /// Symbolic links (path, target) an `assets` build exports beside its
+    /// files, as a stage can.
+    pub links: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeBuilder {
@@ -187,6 +190,9 @@ impl Builder for FakeBuilder {
             }
             let dest = request.exported();
             export(&request.context.join("public"), &dest, &request.args)?;
+            for (path, target) in self.links.lock().unwrap().iter() {
+                std::os::unix::fs::symlink(target, dest.join(path))?;
+            }
             let log = self.log(Self::output(&built));
             let publishes = self.publishes.lock().unwrap().clone();
             if let Some(registry) = publishes {

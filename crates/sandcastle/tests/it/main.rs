@@ -2,6 +2,7 @@
 //! here, so the dependencies are linked once, not once per file.
 
 mod app_credentials;
+mod asset_links;
 mod bootstrap_gcp;
 mod bootstrap_gcp_tick;
 mod cli;
