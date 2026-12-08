@@ -95,7 +95,9 @@ result block. The import command of a container outside the state holds
 none either, on both adapters: it is `sandcastle import --settings <path>
 --name <staging> --bundle <digest> '<address>' <id>`, which reads the
 bundle and each secret of its mapping when it runs (on the local adapter
-the instance's env file, on the host of the instance; `local/import.rs`),
+the instance's env file, on the host of the instance, a relative
+`cloud.local.env_file` read beside the settings file whatever directory
+the operator runs it in; `local/import.rs`),
 so a value changed since is the one imported with, and a secret it cannot
 read stops it, naming the secret, before any IaC command; the value
 reaches `tofu` through its environment alone, never as an argument. On the

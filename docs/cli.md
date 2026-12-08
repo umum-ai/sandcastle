@@ -180,7 +180,7 @@ file not at all), else OpenTofu's:
   as nothing else can be checked), each check `Config::from_yaml` makes
   (the stack's and every service's repository listed in `repos`, an asset
   build's target, each `env_secrets` variable (`TF_VAR_<name>`, the name a letter or
-  `_` then letters, digits and `_`, or a provider credential of the closed
+  `_` then letters, digits, `_` and `-`, or a provider credential of the closed
   list) and secret name, a variable also in `env`);
   whether the instance reaches a secret is no check of `validate`, which is
   offline;

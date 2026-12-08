@@ -167,7 +167,8 @@ pub struct LocalCloud {
     pub registry_container: Option<String>,
     /// The instance's env file of secrets (`NAME=value` lines, the
     /// instance's own, like its secret area): the secrets a config's
-    /// `env_secrets` may name. Unset: the instance reaches none.
+    /// `env_secrets` may name. A relative path is read from the directory
+    /// of the settings file. Unset: the instance reaches none.
     #[serde(default)]
     pub env_file: Option<String>,
 }

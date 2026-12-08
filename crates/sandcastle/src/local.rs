@@ -80,7 +80,15 @@ impl Local {
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         // refused, naming the file, before anything of the data directory is opened
         let named = || format!("the instance settings {}", path.display());
-        let settings = Settings::from_yaml(&text).with_context(named)?;
+        let mut settings = Settings::from_yaml(&text).with_context(named)?;
+        // a relative env file is the settings' neighbour, whatever directory a process runs in
+        let dir = std::path::absolute(path)?.parent().map(Path::to_path_buf);
+        if let (Some(local), Some(dir)) = (settings.cloud.local.as_mut(), dir) {
+            local.env_file = local
+                .env_file
+                .take()
+                .map(|f| dir.join(f).display().to_string());
+        }
         let data = PathBuf::from(&settings.local().with_context(named)?.data);
         let http = Arc::new(app_github(&settings, &data)?);
         Ok(Self {

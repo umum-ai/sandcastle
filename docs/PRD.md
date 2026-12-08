@@ -753,7 +753,7 @@ approvers stay in the service's environment (§11.1).
 say what a staging gets, so an approval covers them. The settings say what
 the instance can reach, never a value: on the local adapter `cloud.local`
 names its env file of secrets (`NAME=value` lines, the instance's own, like
-its secret area); on `gcp`, `cloud.gcp` lists the adopter's Secret Manager
+its secret area; a relative path is read beside the settings file); on `gcp`, `cloud.gcp` lists the adopter's Secret Manager
 secrets that `bootstrap/gcp` granted, from the module's variables (the
 deployer reads the env secrets, the builder the build secrets; never one of
 the instance's own secrets). A config naming a secret outside that reach,

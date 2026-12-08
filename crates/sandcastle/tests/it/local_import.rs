@@ -5,22 +5,26 @@
 //! fails naming the secret before any `IaC` command (PRD §10, §12).
 
 use std::{
+    os::unix::fs::PermissionsExt,
     path::Path,
     sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
-use sandcastle::local::import::Import;
+use sandcastle::local::{Local, import::Import};
 use sandcastle_core::{
     binaries::Binaries,
     process::{Cmd, Launcher, Output},
     staging::{ADDRESS, Status},
 };
 use sandcastle_iac::Tofu;
-use sandcastle_local::env_file::EnvFile;
+use sandcastle_local::{
+    env_file::EnvFile,
+    secrets::{GITHUB_APP_ID, app_key},
+};
 use serde_json::json;
 
-use crate::common::{CONFIG, FakeDocker, Harness, SETTINGS_PATH};
+use crate::common::{CONFIG, FakeDocker, Harness, SETTINGS, SETTINGS_PATH};
 
 const AT: &str = "docker_container.stray";
 
@@ -145,4 +149,30 @@ async fn the_local_import_reads_the_bundles_secrets_again() {
     let named = "the env secret api-key of TF_VAR_api-key cannot be read: the secret api-key cannot be looked up";
     assert!(failed.starts_with(named), "{failed}");
     assert_eq!(launcher.0.lock().unwrap().len(), 2);
+}
+
+/// The import an operator runs from any directory reads the env file the
+/// instance's executions read: a relative `cloud.local.env_file` lies beside
+/// the settings file, never in the operator's working directory (the test's
+/// own holds no `staging.env`).
+#[tokio::test]
+async fn the_import_reads_a_relative_env_file_beside_the_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join(GITHUB_APP_ID), "4242\n").unwrap();
+    let owner = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(data.join(GITHUB_APP_ID), owner).unwrap();
+    app_key(&data).unwrap();
+    let local = format!("data: {}, env_file: staging.env", data.display());
+    let text = SETTINGS
+        .replace("{instance}", "t")
+        .replace("data: /nonexistent", &local);
+    let settings = dir.path().join("settings.yaml");
+    std::fs::write(&settings, text).unwrap();
+    std::fs::write(dir.path().join("staging.env"), "demo-key=rotated\n").unwrap();
+    assert!(!Path::new("staging.env").exists());
+
+    let import = Local::load(&settings).unwrap().import(&settings).unwrap();
+    assert_eq!(import.secrets.read("demo-key").await.unwrap(), "rotated");
 }
