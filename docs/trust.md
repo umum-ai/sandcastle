@@ -312,7 +312,9 @@ problems, those `sandcastle validate` reports on it as a config: not UTF-8;
 does not parse (the schema's diagnostic: the file is still pending, under the
 id of its bytes); an `assets` build without a target; `repos` not listing the
 stack's or a service's repository; a module service's name not one path
-component; an `env_secrets` variable that is neither `TF_VAR_<name>` nor one
+component; an `env_secrets` variable that is neither `TF_VAR_<name>` (the name a
+letter or `_`, then letters, digits and `_`: the whole a name a shell
+assigns, which the local import command sets in its environment) nor one
 of the closed list of provider credentials, a secret name that is not 1 to
 255 of letters, digits, `_` and `-`, a variable also in `env`. When the bytes
 have none of these, the pending config's problems also hold its reach: for
@@ -362,10 +364,12 @@ check (one installation for the token's repositories) stays behind it; the id of
 `already_current` (`<id> is already the current config: nothing
 changed`); an id never pending, `unknown_config`. The record keeps
 every id once pending, so every process, a restarted one too, tells a stale
-id from an unknown one. The check and the promotion are one write of
+id from an unknown one. The check, its reach included, and the promotion are one write of
 `config/current`, conditional on the generation the approval read: a pass
-or another approval that writes in between makes the approval judge again
-and find its id stale, so an older approval never overwrites a newer one.
+or another approval that writes in between makes the approval judge again,
+reach and all, and find its id stale or its secret gone, so an older
+approval never overwrites a newer one and a pass that found a secret gone
+while an approval waited is never overruled by it.
 
 While nothing is approved, every staging operation is refused `no_config`;
 approvers, who need no `allow`, see the pending config (`GET /v1/config`,

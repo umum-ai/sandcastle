@@ -86,11 +86,16 @@ impl Tofu {
 
     /// The command that imports the container `id` at `<address>` into the
     /// staging's state as the apply of `request` would run, for a POSIX
-    /// shell: `init`, then `import`, each run by `env` with the apply's
-    /// environment, every word quoted. An env secret is no value of it:
-    /// its variable is set to what the secret's shell command
+    /// shell: in a subshell, each env secret's variable set and exported,
+    /// then `init`, then `import`, each run by `env` with the apply's
+    /// environment, every word quoted. An env secret is no value of it: its
+    /// variable is set to what the secret's shell command
     /// ([`sandcastle_core::providers::Secrets::shell`]) prints when the
-    /// command runs, so a value changed since is the one imported with.
+    /// command runs, so a value changed since is the one imported with, and
+    /// one it cannot read stops the command before any `IaC` run. The value
+    /// is never an argument of a process: the variable (a name a shell
+    /// assigns, [`sandcastle_core::config::reaches_iac`]) goes through the
+    /// environment alone.
     #[must_use]
     pub fn import_command(&self, request: &ApplyRequest, id: &str) -> String {
         let state = format!("-state={}", self.state_file(&request.inputs.name).display());
@@ -101,18 +106,15 @@ impl Tofu {
             .args([ADDRESS, id]);
         // shortcut: an adapter without a shell command leaves the variable
         // for the human to set; the local adapter has one
-        let read = request.secrets.iter().map(|(var, s)| {
-            let unset = || format!("\"{var}=${{{var}:?the value of the secret {}}}\"", s.secret);
-            s.shell
-                .as_ref()
-                .map_or_else(unset, |shell| format!("\"{var}=$({shell})\""))
+        let set = request.secrets.iter().map(|(var, s)| {
+            let set = s.shell.as_ref().map_or_else(
+                || format!(": \"${{{var}:?the value of the secret {}}}\"", s.secret),
+                |shell| format!("{var}=$({shell})"),
+            );
+            format!("{set} && export {var} && ")
         });
-        let read: Vec<String> = read.collect();
-        format!(
-            "{} && {}",
-            line_with(&init, &read),
-            line_with(&import, &read)
-        )
+        let set: String = set.collect();
+        format!("( {set}{} && {} )", line(&init), line(&import))
     }
 
     /// `init`, then `verb` (apply or destroy) with the state and the inputs;
@@ -152,20 +154,14 @@ impl Tofu {
 /// (with none, as it is), every word quoted.
 #[must_use]
 pub fn line(cmd: &Cmd) -> String {
-    line_with(cmd, &[])
-}
-
-/// [`line`] with `read`, words of the shell's own (each `"NAME=$(…)"`),
-/// among the operands of `env` after the command's environment.
-fn line_with(cmd: &Cmd, read: &[String]) -> String {
     // Operands of `env`, not shell assignments: a name the process
     // environment takes, such as `TF_VAR_external-port`, is no assignment to
     // a shell.
     let env = cmd.env.iter().map(|(k, v)| quote(&format!("{k}={v}")));
     let program = std::iter::once(cmd.program.display().to_string());
     let rest = program.chain(cmd.args.iter().cloned()).map(|w| quote(&w));
-    let prefix = (!cmd.env.is_empty() || !read.is_empty()).then(|| "env".to_owned());
-    let words = prefix.into_iter().chain(env).chain(read.iter().cloned());
+    let prefix = (!cmd.env.is_empty()).then(|| "env".to_owned());
+    let words = prefix.into_iter().chain(env);
     words.chain(rest).collect::<Vec<_>>().join(" ")
 }
 

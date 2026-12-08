@@ -21,7 +21,8 @@ pub trait Secrets: Send + Sync {
     async fn read(&self, name: &str) -> Result<String>;
 
     /// A POSIX shell command that prints the value of `name` on the
-    /// instance's host, which an import command runs in its place; `None`
+    /// instance's host and fails, naming it, when it cannot read it, which
+    /// an import command runs in its place; `None`
     /// where the import command reads it itself (`sandcastle import`).
     fn shell(&self, name: &str) -> Option<String> {
         let _ = name;

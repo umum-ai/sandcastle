@@ -179,8 +179,9 @@ file not at all), else OpenTofu's:
 - the config: that it parses (when it does not, that is the only problem,
   as nothing else can be checked), each check `Config::from_yaml` makes
   (the stack's and every service's repository listed in `repos`, an asset
-  build's target, each `env_secrets` variable (`TF_VAR_<name>` or a provider
-  credential of the closed list) and secret name, a variable also in `env`);
+  build's target, each `env_secrets` variable (`TF_VAR_<name>`, the name a letter or
+  `_` then letters, digits and `_`, or a provider credential of the closed
+  list) and secret name, a variable also in `env`);
   whether the instance reaches a secret is no check of `validate`, which is
   offline;
 - the trust rules, with the code a create runs at `trust`, on the stack's

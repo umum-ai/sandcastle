@@ -19,16 +19,25 @@ fn holding(h: &Harness, needle: &str) -> Vec<String> {
     keys.into_iter().filter(holds).collect()
 }
 
-/// What `$(…)`, the import command's read of the secret, prints when a
-/// shell runs it now.
-fn read_now(import: &str) -> String {
-    let start = import.find("\"TF_VAR_key=$(").expect("the secret's read") + 14;
-    let end = start + import[start..].find(")\"").unwrap();
+/// What a shell running `import` now gives the `IaC` binary as
+/// `TF_VAR_key`, a binary printing it in the shipped one's place: what it
+/// printed (once for `init`, once for `import`), whether the command
+/// succeeded, and its error output.
+fn import_now(h: &Harness, import: &str) -> (String, bool, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("prints-key");
+    std::fs::write(&binary, "#!/bin/sh\nprintf '%s\\n' \"$TF_VAR_key\"\n").unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let shipped = h.shipped().display().to_string();
+    assert!(import.contains(&shipped), "{import}");
+    let import = import.replace(&shipped, &binary.display().to_string());
     let out = std::process::Command::new("sh")
-        .args(["-c", &import[start..end]])
+        .args(["-c", &import])
         .output()
         .unwrap();
-    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+    (text(out.stdout), out.status.success(), text(out.stderr))
 }
 
 /// A staging created, updated into a container outside its state (an
@@ -36,7 +45,8 @@ fn read_now(import: &str) -> String {
 /// value reached each `IaC` run, and no record, event, `attention`,
 /// import command or result block holds it, while it exists and after its
 /// destroy; the bundle names the secret, and the import command, run after
-/// the value changed, reads the current one.
+/// the value changed, gives the `IaC` binary the current one, and run after
+/// the secret is gone fails naming it, running none.
 #[tokio::test]
 async fn env_secret_value_kept_nowhere() {
     let config = secrets::mapped(&text(CONFIG), "TF_VAR_key: demo-key");
@@ -59,7 +69,14 @@ async fn env_secret_value_kept_nowhere() {
         "{import}"
     );
     h.write_env_file(&format!("demo-key={VALUE}-changed\n"));
-    assert_eq!(read_now(&import), format!("{VALUE}-changed"));
+    let changed = format!("{VALUE}-changed\n");
+    let (out, ok, _) = import_now(&h, &import);
+    assert_eq!((out, ok), (changed.repeat(2), true));
+    // the entry gone: the import fails naming the secret, no `IaC` run
+    h.write_env_file("other=1\n");
+    let (out, ok, err) = import_now(&h, &import);
+    assert_eq!((out.as_str(), ok), ("", false));
+    assert!(err.contains("the secret demo-key is not in"), "{err}");
     h.write_env_file(&format!("demo-key={VALUE}\n"));
 
     let bundles = holding(&h, "\"env_secrets\":{\"TF_VAR_key\":\"demo-key\"}");

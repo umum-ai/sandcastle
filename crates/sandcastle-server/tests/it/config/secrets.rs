@@ -148,26 +148,58 @@ async fn unreachable_secret_is_a_config_problem() {
     assert_eq!(current(&h).id, id);
 }
 
+/// Criterion 6, at the promotion: an approval held after it judged the
+/// config's reach, while the secret leaves the env file and a pass records
+/// it for the same id, judges it again on the newer record once released:
+/// refused `config_problems`, the current config unchanged.
+#[tokio::test]
+async fn a_secret_gone_while_an_approval_waits_refuses_it() {
+    let h = Harness::new();
+    h.write_env_file("key=value\n");
+    let b = mapped(&text(CONFIG), "TF_VAR_key: key");
+    push_config(&h.github, &h.settings, &b);
+    pass(&h.ops).await;
+    let before = current(&h);
+    let (reached, release) = h.faults.hold("config-approval-after-read");
+    let approval = tokio::spawn({
+        let router = h.router.clone();
+        let id = config_id(b.as_bytes());
+        async move { approve(&router, &id).await }
+    });
+    reached.await.unwrap();
+    h.write_env_file("other=1\n");
+    pass(&h.new_ops()).await;
+    release.send(()).unwrap();
+    let refused = approval.await.unwrap().error(422, "config_problems");
+    assert!(refused.contains("the secret key is not in"), "{refused}");
+    assert_eq!(current(&h), before);
+}
+
 /// Criterion 7: a mapping whose variable may not reach the `IaC` run
-/// (`PATH`), or whose secret is no secret's name, is a problem of the
-/// pending config and refused; one of a `TF_VAR_*` and of
+/// (`PATH`, or a `TF_VAR_` key no shell assigns), or whose secret is no
+/// secret's name, is a problem of the pending config and refused; one of a
+/// `TF_VAR_*` and of
 /// `CLOUDFLARE_API_TOKEN` is accepted.
 #[tokio::test]
 async fn env_secrets_mapping_is_checked() {
     let h = Harness::new();
     h.write_env_file("tf=1\ncf=2\n");
-    let bad = mapped(&text(CONFIG), "PATH: tf, TF_VAR_key: \"not a name\"");
+    let bad = mapped(
+        &text(CONFIG),
+        "PATH: tf, \"TF_VAR_bad=name\": tf, TF_VAR_key: \"not a name\"",
+    );
     push_config(&h.github, &h.settings, &bad);
     pass(&h.ops).await;
     let found = problems(&h).await;
-    assert_eq!(found.len(), 2, "{found:?}");
-    assert!(
-        found[0].starts_with("env_secrets.PATH: the IaC run's environment holds only TF_VAR_*"),
-        "{found:?}"
-    );
+    assert_eq!(found.len(), 3, "{found:?}");
+    let only = "the IaC run's environment holds only TF_VAR_<name>";
+    for (at, var) in [(0, "PATH"), (1, "TF_VAR_bad=name")] {
+        let said = format!("env_secrets.{var}: {only}");
+        assert!(found[at].starts_with(&said), "{found:?}");
+    }
     assert!(found[0].contains("CLOUDFLARE_API_TOKEN"), "{found:?}");
     assert!(
-        found[1].starts_with("env_secrets.TF_VAR_key: \"not a name\" is not a secret's name"),
+        found[2].starts_with("env_secrets.TF_VAR_key: \"not a name\" is not a secret's name"),
         "{found:?}"
     );
     approve(&h.router, &config_id(bad.as_bytes()))

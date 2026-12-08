@@ -23,12 +23,20 @@ pub const PROVIDER_CREDENTIALS: &[&str] = &[
     "VAULT_TOKEN",
 ];
 
-/// Whether `var` may reach the `IaC` run (PRD §11.1): `TF_VAR_<name>`, or
-/// one of [`PROVIDER_CREDENTIALS`].
+/// Whether `var` may reach the `IaC` run (PRD §11.1): `TF_VAR_<name>`, the
+/// name a letter or `_` then letters, digits and `_`, or one of
+/// [`PROVIDER_CREDENTIALS`].
+///
+/// The whole of it is a name a POSIX shell
+/// assigns, so an import command sets it in its environment, never as an
+/// argument (and a variable of a hyphenated name takes no env secret).
 #[must_use]
 pub fn reaches_iac(var: &str) -> bool {
-    var.strip_prefix("TF_VAR_").is_some_and(|n| !n.is_empty())
-        || PROVIDER_CREDENTIALS.contains(&var)
+    let name = |n: &str| {
+        n.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    var.strip_prefix("TF_VAR_").is_some_and(name) || PROVIDER_CREDENTIALS.contains(&var)
 }
 
 /// Whether `name` is a secret's name: 1 to 255 of letters, digits, `_` and
@@ -49,7 +57,7 @@ pub(super) fn problems(config: &Config) -> Vec<String> {
     for (var, secret) in &config.env_secrets {
         if !reaches_iac(var) {
             problems.push(format!(
-                "env_secrets.{var}: the IaC run's environment holds only TF_VAR_* and the provider credentials {}",
+                "env_secrets.{var}: the IaC run's environment holds only TF_VAR_<name> (a letter or _, then letters, digits and _) and the provider credentials {}",
                 PROVIDER_CREDENTIALS.join(", ")
             ));
         }

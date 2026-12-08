@@ -14,26 +14,29 @@ fn with_mapping(yaml: &str, mapping: &str) -> String {
     )
 }
 
-/// Criterion 7, offline: a mapping to `PATH` and one to no secret's name
+/// Criterion 7, offline: a mapping to `PATH`, to a `TF_VAR_` key no shell
+/// assigns and one to no secret's name
 /// are problems naming the variable; one to a `TF_VAR_*` and to
 /// `CLOUDFLARE_API_TOKEN` pass, whatever secret the instance holds.
 #[tokio::test]
 async fn env_secrets_mapping_is_checked_offline_by_validate() {
     let dir = tempfile::tempdir().unwrap();
     let bad = config_file(dir.path(), |y| {
-        with_mapping(&y, "PATH: some-secret, TF_VAR_key: \"not a name\"")
+        with_mapping(
+            &y,
+            "PATH: some-secret, \"TF_VAR_bad=name\": some-secret, TF_VAR_key: \"not a name\"",
+        )
     });
     let found = validate_stand(&bad, "main", "main").await.problems();
     let at = bad.display();
-    assert_eq!(found.len(), 2, "{found:#?}");
+    assert_eq!(found.len(), 3, "{found:#?}");
+    let only = "the IaC run's environment holds only TF_VAR_<name>";
+    for (i, var) in [(0, "PATH"), (1, "TF_VAR_bad=name")] {
+        let said = format!("{at}: env_secrets.{var}: {only}");
+        assert!(found[i].starts_with(&said), "{found:#?}");
+    }
     assert!(
-        found[0].starts_with(&format!(
-            "{at}: env_secrets.PATH: the IaC run's environment holds only TF_VAR_*"
-        )),
-        "{found:#?}"
-    );
-    assert!(
-        found[1].starts_with(&format!(
+        found[2].starts_with(&format!(
             "{at}: env_secrets.TF_VAR_key: \"not a name\" is not a secret's name"
         )),
         "{found:#?}"

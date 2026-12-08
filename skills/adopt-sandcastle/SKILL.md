@@ -99,7 +99,9 @@ never approve anything yourself, and never ask for more than is listed.
    until then write the rest and leave them out.
 
    A secret a stack needs goes in `env_secrets`, by name: the variable is
-   `TF_VAR_<name>` or one of the provider credentials (`AWS_ACCESS_KEY_ID`,
+   `TF_VAR_<name>` (`<name>` of letters, digits and `_`, not starting
+   with a digit: a hyphenated variable takes no secret) or one of the
+   provider credentials (`AWS_ACCESS_KEY_ID`,
    `GITHUB_TOKEN`, …; `sandcastle validate` names the rest), and the config
    never holds a value. Each run reads the secret again and gives its value
    to the IaC process alone; the instance reaches only the secrets its owner

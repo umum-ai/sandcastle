@@ -352,7 +352,9 @@ async fn the_import_command_splits_into_the_apply_s_environment_directory_state_
     let apply = launcher.0.lock().unwrap()[1].clone();
     let id = "c".repeat(64);
     let words = shlex::split(&tofu.import_command(&request, &id)).unwrap();
-    let parts: Vec<&[String]> = words.split(|w| w == "&&").collect();
+    // in a subshell: `(` first, `)` last
+    assert_eq!([&words[0], &words[words.len() - 1]], ["(", ")"]);
+    let parts: Vec<&[String]> = words[1..words.len() - 1].split(|w| w == "&&").collect();
     assert_eq!(parts.len(), 2, "{words:?}");
     let split = |part: &[String]| {
         assert_eq!(part[0], "env");
@@ -425,7 +427,8 @@ async fn a_malformed_sensitive_output_is_named_without_its_value() {
 /// An env secret's value goes to the `IaC` process's environment alone:
 /// the import command holds none and sets the variable to what the
 /// secret's shell command prints when it runs, so a value changed since
-/// the apply is the one the import gets.
+/// the apply is the one the import gets; a read that fails stops it before
+/// any `IaC` run.
 #[tokio::test]
 async fn an_import_command_reads_an_env_secret_when_it_runs() {
     use std::os::unix::fs::PermissionsExt;
@@ -447,18 +450,24 @@ async fn an_import_command_reads_an_env_secret_when_it_runs() {
     tofu.apply(&request).await.unwrap();
     let apply = launcher.0.lock().unwrap()[1].clone();
     assert_eq!(apply.env["TF_VAR_key"], "value-at-apply");
+    let run = |import: &str| {
+        let ran = std::process::Command::new("sh")
+            .args(["-c", import])
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
+        (text(ran.stdout), ran.status.success(), text(ran.stderr))
+    };
     let import = tofu.import_command(&request, &"c".repeat(64));
     assert!(!import.contains("value-at-apply"), "{import}");
-    assert!(
-        import.contains("\"TF_VAR_key=$(printf %s value-now)\""),
-        "{import}"
-    );
-    let ran = std::process::Command::new("sh")
-        .args(["-c", &import])
-        .output()
-        .unwrap();
-    assert_eq!(
-        String::from_utf8(ran.stdout).unwrap(),
-        "value-now\nvalue-now\n"
-    );
+    let set = "( TF_VAR_key=$(printf %s value-now) && export TF_VAR_key && ";
+    assert!(import.starts_with(set), "{import}");
+    let (out, ok, _) = run(&import);
+    assert_eq!((out.as_str(), ok), ("value-now\nvalue-now\n", true));
+
+    let gone = "echo 'the secret demo-key is gone' >&2; exit 1";
+    request.secrets.get_mut("TF_VAR_key").unwrap().shell = Some(gone.into());
+    let (out, ok, err) = run(&tofu.import_command(&request, &"c".repeat(64)));
+    assert_eq!((out.as_str(), ok), ("", false));
+    assert!(err.contains("the secret demo-key is gone"), "{err}");
 }

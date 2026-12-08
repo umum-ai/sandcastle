@@ -306,10 +306,22 @@ fn refused(code: &str, message: String) -> OpError {
     }
 }
 
+fn has_problems(id: &str, problems: &[String]) -> OpError {
+    refused(
+        "config_problems",
+        format!(
+            "the config {id} has problems, and is not approved: {}",
+            problems.join("; ")
+        ),
+    )
+}
+
 /// Approves the pending config `id` (the caller checked the approver).
 ///
-/// It is promoted only when it is the pending config and its bytes have no
-/// problems (the caller judged its reach, [`reach`]); else refused with `config_problems` (each named), `stale_config` (once
+/// It is promoted only when it is the pending config, its bytes have no
+/// problems and it reaches every secret of its `env_secrets` in `secrets`
+/// ([`reach`]), judged on the generation it promotes (judged again after
+/// a write came first); else refused with `config_problems` (each named), `stale_config` (once
 /// pending, no longer), `already_current` (the current config's id) or
 /// `unknown_config`, changing nothing.
 ///
@@ -318,7 +330,12 @@ fn refused(code: &str, message: String) -> OpError {
 /// With `config_problems`, `stale_config`, `already_current` or
 /// `unknown_config` as above, or
 /// an error of the Store.
-pub async fn approve(store: &dyn Store, faults: &Faults, id: &str) -> Result<Current, OpError> {
+pub async fn approve(
+    store: &dyn Store,
+    faults: &Faults,
+    secrets: &dyn Secrets,
+    id: &str,
+) -> Result<Current, OpError> {
     let _ = faults; // its point exists only in test builds
     loop {
         let (generation, mut record) = record(store).map_err(OpError::from)?;
@@ -345,16 +362,15 @@ pub async fn approve(store: &dyn Store, faults: &Faults, id: &str) -> Result<Cur
         };
         let content = match pending.content {
             Some(content) if pending.offline.is_empty() => content,
-            _ => {
-                return Err(refused(
-                    "config_problems",
-                    format!(
-                        "the config {id} has problems, and is not approved: {}",
-                        pending.offline.join("; ")
-                    ),
-                ));
-            }
+            _ => return Err(has_problems(id, &pending.offline)),
         };
+        // judged now, whatever the last pass found: a secret removed or
+        // restored since changes them while the config's bytes stay
+        let config = Config::from_yaml(&content).map_err(|e| refused("internal", e.to_string()))?;
+        let reach = reach(secrets, &config).await;
+        if !reach.is_empty() {
+            return Err(has_problems(id, &reach));
+        }
         fault!(faults, "config-approval-after-read");
         let current = Current {
             id: id.into(),

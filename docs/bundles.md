@@ -91,7 +91,12 @@ goes only to the environment of the IaC process of that run. A secret that
 cannot be read fails the run at its step (`apply`, or `destroy`) with `the env
 secret <secret> of <VAR> cannot be read: <why>` and runs no IaC command; no
 value is in a bundle, a Store record, an event, an attention, a reply or the
-result block.
+result block. The local import command of a container outside the state
+holds none either: in a subshell it sets each variable to what the env file
+holds when the command runs (`Secrets::shell`, an `awk` that fails naming
+the secret when its line or the file is gone, stopping the command before
+`init`) and exports it, so the value reaches `tofu` through the environment
+alone, never as an argument.
 
 ## The state lock
 

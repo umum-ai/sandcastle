@@ -117,23 +117,11 @@ impl Ops {
         }
         if let Some(content) = control::approvable(&*self.store, id)? {
             let config = Config::from_yaml(&content).map_err(|e| err("internal", e.to_string()))?;
-            // judged now, whatever the last pass found: a secret removed or
-            // restored since changes them while the config's bytes stay
-            let reach = control::reach(&*self.secrets, &config).await;
-            if !reach.is_empty() {
-                return Err(err(
-                    "config_problems",
-                    format!(
-                        "the config {id} has problems, and is not approved: {}",
-                        reach.join("; ")
-                    ),
-                ));
-            }
             if let Some(app) = &self.installations {
                 self.one_installation(&**app, id, &config.repos).await?;
             }
         }
-        let current = control::approve(&*self.store, &self.faults, id).await?;
+        let current = control::approve(&*self.store, &self.faults, &*self.secrets, id).await?;
         self.approved.notify_waiters();
         Ok(CurrentConfig {
             id: current.id,
