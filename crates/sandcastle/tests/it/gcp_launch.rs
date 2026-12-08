@@ -214,6 +214,7 @@ async fn converge_takes_the_lease_as_the_recorded_execution_only() {
         id: id.into(),
         token: ran.env.get(TOKEN_VAR).cloned(),
         repos: ran.env[REPOS_VAR].split(' ').map(str::to_owned).collect(),
+        launch: ran.args[ran.args.iter().position(|a| a == "--launch").unwrap() + 1].clone(),
     };
     let (settings, world) = (stand.execution_settings(), stand.world());
 

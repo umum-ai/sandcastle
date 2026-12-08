@@ -54,7 +54,7 @@ async fn a_destroy_cancelled_midway_is_restarted_by_a_pass_and_ends_destroyed() 
     let (_, held) = record(&stand, LOCK);
     assert_eq!(held["Who"], json!(dead), "{held:#}");
     assert_eq!(stand.google.services.services().len(), 1);
-    stand.cancel(&dead);
+    stand.cancel(&dead).await;
 
     let mut lines = pass(&stand).await;
     assert!(restarted(&lines, NAME, seq, &dead, 2), "{lines:#?}");
@@ -113,7 +113,7 @@ async fn a_dead_executions_record_is_released_by_its_successor_and_no_other() {
     let dead = last_execution(&stand);
     let (generation, held) = record(&stand, LOCK);
     assert_eq!(held["Who"], json!(dead), "{held:#}");
-    stand.cancel(&dead);
+    stand.cancel(&dead).await;
 
     let lines = pass(&stand).await;
     assert!(restarted(&lines, NAME, 1, &dead, 2), "{lines:#?}");

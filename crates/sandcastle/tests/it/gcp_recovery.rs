@@ -6,7 +6,11 @@
 //! replayed alone, the replay launched with no GitHub token. Three dead
 //! starts end the seq `failed` at `start`, as on the local adapter.
 
-use sandcastle_core::{faults::Faults, ops::POLL, staging::Status};
+use sandcastle_core::{
+    faults::Faults,
+    ops::{LEASE_LIVENESS, POLL},
+    staging::Status,
+};
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
@@ -46,14 +50,14 @@ async fn a_cancelled_then_a_lost_execution_are_restarted_by_passes_and_the_seq_i
     approve(&serve, &id).await;
     reached.await.unwrap();
     let cancelled = last_execution(&stand);
-    stand.cancel(&cancelled);
+    stand.cancel(&cancelled).await;
 
     let reached = stand.faults.arm("after-lease");
     let lines = pass(&stand).await;
     assert!(restarted(&lines, NAME, 1, &cancelled, 2), "{lines:#?}");
     reached.await.unwrap();
     let lost = last_execution(&stand);
-    stand.lose(&lost);
+    stand.lose(&lost).await;
 
     let lines = pass(&stand).await;
     assert!(restarted(&lines, NAME, 1, &lost, 3), "{lines:#?}");
@@ -88,18 +92,21 @@ async fn a_build_left_working_by_a_cancelled_execution_is_found_by_its_tag_and_t
 
     stand.google.build.hold_builds();
     approve(&serve, &id).await;
-    stand.clock.until_sleeping(1).await;
+    // its build's poll, and its lease's renewal
+    stand.clock.until_sleeping(2).await;
     let builds = stand.google.build.builds();
     let [build] = builds.as_slice() else {
         panic!("{builds:#?}")
     };
     assert_eq!(build["status"], "WORKING", "{build:#}");
     let cancelled = last_execution(&stand);
-    stand.cancel(&cancelled);
+    stand.cancel(&cancelled).await;
+    // it renewed its lease when it took it: dead once that renewal is stale
+    stand.clock.advance(LEASE_LIVENESS);
 
     let lines = pass(&stand).await;
     assert!(restarted(&lines, NAME, 1, &cancelled, 2), "{lines:#?}");
-    stand.clock.until_sleeping(1).await;
+    stand.clock.until_sleeping(2).await;
     let build_id = build["id"].as_str().unwrap();
     stand.google.build.finish(build_id, "SUCCESS");
     stand.clock.advance(POLL);
@@ -179,7 +186,7 @@ async fn a_pending_bundle_left_mid_apply_is_replayed_alone_with_no_token() {
         stand.google.build.builds().len(),
     );
     let cancelled = last_execution(&stand);
-    stand.cancel(&cancelled);
+    stand.cancel(&cancelled).await;
 
     let minted = scoped(&stand).await;
     let lines = pass(&stand).await;

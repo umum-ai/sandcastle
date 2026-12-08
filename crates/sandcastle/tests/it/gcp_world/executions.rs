@@ -61,7 +61,7 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
                     lines,
                 });
             });
-            tasks.lock().unwrap().insert(name, task.abort_handle());
+            tasks.lock().unwrap().insert(name, task);
         }
         Runs::Converge => {
             let (id, tasks) = (ran.name.clone(), stand.tasks.clone());
@@ -77,6 +77,7 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
                     repos: ran.env.get(REPOS_VAR).map_or_else(Vec::new, |r| {
                         r.split_whitespace().map(str::to_owned).collect()
                     }),
+                    launch: arg("--launch"),
                 };
                 let settings = stand.execution_settings();
                 let world = stand.world();
@@ -88,7 +89,7 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
                     result,
                 });
             });
-            tasks.lock().unwrap().insert(id, task.abort_handle());
+            tasks.lock().unwrap().insert(id, task);
         }
     }
 }
@@ -100,22 +101,25 @@ const fn ended(ok: bool) -> End {
 impl Stand {
     /// Cancels the execution `name` (`executions.cancel`): its run stops
     /// where it is, and it ends cancelled.
-    pub fn cancel(&self, name: &str) {
-        self.stop(name);
+    pub async fn cancel(&self, name: &str) {
+        self.stop(name).await;
         self.google.run.end(name, End::Cancelled);
     }
 
     /// Loses the execution `name`: its run stops where it is, and Cloud Run
     /// no longer knows it (deleted).
-    pub fn lose(&self, name: &str) {
-        self.stop(name);
+    pub async fn lose(&self, name: &str) {
+        self.stop(name).await;
         self.google.run.delete(name);
     }
 
-    fn stop(&self, name: &str) {
+    /// Stops the run of `name` and waits until it stopped: nothing of it
+    /// (a renewal of its lease) runs after.
+    async fn stop(&self, name: &str) {
         let task = self.tasks.lock().unwrap().remove(name);
         if let Some(task) = task {
             task.abort();
+            let _ = task.await;
         }
     }
 }

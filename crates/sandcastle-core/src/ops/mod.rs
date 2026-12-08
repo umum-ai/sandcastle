@@ -60,6 +60,15 @@ pub const PROBE_ATTEMPT: Duration = Duration::from_secs(10);
 /// `failed` (PRD §7.5, §10 "Repeated crashes").
 pub const MAX_STARTS: u32 = 3;
 
+/// How often an execution that renews its lease ([`Converge::renews`])
+/// renews it.
+pub const LEASE_RENEW: Duration = Duration::from_secs(30);
+
+/// How long a renewed lease keeps its holder alive after its last renewal,
+/// whatever the `Executor` reports of its end: as long as a `gcp` process's
+/// record (90 s, three renewals).
+pub const LEASE_LIVENESS: Duration = Duration::from_secs(90);
+
 /// Who sent a command, and how.
 pub struct Sender<'a> {
     /// The account it was authenticated as.

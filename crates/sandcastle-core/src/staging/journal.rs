@@ -202,6 +202,13 @@ pub struct Lease {
     pub seq: u64,
     /// Its number among the starts of `seq`, from 1.
     pub start: u32,
+    /// When its holder last renewed it, in seconds on the clock: only an
+    /// execution whose end the `Executor` cannot prove renews it (`gcp`,
+    /// where Cloud Run may report an execution ended and still run its
+    /// container), and such a holder counts dead only once its renewals
+    /// stopped for [`crate::ops::LEASE_LIVENESS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewed: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

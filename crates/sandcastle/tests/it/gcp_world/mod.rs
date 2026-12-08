@@ -102,7 +102,7 @@ pub struct Stand {
     pub faults: Faults,
     runs: Mutex<Runs>,
     /// Each execution's run, by its name: what a cancel stops.
-    tasks: Arc<Mutex<BTreeMap<String, tokio::task::AbortHandle>>>,
+    tasks: Arc<Mutex<BTreeMap<String, tokio::task::JoinHandle<()>>>>,
     ended: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ended>>,
     tell: mpsc::UnboundedSender<Ended>,
     removed: tokio::sync::Mutex<mpsc::UnboundedReceiver<Removed>>,

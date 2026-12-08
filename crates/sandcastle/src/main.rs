@@ -228,8 +228,8 @@ async fn main() -> anyhow::Result<()> {
             settings,
             name,
             seq,
-            launch: _,
-        } => return converge(&settings, &name, seq).await,
+            launch,
+        } => return converge(&settings, &name, seq, launch).await,
         Command::FakeGithub(args) => {
             let listen = args.listen;
             (fake_github(*args)?, listen)
@@ -306,11 +306,11 @@ fn execution_id() -> anyhow::Result<String> {
 }
 
 /// `converge`: the execution of the staging `name` at `seq`.
-async fn converge(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
+async fn converge(settings: &Path, name: &str, seq: u64, launch: String) -> anyhow::Result<()> {
     let settings = std::path::absolute(settings)?;
     let text = std::fs::read_to_string(&settings)?;
     if Settings::from_yaml(&text).is_ok_and(|s| s.cloud.adapter == "gcp") {
-        return converge_gcp(&settings, name, seq).await;
+        return converge_gcp(&settings, name, seq, launch).await;
     }
     let local = Local::load(&settings)?;
     let executor = LocalExecutor {
@@ -356,6 +356,9 @@ async fn converge(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
         clock: Arc::new(SystemClock),
         work: local.data.join("work"),
         execution: identity(std::process::id())?,
+        launch,
+        // docker's report of a container's end is its proof of death
+        renews: false,
         executor: Arc::new(executor),
         state: Arc::new(LocalState {
             state_dir: local.data.join("state"),
@@ -372,7 +375,7 @@ async fn converge(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
 
 /// `converge` as an execution of the converge job: its name and GitHub
 /// access from the environment Cloud Run gives it.
-async fn converge_gcp(settings: &Path, name: &str, seq: u64) -> anyhow::Result<()> {
+async fn converge_gcp(settings: &Path, name: &str, seq: u64, launch: String) -> anyhow::Result<()> {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let execution = Execution {
         id: execution_id()?,
@@ -382,6 +385,7 @@ async fn converge_gcp(settings: &Path, name: &str, seq: u64) -> anyhow::Result<(
             .split_whitespace()
             .map(str::to_owned)
             .collect(),
+        launch,
     };
     let world = World::google(settings)?;
     let result = gcp::converge(gcp::read(settings)?, &world, execution, name, seq).await?;

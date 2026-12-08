@@ -29,6 +29,8 @@ pub struct Execution {
     pub token: Option<String>,
     /// The repositories the token reads, `owner/name`.
     pub repos: Vec<String>,
+    /// The key it was launched with (`--launch`).
+    pub launch: String,
 }
 
 /// Runs the execution `execution` of the staging `name` at `seq` on
@@ -67,6 +69,9 @@ pub async fn converge(
         clock: world.clock.clone(),
         work: work.join("work"),
         execution: execution.id,
+        launch: execution.launch,
+        // Cloud Run may report an execution ended and still run its container
+        renews: true,
         executor: Arc::new(world.executor(&gcp, store.clone(), None)),
         state: Arc::new(world.state(&gcp)),
         faults: world.faults.clone(),

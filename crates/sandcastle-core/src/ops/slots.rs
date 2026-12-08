@@ -1,7 +1,10 @@
 //! The slots of `limits.stagings` and the launch of the execution a staging
 //! needs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use crate::{
     events::{self, Event, What},
@@ -245,6 +248,7 @@ impl Ops {
                 key: format!("{name}.{seq}.{start}.{}", receipts::new_request_id()?),
                 seq,
                 start,
+                renewed: None,
             };
             let _launch = self.launching.begin(&claim.key);
             journal.lease = Some(claim.clone());
@@ -265,7 +269,12 @@ impl Ops {
     /// What became of the execution of `lease` (see [`Found`]).
     async fn find(&self, lease: &Lease) -> Result<Found, OpError> {
         if let Some(id) = &lease.holder {
-            return Ok(if self.lives(id).await? {
+            // renewed within the window: alive, whatever the Executor reports
+            let now = self.clock.now();
+            let fresh = lease
+                .renewed
+                .is_some_and(|at| now < Duration::from_secs(at) + super::LEASE_LIVENESS);
+            return Ok(if fresh || self.lives(id).await? {
                 Found::Live
             } else {
                 Found::Dead(id.clone())

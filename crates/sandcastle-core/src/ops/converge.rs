@@ -95,6 +95,15 @@ pub struct Converge {
     pub work: PathBuf,
     /// This execution's id, as the Executor that launched it returned it.
     pub execution: String,
+    /// The key it was launched with (`--launch`): it takes the lease only
+    /// while the lease names that key, so a start the reconciler counted
+    /// dead and replaced (a new key persisted before the next launch) that
+    /// runs late writes nothing.
+    pub launch: String,
+    /// Whether it renews its lease while it runs, every
+    /// [`super::LEASE_RENEW`]: on `gcp`, where the `Executor`'s report of
+    /// an execution's end is no proof that its container stopped.
+    pub renews: bool,
     /// Tells whether another execution lives.
     pub executor: Arc<dyn Executor>,
     pub state: Arc<dyn StateBackend>,
@@ -187,6 +196,32 @@ impl Converge {
     /// When another execution holds the lease, the runtime settings or the
     /// journal cannot be read, the Store fails, or GitHub refused the token.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
+        if !self.renews {
+            return self.held(name, launched).await;
+        }
+        let renewing = async {
+            loop {
+                self.clock.sleep(super::LEASE_RENEW).await;
+                match self.renew(name) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    // a renewal the Store fails is tried again; the lease
+                    // stays this execution's until the window passes
+                    Err(e) => eprintln!("staging {name}: renewing the lease: {e}"),
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            result = self.held(name, launched) => result,
+            () = renewing => Err(anyhow::anyhow!(
+                "staging {name}: another execution holds the lease"
+            )),
+        }
+    }
+
+    /// [`Converge::run`], its lease renewed meanwhile when it renews one.
+    async fn held(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let store = &*self.store;
         let me = self.execution.as_str();
         let mut journal = self.hold(name, launched)?;

@@ -34,7 +34,10 @@ impl Converge {
     }
 
     /// The journal of `name` with this execution holding the lease of its
-    /// start `launched`, recorded and its start logged.
+    /// start `launched`, recorded and its start logged. Only the start the
+    /// lease names by its launch key takes it, in a write conditional on the
+    /// generation read: any other (a start counted dead and replaced, run
+    /// late) returns before it writes anything.
     pub(super) fn hold(&self, name: &str, launched: u64) -> anyhow::Result<Journal> {
         let store = &*self.store;
         let me = self.execution.as_str();
@@ -45,6 +48,13 @@ impl Converge {
             let Some(lease) = journal.lease.as_mut() else {
                 anyhow::bail!("staging {name}: no execution of seq {launched} was launched");
             };
+            if lease.key != self.launch {
+                anyhow::bail!(
+                    "staging {name}: launched as {}, and the lease is of the launch {}: this start was replaced",
+                    self.launch,
+                    lease.key
+                );
+            }
             let (seq, start, by) = (lease.seq, lease.start, lease.by.clone());
             match &lease.holder {
                 Some(holder) if holder == me => {}
@@ -53,6 +63,9 @@ impl Converge {
                 }
                 None => {
                     lease.holder = Some(me.into());
+                    if self.renews {
+                        lease.renewed = Some(self.clock.now().as_secs());
+                    }
                     if !put(store, name, &journal, generation)? {
                         continue;
                     }
@@ -62,6 +75,26 @@ impl Converge {
             events::started(store, name, seq, start, &by, &rfc3339(self.clock.now()))?;
             break journal;
         })
+    }
+
+    /// Renews the lease of `name` while this execution holds it, in a write
+    /// conditional on the generation read: `false` once it holds it no more
+    /// (a pass counted it dead, or its seq ended).
+    pub(super) fn renew(&self, name: &str) -> Result<bool, StoreError> {
+        let store = &*self.store;
+        loop {
+            let Some((generation, mut journal)) = read(store, name)? else {
+                return Ok(false);
+            };
+            if !holds(&journal, &self.execution) {
+                return Ok(false);
+            }
+            let lease = journal.lease.as_mut().expect("held");
+            lease.renewed = Some(self.clock.now().as_secs());
+            if put(store, name, &journal, generation)? {
+                return Ok(true);
+            }
+        }
     }
 
     /// Counts this execution, which holds the lease, as the first start of

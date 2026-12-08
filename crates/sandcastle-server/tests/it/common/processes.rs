@@ -46,6 +46,8 @@ impl Harness {
             clock: self.clock.clone(),
             work: self.work(),
             execution: id.into(),
+            launch: self.executor.key_of(id),
+            renews: false,
             executor: self.executor.clone(),
             state: self.iac.clone(),
             faults: self.faults.clone(),

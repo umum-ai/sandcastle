@@ -302,7 +302,7 @@ async fn re_entry_by_the_holder_costs_no_start_and_a_competing_live_execution_do
     // another execution, launched anyway, exits without work
     let other = h.executor.start("demo", 1, "other", &[]).await.unwrap();
     let e = h.converge_as(&other).run("demo", 1).await.unwrap_err();
-    assert!(e.to_string().contains(&holder), "{e}");
+    assert!(e.to_string().contains("this start was replaced"), "{e}");
     assert!(h.builder.builds.lock().unwrap().is_empty());
     // the holder taking the lease again is no new start
     let result = h.converge_as(&holder).run("demo", 1).await.unwrap();
