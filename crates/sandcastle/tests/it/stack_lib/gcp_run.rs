@@ -323,7 +323,7 @@ fn one_measure_of_the_spend_decides_for_both_stands() {
     };
     for inherited in ["", "_SANDCASTLE_GCP_SPEND_MEASURED='0.00 0.00 billing'"] {
         let (shims, local, code, err) = up("4.00 0.00 billing", inherited);
-        assert_eq!(code, 3, "{err}");
+        assert_eq!(code, 75, "{err}");
         assert!(
             err.contains("stack-up: the spend of fixmate-r0 so far is $4.00"),
             "{err}"

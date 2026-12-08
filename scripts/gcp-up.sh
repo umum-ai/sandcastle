@@ -23,8 +23,9 @@
 # is removed by gcp-down.sh, also after a partial start. It refuses to start while gcp_foreign names a resource
 # of its prefix owned by another key. Before anything, it measures the
 # project's spend (under stack-up, takes stack-up's measure: gcp_stack_up)
-# and refuses (exit 3, nothing made) when it is unknown or
-# has reached SANDCASTLE_GCP_SPEND_LIMIT. Exits 2 on a bad EPIC_ID, project,
+# and refuses (exit 75, BLOCKED of stack-lib.sh, nothing made) when it is
+# unknown or has reached SANDCASTLE_GCP_SPEND_LIMIT, as it does when the push
+# that asks for the image is refused. Exits 2 on a bad EPIC_ID, project,
 # spend limit or size, 1 when a step fails or the image's inputs have
 # uncommitted changes (scripts/image-tag.sh: the image is the commit's); the
 # image is resolved before anything changes in the project (step 3), and a
@@ -93,7 +94,7 @@ token_of() { awk -v l="$1" '$1 == l {print $2}' "$S/github-tokens"; }
 # changed in the project.
 j() { json_string "$1"; }
 repo="$GCP_REGION-docker.pkg.dev/$GCP_PROJECT/$GCP_PREFIX-instance" # bootstrap/gcp's instance_repository
-stop() { say "$*; nothing was changed in $GCP_PROJECT"; exit 1; }
+stop() { say "$*; nothing was changed in $GCP_PROJECT"; exit "${STOP:-1}"; }
 digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
 # crane speaks to Artifact Registry with the host's token, minted at each
 # call (a copy may follow the wait for GitHub Actions), its config the
@@ -137,7 +138,7 @@ ask_image() {
   fi
   say "building $GHCR:$tag on GitHub Actions: HEAD goes to stand/$tag of origin"
   git push origin "HEAD:refs/heads/stand/$tag" >&2 ||
-    stop "could not push HEAD to stand/$tag of origin: give git a credential whose push of stand/** to $GHCR_REPO triggers GitHub Actions (a user's token with write access to $GHCR_REPO; a workflow's GITHUB_TOKEN triggers no workflow)"
+    STOP=$BLOCKED stop "could not push HEAD to stand/$tag of origin: give git a credential whose push of stand/** to $GHCR_REPO triggers GitHub Actions (a user's token with write access to $GHCR_REPO; a workflow's GITHUB_TOKEN triggers no workflow)"
 }
 # Whether ghcr holds the tag now (its digest in g); says the Actions run
 # building it once gh finds it (build_id: its URL; without gh, none).

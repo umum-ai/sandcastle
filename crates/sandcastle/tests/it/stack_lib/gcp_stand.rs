@@ -368,7 +368,7 @@ fn image_resolved_before_bootstrap() {
     shims.answer("apis", APIS);
     shims.push_refused();
     let (code, _, err) = gcp_up(&shims, A);
-    assert_eq!(code, 1, "{err}");
+    assert_eq!(code, 75, "{err}");
     assert!(
         err.contains("give git a credential whose push of stand/** to umum-ai/sandcastle triggers GitHub Actions"),
         "{err}"

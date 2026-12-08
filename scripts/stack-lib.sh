@@ -6,6 +6,10 @@ if [[ ! "$EPIC_ID" =~ ^[a-z0-9][a-z0-9-]{0,39}$ ]]; then
   exit 2
 fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The exit of a stand's script that lacks what no code of this repository
+# gives (a credential, a budget): the program that started it asks the owner
+# and builds nothing again, where any other failure is taken as the work's.
+BLOCKED=75
 STACK_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/stacks/$EPIC_ID"
 INSTANCE_LABEL="sandcastle-instance=$EPIC_ID"
 # This instance's copy of the binary; every serve/converge runs from it.
