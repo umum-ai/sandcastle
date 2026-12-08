@@ -17,21 +17,21 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 Recorded once, in [agents/decisions.md](agents/decisions.md), under stable
 numbers: a line of this roadmap that a decision bounds names its number.
 
-- [1: masking secrets is a nice-to-have, when cheap](agents/decisions.md#L30)
-- [2: a destroyed staging's logs and history may be wiped or kept](agents/decisions.md#L32)
-- [3: links to full output are capability URLs, an optional password](agents/decisions.md#L34)
-- [4: the GCP project `fixmate-r0` for experiments and contract tests](agents/decisions.md#L36)
-- [5: OAuth 2.1 tokens for MCP and REST are mandatory](agents/decisions.md#L38)
-- [6: nothing is shared between stagings](agents/decisions.md#L40)
-- [7: a destroyed staging takes everything of its build](agents/decisions.md#L43)
-- [8: the BuildKit layer cache stays shared](agents/decisions.md#L46)
-- [9: release tags `v*`](agents/decisions.md#L49)
-- [11: no single-token revocation or scopes; `allow` checked on every call](agents/decisions.md#L52)
-- [14: a file of at most 500 lines, every clippy warning on](agents/decisions.md#L61)
-- [18: the Google Cloud stand approved, on a budget of $10](agents/decisions.md#L76)
-- [20: public images built free on GitHub Actions, pulled from ghcr; free before paid](agents/decisions.md#L88)
-- [21: QA a fast live smoke test, waiting for no timer of the product](agents/decisions.md#L102)
-- [22: criteria are acceptance criteria; end-to-end tests only on the owner's request](agents/decisions.md#L117)
+- [1: masking secrets is a nice-to-have, when cheap](agents/decisions.md#L31)
+- [2: a destroyed staging's logs and history may be wiped or kept](agents/decisions.md#L33)
+- [3: links to full output are capability URLs, an optional password](agents/decisions.md#L35)
+- [4: the GCP project `fixmate-r0` for experiments and contract tests](agents/decisions.md#L37)
+- [5: OAuth 2.1 tokens for MCP and REST are mandatory](agents/decisions.md#L39)
+- [6: nothing is shared between stagings](agents/decisions.md#L41)
+- [7: a destroyed staging takes everything of its build](agents/decisions.md#L44)
+- [8: the BuildKit layer cache stays shared](agents/decisions.md#L47)
+- [9: release tags `v*`](agents/decisions.md#L50)
+- [11: no single-token revocation or scopes; `allow` checked on every call](agents/decisions.md#L51)
+- [14: a file of at most 500 lines, every clippy warning on](agents/decisions.md#L55)
+- [18: the Google Cloud stand approved, on a budget of $10](agents/decisions.md#L64)
+- [20: public images built free on GitHub Actions, pulled from ghcr; free before paid](agents/decisions.md#L76)
+- [21: QA a fast live smoke test, waiting for no timer of the product](agents/decisions.md#L90)
+- [22: criteria are acceptance criteria; end-to-end tests only on the owner's request](agents/decisions.md#L105)
 
 ## Owner's directions
 

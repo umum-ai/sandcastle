@@ -5,7 +5,8 @@ does not revisit a decision: a change needs the owner's word, and a departure
 found in the code or in another document is a defect, not an option. An answer
 of the owner that decides is recorded here in the change that acts on it; the
 [roadmap](../roadmap.md) links here and retells none. The numbers are stable:
-a retired number is not reused, and its line names what replaced it.
+a line that no longer holds goes, and its number with it; the rest keep
+theirs, and no number is used twice.
 
 A decision says what holds when the work at hand is over: it settles a choice
 of the product, sets a rule of the project or gives what only the owner can
@@ -27,38 +28,31 @@ What is unclear is taken as the lighter kind, a wish before a direction and a
 direction before a decision, and the agent says how it read it: the owner
 makes it a decision by saying so.
 
-1. 2026-12-04: masking secrets in logs and tool output is a nice-to-have, not
+- **1.** 2026-12-04: masking secrets in logs and tool output is a nice-to-have, not
    required; plan it when it is cheap, not before the features of the goal.
-2. 2026-12-04: once a staging is destroyed, its logs and run history may be
+- **2.** 2026-12-04: once a staging is destroyed, its logs and run history may be
    wiped. Keeping them (as now) is allowed too.
-3. 2026-12-04: links to full output are capability URLs; an optional simple
+- **3.** 2026-12-04: links to full output are capability URLs; an optional simple
    password check on them, disabled by default, is wanted if easy.
-4. 2026-12-04: the Google Cloud project `fixmate-r0` may be used for
+- **4.** 2026-12-04: the Google Cloud project `fixmate-r0` may be used for
    experiments and the paid contract tests through `gcloud`.
-5. 2026-12-05: OAuth 2.1 tokens for MCP and REST (§11.2) are mandatory; only
+- **5.** 2026-12-05: OAuth 2.1 tokens for MCP and REST (§11.2) are mandatory; only
    the password on links to full output is optional (disabled by default).
-6. 2026-12-05: nothing is shared between stagings: each staging is autonomous
+- **6.** 2026-12-05: nothing is shared between stagings: each staging is autonomous
    and isolated, and reuses builds only of its own (across its updates). This
    replaces the cross-staging reuse of §9.3 and §6.6 (`from` another staging).
-7. 2026-12-05: a destroyed staging takes with it everything of its build:
+- **7.** 2026-12-05: a destroyed staging takes with it everything of its build:
    images, asset artifacts (the registry's stored blobs included), build index
    entries and bundles. Its events and logs may stay.
-8. 2026-12-05: the builder's layer cache (BuildKit) stays shared: isolation
+- **8.** 2026-12-05: the builder's layer cache (BuildKit) stays shared: isolation
    is of a staging's artifacts and resources. Removal on the next reconciler
    pass after destroy or expiry is soon enough.
-9. 2026-12-05: release tags carry the prefix `v`.
-10. Retired: a direction to the program (every note forecasts the milestones
-   remaining), not a decision; the roadmap keeps it while it is in force.
-11. 2026-12-05: Sandcastle's tokens need no revocation of a single token and no
+- **9.** 2026-12-05: release tags carry the prefix `v`.
+- **11.** 2026-12-05: Sandcastle's tokens need no revocation of a single token and no
    scopes for now: a token lives its hour, and access ends by removing the
    account from `allow`, checked on every call. A token exchange by an account
    not in `allow` gets an OAuth error, not a token.
-12. Retired: an acceptance of the agents' choices of milestone 20 and a
-   direction to the program (ten hours without questions to the owner, ended
-   on 2026-12-06), not a decision.
-13. Retired: an observation of the owner (GitHub's CI failed on tests that
-   passed locally), not a decision; its fault was repaired in milestone 34.
-14. 2026-12-07: a file holds at most 500 lines; a longer one is split by what
+- **14.** 2026-12-07: a file holds at most 500 lines; a longer one is split by what
    it holds. Reasonable exceptions are possible where they are justified: a
    file whose length is not the author's to choose (an OpenAPI specification)
    and a document a reader needs whole (the PRD). Code written by hand has no
@@ -67,25 +61,19 @@ makes it a decision by saying so.
    with every group it can (`pedantic` included) and fails on a warning, and
    an `allow` stays only where no code could satisfy the lint, with its
    reason.
-15. Retired: GitHub's CI as no gate was a reading of decision 13, not the
-   owner's word; the rules and the roadmap say what holds of GitHub's CI.
-16. Retired: a direction to the program (a milestone of up to 10,000 changed
-   lines), raised by the one of 17.
-17. Retired: a direction to the program (a milestone of up to 13,000 changed
-   lines), not a decision; the roadmap keeps it while it is in force.
-18. 2026-12-07: the Google Cloud stand is approved, on a budget of $10; it is
+- **18.** 2026-12-07: the Google Cloud stand is approved, on a budget of $10; it is
    the proof that the deploy works and the tool lives in real life, and the
    `gcloud` given is logged in with sufficient rights (the owner: «стенд в gcp
    одобряю, бюджет 10$, стенд - по сути доказательство того, что деплой
    работает и утилита живет в реальной жизни, для этой цели тебе уже дан
    залогиненный gcloud с достаточными правами»).
-19. 2026-12-08: every local run of tests is bounded like the gate: one test
+- **19.** 2026-12-08: every local run of tests is bounded like the gate: one test
    at most `TEST_BUDGET_SECONDS` (20 seconds), a whole run of a test task at
    most `CI_BUDGET_SECONDS` (5 minutes), its compilation included. What does
    not fit runs in the gate (`./scripts/ci.sh`, which the review loop runs
    between agent sessions), and the whole acceptance suite runs only in the
    gate: no agent waits for it.
-20. 2026-12-08: a public project's images are built in public, for free, on
+- **20.** 2026-12-08: a public project's images are built in public, for free, on
    GitHub Actions, published to ghcr and pulled from there wherever needed;
    a free alternative of acceptable quality is used before a paid one unless
    the owner says otherwise; a release builds its matrix, QA and the stand
@@ -99,7 +87,7 @@ makes it a decision by saying so.
    qa хватит и чисто под нужную архитектуру билдить», «нужны проекту
    тестовые образы из hello образов - та пусть тоже билдятся в gh
    бесплатно»).
-21. 2026-12-08: QA on the stand is a live smoke test of what the milestone
+- **21.** 2026-12-08: QA on the stand is a live smoke test of what the milestone
    just built: all of it put together on a real stand, to find early what
    breaks there. It is expensive, so it is done as fast as possible. The
    criteria are a shopping list, not a checklist: QA tries on the stand only
@@ -114,7 +102,7 @@ makes it a decision by saying so.
    fire, and the repository keeps no script of a walk by hand. This replaces
    48's choices of a Google Cloud stand's TTL (45, then 20 minutes) and of a
    walk on a 50-minute timeline.
-22. 2026-12-08: the criteria of a milestone are acceptance criteria: each
+- **22.** 2026-12-08: the criteria of a milestone are acceptance criteria: each
    names the acceptance scenario that holds it, and QA's smoke on the stand
    reports on them and accepts none. An end-to-end test, the gcp adapter's
    contract tests with them, is written and run only on the owner's explicit

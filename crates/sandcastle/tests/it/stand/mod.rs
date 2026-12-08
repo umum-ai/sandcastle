@@ -122,7 +122,7 @@ pub struct Fake {
 
 impl Fake {
     /// The fake, its trees in a new directory of its own: no other test,
-    /// process or earlier run writes or leaves anything there (decision 13).
+    /// process or earlier run writes or leaves anything there.
     pub fn load() -> Self {
         Self::loaded(None)
     }
