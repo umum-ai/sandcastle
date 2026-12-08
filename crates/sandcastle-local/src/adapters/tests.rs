@@ -49,6 +49,8 @@ fn request(dir: &std::path::Path) -> BuildRequest {
         args: BTreeMap::new(),
         output: sandcastle_core::config::Output::Image,
         attempt: "0123456789abcdef0123456789abcdef".into(),
+        inc: String::new(),
+        destination: None,
     }
 }
 

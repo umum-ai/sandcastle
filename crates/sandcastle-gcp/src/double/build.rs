@@ -10,6 +10,15 @@
 //! unless the test holds it (then `WORKING` until [`Builds::finish`]); a
 //! successful build pushes each of its `images` with a digest of its
 //! source's bytes and its steps' args, into the Artifact Registry double.
+//!
+//! Not Google's documented behaviour but the test's: a build holding the
+//! asset publishing step (its `id` is `build::PUBLISH`, its last arg the
+//! destination) that ends `SUCCESS` publishes into the Artifact Registry
+//! double, at that destination, an asset bundle (PRD §9.3's layout: the
+//! empty config, one gzipped tar, `application/vnd.sandcastle.assets.v1`)
+//! of the files the test gave for the build's `--target` stage
+//! ([`Builds::export`]; none: no files). The double knows nothing else of
+//! that step, and runs no script.
 
 use std::{
     collections::BTreeMap,
@@ -45,6 +54,35 @@ struct Inner {
     /// Whether builds created from now on wait for [`Builds::finish`].
     hold: bool,
     pushed: BTreeMap<String, String>,
+    /// What a stage exports, by its name: its files and its symbolic links
+    /// (path, target).
+    exports: BTreeMap<String, Export>,
+}
+
+/// The files (path, contents) and symbolic links (path, target) a stage
+/// exports.
+type Export = (Vec<(String, Vec<u8>)>, Vec<(String, String)>);
+
+/// The gzipped tar of `export`: its files, then its links.
+fn tar_of((files, links): &Export) -> Vec<u8> {
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut tar = tar::Builder::new(gz);
+    for (path, bytes) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, path, &bytes[..])
+            .expect("a tar in memory");
+    }
+    for (path, target) in links {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        tar.append_link(&mut header, path, target)
+            .expect("a tar in memory");
+    }
+    tar.into_inner()
+        .and_then(flate2::write::GzEncoder::finish)
+        .expect("a tar in memory")
 }
 
 impl Inner {
@@ -72,6 +110,23 @@ impl Inner {
             artifacts.push(&name, digest);
             self.pushed.insert(name, digest.clone());
         }
+        let steps = build["steps"].as_array().cloned().unwrap_or_default();
+        let publish = steps.iter().find(|s| s["id"] == crate::build::PUBLISH);
+        let destination = publish.and_then(|s| s["args"].as_array()?.last()?.as_str());
+        let Some(destination) = destination else {
+            return;
+        };
+        let args = steps[0]["args"].as_array().cloned().unwrap_or_default();
+        let target = args.iter().skip_while(|a| *a != "--target").nth(1);
+        let export = target
+            .and_then(Value::as_str)
+            .and_then(|t| self.exports.get(t));
+        let made = sandcastle_core::assets::artifact(tar_of(export.unwrap_or(&Export::default())));
+        let blobs = vec![
+            (made.layer_digest, made.layer),
+            (made.config_digest, sandcastle_core::assets::EMPTY.to_vec()),
+        ];
+        artifacts.publish(destination, made.manifest, blobs);
     }
 }
 
@@ -92,6 +147,29 @@ impl Builds {
     pub fn builds(&self) -> Vec<Value> {
         let state = self.state.lock().unwrap();
         state.builds.iter().map(|(b, _, _)| b.clone()).collect()
+    }
+
+    /// What the stage `target` exports from now on: `files` (path, text) and
+    /// symbolic `links` (path, target), which a successful build with the
+    /// asset publishing step publishes.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn export(&self, target: &str, files: &[(&str, &str)], links: &[(&str, &str)]) {
+        let own = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(a, b)| ((*a).into(), (*b).into()))
+                .collect()
+        };
+        let files = own(files).into_iter().map(|(p, t)| (p, t.into_bytes()));
+        let export = (files.collect(), own(links));
+        self.state
+            .lock()
+            .unwrap()
+            .exports
+            .insert(target.into(), export);
     }
 
     /// Builds created from now on stay `QUEUED` until [`Builds::finish`].

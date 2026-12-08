@@ -248,6 +248,13 @@ impl Sweeper<'_> {
                 }
                 Attempt::Absent => (None, None),
             },
+            // a build that publishes its asset bundle keeps its claim while it runs
+            Output::Assets
+                if self.builder.publishes()
+                    && self.builder.find(attempt).await? == Attempt::Running =>
+            {
+                return Ok(None);
+            }
             Output::Assets => {
                 let found = answered(self.clock, self.registry.find(inc, attempt)).await;
                 (found.ok_or_else(no_answer)??, None)

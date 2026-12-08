@@ -22,15 +22,15 @@ const PARENT: &str = "projects/p/locations/europe-west1";
 const IMAGES: &str = "europe-west1-docker.pkg.dev/p/images";
 const BUILDER: &str = "projects/p/serviceAccounts/builder@p.iam.gserviceaccount.com";
 
-struct Stand {
-    google: Arc<Google>,
+pub(super) struct Stand {
+    pub(super) google: Arc<Google>,
     base: String,
-    clock: Arc<ManualClock>,
-    builder: Arc<CloudBuild>,
+    pub(super) clock: Arc<ManualClock>,
+    pub(super) builder: Arc<CloudBuild>,
     dir: tempfile::TempDir,
 }
 
-async fn stand() -> Stand {
+pub(super) async fn stand() -> Stand {
     let google = Arc::new(Google::default());
     let base = google.clone().serve().await;
     let clock = Arc::new(ManualClock::new(Duration::from_hours(1)));
@@ -43,6 +43,13 @@ async fn stand() -> Stand {
         source: Arc::new(GcsStore::new(&base, "source", credentials.clone())),
         source_bucket: "source".into(),
         instance: "sc".into(),
+        assets: Arc::new(sandcastle_gcp::assets::ArtifactAssets {
+            base: base.clone(),
+            docker: sandcastle_gcp::Endpoints::all(&base).docker,
+            images: IMAGES.into(),
+            credentials: credentials.clone(),
+            clock: clock.clone(),
+        }),
         credentials,
         clock: clock.clone(),
     });
@@ -59,7 +66,7 @@ async fn stand() -> Stand {
 }
 
 impl Stand {
-    fn request(&self, attempt: &str) -> BuildRequest {
+    pub(super) fn request(&self, attempt: &str) -> BuildRequest {
         BuildRequest {
             context: self.dir.path().join("ctx"),
             dockerfile: "Dockerfile".into(),
@@ -67,6 +74,8 @@ impl Stand {
             args: BTreeMap::from([("A".into(), "1".into())]),
             output: Output::Image,
             attempt: attempt.into(),
+            inc: String::new(),
+            destination: None,
         }
     }
 
@@ -219,16 +228,6 @@ async fn find_tells_an_attempt_absent_running_finished_or_failed() {
     assert_eq!(s.builder.find("a2").await.unwrap(), Attempt::Absent);
     s.clock.advance(POLL);
     failed.await.unwrap().unwrap_err();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_assets_build_is_refused_naming_the_registry() {
-    let s = stand().await;
-    let mut request = s.request("a1");
-    request.output = Output::Assets;
-    let error = s.builder.build(&request).await.unwrap_err().to_string();
-    assert!(error.contains("Registry"), "{error}");
-    assert_eq!(s.google.build.builds(), Vec::<serde_json::Value>::new());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

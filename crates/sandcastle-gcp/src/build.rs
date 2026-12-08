@@ -1,12 +1,20 @@
-//! The `Builder` on Cloud Build (API v1), images only.
+//! The `Builder` on Cloud Build (API v1), of images and asset bundles.
 //!
 //! A build's context is staged as a gzipped tar in the source bucket, built by
 //! the builder identity with one `docker build` step for `linux/amd64`,
 //! logging to Cloud Logging only, pushed to `<images_repository>/build`
 //! under the attempt's tag, and found again by that tag (`tags` of the
 //! build). Its log is Cloud Build's own `logUrl`: the core links it, keeps
-//! nothing. The context is removed whatever the build's end. An `assets`
-//! build needs the `Registry`, which the gcp adapter has not built yet.
+//! nothing. The context is removed whatever the build's end.
+//!
+//! An `assets` build publishes its asset bundle itself
+//! ([`Builder::publishes`]): its `docker build` step exports the target
+//! stage's files (`--output type=local`) and the asset publishing step
+//! (`publish.sh`, [`PUBLISH`]) pushes them as the asset bundle at the
+//! request's destination, the attempt's tag in the incarnation's package.
+//! Such a build is tagged with its package too (`assets-<inc>`), so that a
+//! successful one is found again: its digest is that of the destination's
+//! tag in Artifact Registry, whatever `results.images` holds.
 
 use std::{path::Path, sync::Arc};
 
@@ -18,7 +26,7 @@ use sandcastle_core::{
     config::Output,
     ops::POLL,
     process::ToolFailed,
-    providers::{Attempt, BuildLog, BuildRequest, Builder, Result},
+    providers::{Attempt, BuildLog, BuildRequest, Builder, Registry, Result},
     store::Store,
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -32,6 +40,18 @@ pub const VERSION: &str = "cloud-build docker linux/amd64 1";
 
 /// The builder image of the one step.
 const DOCKER: &str = "gcr.io/cloud-builders/docker";
+
+/// The image of the asset publishing step: bash, curl, python3 and gcloud.
+const GCLOUD: &str = "gcr.io/cloud-builders/gcloud";
+
+/// The `id` of the asset publishing step.
+pub const PUBLISH: &str = "sandcastle-publish-assets";
+
+/// Where the build step exports an asset build's files, in the workspace.
+const EXPORTED: &str = "/workspace/.sandcastle-assets";
+
+/// The prefix of the tag naming an asset build's package (its incarnation).
+const PACKAGE_TAG: &str = "assets-";
 
 /// The statuses of a build not ended yet (`Build.Status`).
 const RUNNING: [&str; 3] = ["PENDING", "QUEUED", "WORKING"];
@@ -51,6 +71,8 @@ pub struct CloudBuild {
     pub source_bucket: String,
     /// The value of the label `sandcastle-instance` on each image.
     pub instance: String,
+    /// Where an asset build's bundle is found by its destination's tag.
+    pub assets: Arc<dyn Registry>,
     pub credentials: Arc<Credentials>,
     pub clock: Arc<dyn Clock>,
 }
@@ -60,6 +82,8 @@ pub struct CloudBuild {
 #[serde(rename_all = "camelCase")]
 struct Build {
     id: String,
+    #[serde(default)]
+    tags: Vec<String>,
     status: String,
     #[serde(default)]
     status_detail: String,
@@ -156,6 +180,30 @@ impl CloudBuild {
         for (key, value) in &request.args {
             args.extend(["--build-arg".into(), format!("{key}={value}")]);
         }
+        let source = json!({"storageSource": {
+            "bucket": self.source_bucket,
+            "object": context_key(&request.attempt),
+            // an int64, a string in JSON
+            "generation": generation.to_string(),
+        }});
+        // a build run as a given identity must say where its logs go
+        let options = json!({"logging": "CLOUD_LOGGING_ONLY"});
+        if let Some(destination) = &request.destination {
+            args.extend(["--output".into(), format!("type=local,dest={EXPORTED}")]);
+            args.push(".".into());
+            let script = include_str!("publish.sh");
+            return json!({
+                "source": source,
+                "steps": [
+                    {"name": DOCKER, "env": ["DOCKER_BUILDKIT=1"], "args": args},
+                    {"id": PUBLISH, "name": GCLOUD, "entrypoint": "bash",
+                     "args": ["-c", script, "publish", EXPORTED, destination]},
+                ],
+                "serviceAccount": self.builder,
+                "options": options,
+                "tags": [request.attempt, format!("{PACKAGE_TAG}{}", request.inc)],
+            });
+        }
         let label = format!("sandcastle-instance={}", self.instance);
         args.extend([
             "--label".into(),
@@ -165,23 +213,17 @@ impl CloudBuild {
             ".".into(),
         ]);
         json!({
-            "source": {"storageSource": {
-                "bucket": self.source_bucket,
-                "object": context_key(&request.attempt),
-                // an int64, a string in JSON
-                "generation": generation.to_string(),
-            }},
+            "source": source,
             "steps": [{"name": DOCKER, "env": ["DOCKER_BUILDKIT=1"], "args": args}],
             "images": [tag],
             "serviceAccount": self.builder,
-            // a build run as a given identity must say where its logs go
-            "options": {"logging": "CLOUD_LOGGING_ONLY"},
+            "options": options,
             "tags": [request.attempt],
         })
     }
 
     /// Creates the build and polls it, every [`POLL`] on the clock, to its
-    /// end.
+    /// end: what it made.
     async fn run(&self, request: &BuildRequest, generation: u64) -> Result<(String, BuildLog)> {
         let body = self.create_body(request, generation);
         let path = format!("{}/builds", self.parent);
@@ -201,7 +243,25 @@ impl CloudBuild {
             }
             .into());
         }
-        Ok((digest(&build)?, BuildLog::Link(build.log_url)))
+        let made = self.made(&build, &request.attempt).await?;
+        let made = made.with_context(|| {
+            format!(
+                "Cloud Build build {} published nothing at the tag {} of its package",
+                build.id, request.attempt
+            )
+        })?;
+        Ok((made, BuildLog::Link(build.log_url)))
+    }
+
+    /// The digest of what the successful `build` of `attempt` made: its
+    /// image's, or the asset bundle's at its destination's tag; `None` when
+    /// that tag is not there.
+    async fn made(&self, build: &Build, attempt: &str) -> Result<Option<String>> {
+        let package = build.tags.iter().find_map(|t| t.strip_prefix(PACKAGE_TAG));
+        match package {
+            Some(inc) => self.assets.find(inc, attempt).await,
+            None => digest(build).map(Some),
+        }
     }
 
     /// Removes the staged context of `attempt`, if it is there.
@@ -224,10 +284,8 @@ fn digest(build: &Build) -> Result<String> {
 #[async_trait]
 impl Builder for CloudBuild {
     async fn build(&self, request: &BuildRequest) -> Result<(String, BuildLog)> {
-        if request.output == Output::Assets {
-            bail!(
-                "an assets build on gcp needs the Registry (Artifact Registry) of the gcp adapter, not built yet"
-            );
+        if request.output == Output::Assets && request.destination.is_none() {
+            bail!("an assets build on gcp publishes its asset bundle: it needs a destination");
         }
         let dir = request.context.clone();
         let bytes = tokio::task::spawn_blocking(move || pack(&dir)).await??;
@@ -259,9 +317,13 @@ impl Builder for CloudBuild {
             s if RUNNING.contains(&s) => Attempt::Running,
             "SUCCESS" => {
                 self.unstage(attempt)?;
-                Attempt::Finished {
-                    digest: digest(build)?,
-                    log: Some(BuildLog::Link(build.log_url.clone())),
+                match self.made(build, attempt).await? {
+                    Some(digest) => Attempt::Finished {
+                        digest,
+                        log: Some(BuildLog::Link(build.log_url.clone())),
+                    },
+                    // its asset bundle is gone from its tag
+                    None => Attempt::Absent,
                 }
             }
             _ => Attempt::Absent,
@@ -270,6 +332,10 @@ impl Builder for CloudBuild {
 
     async fn version(&self) -> Result<String> {
         Ok(VERSION.into())
+    }
+
+    fn publishes(&self) -> bool {
+        true
     }
 
     fn tag(&self, attempt: &str) -> String {

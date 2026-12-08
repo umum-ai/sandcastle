@@ -221,6 +221,8 @@ mod tests {
             args: std::collections::BTreeMap::default(),
             output: Output::Image,
             attempt: "a".into(),
+            inc: String::new(),
+            destination: None,
         };
         let key = key(&request, "v1").unwrap();
         std::fs::remove_dir_all(context).unwrap();

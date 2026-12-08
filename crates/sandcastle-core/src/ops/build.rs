@@ -60,6 +60,8 @@ impl Run<'_> {
                 args: build.args_for(self.name()),
                 output: build.output,
                 attempt: String::new(),
+                inc: self.inc(),
+                destination: None,
             };
             let key = builds::key(&request, &version)?;
             let mut image = self.image(svc, &key, request).await?;
@@ -169,7 +171,7 @@ impl Run<'_> {
                         continue;
                     };
                     fault!(c.faults, "after-build-claim");
-                    return self.submit(svc, &entry_key, generation, &request).await;
+                    return self.submit(svc, &entry_key, generation, &mut request).await;
                 }
                 Some(Entry::Claimed {
                     execution,
@@ -207,9 +209,11 @@ impl Run<'_> {
                 c.clock.sleep(POLL).await;
                 found = self.find(output, &attempt).await?;
             }
-            // Held as made, and indexed; an asset the registry no longer
-            // holds (removed meanwhile) is built again, as an absent attempt.
+            // Recorded if the build published it, held as made, and
+            // indexed; an asset the registry no longer holds (removed
+            // meanwhile) is built again, as an absent attempt.
             if let Attempt::Finished { digest, log } = found
+                && self.published(output, &digest)?
                 && self.hold_made(&digest, output, &attempt).await?
             {
                 let holds = match output {
@@ -230,13 +234,19 @@ impl Run<'_> {
                 continue;
             };
             generation = claimed;
-            return self.submit(svc, &entry_key, generation, &request).await;
+            return self.submit(svc, &entry_key, generation, &mut request).await;
         }
     }
 
-    /// This execution's claim of a new attempt, which `request` builds.
+    /// This execution's claim of a new attempt, which `request` builds (an
+    /// asset bundle: published at the attempt's tag by a builder that
+    /// publishes).
     fn fresh_claim(&self, request: &mut BuildRequest) -> anyhow::Result<Entry> {
         request.attempt = builds::attempt_id()?;
+        if request.output == Output::Assets && self.c.builder.publishes() {
+            let destination = self.c.registry.destination(&self.inc(), &request.attempt);
+            request.destination = Some(destination);
+        }
         Ok(Entry::Claimed {
             execution: self.c.execution.clone(),
             attempt: request.attempt.clone(),
@@ -245,12 +255,15 @@ impl Run<'_> {
         })
     }
 
-    /// The attempt `attempt` found by its tag: an image's by the builder, an
-    /// asset bundle's in the registry, where only a pushed one is (a local
-    /// build dies with its execution, so none still runs).
+    /// The attempt `attempt` found by its tag: an image's by the builder, as
+    /// is an asset bundle's that the builder publishes (still running, or
+    /// its digest found by its destination's tag); else an asset bundle's
+    /// in the registry, where only a pushed one is (a local build dies with
+    /// its execution, so none still runs).
     async fn find(&self, output: Output, attempt: &str) -> anyhow::Result<Attempt> {
         match output {
             Output::Image => self.c.builder.find(attempt).await,
+            Output::Assets if self.c.builder.publishes() => self.c.builder.find(attempt).await,
             Output::Assets => Ok(self
                 .find_tag(attempt)
                 .await?
@@ -268,40 +281,54 @@ impl Run<'_> {
     }
 
     /// Submits the claimed attempt `request.attempt` (an asset bundle: and
-    /// pushes its files tagged with the attempt) and indexes what it made
-    /// under the claim at `generation`; a failed build or push marks the key
-    /// failed, so the next execution that needs it claims it again. A push
-    /// whose fate is unknown (its answer lost, and the registry not telling
-    /// whether the attempt's tag is there) keeps the claim: the execution
-    /// that takes it over asks the registry for the tag.
+    /// pushes its files tagged with the attempt, unless the build published
+    /// it) and indexes what it made under the claim at `generation`; a
+    /// failed build or push marks the key failed, so the next execution that
+    /// needs it claims it again. A push whose fate is unknown (its answer
+    /// lost, and the registry not telling whether the attempt's tag is
+    /// there) keeps the claim: the execution that takes it over asks the
+    /// registry for the tag. A published asset bundle found absent at its
+    /// hold (removed meanwhile) is built again under a fresh claim, its
+    /// build ended and its absence confirmed.
     async fn submit(
         &self,
         svc: &str,
         key: &str,
-        generation: u64,
-        request: &BuildRequest,
+        mut generation: u64,
+        request: &mut BuildRequest,
     ) -> anyhow::Result<ImageBuild> {
-        let made = async {
-            let (mut digest, link) = self.make(svc, request).await?;
-            // Held before the entry names it; an asset the registry no
-            // longer holds (removed between the push and the hold) is
-            // pushed again.
-            let (output, attempt) = (request.output, &request.attempt);
-            while !(self.hold_made(&digest, output, attempt).await).map_err(Made::Unknown)? {
-                digest = self.push(svc, &request.exported(), attempt).await?;
-            }
-            Ok((digest, link))
-        };
-        let (digest, link) = match made.await {
-            Ok(made) => made,
-            Err(Made::Unknown(e)) => return Err(e),
-            Err(Made::Failed(e)) => {
-                let failed = Entry::Failed {
-                    attempt: request.attempt.clone(),
-                    from: self.me(),
-                };
-                builds::write(&*self.c.store, key, &failed, generation)?;
-                return Err(e);
+        let (digest, link) = loop {
+            let made = async {
+                let (mut digest, link) = self.make(svc, request).await?;
+                // Held before the entry names it; an asset the registry no
+                // longer holds (removed between the push and the hold) is
+                // pushed again, or built again when the build published it.
+                let (output, attempt) = (request.output, &request.attempt);
+                while !(self.hold_made(&digest, output, attempt).await).map_err(Made::Unknown)? {
+                    if self.c.builder.publishes() {
+                        return Ok(None);
+                    }
+                    digest = self.push(svc, &request.exported(), attempt).await?;
+                }
+                Ok(Some((digest, link)))
+            };
+            match made.await {
+                Ok(Some(made)) => break made,
+                Ok(None) => {
+                    let claim = self.fresh_claim(request)?;
+                    let store = &*self.c.store;
+                    generation = builds::write(store, key, &claim, generation)?
+                        .ok_or_else(|| anyhow::anyhow!("the claim of {key} was taken over"))?;
+                }
+                Err(Made::Unknown(e)) => return Err(e),
+                Err(Made::Failed(e)) => {
+                    let failed = Entry::Failed {
+                        attempt: request.attempt.clone(),
+                        from: self.me(),
+                    };
+                    builds::write(&*self.c.store, key, &failed, generation)?;
+                    return Err(e);
+                }
             }
         };
         Ok(self.index(key, generation, digest, link, self.me())?)
@@ -321,6 +348,16 @@ impl Run<'_> {
         // stays for a takeover (or a removal) to settle that tag.
         let link = self.link(log).map_err(|e| Made::Unknown(e.into()))?;
         if request.output == Output::Image {
+            return Ok((built, link));
+        }
+        if self.c.builder.publishes() {
+            self.published(request.output, &built)
+                .map_err(Made::Unknown)?;
+            self.event(What::AssetPushed {
+                service: svc.into(),
+                reference: self.c.registry.reference(&self.inc(), &built),
+            })
+            .map_err(|e| Made::Unknown(e.into()))?;
             return Ok((built, link));
         }
         let digest = self.push(svc, Path::new(&built), &request.attempt);
@@ -354,6 +391,17 @@ impl Run<'_> {
         })
         .map_err(|e| Made::Unknown(e.into()))?;
         Ok(digest)
+    }
+
+    /// Records the asset bundle `digest` a build published in the
+    /// incarnation's blob record, as a push records what it uploads, so
+    /// that its removal owes it; `true`. Nothing for an image, or with a
+    /// builder that does not publish (a push recorded it).
+    fn published(&self, output: Output, digest: &str) -> anyhow::Result<bool> {
+        if output == Output::Assets && self.c.builder.publishes() {
+            sweep::add_blobs(&*self.c.store, &self.inc(), &[], digest)?;
+        }
+        Ok(true)
     }
 
     /// The hold of this seq on what it made: an image with the tag its

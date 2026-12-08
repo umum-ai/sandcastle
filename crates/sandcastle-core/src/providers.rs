@@ -108,9 +108,9 @@ pub trait StateBackend: Send + Sync {
     async fn release(&self, name: &str, generation: u64) -> Result<bool>;
 }
 
-/// One build of an image or an asset bundle (PRD §9.3). Its inputs carry
-/// nothing of a staging; what it makes belongs to the incarnation that
-/// claimed its key.
+/// One build of an image or an asset bundle (PRD §9.3). The inputs of its
+/// key carry nothing of a staging; what it makes belongs to the incarnation
+/// that claimed its key, [`BuildRequest::inc`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildRequest {
     /// The fetched source tree, a directory of this attempt alone.
@@ -125,6 +125,13 @@ pub struct BuildRequest {
     pub output: Output,
     /// The attempt id the build is tagged with, by which it is found.
     pub attempt: String,
+    /// The incarnation whose key this attempt builds (never part of the key).
+    pub inc: String,
+    /// Where a builder that publishes an `assets` build itself
+    /// ([`Builder::publishes`]) puts its artifact: the attempt's tag in the
+    /// incarnation's repository ([`Registry::destination`]); `None` for an
+    /// image.
+    pub destination: Option<String>,
 }
 
 impl BuildRequest {
@@ -164,11 +171,23 @@ pub trait Builder: Send + Sync {
     /// Submits the build tagged with `request.attempt` and awaits it: the
     /// image's digest, as the tool reports it, with the build's log. An
     /// `assets` build writes the stage's files into
-    /// [`BuildRequest::exported`] and gives that directory instead.
+    /// [`BuildRequest::exported`] and gives that directory instead; with a
+    /// builder that [`Builder::publishes`], the build itself publishes them
+    /// as an asset bundle at [`BuildRequest::destination`] and gives its
+    /// digest.
     async fn build(&self, request: &BuildRequest) -> Result<(String, BuildLog)>;
-    /// The image attempt tagged `attempt` (an asset attempt is found in the
-    /// [`Registry`]).
+    /// The attempt tagged `attempt`: an image's; an asset bundle's only with
+    /// a builder that [`Builder::publishes`] (its digest found by its
+    /// destination's tag once the build succeeded), else it is found in
+    /// the [`Registry`].
     async fn find(&self, attempt: &str) -> Result<Attempt>;
+    /// Whether an `assets` build publishes its asset bundle itself, at
+    /// [`BuildRequest::destination`], rather than exporting its files for
+    /// the core to push: then nothing pushes an asset bundle, and one found
+    /// absent after its build is built again, never pushed.
+    fn publishes(&self) -> bool {
+        false
+    }
     /// The builder's version, a part of every build key.
     async fn version(&self) -> Result<String>;
     /// The tag the build of `attempt` issues to its image: the sweeper
