@@ -7,7 +7,8 @@
 //! of its token service (`/v2/token`) and the service (the host); the token
 //! service gives a registry token for HTTP Basic credentials of the user
 //! `oauth2accesstoken` and a Google access token as the password; every
-//! other call needs `Authorization: Bearer <registry token>`. Then, in
+//! other call needs `Authorization: Bearer <registry token>` granting pull
+//! on its repository (the token's `scope=repository:<name>:pull`). Then, in
 //! `/v2/<project>/<repository>/<package>/`: `manifests/<tag or digest>`
 //! (GET, and HEAD) answers the manifest of a version published as an
 //! artifact, with its `Content-Type` and `Docker-Content-Digest`, and
@@ -16,11 +17,11 @@
 //! versions and tags are those of the REST API's ([`super`]): a version
 //! deleted there is gone here.
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, RawQuery, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
@@ -61,33 +62,54 @@ fn unauthorized(host: &str, headers: &HeaderMap) -> Response {
     answer
 }
 
-/// Whether the request carries a registry token the token service issued.
-fn registered(google: &Google, headers: &HeaderMap) -> bool {
+/// Whether the request carries a registry token the token service issued
+/// for pulling `image` (`<project>/<repository>/<package>`).
+fn registered(google: &Google, headers: &HeaderMap, image: &Image) -> bool {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok());
     let token = token.and_then(|h| h.strip_prefix("Bearer "));
-    token.is_some_and(|t| google.artifacts.state.lock().unwrap().tokens.contains(t))
+    let name = format!("{}/{}/{}", image.project, image.repository, image.package);
+    let state = google.artifacts.state.lock().unwrap();
+    token.is_some_and(|t| {
+        state
+            .tokens
+            .get(t)
+            .is_some_and(|names| names.contains(&name))
+    })
 }
 
 async fn challenge(Path(host): Path<String>, headers: HeaderMap) -> Response {
     unauthorized(&host, &headers)
 }
 
-#[derive(Deserialize)]
-struct TokenQuery {
-    service: Option<String>,
-    // (its `scope`: the double grants every scope)
+/// The repositories each `scope=repository:<name>:<actions>` of `query`
+/// grants pull on, as Docker's token authentication scopes a token.
+fn pulls(query: &str) -> BTreeSet<String> {
+    let scopes = url::form_urlencoded::parse(query.as_bytes()).filter(|(k, _)| k == "scope");
+    let named = scopes.filter_map(|(_, scope)| {
+        let (name, actions) = scope.strip_prefix("repository:")?.rsplit_once(':')?;
+        actions
+            .split(',')
+            .any(|a| a == "pull")
+            .then(|| name.to_owned())
+    });
+    named.collect()
 }
 
 /// A registry token for `oauth2accesstoken` and a Google token the double
-/// takes, that Google token recorded (`Artifacts::presented`).
+/// takes, granting pull on the repositories its `scope`s name, that Google
+/// token recorded (`Artifacts::presented`).
 async fn token(
     State(google): Shared,
     Path(host): Path<String>,
-    Query(q): Query<TokenQuery>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
+    let query = query.unwrap_or_default();
+    let service = url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "service")
+        .map(|(_, v)| v.into_owned());
     let basic = headers
         .get(header::AUTHORIZATION)
         .and_then(|h| h.to_str().ok());
@@ -99,7 +121,7 @@ async fn token(
     let presented = decoded
         .strip_prefix("oauth2accesstoken:")
         .filter(|t| google.takes(t));
-    let service_ok = q.service.as_deref().is_none_or(|s| s == host);
+    let service_ok = service.as_deref().is_none_or(|s| s == host);
     let Some(presented) = presented.filter(|_| service_ok) else {
         return oci_error(
             StatusCode::UNAUTHORIZED,
@@ -109,7 +131,7 @@ async fn token(
     };
     let mut state = google.artifacts.state.lock().unwrap();
     let token = format!("registry-{}", state.tokens.len() + 1);
-    state.tokens.insert(token.clone());
+    state.tokens.insert(token.clone(), pulls(&query));
     state.presented.push(presented.to_owned());
     drop(state);
     Json(json!({"token": token, "access_token": token, "expires_in": 3600})).into_response()
@@ -145,7 +167,7 @@ async fn manifest(
     Path(p): Path<ManifestPath>,
     headers: HeaderMap,
 ) -> Response {
-    if !registered(&google, &headers) {
+    if !registered(&google, &headers, &p.package) {
         return unauthorized(&p.package.host, &headers);
     }
     let image = p.package.image();
@@ -185,7 +207,7 @@ struct BlobPath {
 
 /// A blob that a manifest of the package names.
 async fn blob(State(google): Shared, Path(p): Path<BlobPath>, headers: HeaderMap) -> Response {
-    if !registered(&google, &headers) {
+    if !registered(&google, &headers, &p.package) {
         return unauthorized(&p.package.host, &headers);
     }
     let prefix = format!("{}@", p.package.image());

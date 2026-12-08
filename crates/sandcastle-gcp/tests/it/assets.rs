@@ -118,3 +118,30 @@ async fn the_oci_api_wants_a_registry_token() {
         "{challenge}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registry_token_pulls_only_the_repository_its_scope_names() {
+    let (google, registry) = stand().await;
+    let digest = publish(&google, "demo-1", "a1", &[("index.html", "<p>one</p>")]);
+    publish(&google, "demo-2", "a1", &[("index.html", "<p>one</p>")]);
+    let host = "europe-west1-docker.pkg.dev";
+    let base = registry.docker.replace("<host>", host);
+    let http = reqwest::Client::new();
+    let scope = "repository:p/images/assets-demo-1:pull";
+    let answer = http
+        .get(format!("{base}/v2/token?service={host}&scope={scope}"))
+        .basic_auth(
+            "oauth2accesstoken",
+            Some(registry.credentials.token().await.unwrap()),
+        )
+        .send()
+        .await
+        .unwrap();
+    let answer: serde_json::Value = answer.json().await.unwrap();
+    let token = answer["token"].as_str().unwrap();
+    for (package, status) in [("assets-demo-1", 200), ("assets-demo-2", 401)] {
+        let url = format!("{base}/v2/p/images/{package}/manifests/{digest}");
+        let got = http.get(url).bearer_auth(token).send().await.unwrap();
+        assert_eq!(got.status(), status, "{package}");
+    }
+}

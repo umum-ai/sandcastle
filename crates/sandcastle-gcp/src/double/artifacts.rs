@@ -62,8 +62,9 @@ struct Inner {
     manifests: BTreeMap<String, Vec<u8>>,
     /// The blobs those manifests name, by digest.
     blobs: BTreeMap<String, Vec<u8>>,
-    /// The registry tokens the hosts' token service issued.
-    tokens: BTreeSet<String>,
+    /// The registry tokens the hosts' token service issued: the
+    /// repositories each may pull.
+    tokens: BTreeMap<String, BTreeSet<String>>,
     /// The Google tokens it issued them for, in order.
     presented: Vec<String>,
 }
