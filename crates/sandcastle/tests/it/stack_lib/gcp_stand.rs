@@ -359,7 +359,7 @@ fn changed_the_project(shims: &Shims) -> bool {
 /// an image ghcr holds is copied, never asked for; a push GitHub refuses,
 /// or a branch `stand/<tag>` whose build ended with no image, stops it with
 /// nothing changed, each naming what to do; a branch whose build `gh` does
-/// not see is waited for.
+/// not see is waited for, a bounded wait that names what to do when it ends.
 #[test]
 fn image_resolved_before_bootstrap() {
     // a refused push names the credential it needs
@@ -412,6 +412,27 @@ fn image_resolved_before_bootstrap() {
         "{err}"
     );
     assert!(!shims.log("git").contains("push "), "{}", shims.log("git"));
+
+    // a branch whose build gh cannot see, and no image ever: the bounded
+    // wait (its sleeps the shim's) ends naming what makes the image appear
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    shims.stand_branch();
+    shims.answer("gh-run", "");
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 1, "{err}");
+    for said in [
+        format!("ghcr.io/umum-ai/sandcastle:{tag} did not appear within 20 minutes"),
+        format!("gh workflow run image.yml -R umum-ai/sandcastle --ref stand/{tag}"),
+        "gh run rerun".to_owned(),
+        format!("or publish ghcr.io/umum-ai/sandcastle:{tag}"),
+    ] {
+        assert!(err.contains(&said), "{said} in {err}");
+    }
+    assert!(err.ends_with("nothing was changed in fixmate-r0"), "{err}");
+    assert_eq!(shims.log("sleep").lines().count(), 119);
+    assert!(!shims.log("git").contains("push "), "{}", shims.log("git"));
+    assert!(!changed_the_project(&shims), "{}", shims.log("gcloud"));
 
     // an image ghcr holds: copied by its digest, asked of nobody
     let shims = Shims::new("ya29.t");

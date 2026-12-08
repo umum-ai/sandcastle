@@ -177,7 +177,8 @@ build of the workflow ended with no image on ghcr names a rerun of that build or
 the workflow at that ref (`gh workflow run image.yml -R umum-ai/sandcastle
 --ref stand/<tag>`), or the image's publication. A branch whose build still
 runs (asked ahead by `stack-build.sh`), or whose build `gh` does not find (a
-start without a credential for it), is waited for, up to the same 20 minutes. Up, down, up with the same inputs builds
+start without a credential for it), is waited for, up to the same 20 minutes; a wait that ends with no image
+stops the same way and names the same rerun, dispatch or publication. Up, down, up with the same inputs builds
 once: the teardown removes the instance's repository, ghcr keeps the
 image. `scripts/stack-build.sh` (the `stack-build` of `t3.json`) asks for
 the same build ahead of a start and returns at once, so that the image

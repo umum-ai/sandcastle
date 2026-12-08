@@ -181,6 +181,9 @@ fi
 cat "$D/answers/gh-run" 2>/dev/null || echo in_progress https://github.com/umum-ai/sandcastle/actions/runs/1
 "#;
 
+/// `sleep` returns at once: a wait of the scripts passes no real time.
+const SLEEP: &str = r#"echo "$*" >>"$D/sleep.log""#;
+
 /// `sandcastle app-key --data <dir>`: the private key there, the public
 /// key on stdout.
 const SANDCASTLE: &str = r#"
@@ -287,6 +290,7 @@ impl Shims {
             ("git", GIT),
             ("gh", GH),
             ("bq", BQ),
+            ("sleep", SLEEP),
             ("sandcastle", SANDCASTLE),
         ] {
             let path = d.join("bin").join(name);

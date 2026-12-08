@@ -117,6 +117,8 @@ image_run() {
   gh run list -R "$GHCR_REPO" --workflow image.yml --branch "stand/$tag" --limit 1 --json status,url \
     --jq '.[0] // empty | "\(.status) \(.url)"' 2>/dev/null || true
 }
+# What makes GHCR:<tag> appear once its branch stand/<tag> is there.
+remedy() { echo "rerun the image workflow's build on stand/$tag (gh run rerun) or dispatch it at that ref (gh workflow run image.yml -R $GHCR_REPO --ref stand/$tag), or publish $GHCR:$tag"; }
 # Asks GitHub Actions for the image: HEAD goes to stand/<tag> of origin, never
 # forced (the name is its inputs', so a branch of that name holds them). A
 # branch already there is the ask of an earlier start or of stack-build.sh:
@@ -131,7 +133,7 @@ ask_image() {
       "") say "stand/$tag of origin is there, its build not found: $GHCR:$tag is waited for" && return ;;
       queued | in_progress | waiting | pending | requested) build_id="${run#* }" && say "its build: $build_id" && return ;;
     esac
-    stop "the branch stand/$tag of origin exists, but $GHCR:$tag is not published (the last build of the image workflow there: ${run:-none found}): rerun that build (gh run rerun) or dispatch the image workflow at that ref (gh workflow run image.yml -R $GHCR_REPO --ref stand/$tag), or publish $GHCR:$tag"
+    stop "the branch stand/$tag of origin exists, but $GHCR:$tag is not published (the last build of the image workflow there: ${run:-none found}): $(remedy)"
   fi
   say "building $GHCR:$tag on GitHub Actions: HEAD goes to stand/$tag of origin"
   git push origin "HEAD:refs/heads/stand/$tag" >&2 ||
@@ -157,7 +159,7 @@ if ! d="$(digest)" || [[ -z "$d" ]]; then
     build_id="" start=$SECONDS
     ask_image
     gcp_retry "$GHCR_WAIT" ghcr_built ||
-      stop "$GHCR:$tag did not appear within $((GHCR_WAIT / 6)) minutes; its build: ${build_id:-not found (gh run list -R $GHCR_REPO --workflow image.yml --branch stand/$tag)}"
+      stop "$GHCR:$tag did not appear within $((GHCR_WAIT / 6)) minutes; its build: ${build_id:-not found (gh run list -R $GHCR_REPO --workflow image.yml --branch stand/$tag)}: $(remedy)"
     built=built waited="$((SECONDS - start))s"
   fi
 fi
