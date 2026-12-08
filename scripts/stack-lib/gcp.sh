@@ -147,15 +147,16 @@ gcp_github_args() { # serve-url state-bucket
 }
 
 # The stand's config (stdout), the control repository's branch main:
-# the service hello of demo/hello built, deployed by Google Cloud's example
-# stack (demo/infra-gcp's stack/) as the runtime identity, with the stand's
-# accounts and limits.
+# the service hello of demo/hello built and the asset service site of
+# demo/site (its asset bundle, templated with the staging's name), deployed by
+# Google Cloud's example stack (demo/infra-gcp's stack/) as the runtime
+# identity, with the stand's accounts and limits.
 gcp_control() { # runtime-account
   cat <<YAML
 version: 1
 iac: {binary: tofu, version: 1.13.11}
 allow: [demo-agent, $APPROVER, $READER]
-repos: [demo/infra-gcp, demo/hello]
+repos: [demo/infra-gcp, demo/hello, demo/site]
 env:
   TF_VAR_instance: $(q "$GCP_PREFIX")
   TF_VAR_project: $(q "$GCP_PROJECT")
@@ -165,6 +166,7 @@ env:
 stack: {repo: demo/infra-gcp, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
+  site: {repo: demo/site, build: {dockerfile: Dockerfile, target: assets, output: assets, args: {STAGING: "{name}"}}}
 limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $STAGINGS}
 YAML
 }
@@ -174,7 +176,7 @@ YAML
 # two-installations, which approve-config refuses (its repositories span two
 # installations) once a walk made it the default branch.
 gcp_control_two_installations() { # runtime-account
-  gcp_control "$1" | sed 's|^repos: \[demo/infra-gcp, demo/hello\]$|repos: [demo/infra-gcp, demo/hello, demo-second/hello]|'
+  gcp_control "$1" | sed 's|^repos: \[demo/infra-gcp, demo/hello, demo/site\]$|repos: [demo/infra-gcp, demo/hello, demo/site, demo-second/hello]|'
 }
 
 # Of `<name>\t<owner>` lines of one kind of GCP_KINDS (gcp_list: gcloud's

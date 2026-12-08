@@ -7,7 +7,10 @@
 # config's env gives the instance (TF_VAR_instance: the stand's prefix, so
 # the name starts with it), the project and region, the runtime identity and
 # labels of its own (the stand's key label, by which gcp-down.sh finds what a
-# staging left).
+# staging left). site is an asset bundle, no image: sandcastle pulls its files
+# into a local directory, assets.site, which the stack reads and passes into
+# a static web server's service on Cloud Run, public, labelled and run as
+# hello is (nothing is stored outside the service: no bucket, no other kind).
 terraform {
   required_providers {
     google = {
@@ -25,8 +28,7 @@ variable "images" {
   type = map(string)
 }
 
-# The stack contract's (PRD §9.1): no service of this stack exports assets,
-# the runner gives it {}.
+# The stack contract's (PRD §9.1): each asset service's directory, site's.
 variable "assets" {
   type    = map(string)
   default = {}
@@ -76,14 +78,76 @@ module "hello" {
   labels          = var.labels
 }
 
+# site's files, each in an env var of its own, SANDCASTLE_ASSET_<n> =
+# "<path in base64> <contents in base64>", which the container writes into
+# its static server's document root (/www) before it serves it on its port.
+# Cloud Run takes at most 1000 env vars per container, each at most 32 KB
+# (its quotas): the bundle holds at most 1000 files of about 24 KB each. A
+# change of the files (another bundle) is a new revision.
+locals {
+  site_files = tolist(fileset(var.assets.site, "**"))
+}
+
+resource "google_cloud_run_v2_service" "site" {
+  name                 = "${var.instance}-${var.name}-site"
+  location             = var.region
+  deletion_protection  = false
+  invoker_iam_disabled = true
+  ingress              = "INGRESS_TRAFFIC_ALL"
+  labels               = merge(var.labels, { sandcastle = var.name, "sandcastle-instance" = var.instance })
+
+  template {
+    service_account = var.service_account
+
+    scaling {
+      max_instance_count = 1
+    }
+
+    containers {
+      image   = "mirror.gcr.io/library/busybox:1.37"
+      command = ["sh", "-c"]
+      args = [<<-EOT
+        mkdir -p /www
+        env | sed -n 's/^SANDCASTLE_ASSET_[0-9]*=//p' | while read -r path data; do
+          file="/www/$(echo "$path" | base64 -d)"
+          mkdir -p "$(dirname "$file")"
+          echo "$data" | base64 -d > "$file"
+        done
+        exec httpd -f -p 8080 -h /www
+      EOT
+      ]
+
+      ports {
+        container_port = 8080
+      }
+
+      dynamic "env" {
+        for_each = local.site_files
+        content {
+          name  = "SANDCASTLE_ASSET_${env.key}"
+          value = "${base64encode(env.value)} ${filebase64("${var.assets.site}/${env.value}")}"
+        }
+      }
+    }
+  }
+}
+
+# hello's probe requires its pinned SHA; site's, its page built for this
+# staging (its name).
 output "sandcastle" {
   value = {
-    urls = { hello = module.hello.uri }
+    urls = { hello = module.hello.uri, site = google_cloud_run_v2_service.site.uri }
     probes = [
       {
         url      = "${module.hello.uri}/"
         status   = [200]
         contains = var.refs.hello
+        timeout  = "60s"
+      },
+      {
+        url      = "${google_cloud_run_v2_service.site.uri}/"
+        status   = [200]
+        contains = "Assets of ${var.name}"
         timeout  = "60s"
       },
     ]

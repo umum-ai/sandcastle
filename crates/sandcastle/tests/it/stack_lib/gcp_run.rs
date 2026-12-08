@@ -258,10 +258,10 @@ fn the_two_installations_config_reads_the_second_installations_repository_too() 
         out
     };
     let main = config("gcp_control");
-    let repos = "repos: [demo/infra-gcp, demo/hello]";
+    let repos = "repos: [demo/infra-gcp, demo/hello, demo/site]";
     let two = main.replace(
         repos,
-        "repos: [demo/infra-gcp, demo/hello, demo-second/hello]",
+        "repos: [demo/infra-gcp, demo/hello, demo/site, demo-second/hello]",
     );
     assert_ne!(two, main);
     assert_eq!(config("gcp_control_two_installations"), two);

@@ -123,14 +123,28 @@ converge identity (the stand's grant, outside the module) and waits until
 it can act as it; and prints `gcp.env`. Everything it makes carries the
 label `sandcastle-stand=<key>` (a service account: its description).
 
-The control repository's config (`main`, `gcp_control`) stages one
-built service, `hello` of `demo/hello`, with Google Cloud's example stack,
-`stack/` of `demo/infra-gcp`: a Cloud Run service
-`<prefix>-<staging>-hello` running the built image by digest as the runtime
-identity, public with the invoker check off, its URL in `urls.hello` and its
-probe on the commit SHA. The config's `env` gives the stack the instance
+The control repository's config (`main`, `gcp_control`) stages two
+services with Google Cloud's example stack, `stack/` of `demo/infra-gcp`:
+the built service `hello` of `demo/hello`, a Cloud Run service
+`<prefix>-<staging>-hello` running the built image by digest, its URL in
+`urls.hello` and its probe on the commit SHA; and the asset service `site`
+of `demo/site` (as on the local stand: its `assets` stage, templated with
+the staging's name), a Cloud Run service `<prefix>-<staging>-site` of a
+static server (`mirror.gcr.io/library/busybox`'s `httpd`), its URL in
+`urls.site` and its probe on `Assets of <staging>`. Both run as the
+runtime identity, public with the invoker check off. The stack reads the
+files of `assets.site`, the directory converge pulled the asset bundle
+into, and passes each into the service in an env var of its own (its path
+and contents, base64); the container writes them into its document root
+at its start. So the bundle is bounded by Cloud Run's limits on a
+container's env vars ([quotas](https://cloud.google.com/run/quotas): at
+most 1000 variables, each at most 32 KB): at most 1000 files, each at most
+about 24 KB (32 KB of base64, its path included); a bigger bundle fails
+the apply. The page loading in a browser (`urls.site` of a `ready`
+staging) is the stand's smoke of the asset service: the doubles in `ci`
+serve no page. The config's `env` gives the stack the instance
 (`TF_VAR_instance`, the prefix), the project, the region, the runtime
-identity and the labels `{"sandcastle-stand" = "<key>"}`; the service
+identity and the labels `{"sandcastle-stand" = "<key>"}`; each service
 carries them beside `sandcastle=<staging>` and
 `sandcastle-instance=<prefix>`.
 Its branch `two-installations` holds the same config reading
@@ -279,11 +293,13 @@ GitHub token, as on the local stand.
 
 ## A staging, create to destroy
 
-The stand's config stages `hello` with the example stack: a create waits
-for the stack's approval, an approval restarts it to `ready` (its image on
-Cloud Build, its service on Cloud Run, its state and lock in the state
-bucket), every execution reads GitHub with a token of its own, and a
-destroy leaves nothing labelled. In bash, after the walk above:
+The stand's config stages `hello` and `site` with the example stack: a
+create waits for the stack's approval, an approval restarts it to `ready`
+(hello's image and site's asset bundle on Cloud Build, both services on
+Cloud Run, its state and lock in the state bucket), every execution reads
+GitHub with a token of its own, and a destroy leaves nothing labelled.
+`urls.site` opened in a browser shows `Assets of walk`: the stand's smoke
+of the asset service. In bash, after the walk above:
 
 ```sh
 api() { curl -sS "$SANDCASTLE_GCP_REST_URL$1" -H "Authorization: Bearer $SANDCASTLE_GCP_TOKEN" -H 'content-type: application/json' "${@:2}"; }

@@ -1,8 +1,8 @@
 //! What `gcp-up.sh` seeds and where its image comes from, with the shims of
-//! `gcp_shims`: the config of one built service with Google Cloud's example
-//! stack, each key's own when two start at once, and the instance's image
-//! copied from ghcr by its digest, so that a start after a teardown builds
-//! nothing; the image's tag (`scripts/image-tag.sh`); and the image asked
+//! `gcp_shims`: the config of one built service and one asset service with
+//! Google Cloud's example stack, each key's own when two start at once, and
+//! the instance's image copied from ghcr by its digest, so that a start
+//! after a teardown builds nothing; the image's tag (`scripts/image-tag.sh`); and the image asked
 //! for ahead of a start (`scripts/stack-build.sh`).
 
 use super::ROOT;
@@ -27,8 +27,8 @@ async fn gcp_up_seeds_hello_with_the_example_stack_and_copies_its_image_from_ghc
     let (code, _, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
 
-    // the control repository's main: hello built, the example stack, the
-    // stand's instance, runtime identity and key label
+    // the control repository's main: hello built, site's assets, the
+    // example stack, the stand's instance, runtime identity and key label
     let text = shims.submitted(A);
     // as serve parses it
     let parsed = sandcastle_core::config::Config::from_yaml(&text).unwrap();
@@ -38,12 +38,16 @@ async fn gcp_up_seeds_hello_with_the_example_stack_and_copies_its_image_from_ghc
     assert_eq!(config["stack"]["repo"], "demo/infra-gcp");
     assert_eq!(config["stack"]["path"], "stack");
     let services = config["services"].as_mapping().unwrap();
-    assert_eq!(services.len(), 1);
+    assert_eq!(services.len(), 2);
     assert_eq!(config["services"]["hello"]["repo"], "demo/hello");
     assert_eq!(
         config["services"]["hello"]["build"]["dockerfile"],
         "Dockerfile"
     );
+    let site = &config["services"]["site"];
+    assert_eq!(site["repo"], "demo/site");
+    assert_eq!(site["build"]["target"], "assets");
+    assert_eq!(site["build"]["output"], "assets");
     let env = &config["env"];
     assert_eq!(env["TF_VAR_instance"], "sc-e4edd498");
     assert_eq!(env["TF_VAR_project"], "fixmate-r0");
