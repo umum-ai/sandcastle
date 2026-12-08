@@ -9,8 +9,11 @@ which the gate never runs.
 The tests point the clients at in-process doubles by base URL
 (`double/`, feature `double`): the metadata server's token, Cloud
 Storage's objects, Cloud Run's jobs, their executions and its services,
-Cloud Logging's entries (arriving on the test's clock), Cloud Build's builds and Artifact Registry's tags and versions (which the build
-double pushes into), scripted from the APIs' documentation, handing out
+Cloud Logging's entries (arriving on the test's clock), Cloud Build's builds, Artifact Registry's tags and versions (which the build
+double pushes into) and Secret Manager's `versions.get` and `:access` of
+`latest` (`double/secrets.rs`: the test adds, disables, deletes or denies a
+secret, 403 on `:access` for a denied one, and `calls()` lists each call with
+whether it read the value, which holds that no pass and no approval reads one), scripted from the APIs' documentation, handing out
 nonsequential generations and lists in pages. `sandcastle`'s acceptance
 tests run `serve` and `converge` on them, with a double of `tofu` on the
 `gcs` backend whose native lock is the storage double's object. No test

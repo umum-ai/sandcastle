@@ -132,7 +132,10 @@ path (or their own copy's path) and Google credentials that may read the
 Store and the state bucket (`GOOGLE_OAUTH_ACCESS_TOKEN`, which `tofu`'s
 `google` provider and `gcs` backend read too) and, for a bundle with
 assets, pull from the images repository (`roles/artifactregistry.reader`
-on that repository; a project owner holds it already). `sandcastle import`
+on that repository; a project owner holds it already) and, for a bundle
+with `env_secrets`, read each secret of its mapping
+(`roles/secretmanager.secretAccessor` on those secrets; a project owner
+holds it too). `sandcastle import`
 (`gcp/import.rs`) reads the staging's journal and its recorded bundle from
 the Store, pulls each asset the bundle records by its digest from the
 incarnation's package on Artifact Registry with that credential into a
@@ -148,7 +151,8 @@ run), writes the `gcs` backend (the state bucket,
 prefix `<name>`) into the root module and runs `init`, then `import
 -input=false -no-color -lock=false` with the bundle's inputs (`-var name`,
 `images` by reference, `assets` as those directories, `refs`) and its environment (the config's
-`env`, `TF_VAR_*` included), then the address and the service's or job's
+`env`, `TF_VAR_*` included, and each secret of the bundle's mapping, read
+again from Secret Manager with the operator's own credential, [bundles](bundles.md#the-env-secrets)), then the address and the service's or job's
 full name; it prints their output. `delete` deletes it instead. Either way an
 approver's update or destroy then checks again.
 

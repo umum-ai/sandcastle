@@ -185,7 +185,8 @@ from a create's check in three ways:
 
 Beside the trust rules it checks the config as [its
 approval](#config-approval) does (the stack's and every service's repository
-listed in `repos`, among the rest) and the stack contract (PRD §9.1), which a
+listed in `repos`, the `env_secrets` mapping among the rest, never whether
+the instance reaches a secret) and the stack contract (PRD §9.1), which a
 create does not check.
 
 ## Trust records
@@ -311,8 +312,19 @@ problems, those `sandcastle validate` reports on it as a config: not UTF-8;
 does not parse (the schema's diagnostic: the file is still pending, under the
 id of its bytes); an `assets` build without a target; `repos` not listing the
 stack's or a service's repository; a module service's name not one path
-component. A pending config with the same id stays as it is; another file
-supersedes it. When the file's bytes are the current config's, a pending
+component; an `env_secrets` variable that is neither `TF_VAR_<name>` nor one
+of the closed list of provider credentials, a secret name that is not 1 to
+255 of letters, digits, `_` and `-`, a variable also in `env`. When the bytes
+have none of these, the pending config's problems also hold its reach: for
+each `env_secrets` entry the instance does not reach,
+`env_secrets.<VAR>: <why, naming the secret>`, which `Secrets::reach` judges
+without a value, so no pass reads a secret ([gcp secrets](gcp-secrets.md),
+the local env file). The bytes' problems are judged once; the reach is judged
+again by every pass, also when the pending config's id is unchanged, since a
+secret removed or restored changes its problems while its bytes and id stay
+(a pass whose judgement changed them prints `the pending config <id> has now
+<n> problem(s)`). A pending config with the same id stays as it is; another
+file supersedes it. When the file's bytes are the current config's, a pending
 config is withdrawn and the current config keeps its approved commit. A read
 that fails, or that GitHub has not answered within 30 s, is reported on
 stderr and changes nothing. A pass writes what it read only when the record
@@ -327,11 +339,13 @@ approver makes the pending config current: `config/current`
 holds its id, its commit and its content as approved, and every call,
 command and pass reads it from then on, as does every execution started
 after (a seq keeps the sources its pins were resolved against, which its
-journal records, and takes `env` and `iac` from the config current when
+journal records, and takes `env`, `env_secrets` and `iac` from the config current when
 its execution starts; one running finishes on its config). It answers `{id,
 commit}`. A config with problems is never made current. Refused, changing
 nothing: an account that is no approver, `not_approver`; the pending config
-while it has problems, `config_problems`, naming each; an id that was
+while it has problems, `config_problems`, naming each: reach is judged anew
+at the approval, whatever the last pass showed, so a secret restored since is
+approved at once and one removed since refuses; an id that was
 pending and is no longer (superseded, withdrawn, or approved and since
 replaced), `stale_config`; on `gcp`, the pending config without problems
 whose repositories (`repos`) span more than one installation of the

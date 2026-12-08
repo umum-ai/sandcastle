@@ -2,8 +2,9 @@
 
 The `gcp` adapter (PRD §8, its GCP column) and `bootstrap/gcp`, the module
 that makes an instance in a Google Cloud project. Roadmaps 46 to 48 build
-it; this document says what is built so far. The stand that runs
-one in a project is [demo/gcp.md](../demo/gcp.md).
+it; this document says what is built so far. The stand that runs one in a
+project is [demo/gcp.md](../demo/gcp.md); the adopter's secrets are
+[gcp secrets](gcp-secrets.md).
 
 ## What is built, what is not
 
@@ -352,6 +353,7 @@ the names it creates (its outputs repeat them):
 |---|---|
 | `project`, `region` | where the instance runs |
 | `secrets` | the directory of the secret files, `/var/lib/sandcastle/secrets` in the image: each a link to the file Cloud Run mounts |
+| `env_secrets` | the ids of the adopter's Secret Manager secrets the instance reaches ([gcp secrets](gcp-secrets.md)); none when absent |
 | `store_bucket` | the Store's bucket |
 | `state_bucket` | the stagings' IaC states |
 | `images_repository` | the Artifact Registry repository of the stagings' images, `<region>-docker.pkg.dev/<project>/<repository>` |
@@ -461,52 +463,38 @@ service account's description holds them), the image, the settings' GitHub
 part and the control repository, the approvers (`serve`'s
 `SANDCASTLE_APPROVERS`) and the App's secrets.
 
-The variable `env_secrets` (list of secret ids, default `[]`; each 1-255 of
-letters, digits, `_` and `-`) names the adopter's Secret Manager secrets in
-`var.project` that a staging's `env_secrets` may name (PRD §12). The module
-makes no secret nor version of them. It grants the deployer
-`roles/secretmanager.secretAccessor` on each secret alone (beside its grant on
-the settings secret) and the service identity `roles/secretmanager.viewer` on
-each alone (metadata: `serve` and the reconcile job judge a secret's reach
-without its value). No other identity gets anything on them. The plan fails
-(a `precondition` of the deployer's grant, `deployer_env_secrets`) for a name
-that is one of the instance's own secrets, `<prefix>-<file>` of every key of
-`local.secret_files`, the settings and the App key among them. The settings
-list them as `cloud.gcp.env_secrets`, an output too.
+The variable `env_secrets` (secret ids of the adopter's secrets that a
+staging's config may name) grants the deployer and the service identity what
+[gcp secrets](gcp-secrets.md#in-bootstrapgcp) says.
 
-The sizes are variables too, each with the default of milestone 48 (as
-Cloud Run takes them: a CPU such as `1` or `1000m`, a memory such as
-`512Mi` or `1Gi`): `serve_cpu` / `serve_memory` (1 / 512Mi),
-`reconcile_cpu` / `reconcile_memory` (1 / 512Mi, the reconcile job) and
-`converge_cpu` / `converge_memory` (1 / 1Gi); each is an output of the same
-name, beside `reconcile_job` (`<prefix>-reconcile`, the Cloud Run job of
+The sizes are variables too, each with the default of milestone 48 (a CPU
+as Cloud Run takes it, `1` or `1000m`, a memory `512Mi` or `1Gi`):
+`serve_cpu` / `serve_memory` (1 / 512Mi), `reconcile_cpu` /
+`reconcile_memory` (1 / 512Mi) and `converge_cpu` / `converge_memory`
+(1 / 1Gi); each is an output of the same name, beside `reconcile_job` (`<prefix>-reconcile`, the Cloud Run job of
 `sandcastle reconcile`) and `scheduler_job` (`<prefix>-tick`, the Cloud
 Scheduler job that runs it every 5 minutes). The stand overrides a size
 from `SANDCASTLE_GCP_<SIZE>` and prints what it deployed
 ([the stand](../demo/gcp.md#what-it-prints)).
 
 The stand's fake GitHub is no part of the module: `gcp-up.sh` deploys it
-beside it, one instance with CPU always allocated. That instance does not
-keep the fake's memory: Cloud Run replaces an instance at will, minimum
-instances or not (48's first walk saw it twice in ten minutes, with no
-change to the service), and a replacement starts empty. So the fake keeps
-what it records (the PRs' and issues' states and comments, the default
-branches the stand moved, the installation tokens with their reads, writes
-and refusals, the App's delivery log) in one record of a Store: a
-directory's on the local stand (`fake-github --state-dir`), on this stand
-an object of a bucket of the stand, `<prefix>-github-state-<number>`
-(`fake-github --state-bucket`, through Cloud Storage's JSON API with the
-metadata server's token), whose objects only the fake's own account reads
-and writes, and which `gcp-down.sh` removes and counts with the other
-buckets. The record, not an instance's memory, is the state: Cloud Run may
-start the replacement while the old instance still serves. So each change
-(a request answered, a delivery attempt logged) is a transaction: the fake
-reads the record, makes the change, and writes the record only over the
-generation it read (`ifGenerationMatch`, as the Store's every write). When
-another instance wrote it meanwhile, the change is made again on that
-state, and only then answered and its deliveries sent: no acknowledged
-change is lost, and each comment's, token's and delivery's id is given
-once. A read or write Cloud Storage fails (it answers 429 to more than
-about one write a second of one object) is tried again five times, after
-waits from half a second, doubled each time; then the request is answered
-503.
+beside it, one instance with CPU always allocated. Cloud Run replaces an
+instance at will (48's first walk saw it twice in ten minutes) and a
+replacement starts empty, possibly while the old instance still serves. So
+the fake keeps what it records (the PRs' and issues' states and comments, the
+default branches the stand moved, the installation tokens with their reads,
+writes and refusals, the App's delivery log) in one record of a Store: a
+directory's on the local stand (`fake-github --state-dir`), here an object of
+a bucket of the stand, `<prefix>-github-state-<number>` (`fake-github
+--state-bucket`, through Cloud Storage's JSON API with the metadata server's
+token), which only the fake's own account reads and writes and `gcp-down.sh`
+removes and counts with the other buckets. Each change (a request answered, a
+delivery attempt logged) is a transaction: the fake reads the record, makes
+the change, and writes it only over the generation it read
+(`ifGenerationMatch`, as the Store's every write); when another instance wrote
+it meanwhile, the change is made again on that state, and only then answered
+and its deliveries sent: no acknowledged change is lost, and each comment's,
+token's and delivery's id is given once. A read or write Cloud Storage fails
+(it answers 429 to more than about one write a second of one object) is tried
+again five times, after waits from half a second, doubled each time; then the
+request is answered 503.

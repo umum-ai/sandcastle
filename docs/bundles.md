@@ -44,7 +44,8 @@ outside its closure fails at the apply. A directory a component reached
 that holds no file of the bundle (under Terraform, a module directory whose
 only files are `.tofu`) is recorded at its place in the bundle and
 materialised empty, so that the call of it still finds it. Also the inputs (name, refs, images by digest or ID, assets), the
-IaC environment of the apply and the IaC binary's name, version and
+IaC environment of the apply, the mapping of its `env_secrets` and the IaC
+binary's name, version and
 executable checksum ([below](#the-iac-binary)); identical
 content is one digest, stored once per incarnation. The journal references its
 bundles by digest (the pending one, the last good one, earlier ones whose
@@ -76,6 +77,21 @@ import` runs its version built for its host instead,
 (its create failed before the apply, at `iac` say) never ran an apply, so it
 has no state: its destroy and its expiry resolve no binary, download nothing
 and run no IaC command.
+
+### The env secrets
+
+A fresh apply's bundle records the mapping of the config's `env_secrets` (the
+variable to the secret's name), never a value, and omits it from its JSON when
+it is empty. Every run of a bundle (the apply, a replay, a destroy, an expiry,
+and `sandcastle import` on `gcp`) reads each secret of the bundle's mapping
+again from the instance's `Secrets` (PRD §12): a destroy and a replay use the
+bundle's mapping, not the current config's, so a config that dropped or
+renamed a secret since does not change what the bundle runs with. The value
+goes only to the environment of the IaC process of that run. A secret that
+cannot be read fails the run at its step (`apply`, or `destroy`) with `the env
+secret <secret> of <VAR> cannot be read: <why>` and runs no IaC command; no
+value is in a bundle, a Store record, an event, an attention, a reply or the
+result block.
 
 ## The state lock
 

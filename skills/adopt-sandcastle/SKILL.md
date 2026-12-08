@@ -81,6 +81,7 @@ never approve anything yourself, and never ask for more than is listed.
    limits: {stagings: 6, ttl: 72h}
    repos: [acme/infra, acme/api, acme/web] # every repository Sandcastle may fetch
    env: {TF_VAR_example: "value"}          # only TF_VAR_* reach the IaC run
+   env_secrets: {TF_VAR_db_password: db-password}  # variable: name of a secret, never a value
    stack: {repo: acme/infra, path: stacks/staging}
    services:
      api: {repo: acme/api, module: deploy/terraform,
@@ -94,8 +95,17 @@ never approve anything yourself, and never ask for more than is listed.
    you run as (yours to know; the accounts of people who should run stagings
    come with the human's answer to step 4 of section 3). Approvers are not in the
    config: they are set at install. Fill the cloud-specific keys (`cloud`,
-   `env_secrets`, `build_secrets`, `read_state`) from the human's answers to
-   steps 1 and 2; until then write the rest and leave them out.
+   `build_secrets`, `read_state`) from the human's answers to steps 1 and 2;
+   until then write the rest and leave them out.
+
+   A secret a stack needs goes in `env_secrets`, by name: the variable is
+   `TF_VAR_<name>` or one of the provider credentials (`AWS_ACCESS_KEY_ID`,
+   `GITHUB_TOKEN`, …; `sandcastle validate` names the rest), and the config
+   never holds a value. Each run reads the secret again and gives its value
+   to the IaC process alone; the instance reaches only the secrets its owner
+   listed (below). A name the instance does not reach makes the pending
+   config show a problem `env_secrets.<VAR>: <why>`, and it is not approved
+   while it stands: ask the human for the secret and its listing.
 
 5. **Validate offline**, with local checkouts of the stack's repository and of
    each service repository that has a `module`:
@@ -121,6 +131,11 @@ never approve anything yourself, and never ask for more than is listed.
 ## 2. What only a human can do
 
 - A cloud account and its billing (the adapter's project, such as a GCP project).
+- Creating each secret and its value, never through you: on the local
+  adapter a line `NAME=value` in the instance's env file (its settings'
+  `cloud.local.env_file`); on `gcp` a Secret Manager secret in the instance's
+  project, listed in the variable `env_secrets` of `bootstrap/gcp`, which
+  grants it and creates none. Nobody gives you a value and you ask for none.
 - Applying the bootstrap module of the adapter (`bootstrap/gcp`): it deploys the
   Sandcastle instance into their cloud. Sandcastle never manages its own
   infrastructure.
@@ -143,7 +158,8 @@ back. Each step's answer is the input of the next.
 1. **Cloud account and billing**: ask for the project (name, region) and for
    confirmation that billing is on. You need them for the config's `cloud`.
 2. **Apply the bootstrap**: ask them to apply `bootstrap/gcp` (or the adapter's)
-   with the project, then give you the instance URL (`public_url`).
+   with the project (and the ids of the secrets the stacks need, as its
+   variable `env_secrets`), then give you the instance URL (`public_url`).
 3. **Create and install the GitHub App**: ask them to create it through the
    manifest flow and install it on every repository in `repos`.
 4. **Choose approvers**: ask them to choose the GitHub accounts that approve

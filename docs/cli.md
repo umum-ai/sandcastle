@@ -29,7 +29,7 @@ Cloud Run, answers one with none `411` before the instance sees it.
 | `list` | `GET /v1/stagings` | the live stagings, each with its composition and `basis` (or null) |
 | `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted |
 | `unlock <name> <lock>` | `POST /v1/stagings/{name}/unlock/{lock}` | `{name, seq, lock: {id, holder}}`: the seq that goes on and the lock released (approvers only) |
-| `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none) |
+| `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none; `problems`: `validate`'s and, when none, the reach problems `env_secrets.<VAR>: <why>`, judged again by every pass) |
 | `approve-config <id>` | `POST /v1/config/{id}` | the config made current, `{id, commit}` (approvers only) |
 
 - `--request-id` is sent as `Idempotency-Key`: the same command sent again
@@ -85,7 +85,8 @@ Cloud Run, answers one with none `411` before the instance sees it.
   config is approved yet: …`, exit 1). The id is the pending config's as
   `config` prints it. A refused `approve-config` prints its code and message
   on standard error and exits 1, changing nothing: `not_approver`,
-  `config_problems` (each problem named), `stale_config` (pending once, no
+  `config_problems` (each problem named, a secret out of reach included:
+approval judges reach anew), `stale_config` (pending once, no
   longer), `already_current` (the id of the config current now: `<id> is
   already the current config: nothing changed`) or `unknown_config` (never
   pending). An approved config applies
@@ -178,7 +179,10 @@ file not at all), else OpenTofu's:
 - the config: that it parses (when it does not, that is the only problem,
   as nothing else can be checked), each check `Config::from_yaml` makes
   (the stack's and every service's repository listed in `repos`, an asset
-  build's target);
+  build's target, each `env_secrets` variable (`TF_VAR_<name>` or a provider
+  credential of the closed list) and secret name, a variable also in `env`);
+  whether the instance reaches a secret is no check of `validate`, which is
+  offline;
 - the trust rules, with the code a create runs at `trust`, on the stack's
   entry directory with its closure and on each service's module directory
   with its closure; a remote module's source is checked (its form, host,

@@ -97,6 +97,12 @@ each step with duration and links, for any seq from 1 to the latest.
 - `apply`: the IaC apply failed. Read the excerpt; a stack or module change is
   approved by a human before it runs (below), so a fix to it waits for approval.
   The next command applies its own bundle; a failed apply does not wedge the name.
+  A message `the env secret <secret> of <VAR> cannot be read: <why>` (at `apply`,
+  or at `destroy`, no IaC command run) is a secret of the config's
+  `env_secrets` that is missing, disabled or out of the instance's reach: not
+  yours to fix. Report it to a human, who restores or grants the secret; the
+  next command or the staging's destroy reads it again. No value is ever shown
+  there, and none is yours to ask for.
 - `migrate`: a migration job failed. Migrations rerun on every apply, so they
   must be replay-safe; fix the migration and push. `message` says how it ended:
   its exit code, or on Google Cloud (a Cloud Run job's execution) also that it
