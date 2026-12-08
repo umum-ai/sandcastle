@@ -1,5 +1,5 @@
 //! The contract tests of the `gcp` adapter against a real Google Cloud
-//! project ([docs/gcp.md](../../../../docs/gcp.md#the-contract-tests)).
+//! project ([docs/gcp-tests.md](../../../../docs/gcp-tests.md#the-contract-tests)).
 //!
 //! An example, not a test: the gate builds and lints it and never runs it
 //! (the xtask refuses a gate whose tests would). `mise run contract --

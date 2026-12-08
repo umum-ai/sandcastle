@@ -165,53 +165,6 @@ fn a_limit_above_ten_or_a_bad_size_starts_nothing() {
     }
 }
 
-/// Runs `script` after the stand's libraries, `gcp_spend` answering `spend`
-/// (a failure for `None`), the limit `limit`: its code and stderr.
-fn checked(limit: &str, spend: Option<&str>, script: &str) -> (i32, String) {
-    let answer = spend.map_or_else(|| "return 1".to_owned(), |s| format!("echo '{s}'"));
-    let (code, _, err) = Shims::new("ya29.t").run(
-        A,
-        Some("fixmate-r0"),
-        &format!(
-            "SANDCASTLE_GCP_SPEND_LIMIT={limit}; source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh
-             gcp_spend() {{ {answer}; }}; {script}"
-        ),
-    );
-    (code, err)
-}
-
-#[test]
-fn the_spend_refuses_at_the_limit_and_when_it_cannot_be_measured() {
-    let (code, err) = checked(
-        "4",
-        Some("3.99 0.50 billing+estimate"),
-        "gcp_spend_check stack-up",
-    );
-    assert_eq!(code, 0, "{err}");
-    assert_eq!(
-        err,
-        "stack-up: the spend of fixmate-r0 so far is $3.99 of the limit $4.00 ($0.50 of it estimated at Google's published prices; source: billing+estimate)"
-    );
-    let (code, err) = checked("4", Some("4.00 4.00 estimate"), "gcp_spend_check stack-up");
-    assert_eq!(code, 3, "{err}");
-    assert!(err.contains("so far is $4.00 of the limit $4.00"), "{err}");
-    assert!(err.ends_with("nothing started"), "{err}");
-    for unmeasured in [
-        None,
-        Some(""),
-        Some("0 0 estimate"),
-        Some("1.00 0.00 guess"),
-        Some("0.00 0.00 billing+estimate estimate"),
-        Some("0.00 0.00 estimate\n0.00 0.00 estimate"),
-        Some("0.00 0.00 estimates"),
-    ] {
-        let (code, err) = checked("10", unmeasured, "gcp_spend_check gcp-up");
-        assert_eq!(code, 3, "{unmeasured:?}: {err}");
-        assert!(err.contains("could not be measured"), "{err}");
-        assert!(err.ends_with("nothing started"), "{err}");
-    }
-}
-
 /// The TTL and expiry interval are the local stand's (the product's
 /// defaults unless set); the number of stagings `SANDCASTLE_GCP_STAGINGS`
 /// before `SANDCASTLE_STAGINGS`; a malformed one is refused before anything

@@ -160,6 +160,7 @@ impl Stand {
         let parent = format!("projects/{PROJECT}/locations/{REGION}");
         let clock = Arc::new(ManualClock::new(Duration::from_hours(500_000)));
         google.logging.clock(clock.clone());
+        google.run.clock(clock.clone());
         let tofu = TofuDouble::new(google.clone(), &parent, INSTANCE, clock.clone());
         let tofu = Arc::new(tofu);
         let (tell, ended) = mpsc::unbounded_channel();

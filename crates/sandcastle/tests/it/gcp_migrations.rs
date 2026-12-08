@@ -240,7 +240,7 @@ async fn a_failure_with_no_code_reads_so() {
     reads_failed(&stand, &serve, &result, &message, &[line]).await;
 }
 
-/// The execution cancelled: the migration reads cancelled.
+/// The execution's tasks cancelled: the migration reads cancelled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cancelled_execution_reads_cancelled() {
     let (stand, serve) = stand(1).await;
@@ -251,6 +251,24 @@ async fn a_cancelled_execution_reads_cancelled() {
         .logging
         .line(SHORT, &ran.name, line, stand.clock.now());
     stand.google.run.end(&ran.name, End::Cancelled);
+    let result = drive(&stand).await.result.unwrap();
+    let message = format!("migration job {SHORT} was cancelled");
+    reads_failed(&stand, &serve, &result, &message, &[line]).await;
+}
+
+/// Two tasks: one fails with a code while the other runs, then the
+/// execution is cancelled: it reads cancelled, not the failed task's code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_execution_cancelled_after_a_task_failed_reads_cancelled() {
+    let (stand, serve) = stand(2).await;
+    let ran = held(&stand, &serve).await;
+    let line = "hello migrate: task 0 failed";
+    stand
+        .google
+        .logging
+        .line(SHORT, &ran.name, line, stand.clock.now());
+    stand.google.run.end_task(&ran.name, 0, End::Exited(3));
+    stand.google.run.cancel(&ran.name);
     let result = drive(&stand).await.result.unwrap();
     let message = format!("migration job {SHORT} was cancelled");
     reads_failed(&stand, &serve, &result, &message, &[line]).await;

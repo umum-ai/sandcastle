@@ -28,6 +28,7 @@ gets its row in the change that brings it.
 | `docs/github.md` | a change touches commands by comment, their composition or binding |
 | `docs/app.md` | a change touches the GitHub App: its credentials, webhook deliveries or replies |
 | `docs/gcp.md` | a change touches the Google Cloud adapter, its credentials, identities or settings, or `bootstrap/gcp` |
+| `docs/gcp-tests.md` | a change touches how the Google Cloud adapter is tested: its doubles of Google's APIs, the contract suite against a real project |
 | `docs/gcp-recovery.md` | a change touches how a pass recovers a dead execution on Google Cloud: when it counts dead, how a late container is fenced, the labelled services outside the state and their recovery |
 | `skills/use-sandcastle/SKILL.md` | a change touches what an agent does on Sandcastle: requests, results, failures, cleanup (served over MCP) |
 | `skills/adopt-sandcastle/SKILL.md` | a change touches connecting a project: the stack, the config, what only a human does (served over MCP) |

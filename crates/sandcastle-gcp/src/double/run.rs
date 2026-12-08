@@ -9,13 +9,16 @@
 //! long-running `Operation` whose `metadata` is the new `Execution`);
 //! `jobs.executions.get` (404 for an unknown one), `jobs.executions.list`
 //! (in pages, by `nextPageToken`), `jobs.executions.cancel` (`POST
-//! …/executions/{e}:cancel`: its running tasks end cancelled) and
+//! …/executions/{e}:cancel`: its running tasks end cancelled, and once
+//! complete its `Completed` condition has `executionReason: CANCELLED`,
+//! whatever its tasks' counts) and
 //! `jobs.executions.tasks.list` (each task's `index` and, once it ended,
 //! its `lastAttemptResult`: a `status` whose `code` is not 0 when it failed,
 //! `exitCode` when its container exited with one). An `Execution` answers
 //! `name`, `uid`, `job`, `createTime`, `taskCount`, `runningCount`,
 //! `succeededCount`, `failedCount`, `cancelledCount`, `completionTime` once
-//! every task ended, `logUri`, and `template.containers[0].{args, env}`; as
+//! every task ended (on the clock given by [`Runs::clock`]), `conditions`
+//! once cancelled, `logUri`, and `template.containers[0].{args, env}`; as
 //! the proto3 JSON mapping does, a count at 0 and an unset time are left
 //! out. A task runs until the test ends it ([`Runs::end`],
 //! [`Runs::end_task`]); an execution the test [`Runs::delete`]s is unknown
@@ -34,6 +37,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
+use sandcastle_core::clock::Clock;
 use tokio::sync::watch;
 
 use super::{Google, error};
@@ -195,7 +199,30 @@ impl Runs {
     ///
     /// When there is no such execution, or the lock is poisoned.
     pub fn end(&self, name: &str, end: End) {
-        self.state.lock().unwrap().execution(name).end_running(end);
+        let mut state = self.state.lock().unwrap();
+        let now = state.now();
+        state.execution(name).end_running(end, now);
+    }
+
+    /// Cancels the execution `name` as `jobs.executions.cancel` does: its
+    /// running tasks end cancelled, and it completes cancelled.
+    ///
+    /// # Panics
+    ///
+    /// When there is no such execution, or the lock is poisoned.
+    pub fn cancel(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        let now = state.now();
+        state.execution(name).cancel(now);
+    }
+
+    /// Makes and ends executions on `clock` (else the system's).
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn clock(&self, clock: Arc<dyn Clock>) {
+        self.state.lock().unwrap().clock = Some(clock);
     }
 
     /// Ends the task `index` of the execution `name` as `end`.
@@ -204,11 +231,9 @@ impl Runs {
     ///
     /// When there is no such execution or task, or the lock is poisoned.
     pub fn end_task(&self, name: &str, index: usize, end: End) {
-        self.state
-            .lock()
-            .unwrap()
-            .execution(name)
-            .end_task(index, end);
+        let mut state = self.state.lock().unwrap();
+        let now = state.now();
+        state.execution(name).end_task(index, end, now);
     }
 
     /// Whether the execution `name` has a task still running.

@@ -8,6 +8,7 @@ mod contract;
 mod credentials;
 mod executor;
 mod images;
+mod jobs;
 mod process;
 mod remnants;
 mod state;

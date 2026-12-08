@@ -18,9 +18,10 @@
 //!   refuses (`409 ABORTED`) once the job changed since;
 //! - awaits the execution's end on the clock, every [`POLL`]: its
 //!   `completionTime`, never its first finished task (a job may have
-//!   several), its result its counts: a failed task's last attempt's
-//!   `exitCode` from `tasks.list` (else failed with no code), cancelled,
-//!   or succeeded;
+//!   several), its result cancelled when its `Completed` condition says
+//!   the execution was (`executionReason: CANCELLED`), else its counts: a
+//!   failed task's last attempt's `exitCode` from `tasks.list` (else failed
+//!   with no code), cancelled tasks, or succeeded;
 //! - reads its output from Cloud Logging ([`logs`]).
 
 use std::{sync::Arc, time::Duration};
@@ -87,11 +88,22 @@ struct Execution {
     cancelled_count: u64,
     #[serde(default)]
     log_uri: String,
+    #[serde(default)]
+    conditions: Vec<Value>,
 }
 
 impl Execution {
     fn id(&self) -> &str {
         self.name.rsplit('/').next().unwrap_or(&self.name)
+    }
+
+    /// Cancelled as a whole (`jobs.executions.cancel`): its `Completed`
+    /// condition's `executionReason`, whatever its tasks' counts say (a task
+    /// may have failed before the cancel).
+    fn cancelled(&self) -> bool {
+        self.conditions
+            .iter()
+            .any(|c| c["type"] == "Completed" && c["executionReason"] == "CANCELLED")
     }
 }
 
@@ -209,6 +221,9 @@ impl CloudRunJobs {
     /// How the completed `execution` ended, by its counts: a failed task's
     /// last attempt's exit code where Cloud Run reports one.
     async fn exit(&self, execution: &Execution) -> anyhow::Result<Exit> {
+        if execution.cancelled() {
+            return Ok(Exit::Cancelled);
+        }
         if execution.failed_count > 0 {
             let url = format!("{}/v2/{}/tasks", self.run, execution.name);
             let pages = self.pages(&url).await?;

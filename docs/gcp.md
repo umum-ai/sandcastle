@@ -36,7 +36,7 @@ against Google until the stand (in `ci` the build double publishes).
 Recovery with no manual action is built and held on the
 doubles ([recovery](gcp-recovery.md)); what the adapter assumes of Google's APIs
 is checked by the contract tests against a real project, run on request
-([below](#the-contract-tests)).
+([gcp tests](gcp-tests.md#the-contract-tests)).
 
 ## Processes and executions
 
@@ -231,7 +231,7 @@ not an error. A version already gone is done too. The delete is a
 long-running operation, read every second by the clock until done. Any
 other failure leaves the removal outstanding for a later pass. Google
 accepts the delete of a version a tag still names and ends its operation
-in `FAILED_PRECONDITION` (the contract tests, [below](#the-contract-tests)),
+in `FAILED_PRECONDITION` (the contract tests, [gcp tests](gcp-tests.md#the-contract-tests)),
 which is done too; the operation is not done in its first answer.
 
 ## Asset bundles
@@ -279,9 +279,11 @@ the converge identity). For each job, in the declared order:
   migration names it, nothing run;
 - the execution is read every second on the clock until its
   `completionTime`, never until its first finished task (a job may have
-  several); its result is its counts: a failed task's last attempt's
-  `exitCode` (`tasks.list`) where Google reports one ("exited with code
-  N"), else "failed with no exit code", "was cancelled", or succeeded;
+  several); cancelled as a whole (its `Completed` condition's
+  `executionReason: CANCELLED`) it "was cancelled", whatever its tasks did;
+  else its counts: a failed task's last attempt's `exitCode` (`tasks.list`)
+  where Google reports one ("exited with code N"), else "failed with no
+  exit code", cancelled tasks "was cancelled", or succeeded;
 - its output is read from Cloud Logging, `entries:list` naming the
   instance's log view `<instance>-jobs` of the `_Default` bucket in
   `resourceNames` ([the identities](#the-identities)), filtered on
@@ -290,7 +292,8 @@ the converge identity). For each job, in the declared order:
   page may be empty and name a next one); an entry is its `textPayload`, or
   its `jsonPayload` as a line of JSON. A succeeded execution is read once; a
   failed or cancelled one again every 5 s until two reads 30 s apart give
-  the same entries, at most 2 minutes after its end, on the clock.
+  the same entries, at most 2 minutes after its `completionTime` (not after
+  its end was seen), on the clock, the last wait cut short to end there.
 
 Sandcastle keeps that output as the step's full output (`logs/<name>/<seq>/<id>`,
 the link of the result block and of the `migrate` event, as on the local
@@ -336,60 +339,8 @@ compare-and-swap value (`sandcastle-core`'s `store::contract`). The `Store`
 trait is synchronous: each call blocks its thread with `block_in_place`, so
 it needs a multi-threaded runtime (the binary's).
 
-The tests point the clients at in-process doubles by base URL
-(`double/`, feature `double`): the metadata server's token, Cloud
-Storage's objects, Cloud Run's job executions and services, Cloud
-Build's builds and Artifact Registry's tags and versions (which the build
-double pushes into), scripted from the APIs' documentation, handing out
-nonsequential generations and lists in pages. `sandcastle`'s acceptance
-tests run `serve` and `converge` on them, with a double of `tofu` on the
-`gcs` backend whose native lock is the storage double's object. No test
-talks to Google.
-
-## The contract tests
-
-What the adapter assumes of Google's APIs is checked against a real
-project by the contract tests: the example `contract` of `sandcastle-gcp`
-(`crates/sandcastle-gcp/examples/contract`). The gate builds and lints it
-(`cargo test` builds examples, clippy's `--all-targets` lints them) and
-never runs it, whatever `SANDCASTLE_GCP_TEST_PROJECT` says: it is no test
-target, and the xtask refuses a workspace where it would be one
-(`xtask/src/contract.rs`). One command runs it: `mise run contract --
-[point…]` (`scripts/contract.sh`), every point when none is named, in
-`SANDCASTLE_GCP_TEST_PROJECT` (region `SANDCASTLE_GCP_TEST_REGION`, else
-`europe-west1`), with the `authorized_user` ADC file of
-`GOOGLE_APPLICATION_CREDENTIALS` (by default the one `gcloud` keeps for its
-active account). It runs the gate's own build of the example, and keeps its
-log at `docs/contract/<UTC time>-<commit>.log`, the first line naming the
-commit it ran on; the log is committed with the verdicts below.
-
-Each of the eight points gives a verdict, `true` when Google answers as
-the adapter assumed, `false` when it does not, or breaks with none (the
-suite's fault, or an answer not to be had): a point that gave its verdict
-is not run again; one that broke is repaired and run again alone. All the
-suite makes carries the prefix `sc-contract` (a Cloud Run job, an Artifact
-Registry repository, a bucket); a run begins by removing what an earlier
-broken run left under it and ends by removing all of it, then lists what
-is left, which must be nothing (its cleanup held on the doubles by
-`tests/it/contract.rs`). Its Cloud Build builds push nothing and stay in
-the build history, which keeps every build.
-
-The verdicts, on `fixmate-r0` (the logs `docs/contract/20261207T212312Z-e456ff134897.log`,
-all eight points, and `docs/contract/20261207T213653Z-9691841ea8d3.log`,
-the one point that run gave no true verdict on; both ended with nothing
-left under the prefix). All eight have their verdict: no round runs them
-again.
-
-| Point | Verdict | Run | What Google answered; the repair |
-|---|---|---|---|
-| the `Execution` in the metadata of `jobs.run`'s operation | true | 2026-12-07 | `metadata` of `@type` `…run.v2.Execution`, its `name` `…/jobs/<job>/executions/<job>-<5 chars>` |
-| the overridden `args` in `Execution.template` | true | 2026-12-07 | `template.containers[0].args` the override's; the adapter's lookup of a launch by `--launch <key>` found the execution |
-| `CLOUD_RUN_EXECUTION` being the short name | true | 2026-12-07, second run | the container read `<job>-<5 chars>`, the last segment of the name `jobs.run` answered (its line in Cloud Logging). The first run's `false` was the suite's: it read only Cloud Logging's first page, which may hold no entry while a search goes on; repaired, run again alone |
-| `builds.list`'s filter `tags="…"` | true | 2026-12-07 | the build of that tag, and no build for another tag |
-| `init -lock=false` | true | 2026-12-07 | `tofu init` on the `gcs` backend succeeded |
-| an override file's backend where the stack declares none | true | 2026-12-07 | `apply` wrote the state as the bucket's object `<prefix>/default.tfstate`, no local `terraform.tfstate` |
-| deleting a tagged version answers 400 `FAILED_PRECONDITION` | false | 2026-12-07 | the delete is accepted (200, an operation not done); the operation ends with the error 9 (`FAILED_PRECONDITION`, "Cannot delete version … because it is tagged."), the version and its tags kept. Repaired: the adapter takes that operation's end as done (it already did: its codes 9 and 5), its 400 branch removed, the double answers as Google (`tests/it/images.rs`) |
-| a version delete's operation done at once | false | 2026-12-07 | not done in its first answer, in each of 3 deletes: the adapter reads the operation every second until done, as it did; nothing to repair |
+How the adapter is tested, on doubles and against a real project:
+[gcp tests](gcp-tests.md).
 
 ## The settings
 

@@ -1,6 +1,6 @@
 //! The HTTP side of the double's Cloud Run jobs: its routes and methods.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -170,12 +170,13 @@ fn known(
     google: &Google,
     job: &str,
     name: &str,
-    f: impl FnOnce(&mut Execution) -> Value,
+    f: impl FnOnce(&mut Execution, Duration) -> Value,
 ) -> Response {
     let mut state = google.run.state.lock().unwrap();
+    let now = state.now();
     let found =
         (state.executions.iter_mut()).find(|e| e.job == job && e.ran.name == name && !e.deleted);
-    let found = found.map(f);
+    let found = found.map(|e| f(e, now));
     drop(state);
     found.map_or_else(
         || {
@@ -198,7 +199,7 @@ async fn execution(
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
     }
-    known(&google, &job, &name, |e| e.resource())
+    known(&google, &job, &name, |e, _| e.resource())
 }
 
 /// `jobs.executions.cancel`: the path's last segment is `{execution}:cancel`;
@@ -217,8 +218,8 @@ async fn cancel(
         return refused;
     }
     let operation = format!("projects/{project}/locations/{location}/operations/cancel-{name}");
-    known(&google, &job, name, |e| {
-        e.end_running(super::End::Cancelled);
+    known(&google, &job, name, |e, now| {
+        e.cancel(now);
         json!({"name": operation, "done": true, "response": e.resource()})
     })
 }
@@ -237,7 +238,7 @@ async fn tasks(
         &google,
         &job,
         &name,
-        |e| json!({"tasks": e.task_resources()}),
+        |e, _| json!({"tasks": e.task_resources()}),
     )
 }
 

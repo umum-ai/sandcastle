@@ -2,7 +2,7 @@
 //! resources in the proto3 JSON mapping (a count at 0 and an unset time
 //! left out).
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::http::StatusCode;
 use sandcastle_core::{clock::Clock, clock::SystemClock, staging::rfc3339};
@@ -24,6 +24,8 @@ pub(super) struct Inner {
     pub replace: Option<String>,
     /// Counts what was made, so that no `uid`, `etag` or name repeats.
     pub made: u64,
+    /// Times what is made and ended (else the system's clock).
+    pub clock: Option<Arc<dyn Clock>>,
 }
 
 pub(super) struct Job {
@@ -45,6 +47,8 @@ pub(super) struct Execution {
     pub tasks: Vec<Option<End>>,
     /// When the last task ended.
     pub ended: Option<String>,
+    /// Cancelled by `jobs.executions.cancel` ([`Execution::cancel`]).
+    pub cancelled: bool,
     /// Deleted ([`super::Runs::delete`]): unknown to the API.
     pub deleted: bool,
 }
@@ -81,6 +85,13 @@ impl Job {
 }
 
 impl Inner {
+    /// The time on the double's clock.
+    pub fn now(&self) -> Duration {
+        self.clock
+            .as_ref()
+            .map_or_else(|| SystemClock.now(), |c| c.now())
+    }
+
     /// The execution `name`.
     pub fn execution(&mut self, name: &str) -> &mut Execution {
         let execution = self.executions.iter_mut().find(|e| e.ran.name == name);
@@ -94,7 +105,8 @@ impl Inner {
             return;
         };
         let (labels, creator, tasks) = (old.labels.clone(), old.creator.clone(), old.tasks);
-        let job = Job::new(&mut self.made, labels, &creator, SystemClock.now(), tasks);
+        let now = self.now();
+        let job = Job::new(&mut self.made, labels, &creator, now, tasks);
         self.jobs.insert(name.into(), job);
     }
 
@@ -122,9 +134,10 @@ impl Inner {
             job: job.into(),
             ran: ran.clone(),
             uid: uid(self.made),
-            created: rfc3339(SystemClock.now()),
+            created: rfc3339(self.now()),
             tasks: vec![None; tasks],
             ended: None,
+            cancelled: false,
             deleted: false,
         });
         ran
@@ -132,21 +145,29 @@ impl Inner {
 }
 
 impl Execution {
-    pub fn end_task(&mut self, index: usize, end: End) {
+    pub fn end_task(&mut self, index: usize, end: End, now: Duration) {
         let task = self.tasks.get_mut(index);
         *task.unwrap_or_else(|| panic!("no task {index}")) = Some(end);
         if self.ended.is_none() && self.tasks.iter().all(Option::is_some) {
-            self.ended = Some(rfc3339(SystemClock.now()));
+            self.ended = Some(rfc3339(now));
         }
     }
 
-    pub fn end_running(&mut self, end: End) {
+    pub fn end_running(&mut self, end: End, now: Duration) {
         let running: Vec<_> = (0..self.tasks.len())
             .filter(|i| self.tasks[*i].is_none())
             .collect();
         for index in running {
-            self.end_task(index, end);
+            self.end_task(index, end, now);
         }
+    }
+
+    /// Cancelled, as `jobs.executions.cancel` does: its running tasks end
+    /// cancelled, and once it completed its `Completed` condition says so
+    /// (`executionReason: CANCELLED`), whatever its tasks' counts.
+    pub fn cancel(&mut self, now: Duration) {
+        self.cancelled = true;
+        self.end_running(End::Cancelled, now);
     }
 
     /// Its resource.
@@ -184,6 +205,10 @@ impl Execution {
         }
         if let Some(at) = &self.ended {
             body["completionTime"] = json!(at);
+            if self.cancelled {
+                body["conditions"] = json!([{"type": "Completed", "state": "CONDITION_FAILED",
+                    "executionReason": "CANCELLED", "lastTransitionTime": at}]);
+            }
         }
         body
     }

@@ -10,12 +10,13 @@
 //! Lines may arrive after the execution's end. A succeeded execution is read
 //! once; a failed or cancelled one is read again every [`REREAD`] until two
 //! reads [`SETTLE`] apart give the same entries, at most [`SETTLE_MAX`] after
-//! its end, on the clock. The output kept ends with a line naming the
+//! its end (its `completionTime`), on the clock: no read after that. The output kept ends with a line naming the
 //! execution's `logUri`, where lines that arrived later are found.
 
 use std::fmt::Write as _;
 
 use reqwest::Method;
+use sandcastle_core::staging::parse_rfc3339;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -74,10 +75,15 @@ impl CloudRunJobs {
         execution: &Execution,
         failed: bool,
     ) -> anyhow::Result<String> {
-        let end = self.clock.now();
-        let mut reads = vec![(end, self.entries(job, execution).await?)];
-        while failed && self.clock.now() < end + SETTLE_MAX {
-            self.clock.sleep(REREAD).await;
+        // The window counts from the execution's end as Cloud Run stamped
+        // it, not from when it was seen to end.
+        let completed = execution.completion_time.as_deref().and_then(parse_rfc3339);
+        let deadline = completed.unwrap_or_else(|| self.clock.now()) + SETTLE_MAX;
+        let mut reads = vec![(self.clock.now(), self.entries(job, execution).await?)];
+        while failed && self.clock.now() < deadline {
+            self.clock
+                .sleep(REREAD.min(deadline.saturating_sub(self.clock.now())))
+                .await;
             let now = self.clock.now();
             let lines = self.entries(job, execution).await?;
             let before = reads.iter().rev().find(|(at, _)| *at + SETTLE <= now);
