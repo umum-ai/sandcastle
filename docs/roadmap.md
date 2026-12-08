@@ -32,8 +32,9 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - [19: every local run of tests bounded like the gate](agents/decisions.md#L70)
 - [20: public images built free on GitHub Actions, pulled from ghcr; free before paid](agents/decisions.md#L76)
 - [21: QA a fast live smoke test, waiting for no timer of the product](agents/decisions.md#L90)
-- [22: criteria are acceptance criteria; end-to-end tests only on the owner's request](agents/decisions.md#L105)
-- [23: an image only when a stand asks, asked for ahead; end-to-end tests are the root's, after the milestone, on its stand](agents/decisions.md#L119)
+- [22: criteria are acceptance criteria; end-to-end tests only on the owner's request](agents/decisions.md#L103)
+- [23: an image only when a stand asks, asked for ahead; end-to-end tests are the root's, after the milestone, on its stand](agents/decisions.md#L117)
+- [24: QA through the doors a user goes through, with the stand's own logins; a stand not checked asks the owner](agents/decisions.md#L132)
 
 ## Owner's directions
 

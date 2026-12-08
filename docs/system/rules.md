@@ -34,9 +34,12 @@ session needs.
 - QA is a fast live smoke test (decision 21): it tries on the stand only what
   could break live, and never waits in real time for the product's timers
   (a TTL, the tick, scaling to zero, retries, token lifetimes); acceptance
-  tests hold those on the clock. At most it runs a pass by hand and reads
-  what it did, or reads a configuration. Nothing on the stand is tuned for
-  a timer to fire during QA, and no walk by hand is kept as a script.
+  tests hold those on the clock. Nothing on the stand is tuned for a timer
+  to fire during QA, and no walk by hand is kept as a script.
+- QA goes through the doors a user goes through, those the stand's start
+  printed (MCP, REST, the CLI, commands by comment, a staging's pages), with
+  the stand's own logins. Behind the product it holds no access: what it is
+  to do there, it does by a script the stand's start names (decision 24).
 - GitHub's `ci` runs the same gate and is no second one: a run red there
   where `./scripts/ci.sh` is green is an anomaly to repair.
 - A test of recovery stops an execution at a named fault-injection point and
