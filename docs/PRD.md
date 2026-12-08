@@ -816,8 +816,8 @@ content is not fetched), and the stack contract (§9.1).
   - **End-to-end tests** run the real binary on `sandcastle-local` with the
     real Docker, `buildx` and `tofu`, started by `stack-up`. They are for what
     only the assembled product shows, one per such path (§16 marks them), and
-    are no part of `ci`: they run on the stand when a milestone is accepted,
-    and on the owner's request.
+    are no part of `ci`: they are written and run only on the owner's
+    request, the ones asked or all of them.
   - The GCP adapter's contract tests cost money: they run only on the owner's
     request, with `SANDCASTLE_GCP_TEST_PROJECT` set, never in `ci`.
 - Time is a budget: one test takes at most 20 seconds and the whole `ci` at
@@ -882,8 +882,9 @@ Shipped in the repository (`docs/`, `skills/`) and published with each release:
 ## 16. Acceptance criteria
 
 Each is held by an acceptance test (§13) and runs in `ci`. One marked (E2E) is
-also walked end to end on the stand with the real tools, outside `ci`; one
-marked (GCP) runs only on the owner's request.
+one an end-to-end test on the stand with the real tools would show, outside
+`ci`, written and run on the owner's request; one marked (GCP) runs only on
+the owner's request.
 
 1. (E2E) An agent creates a two-service staging over MCP, `wait`s, gets `ready`
    with URLs that answer; destroys it; the IaC state is empty and no labelled
