@@ -307,7 +307,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
 # the spend, the sizes and the image's build among gcp.env's lines. Before
 # either starts, it says the project's spend against the limit on stderr
 # and, when the spend is unknown or has reached SANDCASTLE_GCP_SPEND_LIMIT,
-# exits 3 and starts nothing (stack-lib/gcp-spend.sh).
+# exits 75 and starts nothing (stack-lib/gcp-spend.sh); it exits 75 too when
+# the push that asks for that stand's image is refused (BLOCKED of
+# stack-lib.sh).
 if [[ -n "${SANDCASTLE_GCP_TEST_PROJECT:-}" ]]; then
   source "$ROOT/scripts/stack-lib/gcp.sh"
   gcp_check

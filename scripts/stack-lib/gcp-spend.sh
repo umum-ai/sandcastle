@@ -7,8 +7,8 @@
 # The limit is SANDCASTLE_GCP_SPEND_LIMIT, dollars (e.g. 4 or 2.50), 10 when
 # unset: a value may lower decision 18's $10, never raise it (above 10, or
 # no positive amount, is refused with exit 2). At or past the limit, nothing
-# starts (exit 3); a spend that cannot be measured is refused the same way,
-# never taken for $0.
+# starts (exit BLOCKED of stack-lib.sh: more budget is the owner's to give);
+# a spend that cannot be measured is refused the same way, never taken for $0.
 GCP_SPEND_CAP=10
 GCP_SPEND_LIMIT="${SANDCASTLE_GCP_SPEND_LIMIT-$GCP_SPEND_CAP}"
 
@@ -215,7 +215,7 @@ gcp_spend_builds() { # from-epoch
 
 # Measures the spend and says it on stderr as <who>, setting GCP_SPEND,
 # GCP_SPEND_ESTIMATED and GCP_SPEND_SOURCE (what gcp_spend_env prints);
-# returns 3 when it cannot be measured: gcp_spend failed, or its output is
+# returns BLOCKED when it cannot be measured: gcp_spend failed, or its output is
 # not exactly one record of two amounts and one of the three sources. Under
 # stack-up's combined start (gcp_stack_up), gcp-up.sh takes stack-up's
 # record, _SANDCASTLE_GCP_SPEND_MEASURED, instead of measuring again: one
@@ -229,18 +229,18 @@ gcp_spend_measure() { # who
   fi
   [[ "$line" =~ ^[0-9]+\.[0-9]{2}\ [0-9]+\.[0-9]{2}\ (billing|billing\+estimate|estimate)$ ]] || {
     echo "$1: the spend of $GCP_PROJECT could not be measured" >&2
-    return 3
+    return "$BLOCKED"
   }
   read -r GCP_SPEND GCP_SPEND_ESTIMATED GCP_SPEND_SOURCE <<<"$line"
   echo "$1: the spend of $GCP_PROJECT so far is \$$GCP_SPEND of the limit \$$(printf '%.2f' "$GCP_SPEND_LIMIT") (\$$GCP_SPEND_ESTIMATED of it estimated at Google's published prices; source: $GCP_SPEND_SOURCE)$taken" >&2
 }
 
-# gcp_spend_measure, then returns 3, saying that nothing started, when the
+# gcp_spend_measure, then returns BLOCKED, saying that nothing started, when the
 # spend is unmeasured or has reached GCP_SPEND_LIMIT.
 gcp_spend_check() { # who
   gcp_spend_measure "$1" && awk -v s="$GCP_SPEND" -v l="$GCP_SPEND_LIMIT" 'BEGIN {exit !(s < l)}' || {
     echo "$1: the spend is unknown or has reached the limit: nothing started" >&2
-    return 3
+    return "$BLOCKED"
   }
 }
 

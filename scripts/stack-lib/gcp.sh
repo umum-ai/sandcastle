@@ -316,7 +316,7 @@ gcp_block() { # stack.env gcp.env
 }
 
 # stack-up.sh's start of both stands: one measure of the spend decides for
-# both before either starts (gcp_spend_check; refused, it returns 3 and
+# both before either starts (gcp_spend_check; refused, it returns BLOCKED and
 # starts nothing), then <local-up...> and <gcp-up>, which takes that measure
 # (_SANDCASTLE_GCP_SPEND_MEASURED) rather than measure again, so that no
 # refusal can come once the local stand runs. Their logs go to

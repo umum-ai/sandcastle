@@ -140,7 +140,7 @@ fn uncovered_recent_usage_takes_a_billed_spend_over_the_limit() {
             {"createTime":"2026-12-07T08:00:00Z"}]"#,
     );
     let (code, err) = spend(&shims, "5", "gcp_spend_check gcp-up");
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 75, "{err}");
     assert!(
         err.contains("so far is $5.42 of the limit $5.00 ($2.12 of it estimated at Google's published prices; source: billing+estimate)"),
         "{err}"
@@ -196,7 +196,7 @@ fn a_partly_billed_hour_estimates_only_its_unbilled_part() {
                 format!("USD,build-standard:seconds,{NINE},600,0.06"),
             ],
             "E2_STANDARD_2",
-            3,
+            75,
             "so far is $10.10 of the limit $10.00 ($0.64 of it estimated at Google's published prices; source: billing+estimate)",
         ),
         (
@@ -238,7 +238,7 @@ fn every_billing_row_counts_and_a_cut_answer_refuses() {
     assert!(err.contains("so far is $1.50 of the limit"), "{err}");
     let cut = exported("USD,other,0,0,1.00,2\n");
     let (code, err) = spend(&cut, "10", "gcp_spend_check gcp-up");
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 75, "{err}");
     assert!(err.contains("could not be measured"), "{err}");
 }
 
@@ -290,7 +290,7 @@ fn a_running_build_counts_until_now() {
         r#"[{"startTime":"2026-12-07T00:30:00Z","options":{"machineType":"E2_HIGHCPU_32"}}]"#,
     );
     let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 75, "{err}");
     assert!(err.contains("source: estimate)"), "{err}");
     assert!(!err.contains("could not be measured"), "{err}");
 }
@@ -326,7 +326,7 @@ fn an_unmeasurable_spend_refuses_and_is_never_zero() {
             };
             break_it(&shims);
             let (code, err) = spend(&shims, "10", "gcp_spend_check gcp-up");
-            assert_eq!(code, 3, "{err}");
+            assert_eq!(code, 75, "{err}");
             assert!(
                 err.contains("gcp-up: the spend of fixmate-r0 could not be measured"),
                 "{err}"
@@ -348,7 +348,7 @@ fn a_reached_limit_starts_neither_stand() {
             Some("fixmate-r0"),
             &format!("SANDCASTLE_GCP_SPEND_LIMIT=4 {script}"),
         );
-        assert_eq!((code, out.as_str()), (3, ""), "{script}: {err}");
+        assert_eq!((code, out.as_str()), (75, ""), "{script}: {err}");
         let who = if script.contains("stack-up") {
             "stack-up"
         } else {
@@ -399,7 +399,7 @@ fn the_spend_refuses_at_the_limit_and_when_it_cannot_be_measured() {
         "stack-up: the spend of fixmate-r0 so far is $3.99 of the limit $4.00 ($0.50 of it estimated at Google's published prices; source: billing+estimate)"
     );
     let (code, err) = checked("4", Some("4.00 4.00 estimate"), "gcp_spend_check stack-up");
-    assert_eq!(code, 3, "{err}");
+    assert_eq!(code, 75, "{err}");
     assert!(err.contains("so far is $4.00 of the limit $4.00"), "{err}");
     assert!(err.ends_with("nothing started"), "{err}");
     for unmeasured in [
@@ -412,7 +412,7 @@ fn the_spend_refuses_at_the_limit_and_when_it_cannot_be_measured() {
         Some("0.00 0.00 estimates"),
     ] {
         let (code, err) = checked("10", unmeasured, "gcp_spend_check gcp-up");
-        assert_eq!(code, 3, "{unmeasured:?}: {err}");
+        assert_eq!(code, 75, "{unmeasured:?}: {err}");
         assert!(err.contains("could not be measured"), "{err}");
         assert!(err.ends_with("nothing started"), "{err}");
     }

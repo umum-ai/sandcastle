@@ -31,7 +31,8 @@ prints it on stderr against the limit, `SANDCASTLE_GCP_SPEND_LIMIT`
 (dollars, 10 when unset: decision 18's $10, which a value may lower and
 never raise; above 10 is refused, exit 2); a spend at or past the limit,
 or one it cannot measure, starts nothing, neither the local stand nor this
-one (exit 3); that one measure decides for both, `gcp-up.sh` taking it
+one (exit 75, as every stop for what only the owner gives: a program that
+started the stand then asks the owner and builds nothing again); that one measure decides for both, `gcp-up.sh` taking it
 from `stack-up` rather than measuring again, so that no refusal comes once
 the local stand runs. Run alone, `gcp-up.sh` measures it first. The spend
 is Google's billing data where the `gcloud` account can read it, plus an
@@ -177,7 +178,8 @@ start that cannot have it ends before its first change to the project
 (exit 1, `nothing was changed in <project>`): a refused push names the
 credential it needs (one whose push of `stand/**` to `umum-ai/sandcastle`
 triggers GitHub Actions: a user's token with write access, not a
-workflow's `GITHUB_TOKEN`); a branch `stand/<tag>` already there whose last
+workflow's `GITHUB_TOKEN`) and exits 75 instead, the credential being the
+owner's to give; a branch `stand/<tag>` already there whose last
 build of the workflow ended with no image on ghcr names a rerun of that build or a dispatch of
 the workflow at that ref (`gh workflow run image.yml -R umum-ai/sandcastle
 --ref stand/<tag>`), or the image's publication. A branch whose build still
