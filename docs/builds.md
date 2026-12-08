@@ -45,17 +45,46 @@ and pushed as an OCI artifact to the instance's `Registry` (PRD §8; on the
 local adapter a registry container of the stand, spoken to with `oci-client`
 over plain HTTP at `cloud.local.registry`, by every execution whoever launched
 it), in a repository of its incarnation under the instance's
-(`sandcastle/<instance>-i/…`), addressed by its digest. It goes through the
-same index, claims, waiters, attempt tag and recovery as an image (the push is
-tagged with the attempt, and a claim taken from a dead execution finds its
-artifact by that tag in the registry, as a failed push does at once: its
+(`sandcastle/<instance>-i/…`), addressed by its digest. A builder that
+publishes (`Builder::publishes`: Cloud Build on Google Cloud,
+[gcp](gcp.md#asset-builds)) pushes the bundle itself: the core gives its
+request a destination, the attempt's tag in the incarnation's repository
+(`Registry::destination`), never pushes, and once the build succeeded takes
+the digest at that tag, recorded in the incarnation's blob record as a push
+records it ([reclaim](reclaim.md#what-an-incarnation-pushed)). It goes through
+the same index, claims, waiters, attempt tag and recovery as an image (the
+push is tagged with the attempt, and a claim taken from a dead execution finds
+its artifact by that tag in the registry, as a failed push does at once: its
 answer may be lost after the registry committed it, and with the registry not
 answering the claim stays for its next taker); the output kind is part of the
-key. The events show the asset as a miss or a hit (`asset`), its push
-(`asset_pushed`) and each pull (`asset_pulled`), each naming the full
-reference `<registry>/<repository>@<digest>`; the result block shows it under
-`builds` as an image, with that `reference`. Before an apply, a destroy or the
-replay of a dead apply, each asset is pulled by digest into a local directory,
-which the stack gets as `assets{svc}`; the bundle records the digest, never
-the path, so destroy and replay pull again and fetch nothing from GitHub. A
-failed push or pull fails its step naming the digest and the registry.
+key. With a builder that publishes, the taker asks the builder by the
+attempt's tag instead: a build still running is awaited, a successful one's
+digest is read at its destination's tag, and an attempt with no build, a
+failed one or a successful one with nothing at its tag (a removal took that
+digest meanwhile) is built again under a fresh claim. The build's own
+execution likewise builds again under a fresh claim, never pushing, when its
+build succeeded with nothing at its tag (`Unpublished`) or the asset is found
+absent at its hold; a tag it could not read after the success (`Unread`)
+leaves the attempt unknown, its claim kept for a takeover. The events show the
+asset as a miss or a hit (`asset`), its push (`asset_pushed`) and each pull
+(`asset_pulled`), each naming the full reference
+`<registry>/<repository>@<digest>`; the result block shows it under `builds`
+as an image, with that `reference`. Each asset is pulled by digest and
+unpacked into the run's directory `<work>/assets/<svc>`, which the stack gets
+as `assets{svc}`: at the step `iac`, before the IaC binary is resolved (a
+create's after its build; the replay of a dead apply's once it holds each
+asset its pending bundle pins, one gone failing it: "no longer in the
+registry: the replay cannot apply it"), and in a destroy before each bundle's
+destroy ([bundles](bundles.md#running-from-a-bundle)). The bundle records the
+digest, never the path, so destroy and replay pull again and fetch nothing
+from GitHub. The files are the service's, built from its untrusted code (PRD
+§11.1): unpacking (`sandcastle_core::assets::unpack`, every adapter's)
+refuses, before it writes anything, an archive holding a symbolic or hard link
+that resolves outside the directory (an absolute target, or one climbing out
+through `..`, through the archive's other links); a hard link to a symbolic
+link is also checked as that symbolic link read from the hard link's
+directory, as Linux's `link` keeps it (GNU tar writes one for a symbolic link
+with two names). A failed push fails the step `build`; a failed pull or a
+refused archive fails the step `iac`, so no IaC command runs (a destroy's
+fails its step `destroy` before that bundle's destroy runs), naming the
+artifact's full reference with its digest.

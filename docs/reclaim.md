@@ -17,9 +17,12 @@ digest in its repository (an answer that the blob is unknown counts as done),
 so the registry answers not found for each there; another incarnation's
 artifact with the same blob keeps it in its own repository. A push also
 records, before its first upload, the digest of the manifest it will put (kept
-apart from the blobs, which removal unlinks through the blob API). The record
-goes last; before it goes, its digests (blobs and manifests) are added to the
-instance's *owed* reclamation in the Store.
+apart from the blobs, which removal unlinks through the blob API). A build
+that publishes its asset bundle itself (Cloud Build on Google Cloud,
+[builds](builds.md#asset-bundles)) uploads nothing Sandcastle sees: the
+digest it published is added to the record as a manifest once the build
+succeeded. The record goes last; before it goes, its digests (blobs and
+manifests) are added to the instance's *owed* reclamation in the Store.
 
 ## Reclaiming
 
@@ -34,7 +37,9 @@ taken as needed or as free. The `Registry` port has two calls: one tells,
 without interrupting the registry, which of the given digests are *eligible*
 (data stored, no link) with their sizes; the other frees them and reports what
 it freed. On Artifact Registry deleting a version frees its bytes, so there
-nothing is eligible and the step frees nothing more.
+nothing is eligible and the step frees nothing more: the remover deleted a
+destroyed incarnation's asset versions and owed their digests, and the next
+pass retires that batch without asking Artifact Registry anything.
 
 ## The run and its hold
 

@@ -7,9 +7,9 @@ one in a project is [demo/gcp.md](../demo/gcp.md).
 
 ## What is built, what is not
 
-Built: the instance itself and a one-service staging from create to
-destroy. `serve` and `reconcile` start from `gcp` settings, on the Store
-in Cloud Storage, acting on GitHub as the App with the secrets Cloud Run
+Built: the instance itself and a two-service staging, a built image and
+an asset bundle, from create to destroy. `serve` and `reconcile` start
+from `gcp` settings, on the Store in Cloud Storage, acting on GitHub as the App with the secrets Cloud Run
 mounts; `/v1/health`, the sign-in, MCP, REST, the config and its approval
 work as on the local adapter. A create or destroy launches an execution of
 the converge job (`Executor`, `executor.rs`), which builds its image on
@@ -26,11 +26,13 @@ reconciler ([below](#serve-and-the-scheduled-pass)).
 
 The asset bundles are on Artifact Registry too (`Registry`, `assets.rs`,
 [below](#asset-bundles)): each incarnation's own package of the images
-repository, read by converge and deleted by the remover; a reconciler
-pass's reclamation frees nothing there (deleting a version frees its
-bytes) and retires its batch. Not built yet, refusing by name
-(`sandcastle-gcp`'s `Missing`: "the `<provider>` of the gcp adapter is not
-built yet"): `Jobs` (migrations). Recovery with no manual action is built and held on the
+repository, published by the Cloud Build build ([below](#asset-builds)),
+read by converge and `sandcastle import` and deleted by the remover; a
+reconciler pass's reclamation frees nothing there (deleting a version frees
+its bytes) and retires its batch. The asset publishing step is unproven
+against Google until the stand (in `ci` the build double publishes). Not
+built yet, refusing by name (`sandcastle-gcp`'s `Missing`: "the
+`<provider>` of the gcp adapter is not built yet"): `Jobs` (migrations). Recovery with no manual action is built and held on the
 doubles ([recovery](gcp-recovery.md)); what the adapter assumes of Google's APIs
 is checked by the contract tests against a real project, run on request
 ([below](#the-contract-tests)).
@@ -114,7 +116,10 @@ remover as execution <id>`. The remover is `sandcastle remove --settings
 <path> --launch <key>`, an execution of the converge job as the deployer:
 the whole sweep, removing, with no GitHub access (`gcp/remove.rs`): it
 reads `config/current` for the limits and writes `sweep/`, `builds/` and
-`bundles/`, untags and deletes images on Artifact Registry. It prints
+`bundles/`, untags and deletes images and deletes asset bundles on Artifact
+Registry ([below](#asset-bundles)), a destroyed incarnation's with its
+images, their digests then owed to reclamation
+([reclaim](reclaim.md#what-an-incarnation-pushed)). It prints
 each removal (`removed image sha256:… (untagged …); …`, `untagged image
 … ; it stays, still tagged …`), or `nothing to remove`, and exits 0; its
 name is `CLOUD_RUN_EXECUTION`, as `converge`'s. A remover that dies
@@ -159,10 +164,10 @@ the command whose execution it means to crash.
 ## Builds, state and remnants
 
 A build's context is staged as a gzipped tar at `contexts/<attempt>.tgz` of
-the source bucket and built by the builder identity with one `docker
-build` step for `linux/amd64`, logging to Cloud Logging only, pushed to
-`<images_repository>/build:<attempt>` and found again by the build's tag
-`<attempt>`; the context is removed whatever the end. The stack gets each
+the source bucket and built by the builder identity with a `docker
+build` step for `linux/amd64`, logging to Cloud Logging only, an image
+pushed to `<images_repository>/build:<attempt>` (an asset bundle:
+[below](#asset-builds)), and found again by the build's tag `<attempt>`; the context is removed whatever the end. The stack gets each
 image as `<images_repository>/build@<digest>`; the bundle and `builds/`
 keep the digest ([builds](builds.md#build-keys)). A build's log is Cloud
 Build's own `logUrl`, linked as it is.
@@ -184,6 +189,29 @@ another writer's: `needs_attention` and `unlock` work as on the local
 adapter. A hand-run `tofu`, locking on, takes only the native lock and is
 not refused by Sandcastle's record: run it with the staging's lock
 released.
+
+### Asset builds
+
+A service whose build has `output: assets` is built on Cloud Build too:
+the builder publishes (`Builder::publishes`), so the core gives the request
+a destination, the attempt's tag in the incarnation's package,
+`<images_repository>/assets-<incarnation>:<attempt>`. Its `docker build`
+step builds the target stage with `--output
+type=local,dest=/workspace/.sandcastle-assets` (no image, no label, no
+`images`); the asset publishing step (`id` `sandcastle-publish-assets`,
+`gcr.io/cloud-builders/gcloud`, `publish.sh` run by `bash`) packs those
+files as the asset bundle of PRD §9.3 (the empty config, one gzipped tar of
+the files, the artifact type `application/vnd.sandcastle.assets.v1`) and
+pushes it to the destination through the OCI distribution API, with the
+registry token the host's token service gives for the builder identity's
+Google token: its `artifactregistry.writer` on the images repository, no
+right added. The build is tagged with the attempt and with
+`assets-<incarnation>`. Once it ends `SUCCESS`, its digest is that of the
+destination's tag, whatever `results.images` holds; converge records it in
+the incarnation's blob record, as a push does, so that removal owes it,
+and logs `asset_pushed`; a takeover asks Cloud Build by the attempt's tag
+([recovery](builds.md#asset-bundles)). The publishing step is unproven
+against Google until the stand.
 
 ### Removing an image
 
@@ -210,21 +238,26 @@ which is done too; the operation is not done in its first answer.
 An incarnation's asset bundles (PRD §9.3, [builds](builds.md#asset-bundles))
 are the versions of its own package of the images repository,
 `<images_repository>/assets-<incarnation>`, each tagged with the attempt
-that built it; the stack and the result block name one as
-`<images_repository>/assets-<incarnation>@<digest>`. Converge never pushes
-one (the build publishes it, [below](#asset-builds)): it finds one by its
-tag, checks and pulls one by digest through the OCI distribution API of
-the repository's host (`https://<region>-docker.pkg.dev/v2/…`), with the
-registry token that the host's token service (the realm of its `/v2/`
-challenge) gives for the user `oauth2accesstoken` and the identity's
-Google token. Pulling reads the manifest, checks its artifact type and its
-one layer, and checks each digest against the bytes; the files are
-unpacked as on the local adapter, a link leading outside their directory
-refused (`sandcastle_core::assets`). The remover deletes an asset bundle
-with its tags through the REST API (`versions.delete` with `force`, which
-only that incarnation's package holds; a version already gone is done),
-which frees its bytes: a reconciler pass's reclamation finds nothing
-eligible on Artifact Registry and retires its batch.
+that built it; the result block and the events name one as
+`<images_repository>/assets-<incarnation>@<digest>`, and the stack gets the
+directory its files were unpacked into, `assets{svc}`. Converge never
+pushes one (`ArtifactAssets::push` refuses, unreachable: the build
+publishes it, [above](#asset-builds)): it finds one by its tag, checks and
+pulls one by digest through the OCI distribution API of the repository's
+host (`https://<region>-docker.pkg.dev/v2/…`), with the registry token that
+the host's token service (the realm of its `/v2/` challenge) gives for the
+user `oauth2accesstoken` and the process's Google token (the deployer's in
+converge and the remover, the operator's own in `sandcastle import`).
+Pulling reads the manifest, checks its artifact type and its one layer,
+and checks each digest against the bytes; the files are unpacked as on the
+local adapter, a link leading outside their directory refused
+(`sandcastle_core::assets`). The remover deletes an asset bundle with its
+tags through the REST API (`versions.delete` with `force`, which only that
+incarnation's package holds; a version already gone is done), which frees
+its bytes: it deletes a destroyed incarnation's asset versions with its
+images and owes their digests, and the next reconciler pass's reclamation
+finds nothing eligible on Artifact Registry (`eligible` answers nothing,
+asking nothing of it) and retires that batch.
 
 ## The Store's and the buckets' keys
 
@@ -360,8 +393,8 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 | Identity | Runs | Can |
 |---|---|---|
 | service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
-| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions) |
-| builder | Cloud Build | push to the images repository; read the build source bucket; write logs |
+| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository, read it and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions, asset bundles among them) |
+| builder | Cloud Build | push to the images repository (images, and asset bundles from the asset publishing step); read the build source bucket; write logs |
 | runtime | the stagings' services | nothing yet |
 
 The deployer is deliberately powerful (it runs only approved code): its
@@ -391,7 +424,8 @@ kept) makes an instance in a project, in two steps of its variable `image`:
 
 1. `image` null: the APIs it uses (enabled and left enabled on destroy), the
    identities and their grants, the buckets, the Artifact Registry
-   repositories (`<prefix>-images` for the stagings, `<prefix>-instance` for
+   repositories (`<prefix>-images` for the stagings' images and asset
+   bundles, `<prefix>-instance` for
    Sandcastle's own image), the secrets and the settings. The image is then
    copied by its digest into `<prefix>-instance` from
    `ghcr.io/umum-ai/sandcastle`, which Cloud Run cannot pull from. GitHub

@@ -190,7 +190,12 @@ pass that loses launches none), and the remover launched, the pass's line
 fails leaves the record to the next pass, its launcher being dead by then.
 Two removers at once still remove each thing once (the marks and the
 conditional deletes); the record only saves executions. Locally no pass has
-a remover: every pass removes.
+a remover: every pass removes. On gcp the remover removes asset bundles as
+it removes images ([gcp](gcp.md#asset-bundles)): a version of the
+incarnation's package, deleted with its tags, frees its blobs (a blob
+delete is done at once there), and a destroyed incarnation's digests are
+owed as on the local adapter; the next pass retires that batch, nothing
+being eligible on Artifact Registry ([reclaim](reclaim.md#reclaiming)).
 
 On the stand: [demo/validate.md](../demo/validate.md#removal-with-the-staging),
 [the sweeper](../demo/validate.md#the-sweeper).

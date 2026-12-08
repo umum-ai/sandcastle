@@ -8,7 +8,7 @@ with the fake GitHub on Cloud Run beside it. It runs in the project
 credentials (`GOOGLE_OAUTH_ACCESS_TOKEN` from `gcloud auth
 print-access-token`, minted again right before each use that follows a
 step which may outlast it: each `apply`, each `crane` call after the
-image's build, each measure of the spend) and `tofu` applies the module. A one-service staging
+image's build, each measure of the spend) and `tofu` applies the module. A two-service staging
 goes from create to destroy there ([a staging](#a-staging-create-to-destroy));
 what is not built on Google Cloud yet refuses by name
 ([gcp](../docs/gcp.md#what-is-built-what-is-not)).
@@ -158,7 +158,8 @@ runs the reconcile job, sees it pending without problems and
 The instance's image is the same for every stand: GitHub Actions builds it
 for `linux/amd64` (`.github/workflows/image.yml`, decision 20) into
 `ghcr.io/umum-ai/sandcastle`, tagged by its commit and by its inputs'
-hash (`scripts/image-tag.sh`: their modes and symlink targets too), and
+hash, `src-<16 hex>` (`scripts/image-tag.sh`: their modes and symlink
+targets too; `demo/repos`, the example stack among them, is an input), and
 `gcp-up.sh` reads it there anonymously (`crane`), so the package must be
 public: a refused read stops the start and names the package's settings.
 Only a stand asks for a build: no push of a work branch runs the workflow.

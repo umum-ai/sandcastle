@@ -94,10 +94,16 @@ replaces `<address>` with the stack's resource address of the service and
 runs it in a directory of their own, with the instance settings at that
 path (or their own copy's path) and Google credentials that may read the
 Store and the state bucket (`GOOGLE_OAUTH_ACCESS_TOKEN`, which `tofu`'s
-`google` provider and `gcs` backend read too). `sandcastle import`
+`google` provider and `gcs` backend read too) and, for a bundle with
+assets, pull from the images repository (`roles/artifactregistry.reader`
+on that repository; a project owner holds it already). `sandcastle import`
 (`gcp/import.rs`) reads the staging's journal and its recorded bundle from
-the Store, materialises the bundle (the stack and its modules as applied)
-under `./sandcastle-import/stack`, takes the bundle's binary at its
+the Store, pulls each asset the bundle records by its digest from the
+incarnation's package on Artifact Registry with that credential into a
+fresh `./sandcastle-import/assets/<svc>` (one that cannot be pulled or is
+refused stops it before any binary runs,
+[gcp](gcp.md#asset-bundles)), materialises the bundle (the stack and its
+modules as applied) under `./sandcastle-import/stack`, takes the bundle's binary at its
 version built for the host (the `tofu` on `PATH` reporting that version,
 else kept or downloaded under `./sandcastle-import/iac`, also when that
 `tofu` cannot answer `version`, as a `mise` shim outside its project; the bundle's
@@ -105,7 +111,7 @@ checksum is of the converge job's `amd64`, which an `aarch64` host cannot
 run), writes the `gcs` backend (the state bucket,
 prefix `<name>`) into the root module and runs `init`, then `import
 -input=false -no-color -lock=false` with the bundle's inputs (`-var name`,
-`images` by reference, `assets`, `refs`) and its environment (the config's
+`images` by reference, `assets` as those directories, `refs`) and its environment (the config's
 `env`, `TF_VAR_*` included), then the address and the service's full name;
 it prints their output. `delete` deletes the service instead. Either way an
 approver's update or destroy then checks again.
@@ -127,7 +133,7 @@ it so too), or the settings or the
 process's record could not be read or written before it began. Its lines
 are printed all the same. An error of one part that is no Store's (a
 staging's, GitHub's, the sweep's removals, the remover's launch, the
-reclamation refused naming the `Registry`, not built on `gcp`) is a line of
+reclamation's) is a line of
 stderr, and the command exits 0. The reconcile job retries a failed
 execution once (`max_retries` 1): Cloud Run starts the retry after a delay
 that Google sets and the module cannot; the task's timeout, 180 s, leaves

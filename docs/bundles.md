@@ -55,7 +55,12 @@ state still holds resources).
 Destroy, expiry and the replay of a dead apply run from the stored bundle with
 exactly the IaC executable it records, and fetch none of the project's code
 (a replay of the seq whose apply died applies that seq's pending bundle
-without building again, and reads no repository). Before it applies, the
+without building again, and reads no repository). Each asset the bundle
+records is pulled again by its digest from the `Registry` and unpacked into
+the run's `assets/<svc>` ([builds](builds.md#asset-bundles)): a replay's at
+its step `iac`, once it holds each of them (one the registry no longer
+holds fails it), before its binary is resolved; a destroy's before each
+bundle's destroy. Before it applies, the
 replay removes what that dead apply created outside the state (a labelled
 container or service the instance created since the seq's first start),
 each at the id found; anything else outside the state stops it
@@ -99,7 +104,10 @@ destroyed; `lock_released`, `needs_attention` and `unlocked` are logged
 
 An execution resolves the binary at the step `iac`, before anything of the
 apply (a create's after its build; a replay's from its pending bundle; a
-destroy's, within its step `destroy`, for each bundle it visits). The checksum
+destroy's, within its step `destroy`, for each bundle it visits). A create
+and a replay first pull and unpack their assets in that step
+([builds](builds.md#asset-bundles)), so an asset that fails there ends the
+run before any IaC command, the shipped `tofu`'s `version` included. The checksum
 recorded for a binary, in the bundle and in a reuse event, is the SHA-256 of
 the executable that runs.
 
@@ -159,7 +167,11 @@ The step `iac` fails, and no IaC command of the requested binary runs, when:
 - the release does not exist, or the source refuses: the message names the
   binary, the version and the URL (the sums file's, fetched first);
 - a fetch gets no answer within 120 s on the injected clock: the same, "did
-  not answer within 120s"; it holds nothing the next execution waits for.
+  not answer within 120s"; it holds nothing the next execution waits for;
+- an asset bundle cannot be pulled or is refused (its archive holds a link
+  leading out of its directory; for a replay, the registry no longer holds
+  it): the message names the service and the artifact's full reference, and
+  no IaC command runs at all, the binary not yet resolved.
 
 ### On Google Cloud
 
@@ -173,9 +185,12 @@ else of the binary; a bundle of any other binary or version is downloaded
 from its release source (`iac_releases`, by default OpenTofu's GitHub
 Releases; `terraform_releases` for Terraform), its `SHA256SUMS` and its
 archive, and verified again by every execution that runs it. Either way
-`init` downloads the stack's providers again, the cache being empty. A
-replay reads no repository of the project (it runs from the bundle) and is
-launched with no GitHub token: a release download needs none.
+`init` downloads the stack's providers again, the cache being empty, and
+each asset the bundle records is pulled again from the incarnation's
+package on Artifact Registry ([gcp](gcp.md#asset-bundles)) as the deployer.
+A replay reads no repository of the project (it runs from the bundle) and is
+launched with no GitHub token: neither a release download nor Artifact
+Registry needs one.
 
 `sandcastle import` ([gcp](gcp-recovery.md#remnants)) runs on a human's
 host, whose platform is not the converge job's `linux_amd64` that the
@@ -187,8 +202,12 @@ checksum: with no such `tofu` on `PATH` and none kept, it downloads that
 version's `SHA256SUMS` and archive for its host from the release source of
 its instance settings (by default OpenTofu's GitHub Releases) and verifies
 it. It reads the bundle and the journal from the Store and reads no
-repository of the project; `init` downloads the providers into
-`./sandcastle-import/plugins`.
+repository of the project. Before it resolves the binary, it pulls each
+asset the bundle records by its digest from Artifact Registry with the
+operator's own Google credential and unpacks it into a fresh
+`./sandcastle-import/assets/<svc>` (one refused stops the import there),
+and gives the IaC binary those directories as `assets`; `init` downloads
+the providers into `./sandcastle-import/plugins`.
 
 ### The provider plugin cache
 
