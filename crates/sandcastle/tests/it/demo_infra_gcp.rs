@@ -21,6 +21,7 @@ use crate::gcp_world::{
     walk::{destroyed, events, pass, ready},
 };
 
+mod env_secret;
 mod example;
 
 const REPO: &str = concat!(

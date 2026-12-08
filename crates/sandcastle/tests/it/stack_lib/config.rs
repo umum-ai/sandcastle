@@ -9,6 +9,39 @@ fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
     sandcastle_core::config::Config::from_yaml(&text).unwrap()
 }
 
+/// The config maps the demo stack's variable to the stand's env secret, and
+/// the settings name the instance's env file in its data directory, where
+/// `stack-up` writes that secret.
+#[test]
+fn the_config_names_the_env_secret_and_the_settings_its_env_file() {
+    let c = config(&[]);
+    let named: Vec<_> = c.env_secrets.iter().collect();
+    assert_eq!(
+        named,
+        [(&"TF_VAR_demo_secret".to_owned(), &"demo-secret".to_owned())]
+    );
+    let local = settings().cloud.local.unwrap();
+    assert_eq!(
+        local.env_file.as_deref(),
+        Some("/state/sandcastle/stacks/epic-a/data/env-secrets")
+    );
+    assert_eq!(local.data, "/state/sandcastle/stacks/epic-a/data");
+    // every variant of the control repository names it too
+    for variant in [
+        "no-agent",
+        "no-approver",
+        "low-stagings",
+        "terraform",
+        "latest",
+    ] {
+        let text = crate::stand::variant(variant);
+        assert!(
+            text.contains("env_secrets: {TF_VAR_demo_secret: demo-secret}"),
+            "{variant}"
+        );
+    }
+}
+
 #[test]
 fn the_config_gives_web_its_module_directory() {
     let c = config(&[]);

@@ -7,10 +7,11 @@ use super::*;
 /// The stand's config with its `env_secrets` set to `mapping`.
 fn with_mapping(yaml: &str, mapping: &str) -> String {
     let line = format!("env_secrets: {{{mapping}}}");
-    match yaml.lines().find(|l| l.starts_with("env_secrets:")) {
-        Some(old) => replaced(yaml, old, &line),
-        None => replaced(yaml, "\nrepos:", &format!("\n{line}\nrepos:")),
-    }
+    let old = yaml.lines().find(|l| l.starts_with("env_secrets:"));
+    old.map_or_else(
+        || replaced(yaml, "\nrepos:", &format!("\n{line}\nrepos:")),
+        |old| replaced(yaml, old, &line),
+    )
 }
 
 /// Criterion 7, offline: a mapping to `PATH` and one to no secret's name

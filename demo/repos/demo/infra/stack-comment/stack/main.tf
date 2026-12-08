@@ -50,6 +50,19 @@ variable "host" {
   default = "localhost"
 }
 
+# An env secret of the config (env_secrets: {TF_VAR_demo_secret: demo-secret}),
+# read by Sandcastle for each run. Only a digest of it reaches a page (the
+# site's proof.html), never the secret itself.
+variable "demo_secret" {
+  type      = string
+  sensitive = true
+}
+
+locals {
+  # the first 12 hex of its SHA-256: derived, so no longer sensitive
+  demo_proof = nonsensitive(substr(sha256(var.demo_secret), 0, 12))
+}
+
 # `_` is in neither an instance key nor a staging name, so no two pairs meet.
 resource "docker_container" "hello" {
   name  = "sandcastle_${var.instance}_${var.name}_hello"
@@ -145,6 +158,11 @@ resource "docker_container" "site" {
     }
   }
 
+  upload {
+    file    = "/www/proof.html"
+    content = "<p>proof: ${local.demo_proof}</p>\n"
+  }
+
   ports {
     internal = 8080
   }
@@ -205,6 +223,12 @@ output "sandcastle" {
         url      = "${local.site_url}/"
         status   = [200]
         contains = "Assets of ${var.name}"
+        timeout  = "30s"
+      },
+      {
+        url      = "${local.site_url}/proof.html"
+        status   = [200]
+        contains = local.demo_proof
         timeout  = "30s"
       },
       {

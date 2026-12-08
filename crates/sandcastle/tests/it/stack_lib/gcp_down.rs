@@ -290,3 +290,36 @@ fn the_fake_githubs_state_bucket_goes_with_the_stand() {
         assert_eq!(named, !live, "{err}");
     }
 }
+
+/// The stand's env secret, made by gcp-up.sh with the key's label (the
+/// stand's `gcp_seed` checks it): removed by gcp-down.sh as one of the key's
+/// secrets and counted in its inventory while it stays.
+#[test]
+fn the_env_secret_goes_with_the_stand_and_is_counted_while_it_stays() {
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    let name = "sc-e4edd498-env-demo-secret";
+    shims.answer("secrets", &format!("projects/1/secrets/{name}\t{A}\n"));
+    let removed = format!("secrets delete {name} {P} --quiet");
+    for (live, code, counted) in [(false, 1, "secrets=1"), (true, 0, "secrets=0")] {
+        if live {
+            shims.live();
+        }
+        let (status, out, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
+        assert_eq!(status, code, "{err}");
+        assert!(
+            removals(&shims).contains(&removed),
+            "{:?}",
+            removals(&shims)
+        );
+        let inventory = out
+            .lines()
+            .find(|l| l.starts_with("SANDCASTLE_GCP_INVENTORY="));
+        assert!(inventory.expect(&out).contains(counted), "{out}");
+        let named = err.contains(&format!("still there: secrets projects/1/secrets/{name}"));
+        assert_eq!(named, !live, "{err}");
+    }
+    assert!(!shims.stand("fixmate-r0", A).exists());
+}

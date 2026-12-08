@@ -152,6 +152,21 @@ app_secret() {
   [[ -s "$APP_ID_FILE" ]] || (umask 077 && echo "$APP_ID" >"$APP_ID_FILE")
 }
 
+# The stand's env secret (config `env_secrets`, PRD §12): the secret
+# DEMO_SECRET, a line `NAME=value` of the instance's env file ENV_SECRETS_FILE, in
+# its data directory, which settings.yaml names as cloud.local.env_file. The
+# demo stack's variable demo_secret takes it; only a digest of it reaches a
+# page. demo_secret makes the file once per stand (random, readable only by
+# its owner); a later call keeps it. Nothing prints it.
+DEMO_SECRET=demo-secret
+ENV_SECRETS_FILE="$STACK_DIR/data/env-secrets"
+demo_secret() {
+  [[ -s "$ENV_SECRETS_FILE" ]] && return 0
+  mkdir -p "${ENV_SECRETS_FILE%/*}"
+  (umask 077 && printf '%s=%s\n' "$DEMO_SECRET" "$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" >"$ENV_SECRETS_FILE.partial") &&
+    mv "$ENV_SECRETS_FILE.partial" "$ENV_SECRETS_FILE"
+}
+
 # Makes the App's key pair once per stand with the stand's binary (BIN
 # app-key: an RSA key of aws-lc-rs, no host openssl): the private key in the
 # secret area, its public key in APP_PUBLIC_KEY_FILE; a later call keeps both.

@@ -146,6 +146,17 @@ gcp_github_args() { # serve-url state-bucket
     --state-bucket "$2"
 }
 
+# The stand's env secret (config `env_secrets`, PRD §12): the Secret Manager
+# secret GCP_ENV_SECRET, which gcp-up.sh creates (value random, in GCP_DIR)
+# before the bootstrap and passes to it as env_secrets, so that the
+# deployer may read it and serve its metadata. It starts with GCP_PREFIX, so
+# that gcp_owned counts it and gcp-down.sh removes it, and with `env-`, which
+# no secret of the instance (<prefix>-<file> of bootstrap/gcp's secrets.tf:
+# signing-key, github-*, settings) has, so that it is never one of those. The
+# example stack's variable demo_secret takes it; only a digest of it reaches
+# a page.
+GCP_ENV_SECRET="$GCP_PREFIX-env-demo-secret"
+
 # The stand's config (stdout), the control repository's branch main:
 # the service hello of demo/hello built and the asset service site of
 # demo/site (its asset bundle, templated with the staging's name), deployed by
@@ -163,6 +174,7 @@ env:
   TF_VAR_region: $(q "$GCP_REGION")
   TF_VAR_service_account: $(q "$1")
   TF_VAR_labels: $(q "{\"${GCP_LABEL%%=*}\" = \"$EPIC_ID\"}")
+env_secrets: {TF_VAR_demo_secret: $GCP_ENV_SECRET}
 stack: {repo: demo/infra-gcp, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}

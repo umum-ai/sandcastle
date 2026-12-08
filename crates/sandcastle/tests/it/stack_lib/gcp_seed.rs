@@ -11,7 +11,7 @@ use super::gcp_shims::Shims;
 
 /// Where GitHub Actions pushes the image (`GHCR` of `stack-lib/gcp.sh`).
 const GHCR: &str = "ghcr.io/umum-ai/sandcastle";
-use super::gcp_stand::{APIS, gcp_up, output, read};
+use super::gcp_stand::{APIS, P, gcp_up, output, read};
 
 /// A key whose prefix is not A's.
 const C: &str = "epic-b";
@@ -48,6 +48,8 @@ async fn gcp_up_seeds_hello_with_the_example_stack_and_copies_its_image_from_ghc
     assert_eq!(site["repo"], "demo/site");
     assert_eq!(site["build"]["target"], "assets");
     assert_eq!(site["build"]["output"], "assets");
+    let secrets: serde_yaml::Value = serde_yaml::from_str(ENV_SECRETS).unwrap();
+    assert_eq!(config["env_secrets"], secrets);
     let env = &config["env"];
     assert_eq!(env["TF_VAR_instance"], "sc-e4edd498");
     assert_eq!(env["TF_VAR_project"], "fixmate-r0");
@@ -117,6 +119,94 @@ async fn gcp_up_seeds_hello_with_the_example_stack_and_copies_its_image_from_ghc
             .contains(&format!("-var=image={image}")),
         "{tofu}"
     );
+}
+
+/// The config's `env_secrets`, A's: the example stack's variable, the
+/// stand's Secret Manager secret.
+const ENV_SECRETS: &str = "{TF_VAR_demo_secret: sc-e4edd498-env-demo-secret}";
+
+/// The stand's env secret: made at the start (random, owner-only, in the
+/// stand's directory), created in Secret Manager with the key's label and
+/// its value as a version before the bootstrap applies, and passed to the
+/// bootstrap as its `env_secrets`; never one of the instance's own secrets
+/// (`<prefix>-<file>` of `bootstrap/gcp/secrets.tf`), and no value of it is
+/// in the config, the variables, the calls or what gcp-up prints.
+#[test]
+fn gcp_up_creates_the_env_secret_and_passes_it_to_the_bootstrap() {
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    let (code, out, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    let name = "sc-e4edd498-env-demo-secret";
+    let dir = shims.stand("fixmate-r0", A);
+    let file = dir.join("secrets/demo-secret");
+    let value = read(&file);
+    assert!(
+        value.len() >= 32 && value.chars().all(|c| c.is_ascii_hexdigit()),
+        "{value}"
+    );
+
+    // created with the key's label, then its value added as a version
+    let gcloud = shims.log("gcloud");
+    let create = format!(
+        "secrets create {name} {P} --replication-policy=automatic --labels=sandcastle-stand={A}"
+    );
+    let add = format!(
+        "secrets versions add {name} {P} --data-file={}",
+        file.display()
+    );
+    let at = |line: &str| {
+        gcloud
+            .lines()
+            .position(|l| l == line)
+            .unwrap_or_else(|| panic!("{line} in {gcloud}"))
+    };
+    assert!(at(&create) < at(&add));
+    assert_eq!(
+        gcloud.matches(&format!("secrets create {name} ")).count(),
+        1
+    );
+
+    // passed to the bootstrap, which the script makes after creating it
+    let vars: serde_json::Value =
+        serde_json::from_str(&read(dir.join("stand.tfvars.json"))).unwrap();
+    assert_eq!(vars["env_secrets"], serde_json::json!([name]));
+    let up = read(format!("{ROOT}/scripts/gcp-up.sh"));
+    let first = |s: &str| up.find(s).unwrap_or_else(|| panic!("{s}"));
+    assert!(
+        first("gcloud secrets create \"$GCP_ENV_SECRET\"") < first("stand.tfvars.json\" <<JSON")
+    );
+
+    // none of the instance's own secrets has that name
+    let tf = read(format!("{ROOT}/bootstrap/gcp/secrets.tf"));
+    let files = tf
+        .split("secret_files = {")
+        .nth(1)
+        .unwrap()
+        .split('}')
+        .next()
+        .unwrap();
+    let own: Vec<_> = files
+        .lines()
+        .filter_map(|l| l.split('=').next())
+        .map(|k| format!("sc-e4edd498-{}", k.trim().trim_matches('"')))
+        .filter(|k| k != "sc-e4edd498-")
+        .collect();
+    assert!(own.contains(&"sc-e4edd498-settings".to_owned()), "{own:?}");
+    assert!(!own.contains(&name.to_owned()), "{own:?}");
+
+    // the value is nowhere but the file and the secret's version
+    let seen = [
+        ("the config", shims.submitted(A)),
+        ("the variables", read(dir.join("stand.tfvars.json"))),
+        ("gcloud's calls", gcloud),
+        ("tofu's calls", shims.log("tofu")),
+        ("what it printed", out),
+        ("gcp.env", read(dir.join("gcp.env"))),
+    ];
+    for (what, text) in seen {
+        assert!(!text.contains(&value), "{what}");
+    }
 }
 
 /// The seeded config as `sandcastle validate` checks it, with the example

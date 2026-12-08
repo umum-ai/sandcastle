@@ -4,6 +4,7 @@
 //! by the test files that declare `common` and `stand` beside it.
 
 use std::{
+    fmt::Write as _,
     path::Path,
     sync::{Arc, LazyLock},
 };
@@ -80,7 +81,22 @@ pub fn stand_harness(yaml: &str) -> Harness {
         }
     }
     h.trust_service("web", &FAKE.sha("demo/web", "main"));
+    h.write_env_file(&env_file(yaml));
     h
+}
+
+/// The value of the stand's env secret in the harness's env file.
+pub const DEMO_SECRET_VALUE: &str = "the-demo-secret-0123456789abcdef";
+
+/// The instance's env file for the config `yaml`: a line for each secret
+/// its `env_secrets` names, as `stack-up` makes the stand's.
+fn env_file(yaml: &str) -> String {
+    let config = sandcastle_core::config::Config::from_yaml(yaml).unwrap();
+    let mut text = String::new();
+    for secret in config.env_secrets.values() {
+        writeln!(text, "{secret}={DEMO_SECRET_VALUE}").unwrap();
+    }
+    text
 }
 
 /// The default branch of the stack's repository moved to its ref `r`, as

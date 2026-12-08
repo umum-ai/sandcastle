@@ -64,7 +64,7 @@ done
 S="$GCP_DIR/secrets"
 mkdir -p "$S"
 random() { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; }
-for f in github-app-client-secret github-webhook-secret stand-credential; do
+for f in github-app-client-secret github-webhook-secret stand-credential demo-secret; do
   [[ -s "$S/$f" ]] || random >"$S/$f"
 done
 [[ -s "$S/github-tokens" ]] || {
@@ -173,6 +173,11 @@ github_url="https://$GITHUB-$number.$GCP_REGION.run.app"
 M="$GCP_DIR/module"
 mkdir -p "$M"
 cp bootstrap/gcp/*.tf "$M/"
+# The stand's env secret (gcp.sh: GCP_ENV_SECRET), an adopter's secret of the
+# project the bootstrap grants (env_secrets), so it exists before it applies.
+gcloud secrets describe "$GCP_ENV_SECRET" "${P[@]}" >/dev/null 2>&1 ||
+  gcloud secrets create "$GCP_ENV_SECRET" "${P[@]}" --replication-policy=automatic --labels="$KEY=$EPIC_ID" >&2 &&
+  gcloud secrets versions add "$GCP_ENV_SECRET" "${P[@]}" --data-file="$S/demo-secret" >&2 || die "could not write the secret $GCP_ENV_SECRET"
 cat >"$GCP_DIR/stand.tfvars.json" <<JSON
 {"project": $(j "$GCP_PROJECT"), "region": $(j "$GCP_REGION"), "prefix": $(j "$GCP_PREFIX"),
  "labels": {$(j "$KEY"): $(j "$EPIC_ID")},
@@ -182,7 +187,8 @@ cat >"$GCP_DIR/stand.tfvars.json" <<JSON
  "control_repo": $(j "$CONTROL_REPO"), "control_path": $(j "$CONTROL_PATH"), "approvers": $(j "$APPROVER"),
  "github_app_id": $(j "$APP_ID"), "github_app_key": $(j "$(cat "$S/github-app-key")"),
  "github_app_client_secret": $(j "$(cat "$S/github-app-client-secret")"),
- "github_webhook_secret": $(j "$(cat "$S/github-webhook-secret")")$(gcp_size_vars)}
+ "github_webhook_secret": $(j "$(cat "$S/github-webhook-secret")"),
+ "env_secrets": [$(j "$GCP_ENV_SECRET")]$(gcp_size_vars)}
 JSON
 tf() { tofu -chdir="$M" "$@"; }
 # A new API answers only after a while: a failed apply is tried again, each

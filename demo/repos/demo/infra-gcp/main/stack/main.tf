@@ -61,6 +61,14 @@ variable "labels" {
   default = {}
 }
 
+# An env secret of the config (env_secrets: {TF_VAR_demo_secret: <the
+# instance's Secret Manager secret>}), read by Sandcastle for each run. Only
+# a digest of it reaches a page (site's proof.html), never the secret itself.
+variable "demo_secret" {
+  type      = string
+  sensitive = true
+}
+
 provider "google" {
   project = var.project
   region  = var.region
@@ -88,6 +96,8 @@ module "hello" {
 # change of the files (another bundle) is a new revision.
 locals {
   site_files = tolist(fileset(var.assets.site, "**"))
+  # the first 12 hex of the secret's SHA-256: derived, so no longer sensitive
+  demo_proof = nonsensitive(substr(sha256(var.demo_secret), 0, 12))
 }
 
 resource "google_cloud_run_v2_service" "site" {
@@ -129,6 +139,12 @@ resource "google_cloud_run_v2_service" "site" {
           name  = "SANDCASTLE_ASSET_${env.key}"
           value = "${base64encode(env.value)} ${filebase64("${var.assets.site}/${env.value}")}"
         }
+      }
+
+      # one more file of the same form, after the bundle's: proof.html
+      env {
+        name  = "SANDCASTLE_ASSET_${length(local.site_files)}"
+        value = "${base64encode("proof.html")} ${base64encode("<p>proof: ${local.demo_proof}</p>\n")}"
       }
     }
   }
@@ -183,6 +199,12 @@ output "sandcastle" {
         url      = "${google_cloud_run_v2_service.site.uri}/"
         status   = [200]
         contains = "Assets of ${var.name}"
+        timeout  = "60s"
+      },
+      {
+        url      = "${google_cloud_run_v2_service.site.uri}/proof.html"
+        status   = [200]
+        contains = local.demo_proof
         timeout  = "60s"
       },
     ]

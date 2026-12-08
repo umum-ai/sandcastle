@@ -62,7 +62,15 @@ cancel), its token endpoint (client id and secret, PKCE verifier,
 codes `fakecode_…`) and the demo client's redirect page, which shows the code
 and state, or the error. `stack-up` makes the App's client secret once per
 stand in the secret area of `serve`'s data directory, where `serve` and the
-fake GitHub read it at every start; nothing prints it. The instance
+fake GitHub read it at every start; nothing prints it. It makes the stand's
+env secret the same way, once per stand: a random line `demo-secret=<value>`
+in the instance's env file, `$SANDCASTLE_DATA_DIR/data/env-secrets` (mode
+600), which `settings.yaml` names as `cloud.local.env_file` and the config's
+`env_secrets: {TF_VAR_demo_secret: demo-secret}` maps to the demo stack's
+variable `demo_secret`; the stack shows the first 12 hex of its SHA-256 on
+the site's page `proof.html` (and probes it), never the secret; nothing
+prints it either, and `stack-down` removes it with the stand's data
+directory. The instance
 settings (`settings.yaml`) pre-register a second client, `demo-other-client`,
 with the same redirect URI, to check that a code is bound to its client. The
 config is the control repository's (`demo/control`, its file

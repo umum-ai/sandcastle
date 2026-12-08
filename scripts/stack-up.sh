@@ -374,6 +374,7 @@ deadline=$((SECONDS + 60))
 TEARDOWN=1 # a failed start removes what it started
 app_secret || fail "could not make the GitHub App's client secret"
 app_key || fail "could not make the GitHub App's key"
+demo_secret || fail "could not make the stand's env secret"
 control_repo "$PUBLISH_HOST" || fail "could not write the control repository of $EPIC_ID"
 # serve's port first: the fake GitHub delivers webhooks to it
 SERVE_PORT="$(free_port)" || fail "found no free port for serve"

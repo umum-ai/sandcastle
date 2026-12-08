@@ -100,11 +100,17 @@ from the commit); refuses while a resource of its prefix
 stand's secrets under its directory
 (`~/.local/state/sandcastle/gcp/<project>/<key>`: the App's key pair, the
 client and webhook secrets, the stand's credential, random tokens of the
-demo accounts); resolves the instance's image (below: the instance's
+demo accounts, the value of the stand's env secret); resolves the instance's image (below: the instance's
 repository holds it from an earlier start, or its digest on ghcr, asked of
 GitHub Actions and waited for when ghcr lacks it), before anything changes
-in the project; applies the module's first step (the image null) from a
-copy of it there, its state there too; copies the image into the instance's
+in the project; creates the stand's env secret, the Secret Manager secret
+`<prefix>-env-demo-secret` (labelled `sandcastle-stand=<key>`, its value a
+version of the random one it made), and applies the module's first step (the
+image null) from a copy of it there, its state there too, with that secret
+as the module's `env_secrets`, so that the converge identity reads its value
+and `serve` its metadata (it is an adopter's secret to the module, outside
+its state, and its `env-` is in no name of the instance's own secrets,
+`<prefix>-settings` and the rest of `secrets.tf`'s `secret_files`); copies the image into the instance's
 repository by its digest from ghcr (skipped when the repository
 holds the image of the same inputs); deploys the fake
 GitHub on Cloud Run (`<prefix>-github`, its own account and secrets, the
@@ -125,7 +131,10 @@ it can act as it; and prints `gcp.env`. Everything it makes carries the
 label `sandcastle-stand=<key>` (a service account: its description).
 
 The control repository's config (`main`, `gcp_control`) stages two
-services with Google Cloud's example stack, `stack/` of `demo/infra-gcp`:
+services with Google Cloud's example stack, `stack/` of `demo/infra-gcp`
+(its `env_secrets` maps the stack's variable `demo_secret`, by
+`TF_VAR_demo_secret`, to that secret, and the site service also serves a
+page `proof.html` with the first 12 hex of its SHA-256, never the secret):
 the built service `hello` of `demo/hello`, a Cloud Run service
 `<prefix>-<staging>-hello` running the built image by digest, its URL in
 `urls.hello` and its probe on the commit SHA; and the asset service `site`
@@ -200,7 +209,8 @@ version, the Artifact Registry repositories, the secrets, the instance's Cloud L
 view (`views`, of the `_Default` bucket; its description is the owner), the project
 bindings of its service accounts (their `deleted:` forms too), the accounts
 (the stand's grant goes with the converge identity); then the stand's
-directory. What the stagings made goes with them: their services by the
+directory. The env secret goes with the secrets (the key's label selects it)
+and is counted in the inventory's `secrets`. What the stagings made goes with them: their services by the
 key's label, their IaC states and locks with the state bucket, their build
 sources with the source bucket, their images with the images repository.
 It works after a partial start, leaves the project's APIs enabled, the

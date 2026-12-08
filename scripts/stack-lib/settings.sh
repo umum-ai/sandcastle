@@ -13,7 +13,7 @@ stack_settings() { # serve-port github-url registry [iac-releases]
 version: 1
 cloud:
   adapter: local
-  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$3"), registry_container: $(q "$REGISTRY_NAME")}
+  local: {instance: $(q "$EPIC_ID"), data: $(q "$STACK_DIR/data"), registry: $(q "$3"), registry_container: $(q "$REGISTRY_NAME"), env_file: $(q "$ENV_SECRETS_FILE")}
 public_url: $(q "$(instance_url "$1")")
 github: {url: $(q "$2"), web: $(q "$2"), client_id: $(q "$APP_CLIENT_ID"), bot: $(q "$BOT_LOGIN")}
 allow_http_client_ids: true
@@ -123,6 +123,7 @@ iac: $iac
 allow: [$allow]
 repos: [$repos]
 env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$1")}
+env_secrets: {TF_VAR_demo_secret: $DEMO_SECRET}
 stack: {repo: demo/infra, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}

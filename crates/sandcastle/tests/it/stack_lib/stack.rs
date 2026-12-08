@@ -250,6 +250,60 @@ fn the_apps_secret_is_made_once_and_given_to_the_fake_github_alone() {
     );
 }
 
+/// The stand's env secret: a line of the instance's env file in its data
+/// directory (mode 600, random, kept by a later call), which serve's
+/// settings name as `cloud.local.env_file` and the instance reads as its
+/// secret; stack-up makes it before serve starts, and nothing prints it.
+#[tokio::test]
+async fn the_stands_env_secret_is_made_once_in_the_env_file_the_settings_name() {
+    use sandcastle_core::providers::Secrets;
+    use std::os::unix::fs::PermissionsExt;
+    let s = Stand::new();
+    let file = s.dir().join("data/env-secrets");
+    for _ in 0..2 {
+        let (code, out, err) = s.up("demo_secret");
+        assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    }
+    let text = std::fs::read_to_string(&file).unwrap();
+    let value = text.strip_prefix("demo-secret=").unwrap().trim_end();
+    assert!(
+        value.len() >= 32 && value.chars().all(|c| c.is_ascii_hexdigit()),
+        "{text}"
+    );
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // a second call keeps it; another stand makes its own
+    let (code, ..) = s.up("rm -f \"$ENV_SECRETS_FILE.partial\"; demo_secret");
+    assert_eq!(code, 0);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    let other = Stand::new();
+    other.up("demo_secret");
+    assert_ne!(
+        std::fs::read_to_string(other.dir().join("data/env-secrets")).unwrap(),
+        text
+    );
+
+    // serve's settings name that file, and the instance reads the secret from it
+    let (code, settings, err) = s.up("stack_settings 4242 http://127.0.0.1:1 reg:5000");
+    assert_eq!(code, 0, "{err}");
+    let parsed = sandcastle_core::config::Settings::from_yaml(&settings).unwrap();
+    let env_file = parsed.cloud.local.unwrap().env_file.unwrap();
+    assert_eq!(std::path::Path::new(&env_file), file);
+    assert!(!settings.contains(value), "{settings}");
+    let secrets = sandcastle_local::env_file::EnvFile {
+        path: env_file.into(),
+    };
+    assert_eq!(secrets.read("demo-secret").await.unwrap(), value);
+    // stack-up makes it before serve starts
+    let up = std::fs::read_to_string(format!("{ROOT}/scripts/stack-up.sh")).unwrap();
+    let at = |line: &str| up.find(line).unwrap_or_else(|| panic!("{line}"));
+    assert!(at("app_key ||") < at("demo_secret ||"));
+    assert!(at("demo_secret ||") < at("serve_fresh "));
+}
+
 /// The header of stack-up.sh names the browser flow's printed values, the
 /// second client, the leak search's places and prefixes and the secret's
 /// file, and how to switch the control repository's config among the
