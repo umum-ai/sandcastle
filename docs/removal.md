@@ -3,7 +3,10 @@
 How Sandcastle removes what a staging's builds and applies made: the sweeper,
 for what a live incarnation no longer references, and the removal of
 everything of an incarnation once it is destroyed. The registry's stored bytes
-are [reclaimed](reclaim.md) after both.
+are [reclaimed](reclaim.md) after both. What the stack's apply made (its
+services, containers, and migration jobs, Cloud Run jobs on `gcp`) is the
+IaC destroy's to remove, its verification's to find if left: no pass sweeps
+them.
 
 ## The sweeper
 

@@ -41,7 +41,15 @@ never approve anything yourself, and never ask for more than is listed.
      }
      ```
      Each service declares its own probes. Migrations run on every apply, so
-     they must be replay-safe (their own history table and lock).
+     they must be replay-safe (their own history table and lock). On Google
+     Cloud a migration is a Cloud Run job the stack declares
+     (`google_cloud_run_v2_job`), given in `migrate` by its short name (its
+     `name`, not the full resource path), in the instance's project and
+     region; it carries both labels, `sandcastle = var.name` and
+     `"sandcastle-instance" = <the instance's prefix>` (Sandcastle runs no job
+     without them), and `deletion_protection = false`, so the destroy can
+     remove it. The example stack also sets `max_retries = 0`, so a failing
+     migration runs once: its choice, not a rule.
    - Relations between services (URLs, environment wiring, a database per
      staging, DNS) live in the stack, derived from `var.name`, so every staging
      has its own.

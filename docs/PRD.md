@@ -337,7 +337,8 @@ Scheduler tick ───┘     │ authorize · resolve · record · start · r
   failures with excerpts, links); `logs` reads it.
 - `logs/<name>/<seq>/<id>` — the full output of one tool run (build, IaC run,
   migration job, probe attempts) where the adapter has no log service of its
-  own (the local adapter): whole up to 16 MiB, past that its first and last
+  own (the local adapter), and a migration's output on `gcp` too, read from
+  Cloud Logging, its last line the execution's `logUri`: whole up to 16 MiB, past that its first and last
   8 MiB with a mark where the middle was cut. Never the output of a command
   that prints sensitive values (`tofu output -json`). `converge` records the
   link as a path; `serve` serves it read-only as `text/plain; charset=utf-8`
@@ -412,7 +413,7 @@ The core depends only on these traits; an adapter implements all of them.
 | `Secrets` | read a named secret | Secret Manager | env file |
 | `StateBackend` | backend config for a state prefix; read lock (id, generation); take the lock; release lock by generation | `gcs` backend | `local` backend, with Sandcastle's lock record beside its state (§10) |
 | `Identity` | short-lived credentials for the IaC run and the builder | metadata server / ADC | none |
-| `Jobs` | run a migration job the stack declared, by name, to its end; exit status, output, log link | decided with the GCP adapter | the container the stack created under that name, stopped (`start = false`, `must_run = false`, both labels), started and awaited |
+| `Jobs` | run a migration job the stack declared, by name, to its end; exit status, output, log link | an execution of the Cloud Run job of that short name in the instance's project and region (both labels checked, run at the `etag` read, unfinished executions awaited first), awaited to its `completionTime`; exit status the failing task's exit code, else failed with no code or cancelled; output its entries in Cloud Logging through the instance's log view, kept by Sandcastle as the full output with the execution's `logUri` at its end | the container the stack created under that name, stopped (`start = false`, `must_run = false`, both labels), started and awaited |
 
 Scheduling (the 5-minute tick) and the service deployment belong to the
 adapter's bootstrap module, not to a trait. A new adapter (e.g. AWS: S3 with

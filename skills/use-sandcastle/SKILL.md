@@ -98,7 +98,13 @@ each step with duration and links, for any seq from 1 to the latest.
   approved by a human before it runs (below), so a fix to it waits for approval.
   The next command applies its own bundle; a failed apply does not wedge the name.
 - `migrate`: a migration job failed. Migrations rerun on every apply, so they
-  must be replay-safe; fix the migration and push.
+  must be replay-safe; fix the migration and push. `message` says how it ended:
+  its exit code, or on Google Cloud (a Cloud Run job's execution) also that it
+  failed with no exit code or was cancelled. There the excerpt and the link
+  hold its lines from Cloud Logging, the last line naming the execution's
+  `logUri`, where lines that arrived later are (it needs Google project
+  access). A job not labelled for the staging and the instance is refused
+  naming it, never run: that is the stack's to fix.
 - `probe`: the staging deployed but a probe never got the expected status or
   content before its deadline. The excerpt shows the URL, status and body. Fix
   the service (or its probe, which lives in the stack), push, create again.

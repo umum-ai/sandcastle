@@ -1,7 +1,8 @@
 # Google Cloud: recovery
 
 How a pass on the `gcp` adapter ([gcp](gcp.md)) recovers a dead execution,
-and the labelled Cloud Run services a staging's state does not hold.
+one killed mid-migration among them, and the labelled Cloud Run services and
+jobs a staging's state does not hold.
 
 ## Recovery
 
@@ -43,12 +44,35 @@ pending bundle of an apply it left is replayed alone, launched with no token
 each, stopping the execution at a fault-injection point or by cancelling or
 deleting it on the Cloud Run double.
 
+## Mid-migration
+
+A converge execution killed after Cloud Run accepted its migration's
+`jobs.run` leaves an execution of the stack's job running, its answer read
+or lost. Sandcastle records nothing of it: the next start finds it on Cloud
+Run. Before any run of a job, `CloudRunJobs` lists the job's executions,
+every page, and awaits each that has no `completionTime`, whichever start or
+seq launched it, then runs the job anew (a migration reruns on every
+apply, so it is replay-safe: [the skill](../skills/use-sandcastle/SKILL.md)).
+It awaits, never cancels: a migration stopped half-way may leave half its
+changes, and Cloud Run may start a cancelled execution's container late (as
+49's walk saw of converge's), which would then run beside the new one. Two
+executions of one job never run at once, and the seq reaches `ready` with no
+manual action. The boundary: an execution of the job that someone else
+started is awaited the same (the job is the staging's own, both labels
+checked); one that never ends holds the start until Cloud Run's task timeout
+ends it. The acceptance test `gcp_recovery_migrate` holds both kills (the
+Run double holding the launch's answer, and once the execution shows
+running).
+
 ## Remnants
 
-The remnants are the Cloud Run services labelled `sandcastle=<name>` and
-`sandcastle-instance=<instance>` (all of the region's, read page by page:
-the API filters nothing); a state holds a service by its `uid`, and one it
-does not hold is outside it.
+The remnants are the Cloud Run services and jobs labelled
+`sandcastle=<name>` and `sandcastle-instance=<instance>` (all of the
+region's, read page by page: the API filters nothing); a state holds a
+service by its `uid` (`google_cloud_run_v2_service`), a job likewise
+(`google_cloud_run_v2_job`), and one it does not hold is outside it. So the
+migration job a staging's state records is its own on every update, run
+again, never outside. What follows of services holds of jobs the same.
 
 A replay of the current seq's pending bundle takes back what its dead start
 created: a service outside the state whose `creator` is the settings'
@@ -63,7 +87,8 @@ the `DELETE` carries the `etag` that `GET` answered, which Cloud Run
 refuses (`409`) once the service changed or another took its name; its
 `Operation` is awaited, then the bundle is applied and creates the service
 anew. This is 49's failure: a late container that created the service and
-was stopped before the state recorded it recovers alone, one service left.
+was stopped before the state recorded it recovers alone, one service left;
+the stack's migration job it created is deleted and made anew the same way.
 A service no start of the seq created (there before its first start, or
 made by another identity) ends the seq `needs_attention` (`outside_state`,
 nothing applied) and is left untouched, also when the dead start's own was
@@ -80,13 +105,24 @@ has the nanoseconds, so in the second of the first start a container made
 before it stays and one the dead start made after it is recovered. One gone
 between the two reads is no remnant any more.
 
-Each service left outside gives two commands
+Each service or job left outside gives two commands
 that stand alone, needing no execution's directory (`GcsTofu::outside`):
 
 ```
 sandcastle import --settings /secrets/settings/settings.yaml --name first --bundle 3f0c…e1 '<address>' projects/p/locations/europe-west1/services/sc-first-stray
 gcloud run services delete sc-first-stray --region europe-west1 --project p
 ```
+
+and of a job, its full name in the import and its own delete:
+
+```
+sandcastle import --settings /secrets/settings/settings.yaml --name first --bundle 3f0c…e1 '<address>' projects/p/locations/europe-west1/jobs/sc-first-hello-migrate-older
+gcloud run jobs delete sc-first-hello-migrate-older --region europe-west1 --project p
+```
+
+A destroy removes the staging's jobs with its IaC destroy; its verification
+lists the labelled services and jobs again, and one that survives keeps the
+seq from `destroyed`, named (`gcp_remnants`). No pass sweeps Cloud Run jobs.
 
 `import` names the instance settings' path (the converge job's), the
 staging and the digest of the bundle the seq was applying; the human
@@ -112,8 +148,8 @@ run), writes the `gcs` backend (the state bucket,
 prefix `<name>`) into the root module and runs `init`, then `import
 -input=false -no-color -lock=false` with the bundle's inputs (`-var name`,
 `images` by reference, `assets` as those directories, `refs`) and its environment (the config's
-`env`, `TF_VAR_*` included), then the address and the service's full name;
-it prints their output. `delete` deletes the service instead. Either way an
+`env`, `TF_VAR_*` included), then the address and the service's or job's
+full name; it prints their output. `delete` deletes it instead. Either way an
 approver's update or destroy then checks again.
 
 ## The tick and its retries

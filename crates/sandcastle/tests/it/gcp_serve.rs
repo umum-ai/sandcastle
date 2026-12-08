@@ -37,8 +37,8 @@ async fn create_from_basis(router: &axum::Router) -> (u16, Value) {
     rest(router, "POST", "/v1/stagings", &agent, body).await
 }
 
-/// A pass with nothing to do says so after its header, and the
-/// `Registry`, not built on gcp, is never called: no line names it.
+/// A pass with nothing to do says so after its header, and no line names
+/// the `Registry`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pass_with_nothing_to_do_names_its_process_and_says_so() {
     let stand = Stand::new(CONFIG).await;

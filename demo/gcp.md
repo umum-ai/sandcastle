@@ -9,8 +9,8 @@ credentials (`GOOGLE_OAUTH_ACCESS_TOKEN` from `gcloud auth
 print-access-token`, minted again right before each use that follows a
 step which may outlast it: each `apply`, each `crane` call after the
 image's build, each measure of the spend) and `tofu` applies the module. A two-service staging
-goes from create to destroy there ([a staging](#a-staging-create-to-destroy));
-what is not built on Google Cloud yet refuses by name
+goes from create to destroy there ([a staging](#a-staging-create-to-destroy)),
+its asset bundle and its migration included
 ([gcp](../docs/gcp.md#what-is-built-what-is-not)).
 
 ## Up and down
@@ -146,7 +146,12 @@ serve no page. The config's `env` gives the stack the instance
 (`TF_VAR_instance`, the prefix), the project, the region, the runtime
 identity and the labels `{"sandcastle-stand" = "<key>"}`; each service
 carries them beside `sandcastle=<staging>` and
-`sandcastle-instance=<prefix>`.
+`sandcastle-instance=<prefix>`. hello's migration is a Cloud Run job of
+the stack, `<prefix>-<staging>-hello-migrate`, of hello's image running
+`sh /migrate.sh`, labelled as the services, as the runtime identity, no
+deletion protection, no retry; the output's `migrate` names it, and each
+apply runs it once before the probes, its lines read from Cloud Logging
+through the instance's log view ([gcp](../docs/gcp.md#migrations)).
 Its branch `two-installations` holds the same config reading
 `demo-second/hello` too, the repository of the fake App's second
 installation (a variant of `demo/hello`, `demo/repos/demo-second/hello/.variant`):
@@ -188,7 +193,7 @@ the rest.
 `gcp-down.sh` removes, by kind and without the module's state, what that
 label selects: the instance's Cloud Scheduler jobs (first, so no tick
 starts a job; their description is `sandcastle-stand=<key>`), Cloud Run
-jobs (so no execution makes a service after the services are listed) and services, the stagings' among them, the buckets with every object
+jobs (so no execution makes a service after the services are listed) and services, the stagings' among them (their migration jobs too), the buckets with every object
 version, the Artifact Registry repositories, the secrets, the instance's Cloud Logging
 view (`views`, of the `_Default` bucket; its description is the owner), the project
 bindings of its service accounts (their `deleted:` forms too), the accounts
@@ -317,6 +322,8 @@ curl -sS "$(api /stagings/walk | jq -r .urls.hello)"                       # the
 gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # default.tfstate alone: the lock released
 api '/stagings/walk/logs?seq=1' | jq -c '.events[] | select(.links or .image)'   # the image event's link is the logUrl as above, unprefixed; the apply's opens its output
 gcloud run jobs executions list --job "$SANDCASTLE_GCP_CONVERGE_JOB" --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT"   # one per start, each completed
+gcloud run jobs executions list --job "$SANDCASTLE_GCP_PREFIX-walk-hello-migrate" --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT"   # one, completed: the migration ran once
+api '/stagings/walk/logs?seq=1' | jq -c '.events[] | select(.step == "migrate")'   # its job by short name; the ended event's link opens its lines, the last naming its logUri
 link="$(api /stagings/walk | jq -r .builds.hello.link)"; build="${link##*/}"; build="${build%%\?*}"
 gcloud builds describe "$build" --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --format='value(status,results.images[0].name,results.images[0].digest)'   # SUCCESS, <images>/build:<attempt>, the digest of builds.hello
 curl -sS -u "stand:$SANDCASTLE_GCP_GITHUB_CREDENTIAL" -H 'accept: application/json' "$SANDCASTLE_GCP_GITHUB_URL/_stand/tokens" \
@@ -325,6 +332,7 @@ api /stagings/walk -X DELETE | jq -c .                                    # seq 
 wait1 2 | jq -r .status                                                   # destroyed
 gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # nothing: state and lock gone
 gcloud run services list --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --filter='metadata.labels.sandcastle=walk' --format='value(metadata.name)'   # nothing
+gcloud run jobs list --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --filter='metadata.labels.sandcastle=walk' --format='value(metadata.name)'   # nothing: the migration job went with the destroy
 ```
 
 The service's image is `<images>/build@<digest>` (`gcloud run services
