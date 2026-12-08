@@ -144,7 +144,7 @@ product. Each is in force until what ends it, and its line goes then.
 
 Forecast on 2026-12-08 (after 49): about four milestones (50 to 53).
 
-50. Google Cloud: recovery after a cancel at any moment (and the local adapter's same gap), refused ticks retried, the approval's compare link from the approved commit, decision 21's cleanup, assets in Artifact Registry and migrations as jobs, the two-service example staging.
+50. Google Cloud: recovery after a cancel at any moment (and the local adapter's same gap), refused ticks retried, the approval's compare link from the approved commit, decision 21's cleanup, assets in Artifact Registry and migrations as jobs, the two-service example staging. In two epics: the first closes 49's failure and its left-out part (the late container fenced and the earlier start's remnant recovered on both adapters, the ticks retried, the compare link from the approved commit) with decision 21's cleanup; the second builds assets and migrations on `gcp` and the two-service example.
 51. Secrets and shared state on every adapter: `env_secrets`, `build_secrets` and package tokens, `read_state`. Open: a remote build ending after its staging's removal leaves nothing behind.
 52. Long-lived infrastructure roots (§14).
 53. Release pipeline, documentation complete (the install guide's App by the manifest flow), the first `v*` release and scenario 6. Open: the owner's go-ahead for the tag; a check against a real GitHub App.
