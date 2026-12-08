@@ -1,6 +1,6 @@
 //! The bundle of a run and its apply, under the lock of the staging's `IaC` state.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use crate::{
     binaries::{Got, Resolved},
@@ -91,22 +91,17 @@ impl Run<'_> {
         }
     }
 
-    /// The request that runs `bundle`, its files materialised into this
-    /// run's `stack` directory, each asset bundle it names pulled by digest
-    /// into a directory of this run (`assets/<svc>`), which the stack gets
-    /// as `assets{svc}`: the bundle names only digests; `binary` is the
-    /// verified executable of the bundle's binary.
-    pub(super) async fn request(
+    /// Each asset bundle of `assets` (service, digest) pulled by digest
+    /// into a directory of this run (`assets/<svc>`) and unpacked, which
+    /// refuses one holding a link out of it (PRD §11.1): the directories,
+    /// by service. Run before the binary is resolved, so that a refused one
+    /// stops the run before any IaC command.
+    pub(super) async fn pull_assets(
         &self,
-        bundle: &Bundle,
-        binary: &Path,
-    ) -> anyhow::Result<ApplyRequest> {
-        let mut inputs = bundle.inputs.clone();
-        // The bundle keeps the digest; only the request holds the reference.
-        for image in inputs.images.values_mut() {
-            *image = self.c.builder.reference(image);
-        }
-        for (svc, asset) in &mut inputs.assets {
+        assets: &BTreeMap<String, String>,
+    ) -> anyhow::Result<BTreeMap<String, String>> {
+        let mut dirs = BTreeMap::new();
+        for (svc, asset) in assets {
             let dest = self.work.join("assets").join(svc);
             let (registry, inc) = (&self.c.registry, self.inc());
             let reference = registry.reference(&inc, asset);
@@ -125,8 +120,27 @@ impl Run<'_> {
                 service: svc.clone(),
                 reference,
             })?;
-            *asset = dest.display().to_string();
+            dirs.insert(svc.clone(), dest.display().to_string());
         }
+        Ok(dirs)
+    }
+
+    /// The request that runs `bundle`, its files materialised into this
+    /// run's `stack` directory, the stack given `assets`, the directories
+    /// [`Run::pull_assets`] made of the digests the bundle names; `binary`
+    /// is the verified executable of the bundle's binary.
+    pub(super) fn request(
+        &self,
+        bundle: &Bundle,
+        binary: &Path,
+        assets: &BTreeMap<String, String>,
+    ) -> anyhow::Result<ApplyRequest> {
+        let mut inputs = bundle.inputs.clone();
+        // The bundle keeps the digest; only the request holds the reference.
+        for image in inputs.images.values_mut() {
+            *image = self.c.builder.reference(image);
+        }
+        inputs.assets.clone_from(assets);
         Ok(ApplyRequest {
             binary: binary.display().to_string(),
             iac: bundle.iac.binary.clone(),
@@ -138,7 +152,22 @@ impl Run<'_> {
         })
     }
 
-    /// Applies a bundle and records its URLs, which stay when a later step
+    /// The hold of a replay on each asset its pending `bundle` pins, bound
+    /// to no entry, and the check that the registry holds it: one gone
+    /// cannot be built again here.
+    pub(super) async fn hold_replayed(&self, bundle: &Bundle) -> anyhow::Result<()> {
+        for (svc, asset) in &bundle.inputs.assets {
+            if !self.hold_asset(asset, Take::Made(None)).await? {
+                let reference = self.c.registry.reference(&self.inc(), asset);
+                anyhow::bail!(
+                    "the asset bundle of {svc}, {reference}, is no longer in the registry: the replay cannot apply it"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a bundle (its assets the directories `assets`) and records its URLs, which stay when a later step
     /// fails: the bundle of what was `built` (written to the Store first), or
     /// with none the pending bundle a dead execution of this seq left, which
     /// needs nothing from GitHub. Before it applies, the containers labelled
@@ -150,6 +179,7 @@ impl Run<'_> {
         &self,
         built: Option<(Built, Closures)>,
         resolved: Resolved,
+        assets: &BTreeMap<String, String>,
     ) -> anyhow::Result<Result<StackOutput, Vec<Outside>>> {
         let (store, name) = (&*self.c.store, self.name());
         let (digest, bundle, replay) = if let Some((built, files)) = built {
@@ -175,19 +205,9 @@ impl Run<'_> {
         } else {
             let pending = self.journal.pending.as_ref().expect("a replay's pending");
             let bundle = bundles::read(store, &self.inc(), &pending.bundle)?;
-            // Each asset it pins held, bound to no entry, and found in the
-            // registry: one gone cannot be built again here.
-            for (svc, asset) in &bundle.inputs.assets {
-                if !self.hold_asset(asset, Take::Made(None)).await? {
-                    let reference = self.c.registry.reference(&self.inc(), asset);
-                    anyhow::bail!(
-                        "the asset bundle of {svc}, {reference}, is no longer in the registry: the replay cannot apply it"
-                    );
-                }
-            }
             (pending.bundle.clone(), bundle, true)
         };
-        let request = self.request(&bundle, &resolved.path).await?;
+        let request = self.request(&bundle, &resolved.path, assets)?;
         // The request's directory, which the import commands name, stays
         // under this run's work directory until a destroy removes the
         // staging's.

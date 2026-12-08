@@ -230,10 +230,16 @@ impl Run<'_> {
             self.check()?;
             Some((built, files))
         };
-        // The binary, before anything of the apply: a create's as the config
-        // names it, a replay's as its pending bundle recorded it.
-        let resolved = if built.is_some() {
-            self.step("iac", None, self.configured()).await?
+        // The assets pulled and unpacked, then the binary, before anything
+        // of the apply: an asset the unpacking refuses stops the run before
+        // any IaC command. A create's binary as the config names it, a
+        // replay's as its pending bundle recorded it, its assets held first.
+        let (resolved, assets) = if let Some((built, _)) = &built {
+            let prepared = async {
+                let assets = self.pull_assets(&built.assets).await?;
+                Ok((self.configured().await?, assets))
+            };
+            self.step("iac", None, prepared).await?
         } else {
             let digest = &self
                 .journal
@@ -243,13 +249,16 @@ impl Run<'_> {
                 .bundle;
             let exact = async {
                 let bundle = bundles::read(&*self.c.store, &self.inc(), digest)?;
-                self.exact(digest, &bundle).await
+                self.hold_replayed(&bundle).await?;
+                let assets = self.pull_assets(&bundle.inputs.assets).await?;
+                Ok((self.exact(digest, &bundle).await?, assets))
             };
             self.step("iac", None, exact).await?
         };
         self.check()?;
         let lock = self.hold("apply").await?;
-        let output = self.step("apply", None, self.apply(built, resolved)).await;
+        let applied = self.apply(built, resolved, &assets);
+        let output = self.step("apply", None, applied).await;
         self.unhold(&lock).await?;
         let output = output?.map_err(|outside| Stop::Attention(Why::Outside(outside)))?;
         self.check()?;

@@ -120,7 +120,7 @@ async fn a_push_whose_answer_is_lost_is_found_by_its_tag_with_no_second_build() 
 }
 
 #[tokio::test]
-async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_registry() {
+async fn a_failed_pull_fails_its_run_before_the_apply_or_its_destroy_naming_the_digest_and_the_registry() {
     let h = harness(FIXED);
     let ready = h.ready("aa", json!({})).await;
     let digest = ready.builds["site"].digest.clone();
@@ -136,14 +136,15 @@ async fn a_failed_pull_fails_its_apply_or_destroy_naming_the_digest_and_the_regi
             "{message}"
         );
     };
-    // an update reusing the asset fails at its apply, which pulls it
+    // an update reusing the asset fails at `iac`, which pulls it before the
+    // binary is resolved
     pull_fails();
     h.create("aa", json!({"hello": "feature"})).await.unwrap();
     let update = h.run("aa", 2).await;
     let error = update.error.unwrap();
     assert_eq!(
         (update.status, error.step.as_str()),
-        (Status::Failed, "apply")
+        (Status::Failed, "iac")
     );
     named(&error.message);
     // the destroy fails at its pull, and the staging stays
