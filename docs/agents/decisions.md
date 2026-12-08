@@ -3,9 +3,29 @@
 What the owner decided, each recorded once, in the order it was given. An agent
 does not revisit a decision: a change needs the owner's word, and a departure
 found in the code or in another document is a defect, not an option. An answer
-of the owner is recorded here in the change that acts on it; the
+of the owner that decides is recorded here in the change that acts on it; the
 [roadmap](../roadmap.md) links here and retells none. The numbers are stable:
 a retired number is not reused, and its line names what replaced it.
+
+A decision says what holds when the work at hand is over: it settles a choice
+of the product, sets a rule of the project or gives what only the owner can
+give (an access, a budget). Not all the owner says is one, and nothing else is
+recorded here:
+
+- A direction says what the work at hand is to do: this first, once more,
+  stop, go on without asking until a time, the size of a milestone, how the
+  program reports. It is carried out and ends: once done, at the term it
+  names, at the latest with the work it was given to. One still in force is
+  kept in the [roadmap](../roadmap.md#owners-directions), with what ends it.
+- An "ok" to the choices the agents listed is an acceptance: they wait for the
+  owner no longer and stay agents' choices, which a later agent may replace
+  with a reason told to the owner.
+- A fault the owner saw is repaired, a hint weighs in a choice, a wish is
+  planned, and none of them becomes a rule or a gate.
+
+What is unclear is taken as the lighter kind, a wish before a direction and a
+direction before a decision, and the agent says how it read it: the owner
+makes it a decision by saying so.
 
 1. 2026-12-04: masking secrets in logs and tool output is a nice-to-have, not
    required; plan it when it is cheap, not before the features of the goal.
@@ -26,18 +46,16 @@ a retired number is not reused, and its line names what replaced it.
 8. 2026-12-05: the builder's layer cache (BuildKit) stays shared: isolation
    is of a staging's artifacts and resources. Removal on the next reconciler
    pass after destroy or expiry is soon enough.
-9. 2026-12-05: release tags carry the prefix `v`; every choice the runs
-   reported to the owner up to that day stands.
-10. 2026-12-05: every note to the owner gives a forecast of how many
-   milestones remain (rough; it may change).
+9. 2026-12-05: release tags carry the prefix `v`.
+10. Retired: a direction to the program (every note forecasts the milestones
+   remaining), not a decision; the roadmap keeps it while it is in force.
 11. 2026-12-05: Sandcastle's tokens need no revocation of a single token and no
    scopes for now: a token lives its hour, and access ends by removing the
    account from `allow`, checked on every call. A token exchange by an account
    not in `allow` gets an OAuth error, not a token.
-12. 2026-12-06: the agents' choices of milestone 20 (trust, in [the roadmap](../roadmap.md)) are
-   confirmed. The program runs on without asking the owner (about ten hours
-   from then): the architect decides what is open and notes each pick over
-   its judgment in its note; questions wait for the owner's return.
+12. Retired: an acceptance of the agents' choices of milestone 20 and a
+   direction to the program (ten hours without questions to the owner, ended
+   on 2026-12-06), not a decision.
 13. Retired: an observation of the owner (GitHub's CI failed on tests that
    passed locally), not a decision; its fault was repaired in milestone 34.
 14. 2026-12-07: a file holds at most 500 lines; a longer one is split by what
@@ -48,15 +66,13 @@ a retired number is not reused, and its line names what replaced it.
    The gate checks it. The linters' warnings are not silenced: clippy runs
    with every group it can (`pedantic` included) and fails on a warning, and
    an `allow` stays only where no code could satisfy the lint, with its
-   reason. This comes first, before any other milestone.
+   reason.
 15. Retired: GitHub's CI as no gate was a reading of decision 13, not the
    owner's word; the rules and the roadmap say what holds of GitHub's CI.
-16. Retired: replaced by 17 (the limit raised again, to 13,000 lines).
-17. 2026-12-07: a milestone takes up to 13,000 changed lines, and a small
-   overrun is acceptable; the roadmap is planned to fill milestones to that
-   size, not split into small pieces (the owner: «подними лимит еще, до 13к
-   строк (если будет небольшое превышение - не страшно). тебе надо переделать
-   роадмэп под эти реалии»).
+16. Retired: a direction to the program (a milestone of up to 10,000 changed
+   lines), raised by the one of 17.
+17. Retired: a direction to the program (a milestone of up to 13,000 changed
+   lines), not a decision; the roadmap keeps it while it is in force.
 18. 2026-12-07: the Google Cloud stand is approved, on a budget of $10; it is
    the proof that the deploy works and the tool lives in real life, and the
    `gcloud` given is logged in with sufficient rights (the owner: «стенд в gcp
