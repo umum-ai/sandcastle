@@ -34,6 +34,8 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - [18: the Google Cloud stand approved, on a budget of $10](agents/decisions.md#L60)
 - [20: public images built free on GitHub Actions, pulled from ghcr; free before paid](agents/decisions.md#L72)
 - [21: QA a fast live smoke test, waiting for no timer of the product](agents/decisions.md#L86)
+- [22: what a change made unneeded goes in the same change](agents/decisions.md#L102)
+- [23: QA takes pictures for the owner; the walks by hand go to the architect, needed parts become unit or acceptance tests](agents/decisions.md#L117)
 
 ## Done
 

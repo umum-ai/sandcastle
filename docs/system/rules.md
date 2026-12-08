@@ -21,14 +21,14 @@ session needs.
   left in `target/` (complete, partial or stale).
 - What only the assembled product shows is an end-to-end test that runs on
   the stand (`stack-up`), never in `ci`.
-- QA reports what a milestone built, on the stand; it is no regression run.
-  What earlier milestones built is held by `ci`, and is not walked again.
-- QA is a fast live smoke test (decision 21): it tries on the stand only what
-  could break live, and never waits in real time for the product's timers
-  (a TTL, the tick, scaling to zero, retries, token lifetimes); acceptance
-  tests hold those on the clock. At most it runs a pass by hand and reads
-  what it did, or reads a configuration. Nothing on the stand is tuned for
-  a timer to fire during QA, and no walk by hand is kept as a script.
+- QA takes pictures on the stand of what a milestone built, for the owner
+  (decision 23). It is no test and no regression run: it walks no criteria
+  and no earlier work, and never waits in real time for the product's
+  timers (a TTL, the tick, scaling to zero, retries, token lifetimes);
+  acceptance tests hold those on the clock (decision 21). Nothing on the
+  stand is tuned for a timer to fire.
+- No walk by hand is kept as a document: what a walk checked that still
+  matters is a unit or an acceptance test (decision 23).
 - GitHub's `ci` runs the same gate and is no second one: a run red there
   where `./scripts/ci.sh` is green is an anomaly to repair.
 - A test of recovery stops an execution at a named fault-injection point and

@@ -97,7 +97,8 @@ a retired number is not reused, and its line names what replaced it.
    stand (its TTL, its intervals) is tuned so that a walk can watch a timer
    fire, and the repository keeps no script of a walk by hand. This replaces
    48's choices of a Google Cloud stand's TTL (45, then 20 minutes) and of a
-   walk on a 50-minute timeline.
+   walk on a 50-minute timeline. Its list of criteria for QA is replaced by
+   decision 23; its rule on timers holds.
 22. 2026-12-08: a change that replaces or changes what the code does removes,
    in the same change, everything it made unneeded: the old path, its helpers,
    types, settings, documents and tests, and every mention of them. Cleaning
@@ -113,3 +114,14 @@ a retired number is not reused, and its line names what replaced it.
    полезно, но вот вырезать то, что уже не актуально, или удалить тест, что
    тестирует одно и тоже дважды, или тестирует функционал stdlib или
    подобную муть - благо»).
+23. 2026-12-08: QA on the stand takes pictures of what the milestone built,
+   for the owner, who looks at the milestone themselves: it walks no criteria
+   and follows no script. The documents of walks by hand (`demo/stacks.md`,
+   `demo/config.md`, `demo/validate.md`, `demo/rest-cli.md`,
+   `demo/locks.md`, `demo/comments.md`, `demo/pulls.md`, `demo/basis.md`,
+   `demo/app.md`, `demo/gcp.md`, `demo/gcp-walk-49.md`) leave QA. The
+   architect reviews them: what of them is still needed becomes a unit or an
+   acceptance test, and the rest is removed with its row in `CLAUDE.md`
+   (decision 22). This replaces decision 21's list of criteria for QA (the
+   owner: «эти qa идут в ревью архитектором, уходят из списка qa, и, если
+   таковое нужно идут как юнит или акцептанс тесты»).
