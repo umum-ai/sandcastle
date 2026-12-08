@@ -41,7 +41,9 @@ trap 'kill -KILL -- "-$build" "-$watch" 2>/dev/null; rm -f "$mark"; exit 130' IN
 
 built=0
 wait "$build" 2>/dev/null || built=$?
-kill -KILL -- "-$watch" 2>/dev/null || true
+# TERM, not KILL: bash reports a job killed by KILL on stderr whenever it reaps it, outside any
+# redirection of this `wait`, and keeps quiet about TERM
+kill -TERM -- "-$watch" 2>/dev/null || true
 wait "$watch" 2>/dev/null || true
 trap - INT TERM HUP
 deadline=$(cat "$mark")
