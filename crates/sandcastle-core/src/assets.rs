@@ -1,5 +1,6 @@
-//! An asset bundle as an OCI artifact (PRD §9.3), the layout every adapter
-//! shares: a manifest of the artifact type [`ARTIFACT_TYPE`], the empty
+//! An asset bundle as an OCI artifact (PRD §9.3).
+//!
+//! The layout every adapter shares: a manifest of the artifact type [`ARTIFACT_TYPE`], the empty
 //! config and one gzipped tar layer of the stage's files. What is shared is
 //! the making and reading of that layout and the unpacking of its files, not
 //! a registry client: each adapter speaks to its registry its own way.
@@ -58,6 +59,10 @@ pub struct Artifact {
 }
 
 /// The artifact of the gzipped tar `layer`.
+///
+/// # Panics
+///
+/// Never: its manifest is a JSON value, which always serializes.
 #[must_use]
 pub fn artifact(layer: Vec<u8>) -> Artifact {
     let (layer_digest, config_digest) = (sha256(&layer), sha256(EMPTY));
@@ -141,8 +146,9 @@ pub fn layer_of(manifest: &[u8]) -> anyhow::Result<String> {
         .context("not an asset bundle: its layer has no digest")
 }
 
-/// Writes the files of the gzipped tar `layer` into `dest`. Every link it
-/// holds is resolved first, through the links before it, and an archive
+/// Writes the files of the gzipped tar `layer` into `dest`.
+///
+/// Every link it holds is resolved first, through the links before it, and an archive
 /// with one that leads outside `dest` (an absolute target, or one climbing
 /// out through `..`) writes nothing.
 ///

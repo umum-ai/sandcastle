@@ -22,15 +22,15 @@ const PARENT: &str = "projects/p/locations/europe-west1";
 const IMAGES: &str = "europe-west1-docker.pkg.dev/p/images";
 const BUILDER: &str = "projects/p/serviceAccounts/builder@p.iam.gserviceaccount.com";
 
-pub(super) struct Stand {
-    pub(super) google: Arc<Google>,
+pub struct Stand {
+    pub google: Arc<Google>,
     base: String,
-    pub(super) clock: Arc<ManualClock>,
-    pub(super) builder: Arc<CloudBuild>,
+    pub clock: Arc<ManualClock>,
+    pub builder: Arc<CloudBuild>,
     dir: tempfile::TempDir,
 }
 
-pub(super) async fn stand() -> Stand {
+pub async fn stand() -> Stand {
     let google = Arc::new(Google::default());
     let base = google.clone().serve().await;
     let clock = Arc::new(ManualClock::new(Duration::from_hours(1)));
@@ -66,7 +66,7 @@ pub(super) async fn stand() -> Stand {
 }
 
 impl Stand {
-    pub(super) fn request(&self, attempt: &str) -> BuildRequest {
+    pub fn request(&self, attempt: &str) -> BuildRequest {
         BuildRequest {
             context: self.dir.path().join("ctx"),
             dockerfile: "Dockerfile".into(),

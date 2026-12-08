@@ -114,14 +114,14 @@ async fn token(
 }
 
 #[derive(Deserialize)]
-struct Package {
+struct Image {
     host: String,
     project: String,
     repository: String,
     package: String,
 }
 
-impl Package {
+impl Image {
     fn image(&self) -> String {
         format!(
             "{}/{}/{}/{}",
@@ -133,7 +133,7 @@ impl Package {
 #[derive(Deserialize)]
 struct ManifestPath {
     #[serde(flatten)]
-    package: Package,
+    package: Image,
     reference: String,
 }
 
@@ -177,7 +177,7 @@ async fn manifest(
 #[derive(Deserialize)]
 struct BlobPath {
     #[serde(flatten)]
-    package: Package,
+    package: Image,
     digest: String,
 }
 
@@ -200,12 +200,14 @@ async fn blob(State(google): Shared, Path(p): Path<BlobPath>, headers: HeaderMap
         });
     let bytes = state.blobs.get(&p.digest).filter(|_| named).cloned();
     drop(state);
-    match bytes {
-        Some(bytes) => bytes.into_response(),
-        None => oci_error(
-            StatusCode::NOT_FOUND,
-            "BLOB_UNKNOWN",
-            "blob unknown to registry",
-        ),
-    }
+    bytes.map_or_else(
+        || {
+            oci_error(
+                StatusCode::NOT_FOUND,
+                "BLOB_UNKNOWN",
+                "blob unknown to registry",
+            )
+        },
+        IntoResponse::into_response,
+    )
 }

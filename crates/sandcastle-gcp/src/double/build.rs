@@ -63,6 +63,9 @@ struct Inner {
 /// exports.
 type Export = (Vec<(String, Vec<u8>)>, Vec<(String, String)>);
 
+/// What a stage the test gave nothing for exports.
+static EMPTY_EXPORT: Export = (Vec::new(), Vec::new());
+
 /// The gzipped tar of `export`: its files, then its links.
 fn tar_of((files, links): &Export) -> Vec<u8> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
@@ -121,7 +124,7 @@ impl Inner {
         let export = target
             .and_then(Value::as_str)
             .and_then(|t| self.exports.get(t));
-        let made = sandcastle_core::assets::artifact(tar_of(export.unwrap_or(&Export::default())));
+        let made = sandcastle_core::assets::artifact(tar_of(export.unwrap_or(&EMPTY_EXPORT)));
         let blobs = vec![
             (made.layer_digest, made.layer),
             (made.config_digest, sandcastle_core::assets::EMPTY.to_vec()),

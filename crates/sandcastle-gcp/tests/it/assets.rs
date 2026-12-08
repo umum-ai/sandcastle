@@ -96,7 +96,7 @@ async fn an_asset_bundle_is_found_pulled_and_deleted_with_its_tag() {
     assert!(e.to_string().contains("converge never pushes"), "{e}");
     assert_eq!(
         registry.eligible(&[digest]).await.unwrap(),
-        Default::default()
+        sandcastle_core::providers::Scan::default()
     );
 }
 

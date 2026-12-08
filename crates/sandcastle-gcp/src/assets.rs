@@ -31,7 +31,7 @@ use crate::credentials::Credentials;
 pub struct ArtifactAssets {
     /// Artifact Registry's REST API ([`crate::Endpoints::artifacts`]).
     pub base: String,
-    /// The URL of the repository's host for the OCI API, `{host}` standing
+    /// The URL of the repository's host for the OCI API, `<host>` standing
     /// for that host ([`crate::Endpoints::docker`]).
     pub docker: String,
     /// `images_repository`: `<region>-docker.pkg.dev/<project>/<repo>`.
@@ -75,7 +75,7 @@ impl ArtifactAssets {
     /// package on the OCI API.
     fn url(&self, inc: &str, what: &str) -> String {
         let (host, path) = self.host();
-        let base = self.docker.replace("{host}", host);
+        let base = self.docker.replace("<host>", host);
         format!("{base}/v2/{path}/{}/{what}", Self::package(inc))
     }
 
@@ -83,7 +83,7 @@ impl ArtifactAssets {
     /// realm asked with the Google token.
     async fn token(&self, http: &reqwest::Client, inc: &str) -> Result<String> {
         let (host, path) = self.host();
-        let base = self.docker.replace("{host}", host);
+        let base = self.docker.replace("<host>", host);
         let answer = http.get(format!("{base}/v2/")).send().await?;
         let challenge = answer
             .headers()
@@ -169,9 +169,8 @@ impl ArtifactAssets {
             self.base.trim_end_matches('/'),
             Self::package(inc)
         );
-        let mut operation = match self.rest(Method::DELETE, &url).await? {
-            None => return Ok(()),
-            Some(operation) => operation,
+        let Some(mut operation) = self.rest(Method::DELETE, &url).await? else {
+            return Ok(());
         };
         // read every POLL on the clock until done
         while !operation.done {

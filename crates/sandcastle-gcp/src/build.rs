@@ -317,14 +317,10 @@ impl Builder for CloudBuild {
             s if RUNNING.contains(&s) => Attempt::Running,
             "SUCCESS" => {
                 self.unstage(attempt)?;
-                match self.made(build, attempt).await? {
-                    Some(digest) => Attempt::Finished {
-                        digest,
-                        log: Some(BuildLog::Link(build.log_url.clone())),
-                    },
-                    // its asset bundle is gone from its tag
-                    None => Attempt::Absent,
-                }
+                // none: its asset bundle is gone from its tag
+                let log = Some(BuildLog::Link(build.log_url.clone()));
+                (self.made(build, attempt).await?)
+                    .map_or(Attempt::Absent, |digest| Attempt::Finished { digest, log })
             }
             _ => Attempt::Absent,
         })
