@@ -1,0 +1,170 @@
+//! 49's failure on Google Cloud (`docs/gcp-recovery.md`): Cloud Run reports
+//! a create's execution cancelled, then runs its container, which takes the
+//! lease, applies and creates the staging's service, and is stopped before
+//! the state records it. The next start counts it dead and its replay
+//! removes that service (the instance's deployer created it since the
+//! seq's first start) at the `uid` found, then applies: `ready`, one
+//! service. A labelled service no start created stays and ends the seq
+//! `needs_attention`, as does one replaced under its name meanwhile.
+
+use std::{sync::Arc, time::Duration};
+
+use sandcastle_core::{
+    clock::Clock,
+    faults::Faults,
+    ops::LEASE_LIVENESS,
+    staging::{ResultBlock, Status},
+};
+use sandcastle_gcp::double::run::End;
+use serde_json::{Value, json};
+
+use crate::gcp_world::{
+    APPROVER, CONFIG, Runs, Serve, Stand, exchange, rest,
+    tofu::DEPLOYER,
+    walk::{create, events, pass, restarted},
+};
+
+const NAME: &str = "first";
+const SERVICE: &str = "projects/p/locations/europe-west1/services/sc-first-hello";
+
+/// The approval `id` over REST, its execution not awaited.
+async fn approve(serve: &Serve, id: &str) {
+    let approver = exchange(&serve.router, APPROVER).await;
+    let path = format!("/v1/approvals/{id}");
+    let (status, body) = rest(&serve.router, "POST", &path, &approver, Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// The services labelled for the staging (named after it), with their `uid`.
+fn services_of(stand: &Stand) -> Vec<(String, String)> {
+    let all = stand.google.services.services().into_iter();
+    all.filter(|(s, _)| s.contains(NAME)).collect()
+}
+
+/// 49's sequence: `NAME`'s seq 1 approved, its execution reported
+/// cancelled, its container run late, stopped mid-apply after it created
+/// the service, before the state records it; `during` runs while it is
+/// stopped there. Then its renewals stop for the liveness window, and a
+/// pass counts it dead and launches start 2: what that start ended with.
+async fn late_apply_then_recovery(stand: &Arc<Stand>, during: impl FnOnce(&Stand)) -> ResultBlock {
+    let serve = stand.serve(Faults::default());
+    let waiting = create(stand, &serve, NAME, json!({})).await;
+    stand.runs(Runs::Idle);
+    approve(&serve, &waiting.approval.unwrap().id).await;
+    let first = stand.google.run.executions().last().unwrap().clone();
+    stand.google.run.end(&first.name, End::Cancelled);
+
+    *stand.tofu.unrecorded.lock().unwrap() = true;
+    let (applying, apply) = stand.faults.hold("mid-apply");
+    let (late, ran) = (Arc::clone(stand), first.clone());
+    let container = tokio::spawn(async move { late.container(&ran).await });
+    applying.await.unwrap();
+    let applied = events(&serve, NAME, 1).await;
+    assert!(
+        applied.iter().any(|e| e["event"] == "apply_bundle"),
+        "{applied:#?}"
+    );
+    during(stand);
+    container.abort();
+    let _ = container.await;
+    drop(apply);
+
+    stand.clock.advance(LEASE_LIVENESS);
+    stand.runs(Runs::Converge);
+    let lines = pass(stand).await;
+    assert!(restarted(&lines, NAME, 1, &first.name, 2), "{lines:#?}");
+    stand.finished().await.result.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_service_a_late_container_left_outside_the_state_is_recovered_alone() {
+    let stand = Stand::new(CONFIG).await;
+    let mut original = String::new();
+    let result = late_apply_then_recovery(&stand, |stand| {
+        let [(name, uid)] = services_of(stand).try_into().unwrap();
+        assert_eq!(name, SERVICE);
+        original = uid;
+    })
+    .await;
+    assert_eq!(
+        (result.seq, result.status),
+        (1, Status::Ready),
+        "{result:?}"
+    );
+    // deleted at the uid found, created anew by the replay
+    let [(name, uid)] = services_of(&stand).try_into().unwrap();
+    assert_eq!(name, SERVICE);
+    assert_ne!(uid, original);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_service_no_start_created_stays_and_needs_attention_while_the_dead_starts_is_recovered() {
+    let stand = Stand::new(CONFIG).await;
+    let older = format!("{SERVICE}-older");
+    let foreign = format!("{SERVICE}-foreign");
+    let mut kept = Vec::new();
+    let mut original = String::new();
+    let result = late_apply_then_recovery(&stand, |stand| {
+        original = stand.google.services.services()[SERVICE].clone();
+        let labels = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
+        let services = &stand.google.services;
+        // there before the seq's first start, and made by someone else
+        // in the dead start's apply
+        kept.push(services.service(&older, &labels, DEPLOYER, Duration::ZERO));
+        let now = stand.clock.now();
+        kept.push(services.service(&foreign, &labels, "someone@example.com", now));
+    })
+    .await;
+    assert_eq!(result.status, Status::NeedsAttention, "{result:?}");
+    let attention = result.attention.unwrap();
+    let mut named: Vec<_> = attention
+        .resources
+        .iter()
+        .map(|r| (r.name.clone(), r.id.clone()))
+        .collect();
+    named.sort();
+    assert_eq!(
+        named,
+        [
+            (foreign.clone(), kept[1].clone()),
+            (older.clone(), kept[0].clone())
+        ]
+    );
+    for r in &attention.resources {
+        assert!(r.import.starts_with("sandcastle import"), "{}", r.import);
+        let delete = r.delete.as_deref().unwrap();
+        assert!(delete.starts_with("gcloud run services delete"), "{delete}");
+    }
+    let services = stand.google.services.services();
+    assert_eq!(
+        (&services[&older], &services[&foreign]),
+        (&kept[0], &kept[1])
+    );
+    // the dead start's own service was removed all the same
+    assert!(
+        !services.values().any(|uid| *uid == original),
+        "{services:#?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_service_replaced_under_its_name_before_the_removal_stays() {
+    let stand = Stand::new(CONFIG).await;
+    let result = late_apply_then_recovery(&stand, |stand| {
+        let now = stand.clock.now();
+        stand
+            .google
+            .services
+            .replace_after_get(SERVICE, DEPLOYER, now);
+    })
+    .await;
+    assert_eq!(result.status, Status::NeedsAttention, "{result:?}");
+    let attention = result.attention.unwrap();
+    let [(name, uid)] = services_of(&stand).try_into().unwrap();
+    let named: Vec<_> = attention
+        .resources
+        .iter()
+        .map(|r| (&r.name, &r.id))
+        .collect();
+    assert_eq!(named, [(&name, &uid)]);
+}

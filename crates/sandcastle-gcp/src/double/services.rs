@@ -47,6 +47,10 @@ struct Inner {
     made: u64,
     /// The largest page a list answers (else 100).
     page: Option<usize>,
+    /// A service made anew under this name, by this creator at this time,
+    /// right after a `GET` of it answers: another writer between a client's
+    /// read and its next call.
+    replace: Option<(String, String, Duration)>,
 }
 
 struct Service {
@@ -117,6 +121,17 @@ impl Services {
         let all = all.collect();
         drop(inner);
         all
+    }
+
+    /// Makes the service `name` anew with its labels (a new `uid` and
+    /// `etag`), as `creator` at `at`, right after the next `GET` of it has
+    /// answered.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn replace_after_get(&self, name: &str, creator: &str, at: Duration) {
+        self.0.lock().unwrap().replace = Some((name.into(), creator.into(), at));
     }
 
     /// Lists at most `page` services per answer.
@@ -198,14 +213,22 @@ async fn one(
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
     }
     let name = full(&project, &location, &id);
-    let found = google
-        .services
-        .0
-        .lock()
-        .unwrap()
-        .services
-        .get(&name)
-        .map(|s| s.resource(&name));
+    let (found, replace) = {
+        let mut inner = google.services.0.lock().unwrap();
+        let found = inner.services.get(&name);
+        let labels = found.map(|s| s.labels.clone()).unwrap_or_default();
+        let found = found.map(|s| s.resource(&name));
+        let replace = inner.replace.take_if(|(n, _, _)| *n == name);
+        drop(inner);
+        (found, replace.map(|(_, creator, at)| (labels, creator, at)))
+    };
+    if let Some((labels, creator, at)) = replace {
+        let labels: Vec<_> = labels
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        google.services.service(&name, &labels, &creator, at);
+    }
     found.map_or_else(
         || error(StatusCode::NOT_FOUND, &format!("Resource '{id}' not found")),
         |service| Json(service).into_response(),

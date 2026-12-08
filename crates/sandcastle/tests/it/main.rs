@@ -19,6 +19,7 @@ mod gcp_module;
 mod gcp_recovery;
 mod gcp_recovery_late;
 mod gcp_recovery_locks;
+mod gcp_recovery_remnant;
 mod gcp_remnants;
 mod gcp_removal;
 mod gcp_serve;
