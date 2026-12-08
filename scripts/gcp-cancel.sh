@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Cancels, or deletes, a staging's converge execution on the Google Cloud
-# stand once it has reached the point a walk names (demo/gcp-walk-49.md); run
+# stand once it has reached the points its conditions name (a fixture for
+# provoking a fault, decision 21); run
 # in the background before the command whose execution it means:
 #
 #   scripts/gcp-cancel.sh cancel|delete <staging> <seq> <condition>... &

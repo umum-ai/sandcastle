@@ -1,12 +1,11 @@
-//! `scripts/gcp-cancel.sh`, a cancellation of the walk of
-//! `demo/gcp-walk-49.md`, on the shims of `gcp_shims`: it waits for its
+//! `scripts/gcp-cancel.sh`, a fixture cancelling an execution to provoke a
+//! fault, on the shims of `gcp_shims`: it waits for its
 //! conditions over its polls, then cancels or deletes the one execution they
 //! name and nothing else, or gives up at its timeout having touched nothing.
 //! Its polls sleep through a shim of `sleep` that waits no time, counts them
 //! and, at the n-th, runs what the test left as `at-<n>`: the cloud moving on
 //! meanwhile.
 
-use super::ROOT;
 use super::gcp::A;
 use super::gcp_shims::Shims;
 use super::gcp_stand::read;
@@ -264,28 +263,5 @@ fn it_gives_up_at_its_timeout_touching_nothing() {
         assert_eq!(code, 2, "{bad}: {err}");
     }
     assert_eq!(slept(&shims), 240);
-    assert_eq!(acted(&shims), Vec::<String>::new());
-}
-
-/// Each cancellation the walk runs is a valid use of the script: given no
-/// time, it gives up (1) rather than being refused (2).
-#[test]
-fn the_walks_cancellations_are_each_a_valid_use() {
-    let shims = shims();
-    let walk = read(format!("{ROOT}/demo/gcp-walk-49.md"));
-    let uses: Vec<&str> = walk
-        .lines()
-        .filter_map(|l| l.strip_prefix("scripts/gcp-cancel.sh "))
-        .map(|rest| rest.split(" >").next().unwrap())
-        .collect();
-    assert!(uses.len() >= 8, "{uses:?}");
-    for args in uses {
-        let script = format!(
-            "SANDCASTLE_GCP_CANCEL_TIMEOUT=0 {} scripts/gcp-cancel.sh {args}",
-            env()
-        );
-        let (code, _, err) = shims.run(A, None, &script);
-        assert_eq!(code, 1, "{args}: {err}");
-    }
     assert_eq!(acted(&shims), Vec::<String>::new());
 }

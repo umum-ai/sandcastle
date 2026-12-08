@@ -13,7 +13,7 @@
 # state bucket, the images repository and the converge job; and the
 # attempt commands as the converge identity; the same lines go to
 # GCP_DIR/gcp.env; then the spend's (stack-lib/gcp-spend.sh: gcp_spend_env)
-# and the rest (gcp_run_env): the TTL, the reconcile job and its Cloud
+# and the rest (gcp_run_env): the number of stagings, the reconcile job and its Cloud
 # Scheduler job, the image and the GitHub Actions run that built it for
 # this start (or that it was reused), the deployed sizes. The seeded config
 # (gcp_control, the fake GitHub's control repository) stages demo/hello with

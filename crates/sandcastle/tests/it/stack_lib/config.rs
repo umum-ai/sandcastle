@@ -97,15 +97,13 @@ fn the_config_holds_the_three_services_and_the_limits() {
 }
 
 /// The `stack-up` entry of t3.json, as the workflow runs it in a bare
-/// environment, starts the local stand with 30s and 3 and no TTL, and the
-/// Google Cloud stand with 90m and 10 (demo/gcp-walk-49.md's start). The
-/// walks of the local stand start it
-/// without the project, with 30m: a staging awaiting a manual approval
-/// outlives a walk of a few minutes. The walks that wait for an expiry start
-/// a fresh stand with a 2m TTL instead. Both entries select the Google Cloud
-/// stand's project, fixmate-r0.
+/// environment, gives both stands the product's TTL and expiry interval
+/// (decision 21: no timer of a stand tuned for a walk): the local stand's
+/// config and the Google Cloud stand's, each as its script writes it from the
+/// entry's environment, have `Limits::default()`'s, with 3 and 10 stagings.
+/// Both entries select the Google Cloud stand's project, fixmate-r0.
 #[test]
-fn the_t3_entry_starts_the_stand_with_the_walks_limits() {
+fn the_t3_entry_starts_both_stands_with_the_products_timers() {
     let t3: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(format!("{ROOT}/t3.json")).unwrap()).unwrap();
     let entry = |name: &str| {
@@ -120,30 +118,13 @@ fn the_t3_entry_starts_the_stand_with_the_walks_limits() {
             .to_owned()
     };
     let project = "SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 ";
-    let gcp = "SANDCASTLE_GCP_TTL=90m SANDCASTLE_GCP_STAGINGS=10 ";
-    assert_eq!(
-        entry("stack-up"),
-        format!(
-            "env {project}{gcp}SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh"
-        )
-    );
+    assert!(entry("stack-up").starts_with(&format!("env {project}")));
     assert_eq!(
         entry("stack-down"),
         format!("env {project}./scripts/stack-down.sh")
     );
-    // demo/gcp-walk-49.md's second gcp-up (its 18) starts with the entry's
-    // inputs: the same config, so the same image
-    let walk = std::fs::read_to_string(format!("{ROOT}/demo/gcp-walk-49.md")).unwrap();
-    let again = format!(
-        "EPIC_ID=\"$SANDCASTLE_GCP_EPIC_ID\" {} >",
-        entry("stack-up").replace("stack-up.sh", "gcp-up.sh")
-    );
-    assert!(walk.lines().any(|l| l.starts_with(&again)), "{again}");
-    let command = &entry("stack-up").replace(&format!("{project}{gcp}"), "SANDCASTLE_TTL=30m ");
-    let short = command.replace("TTL=30m", "TTL=2m");
-
     // A command's own environment in an empty one, with stack-up's limit
-    // check, config and printed values in place of the start of services.
+    // check and a config in place of the start of services.
     let in_env = |command: &str, script: &str| {
         let prefix = command.strip_suffix("./scripts/stack-up.sh").unwrap();
         let line =
@@ -158,8 +139,30 @@ fn the_t3_entry_starts_the_stand_with_the_walks_limits() {
         assert!(out.status.success(), "{line}: {stderr}");
         String::from_utf8(out.stdout).unwrap()
     };
-    // The documented walks start the stand as the entry does, but those that
-    // wait for an expiry: they start a fresh one with the short TTL.
+    let limits = |config: &str| {
+        let c = sandcastle_core::config::Config::from_yaml(config).unwrap();
+        (c.limits.ttl, c.limits.expiry_interval, c.limits.stagings)
+    };
+    let product = sandcastle_core::config::Limits::default();
+    let up = entry("stack-up");
+    assert_eq!(
+        limits(&in_env(&up, "stack_control host")),
+        (product.ttl, product.expiry_interval, 3)
+    );
+    let gcp = "source scripts/stack-lib/gcp.sh; gcp_control r";
+    assert_eq!(
+        limits(&in_env(&up, gcp)),
+        (product.ttl, product.expiry_interval, 10)
+    );
+}
+
+/// The documented walks of the local stand start it with 30m and 30s, 3
+/// stagings: a staging awaiting a manual approval outlives a walk of a few
+/// minutes. Those that wait for an expiry start a fresh stand with a 2m TTL.
+#[test]
+fn the_walks_start_the_local_stand_with_their_limits() {
+    let command = "env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh";
+    let short = command.replace("TTL=30m", "TTL=2m");
     for (doc, start) in [
         ("demo/rest-cli.md", command),
         ("demo/pulls.md", command),
@@ -186,32 +189,6 @@ fn the_t3_entry_starts_the_stand_with_the_walks_limits() {
                 || lines[i - 1] == "export SANDCASTLE_UNAPPROVED=1";
             assert!(start == command || fresh, "{doc}: {line}");
         }
-    }
-
-    let limits = |command: &str| {
-        let c = sandcastle_core::config::Config::from_yaml(&in_env(command, "stack_control host"))
-            .unwrap();
-        (
-            c.limits.ttl.as_secs(),
-            c.limits.expiry_interval.as_secs(),
-            c.limits.stagings,
-        )
-    };
-    assert_eq!(limits(command), (1800, 30, 3));
-    assert_eq!(limits(&short), (120, 30, 3));
-    let printed = in_env(command, "stack_env 8080 http://gh tok reg:5000");
-    for line in [
-        "SANDCASTLE_TTL=30m",
-        "SANDCASTLE_EXPIRY_INTERVAL=30s",
-        "SANDCASTLE_STAGINGS=3",
-        "SANDCASTLE_URL=http://127.0.0.1:8080",
-        "SANDCASTLE_MCP_URL=http://127.0.0.1:8080/mcp",
-        "SANDCASTLE_REST_URL=http://127.0.0.1:8080/v1",
-        "SANDCASTLE_TOKEN=tok",
-        "SANDCASTLE_REGISTRY=reg:5000",
-        "SANDCASTLE_REGISTRY_CONTAINER=sandcastle-registry-default",
-    ] {
-        assert!(printed.lines().any(|l| l == line), "{line} in {printed}");
     }
 }
 

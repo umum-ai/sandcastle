@@ -60,15 +60,13 @@ gcp_image_ask() {
   git ls-remote --exit-code origin "refs/heads/stand/$1" >/dev/null ||
     git push origin "HEAD:refs/heads/stand/$1" >&2
 }
-# The stand's TTL and number of live stagings (its config's limits.ttl and
-# limits.stagings): SANDCASTLE_GCP_TTL and SANDCASTLE_GCP_STAGINGS when set
-# (the stack-up entry of t3.json sets 90m and 10, the start of
-# demo/gcp-walk-49.md, whose stagings live through the walk and converge side
-# by side), else the local stand's TTL and STAGINGS (stack-lib.sh); gcp_check
-# checks them. gcp.env
-# prints both under those names, so a second gcp-up.sh run where gcp.env is
-# sourced starts the same config.
-TTL="${SANDCASTLE_GCP_TTL-$TTL}"
+# The stand's number of live stagings (its config's limits.stagings):
+# SANDCASTLE_GCP_STAGINGS when set (the stack-up entry of t3.json sets 10),
+# else the local stand's STAGINGS (stack-lib.sh); its TTL and expiry interval
+# are the local stand's, the product's defaults unless set (decision 21: no
+# timer of the stand is tuned for a walk). gcp_check checks them. gcp.env
+# prints the number under that name, so a second gcp-up.sh run where gcp.env
+# is sourced starts the same config.
 STAGINGS="${SANDCASTLE_GCP_STAGINGS-$STAGINGS}"
 
 # The sizes the stand deploys, each SANDCASTLE_GCP_<SIZE> of GCP_SIZES when
@@ -264,7 +262,7 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
 }
 
 # The rest of what gcp-up.sh prints (stdout, after gcp_env's and the spend's
-# lines of gcp_spend_env): the TTL and the number of live stagings, the reconcile job and the Cloud
+# lines of gcp_spend_env): the number of live stagings, the reconcile job and the Cloud
 # Scheduler job that runs it every 5 minutes (each run's log is its job's,
 # and `gcloud run jobs execute <job> --project <project> --region <region>
 # --wait` runs a pass by hand), the image by
@@ -276,7 +274,6 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
 gcp_run_env() { # reconcile-job scheduler-job image built|reused build-url waited
   local size v
   printf '%s=%q\n' \
-    SANDCASTLE_GCP_TTL "$TTL" \
     SANDCASTLE_GCP_STAGINGS "$STAGINGS" \
     SANDCASTLE_GCP_RECONCILE_JOB "$1" \
     SANDCASTLE_GCP_SCHEDULER_JOB "$2" \

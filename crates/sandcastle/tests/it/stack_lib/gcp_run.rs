@@ -71,7 +71,6 @@ fn gcp_up_prints_the_spend_the_jobs_the_build_and_the_sizes() {
     let dir = shims.stand("fixmate-r0", A);
     let image = read(dir.join("image"));
     let expected = [
-        ("SANDCASTLE_GCP_TTL", "72h"),
         ("SANDCASTLE_GCP_STAGINGS", "6"),
         ("SANDCASTLE_GCP_RECONCILE_JOB", output("reconcile_job")),
         ("SANDCASTLE_GCP_SCHEDULER_JOB", output("scheduler_job")),
@@ -213,15 +212,16 @@ fn the_spend_refuses_at_the_limit_and_when_it_cannot_be_measured() {
     }
 }
 
-/// The TTL is 20 minutes unless set, `SANDCASTLE_GCP_TTL` before
-/// `SANDCASTLE_TTL`; the number of stagings `SANDCASTLE_GCP_STAGINGS` before
-/// `SANDCASTLE_STAGINGS`; a malformed one is refused before anything starts.
+/// The TTL and expiry interval are the local stand's (the product's
+/// defaults unless set); the number of stagings `SANDCASTLE_GCP_STAGINGS`
+/// before `SANDCASTLE_STAGINGS`; a malformed one is refused before anything
+/// starts.
 #[test]
 fn the_stands_ttl_is_the_local_stands() {
     let shims = Shims::new("ya29.t");
     let limits = |set: &str| {
         let script = format!(
-            "unset SANDCASTLE_GCP_TTL SANDCASTLE_GCP_STAGINGS SANDCASTLE_EXPIRY_INTERVAL; {set} source scripts/stack-lib.sh; \
+            "unset SANDCASTLE_GCP_STAGINGS SANDCASTLE_EXPIRY_INTERVAL; {set} source scripts/stack-lib.sh; \
              source scripts/stack-lib/gcp.sh; gcp_control r | grep -o 'ttl: \"[^\"]*\".*stagings: [0-9]*'"
         );
         let (code, out, err) = shims.run(A, Some("fixmate-r0"), &script);
@@ -231,14 +231,13 @@ fn the_stands_ttl_is_the_local_stands() {
     let ttl = |set: &str| limits(set).split(',').next().unwrap().to_owned();
     assert_eq!(ttl("unset SANDCASTLE_TTL;"), r#"ttl: "72h""#);
     assert_eq!(ttl("export SANDCASTLE_TTL=2m;"), r#"ttl: "2m""#);
-    // the start of t3.json's entry (demo/gcp-walk-49.md)
-    let entry = "export SANDCASTLE_TTL=2m SANDCASTLE_STAGINGS=3 SANDCASTLE_GCP_TTL=90m \
-                 SANDCASTLE_GCP_STAGINGS=10;";
+    // a stand's own TTL is not read any more (decision 21)
+    let entry = "export SANDCASTLE_STAGINGS=3 SANDCASTLE_GCP_TTL=90m SANDCASTLE_GCP_STAGINGS=10;";
     assert_eq!(
         limits(entry),
-        r#"ttl: "90m", expiry_interval: "5m", stagings: 10"#
+        r#"ttl: "72h", expiry_interval: "5m", stagings: 10"#
     );
-    for bad in ["SANDCASTLE_GCP_TTL=0m", "SANDCASTLE_GCP_STAGINGS=ten"] {
+    for bad in ["SANDCASTLE_TTL=0m", "SANDCASTLE_GCP_STAGINGS=ten"] {
         let script = format!("export {bad}; scripts/gcp-up.sh");
         let (code, _, err) = shims.run(A, Some("fixmate-r0"), &script);
         assert_eq!(code, 2, "{bad}: {err}");

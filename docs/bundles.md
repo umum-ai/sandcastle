@@ -56,7 +56,9 @@ Destroy, expiry and the replay of a dead apply run from the stored bundle with
 exactly the IaC executable it records and fetch nothing from GitHub (a replay
 of the seq whose apply died applies that seq's pending bundle without building
 again). Every state read for a bundle a destroy visits uses that bundle's
-executable, whatever the approved config names now. A staging with no bundle
+executable, whatever the approved config names now (on `gcp`, `sandcastle
+import` runs its version built for its host instead,
+[below](#on-google-cloud)). A staging with no bundle
 (its create failed before the apply, at `iac` say) never ran an apply, so it
 has no state: its destroy and its expiry resolve no binary, download nothing
 and run no IaC command.
@@ -149,6 +151,30 @@ The step `iac` fails, and no IaC command of the requested binary runs, when:
   binary, the version and the URL (the sums file's, fetched first);
 - a fetch gets no answer within 120 s on the injected clock: the same, "did
   not answer within 120s"; it holds nothing the next execution waits for.
+
+### On Google Cloud
+
+On `gcp` an execution of the converge job ([gcp](gcp.md)) has no instance
+data that outlives it: the shipped binary is the `tofu` on its image's
+`PATH`, and its kept binaries and plugin cache are under its container's
+scratch space (`$TMPDIR/sandcastle/iac`, `…/plugins`), gone when it ends.
+So a replay of a pending bundle, a destroy and an expiry run the image's
+`tofu` when its bytes hash to the bundle's checksum and download nothing
+else of the binary; a bundle of any other binary or version is downloaded
+and verified again by every execution that runs it. Either way `init`
+downloads the stack's providers again, the cache being empty. A replay
+fetches nothing from GitHub (it runs from the bundle) and is launched with
+no token.
+
+`sandcastle import` ([gcp](gcp-recovery.md#remnants)) runs on a human's
+host, whose platform is not the converge job's `linux_amd64` that the
+bundle's checksum is of: it resolves the bundle's binary by its name and
+version as a create resolves a configured one, for its host (the `tofu` on
+`PATH` reporting that version, else one kept or downloaded under
+`./sandcastle-import/iac`, which stays between its runs), not by the
+checksum. It reads the bundle and the journal from the Store and fetches
+nothing from GitHub; `init` downloads the providers into
+`./sandcastle-import/plugins`.
 
 ### The provider plugin cache
 

@@ -73,15 +73,14 @@ Secret Manager, Scheduler and logging, cents at most, are not estimated
 (the billing data counts them once it has them). A failed read of the
 build history, or of Monitoring or an answer of it in part
 (`executionErrors`, `unreachable`, a next page), is a
-spend that cannot be measured. The stand's TTL and number of live
-stagings (its config's `limits.ttl` and `limits.stagings`) are
-`SANDCASTLE_GCP_TTL` and `SANDCASTLE_GCP_STAGINGS` when set, else
-the local stand's (`SANDCASTLE_TTL`, 72h unset, and `SANDCASTLE_STAGINGS`):
-QA waits for no expiry (decision 21); a malformed one
-is refused, exit 2. The `stack-up` entry of `t3.json` sets 90m and 10, the
-start of [49's walk](gcp-walk-49.md), whose stagings live through it and
-converge side by side; the local stand keeps its own. `gcp.env` prints
-both, so a second `gcp-up.sh` with the same inputs starts the same config
+spend that cannot be measured. The stand's number of live stagings (its
+config's `limits.stagings`) is `SANDCASTLE_GCP_STAGINGS` when set, else
+the local stand's (`SANDCASTLE_STAGINGS`); its TTL and expiry interval are
+the local stand's, the product's defaults (72h, 5m) unless set: QA waits
+for no expiry (decision 21); a malformed one is refused, exit 2. The
+`stack-up` entry of `t3.json` sets 10 stagings and no timer. `gcp.env`
+prints the number, so a second `gcp-up.sh` with the same inputs starts the
+same config
 (and finds its image). Each size is `SANDCASTLE_GCP_<SIZE>`, unset for its
 default: `SERVE_CPU` / `SERVE_MEMORY` (1 / 512Mi), `RECONCILE_CPU` /
 `RECONCILE_MEMORY` (1 / 512Mi), `CONVERGE_CPU` / `CONVERGE_MEMORY` (1 /
@@ -200,7 +199,7 @@ attempt commands `SANDCASTLE_GCP_ATTEMPT_*` (in `gcp.env` alone, not in
 `stack-up`'s block); the spend: `SANDCASTLE_GCP_SPEND` (dollars, two
 decimals), `_SPEND_ESTIMATED` (the part of it that is an estimate),
 `_SPEND_SOURCE` (`billing`, `billing+estimate` or `estimate`) and
-`_SPEND_LIMIT`; `SANDCASTLE_GCP_TTL`; `SANDCASTLE_GCP_RECONCILE_JOB` (the
+`_SPEND_LIMIT`; `SANDCASTLE_GCP_STAGINGS`; `SANDCASTLE_GCP_RECONCILE_JOB` (the
 Cloud Run job of `sandcastle reconcile`: its executions' logs are the
 passes', `gcloud run jobs execute "$SANDCASTLE_GCP_RECONCILE_JOB" --project
 "$SANDCASTLE_GCP_PROJECT" --region "$SANDCASTLE_GCP_REGION" --wait` runs one
@@ -232,8 +231,8 @@ staging holding it stay open long enough to cancel their execution midway.
 the background, waits for a point of a staging's execution (Sandcastle's
 lock record held, a build `WORKING`, an event of the seq's logs), then
 cancels or deletes that execution with `gcloud` and prints it; it reads
-`gcp.env`'s variables (its head says the rest). Both serve
-[49's walk](gcp-walk-49.md).
+`gcp.env`'s variables (its head says the rest). Both are fixtures for
+provoking a fault, not timers of the stand.
 
 ## The walk
 
@@ -355,11 +354,3 @@ count when a listing failed.
 they are written here, on the shims of `gcloud` and `curl`: up, down, up,
 down with one build and a count of `0` after each teardown, a disabled API
 counted as empty, a failed listing ending it with no count.
-
-## Milestone 49's walk
-
-The walk of milestone 49's criteria (a destroy dead midway, the token's
-refusals, two installations, recovery with no manual action, the
-remnant's commands) from the start of `t3.json`'s entry, its cancellations
-by `gcp-cancel.sh` counted in ticks, ending with the teardown:
-[gcp-walk-49.md](gcp-walk-49.md).
