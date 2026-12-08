@@ -26,11 +26,10 @@ use crate::{
 };
 
 use super::{
-    admission::{Finish, Waiting, closing, finish, go_on, supersede},
+    admission::{Finish, Waiting, closing, finish, supersede},
     journal::log_wait,
     lease::crash,
     run::Run,
-    trusted::show_again,
 };
 
 /// What `wait` answers for the seq `seq` of `name` that a newer command
@@ -277,15 +276,12 @@ impl Converge {
                     // An approval may have recorded trust after this run read
                     // it and before it wrote its wait, and found no staging
                     // waiting: with trust now there, the seq goes on here.
-                    if let Some(w) = &waiting {
-                        let id = &w.approval.id;
-                        let clock = &*self.clock;
-                        if let Some(resumed) = go_on(store, clock, name, seq, id, Some(&lease))? {
-                            journal = resumed;
-                            continue;
-                        }
-                        // so too an approval of other content: shown against it
-                        show_again(store, &self.settings.github, name)?;
+                    if let Some(w) = &waiting
+                        && let Some(resumed) =
+                            self.go_on_or_show(name, seq, &w.approval.id, &lease)?
+                    {
+                        journal = resumed;
+                        continue;
                     }
                     return Ok(done.result);
                 }

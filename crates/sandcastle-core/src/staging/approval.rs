@@ -20,10 +20,11 @@ pub struct Approval {
 /// An untrusted component.
 ///
 /// It has the repository and entry directory of its content, and each
-/// directory of its closure (the entry directory included, sorted) with a link
-/// to GitHub's compare view of its commit against its repository's default
-/// branch on the configured GitHub web address
-/// (`<web>/<owner>/<repo>/compare/<default>...<sha>`).
+/// directory of its closure whose content differs from what was last
+/// approved of it (sorted) with a link to GitHub's compare view on the
+/// configured GitHub web address from the commit approved
+/// (`<web>/<owner>/<repo>/compare/<approved>...<sha>`), or from its
+/// repository's default branch when never approved ([`crate::trust::shown`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Component {
     pub repo: String,
@@ -36,9 +37,11 @@ pub struct Component {
     pub remote_modules: Vec<RemoteModule>,
 }
 
-/// A directory of a remote module: its repository, the commit it is
-/// pinned to, its path there and a link to the compare view of that commit
-/// against its repository's default branch.
+/// A directory of a remote module: its repository, its pinned commit, its
+/// path there and its compare link.
+///
+/// The link is from the commit last approved, or from its repository's
+/// default branch when never approved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RemoteModule {
     pub repo: String,

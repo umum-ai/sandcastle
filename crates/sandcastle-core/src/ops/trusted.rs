@@ -216,6 +216,28 @@ pub(super) fn show_again(
     Ok(())
 }
 
+/// [`go_on`] for the execution that wrote the wait of `name`'s `seq` on
+/// approval `id` under `lease`; when it does not go on, its approval is
+/// shown again against the records ([`show_again`]): an approval of other
+/// content may have written them after this run read them and before it
+/// wrote its wait, and found it not waiting yet.
+impl super::Converge {
+    pub(super) fn go_on_or_show(
+        &self,
+        name: &str,
+        seq: u64,
+        id: &str,
+        lease: &crate::staging::Lease,
+    ) -> Result<Option<crate::staging::Journal>, crate::store::StoreError> {
+        let (store, clock) = (&*self.store, &*self.clock);
+        let resumed = super::admission::go_on(store, clock, name, seq, id, Some(lease))?;
+        if resumed.is_none() {
+            show_again(store, &self.settings.github, name)?;
+        }
+        Ok(resumed)
+    }
+}
+
 /// A component as an approval would show it, before its links are made.
 struct Shown {
     repo: String,

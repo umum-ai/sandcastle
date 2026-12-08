@@ -127,10 +127,12 @@ pub struct Unlock {
 }
 
 /// An untrusted component of a seq: its digest and its role (`stack`,
-/// `service`), which its trust record keeps; its repository, its entry
-/// directory and every directory of its closure, its own and its remote
-/// modules', which its approval records ([`crate::trust::Dir`]) and its
-/// pending approval is shown from ([`crate::trust::shown`]).
+/// `service`), which its trust record keeps.
+///
+/// Also its repository, its entry directory and every directory of its
+/// closure, its own and its remote modules', which its approval records
+/// ([`crate::trust::Dir`]) and its pending approval is shown from
+/// ([`crate::trust::shown`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Untrusted {
     pub digest: String,

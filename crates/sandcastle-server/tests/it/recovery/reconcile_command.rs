@@ -198,7 +198,7 @@ async fn a_pass_the_store_fails_listing_the_replies_exits_non_zero_and_its_retry
             "demo seq 1: holder {dead} of start 1 is dead; launched start 2"
         )]
     );
-    assert!(h.comments.on("demo/hello", 1).is_empty());
+    assert_eq!(h.comments.on("demo/hello", 1).len(), 0);
     h.store.heal();
     let printed = sandcastle_server::pass(&h.new_ops()).await.unwrap();
     assert_eq!(printed.len(), 1, "{printed:?}");

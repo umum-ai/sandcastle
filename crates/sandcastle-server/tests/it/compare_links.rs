@@ -1,7 +1,10 @@
-//! The links of an untrusted component (PRD §6.5): each directory links to
-//! GitHub's compare view of the component's commit against its
-//! repository's default branch, `{web}/{owner}/{repo}/compare/{default}...{sha}`,
-//! the same over MCP, REST and in the reply of a create by comment.
+//! The links of an untrusted component (PRD §6.5): a directory never
+//! approved links to GitHub's compare view of the component's commit
+//! against its repository's default branch,
+//! `{web}/{owner}/{repo}/compare/{default}...{sha}`; one approved before is
+//! listed only when its content changed, from the commit approved
+//! ([`approved`]); the same over MCP, REST and in the reply of a create by
+//! comment.
 
 use crate::common;
 
@@ -10,6 +13,20 @@ use std::sync::Arc;
 use common::{CONFIG, FakeDocker, Harness, TOKEN, comment_event, deliver_to, sha};
 use sandcastle_core::{replies::marker, staging::Status};
 use serde_json::Value;
+
+mod approved;
+
+/// Each directory an approval lists, with its link.
+fn links(approval: &Value) -> Vec<(String, String)> {
+    let components = approval["components"].as_array().unwrap().iter();
+    components
+        .flat_map(|c| c["directories"].as_array().unwrap().iter())
+        .map(|d| {
+            let (path, url) = (&d["path"], &d["diff_url"]);
+            (path.as_str().unwrap().into(), url.as_str().unwrap().into())
+        })
+        .collect()
+}
 
 #[tokio::test]
 async fn each_untrusted_component_links_its_commit_against_its_default_branch_everywhere() {
@@ -43,16 +60,6 @@ async fn each_untrusted_component_links_its_commit_against_its_default_branch_ev
     assert_eq!(h.run("cmp", 1).await.status, Status::AwaitingApproval);
     let stack = "http://127.0.0.1:1/demo/infra/compare/main...".to_owned() + &infra;
     let module = "http://127.0.0.1:1/demo/web/compare/trunk...".to_owned() + &web;
-    let links = |approval: &Value| -> Vec<(String, String)> {
-        let components = approval["components"].as_array().unwrap().iter();
-        components
-            .flat_map(|c| c["directories"].as_array().unwrap().iter())
-            .map(|d| {
-                let (path, url) = (&d["path"], &d["diff_url"]);
-                (path.as_str().unwrap().into(), url.as_str().unwrap().into())
-            })
-            .collect()
-    };
     let want = vec![
         ("modules/web".to_owned(), stack.clone()),
         ("stack".to_owned(), stack),

@@ -19,6 +19,7 @@ use sandcastle_core::{
 use serde_json::{Value, json};
 
 mod digest;
+mod pins;
 mod refused;
 
 /// [`CONFIG`] listing the module repositories in `repos` too, the

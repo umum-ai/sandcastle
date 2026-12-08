@@ -71,11 +71,12 @@ async fn a_waiting_approval_shows_in_status_wait_and_list_and_approve_is_the_app
 }
 
 /// A stack calling a sibling module that calls a second one relative to
-/// itself (from a `.tofu.json`): a change to that leaf only makes the next
-/// create wait, and `status` names all three directories, each linked at
-/// the new commit, as REST answers them.
+/// itself (from a `.tofu.json`): the first create waits naming all three
+/// directories against the default branch; once approved, a change to that
+/// leaf only makes the next create wait naming the leaf alone, linked from
+/// the commit approved, in `status` as REST answers it.
 #[tokio::test]
-async fn a_change_to_a_leaf_module_waits_naming_every_directory_of_the_closure() {
+async fn a_change_to_a_leaf_module_waits_naming_it_alone_from_the_commit_approved() {
     let s = Stand::new().await;
     s.login().await;
     let tree = |leaf: &str| {
@@ -93,19 +94,36 @@ async fn a_change_to_a_leaf_module_waits_naming_every_directory_of_the_closure()
             ("docs/notes.md".into(), file("outside\n")),
         ])
     };
+    let dir = tempfile::tempdir().unwrap();
+    let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
+    let login = ["login", "--github-token"];
+    let out = s
+        .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
+        .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    // waits, approved by the approver's `approve`, ready
+    let waits = async |name: &str| {
+        s.cli(&["create", name]).await;
+        s.h.run(name, 1).await;
+        let status = s.cli(&["status", name]).await.yaml();
+        assert_eq!(status, s.get(&format!("/stagings/{name}")).await);
+        assert_eq!(status["status"], "awaiting_approval");
+        status
+    };
+    let approves = async |name: &str, status: &Value| {
+        let id = status["approval"]["id"].as_str().unwrap().to_owned();
+        let approved = s.cli_with(&as_approver, "", &["approve", &id]).await.yaml();
+        assert_eq!(approved["components"], status["approval"]["components"]);
+        assert_eq!(approved["restarted"], json!([{"name": name, "seq": 1}]));
+        s.h.run(name, 1).await;
+        let ready = s.cli(&["status", name]).await.yaml();
+        assert_eq!(ready["status"], "ready");
+    };
     let one = common::sha("infra-one");
     s.h.github
         .set_commit("demo/infra", "main", &one, tree("# one\n"));
-    s.h.trust_stack(&one);
-    let two = common::sha("infra-two");
-    s.h.github
-        .set_commit("demo/infra", "main", &two, tree("# two\n"));
-    s.cli(&["create", "demo"]).await;
-    s.h.run("demo", 1).await;
-    let status = s.cli(&["status", "demo"]).await.yaml();
-    assert_eq!(status, s.get("/stagings/demo").await);
-    assert_eq!(status["status"], "awaiting_approval");
-    let link = format!("http://127.0.0.1:1/demo/infra/compare/main...{two}");
+    let status = waits("demo").await;
+    let link = format!("http://127.0.0.1:1/demo/infra/compare/main...{one}");
     assert_eq!(
         status["approval"]["components"],
         json!([{
@@ -118,24 +136,22 @@ async fn a_change_to_a_leaf_module_waits_naming_every_directory_of_the_closure()
             ],
         }])
     );
-    // the approver's `approve` restarts the same seq, which goes on to ready
-    let id = status["approval"]["id"].as_str().unwrap().to_owned();
-    let dir = tempfile::tempdir().unwrap();
-    let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
-    let login = ["login", "--github-token"];
-    let out = s
-        .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
-        .await;
-    assert_eq!(out.code, 0, "{out:?}");
-    let approved = s.cli_with(&as_approver, "", &["approve", &id]).await.yaml();
-    assert_eq!(approved["components"], status["approval"]["components"]);
-    assert_eq!(approved["restarted"], json!([{"name": "demo", "seq": 1}]));
-    s.h.run("demo", 1).await;
-    let ready = s.cli(&["status", "demo"]).await.yaml();
+    approves("demo", &status).await;
+
+    let two = common::sha("infra-two");
+    s.h.github
+        .set_commit("demo/infra", "main", &two, tree("# two\n"));
+    let status = waits("next").await;
+    let link = format!("http://127.0.0.1:1/demo/infra/compare/{one}...{two}");
     assert_eq!(
-        (&ready["seq"], &ready["status"]),
-        (&json!(1), &json!("ready"))
+        status["approval"]["components"],
+        json!([{
+            "repo": "demo/infra",
+            "path": "stack",
+            "directories": [{"path": "app/leaf", "diff_url": link}],
+        }])
     );
+    approves("next", &status).await;
 }
 
 /// A service with a module, called by the stack as `../svc/web`, and a

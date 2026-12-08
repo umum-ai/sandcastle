@@ -223,18 +223,6 @@ impl Harness {
         }
     }
 
-    /// Trusts the stack content of the commit `sha` of `demo/infra`, as an
-    /// approval of it would.
-    pub fn trust_stack(&self, sha: &str) {
-        trust_stack(
-            &*self.store,
-            &self.github,
-            &self.settings,
-            &self.config,
-            sha,
-        );
-    }
-
     /// Trusts the module of the service `svc` at its commit `sha`, as an
     /// approval of it would.
     pub fn trust_service(&self, svc: &str, sha: &str) {

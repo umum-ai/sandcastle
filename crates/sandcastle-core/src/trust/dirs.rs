@@ -26,9 +26,11 @@ use super::TRUST;
 /// The prefix of the directories' records, in the app-only area.
 pub const DIRS: &str = "trust/dirs/";
 
-/// A directory of a pending component: its repository, its path there, the
-/// commit it is at, the digest of its own files and its repository's
-/// default branch (the base of its link when it was never approved).
+/// A directory of a pending component, as its approval records it.
+///
+/// Its repository, its path there, the commit it is at, the digest of its
+/// own files and its repository's default branch (the base of its link
+/// when it was never approved).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dir {
     pub repo: String,
@@ -62,6 +64,10 @@ pub fn dir_key(repo: &str, path: &str) -> String {
 /// Each of `directories` (of `repo` at `commit`) with the digest of its own
 /// files among `files`: a file counts for the longest directory its path is
 /// under.
+///
+/// # Panics
+///
+/// When a list of paths and hex does not serialize, which none fails to do.
 #[must_use]
 pub fn of(
     repo: &str,

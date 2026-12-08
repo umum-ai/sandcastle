@@ -194,6 +194,20 @@ A component is trusted when the Store has `trust/<digest>` (the component, its
 role, the approval and its approver); no shortcut by branch. Trust records
 outlive a restart of `serve`, and no sweep, removal or expiry deletes one.
 
+An approval also records every directory of every component it approves:
+the component's own `directories` and the directories of its remote modules,
+the whole closure, not only what its display listed. Each gets
+`trust/dirs/<key>` (the key 64 hex of the SHA-256 of the repository and the
+path, so a directory and one nested in it are keys of one depth): the
+repository, the path, the commit approved, the digest of the directory's own
+files, the approval, its approver and when. A file counts for its nearest
+reached directory: a nested module's files (`stack/modules/run`) are its
+own, not the stack's. The latest approval of a directory replaces its
+record; the component's trust digest is unchanged by any of this. The
+records are in the app-only area (`serve` writes them, the converge
+identity reads them) and are durable before the approval turns any staging
+back to converging.
+
 ## Waiting for approval
 
 An execution of a create or update fetches the stack, then each module service
@@ -203,22 +217,32 @@ nothing and ends the seq at `awaiting_approval`, releasing its lease in the
 same write; the block then carries `approval: {id, components: [{repo, path,
 directories: [{path, diff_url}], remote_modules: [{repo, commit, path,
 diff_url}]}]}` (else `approval: null`; `path` is the entry directory,
-`directories` every directory of the closure in the component's own
-repository, the entry directory included, sorted by path, each in its own
-repository at its own commit: the stack first, then the module services by
-name, each untrusted one listed; `remote_modules`, absent when there is none,
-every directory of a remote module the component reaches, sorted by
-repository, commit and path, its `diff_url` of the pinned commit), the id 16 hex of the SHA-256 of the pending manifest (the untrusted
-components' digests), so stagings waiting on the same content share it, and
-`diff_url` GitHub's compare view of the directory's commit against its
-repository's default branch, `<github.web>/<owner>/<repo>/compare/<default>...<sha>`
-(the branch's segments percent-encoded; every directory of one repository
-at one commit has the same link), so the approver sees what the commit
-changes; a stack that follows its default branch links to its own head,
-where GitHub shows nothing to compare. The default branch of each
-untrusted component's repository, and of each repository its remote
-modules live in, is read once per check, only when something is untrusted;
-a read that fails fails the seq at the step `trust`. The events log records `awaiting_approval` with the id and
+`directories` the directories of the closure in the component's own
+repository whose content differs from what was last approved of them,
+sorted by path, each in its own repository at its own commit: the stack
+first, then the module services by name, each untrusted one listed;
+`remote_modules`, absent when none is listed, the directories of the remote
+modules the component reaches whose content differs from what was last
+approved of them, sorted by repository, commit and path, so a new pin whose
+directories hold the same files is not listed), the id 16 hex of the
+SHA-256 of the pending manifest (the untrusted components' digests), so
+stagings waiting on the same content share it. A directory is listed when
+its own files' digest differs from its record's ([above](#trust-records)),
+and never approved when it has none. One approved before links GitHub's
+compare view from the commit approved, `<github.web>/<owner>/<repo>/compare/<approved>...<sha>`,
+so the approver sees what changed since; one never approved links against
+its repository's default branch, `…/compare/<default>...<sha>` (the
+branch's segments percent-encoded), where a stack that follows its default
+branch shows nothing to compare. The default branch of each untrusted
+component's repository, and of each repository its remote modules live in,
+is read once per check, only when something is untrusted; a read that
+fails fails the seq at the step `trust`. A still-pending approval is shown
+against the latest records: an approval of other content meanwhile writes
+the journal of each staging still waiting again, its list narrowed and its
+bases moved, which every surface (MCP, REST, the CLI, the reply by comment
+at its next edit) reads; the execution that wrote a wait shows it again
+against the records once more after that write, so neither misses the
+other. The events log records `awaiting_approval` with the id and
 components, then `finished`; a stack that cannot be fetched fails the seq at
 the step `trust`. Destroy and expiry skip the check (they run the recorded
 bundles), and so does the replay of a dead apply's pending bundle. `list`

@@ -219,9 +219,13 @@ its default branch; a ref `#<PR>` (`svc=#N`, an explicit override only) on
 every surface, resolved at admission to the PR's last head commit whatever its
 state, its head branch deleted too (milestone 45), a fork's PR refused
 `fork_pr` and a number of no PR `unresolved_ref` (docs/github.md); each
-untrusted component of `awaiting_approval` linked to GitHub's compare view of
-its commit against its repository's default branch (milestone 45,
-docs/trust.md); a basis given over MCP, REST or the CLI with its comment
+untrusted component of `awaiting_approval` listing only the directories (its
+own and its remote modules') whose content differs from what was last
+approved of them, each linked to GitHub's compare view from the commit last
+approved (`<approved>...<pending>`, recorded per directory under `trust/` by
+each approval), or against its repository's default branch when never
+approved, a still-pending one shown against the latest approval (milestone
+50, docs/trust.md); a basis given over MCP, REST or the CLI with its comment
 (milestone 43); `approve`, `approve-config` and `unlock` by comment, from an
 approver outside `allow` too, each run once after its comment is claimed;
 a staging whose basis closed (a merged PR included) destroyed once by the

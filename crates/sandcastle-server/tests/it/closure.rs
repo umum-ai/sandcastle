@@ -14,6 +14,21 @@ use sandcastle_core::{
 };
 use serde_json::{Value, json};
 
+impl Harness {
+    /// Trusts the stack content of the commit `sha` of `demo/infra`, as an
+    /// approval of it would, its directories left unrecorded (here, not in
+    /// `common`: the CLI's tests share that and approve for real).
+    pub fn trust_stack(&self, sha: &str) {
+        common::trust_stack(
+            &*self.store,
+            &self.github,
+            &self.settings,
+            &self.config,
+            sha,
+        );
+    }
+}
+
 /// The stack's root module, calling the module `app` beside it.
 const ROOT: &str = "# the stack\nmodule \"app\" {\n  source = \"../app\"\n}\n";
 /// `app`, calling `leaf` relative to itself, in JSON.

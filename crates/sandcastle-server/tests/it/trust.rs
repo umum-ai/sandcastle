@@ -10,6 +10,8 @@ use common::{APPROVER, Harness, TOKEN, block, mcp, rpc_result, sha, ticks_until}
 use sandcastle_core::staging::{Approval, ResultBlock, Status};
 use serde_json::{Value, json};
 
+mod directories;
+
 /// The stack's component of `demo/infra` at `commit`, as the block names it.
 fn component(commit: &str) -> Value {
     let link = format!("http://127.0.0.1:1/demo/infra/compare/main...{commit}");

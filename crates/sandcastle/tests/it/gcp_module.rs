@@ -1,6 +1,7 @@
 //! A change to the stack's local module alone on `gcp` settings: the stack
 //! is fetched whole at its new commit, its closure reaches the module, so
-//! the next seq waits for an approval, which restarts it to `ready`.
+//! the next seq waits for an approval listing the module alone, linked from
+//! the commit approved first, which restarts it to `ready`.
 
 use axum::body::Body;
 use http_body_util::BodyExt;
@@ -51,9 +52,31 @@ async fn a_change_to_the_stacks_local_module_alone_waits_for_approval() {
         panic!("{approval:?}")
     };
     assert_eq!(stack.repo, "demo/infra-gcp");
-    let run = stack.directories.iter().find(|d| d.path == "modules/run");
-    let run = run.unwrap_or_else(|| panic!("{stack:?}"));
-    assert!(run.diff_url.ends_with(&sha), "{run:?}");
+    // the module alone, from the commit its first seq approved
+    let [run] = stack.directories.as_slice() else {
+        panic!("{stack:?}")
+    };
+    assert_eq!(run.path, "modules/run");
+    let store = &*serve.ops.store;
+    let approved = sandcastle_core::trust::last(store, "demo/infra-gcp", "modules/run");
+    let approved = approved.unwrap().expect("modules/run approved").commit;
+    let compare = format!("/demo/infra-gcp/compare/{approved}...{sha}");
+    assert!(run.diff_url.ends_with(&compare), "{run:?}");
+    assert!(stack.remote_modules.is_empty(), "{stack:?}");
+    // the fake GitHub answers the link with the module's change
+    let path = run.diff_url.split_once("://").unwrap().1;
+    let path = &path[path.find('/').unwrap()..];
+    let request = axum::http::Request::get(path).body(Body::empty()).unwrap();
+    let page = stand.fake.clone().oneshot(request).await.unwrap();
+    assert_eq!(page.status(), 200);
+    let page = page.into_body().collect().await.unwrap().to_bytes();
+    let page = String::from_utf8_lossy(&page);
+    assert!(page.contains("1 changed file of"), "{page}");
+    assert!(page.contains("<h2>modules/run/main.tf</h2>"), "{page}");
+    assert!(
+        page.contains("<pre class=\"diff\">+ # module-change"),
+        "{page}"
+    );
 
     let (answer, restarted) = approve(&stand, &serve, &approval.id).await;
     assert_eq!(
