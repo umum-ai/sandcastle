@@ -24,11 +24,13 @@ execution a pass launches ([below](#the-remover)). `serve` runs no
 reconciler of its own: the reconcile job's pass, every 5 minutes, is the
 reconciler ([below](#serve-and-the-scheduled-pass)).
 
-Not built yet, each refusing by name (`sandcastle-gcp`'s `Missing`: "the
-`<provider>` of the gcp adapter is not built yet"): the `Registry`
-(Artifact Registry's assets: an `assets` build is refused naming the
-`Registry`, a reconciler pass's reclamation fails naming it) and `Jobs`
-(migrations). Recovery with no manual action is built and held on the
+The asset bundles are on Artifact Registry too (`Registry`, `assets.rs`,
+[below](#asset-bundles)): each incarnation's own package of the images
+repository, read by converge and deleted by the remover; a reconciler
+pass's reclamation frees nothing there (deleting a version frees its
+bytes) and retires its batch. Not built yet, refusing by name
+(`sandcastle-gcp`'s `Missing`: "the `<provider>` of the gcp adapter is not
+built yet"): `Jobs` (migrations). Recovery with no manual action is built and held on the
 doubles ([recovery](gcp-recovery.md)); what the adapter assumes of Google's APIs
 is checked by the contract tests against a real project, run on request
 ([below](#the-contract-tests)).
@@ -202,6 +204,27 @@ other failure leaves the removal outstanding for a later pass. Google
 accepts the delete of a version a tag still names and ends its operation
 in `FAILED_PRECONDITION` (the contract tests, [below](#the-contract-tests)),
 which is done too; the operation is not done in its first answer.
+
+## Asset bundles
+
+An incarnation's asset bundles (PRD §9.3, [builds](builds.md#asset-bundles))
+are the versions of its own package of the images repository,
+`<images_repository>/assets-<incarnation>`, each tagged with the attempt
+that built it; the stack and the result block name one as
+`<images_repository>/assets-<incarnation>@<digest>`. Converge never pushes
+one (the build publishes it, [below](#asset-builds)): it finds one by its
+tag, checks and pulls one by digest through the OCI distribution API of
+the repository's host (`https://<region>-docker.pkg.dev/v2/…`), with the
+registry token that the host's token service (the realm of its `/v2/`
+challenge) gives for the user `oauth2accesstoken` and the identity's
+Google token. Pulling reads the manifest, checks its artifact type and its
+one layer, and checks each digest against the bytes; the files are
+unpacked as on the local adapter, a link leading outside their directory
+refused (`sandcastle_core::assets`). The remover deletes an asset bundle
+with its tags through the REST API (`versions.delete` with `force`, which
+only that incarnation's package holds; a version already gone is done),
+which frees its bytes: a reconciler pass's reclamation finds nothing
+eligible on Artifact Registry and retires its batch.
 
 ## The Store's and the buckets' keys
 

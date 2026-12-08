@@ -248,6 +248,11 @@ impl Registry for OciRegistry {
         format!("{address}/{}@{digest}", self.repository(inc))
     }
 
+    fn destination(&self, inc: &str, tag: &str) -> String {
+        let address = self.address.as_deref().unwrap_or("(no registry)");
+        format!("{address}/{}:{tag}", self.repository(inc))
+    }
+
     /// The collector's check on the registry's volume, the registry running;
     /// with no gate configured nothing is eligible.
     async fn eligible(&self, digests: &[String]) -> anyhow::Result<Scan> {

@@ -50,12 +50,11 @@ pub async fn converge(
     let gcp = settings.gcp()?.clone();
     let store = world.bucket(&gcp.store_bucket);
     let github = HttpGitHub::new(&settings.github.url).with_token(execution.token, execution.repos);
-    let missing = Arc::new(Missing);
     let work = &world.work;
     let converge = Converge {
-        registry: missing.clone(),
+        registry: Arc::new(world.assets(&gcp)),
         builder: Arc::new(world.builder(&gcp)),
-        jobs: missing,
+        jobs: Arc::new(Missing),
         remnants: Arc::new(CloudRunServices::new(
             &world.apis.run,
             (&gcp.project, &gcp.region),

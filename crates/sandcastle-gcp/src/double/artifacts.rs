@@ -13,6 +13,8 @@
 //! `:<tag>` or `@<digest>`. Besides, for the contract suite's cleanup:
 //! `repositories.list` (one page) and `repositories.delete` (the repository
 //! with its images; an `Operation` done at once, 404 for an unknown one).
+//! The read side of a repository host's OCI distribution API is [`oci`]'s,
+//! on the same versions and tags.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -30,6 +32,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Google, Shared, error};
+
+mod oci;
 
 /// The double's images.
 #[derive(Default)]
@@ -53,6 +57,13 @@ struct Inner {
     page: Option<usize>,
     /// The repositories made, by resource name, beside those of the images.
     repositories: BTreeSet<String>,
+    /// The manifest of each version published as an artifact, by
+    /// `<image>@<digest>` (an image a build pushed has none here).
+    manifests: BTreeMap<String, Vec<u8>>,
+    /// The blobs those manifests name, by digest.
+    blobs: BTreeMap<String, Vec<u8>>,
+    /// The registry tokens the hosts' token service issued.
+    tokens: BTreeSet<String>,
 }
 
 /// The image prefix of the repository `projects/{p}/locations/{l}/repositories/{r}`.
@@ -80,6 +91,26 @@ impl Artifacts {
         let mut state = self.state.lock().unwrap();
         state.versions.insert(format!("{repository}@{digest}"));
         state.tags.insert(image.into(), digest.into());
+    }
+
+    /// Publishes the artifact of `manifest` and its `blobs` (by digest) as
+    /// `image` (`<image>:<tag>`): its version, its tag moved to it, readable
+    /// through the OCI API; its digest.
+    ///
+    /// # Panics
+    ///
+    /// When `image` has no tag, or the lock on the double's state is
+    /// poisoned.
+    pub fn publish(&self, image: &str, manifest: Vec<u8>, blobs: Vec<(String, Vec<u8>)>) -> String {
+        let digest = sandcastle_core::assets::sha256(&manifest);
+        self.push(image, &digest);
+        let (repository, _) = image.rsplit_once(':').expect("a tag");
+        let mut state = self.state.lock().unwrap();
+        state
+            .manifests
+            .insert(format!("{repository}@{digest}"), manifest);
+        state.blobs.extend(blobs);
+        digest
     }
 
     /// Makes the empty repository `name`
@@ -170,6 +201,7 @@ pub(super) fn routes() -> Router<Arc<Google>> {
             "/v1/projects/{project}/locations/{location}/operations/{operation}",
             get(operation),
         )
+        .merge(oci::routes())
 }
 
 /// A package's path segments.
@@ -300,6 +332,7 @@ async fn remove(
     } else {
         state.tags.retain(|t, d| !ours(t, d));
         state.versions.remove(&format!("{image}@{}", p.version));
+        state.manifests.remove(&format!("{image}@{}", p.version));
     }
     let name = format!(
         "projects/{}/locations/{}/operations/{made}",
@@ -385,6 +418,7 @@ async fn drop_repository(
     state.repositories.remove(&name);
     state.tags.retain(|t, _| !t.starts_with(&image));
     state.versions.retain(|v| !v.starts_with(&image));
+    state.manifests.retain(|v, _| !v.starts_with(&image));
     state.operations += 1;
     let operation = format!(
         "projects/{project}/locations/{location}/operations/repository-{}",

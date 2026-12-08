@@ -2,12 +2,11 @@
 //! converge job that a reconciler pass launched when it found a removal
 //! owed. It runs as the deployer, which may delete images, with no GitHub
 //! access: it reads `config/current` and writes `sweep/`, `builds/` and
-//! `bundles/`, all within that identity's grant.
-
-use sandcastle_core::{config::Limits, config::Settings, control, sweep};
-use sandcastle_gcp::missing::Missing;
+//! `bundles/`, and deletes images and asset bundles, all within that
+//! identity's grant.
 
 use super::World;
+use sandcastle_core::{config::Limits, config::Settings, control, sweep};
 
 /// The removals of the remover execution `execution` on `settings` in
 /// `world`: the whole sweep, removing; its lines.
@@ -31,7 +30,7 @@ pub async fn remove(
     let sweeper = sweep::Sweeper {
         store: &*store,
         images: &world.images(gcp),
-        registry: &Missing,
+        registry: &world.assets(gcp),
         builder: &world.builder(gcp),
         executor: &world.executor(gcp, store.clone(), None),
         me: &execution,

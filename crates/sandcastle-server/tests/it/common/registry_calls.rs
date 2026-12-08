@@ -139,6 +139,10 @@ impl Registry for FakeRegistry {
         format!("{REGISTRY}/{}@{digest}", self.repository(inc))
     }
 
+    fn destination(&self, inc: &str, tag: &str) -> String {
+        format!("{REGISTRY}/{}:{tag}", self.repository(inc))
+    }
+
     async fn eligible(&self, digests: &[String]) -> anyhow::Result<Scan> {
         let mut scan = {
             let (repos, stored) = (self.repos.lock().unwrap(), self.stored.lock().unwrap());

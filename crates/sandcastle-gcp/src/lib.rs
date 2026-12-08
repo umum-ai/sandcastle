@@ -1,9 +1,10 @@
 //! The Google Cloud adapter (PRD §8, GCP column), on the APIs' REST (JSON)
 //! endpoints through `reqwest` (PRD §13). Built so far: the credentials, the
 //! Store on Cloud Storage, the executions on Cloud Run, the builds on Cloud
-//! Build, the images on Artifact Registry, the state locks and the remnants;
-//! the `Registry` and `Jobs` are not ([`missing`]).
+//! Build, the images and the asset bundles on Artifact Registry, the state
+//! locks and the remnants; `Jobs` are not ([`missing`]).
 
+pub mod assets;
 pub mod build;
 pub mod credentials;
 #[cfg(feature = "double")]
@@ -27,6 +28,9 @@ pub struct Endpoints {
     pub build: String,
     /// Artifact Registry's API v1.
     pub artifacts: String,
+    /// The OCI distribution API of a repository's host, `{host}` standing
+    /// for the host (`<region>-docker.pkg.dev`).
+    pub docker: String,
 }
 
 impl Endpoints {
@@ -38,10 +42,12 @@ impl Endpoints {
             run: "https://run.googleapis.com".into(),
             build: "https://cloudbuild.googleapis.com".into(),
             artifacts: "https://artifactregistry.googleapis.com".into(),
+            docker: "https://{host}".into(),
         }
     }
 
-    /// All of them at `base`: one double serves them.
+    /// All of them at `base`: one double serves them, a repository host's
+    /// OCI API under `/<host>`.
     #[must_use]
     pub fn all(base: &str) -> Self {
         Self {
@@ -49,6 +55,7 @@ impl Endpoints {
             run: base.into(),
             build: base.into(),
             artifacts: base.into(),
+            docker: format!("{base}/{{host}}"),
         }
     }
 }

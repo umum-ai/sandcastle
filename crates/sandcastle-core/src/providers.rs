@@ -222,6 +222,10 @@ pub trait Registry: Send + Sync {
     async fn contains(&self, inc: &str, digest: &str) -> Result<bool>;
     /// The artifact's full reference, `<registry>/<repository>@<digest>`.
     fn reference(&self, inc: &str, digest: &str) -> String;
+    /// The full reference of the tag `tag` in the repository of `inc`,
+    /// `<registry>/<repository>:<tag>`: where a builder that publishes an
+    /// asset bundle itself puts it ([`BuildRequest::destination`]).
+    fn destination(&self, inc: &str, tag: &str) -> String;
     /// Which of `digests` (blobs or manifests, `sha256:<hex>`) are
     /// *eligible*: their data is stored and no repository links them (no
     /// `link` file names them in any repository's `_layers` or

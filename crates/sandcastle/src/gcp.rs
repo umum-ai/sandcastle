@@ -12,8 +12,9 @@
 //! ([`remove()`]) is another, the remover a pass launches when a removal is
 //! owed (a pass here only judges: the service identity may not remove
 //! images). [`import()`] is a human's: it imports a service outside a
-//! staging's state from the staging's recorded bundle. Images are on Artifact Registry; the `Registry` and `Jobs` are
-//! not built yet and refuse by name ([`Missing`]).
+//! staging's state from the staging's recorded bundle. Images and asset bundles are on Artifact
+//! Registry; `Jobs` are not built yet and refuse by name
+//! (`sandcastle_gcp::missing::Missing`).
 
 use std::{
     path::{Path, PathBuf},
@@ -32,11 +33,11 @@ use sandcastle_core::{
 };
 use sandcastle_gcp::{
     Endpoints,
+    assets::ArtifactAssets,
     build::CloudBuild,
     credentials::Credentials,
     executor::CloudRun,
     images::{ArtifactImages, PACKAGE},
-    missing::Missing,
     process::Process,
     state::GcsState,
     storage::GcsStore,
@@ -170,6 +171,19 @@ impl World {
         }
     }
 
+    /// The asset bundles of `gcp`'s builds on Artifact Registry: each
+    /// incarnation's package of the images repository.
+    #[must_use]
+    pub fn assets(&self, gcp: &GcpCloud) -> ArtifactAssets {
+        ArtifactAssets {
+            base: self.apis.artifacts.clone(),
+            docker: self.apis.docker.clone(),
+            images: gcp.images_repository.clone(),
+            credentials: self.credentials.clone(),
+            clock: self.clock.clone(),
+        }
+    }
+
     /// The lock records on the state bucket of `gcp`.
     fn state(&self, gcp: &GcpCloud) -> GcsState {
         GcsState {
@@ -234,7 +248,7 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
             executor: executor.clone(),
             images: Arc::new(world.images(&gcp)),
             builder: Arc::new(world.builder(&gcp)),
-            registry: Arc::new(Missing),
+            registry: Arc::new(world.assets(&gcp)),
             state: Arc::new(world.state(&gcp)),
             clock: world.clock.clone(),
         },

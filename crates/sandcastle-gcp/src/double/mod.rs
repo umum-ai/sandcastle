@@ -166,7 +166,12 @@ impl Google {
     fn authorized(&self, headers: &HeaderMap) -> bool {
         let token = headers.get("authorization").and_then(|h| h.to_str().ok());
         let token = token.and_then(|h| h.strip_prefix("Bearer "));
-        token.is_some_and(|t| self.state.lock().unwrap().tokens.contains(t))
+        token.is_some_and(|t| self.takes(t))
+    }
+
+    /// Whether `token` is an access token the double issued or accepts.
+    fn takes(&self, token: &str) -> bool {
+        self.state.lock().unwrap().tokens.contains(token)
     }
 }
 
