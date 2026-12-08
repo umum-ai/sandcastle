@@ -5,7 +5,8 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::RwLock;
 
 struct Run {
     out: Output,
@@ -17,6 +18,20 @@ impl Run {
     fn stdout(&self) -> String {
         String::from_utf8_lossy(&self.out.stdout).into_owned()
     }
+}
+
+/// `cmd`'s output as [`Command::output`] gives it, started under [`FORKS`]: `spawn` returns once
+/// the child has exec'd, so it holds no double's descriptor after.
+fn output(cmd: &mut Command) -> Output {
+    let child = {
+        let _starting = FORKS.read().unwrap();
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    child.wait_with_output().unwrap()
 }
 
 /// What the `git` double answers for `HEAD`: the commit `ci.sh` names in its last line.
@@ -33,9 +48,18 @@ fn git_double(dir: &Path) {
     );
 }
 
+/// Held for writing while a double is written, and for reading while a process starts. The tests
+/// share one process under raw `cargo test`: a child forked while another test holds a double open
+/// for writing keeps that descriptor until its exec, and the double's own exec then fails with
+/// ETXTBSY ("Text file busy").
+static FORKS: RwLock<()> = RwLock::new(());
+
 fn script(dir: &Path, name: &str, body: &str) {
     let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    {
+        let _writing = FORKS.write().unwrap();
+        fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+    }
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -50,13 +74,7 @@ fn ci(case: &str, build: &str, deadline: bool) -> Run {
     fs::create_dir_all(&bin).unwrap();
     let log = dir.join("log");
     let ready = dir.join("ready");
-    assert!(
-        Command::new("mkfifo")
-            .arg(&ready)
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(output(Command::new("mkfifo").arg(&ready)).status.success());
     script(
         &bin,
         "cargo",
@@ -72,16 +90,16 @@ fn ci(case: &str, build: &str, deadline: bool) -> Run {
     git_double(&bin);
     let real_path = std::env::var("PATH").unwrap();
     // `output` reads stdout to its end: it returns only once nothing the run started holds it open
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ci.sh"))
-        .env("PATH", format!("{}:{real_path}", bin.display()))
-        .env("REAL_PATH", &real_path)
-        .env("LOG", &log)
-        .env("READY", &ready)
-        .env("CARGO_TARGET_DIR", dir.join("target"))
-        .env("CI_BUDGET_SECONDS", "7")
-        .env_remove("SANDCASTLE_CI_START")
-        .output()
-        .unwrap();
+    let out = output(
+        Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ci.sh"))
+            .env("PATH", format!("{}:{real_path}", bin.display()))
+            .env("REAL_PATH", &real_path)
+            .env("LOG", &log)
+            .env("READY", &ready)
+            .env("CARGO_TARGET_DIR", dir.join("target"))
+            .env("CI_BUDGET_SECONDS", "7")
+            .env_remove("SANDCASTLE_CI_START"),
+    );
     let log = fs::read_to_string(&log).unwrap_or_default();
     let _ = fs::remove_dir_all(&dir);
     Run { out, log }
@@ -130,10 +148,10 @@ chmod +x "$CARGO_TARGET_DIR/debug/xtask""#;
 
 #[test]
 fn a_budget_that_is_not_a_number_of_seconds_is_refused() {
-    let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ci.sh"))
-        .env("CI_BUDGET_SECONDS", "5m")
-        .output()
-        .unwrap();
+    let out = output(
+        Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/ci.sh"))
+            .env("CI_BUDGET_SECONDS", "5m"),
+    );
     assert_eq!(out.status.code(), Some(2));
 }
 
@@ -180,22 +198,22 @@ fn the_runner_refuses_a_member_without_the_workspace_lints_before_any_check() {
         "echo \"cargo $*\" >> \"$LOG\"\n[ \"$1\" = metadata ] && cat \"$METADATA\"\n",
     );
     git_double(&bin);
-    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .arg("ci")
-        .current_dir(root)
-        .env(
-            "PATH",
-            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-        )
-        .env("CARGO", bin.join("cargo"))
-        .env("LOG", &log)
-        .env("METADATA", root.join("metadata.json"))
-        .env("TRACKED", root.join("tracked"))
-        .env_remove("SANDCASTLE_CI_START")
-        .env_remove("CI_BUDGET_SECONDS")
-        .env_remove("TEST_BUDGET_SECONDS")
-        .output()
-        .unwrap();
+    let out = output(
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .arg("ci")
+            .current_dir(root)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("CARGO", bin.join("cargo"))
+            .env("LOG", &log)
+            .env("METADATA", root.join("metadata.json"))
+            .env("TRACKED", root.join("tracked"))
+            .env_remove("SANDCASTLE_CI_START")
+            .env_remove("CI_BUDGET_SECONDS")
+            .env_remove("TEST_BUDGET_SECONDS"),
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert_eq!(
@@ -254,22 +272,22 @@ fn xtask_ci(root: &Path, tracked: &[&str]) -> (Output, String) {
         "echo \"cargo $*\" >> \"$LOG\"\n[ \"$1\" = metadata ] && cat \"$METADATA\"\n",
     );
     git_double(&bin);
-    let out = Command::new(env!("CARGO_BIN_EXE_xtask"))
-        .arg("ci")
-        .current_dir(root)
-        .env(
-            "PATH",
-            format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-        )
-        .env("CARGO", bin.join("cargo"))
-        .env("LOG", &log)
-        .env("METADATA", root.join("metadata.json"))
-        .env("TRACKED", root.join("tracked"))
-        .env_remove("SANDCASTLE_CI_START")
-        .env_remove("CI_BUDGET_SECONDS")
-        .env_remove("TEST_BUDGET_SECONDS")
-        .output()
-        .unwrap();
+    let out = output(
+        Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .arg("ci")
+            .current_dir(root)
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("CARGO", bin.join("cargo"))
+            .env("LOG", &log)
+            .env("METADATA", root.join("metadata.json"))
+            .env("TRACKED", root.join("tracked"))
+            .env_remove("SANDCASTLE_CI_START")
+            .env_remove("CI_BUDGET_SECONDS")
+            .env_remove("TEST_BUDGET_SECONDS"),
+    );
     (out, fs::read_to_string(&log).unwrap())
 }
 
@@ -358,21 +376,21 @@ fn task(task: &str, args: &[&str]) -> (Output, String) {
     git_double(&bin);
     let real_path = std::env::var("PATH").unwrap();
     let log = root.join("log");
-    let out = Command::new("sh")
-        .args(["-c", &format!("{run} \"$@\""), "sh"])
-        .args(args)
-        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
-        .env("PATH", format!("{}:{real_path}", bin.display()))
-        .env("REAL_PATH", &real_path)
-        .env("LOG", &log)
-        .env("XTASK", env!("CARGO_BIN_EXE_xtask"))
-        .env("CARGO", bin.join("cargo"))
-        .env("CARGO_TARGET_DIR", root.join("target"))
-        .env("TEST_BUDGET_SECONDS", "1")
-        .env_remove("CI_BUDGET_SECONDS")
-        .env_remove("SANDCASTLE_CI_START")
-        .output()
-        .unwrap();
+    let out = output(
+        Command::new("sh")
+            .args(["-c", &format!("{run} \"$@\""), "sh"])
+            .args(args)
+            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
+            .env("PATH", format!("{}:{real_path}", bin.display()))
+            .env("REAL_PATH", &real_path)
+            .env("LOG", &log)
+            .env("XTASK", env!("CARGO_BIN_EXE_xtask"))
+            .env("CARGO", bin.join("cargo"))
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("TEST_BUDGET_SECONDS", "1")
+            .env_remove("CI_BUDGET_SECONDS")
+            .env_remove("SANDCASTLE_CI_START"),
+    );
     (out, fs::read_to_string(&log).unwrap())
 }
 
