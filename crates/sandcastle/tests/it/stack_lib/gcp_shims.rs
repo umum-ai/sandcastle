@@ -148,14 +148,16 @@ esac
 "#;
 
 /// `git`: `status` answers `dirty` (none: a clean tree), `ls-remote` finds
-/// no branch, `push origin HEAD:refs/heads/stand/<tag>` has GitHub Actions
-/// build ghcr's `<tag>` (its digest the tag's own); the rest is the real
-/// git's.
+/// the branch only while `stand-branch` exists, `push origin
+/// HEAD:refs/heads/stand/<tag>` has GitHub Actions build ghcr's `<tag>` (its
+/// digest the tag's own), refused as without a credential while
+/// `push-refused` exists; the rest is the real git's.
 const GIT: &str = r#"
 case "$1" in
   status) cat "$D/dirty" 2>/dev/null; exit 0 ;;
-  ls-remote) echo "$*" >>"$D/git.log"; exit 2 ;;
+  ls-remote) echo "$*" >>"$D/git.log"; [[ -f "$D/stand-branch" ]] || exit 2; echo "0123 ${*: -1}"; exit 0 ;;
   push) echo "$*" >>"$D/git.log"; tag="${3##*/}"
+    [[ ! -f "$D/push-refused" ]] || { echo "fatal: could not read Username for 'https://github.com': No such device or address" >&2; exit 128; }
     # gcloud refreshes its cached token while GitHub Actions builds
     [[ ! -f "$D/token-after-build" ]] || mv "$D/token-after-build" "$D/token"
     mkdir -p "$D/ghcr" && echo "sha256:$(printf %s "$tag" | sha256sum | cut -c1-64)" >"$D/ghcr/$tag"; exit 0 ;;
@@ -165,11 +167,13 @@ for d in "${dirs[@]}"; do [[ "$d" == "$D/bin" || ! -x "$d/git" ]] || exec "$d/gi
 exit 127
 "#;
 
-/// `gh run list` names the Actions run of the image's build.
+/// `gh run list` (its `--jq` applied) gives the status and URL of the
+/// Actions run of the image's build: `answers/gh-run` (empty: none), else
+/// one in progress.
 const GH: &str = r#"
 echo "$*" >>"$D/gh.log"
 [[ "$1 $2" == 'run list' ]] || exit 2
-echo https://github.com/umum-ai/sandcastle/actions/runs/1
+cat "$D/answers/gh-run" 2>/dev/null || echo in_progress https://github.com/umum-ai/sandcastle/actions/runs/1
 "#;
 
 /// `sandcastle app-key --data <dir>`: the private key there, the public
@@ -304,6 +308,16 @@ impl Shims {
     /// ghcr refuses every read, as of a private package.
     pub(super) fn ghcr_denied(&self) {
         std::fs::write(self.dir.path().join("ghcr-denied"), "").unwrap();
+    }
+
+    /// The branch `stand/<tag>` is on origin (`git ls-remote` finds it).
+    pub(super) fn stand_branch(&self) {
+        std::fs::write(self.dir.path().join("stand-branch"), "").unwrap();
+    }
+
+    /// `git push` is refused, as with no credential for GitHub.
+    pub(super) fn push_refused(&self) {
+        std::fs::write(self.dir.path().join("push-refused"), "").unwrap();
     }
 
     /// `git status` reports `lines` (porcelain) as uncommitted.

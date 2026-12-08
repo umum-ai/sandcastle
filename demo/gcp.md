@@ -99,9 +99,12 @@ from the commit); refuses while a resource of its prefix
 stand's secrets under its directory
 (`~/.local/state/sandcastle/gcp/<project>/<key>`: the App's key pair, the
 client and webhook secrets, the stand's credential, random tokens of the
-demo accounts); applies the module's first step (the image null) from a
+demo accounts); resolves the instance's image (below: the instance's
+repository holds it from an earlier start, or its digest on ghcr, asked of
+GitHub Actions and waited for when ghcr lacks it), before anything changes
+in the project; applies the module's first step (the image null) from a
 copy of it there, its state there too; copies the image into the instance's
-repository by its digest from ghcr (below; skipped when the repository
+repository by its digest from ghcr (skipped when the repository
 holds the image of the same inputs); deploys the fake
 GitHub on Cloud Run (`<prefix>-github`, its own account and secrets, the
 control repository's config among them (the secret `<prefix>-control`,
@@ -149,7 +152,17 @@ A start whose tag ghcr lacks pushes HEAD to `stand/<tag>` of `origin`
 (never forced; a branch of that name holds the same inputs already), whose
 push runs the workflow, which deletes the branch once the image is
 pushed; it says the run's URL (`gh run list`, when `gh` is there) and waits
-up to 20 minutes for the tag. Up, down, up with the same inputs builds
+up to 20 minutes for the tag. So the stand depends on that build, and a
+start that cannot have it ends before its first change to the project
+(exit 1, `nothing was changed in <project>`): a refused push names the
+credential it needs (one whose push of `stand/**` to `umum-ai/sandcastle`
+triggers GitHub Actions: a user's token with write access, not a
+workflow's `GITHUB_TOKEN`); a branch `stand/<tag>` already there whose last
+build of the workflow is not queued or running (or that `gh` does not
+find) with no image on ghcr names a rerun of that build or a dispatch of
+the workflow at that ref (`gh workflow run image.yml -R umum-ai/sandcastle
+--ref stand/<tag>`), or the image's publication. A branch whose build still
+runs (asked ahead by `stack-build.sh`) is waited for. Up, down, up with the same inputs builds
 once: the teardown removes the instance's repository, ghcr keeps the
 image. `scripts/stack-build.sh` (the `stack-build` of `t3.json`) asks for
 the same build ahead of a start and returns at once, so that the image

@@ -341,3 +341,74 @@ fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
         assert_eq!(volume["secret"]["items"][0]["path"], name);
     }
 }
+
+/// Whether `gcloud` or `tofu` changed anything in the project: a call that
+/// creates, binds, deploys, runs, applies or deletes.
+fn changed_the_project(shims: &Shims) -> bool {
+    let verbs = [
+        "create", "add", "replace", "execute", "delete", "deploy", "update",
+    ];
+    let gcloud = shims.log("gcloud");
+    !shims.log("tofu").is_empty()
+        || gcloud
+            .lines()
+            .any(|l| l.split(' ').take(4).any(|w| verbs.contains(&w)))
+}
+
+/// `gcp-up.sh` resolves its image before its first change to the project:
+/// an image ghcr holds is copied, never asked for; a push GitHub refuses,
+/// or a branch `stand/<tag>` whose build ended with no image, stops it with
+/// nothing changed, each naming what to do.
+#[test]
+fn image_resolved_before_bootstrap() {
+    // a refused push names the credential it needs
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    shims.push_refused();
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("give git a credential whose push of stand/** to umum-ai/sandcastle triggers GitHub Actions"),
+        "{err}"
+    );
+    assert!(err.ends_with("nothing was changed in fixmate-r0"), "{err}");
+    assert!(!changed_the_project(&shims), "{}", shims.log("gcloud"));
+
+    // a stale branch: its build ended, no image, nothing pushed again
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    shims.stand_branch();
+    let run = "https://github.com/umum-ai/sandcastle/actions/runs/7";
+    shims.answer("gh-run", &format!("completed {run}\n"));
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 1, "{err}");
+    let tag = shims.lib(A, "scripts/image-tag.sh");
+    for said in [
+        format!(
+            "the branch stand/{tag} of origin exists, but ghcr.io/umum-ai/sandcastle:{tag} is not published"
+        ),
+        format!("completed {run}"),
+        format!("gh workflow run image.yml -R umum-ai/sandcastle --ref stand/{tag}"),
+        "gh run rerun".to_owned(),
+        format!("or publish ghcr.io/umum-ai/sandcastle:{tag}"),
+    ] {
+        assert!(err.contains(&said), "{said} in {err}");
+    }
+    assert!(!shims.log("git").contains("push "), "{}", shims.log("git"));
+    assert!(!changed_the_project(&shims), "{}", shims.log("gcloud"));
+
+    // an image ghcr holds: copied by its digest, asked of nobody
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    let ghcr = shims.dir.path().join("ghcr");
+    std::fs::create_dir(&ghcr).unwrap();
+    std::fs::write(ghcr.join(&tag), format!("sha256:{}\n", "e".repeat(64))).unwrap();
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(shims.log("git"), "");
+    assert_eq!(
+        shims.images("sc-e4edd498-instance")[&format!("sandcastle:{tag}")],
+        format!("sha256:{}", "e".repeat(64))
+    );
+    assert!(err.contains("was reused; its build: unknown"), "{err}");
+}

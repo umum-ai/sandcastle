@@ -26,7 +26,9 @@
 # and refuses (exit 3, nothing made) when it is unknown or
 # has reached SANDCASTLE_GCP_SPEND_LIMIT. Exits 2 on a bad EPIC_ID, project,
 # spend limit or size, 1 when a step fails or the image's inputs have
-# uncommitted changes (scripts/image-tag.sh: the image is the commit's).
+# uncommitted changes (scripts/image-tag.sh: the image is the commit's); the
+# image is resolved before anything changes in the project (step 3), and a
+# start that cannot have it ends there, nothing changed.
 set -euo pipefail
 umask 077 # the credential and the tokens are under GCP_DIR
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
@@ -80,7 +82,83 @@ if [[ ! -s "$S/github-app-public-key" ]]; then
 fi
 token_of() { awk -v l="$1" '$1 == l {print $2}' "$S/github-tokens"; }
 
-# 3. The bootstrap's first step (image null), its state and data under GCP_DIR.
+# 3. The image of the committed inputs (its tag, image-tag.sh), the same for
+# every stand, resolved before anything changes in the project: the
+# instance's repository holds it from an earlier start, or GitHub Actions
+# builds it (.github/workflows/image.yml) to GHCR, from where step 5 copies
+# it by its digest. A tag GHCR lacks is asked for (HEAD pushed to
+# stand/<tag>), unless stack-build.sh asked for it ahead and its build still
+# runs, and waited for. A push refused, or a branch stand/<tag> whose build
+# ended with no image, stops the start here, nothing changed in the project.
+j() { json_string "$1"; }
+repo="$GCP_REGION-docker.pkg.dev/$GCP_PROJECT/$GCP_PREFIX-instance" # bootstrap/gcp's instance_repository
+stop() { say "$*; nothing was changed in $GCP_PROJECT"; exit 1; }
+digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
+# crane speaks to Artifact Registry with the host's token, minted at each
+# call (a copy may follow the wait for GitHub Actions), its config the
+# key's, and to ghcr anonymously.
+crane_() {
+  gcp_token && mkdir -p "$GCP_DIR/docker" &&
+    printf '{"auths":{%s:{"auth":"%s"}}}' "$(j "${repo%%/*}")" "$(printf 'oauth2accesstoken:%s' "$GOOGLE_OAUTH_ACCESS_TOKEN" | base64 -w0)" \
+      >"$GCP_DIR/docker/config.json" && DOCKER_CONFIG="$GCP_DIR/docker" crane "$@"
+}
+# The digest of GHCR:<tag> (stdout); 1 while ghcr lacks the tag, 2 (said)
+# when ghcr refuses the read.
+ghcr_digest() {
+  crane_ digest "$GHCR:$tag" 2>"$GCP_DIR/ghcr.err" && return
+  ! grep -q MANIFEST_UNKNOWN "$GCP_DIR/ghcr.err" || return 1
+  say "ghcr refused to read $GHCR:$tag anonymously: the package must be public ($GHCR_SETTINGS): $(tr '\n' ' ' <"$GCP_DIR/ghcr.err")"
+  return 2
+}
+# The status and URL of the last Actions run of the image's build on
+# stand/<tag>, as gh lists them; nothing when gh finds none (or fails).
+image_run() {
+  gh run list -R "$GHCR_REPO" --workflow image.yml --branch "stand/$tag" --limit 1 --json status,url \
+    --jq '.[0] // empty | "\(.status) \(.url)"' 2>/dev/null || true
+}
+# Asks GitHub Actions for the image: HEAD goes to stand/<tag> of origin, never
+# forced (the name is its inputs', so a branch of that name holds them). A
+# branch already there is the ask of an earlier start or of stack-build.sh:
+# waited for while its build is queued or runs, else it is stale.
+ask_image() {
+  if git ls-remote --exit-code origin "refs/heads/stand/$tag" >/dev/null; then
+    local run
+    run="$(image_run)"
+    case "${run%% *}" in
+      queued | in_progress | waiting | pending | requested) build_id="${run#* }" && say "its build: $build_id" && return ;;
+    esac
+    stop "the branch stand/$tag of origin exists, but $GHCR:$tag is not published (the last build of the image workflow there: ${run:-none found}): rerun that build (gh run rerun) or dispatch the image workflow at that ref (gh workflow run image.yml -R $GHCR_REPO --ref stand/$tag), or publish $GHCR:$tag"
+  fi
+  say "building $GHCR:$tag on GitHub Actions: HEAD goes to stand/$tag of origin"
+  git push origin "HEAD:refs/heads/stand/$tag" >&2 ||
+    stop "could not push HEAD to stand/$tag of origin: give git a credential whose push of stand/** to $GHCR_REPO triggers GitHub Actions (a user's token with write access to $GHCR_REPO; a workflow's GITHUB_TOKEN triggers no workflow)"
+}
+# Whether ghcr holds the tag now (its digest in g); says the Actions run
+# building it once gh finds it (build_id: its URL; without gh, none).
+ghcr_built() {
+  if [[ -z "$build_id" ]]; then
+    build_id="$(image_run)" && build_id="${build_id#* }"
+    [[ -z "$build_id" ]] || say "its build: $build_id"
+  fi
+  g="$(ghcr_digest)" && return
+  (($? == 1)) || stop "could not read $GHCR:$tag"
+  return 1
+}
+built=reused build_id=unknown waited=unknown g=""
+if ! d="$(digest)" || [[ -z "$d" ]]; then
+  d="" code=0
+  g="$(ghcr_digest)" || code=$?
+  ((code != 2)) || stop "could not read $GHCR:$tag"
+  if ((code == 1)); then
+    build_id="" start=$SECONDS
+    ask_image
+    gcp_retry "$GHCR_WAIT" ghcr_built ||
+      stop "$GHCR:$tag did not appear within $((GHCR_WAIT / 6)) minutes; its build: ${build_id:-not found (gh run list -R $GHCR_REPO --workflow image.yml --branch stand/$tag)}"
+    built=built waited="$((SECONDS - start))s"
+  fi
+fi
+
+# 4. The bootstrap's first step (image null), its state and data under GCP_DIR.
 number="$(gcloud projects describe "$GCP_PROJECT" --format='value(projectNumber)')" && [[ -n "$number" ]] ||
   die "could not read the number of $GCP_PROJECT"
 GITHUB="$GCP_PREFIX-github"
@@ -88,7 +166,6 @@ github_url="https://$GITHUB-$number.$GCP_REGION.run.app"
 M="$GCP_DIR/module"
 mkdir -p "$M"
 cp bootstrap/gcp/*.tf "$M/"
-j() { json_string "$1"; }
 cat >"$GCP_DIR/stand.tfvars.json" <<JSON
 {"project": $(j "$GCP_PROJECT"), "region": $(j "$GCP_REGION"), "prefix": $(j "$GCP_PREFIX"),
  "labels": {$(j "$KEY"): $(j "$EPIC_ID")},
@@ -112,7 +189,7 @@ prior=()
 [[ ! -s "$GCP_DIR/image" ]] || prior=(-var="image=$(cat "$GCP_DIR/image")")
 apply "${prior[@]}" || die "the bootstrap's first step failed"
 out() { tf output -raw "$1"; }
-serve_url="$(out public_url)" && repo="$(out instance_repository)" &&
+serve_url="$(out public_url)" && [[ "$(out instance_repository)" == "$repo" ]] &&
   deployer="$(out deployer_account)" && store="$(out store_bucket)" &&
   app_key_secret="$(out app_key_secret)" && runtime="$(out runtime_account)" && state="$(out state_bucket)" &&
   images="$(out images_repository)" && job="$(out converge_job)" && reconcile_job="$(out reconcile_job)" &&
@@ -123,59 +200,16 @@ for size in "${GCP_SIZES[@]:0:6}"; do
   printf -v "GCP_$size" %s "$value"
 done
 
-# 4. The image of the committed inputs (its tag, image-tag.sh), the same for
-# every stand: GitHub Actions builds it (.github/workflows/image.yml) to
-# GHCR, and it is copied from there by its digest into the instance's
-# repository, which Cloud Run pulls from. A tag GHCR lacks is asked for
-# (gcp_image_ask), unless stack-build.sh asked for it ahead, and waited for.
-digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
-# crane speaks to Artifact Registry with the host's token, minted at each
-# call (a copy may follow the wait for GitHub Actions), its config the
-# key's, and to ghcr anonymously.
-crane_() {
-  gcp_token && mkdir -p "$GCP_DIR/docker" &&
-    printf '{"auths":{%s:{"auth":"%s"}}}' "$(j "${repo%%/*}")" "$(printf 'oauth2accesstoken:%s' "$GOOGLE_OAUTH_ACCESS_TOKEN" | base64 -w0)" \
-      >"$GCP_DIR/docker/config.json" && DOCKER_CONFIG="$GCP_DIR/docker" crane "$@"
-}
-# The digest of GHCR:<tag> (stdout); 1 while ghcr lacks the tag, 2 (said)
-# when ghcr refuses the read.
-ghcr_digest() {
-  crane_ digest "$GHCR:$tag" 2>"$GCP_DIR/ghcr.err" && return
-  ! grep -q MANIFEST_UNKNOWN "$GCP_DIR/ghcr.err" || return 1
-  say "ghcr refused to read $GHCR:$tag anonymously: the package must be public ($GHCR_SETTINGS): $(tr '\n' ' ' <"$GCP_DIR/ghcr.err")"
-  return 2
-}
-# Whether ghcr holds the tag now (its digest in g); says the Actions run
-# building it once gh finds it (build_id: its URL; without gh, none).
-ghcr_built() {
-  if [[ -z "$build_id" ]]; then
-    build_id="$(gh run list -R "$GHCR_REPO" --workflow image.yml --branch "stand/$tag" --limit 1 --json url --jq '.[0].url // empty' 2>/dev/null)" || build_id=""
-    [[ -z "$build_id" ]] || say "its build: $build_id"
-  fi
-  g="$(ghcr_digest)" && return
-  (($? == 1)) || die "could not read $GHCR:$tag"
-  return 1
-}
-built=reused build_id=unknown waited=unknown
-if ! d="$(digest)" || [[ -z "$d" ]]; then
-  code=0
-  g="$(ghcr_digest)" || code=$?
-  ((code != 2)) || die "could not read $GHCR:$tag"
-  if ((code == 1)); then
-    say "building $GHCR:$tag on GitHub Actions: HEAD goes to stand/$tag of origin"
-    gcp_image_ask "$tag" || die "could not push HEAD to stand/$tag of origin"
-    build_id="" start=$SECONDS
-    gcp_retry "$GHCR_WAIT" ghcr_built ||
-      die "$GHCR:$tag did not appear within $((GHCR_WAIT / 6)) minutes; its build: ${build_id:-not found (gh run list -R $GHCR_REPO --workflow image.yml --branch stand/$tag)}"
-    built=built waited="$((SECONDS - start))s"
-  fi
+# 5. The image, copied from ghcr by the digest step 3 resolved into the
+# instance's repository (which Cloud Run pulls from) once the bootstrap made it.
+if [[ -z "$d" ]]; then
   crane_ copy "$GHCR@$g" "$repo/sandcastle:$tag" >&2 || die "could not copy $GHCR@$g into $repo"
   d="$(digest)" && [[ -n "$d" ]] || die "no digest of $repo/sandcastle:$tag"
 fi
 image="$repo/sandcastle@$d"
 say "the image $image ($GHCR:$tag) was $built; its build: $build_id, waited for $waited"
 
-# 5. The fake GitHub on Cloud Run, outside the bootstrap's state: its
+# 6. The fake GitHub on Cloud Run, outside the bootstrap's state: its
 # account, its secrets (and the App's client and webhook secrets of the
 # bootstrap's), each a volume of its own, mode 0400, and its state.
 # Cloud Run replaces an instance at will, minimum instances or not: what
@@ -246,7 +280,7 @@ gcp_retry 6 gcloud run services replace "$GCP_DIR/github.yaml" "${P[@]}" --regio
   die "the fake GitHub did not deploy"
 gcp_retry 30 curl -fsS -o /dev/null --max-time 10 "$github_url/repos/demo/hello" || die "the fake GitHub at $github_url did not answer"
 
-# 6. The bootstrap's second step: serve and the converge job by digest.
+# 7. The bootstrap's second step: serve and the converge job by digest.
 apply -var="image=$image" || die "the bootstrap's second step failed"
 # Seen on Cloud Run: serve created with cpu_idle = false runs throttled (and
 # reads back so) until an update sets it, which a second apply makes.
@@ -260,7 +294,7 @@ gcp_retry 30 curl -fsS -o /dev/null --max-time 10 "$serve_url/v1/health" || die 
 gcp_retry 3 gcloud run jobs execute "$reconcile_job" "${P[@]}" --region="$GCP_REGION" --wait >&2 ||
   die "the reconcile job $reconcile_job did not run"
 
-# 7. The seeded config approved by the approver, then demo-agent's token.
+# 8. The seeded config approved by the approver, then demo-agent's token.
 exchange_at() { # github-token
   local json re='"access_token":"([^"]+)"'
   json="$(printf 'grant_type=%s&subject_token_type=%s&subject_token=%s' \
@@ -290,7 +324,7 @@ approved() {
 gcp_retry 30 approved || die "no config of $CONTROL_REPO was approved"
 agent_token="$(exchange_at "$(token_of demo-agent)")" || die "the exchange of demo-agent's GitHub token failed"
 
-# 8. The stand's own grant: its gcloud account impersonates the converge
+# 9. The stand's own grant: its gcloud account impersonates the converge
 # identity (the attempt commands); it goes with that account.
 me="$(gcloud config get account)" && [[ -n "$me" ]] || die "gcloud names no account"
 member="user:$me"
@@ -301,7 +335,7 @@ gcp_retry 6 gcloud iam service-accounts add-iam-policy-binding "$deployer" "${P[
 gcp_retry 18 gcloud auth print-access-token --impersonate-service-account="$deployer" >/dev/null 2>&1 ||
   die "$me cannot act as $deployer yet"
 
-# 9. What it prints.
+# 10. What it prints.
 gcp_env "$serve_url" "$github_url" "$(cat "$S/stand-credential")" "$(token_of demo-agent)" "$agent_token" \
   "$(token_of "$APPROVER")" "$approver_token" "$deployer" "$store" "$app_key_secret" "$state" "$images" "$job" >"$GCP_DIR/gcp.env" &&
   gcp_spend_env >>"$GCP_DIR/gcp.env" &&
