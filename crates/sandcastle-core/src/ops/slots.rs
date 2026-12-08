@@ -245,7 +245,7 @@ impl Ops {
                 first: ended
                     .as_ref()
                     .filter(|(l, _)| l.seq == seq)
-                    .map_or_else(|| self.clock.now().as_secs(), |(l, _)| l.first),
+                    .map_or_else(|| self.clock.now(), |(l, _)| l.first),
                 holder: None,
                 launcher: self.me.clone(),
                 by: by.into(),

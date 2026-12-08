@@ -203,9 +203,10 @@ pub struct Lease {
     /// Its number among the starts of `seq`, from 1.
     pub start: u32,
     /// When the first start of `seq` was claimed (or entered by an
-    /// execution moving on to it), in seconds on the clock: a resource the
-    /// instance created since is a dead start's of this seq.
-    pub first: u64,
+    /// execution moving on to it), to the clock's full precision: a
+    /// resource the instance created since is a dead start's of this seq,
+    /// and one created earlier in the same second is not.
+    pub first: Duration,
     /// When its holder last renewed it, in seconds on the clock: only an
     /// execution whose end the `Executor` cannot prove renews it (`gcp`,
     /// where Cloud Run may report an execution ended and still run its

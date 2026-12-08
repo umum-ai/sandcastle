@@ -393,7 +393,7 @@ async fn a_lease_left_on_a_terminal_staging_is_cleared() {
     let h = Harness::new();
     h.ready("demo", json!({})).await;
     let mut record: Value = journal(&h, "demo");
-    record["lease"] = json!({"holder": "exec-9", "launcher": "serve-9", "by": "serve", "key": "k", "seq": 1, "start": 1, "first": 0});
+    record["lease"] = json!({"holder": "exec-9", "launcher": "serve-9", "by": "serve", "key": "k", "seq": 1, "start": 1, "first": {"secs": 0, "nanos": 0}});
     let generation = h.store.dump()["journal/demo"].generation;
     let value = serde_json::to_vec(&record).unwrap();
     sandcastle_core::store::Store::put(&*h.store, "journal/demo", &value, generation).unwrap();

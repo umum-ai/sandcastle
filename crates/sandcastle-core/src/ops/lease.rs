@@ -137,7 +137,7 @@ impl Converge {
                 self.execution, lease.seq
             );
             (lease.seq, lease.start, lease.by) = (seq, 1, by.clone());
-            lease.first = self.clock.now().as_secs();
+            lease.first = self.clock.now();
             if put(store, name, &journal, generation)? {
                 events::started(store, name, seq, 1, &by, &rfc3339(self.clock.now()))?;
                 return Ok(true);

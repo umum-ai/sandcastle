@@ -54,7 +54,9 @@ A replay of the current seq's pending bundle takes back what its dead start
 created: a service outside the state whose `creator` is the settings'
 `deployer_account` (the identity every apply runs as) and whose `createTime`
 is not before the seq's first start (the lease's `first`, on the pass's
-clock, to the second) is the dead start's. It is deleted, not imported (an
+clock, to its full precision, compared with `createTime`'s nanoseconds: a
+service created earlier in the same second is not the dead start's) is the
+dead start's. It is deleted, not imported (an
 import would need the address the bundle's plan creates it under, which
 Sandcastle does not infer): a `GET` must still answer the `uid` found, and
 the `DELETE` carries the `etag` that `GET` answered, which Cloud Run
@@ -71,7 +73,11 @@ replacement included, and removes nothing more. The acceptance test
 `gcp_recovery_remnant` holds each; `recovery::remnant` the same on the
 local adapter, where a container is removed by its full id (`docker rm
 --force <id>`) and docker's creation time stands for `createTime` (docker
-records no creator).
+records no creator). `docker ps` gives that time only to the second, cut
+down: a container counts as the dead start's only when its second is not
+before the lease's `first` itself, so one made earlier in the second of the
+first start never does, and one the dead start made later in that same
+second is left outside and ends the seq `needs_attention`, the safe side.
 
 Each service left outside gives two commands
 that stand alone, needing no execution's directory (`GcsTofu::outside`):

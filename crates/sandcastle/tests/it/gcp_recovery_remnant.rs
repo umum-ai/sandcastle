@@ -47,6 +47,9 @@ fn services_of(stand: &Stand) -> Vec<(String, String)> {
 /// stopped there. Then its renewals stop for the liveness window, and a
 /// pass counts it dead and launches start 2: what that start ended with.
 async fn late_apply_then_recovery(stand: &Arc<Stand>, during: impl FnOnce(&Stand)) -> ResultBlock {
+    // the first start mid-second: a service created earlier in that second
+    // is not the dead start's
+    stand.clock.advance(Duration::from_millis(750));
     let serve = stand.serve(Faults::default());
     let waiting = create(stand, &serve, NAME, json!({})).await;
     stand.runs(Runs::Idle);
@@ -108,9 +111,12 @@ async fn a_service_no_start_created_stays_and_needs_attention_while_the_dead_sta
         original = stand.google.services.services()[SERVICE].clone();
         let labels = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
         let services = &stand.google.services;
-        // there before the seq's first start, and made by someone else
-        // in the dead start's apply
-        kept.push(services.service(&older, &labels, DEPLOYER, Duration::ZERO));
+        // there before the seq's first start (by the deployer, in the
+        // same second), and made by someone else in the dead start's apply
+        let first = &stand.journal(NAME)["lease"]["first"];
+        assert_ne!(first["nanos"], json!(0), "{first}");
+        let second = Duration::from_secs(first["secs"].as_u64().unwrap());
+        kept.push(services.service(&older, &labels, DEPLOYER, second));
         let now = stand.clock.now();
         kept.push(services.service(&foreign, &labels, "someone@example.com", now));
     })
