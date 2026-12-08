@@ -21,10 +21,8 @@
 # to start (exit 1) while gcp_foreign names anything.
 #
 # Buckets: every bucket of a stand is created by bootstrap/gcp (the Store's,
-# the state's and, in its first step, the bucket Cloud Build stages the
-# image's source in: `gcloud builds submit --gcs-source-staging-dir=gs://<it>/source`,
-# never the shared <project>_cloudbuild), but the fake GitHub's state
-# (gcp-up.sh), each with soft delete off from its creation
+# the state's and the stagings' build sources'), but the fake GitHub's
+# state (gcp-up.sh), each with soft delete off from its creation
 # (soft_delete_policy.retention_duration_seconds = 0, --soft-delete-duration=0),
 # so that no object of the stand outlives its removal as a soft-deleted one.
 #
@@ -47,13 +45,24 @@ GCP_LABEL="sandcastle-stand=$EPIC_ID"
 # project and the key: a run in another project never reuses or removes it.
 # Apart from the local stand's STACK_DIR, which a local teardown removes.
 GCP_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp/$GCP_PROJECT/$EPIC_ID"
-# The instance's images kept on the host, each an OCI layout under its tag
-# (the hash of its inputs), outside every key's GCP_DIR and project: a
-# teardown removes the repository it was built in, and the next start of
-# the same inputs pushes it from here, by its digest, instead of building it.
-# Its last/<project>/<key> names the tag a key started last, kept beyond the
-# two weeks after which an image unused goes.
-GCP_IMAGES="${XDG_STATE_HOME:-$HOME/.local/state}/sandcastle/gcp-images"
+# The sandcastle image's repository on ghcr, the packages of the GitHub
+# repository GHCR_REPO (.github/workflows/image.yml builds it), read
+# anonymously: its package must be public (GHCR_SETTINGS). gcp-up.sh waits
+# for a build GHCR_WAIT tries, 10 s apart.
+GHCR_REPO=umum-ai/sandcastle
+GHCR="ghcr.io/$GHCR_REPO"
+GHCR_SETTINGS="https://github.com/orgs/${GHCR_REPO%/*}/packages/container/${GHCR_REPO#*/}/settings"
+GHCR_WAIT=120
+# The stand's TTL and number of live stagings (its config's limits.ttl and
+# limits.stagings): SANDCASTLE_GCP_TTL and SANDCASTLE_GCP_STAGINGS when set
+# (the stack-up entry of t3.json sets 90m and 10, the start of
+# demo/gcp-walk-49.md, whose stagings live through the walk and converge side
+# by side), else the local stand's TTL and STAGINGS (stack-lib.sh); gcp_check
+# checks them. gcp.env
+# prints both under those names, so a second gcp-up.sh run where gcp.env is
+# sourced starts the same config.
+TTL="${SANDCASTLE_GCP_TTL-$TTL}"
+STAGINGS="${SANDCASTLE_GCP_STAGINGS-$STAGINGS}"
 
 # The sizes the stand deploys, each SANDCASTLE_GCP_<SIZE> of GCP_SIZES when
 # set, as Cloud Run takes them (a CPU such as 1, 2 or 1000m; a memory such as
@@ -94,50 +103,6 @@ gcp_size_vars() {
   done
 }
 
-# The tag of the image of the staged inputs under <dir> (stdout): the hash of
-# each entry's type, mode, path and symlink target, and of each file's bytes,
-# so that an executable bit or a link changed alone gives another tag.
-gcp_tag() { # dir
-  (cd "$1" && {
-    find . -printf '%y %m %p %l\0' | LC_ALL=C sort -z
-    find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum
-  } | sha256sum | sed 's/^\(.\{16\}\).*/src-\1/')
-}
-
-# `<id> <duration>` of a Cloud Build Build (stdin, its JSON: one build, or
-# a list whose first is it), the duration in seconds such as 431s; nothing
-# when it lacks an id, a start or a finish.
-gcp_build_record() {
-  jq -r 'def t: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-    if type == "array" then .[0] else . end | select(.id and .startTime and .finishTime)
-    | "\(.id) \((.finishTime | t) - (.startTime | t))s"' 2>/dev/null
-}
-
-# The Cloud Build build that made the image <image:tag> (stdout, `<id>
-# <duration>`), recorded as <kept>/build beside the image kept on the host:
-# this start's own submission when it built it (<build-json>, what `gcloud
-# builds submit --format=json` returns once the build ends); else Cloud
-# Build's history by the image's tag (global builds), which outlives the
-# teardown of its repository; else, the history unread or silent (an image
-# another key built, pushed from the host), that record; else `unknown
-# unknown`.
-gcp_image_build() { # image:tag kept-dir [build-json]
-  local found
-  if [[ -n "${3:-}" ]]; then
-    found="$(gcp_build_record <<<"$3")"
-  else
-    found="$(gcloud builds list --project="$GCP_PROJECT" --region=global --filter="status=SUCCESS AND images:\"$1\"" \
-      --sort-by=~createTime --limit=1 --format=json | gcp_build_record)" || found=""
-  fi
-  if [[ -n "$found" ]]; then
-    echo "$found" | tee "$2/build"
-  elif [[ -s "$2/build" ]]; then
-    cat "$2/build"
-  else
-    echo unknown unknown
-  fi
-}
-
 # How Cloud Run starts the stand's containers, both of the sandcastle image
 # (it sets no USER: its process is root, the owner of the mounted files).
 # Each secret file <file> (the names of sandcastle-local's secrets.rs, and
@@ -157,7 +122,8 @@ GCP_SECRETS=/secrets
 GCP_PORT=8080
 # The fake GitHub's arguments on Cloud Run (container args, one per line),
 # serving demo/repos and the stand's control repository, both in its image
-# at /stand/repos and /stand/control, as the local stand's github_launch
+# at /stand/repos and /stand/control (whose file on each branch links to a
+# secret of the stand's, gcp-up.sh), as the local stand's github_launch
 # does but for the stand's mode: its credential and the demo accounts'
 # random tokens (stand-credential, github-tokens: `<login> <token>` per line),
 # and its state kept in the bucket <state-bucket> across a replacement of its
@@ -175,7 +141,7 @@ gcp_github_args() { # serve-url state-bucket
     --state-bucket "$2"
 }
 
-# The stand's config (stdout), the control repository's only branch, main:
+# The stand's config (stdout), the control repository's branch main:
 # the service hello of demo/hello built, deployed by Google Cloud's example
 # stack (demo/infra-gcp's stack/) as the runtime identity, with the stand's
 # accounts and limits.
@@ -198,6 +164,14 @@ limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $
 YAML
 }
 
+# The same config reading demo-second/hello too, the repository of the fake
+# App's second installation (stdout): the control repository's branch
+# two-installations, which approve-config refuses (its repositories span two
+# installations) once a walk made it the default branch.
+gcp_control_two_installations() { # runtime-account
+  gcp_control "$1" | sed 's|^repos: \[demo/infra-gcp, demo/hello\]$|repos: [demo/infra-gcp, demo/hello, demo-second/hello]|'
+}
+
 # Of `<name>\t<owner>` lines of one kind of GCP_KINDS (gcp_list: gcloud's
 # value(name, labels…) or, for the schedules, the tag keys and the
 # accounts, which take no labels, value(name, description); a name may be a full resource path, its
@@ -208,8 +182,19 @@ gcp_owner() { if [[ " schedules tags accounts " == *" $1 "* ]]; then echo "$GCP_
 gcp_owned() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") == o {print $1}'; } # kind
 gcp_foreign() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") != o {print $1}'; } # kind
 
-# Checks the project and the tools, and exports GOOGLE_OAUTH_ACCESS_TOKEN
-# from the host's gcloud (what tofu's google provider and sandcastle-gcp read).
+# Exports GOOGLE_OAUTH_ACCESS_TOKEN newly from the host's gcloud (what
+# tofu's google provider, sandcastle-gcp, crane and the spend read): a step
+# that may outlast a token (the wait for the image, an apply) calls it right before its use,
+# since gcloud hands back its cached token, which may have minutes left.
+gcp_token() {
+  GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" && [[ -n "$GOOGLE_OAUTH_ACCESS_TOKEN" ]] || {
+    echo "gcloud gave no access token: run gcloud auth login" >&2
+    return 1
+  }
+  export GOOGLE_OAUTH_ACCESS_TOKEN
+}
+
+# Checks the project and the tools, and exports the token (gcp_token).
 gcp_check() {
   local tool
   [[ "$GCP_PROJECT" =~ ^[a-z][a-z0-9-]{4,28}[a-z0-9]$ ]] || {
@@ -218,14 +203,11 @@ gcp_check() {
   }
   gcp_spend_limit_check || return
   gcp_sizes_check || return
+  check_limits || return
   for tool in gcloud tofu crane; do
     command -v "$tool" >/dev/null || { echo "$tool is not on PATH" >&2; return 1; }
   done
-  GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" && [[ -n "$GOOGLE_OAUTH_ACCESS_TOKEN" ]] || {
-    echo "gcloud gave no access token: run gcloud auth login" >&2
-    return 1
-  }
-  export GOOGLE_OAUTH_ACCESS_TOKEN
+  gcp_token
 }
 
 # The command of one attempt as the converge identity (gcloud impersonating
@@ -275,19 +257,20 @@ gcp_env() { # url github-url github-credential agent-github-token agent-token ap
 }
 
 # The rest of what gcp-up.sh prints (stdout, after gcp_env's and the spend's
-# lines of gcp_spend_env): the TTL, the reconcile job and the Cloud
+# lines of gcp_spend_env): the TTL and the number of live stagings, the reconcile job and the Cloud
 # Scheduler job that runs it every 5 minutes (each run's log is its job's,
 # and `gcloud run jobs execute <job> --project <project> --region <region>
 # --wait` runs a pass by hand), the image by
-# digest and the Cloud Build build that made it (SANDCASTLE_GCP_IMAGE_BUILD
-# `built` when this start built it, `reused` when it found it in the
-# repository or pushed it from the host; the build's id and duration in
-# seconds, e.g. 431s, `unknown` when no record of it is left), and each
-# deployed size of GCP_SIZES (from GCP_<SIZE>, set by gcp-up.sh).
-gcp_run_env() { # reconcile-job scheduler-job image built|reused build-id build-duration
+# digest and its build (SANDCASTLE_GCP_IMAGE_BUILD `built` when this start
+# had GitHub Actions build it, `reused` when the instance's repository or
+# ghcr held it; the URL of that Actions run and how long this start waited
+# for it in seconds, e.g. 431s, each `unknown` when reused or not found),
+# and each deployed size of GCP_SIZES (from GCP_<SIZE>, set by gcp-up.sh).
+gcp_run_env() { # reconcile-job scheduler-job image built|reused build-url waited
   local size v
   printf '%s=%q\n' \
     SANDCASTLE_GCP_TTL "$TTL" \
+    SANDCASTLE_GCP_STAGINGS "$STAGINGS" \
     SANDCASTLE_GCP_RECONCILE_JOB "$1" \
     SANDCASTLE_GCP_SCHEDULER_JOB "$2" \
     SANDCASTLE_GCP_IMAGE "$3" \

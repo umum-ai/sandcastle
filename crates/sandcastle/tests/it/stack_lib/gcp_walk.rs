@@ -126,7 +126,7 @@ fn up_down_up_builds_once_and_each_teardown_leaves_an_empty_inventory() {
         let (_, theirs, _) = shims.run(A, Some("fixmate-r0"), &inventory("sc-0000000"));
         assert_eq!(theirs, "8", "{round}");
     }
-    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
+    assert_eq!(shims.log("git").matches("push ").count(), 1);
 }
 
 /// A kind whose API is off counts as empty, whatever it would list; any

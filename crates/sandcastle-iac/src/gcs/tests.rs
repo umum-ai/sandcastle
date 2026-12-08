@@ -74,6 +74,7 @@ fn world() -> World {
         bucket: "epic-a-state".into(),
         objects: objects.clone(),
         scratch: data.path().join("work/state"),
+        settings: "/secrets/settings/settings.yaml".into(),
     };
     let request = ApplyRequest {
         binary: "/opt/tofu-a".into(),
@@ -87,6 +88,7 @@ fn world() -> World {
             refs: BTreeMap::from([("hello".into(), "3f9c".into())]),
         },
         env: BTreeMap::new(),
+        bundle: "b1".repeat(32),
     };
     World {
         launcher,
@@ -249,26 +251,22 @@ async fn a_labelled_service_is_outside_when_the_state_holds_no_managed_service_o
         (one.name.as_str(), one.id.as_str()),
         (labelled[1].name.as_str(), "uid-2")
     );
-    let tofu = format!("/opt/tofu-a -chdir={}", w.request.dir.display());
-    assert!(
-        one.import
-            .contains(&format!("{tofu} init -input=false -lock=false && env ")),
-        "{}",
-        one.import
+    // standing alone: no execution's directory, the bundle by its digest
+    let bundle = "b1".repeat(32);
+    assert_eq!(
+        one.import,
+        format!(
+            "sandcastle import --settings /secrets/settings/settings.yaml --name demo --bundle {bundle} '{ADDRESS}' {}",
+            labelled[1].name
+        )
     );
-    assert!(
-        one.import.contains(&format!(
-            "{tofu} import -input=false -lock=false -var name=demo"
-        )) && one
-            .import
-            .ends_with(&format!(" '{ADDRESS}' {}", labelled[1].name)),
-        "{}",
-        one.import
+    assert_eq!(
+        one.delete.as_deref(),
+        Some("gcloud run services delete demo-stray --region europe-west1 --project p")
     );
-    // nothing ran; the import finds the backend
+    // nothing ran, nothing was written
     assert_eq!(w.launcher.ran().len(), 0);
-    let backend = std::fs::read_to_string(w.request.dir.join(BACKEND_FILE)).unwrap();
-    assert_eq!(backend, BACKEND);
+    assert!(!w.request.dir.exists());
     // a state the runner cannot read is an error naming it
     let generation = w
         .objects

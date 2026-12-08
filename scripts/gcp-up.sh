@@ -14,8 +14,9 @@
 # attempt commands as the converge identity; the same lines go to
 # GCP_DIR/gcp.env; then the spend's (stack-lib/gcp-spend.sh: gcp_spend_env)
 # and the rest (gcp_run_env): the TTL, the reconcile job and its Cloud
-# Scheduler job, the image and the build that made it (its duration, or that
-# it was reused), the deployed sizes. The seeded config (gcp_control) stages demo/hello with
+# Scheduler job, the image and the GitHub Actions run that built it for
+# this start (or that it was reused), the deployed sizes. The seeded config
+# (gcp_control, the fake GitHub's control repository) stages demo/hello with
 # Google Cloud's example stack. Everything it creates is named from
 # GCP_PREFIX, carries GCP_LABEL from its creation (stack-lib/gcp.sh:
 # ownership, the stagings, buckets, how Cloud Run starts the containers) and
@@ -24,7 +25,8 @@
 # project's spend (under stack-up, takes stack-up's measure: gcp_stack_up)
 # and refuses (exit 3, nothing made) when it is unknown or
 # has reached SANDCASTLE_GCP_SPEND_LIMIT. Exits 2 on a bad EPIC_ID, project,
-# spend limit or size, 1 when a step fails.
+# spend limit or size, 1 when a step fails or the image's inputs have
+# uncommitted changes (scripts/image-tag.sh: the image is the commit's).
 set -euo pipefail
 umask 077 # the credential and the tokens are under GCP_DIR
 source "$(dirname "${BASH_SOURCE[0]}")/stack-lib.sh"
@@ -32,6 +34,7 @@ source "$ROOT/scripts/stack-lib/gcp.sh"
 gcp_check
 gcp_spend_check gcp-up || exit
 cd "$ROOT"
+tag="$(scripts/image-tag.sh)" || exit 1
 mkdir -p "$GCP_DIR"
 say() { echo "gcp-up: $*" >&2; }
 die() { say "$*; gcp-down.sh removes what was made"; exit 1; }
@@ -98,8 +101,10 @@ cat >"$GCP_DIR/stand.tfvars.json" <<JSON
  "github_webhook_secret": $(j "$(cat "$S/github-webhook-secret")")$(gcp_size_vars)}
 JSON
 tf() { tofu -chdir="$M" "$@"; }
-# A new API answers only after a while: a failed apply is tried again.
-apply() { gcp_check && gcp_retry 3 tf apply -input=false -no-color -auto-approve -var-file="$GCP_DIR/stand.tfvars.json" "$@" >&2; }
+# A new API answers only after a while: a failed apply is tried again, each
+# attempt with a token minted for it (gcp_token), as is the plan after one.
+apply_once() { gcp_token && tf apply -input=false -no-color -auto-approve -var-file="$GCP_DIR/stand.tfvars.json" "$@"; }
+apply() { gcp_check && gcp_retry 3 apply_once "$@" >&2; }
 tf init -input=false -no-color >&2 || die "tofu init failed"
 # Again on a live stand, the first step keeps the image it runs (else it
 # would remove serve and the job until the second).
@@ -107,8 +112,8 @@ prior=()
 [[ ! -s "$GCP_DIR/image" ]] || prior=(-var="image=$(cat "$GCP_DIR/image")")
 apply "${prior[@]}" || die "the bootstrap's first step failed"
 out() { tf output -raw "$1"; }
-serve_url="$(out public_url)" && repo="$(out instance_repository)" && source_bucket="$(out source_bucket)" &&
-  builder="$(out builder_account)" && deployer="$(out deployer_account)" && store="$(out store_bucket)" &&
+serve_url="$(out public_url)" && repo="$(out instance_repository)" &&
+  deployer="$(out deployer_account)" && store="$(out store_bucket)" &&
   app_key_secret="$(out app_key_secret)" && runtime="$(out runtime_account)" && state="$(out state_bucket)" &&
   images="$(out images_repository)" && job="$(out converge_job)" && reconcile_job="$(out reconcile_job)" &&
   scheduler_job="$(out scheduler_job)" || die "could not read the bootstrap's outputs"
@@ -118,57 +123,59 @@ for size in "${GCP_SIZES[@]:0:6}"; do
   printf -v "GCP_$size" %s "$value"
 done
 
-# 4. The image, with the stand's control repository in it, built on Cloud
-# Build once per content of what goes into it (its tag), and kept on the
-# host under GCP_IMAGES: a start whose repository lacks it (after a
-# teardown) pushes it from there by its digest rather than build it again.
-# Its context is staged under GCP_DIR/src, the key's own: two keys starting
-# at once each upload and approve their own config.
-SRC="$GCP_DIR/src"
-rm -rf "$SRC" && mkdir -p "$SRC" &&
-  git ls-files -z -co --exclude-standard -- Cargo.toml Cargo.lock crates xtask skills demo/repos bootstrap/gcp/Dockerfile bootstrap/gcp/cloudbuild.yaml |
-  tar -cf - --null -T - | tar -xf - -C "$SRC" || die "could not stage the image's sources"
-main="$SRC/.stand/control/$CONTROL_REPO/main"
-mkdir -p "$main" && gcp_control "$runtime" >"$main/$CONTROL_PATH" || die "could not write the control repository"
-tag="$(gcp_tag "$SRC")" || die "could not hash $SRC"
+# 4. The image of the committed inputs (its tag, image-tag.sh), the same for
+# every stand: GitHub Actions builds it (.github/workflows/image.yml) to
+# GHCR, and it is copied from there by its digest into the instance's
+# repository, which Cloud Run pulls from. A tag GHCR lacks is built by
+# pushing HEAD to the branch stand/<tag> of origin, never forced: the name
+# is its inputs', so a branch of that name holds them already.
 digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
-kept="$GCP_IMAGES/$tag"
-# crane speaks to Artifact Registry with the host's token, its config the key's.
+# crane speaks to Artifact Registry with the host's token, minted at each
+# call (a copy may follow the wait for GitHub Actions), its config the
+# key's, and to ghcr anonymously.
 crane_() {
-  mkdir -p "$GCP_DIR/docker" &&
+  gcp_token && mkdir -p "$GCP_DIR/docker" &&
     printf '{"auths":{%s:{"auth":"%s"}}}' "$(j "${repo%%/*}")" "$(printf 'oauth2accesstoken:%s' "$GOOGLE_OAUTH_ACCESS_TOKEN" | base64 -w0)" \
       >"$GCP_DIR/docker/config.json" && DOCKER_CONFIG="$GCP_DIR/docker" crane "$@"
 }
-built=reused submitted=""
-if ! d="$(digest)" || [[ -z "$d" ]]; then
-  if [[ -s "$kept/index.json" ]]; then
-    say "pushing $repo/sandcastle:$tag from $kept"
-    crane_ push "$kept" "$repo/sandcastle:$tag" >&2 || die "could not push $kept"
-  else
-    say "building $repo/sandcastle:$tag on Cloud Build"
-    # its Build on stdout once it ends: the build's id and duration
-    submitted="$(gcloud builds submit "$SRC" "${P[@]}" --region=global --config="$SRC/bootstrap/gcp/cloudbuild.yaml" \
-      --gcs-source-staging-dir="gs://$source_bucket/source" --format=json \
-      --substitutions="_IMAGE=$repo/sandcastle:$tag,_BUILDER=$builder")" || die "the image's build failed"
-    built=built
+# The digest of GHCR:<tag> (stdout); 1 while ghcr lacks the tag, 2 (said)
+# when ghcr refuses the read.
+ghcr_digest() {
+  crane_ digest "$GHCR:$tag" 2>"$GCP_DIR/ghcr.err" && return
+  ! grep -q MANIFEST_UNKNOWN "$GCP_DIR/ghcr.err" || return 1
+  say "ghcr refused to read $GHCR:$tag anonymously: the package must be public ($GHCR_SETTINGS): $(tr '\n' ' ' <"$GCP_DIR/ghcr.err")"
+  return 2
+}
+# Whether ghcr holds the tag now (its digest in g); says the Actions run
+# building it once gh finds it (build_id: its URL; without gh, none).
+ghcr_built() {
+  if [[ -z "$build_id" ]]; then
+    build_id="$(gh run list -R "$GHCR_REPO" --workflow image.yml --branch "stand/$tag" --limit 1 --json url --jq '.[0].url // empty' 2>/dev/null)" || build_id=""
+    [[ -z "$build_id" ]] || say "its build: $build_id"
   fi
+  g="$(ghcr_digest)" && return
+  (($? == 1)) || die "could not read $GHCR:$tag"
+  return 1
+}
+built=reused build_id=unknown waited=unknown
+if ! d="$(digest)" || [[ -z "$d" ]]; then
+  code=0
+  g="$(ghcr_digest)" || code=$?
+  ((code != 2)) || die "could not read $GHCR:$tag"
+  if ((code == 1)); then
+    say "building $GHCR:$tag on GitHub Actions: HEAD goes to stand/$tag of origin"
+    git ls-remote --exit-code origin "refs/heads/stand/$tag" >/dev/null ||
+      git push origin "HEAD:refs/heads/stand/$tag" >&2 || die "could not push HEAD to stand/$tag of origin"
+    build_id="" start=$SECONDS
+    gcp_retry "$GHCR_WAIT" ghcr_built ||
+      die "$GHCR:$tag did not appear within $((GHCR_WAIT / 6)) minutes; its build: ${build_id:-not found (gh run list -R $GHCR_REPO --workflow image.yml --branch stand/$tag)}"
+    built=built waited="$((SECONDS - start))s"
+  fi
+  crane_ copy "$GHCR@$g" "$repo/sandcastle:$tag" >&2 || die "could not copy $GHCR@$g into $repo"
   d="$(digest)" && [[ -n "$d" ]] || die "no digest of $repo/sandcastle:$tag"
 fi
 image="$repo/sandcastle@$d"
-if [[ ! -s "$kept/index.json" ]]; then
-  rm -rf "$kept.partial" && mkdir -p "$GCP_IMAGES" && crane_ pull --format=oci "$image" "$kept.partial" >&2 &&
-    mv -T "$kept.partial" "$kept" || die "could not keep $image under $kept"
-fi
-read -r build_id build_duration < <(gcp_image_build "$repo/sandcastle:$tag" "$kept" "$submitted") || die "could not read the build of $image"
-say "the image $image was $built; its Cloud Build build $build_id took $build_duration"
-# The images of other inputs go after two weeks unused, but the last of
-# each key (GCP_IMAGES/last/<project>/<key>, which outlives the teardown).
-mkdir -p "$GCP_IMAGES/last/$GCP_PROJECT" && echo "$tag" >"$GCP_IMAGES/last/$GCP_PROJECT/$EPIC_ID" && touch "$kept" &&
-  last=" $(cat "$GCP_IMAGES"/last/*/* | tr '\n' ' ') " && old="$(find "$GCP_IMAGES" -mindepth 1 -maxdepth 1 -name 'src-*' -mtime +14 -printf '%f\n')" ||
-  die "could not list $GCP_IMAGES"
-for o in $old; do
-  [[ "$last" == *" $o "* ]] || rm -rf "${GCP_IMAGES:?}/$o" || die "could not prune $GCP_IMAGES/$o"
-done
+say "the image $image ($GHCR:$tag) was $built; its build: $build_id, waited for $waited"
 
 # 5. The fake GitHub on Cloud Run, outside the bootstrap's state: its
 # account, its secrets (and the App's client and webhook secrets of the
@@ -184,8 +191,13 @@ account="$GITHUB@$GCP_PROJECT.iam.gserviceaccount.com"
 gcloud iam service-accounts describe "$account" "${P[@]}" >/dev/null 2>&1 ||
   gcloud iam service-accounts create "$GITHUB" "${P[@]}" --display-name="Sandcastle stand's fake GitHub" \
     --description="$GCP_LABEL" >&2 || die "could not create $account"
-SECRETS=(stand-credential github-tokens github-app-public-key github-app-client-secret github-webhook-secret)
-for f in "${SECRETS[@]:0:3}"; do
+# The control repository's configs, each stand's own, are its secrets
+# control (branch main) and control-two-installations (the image links the
+# fake's /stand/control to them).
+gcp_control "$runtime" >"$S/control" && gcp_control_two_installations "$runtime" >"$S/control-two-installations" ||
+  die "could not write the control repository's configs"
+SECRETS=(stand-credential github-tokens github-app-public-key control control-two-installations github-app-client-secret github-webhook-secret)
+for f in "${SECRETS[@]:0:5}"; do
   gcloud secrets describe "$GCP_PREFIX-$f" "${P[@]}" >/dev/null 2>&1 ||
     gcloud secrets create "$GCP_PREFIX-$f" "${P[@]}" --replication-policy=automatic --labels="$KEY=$EPIC_ID" >&2 &&
     gcloud secrets versions add "$GCP_PREFIX-$f" "${P[@]}" --data-file="$S/$f" >&2 || die "could not write the secret $GCP_PREFIX-$f"
@@ -211,7 +223,8 @@ metadata:
 spec:
   template:
     metadata:
-      labels: {$KEY: $(j "$EPIC_ID")}
+      # a new revision, which reads the control again, when it changes
+      labels: {$KEY: $(j "$EPIC_ID"), sandcastle-control: $(j "$(cat "$S/control" "$S/control-two-installations" | sha256sum | cut -c1-16)")}
       annotations: {autoscaling.knative.dev/minScale: "1", autoscaling.knative.dev/maxScale: "1", run.googleapis.com/cpu-throttling: "false"}
     spec:
       serviceAccountName: $account
@@ -240,7 +253,7 @@ apply -var="image=$image" || die "the bootstrap's second step failed"
 # Seen on Cloud Run: serve created with cpu_idle = false runs throttled (and
 # reads back so) until an update sets it, which a second apply makes.
 code=0
-tf plan -input=false -no-color -detailed-exitcode -var-file="$GCP_DIR/stand.tfvars.json" -var="image=$image" >&2 || code=$?
+{ gcp_token && tf plan -input=false -no-color -detailed-exitcode -var-file="$GCP_DIR/stand.tfvars.json" -var="image=$image"; } >&2 || code=$?
 ((code == 0)) || { ((code == 2)) && apply -var="image=$image"; } || die "the bootstrap's second step did not settle"
 echo "$image" >"$GCP_DIR/image"
 gcp_retry 30 curl -fsS -o /dev/null --max-time 10 "$serve_url/v1/health" || die "serve at $serve_url did not answer"
@@ -294,7 +307,7 @@ gcp_retry 18 gcloud auth print-access-token --impersonate-service-account="$depl
 gcp_env "$serve_url" "$github_url" "$(cat "$S/stand-credential")" "$(token_of demo-agent)" "$agent_token" \
   "$(token_of "$APPROVER")" "$approver_token" "$deployer" "$store" "$app_key_secret" "$state" "$images" "$job" >"$GCP_DIR/gcp.env" &&
   gcp_spend_env >>"$GCP_DIR/gcp.env" &&
-  gcp_run_env "$reconcile_job" "$scheduler_job" "$image" "$built" "$build_id" "$build_duration" >>"$GCP_DIR/gcp.env" ||
+  gcp_run_env "$reconcile_job" "$scheduler_job" "$image" "$built" "$build_id" "$waited" >>"$GCP_DIR/gcp.env" ||
   die "could not write $GCP_DIR/gcp.env"
 cat "$GCP_DIR/gcp.env"
 say "sizes: serve $GCP_SERVE_CPU vCPU / $GCP_SERVE_MEMORY, the reconcile job $GCP_RECONCILE_CPU / $GCP_RECONCILE_MEMORY, the converge job $GCP_CONVERGE_CPU / $GCP_CONVERGE_MEMORY, the fake GitHub $GCP_GITHUB_CPU / $GCP_GITHUB_MEMORY"

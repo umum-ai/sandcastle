@@ -1,7 +1,7 @@
 {
   "scripts": [
     { "name": "ci", "command": "./scripts/ci.sh" },
-    { "name": "stack-up", "command": "env SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh" },
+    { "name": "stack-up", "command": "env SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 SANDCASTLE_GCP_TTL=90m SANDCASTLE_GCP_STAGINGS=10 SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh" },
     { "name": "stack-down", "command": "env SANDCASTLE_GCP_TEST_PROJECT=fixmate-r0 ./scripts/stack-down.sh" }
   ]
 }

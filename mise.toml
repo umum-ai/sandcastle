@@ -2,16 +2,24 @@
 rust = { version = "1.100.0", components = "rustfmt,clippy" }
 opentofu = "1.13.11"
 "github:docker/buildx" = { version = "0.39.1", bin = "buildx" }
-# The Google Cloud stand keeps its instance image on the host and pushes it by digest (gcp-up.sh).
+# The Google Cloud stand copies its instance image from ghcr by digest (gcp-up.sh).
 crane = "0.22.0"
 # demo/gcp.md's walk and inventory read JSON with it; so do the tests that run them.
 jq = "1.8.2"
 
-# The tests while you work, with a filter: `mise run test:unit -- <filter>`.
+# The tests while you work, with a filter: `mise run test:unit -- <filter>`. They run through the
+# gate's entry and its budgets: each test killed and failed at TEST_BUDGET_SECONDS (default 20), the whole
+# task, its build included, stopped at CI_BUDGET_SECONDS (default 300). The acceptance suite as a whole runs
+# only in the gate, `./scripts/ci.sh`, so test:acceptance refuses to run without a filter.
 # They build what the gate builds, so the build in target/ is reused; any other
 # selection (`-p`, features, a profile) is a second copy that nothing removes.
 [tasks."test:unit"]
-run = "cargo test --workspace --locked --lib --bins"
+run = "./scripts/ci.sh test unit"
 
 [tasks."test:acceptance"]
-run = "cargo test --workspace --locked --test it"
+run = "./scripts/ci.sh test acceptance"
+
+# The gcp adapter's contract tests against SANDCASTLE_GCP_TEST_PROJECT, never run by the gate:
+# `mise run contract -- [point…]` (docs/gcp.md, "The contract tests").
+[tasks.contract]
+run = "./scripts/contract.sh"

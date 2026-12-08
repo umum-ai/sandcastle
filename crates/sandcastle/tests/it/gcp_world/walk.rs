@@ -64,6 +64,32 @@ pub async fn destroyed(stand: &Stand, serve: &Serve, name: &str) -> ResultBlock 
     result
 }
 
+/// The events of `name`'s seq `seq`, as `GET /v1/stagings/{name}/logs`
+/// answers them.
+pub async fn events(serve: &Serve, name: &str, seq: u64) -> Vec<Value> {
+    let agent = exchange(&serve.router, AGENT).await;
+    let path = format!("/v1/stagings/{name}/logs?seq={seq}");
+    let (status, body) = rest(&serve.router, "GET", &path, &agent, Value::Null).await;
+    assert_eq!(status, 200, "{body}");
+    body["events"].as_array().unwrap().clone()
+}
+
+/// Whether a pass's `lines` say it found the execution `dead` of `name`'s
+/// seq `seq` dead and launched start `start`.
+pub fn restarted(lines: &[String], name: &str, seq: u64, dead: &str, start: u32) -> bool {
+    let line = format!(
+        "{name} seq {seq}: holder {dead} of start {} is dead; launched start {start}",
+        start - 1
+    );
+    lines.contains(&line)
+}
+
+/// The execution created last.
+pub fn last_execution(stand: &Stand) -> String {
+    let runs = stand.google.run.executions();
+    runs.last().unwrap().name.clone()
+}
+
 /// One pass of `sandcastle reconcile`, a process of its own begun now:
 /// what it prints, its first line naming it.
 pub async fn pass(stand: &Stand) -> Vec<String> {

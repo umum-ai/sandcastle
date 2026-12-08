@@ -23,7 +23,7 @@ session needs.
   the stand (`stack-up`), never in `ci`.
 - QA reports what a milestone built, on the stand; it is no regression run.
   What earlier milestones built is held by `ci`, and is not walked again.
-- QA is a fast live smoke test (decision 19): it tries on the stand only what
+- QA is a fast live smoke test (decision 21): it tries on the stand only what
   could break live, and never waits in real time for the product's timers
   (a TTL, the tick, scaling to zero, retries, token lifetimes); acceptance
   tests hold those on the clock. At most it runs a pass by hand and reads
@@ -37,10 +37,16 @@ session needs.
 
 ## Time is a budget
 
-- One test takes at most `TEST_BUDGET_SECONDS` (default 20) and the whole
-  `ci` at most `CI_BUDGET_SECONDS` (default 300). Set them in `[env]` of
-  `mise.toml` only to depart from the defaults. A test or a run that reaches
-  its budget fails, locally and on GitHub.
+- One test takes at most `TEST_BUDGET_SECONDS` (default 20) and a whole run,
+  of `ci` or of a test task, its compilation included, at most
+  `CI_BUDGET_SECONDS` (default 300). Set them in `[env]` of `mise.toml` only
+  to depart from the defaults. A test or a run that reaches its budget is
+  killed and fails, locally and on GitHub: the test tasks run through the
+  gate's entry and runner, each test its own process (decision 19).
+- What does not fit runs in the gate, `./scripts/ci.sh`, which the review
+  loop runs between agent sessions. The acceptance suite as a whole runs only
+  there: `test:acceptance` without a filter is refused, and no agent waits
+  for it.
 
 ## Toolchain
 
@@ -58,7 +64,8 @@ session needs.
   author's to choose (an OpenAPI specification) or a document a reader needs
   whole (the PRD) may be one.
 - While you work, the tests run as `mise run test:unit -- <filter>` and
-  `mise run test:acceptance -- <filter>`: they build what the gate builds.
+  `mise run test:acceptance -- <filter>`, the filter a substring of a test's
+  name: they build what the gate builds, under its budgets.
   Any other selection (`cargo test -p`, other features, another profile) is
   a second copy of the build in `target/` that nothing removes.
 - A crate's integration tests are one binary, `tests/it/main.rs`, with a

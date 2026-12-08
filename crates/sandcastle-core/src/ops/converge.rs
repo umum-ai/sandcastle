@@ -170,7 +170,9 @@ impl Converge {
     /// interrupted); on a newer seq it ends the older one as superseded,
     /// counts itself the first start of the newer one and converges it from
     /// the top. The terminal status is written only while its seq is the
-    /// latest, in the write that releases the lease.
+    /// latest, in the write that releases the lease. A seq that fails once
+    /// GitHub refused this execution's token ([`GitHub::refused`]) is not
+    /// failed: the execution ends as a crash, its lease held.
     ///
     /// Each seq's sources (the stack, `repos`, the services) are those of
     /// the config it was admitted under, which its pins were resolved
@@ -183,7 +185,7 @@ impl Converge {
     /// # Errors
     ///
     /// When another execution holds the lease, the runtime settings or the
-    /// journal cannot be read, or the Store fails.
+    /// journal cannot be read, the Store fails, or GitHub refused the token.
     pub async fn run(&self, name: &str, launched: u64) -> anyhow::Result<ResultBlock> {
         let store = &*self.store;
         let me = self.execution.as_str();
@@ -206,13 +208,12 @@ impl Converge {
             if let Some(now) = &runtime {
                 (config.env, config.iac) = (now.env.clone(), now.iac.clone());
             }
-            let config = Arc::new(config);
             if !self.enter(name, seq)? {
                 return Err(lost());
             }
             let run = Run {
                 c: self,
-                config,
+                config: Arc::new(config),
                 // A run's own directory: no build context is shared between
                 // executions or attempts, so no builder's cache of an earlier
                 // context at the same path (BuildKit keeps one per path) can
@@ -241,6 +242,7 @@ impl Converge {
                     why = Some(w);
                     Ok(Status::NeedsAttention)
                 }
+                Err(Stop::Failed(e)) if self.github.refused() => return Err(crash(name, seq, &e)),
                 Err(Stop::Failed(error)) => Err(error),
                 Err(Stop::Newer(newer)) => {
                     journal = *newer;
@@ -373,6 +375,14 @@ impl Converge {
             }
         }
     }
+}
+
+/// The end of a run whose seq failed once GitHub refused the execution's
+/// token: a crash, the seq not failed; the next pass starts it again, with a
+/// token minted anew.
+fn crash(name: &str, seq: u64, failure: &StagingError) -> anyhow::Error {
+    let message = &failure.message;
+    anyhow::anyhow!("staging {name} seq {seq}: GitHub refused this execution's token: {message}")
 }
 
 /// What the trust check read, all trusted: the stack's closure files, and

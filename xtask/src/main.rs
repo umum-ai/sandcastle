@@ -1,6 +1,9 @@
 //! `scripts/ci.sh` (the `ci` of t3.json and of the GitHub workflow) builds the xtask under a watchdog
 //! with the run budget, then runs `xtask ci`: the project's checks under two time budgets, the same
-//! locally and on GitHub.
+//! locally and on GitHub. The test tasks of `mise.toml` run through the same script and budgets:
+//! `xtask test unit [<filter>]` and `xtask test acceptance <filter>`, cargo's selection of the task
+//! with the filter a substring of a test's name, as `cargo test` takes it. The acceptance suite as a
+//! whole runs only in the gate: `test acceptance` without a filter is refused (decision 19).
 //!
 //! - one test runs at most `TEST_BUDGET_SECONDS` (default 20); a test that reaches it is killed and fails;
 //! - the whole run (compilation included) takes at most `CI_BUDGET_SECONDS` (default 300), counted from
@@ -10,12 +13,13 @@
 //! Every check and every test runs as its own process group, tests in parallel, so each one can be
 //! killed alone, with whatever it started (a `cargo` with its `rustc`s).
 //!
-//! Before any check, every member of the workspace must take the workspace's lints ([`members`]),
-//! and no file the repository tracks (`git ls-files`) may be over 500 lines, but the two exceptions
-//! decision 14 names ([`lengths`]).
+//! Before any check, `xtask ci` requires that every member of the workspace take the workspace's
+//! lints ([`members`]), and that no file the repository tracks (`git ls-files`) be over 500 lines,
+//! but the two exceptions decision 14 names ([`lengths`]).
 //! The run's last line names the commit it ran on and its exit status; the line before it, once
 //! the tests ran, their count.
 
+mod contract;
 mod lengths;
 mod members;
 mod supervise;
@@ -164,13 +168,38 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if std::env::args().nth(1).as_deref() != Some("ci") {
-        eprintln!("usage: xtask ci (run it through scripts/ci.sh)");
-        return ExitCode::from(2);
-    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let selection: Option<(&[&str], Option<&str>)> = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()[..]
+    {
+        ["ci"] => None,
+        ["test", "unit"] => Some((&["--lib", "--bins"], None)),
+        ["test", "unit", filter] => Some((&["--lib", "--bins"], Some(filter))),
+        ["test", "acceptance", filter] if !filter.is_empty() => {
+            Some((&["--test", "it"], Some(filter)))
+        }
+        ["test", "acceptance"] | ["test", "acceptance", _] => {
+            eprintln!(
+                "xtask: test:acceptance needs a filter: the whole acceptance suite runs in the gate, ./scripts/ci.sh"
+            );
+            return ExitCode::from(2);
+        }
+        _ => {
+            eprintln!(
+                "usage: xtask ci | xtask test unit [<filter>] | xtask test acceptance <filter> (run it through scripts/ci.sh)"
+            );
+            return ExitCode::from(2);
+        }
+    };
     let clock = RealClock { since, before };
     let commit = commit();
-    let code = match ci(&clock, test_b, ci_b) {
+    let result = match selection {
+        None => ci(&clock, test_b, ci_b),
+        Some((select, filter)) => suite(&clock, test_b, ci_b, select, filter),
+    };
+    let code = match result {
         Ok(true) => 0,
         Ok(false) => 1,
         Err(e) => {
@@ -203,29 +232,41 @@ fn commit() -> String {
     }
 }
 
+/// What the members query's answer `metadata` refuses: members without the workspace's lints, a
+/// contract suite the tests would run.
+fn refused_members(metadata: &str) -> io::Result<Vec<String>> {
+    let manifests = members::manifests(metadata).map_err(io::Error::other)?;
+    let mut refused = members::without_lints(&manifests).map_err(io::Error::other)?;
+    refused.extend(contract::refused(metadata).map_err(io::Error::other)?);
+    Ok(refused)
+}
+
+/// The run stopped at its deadline: never a pass.
+fn stopped(ci_deadline: Duration) -> bool {
+    println!("ci: stopped at CI_BUDGET_SECONDS={}", ci_deadline.as_secs());
+    false
+}
+
+/// [`stage`] in a function returning the run's result: the captured output, or the run ends
+/// there, stopped at its deadline or failed.
+macro_rules! check {
+    ($cmd:expr, $cap:expr, $deadline:expr, $clock:expr) => {
+        match stage(&mut $cmd, $cap, $deadline, $clock)? {
+            Ok(out) => out,
+            Err(true) => return Ok(stopped($deadline)),
+            Err(false) => {
+                println!("ci: `{:?}` failed", $cmd);
+                return Ok(false);
+            }
+        }
+    };
+}
+
 /// `Ok(true)` when everything passed.
 fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<bool> {
-    let stopped = || {
-        println!("ci: stopped at CI_BUDGET_SECONDS={}", ci_deadline.as_secs());
-        Ok(false)
-    };
-    let stage = |cmd: &mut Command, capture| stage(cmd, capture, ci_deadline, clock);
-    macro_rules! stage {
-        ($cmd:expr, $cap:expr) => {
-            match stage(&mut $cmd, $cap)? {
-                Ok(out) => out,
-                Err(true) => return stopped(),
-                Err(false) => {
-                    println!("ci: `{:?}` failed", $cmd);
-                    return Ok(false);
-                }
-            }
-        };
-    }
-    let metadata = stage!(cargo(&members::QUERY), Capture::Stdout);
-    let manifests = members::manifests(&metadata).map_err(io::Error::other)?;
-    let mut refused = members::without_lints(&manifests).map_err(io::Error::other)?;
-    let tracked = stage!(ls_files(), Capture::Stdout);
+    let metadata = check!(cargo(&members::QUERY), Capture::Stdout, ci_deadline, clock);
+    let mut refused = refused_members(&metadata)?;
+    let tracked = check!(ls_files(), Capture::Stdout, ci_deadline, clock);
     let root = std::env::current_dir()?;
     refused.extend(lengths::over_limit(&tracked, &root).map_err(io::Error::other)?);
     if !refused.is_empty() {
@@ -234,8 +275,13 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
         }
         return Ok(false);
     }
-    stage!(cargo(&["fmt", "--all", "--check"]), Capture::None);
-    stage!(
+    check!(
+        cargo(&["fmt", "--all", "--check"]),
+        Capture::None,
+        ci_deadline,
+        clock
+    );
+    check!(
         cargo(&[
             "clippy",
             "--quiet",
@@ -246,9 +292,23 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
             "-D",
             "warnings"
         ]),
-        Capture::None
+        Capture::None,
+        ci_deadline,
+        clock
     );
-    let json = stage!(
+    suite(clock, test_b, ci_deadline, &[], None)
+}
+
+/// Builds the tests cargo's `select` names (all of them, the doc tests too, when it names none),
+/// and runs those whose name holds `filter`. `Ok(true)` when every one passed.
+fn suite(
+    clock: &RealClock,
+    test_b: Duration,
+    ci_deadline: Duration,
+    select: &[&str],
+    filter: Option<&str>,
+) -> io::Result<bool> {
+    let json = check!(
         cargo(&[
             "test",
             "--workspace",
@@ -256,8 +316,11 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
             "--quiet",
             "--no-run",
             "--message-format=json"
-        ]),
-        Capture::Stdout
+        ])
+        .args(select),
+        Capture::Stdout,
+        ci_deadline,
+        clock
     );
 
     let mut tests = Vec::new();
@@ -276,11 +339,14 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
             .map(PathBuf::from)
             .unwrap_or_default();
         let short = line["target"]["name"].as_str().unwrap_or(exe);
-        let listing = stage!(
+        let listing = check!(
             Command::new(exe)
                 .args(["--list", "--format", "terse"])
+                .args(filter)
                 .current_dir(&dir),
-            Capture::Stdout
+            Capture::Stdout,
+            ci_deadline,
+            clock
         );
         for name in listing.lines().filter_map(|l| l.strip_suffix(": test")) {
             tests.push(Test {
@@ -294,13 +360,15 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
 
     let (mut passed, mut failed, hit_ci) = run_tests(tests, clock, test_b, ci_deadline)?;
     if hit_ci {
-        return stopped();
+        return Ok(stopped(ci_deadline));
     }
-    let mut doc = cargo(&["test", "--workspace", "--locked", "--doc"]);
-    match stage(&mut doc, Capture::Both)? {
-        Ok(_) => passed += 1,
-        Err(true) => return stopped(),
-        Err(false) => failed += 1,
+    if select.is_empty() {
+        let mut doc = cargo(&["test", "--workspace", "--locked", "--doc"]);
+        match stage(&mut doc, Capture::Both, ci_deadline, clock)? {
+            Ok(_) => passed += 1,
+            Err(true) => return Ok(stopped(ci_deadline)),
+            Err(false) => failed += 1,
+        }
     }
     println!(
         "ci: {passed} passed, {failed} failed in {:.1}s",

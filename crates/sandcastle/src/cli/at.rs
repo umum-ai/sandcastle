@@ -1,6 +1,9 @@
 //! The HTTP calls to an instance: its REST routes with the bearer.
 
-use reqwest::{Method, StatusCode, header::CONTENT_TYPE};
+use reqwest::{
+    Method, StatusCode,
+    header::{CONTENT_LENGTH, CONTENT_TYPE},
+};
 use sandcastle_server::SURFACE_HEADER;
 use serde::Deserialize;
 use url::Url;
@@ -155,6 +158,7 @@ impl At {
         if !call.query.is_empty() {
             url.query_pairs_mut().extend_pairs(&call.query);
         }
+        let carries_body = [Method::POST, Method::PUT, Method::PATCH].contains(&call.method);
         let mut request = self.http.request(call.method, url).bearer_auth(token);
         if let Some(key) = call.key {
             request = request.header("idempotency-key", key);
@@ -163,6 +167,9 @@ impl At {
             request = request
                 .header(CONTENT_TYPE, "application/json")
                 .body(body.to_string());
+        } else if carries_body {
+            // a front that requires a length (Google's) answers one with none 411
+            request = request.header(CONTENT_LENGTH, 0);
         }
         let (status, body) = self.send(request).await?;
         if status.is_success() {

@@ -29,6 +29,13 @@ double = ["dep:axum", "dep:sha2"]
 [dev-dependencies]
 sandcastle-gcp = { path = ".", features = ["double"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "macros"] }
+
+# The contract tests against a real project (`mise run contract`): built and
+# linted by the gate, never run by it.
+[[example]]
+name = "contract"
+path = "examples/contract/main.rs"
 
 [lints]
 workspace = true

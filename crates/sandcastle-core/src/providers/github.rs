@@ -92,6 +92,12 @@ pub trait GitHub: Send + Sync {
     fn covers(&self, _repos: &[String]) -> bool {
         true
     }
+    /// Whether GitHub refused this client's token (401 or 403) since it was
+    /// made: an execution's token revoked or forbidden. A client acting as
+    /// the App mints anew instead, and is never refused.
+    fn refused(&self) -> bool {
+        false
+    }
 }
 
 /// Mints GitHub access for an execution that may not act as the App (PRD
@@ -101,6 +107,10 @@ pub trait RepoTokens: Send + Sync {
     /// A token that reads the contents of `repos` (`owner/name`) and nothing
     /// else.
     async fn read_token(&self, repos: &[String]) -> Result<String>;
+    /// The id of the GitHub App's installation on `repo` (`owner/name`),
+    /// as the App asks GitHub. A token reads the repositories of one
+    /// installation only.
+    async fn installation(&self, repo: &str) -> Result<u64>;
 }
 
 /// A comment of an issue, as GitHub lists it.

@@ -305,7 +305,18 @@ commit}`. A config with problems is never made current. Refused, changing
 nothing: an account that is no approver, `not_approver`; the pending config
 while it has problems, `config_problems`, naming each; an id that was
 pending and is no longer (superseded, withdrawn, or approved and since
-replaced), `stale_config`; the id of the config current now,
+replaced), `stale_config`; on `gcp`, the pending config without problems
+whose repositories (`repos`) span more than one installation of the
+GitHub App, `config_problems` naming each installation and its
+repositories: an execution reads them all with one token, minted on one
+installation ([gcp](gcp.md#the-executions-github-token)), so `serve` asks
+GitHub as the App for each repository's installation (`GET
+/repos/{owner}/{repo}/installation`) when `approve-config` runs, and only
+then (a lookup that fails, the App not installed there among them, is
+`github`, nothing approved). The pass and
+`validate` stay offline: neither asks, so `GET /v1/config` may show such a
+config without problems that `approve-config` still refuses; the mint's own
+check (one installation for the token's repositories) stays behind it; the id of the config current now,
 `already_current` (`<id> is already the current config: nothing
 changed`); an id never pending, `unknown_config`. The record keeps
 every id once pending, so every process, a restarted one too, tells a stale

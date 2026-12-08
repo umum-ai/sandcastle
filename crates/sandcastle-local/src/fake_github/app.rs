@@ -19,10 +19,23 @@ use super::{
     tokens::{Scope, Tokens},
 };
 
-/// The one installation's id: the App is installed on every repository the
-/// fake serves. shortcut: GitHub has one installation per account; give
-/// each owner its own once a walk needs two.
-const INSTALLATION_ID: u64 = 1;
+/// The owner whose repositories are the App's second installation (id 2):
+/// the stand's fixture of a config spanning two installations. Every other
+/// owner's are the first's (id 1).
+///
+/// shortcut: GitHub has one installation per account; two are all a walk
+/// needs, give each owner its own once one needs more.
+pub const SECOND_OWNER: &str = "demo-second";
+
+/// The id of the installation holding the repository `full_name`.
+fn installation_of(full_name: &str) -> u64 {
+    let owner = full_name.split_once('/').map_or("", |(owner, _)| owner);
+    if owner.eq_ignore_ascii_case(SECOND_OWNER) {
+        2
+    } else {
+        1
+    }
+}
 
 /// The longest a JWT may live, as GitHub takes it: its `exp` no more than
 /// ten minutes ahead.
@@ -77,24 +90,22 @@ pub(super) async fn repo_installation(
     if let Err(refused) = tokens.verify(&headers) {
         return refused;
     }
-    if !tokens
-        .repos
-        .by_name
-        .contains_key(&format!("{owner}/{repo}"))
-    {
+    let full_name = format!("{owner}/{repo}");
+    if !tokens.repos.by_name.contains_key(&full_name) {
         return not_found("Not Found");
     }
+    let id = installation_of(&full_name);
     let app_id = tokens.app.as_ref().map(|(id, _, _)| id.clone());
     let app_id = app_id.unwrap_or_default();
     let base = base(&headers);
     Json(json!({
-        "id": INSTALLATION_ID,
-        "account": {"login": owner, "id": 100, "type": "Organization"},
+        "id": id,
+        "account": {"login": owner, "id": 99 + id, "type": "Organization"},
         "app_id": app_id.parse::<u64>().map_or(Value::String(app_id), Value::from),
         "app_slug": "sandcastle-stand",
         "target_type": "Organization",
         "repository_selection": "all",
-        "access_tokens_url": format!("{base}/app/installations/{INSTALLATION_ID}/access_tokens"),
+        "access_tokens_url": format!("{base}/app/installations/{id}/access_tokens"),
         "permissions": permissions(),
         "events": ["issue_comment"],
     }))
@@ -104,8 +115,9 @@ pub(super) async fn repo_installation(
 /// `POST /app/installations/{id}/access_tokens` with the App's JWT: 201 and a
 /// new installation token `{token, expires_at, permissions,
 /// repository_selection}`, living the installation's token lifetime; 404 for
-/// another installation. The body, optional, restricts it as GitHub
-/// documents: `repositories` (names without owner) to those, `"selected"`
+/// another installation than 1 or 2. The body, optional, restricts it as GitHub
+/// documents: `repositories` (names without owner, each that installation's
+/// repositories of that name) to those, `"selected"`
 /// and listed in `repositories` of the answer; `permissions` (`{name:
 /// level}`) to those; 422 for a repository the installation does not hold
 /// or a permission past its own, 400 for a body that is not JSON.
@@ -121,9 +133,9 @@ pub(super) async fn installation_token(
     let Some((_, _, lifetime)) = &tokens.app else {
         return not_found("Not Found");
     };
-    if id != INSTALLATION_ID.to_string() {
+    let Some(id) = id.parse().ok().filter(|id| [1, 2].contains(id)) else {
         return not_found("Not Found");
-    }
+    };
     let asked = if body.is_empty() {
         Ok(json!({}))
     } else {
@@ -133,7 +145,7 @@ pub(super) async fn installation_token(
         let message = "Problems parsing JSON";
         return (StatusCode::BAD_REQUEST, Json(json!({"message": message}))).into_response();
     };
-    let scope = match scope(&tokens, &asked) {
+    let scope = match scope(&tokens, id, &asked) {
         Ok(scope) => scope,
         Err(message) => {
             let status = StatusCode::UNPROCESSABLE_ENTITY;
@@ -152,19 +164,17 @@ pub(super) async fn installation_token(
         answer["repository_selection"] = "selected".into();
         answer["repositories"] = listed.collect();
     }
-    let (token, expires_at) = tokens.issue(*lifetime, scope);
+    let (token, expires_at) = tokens.issue(id, *lifetime, scope);
     answer["token"] = token.into();
     answer["expires_at"] = rfc3339(expires_at).into();
     (StatusCode::CREATED, Json(answer)).into_response()
 }
 
-/// The scope a mint's body `asked` restricts its token to (`None`: no
-/// restriction), or the message of GitHub's 422.
-///
-/// shortcut: the one installation holds every owner's repositories, so a
-/// name is each served repository of that name; one per owner once
-/// [`INSTALLATION_ID`] is.
-fn scope(tokens: &Tokens, asked: &Value) -> Result<Option<Scope>, &'static str> {
+/// The scope a mint's body `asked` on the installation `id` restricts its
+/// token to (`None`: no restriction), or the message of GitHub's 422: a
+/// name is each repository of that name the installation holds, never
+/// another installation's.
+fn scope(tokens: &Tokens, id: u64, asked: &Value) -> Result<Option<Scope>, &'static str> {
     let unknown = "There is at least one repository that does not exist or is not accessible to the parent installation.";
     let repositories = match &asked["repositories"] {
         Value::Null => None,
@@ -174,7 +184,7 @@ fn scope(tokens: &Tokens, asked: &Value) -> Result<Option<Scope>, &'static str> 
                 let name = name.as_str().ok_or(unknown)?;
                 let found = tokens.repos.by_name.keys().filter(|full_name| {
                     let own = full_name.split_once('/').map_or("", |(_, n)| n);
-                    own.eq_ignore_ascii_case(name)
+                    own.eq_ignore_ascii_case(name) && installation_of(full_name) == id
                 });
                 let before = held.len();
                 held.extend(found.cloned());

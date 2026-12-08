@@ -4,8 +4,10 @@
 //! images repository, Sandcastle's tags on them
 //! `<images_repository>/build:<attempt>` (`Builder::tag`). A tag is removed by its name (`tags.delete`); a version is deleted only
 //! once no tag is left on it (`versions.delete`, never `force`): Artifact
-//! Registry refuses to delete a tagged version without it, so a version a
-//! tag that is not ours still names stays, and that is done, not an error.
+//! Registry refuses to delete a tagged version without it (it accepts the
+//! request and its operation ends in `FAILED_PRECONDITION`, as the contract
+//! run found), so a version a tag that is not ours still names stays, and
+//! that is done, not an error.
 //! A version already gone is done too; any other failure leaves the removal
 //! outstanding for a later pass.
 
@@ -70,20 +72,9 @@ struct Status {
     message: String,
 }
 
-/// The body of an error answer, as Google's APIs give it.
-#[derive(Deserialize)]
-struct Failure {
-    error: Failed,
-}
-
-#[derive(Deserialize)]
-struct Failed {
-    #[serde(default)]
-    status: String,
-}
-
-/// `FAILED_PRECONDITION` and `NOT_FOUND` of `google.rpc.Code`: a version
-/// kept by a tag, or already gone.
+/// `FAILED_PRECONDITION` and `NOT_FOUND` of `google.rpc.Code`, a delete's
+/// operation's errors: a version kept by a tag ("Cannot delete version …
+/// because it is tagged."), or already gone.
 const DONE_CODES: [i32; 2] = [9, 5];
 
 /// The last segment of a resource name.
@@ -185,13 +176,8 @@ impl Images for ArtifactImages {
         // never `force`: that would take the tags on it with it
         let path = format!("{}/versions/{id}", self.package);
         let (status, text, request) = self.send(Method::DELETE, &path).await?;
-        let kept = || {
-            serde_json::from_str::<Failure>(&text)
-                .is_ok_and(|f| f.error.status == "FAILED_PRECONDITION")
-        };
         match status {
             StatusCode::NOT_FOUND => return Ok(()),
-            StatusCode::BAD_REQUEST if kept() => return Ok(()),
             s if s.is_success() => {}
             s => bail!("{request}: {s}: {}", text.trim()),
         }

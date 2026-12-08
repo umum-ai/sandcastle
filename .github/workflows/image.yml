@@ -1,0 +1,77 @@
+# The sandcastle image (bootstrap/gcp/Dockerfile) for linux/amd64, pushed to
+# ghcr by its commit and by the tag of its inputs (scripts/image-tag.sh),
+# which gcp-up.sh pulls. A stand's start that finds no image of its inputs
+# on ghcr creates the branch stand/<tag> at its commit: that creation builds
+# it here, and the branch is deleted once the image is pushed.
+name: image
+on:
+  push:
+    branches: [main, 'program/**']
+    # the image's inputs (image-tag.sh's) and the script of its tag
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - 'crates/**'
+      - 'xtask/**'
+      - 'skills/**'
+      - 'demo/repos/**'
+      - bootstrap/gcp/Dockerfile
+      - .github/workflows/image.yml
+      - scripts/image-tag.sh
+  # A new stand/<tag> branch usually points at a commit GitHub holds
+  # already, in which a push's paths filter finds no change: its creation
+  # builds it instead.
+  create:
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  # by event too: the creation of a branch that is no stand's must not
+  # cancel the build of its first push
+  group: image-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.event_name != 'create' || startsWith(github.ref, 'refs/heads/stand/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - id: tag
+        run: echo "tag=$(scripts/image-tag.sh)" >>"$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: bootstrap/gcp/Dockerfile
+          platforms: linux/amd64
+          push: true
+          # one manifest, no attestation index: what Cloud Run is given by digest
+          provenance: false
+          sbom: false
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ github.sha }}
+            ghcr.io/${{ github.repository }}:${{ steps.tag.outputs.tag }}
+          # In ghcr, not GitHub's cache: a run reads only its own branch's
+          # and the default branch's cache, and each stand/<tag> is new.
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache,mode=max,image-manifest=true,oci-mediatypes=true
+  # stand/<tag> exists only to bring its commit to GitHub
+  drop-stand-branch:
+    needs: build
+    if: startsWith(github.ref, 'refs/heads/stand/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"
+        env:
+          GH_TOKEN: ${{ github.token }}

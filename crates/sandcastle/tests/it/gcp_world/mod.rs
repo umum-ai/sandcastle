@@ -10,6 +10,7 @@ pub mod tofu;
 pub mod walk;
 
 use std::{
+    collections::BTreeMap,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::{
@@ -82,6 +83,19 @@ services:
 limits: {ttl: 1h, stagings: 2}
 ";
 
+/// The branch of the control repository whose config ([`two_installations`])
+/// a walk makes the default to pend it.
+pub const TWO_INSTALLATIONS: &str = "two-installations";
+
+/// [`CONFIG`] reading `demo-second/hello` too, the repository of the App's
+/// second installation: valid, but spanning two installations.
+pub fn two_installations() -> String {
+    CONFIG.replace(
+        "repos: [demo/infra-gcp, demo/hello]",
+        "repos: [demo/infra-gcp, demo/hello, demo-second/hello]",
+    )
+}
+
 pub struct Stand {
     pub dir: tempfile::TempDir,
     pub google: Arc<Google>,
@@ -90,6 +104,9 @@ pub struct Stand {
     pub fake: Router,
     /// While set, the fake answers 503 to every installation token request.
     pub mint_down: Arc<AtomicBool>,
+    /// While set, the fake answers 403 to every tarball read with a token,
+    /// as GitHub answers a token it forbids (a suspended installation's).
+    pub fetch_forbidden: Arc<AtomicBool>,
     pub clock: Arc<ManualClock>,
     pub tofu: Arc<TofuDouble>,
     /// The instance settings of `serve` and `reconcile`.
@@ -97,6 +114,8 @@ pub struct Stand {
     /// The points the executions stop at (armed by the test).
     pub faults: Faults,
     runs: Mutex<Runs>,
+    /// Each execution's run, by its name: what a cancel stops.
+    tasks: Arc<Mutex<BTreeMap<String, tokio::task::AbortHandle>>>,
     ended: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ended>>,
     tell: mpsc::UnboundedSender<Ended>,
     removed: tokio::sync::Mutex<mpsc::UnboundedReceiver<Removed>>,
@@ -171,10 +190,17 @@ pub fn ship(dir: &Path) {
 
 /// The fake GitHub of the demo repositories and the control repository
 /// holding [`CONFIG`], the App installed: its router, served, and its URL.
-async fn github(dir: &Path, mint_down: Arc<AtomicBool>) -> (Router, String) {
+async fn github(
+    dir: &Path,
+    mint_down: Arc<AtomicBool>,
+    forbidden: Arc<AtomicBool>,
+) -> (Router, String) {
     let control = dir.join("control/demo/control/main");
     std::fs::create_dir_all(&control).unwrap();
     std::fs::write(control.join("sandcastle.yaml"), CONFIG).unwrap();
+    let two = dir.join("control/demo/control").join(TWO_INSTALLATIONS);
+    std::fs::create_dir_all(&two).unwrap();
+    std::fs::write(two.join("sandcastle.yaml"), two_installations()).unwrap();
     let repos = Repos::load(&Path::new(ROOT).join("demo/repos")).unwrap();
     let repos = repos
         .with(Repos::load(&dir.join("control")).unwrap())
@@ -191,9 +217,16 @@ async fn github(dir: &Path, mint_down: Arc<AtomicBool>) -> (Router, String) {
             && request.method() == Method::POST
             && request.uri().path().starts_with("/app/installations/")
             && request.uri().path().ends_with("/access_tokens");
+        let forbid = forbidden.load(Ordering::SeqCst)
+            && request.uri().path().contains("/tarball/")
+            && request.headers().contains_key("authorization");
         async move {
             if down {
                 return (StatusCode::SERVICE_UNAVAILABLE, "unavailable").into_response();
+            }
+            if forbid {
+                let message = r#"{"message": "Resource not accessible by integration"}"#;
+                return (StatusCode::FORBIDDEN, message).into_response();
             }
             next.run(request).await
         }
@@ -236,8 +269,13 @@ impl Stand {
         write_secret(&secrets, GITHUB_APP_KEY, &APP_KEY.0);
         write_secret(&secrets, GITHUB_APP_SECRET, "app secret");
         write_secret(&secrets, GITHUB_WEBHOOK_SECRET, "hook");
-        let mint_down = Arc::new(AtomicBool::new(false));
-        let (fake, url) = github(dir.path(), mint_down.clone()).await;
+        let (mint_down, fetch_forbidden) = (Arc::default(), Arc::default());
+        let (fake, url) = github(
+            dir.path(),
+            Arc::clone(&mint_down),
+            Arc::clone(&fetch_forbidden),
+        )
+        .await;
         let google = Arc::new(Google::default());
         google.accept(TOKEN);
         google.run.job(JOB);
@@ -253,10 +291,12 @@ impl Stand {
             base,
             fake,
             mint_down,
+            fetch_forbidden,
             clock: Arc::new(ManualClock::new(Duration::from_hours(500_000))),
             tofu,
             faults: Faults::new(),
             runs: Mutex::new(Runs::Converge),
+            tasks: Arc::default(),
             ended: tokio::sync::Mutex::new(ended),
             tell,
             removed: tokio::sync::Mutex::new(removed),
@@ -361,6 +401,19 @@ impl Stand {
             .body(Body::empty())
             .unwrap();
         let answer = self.fake.clone().oneshot(request).await.unwrap();
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// `POST path` of the fake GitHub's `/_stand` routes with the form
+    /// `form`, as JSON.
+    pub async fn on_fake(&self, path: &str, form: &str) -> Value {
+        let request = axum::http::Request::post(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form.to_owned()))
+            .unwrap();
+        let answer = self.fake.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK, "{path}");
         let body = answer.into_body().collect().await.unwrap().to_bytes();
         serde_json::from_slice(&body).unwrap()
     }

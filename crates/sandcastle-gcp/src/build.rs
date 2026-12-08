@@ -1,8 +1,8 @@
 //! The `Builder` on Cloud Build (API v1), images only.
 //!
 //! A build's context is staged as a gzipped tar in the source bucket, built by
-//! the builder identity with one `docker build` step (the shape of
-//! `bootstrap/gcp/cloudbuild.yaml`), pushed to `<images_repository>/build`
+//! the builder identity with one `docker build` step for `linux/amd64`,
+//! logging to Cloud Logging only, pushed to `<images_repository>/build`
 //! under the attempt's tag, and found again by that tag (`tags` of the
 //! build). Its log is Cloud Build's own `logUrl`: the core links it, keeps
 //! nothing. The context is removed whatever the build's end. An `assets`

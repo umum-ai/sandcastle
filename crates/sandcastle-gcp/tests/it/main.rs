@@ -2,6 +2,7 @@
 //! here, so the dependencies are linked once, not once per file.
 
 mod build;
+mod contract;
 mod credentials;
 mod executor;
 mod images;

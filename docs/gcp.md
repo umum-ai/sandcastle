@@ -27,8 +27,10 @@ Not built yet, each refusing by name (`sandcastle-gcp`'s `Missing`: "the
 `<provider>` of the gcp adapter is not built yet"): the `Registry`
 (Artifact Registry's assets: an `assets` build is refused naming the
 `Registry`, a reconciler pass's reclamation fails naming it) and `Jobs`
-(migrations). Recovery walked on Google Cloud and the contract tests come
-next ([roadmap](roadmap.md)).
+(migrations). Recovery with no manual action is built and held on the
+doubles ([below](#recovery)); what the adapter assumes of Google's APIs
+is checked by the contract tests against a real project, run on request
+([below](#the-contract-tests)).
 
 ## Processes and executions
 
@@ -122,17 +124,59 @@ config the seq was admitted under, and nothing else
 ([the App](app.md#the-apps-credentials)), and gives it in the execution's
 environment: `SANDCASTLE_GITHUB_TOKEN`, with `SANDCASTLE_GITHUB_REPOS` (the
 repositories, space separated). A failed mint is a failed `start`: the seq
-ends `failed` at `start`. A destroy reads nothing on GitHub and mints
-nothing. An execution that would hand over to a newer seq whose
+ends `failed` at `start`. The token is minted on one installation of
+the App, so the config's repositories must share one: `approve-config`
+on `gcp` asks GitHub as the App for each one's installation and refuses
+`config_problems` a config whose repositories span two
+([trust](trust.md#config-approval)); the mint refuses them still (no
+one installation holds them all), a failed `start`. A destroy reads
+nothing on GitHub and mints nothing, nor does the replay of the pending
+bundle a dead execution of the seq left (it runs from that bundle): its
+launch gives no environment. An execution that would hand over to a newer seq whose
 repositories its token does not cover ends there, its lease released, the
 seq converging: the next pass starts an execution with a token of its own.
+
+GitHub may refuse that token on a read: 401 (revoked, or forgotten) or
+403 (forbidden). The execution then ends as a crash, whatever step the
+read failed: it writes nothing terminal, the seq is not failed, its lease
+stays its own, and it exits with an error (`GitHub refused this
+execution's token: …`). Its start is counted in the journal as any
+crash's: the next pass finds the execution dead (`seq N: holder … is
+dead; launched start 2`) and starts the seq again, its launcher minting a
+new token; a crash of the last of the three starts fails the seq, as any
+crash does. On the stand, the fake GitHub revokes a token by its id
+(`POST /_stand/tokens/{id}/revoke`) or, armed beforehand (`POST
+/_stand/tokens/revoke-next`), the next token minted with a scope, as it
+is issued: an execution's, never the App's own; a walk arms it before
+the command whose execution it means to crash.
+
+## Recovery
+
+A pass recovers a dead execution on `gcp` as on the local adapter (PRD
+§10), with no manual action. An execution is dead once Cloud Run reports
+it ended (its one task succeeded, failed or cancelled) or does not know it
+(a get answers 404: deleted); the pass logs it and launches the seq's next
+start, which converges from the top. Three dead starts of one seq end it
+`failed` at `start`, naming them, and no fourth is launched. The successor
+releases the dead execution's record `<name>/sandcastle.lock`, at the
+generation read, when the journal names that execution as the locker, and
+reads no other staging's record; a record someone else holds ends the seq
+`needs_attention`, naming its `ID` and `Who`. A destroy stopped after it
+began runs again from its bundles and ends `destroyed`; its image is then
+removed by the remover a later pass launches. A build the dead execution
+left on Cloud Build is found by its attempt tag (`builds.list`,
+`tags="<attempt>"`): still `WORKING`, it is waited for; ended `SUCCESS`, its
+image and its `logUrl` are taken, and nothing is submitted again. The
+pending bundle of an apply it left is replayed alone, launched with no token
+(above). The acceptance tests `gcp_recovery` and `gcp_recovery_locks` hold
+each, stopping the execution at a fault-injection point or by cancelling or
+deleting it on the Cloud Run double.
 
 ## Builds, state and remnants
 
 A build's context is staged as a gzipped tar at `contexts/<attempt>.tgz` of
 the source bucket and built by the builder identity with one `docker
-build` step for `linux/amd64` (the shape of `bootstrap/gcp/cloudbuild.yaml`,
-logging to Cloud Logging only), pushed to
+build` step for `linux/amd64`, logging to Cloud Logging only, pushed to
 `<images_repository>/build:<attempt>` and found again by the build's tag
 `<attempt>`; the context is removed whatever the end. The stack gets each
 image as `<images_repository>/build@<digest>`; the bundle and `builds/`
@@ -168,18 +212,50 @@ deletes the tag by its name, and refuses one outside
 `<images_repository>/build:`; a tag already gone is `false`. Deleting a
 tag leaves its version, so the sweep then deletes the version, never with
 `force` (which would take every tag on it): Artifact Registry refuses to
-delete a version a tag still names (400 `FAILED_PRECONDITION`), and a
-version kept so, by a tag that is not Sandcastle's, stays; that is done,
+delete a version a tag still names (its operation ends in
+`FAILED_PRECONDITION`), and a version kept so, by a tag that is not Sandcastle's, stays; that is done,
 not an error. A version already gone is done too. The delete is a
 long-running operation, read every second by the clock until done. Any
-other failure leaves the removal outstanding for a later pass. Not yet
-checked against Google (the contract tests): the 400's status for a
-tagged version, and whether the operation is ever not done at once.
+other failure leaves the removal outstanding for a later pass. Google
+accepts the delete of a version a tag still names and ends its operation
+in `FAILED_PRECONDITION` (the contract tests, [below](#the-contract-tests)),
+which is done too; the operation is not done in its first answer.
+
+### Remnants
 
 The remnants are the Cloud Run services labelled `sandcastle=<name>` and
 `sandcastle-instance=<instance>` (all of the region's, read page by page:
 the API filters nothing); a state holds a service by its `uid`, and one it
-does not hold is outside it, ending the seq `needs_attention`.
+does not hold is outside it, ending the seq `needs_attention`
+(`outside_state`, nothing applied). Each such resource gives two commands
+that stand alone, needing no execution's directory (`GcsTofu::outside`):
+
+```
+sandcastle import --settings /secrets/settings/settings.yaml --name first --bundle 3f0c…e1 '<address>' projects/p/locations/europe-west1/services/sc-first-stray
+gcloud run services delete sc-first-stray --region europe-west1 --project p
+```
+
+`import` names the instance settings' path (the converge job's), the
+staging and the digest of the bundle the seq was applying; the human
+replaces `<address>` with the stack's resource address of the service and
+runs it in a directory of their own, with the instance settings at that
+path (or their own copy's path) and Google credentials that may read the
+Store and the state bucket (`GOOGLE_OAUTH_ACCESS_TOKEN`, which `tofu`'s
+`google` provider and `gcs` backend read too). `sandcastle import`
+(`gcp/import.rs`) reads the staging's journal and its recorded bundle from
+the Store, materialises the bundle (the stack and its modules as applied)
+under `./sandcastle-import/stack`, takes the bundle's binary at its
+version built for the host (the `tofu` on `PATH` reporting that version,
+else kept or downloaded under `./sandcastle-import/iac`, also when that
+`tofu` cannot answer `version`, as a `mise` shim outside its project; the bundle's
+checksum is of the converge job's `amd64`, which an `aarch64` host cannot
+run), writes the `gcs` backend (the state bucket,
+prefix `<name>`) into the root module and runs `init`, then `import
+-input=false -no-color -lock=false` with the bundle's inputs (`-var name`,
+`images` by reference, `assets`, `refs`) and its environment (the config's
+`env`, `TF_VAR_*` included), then the address and the service's full name;
+it prints their output. `delete` deletes the service instead. Either way an
+approver's update or destroy then checks again.
 
 ## The Store's and the buckets' keys
 
@@ -196,9 +272,14 @@ a build runs (the context of an execution that died stays there).
 workspace's `reqwest` (PRD §13), never the SDK crates. Every call carries an
 OAuth access token (`credentials.rs`): `GOOGLE_OAUTH_ACCESS_TOKEN` when it is
 set and not empty (the stand's host: `gcloud auth print-access-token`),
-else the metadata server's token of the identity the process runs as
-(`GCE_METADATA_HOST`, else `metadata.google.internal`), kept until a minute
-before its `expires_in` ends, by the injected clock.
+else the `authorized_user` ADC file `GOOGLE_APPLICATION_CREDENTIALS` names
+when it is set and not empty (the form `gcloud` keeps per account,
+`legacy_credentials/<account>/adc.json`: its refresh token is exchanged at
+Google's token endpoint, `https://oauth2.googleapis.com/token`; a file of
+another type, a service account's key among them, is refused), else the
+metadata server's token of the identity the process runs as
+(`GCE_METADATA_HOST`, else `metadata.google.internal`); a fetched token is
+kept until a minute before its `expires_in` ends, by the injected clock.
 
 The Store (`storage.rs`) is one object per key in the Store's bucket,
 through Cloud Storage's JSON API: a get is a media download whose generation
@@ -220,6 +301,51 @@ nonsequential generations and lists in pages. `sandcastle`'s acceptance
 tests run `serve` and `converge` on them, with a double of `tofu` on the
 `gcs` backend whose native lock is the storage double's object. No test
 talks to Google.
+
+## The contract tests
+
+What the adapter assumes of Google's APIs is checked against a real
+project by the contract tests: the example `contract` of `sandcastle-gcp`
+(`crates/sandcastle-gcp/examples/contract`). The gate builds and lints it
+(`cargo test` builds examples, clippy's `--all-targets` lints them) and
+never runs it, whatever `SANDCASTLE_GCP_TEST_PROJECT` says: it is no test
+target, and the xtask refuses a workspace where it would be one
+(`xtask/src/contract.rs`). One command runs it: `mise run contract --
+[point…]` (`scripts/contract.sh`), every point when none is named, in
+`SANDCASTLE_GCP_TEST_PROJECT` (region `SANDCASTLE_GCP_TEST_REGION`, else
+`europe-west1`), with the `authorized_user` ADC file of
+`GOOGLE_APPLICATION_CREDENTIALS` (by default the one `gcloud` keeps for its
+active account). It runs the gate's own build of the example, and keeps its
+log at `docs/contract/<UTC time>-<commit>.log`, the first line naming the
+commit it ran on; the log is committed with the verdicts below.
+
+Each of the eight points gives a verdict, `true` when Google answers as
+the adapter assumed, `false` when it does not, or breaks with none (the
+suite's fault, or an answer not to be had): a point that gave its verdict
+is not run again; one that broke is repaired and run again alone. All the
+suite makes carries the prefix `sc-contract` (a Cloud Run job, an Artifact
+Registry repository, a bucket); a run begins by removing what an earlier
+broken run left under it and ends by removing all of it, then lists what
+is left, which must be nothing (its cleanup held on the doubles by
+`tests/it/contract.rs`). Its Cloud Build builds push nothing and stay in
+the build history, which keeps every build.
+
+The verdicts, on `fixmate-r0` (the logs `docs/contract/20261207T212312Z-e456ff134897.log`,
+all eight points, and `docs/contract/20261207T213653Z-9691841ea8d3.log`,
+the one point that run gave no true verdict on; both ended with nothing
+left under the prefix). All eight have their verdict: no round runs them
+again.
+
+| Point | Verdict | Run | What Google answered; the repair |
+|---|---|---|---|
+| the `Execution` in the metadata of `jobs.run`'s operation | true | 2026-12-07 | `metadata` of `@type` `…run.v2.Execution`, its `name` `…/jobs/<job>/executions/<job>-<5 chars>` |
+| the overridden `args` in `Execution.template` | true | 2026-12-07 | `template.containers[0].args` the override's; the adapter's lookup of a launch by `--launch <key>` found the execution |
+| `CLOUD_RUN_EXECUTION` being the short name | true | 2026-12-07, second run | the container read `<job>-<5 chars>`, the last segment of the name `jobs.run` answered (its line in Cloud Logging). The first run's `false` was the suite's: it read only Cloud Logging's first page, which may hold no entry while a search goes on; repaired, run again alone |
+| `builds.list`'s filter `tags="…"` | true | 2026-12-07 | the build of that tag, and no build for another tag |
+| `init -lock=false` | true | 2026-12-07 | `tofu init` on the `gcs` backend succeeded |
+| an override file's backend where the stack declares none | true | 2026-12-07 | `apply` wrote the state as the bucket's object `<prefix>/default.tfstate`, no local `terraform.tfstate` |
+| deleting a tagged version answers 400 `FAILED_PRECONDITION` | false | 2026-12-07 | the delete is accepted (200, an operation not done); the operation ends with the error 9 (`FAILED_PRECONDITION`, "Cannot delete version … because it is tagged."), the version and its tags kept. Repaired: the adapter takes that operation's end as done (it already did: its codes 9 and 5), its 400 branch removed, the double answers as Google (`tests/it/images.rs`) |
+| a version delete's operation done at once | false | 2026-12-07 | not done in its first answer, in each of 3 deletes: the adapter reads the operation every second until done, as it did; nothing to repair |
 
 ## The settings
 
@@ -266,7 +392,7 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 |---|---|---|
 | service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
 | deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions) |
-| builder | Cloud Build | push to the images and instance repositories; read the build source bucket; write logs |
+| builder | Cloud Build | push to the images repository; read the build source bucket; write logs |
 | runtime | the stagings' services | nothing yet |
 
 The deployer is deliberately powerful (it runs only approved code): its
@@ -298,13 +424,14 @@ kept) makes an instance in a project, in two steps of its variable `image`:
    identities and their grants, the buckets, the Artifact Registry
    repositories (`<prefix>-images` for the stagings, `<prefix>-instance` for
    Sandcastle's own image), the secrets and the settings. The image is then
-   built on Cloud Build from the repository root
-   (`bootstrap/gcp/cloudbuild.yaml`, `Dockerfile`: the release binary for
-   `linux/amd64` on Cloud Build's default machine, the pinned `tofu`, the
-   secret links),
-   its source staged in the module's build source bucket
-   (`--gcs-source-staging-dir`), never a shared default bucket, as the
-   builder identity.
+   copied by its digest into `<prefix>-instance` from
+   `ghcr.io/umum-ai/sandcastle`, which Cloud Run cannot pull from. GitHub
+   Actions builds it there (`.github/workflows/image.yml`, decision 20)
+   from the repository root (`bootstrap/gcp/Dockerfile`: the release binary
+   for `linux/amd64`, its dependencies a layer of their own, the pinned
+   `tofu`, the secret links, the stand's repositories), tagged by its
+   commit and by its inputs (`scripts/image-tag.sh`), the same image for
+   every stand.
 2. `image` by digest (`…@sha256:…`, the variable refuses another form):
    `serve`'s Cloud Run service (from zero to one instance, CPU only during
    requests: it runs no reconciler of its own on `gcp`; public with the

@@ -11,7 +11,8 @@
 //! only with the token it was given, never as the App; `remove`
 //! ([`remove()`]) is another, the remover a pass launches when a removal is
 //! owed (a pass here only judges: the service identity may not remove
-//! images). Images are on Artifact Registry; the `Registry` and `Jobs` are
+//! images). [`import()`] is a human's: it imports a service outside a
+//! staging's state from the staging's recorded bundle. Images are on Artifact Registry; the `Registry` and `Jobs` are
 //! not built yet and refuse by name ([`Missing`]).
 
 use std::{
@@ -48,10 +49,12 @@ use sandcastle_local::{
 use crate::{local::app_github, serve::Started};
 
 mod converge;
+mod import;
 mod liveness;
 mod remove;
 
 pub use converge::{Execution, converge};
+pub use import::import;
 pub use liveness::awake;
 pub use remove::remove;
 
@@ -77,18 +80,19 @@ pub struct World {
 
 impl World {
     /// Google's APIs with the credentials of the environment
-    /// (`GOOGLE_OAUTH_ACCESS_TOKEN`, else the metadata server), the system's
+    /// (`GOOGLE_OAUTH_ACCESS_TOKEN`, else an ADC file, else the metadata server), the system's
     /// clock and processes; `settings` is the path both `serve` and the
     /// converge job read (the same secret, mounted at the same path).
     ///
     /// # Errors
     ///
-    /// When an HTTP client cannot be made.
+    /// When an HTTP client cannot be made, or the ADC file named cannot be
+    /// read.
     pub fn google(settings: &Path) -> anyhow::Result<Self> {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
         Ok(Self {
             apis: Endpoints::google(),
-            credentials: Arc::new(Credentials::from_env(clock.clone())),
+            credentials: Arc::new(Credentials::from_env(clock.clone())?),
             clock,
             launcher: Arc::new(SystemLauncher),
             prober: Arc::new(HttpProber::new()?),
@@ -206,8 +210,10 @@ pub fn read(path: &Path) -> anyhow::Result<Settings> {
 /// `settings` on the `gcp` adapter in `world`, as a new process whose
 /// record is written.
 ///
-/// Its Ops launch the remover where a pass finds a removal owed; the
-/// caller keeps the process alive ([`Process::keep`]).
+/// Its Ops launch the remover where a pass finds a removal owed, and ask
+/// GitHub as the App for the installations of a config's repositories
+/// before `approve-config` approves it; the caller keeps the process alive
+/// ([`Process::keep`]).
 ///
 /// # Errors
 ///
@@ -236,7 +242,7 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
     );
     let settings = ops.settings.clone();
     Ok(Started {
-        ops: ops.with_hooks(http.clone()).with_remover(executor),
+        ops: (ops.with_hooks(http.clone()).with_remover(executor)).with_installations(http.clone()),
         settings,
         http,
         secrets,

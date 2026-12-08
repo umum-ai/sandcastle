@@ -19,6 +19,7 @@ mod hooks;
 mod kept;
 mod oauth;
 mod pulls;
+mod revoke;
 mod scopes;
 mod stand;
 mod states;

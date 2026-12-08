@@ -138,6 +138,20 @@ pub fn configs(store: &dyn Store) -> Result<Configs, StoreError> {
     Ok(Configs { current, pending })
 }
 
+/// The content of the pending config `id` while it has no problems: what
+/// [`approve`] would make current; `None` for any other id.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
+pub fn approvable(store: &dyn Store, id: &str) -> Result<Option<String>, StoreError> {
+    let (_, record) = record(store)?;
+    let pending = record
+        .pending
+        .filter(|p| p.view.id == id && p.view.problems.is_empty());
+    Ok(pending.and_then(|p| p.content))
+}
+
 /// Every problem `sandcastle validate` reports on the file's bytes as a
 /// config (without its checkouts).
 ///

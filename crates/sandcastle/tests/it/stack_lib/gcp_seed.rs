@@ -1,11 +1,15 @@
-//! What `gcp-up.sh` seeds and keeps, with the shims of `gcp_shims`: the
-//! config of one built service with Google Cloud's example stack, each
-//! key's own when two start at once, and the instance's image kept on the
-//! host across a teardown, so that the next start builds nothing.
+//! What `gcp-up.sh` seeds and where its image comes from, with the shims of
+//! `gcp_shims`: the config of one built service with Google Cloud's example
+//! stack, each key's own when two start at once, and the instance's image
+//! copied from ghcr by its digest, so that a start after a teardown builds
+//! nothing; and the image's tag (`scripts/image-tag.sh`).
 
 use super::ROOT;
 use super::gcp::A;
 use super::gcp_shims::Shims;
+
+/// Where GitHub Actions pushes the image (`GHCR` of `stack-lib/gcp.sh`).
+const GHCR: &str = "ghcr.io/umum-ai/sandcastle";
 use super::gcp_stand::{APIS, gcp_up, output, read};
 
 /// A key whose prefix is not A's.
@@ -16,7 +20,7 @@ fn prefix(shims: &Shims, id: &str) -> String {
 }
 
 #[tokio::test]
-async fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_teardown() {
+async fn gcp_up_seeds_hello_with_the_example_stack_and_copies_its_image_from_ghcr() {
     let shims = Shims::new("ya29.t");
     shims.answer("apis", APIS);
     let (code, _, err) = gcp_up(&shims, A);
@@ -49,26 +53,29 @@ async fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_
         format!(r#"{{"sandcastle-stand" = "{A}"}}"#).as_str()
     );
 
-    // the image kept on the host by its tag, read with the host's token
-    let images = shims.dir.path().join("sandcastle/gcp-images");
+    // the image copied from ghcr by its digest, Artifact Registry written
+    // with the host's token, ghcr read anonymously
     let instance = "sc-e4edd498-instance";
     let held = shims.images(instance);
     assert_eq!(held.len(), 1, "{held:?}");
     let (tag, digest) = held.into_iter().next().unwrap();
     let tag = tag.strip_prefix("sandcastle:").unwrap().to_owned();
     let image = format!("{}/sandcastle@{digest}", output("instance_repository"));
-    assert_eq!(archives(&images), std::slice::from_ref(&tag));
-    let crane = shims.log("crane");
-    assert!(
-        crane.starts_with(&format!("pull --format=oci {image} ")),
-        "{crane}"
+    let copy = format!(
+        "copy {GHCR}@{digest} {}/sandcastle:{tag} ",
+        output("instance_repository")
     );
+    let crane = shims.log("crane");
+    let copies: Vec<_> = crane.lines().filter(|l| l.starts_with("copy ")).collect();
+    assert_eq!(copies.len(), 1, "{crane}");
+    assert!(copies[0].starts_with(&copy), "{crane}");
     let auth = shims.lib(A, "printf oauth2accesstoken:ya29.t | base64 -w0");
     let config = format!(r#"{{"auths":{{"europe-west1-docker.pkg.dev":{{"auth":"{auth}"}}}}}}"#);
     assert!(crane.contains(&config), "{crane}");
+    assert!(!crane.contains("ghcr.io\":"), "{crane}");
 
     // down: the repository goes, with the staging's service, and not another
-    // key's; the image stays on the host
+    // key's; the image stays on ghcr
     let other = shims.dir.path().join("ar/sc-0000000-images");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("sandcastle:x"), "sha256:0").unwrap();
@@ -85,40 +92,17 @@ async fn gcp_up_seeds_hello_with_the_example_stack_and_keeps_its_image_across_a_
     );
     assert!(shims.images(instance).is_empty());
     assert_eq!(shims.images("sc-0000000-images").len(), 1);
-    assert!(images.join(&tag).join("index.json").exists());
 
-    // weeks later, another key's start keeps A's last image, not an image
-    // nobody's last
+    // up again: copied from ghcr with the same digest, not built again
     shims.answer("repositories", "");
     shims.answer("services", "");
-    std::fs::create_dir(images.join("src-0000000000000000")).unwrap();
-    let old = format!(
-        "touch -d '20 days ago' {0}/{tag} {0}/src-0000000000000000",
-        images.display()
-    );
-    shims.lib(A, &old);
-    let (code, _, err) = gcp_up(&shims, C);
-    assert_eq!(code, 0, "{err}");
-    let theirs = archives(&images);
-    assert!(theirs.contains(&tag), "{theirs:?}");
-    assert!(!theirs.contains(&"src-0000000000000000".to_owned()));
-
-    // up again: pushed from the host with its digest, not built
     let (code, _, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
-    // A's once, C's once
-    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 2);
+    assert_eq!(shims.log("git").matches("push ").count(), 1);
     let crane = shims.log("crane");
-    let pushes: Vec<_> = crane.lines().filter(|l| l.starts_with("push ")).collect();
-    assert_eq!(pushes.len(), 1, "{crane}");
-    assert!(
-        pushes[0].starts_with(&format!(
-            "push {} {}/sandcastle:{tag} ",
-            images.join(&tag).display(),
-            output("instance_repository")
-        )),
-        "{crane}"
-    );
+    let copies: Vec<_> = crane.lines().filter(|l| l.starts_with("copy ")).collect();
+    assert_eq!(copies.len(), 2, "{crane}");
+    assert!(copies[1].starts_with(&copy), "{crane}");
     assert_eq!(shims.images(instance)[&format!("sandcastle:{tag}")], digest);
     let tofu = shims.log("tofu");
     assert!(
@@ -143,49 +127,117 @@ async fn validated(shims: &Shims, text: &str) {
     assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
 }
 
-/// The archives kept under `images`, by tag.
-fn archives(images: &std::path::Path) -> Vec<String> {
-    let names = std::fs::read_dir(images)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap());
-    let mut tags: Vec<_> = names.filter(|n| n.starts_with("src-")).collect();
-    tags.sort();
-    tags
+/// The host's token gcloud handed back at the start may expire while
+/// GitHub Actions builds the image: each call of crane after the build
+/// mints a token anew, never the one exported at the start, and so does each
+/// measure of the spend.
+#[test]
+fn the_copy_and_the_spend_after_the_build_mint_a_new_token() {
+    let shims = Shims::new("ya29.start");
+    shims.answer("apis", APIS);
+    std::fs::write(shims.dir.path().join("token-after-build"), "ya29.later").unwrap();
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    let crane = shims.log("crane");
+    let copy = crane.lines().find(|l| l.starts_with("copy ")).unwrap();
+    let auth =
+        |token: &str| shims.lib(A, &format!("printf oauth2accesstoken:{token} | base64 -w0"));
+    assert!(copy.contains(&auth("ya29.later")), "{crane}");
+    // every call after the first look at ghcr, which comes before the build
+    let after: Vec<_> = crane.lines().skip(1).collect();
+    assert!(
+        after.len() == 2 && after.iter().all(|l| l.contains(&auth("ya29.later"))),
+        "{crane}"
+    );
+    // the spend (gcp-down's, after its teardown) mints its own too
+    shims.lib(
+        A,
+        "GOOGLE_OAUTH_ACCESS_TOKEN=ya29.start gcp_spend_run 0 >/dev/null",
+    );
+    let curl = shims.log("curl");
+    let last = curl
+        .lines()
+        .rfind(|l| l.starts_with("https://monitoring."))
+        .unwrap();
+    assert!(last.contains("Bearer ya29.later"), "{curl}");
 }
 
-/// The tag of the staged inputs changes with a file's bytes, its mode
-/// alone and a link's target alone.
+/// The second step's apply may outlast the token minted for it: the plan
+/// after it runs with a token minted anew.
 #[test]
-fn the_image_tag_hashes_modes_and_links() {
-    let shims = Shims::new("ya29.t");
-    let dir = shims.dir.path().join("staged");
-    std::fs::create_dir_all(dir.join("a")).unwrap();
-    std::fs::write(dir.join("a/migrate.sh"), "true\n").unwrap();
-    let tag = || shims.lib(A, &format!("gcp_tag {}", dir.display()));
-    let mut seen = vec![tag()];
-    assert!(
-        seen[0].starts_with("src-") && seen[0].len() == 20,
-        "{seen:?}"
-    );
+fn the_plan_after_the_second_apply_mints_a_new_token() {
+    let shims = Shims::new("ya29.start");
+    shims.answer("apis", APIS);
+    std::fs::write(shims.dir.path().join("token-after-apply"), "ya29.later").unwrap();
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    let log = std::fs::read_to_string(shims.dir.path().join("tofu-token.log")).unwrap();
+    let plan = log.lines().find(|l| l.starts_with("plan ")).unwrap();
+    assert_eq!(plan, "plan ya29.later", "{log}");
+}
+
+/// The tag of HEAD's inputs: the same on a commit that changes no input,
+/// another when a file's bytes, its mode alone or a link's target alone
+/// change; refused while an input has uncommitted changes.
+#[test]
+fn the_image_tag_is_the_inputs_and_refuses_uncommitted_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    std::fs::create_dir_all(d.join("scripts")).unwrap();
+    std::fs::create_dir_all(d.join("crates/a")).unwrap();
+    std::fs::copy(
+        format!("{ROOT}/scripts/image-tag.sh"),
+        d.join("scripts/image-tag.sh"),
+    )
+    .unwrap();
+    std::fs::write(d.join("crates/a/migrate.sh"), "true\n").unwrap();
+    let sh = |script: &str| {
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(script)
+            .current_dir(d)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        let text = |b: Vec<u8>| String::from_utf8(b).unwrap().trim().to_owned();
+        (out.status.success(), text(out.stdout), text(out.stderr))
+    };
+    let commit = |step: &str| {
+        let script = format!(
+            "{step} && git add -A && git -c user.name=t -c user.email=t@t commit -qm x && scripts/image-tag.sh"
+        );
+        let (ok, tag, err) = sh(&script);
+        assert!(ok, "{step}: {err}");
+        tag
+    };
+    let first = commit("git init -q");
+    assert!(first.starts_with("src-") && first.len() == 20, "{first}");
+    assert_eq!(commit("echo other >README.md"), first);
+    let mut seen = vec![first];
     for step in [
-        "chmod +x a/migrate.sh",
-        "ln -s migrate.sh a/link",
-        "ln -sfn other a/link",
-        "echo false >a/migrate.sh",
+        "chmod +x crates/a/migrate.sh",
+        "ln -s migrate.sh crates/a/link",
+        "ln -sfn other crates/a/link",
+        "echo false >crates/a/migrate.sh",
     ] {
-        shims.lib(A, &format!("cd {} && {step}", dir.display()));
-        let now = tag();
+        let now = commit(step);
         assert!(!seen.contains(&now), "{step}: {now}");
         seen.push(now);
     }
-    assert_eq!(tag(), seen[seen.len() - 1]);
+    let (ok, _, err) = sh("echo true >crates/a/migrate.sh && scripts/image-tag.sh");
+    assert!(!ok);
+    assert_eq!(
+        err,
+        "image-tag: the image's inputs have uncommitted changes, commit them first: crates/a/migrate.sh"
+    );
 }
 
 #[test]
-fn two_keys_starting_at_once_each_build_and_approve_their_own_config() {
+fn two_keys_starting_at_once_each_seed_and_approve_their_own_config() {
     let shims = Shims::new("ya29.t");
     shims.answer("apis", APIS);
-    // C's whole start runs while A's source waits for its upload
+    // C's whole start runs while A's config waits for its upload
     shims.meanwhile(C);
     let (code, _, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
@@ -210,11 +262,12 @@ fn two_keys_starting_at_once_each_build_and_approve_their_own_config() {
             "{config}"
         );
     }
+    // one image for both: the same inputs, built once
+    assert_eq!(shims.log("git").matches("push ").count(), 1);
     let gcloud = shims.log("gcloud");
-    assert_eq!(gcloud.matches("builds submit").count(), 2);
     for p in [&a, &c] {
         assert!(
-            gcloud.contains(&format!("--gcs-source-staging-dir=gs://{p}-source-")),
+            gcloud.contains(&format!("secrets versions add {p}-control ")),
             "{gcloud}"
         );
     }

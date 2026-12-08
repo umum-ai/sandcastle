@@ -1,7 +1,9 @@
 //! Cloud Storage's JSON API on objects, and the test side's reads and
-//! writes of them.
+//! writes of them; for the contract suite's cleanup, `buckets.list` (by
+//! `project` and `prefix`, one page) and `buckets.delete` (409 while the
+//! bucket holds an object).
 
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -9,7 +11,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{self, get, post},
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -36,6 +38,28 @@ impl Inner {
 }
 
 impl Google {
+    /// Makes the empty bucket `name`.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn bucket(&self, name: &str) {
+        self.state.lock().unwrap().buckets.insert(name.into());
+    }
+
+    /// The buckets: those made and those holding an object.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn buckets(&self) -> BTreeSet<String> {
+        let state = self.state.lock().unwrap();
+        let mut all = state.buckets.clone();
+        all.extend(state.objects.keys().map(|(b, _)| b.clone()));
+        drop(state);
+        all
+    }
+
     /// The object `name` of `bucket`: its generation and bytes.
     ///
     /// # Panics
@@ -85,6 +109,8 @@ impl Google {
 
 pub(super) fn routes() -> Router<Arc<Google>> {
     Router::new()
+        .route("/storage/v1/b", get(buckets))
+        .route("/storage/v1/b/{bucket}", routing::delete(drop_bucket))
         .route("/storage/v1/b/{bucket}/o", get(list))
         .route(
             "/storage/v1/b/{bucket}/o/{object}",
@@ -206,4 +232,53 @@ async fn list(
         body["nextPageToken"] = json!(next);
     }
     Json(body).into_response()
+}
+
+/// `buckets.list`: the buckets whose name begins with `prefix`, in one page
+/// (the double has one project).
+async fn buckets(
+    State(google): Shared,
+    Query(q): Query<Conditions>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let prefix = q.prefix.unwrap_or_default();
+    let items: Vec<_> = (google.buckets().into_iter())
+        .filter(|b| b.starts_with(&prefix))
+        .map(|b| json!({ "name": b }))
+        .collect();
+    let mut body = json!({"kind": "storage#buckets"});
+    if !items.is_empty() {
+        body["items"] = json!(items);
+    }
+    Json(body).into_response()
+}
+
+/// `buckets.delete`: only an empty bucket.
+async fn drop_bucket(
+    State(google): Shared,
+    Path(bucket): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    if !google.buckets().contains(&bucket) {
+        return error(
+            StatusCode::NOT_FOUND,
+            "The specified bucket does not exist.",
+        );
+    }
+    let mut state = google.state.lock().unwrap();
+    if state.objects.keys().any(|(b, _)| *b == bucket) {
+        return error(
+            StatusCode::CONFLICT,
+            "The bucket you tried to delete is not empty.",
+        );
+    }
+    state.buckets.remove(&bucket);
+    drop(state);
+    StatusCode::NO_CONTENT.into_response()
 }

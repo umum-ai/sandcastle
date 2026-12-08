@@ -362,6 +362,7 @@ async fn a_service_module_and_a_remote_module_call_remote_modules_too() {
         dir: bare.materialise(dir.path()).unwrap(),
         inputs: bare.inputs.clone(),
         env: bare.env.clone(),
+        bundle: bare.digest(),
     };
     let iac = IacAs { iac: h.iac.clone() };
     let error = iac.apply(&request).await.unwrap_err();

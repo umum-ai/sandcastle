@@ -331,6 +331,8 @@ pub struct ApplyRequest {
     pub inputs: StackInputs,
     /// The config's `env` (PRD §12) at apply; the bundle's at destroy.
     pub env: BTreeMap<String, String>,
+    /// The digest of the bundle it runs, which an import command names.
+    pub bundle: String,
 }
 
 /// The stack's `sandcastle` output (PRD §9.1).

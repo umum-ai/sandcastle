@@ -17,6 +17,12 @@
 //!   the service's in the double, which the apply makes, labelled with the
 //!   staging and the instance) and the `sandcastle` output; after a destroy,
 //!   no resource (the services dropped).
+//! - `import <address> <id>` gets the state manager and locks as `apply`
+//!   does; the `id` is a service's full name in the services double, put in
+//!   the state at `address` (`[module.<m>.]<type>.<name>`) with its `uid`;
+//!   an address already in the state, or an unknown service, fails.
+//! - `apply` and `destroy` yield once before they change anything: an
+//!   execution stopped then (`mid-apply`, `mid-destroy`) changed nothing.
 //! - `output -json` prints the state's outputs; `state list` the state's
 //!   addresses, or exits 1 with `No state file was found!` without one;
 //!   `version -json` reports 1.13.11.
@@ -54,8 +60,8 @@ pub struct TofuDouble {
     /// Each `-chdir` initialised: its bucket and prefix.
     backends: Mutex<BTreeMap<PathBuf, (String, String)>>,
     pub applies: Mutex<Vec<Applied>>,
-    /// Every command's arguments, in order.
-    pub commands: Mutex<Vec<Vec<String>>>,
+    /// Every command, in order.
+    pub commands: Mutex<Vec<Cmd>>,
 }
 
 fn exit(code: i32, stdout: &str, stderr: &str) -> Output {
@@ -227,6 +233,66 @@ impl TofuDouble {
     }
 }
 
+impl TofuDouble {
+    /// `import <address> <id>`: the service `id` put in the state at
+    /// `address`, under the backend's lock unless `-lock=false`.
+    fn import(&self, args: &[String], bucket: &str, prefix: &str) -> Output {
+        if let Err(refused) = self.state_mgr(bucket, prefix) {
+            return refused;
+        }
+        let native = !args.iter().any(|a| a == "-lock=false");
+        if native && let Err(refused) = self.native_lock(bucket, prefix, "OperationTypeImport") {
+            return refused;
+        }
+        let imported = self.imported(args, bucket, prefix);
+        if native {
+            self.google
+                .remove(bucket, &format!("{prefix}/default.tflock"));
+        }
+        imported.map_or_else(
+            |e| exit(1, "", &e),
+            |()| exit(0, "Import successful!\n", ""),
+        )
+    }
+
+    fn imported(&self, args: &[String], bucket: &str, prefix: &str) -> Result<(), String> {
+        let [.., address, id] = args else {
+            return Err("Error: import needs an address and an id\n".into());
+        };
+        let mut state = self.state(bucket, prefix).unwrap();
+        if addresses(&state).lines().any(|a| a == address) {
+            return Err(format!(
+                "Error: Resource already managed by OpenTofu: {address}\n"
+            ));
+        }
+        let services = self.google.services.services();
+        let uid = services
+            .get(id)
+            .ok_or_else(|| format!("Error: Cannot import non-existent remote object {id}\n"))?;
+        let mut parts: Vec<&str> = address.rsplitn(3, '.').collect();
+        parts.reverse();
+        let (module, kind, name) = match parts.as_slice() {
+            [module, kind, name] => (Some(*module), *kind, *name),
+            [kind, name] => (None, *kind, *name),
+            _ => return Err(format!("Error: Invalid address {address}\n")),
+        };
+        let mut resource = json!({
+            "mode": "managed", "type": kind, "name": name,
+            "provider": "provider[\"registry.opentofu.org/hashicorp/google\"]",
+            "instances": [{"schema_version": 0, "attributes": {"uid": uid, "id": id}}],
+        });
+        if let Some(module) = module {
+            resource["module"] = json!(module);
+        }
+        state["resources"].as_array_mut().unwrap().push(resource);
+        let key = format!("{prefix}/default.tfstate");
+        self.google
+            .put(bucket, &key, state.to_string().as_bytes(), None)
+            .unwrap();
+        Ok(())
+    }
+}
+
 /// The full names of the services a state holds.
 fn services(state: Option<&Value>) -> Vec<String> {
     let resources = state.and_then(|s| s["resources"].as_array().cloned());
@@ -260,7 +326,7 @@ fn addresses(state: &Value) -> String {
 impl Launcher for TofuDouble {
     async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
         let args = cmd.args.clone();
-        self.commands.lock().unwrap().push(args.clone());
+        self.commands.lock().unwrap().push(cmd.clone());
         if args.first().map(String::as_str) == Some("version") {
             let version = json!({"terraform_version": VERSION, "platform": "linux_amd64"});
             return Ok(exit(0, &version.to_string(), ""));
@@ -289,7 +355,11 @@ impl Launcher for TofuDouble {
             ));
         };
         Ok(match (verb, args.get(2).map(String::as_str)) {
-            ("apply" | "destroy", _) => self.change(verb, &args, &bucket, &prefix),
+            ("apply" | "destroy", _) => {
+                tokio::task::yield_now().await;
+                self.change(verb, &args, &bucket, &prefix)
+            }
+            ("import", _) => self.import(&args, &bucket, &prefix),
             ("output", _) => {
                 let state = self.state(&bucket, &prefix).unwrap_or_else(|| json!({}));
                 let mut outputs = state["outputs"].clone();

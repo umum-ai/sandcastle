@@ -2,7 +2,8 @@
 //! across a restart. Everything a request or a delivery changes (the
 //! comments and their deliveries, the states of issues and PRs, the pushes,
 //! the moved default branches, the user and installation tokens with their
-//! requests, the switches, the App's delivery log) is one record, [`KEY`],
+//! requests and revocations, the armed revocation, the switches, the
+//! App's delivery log) is one record, [`KEY`],
 //! of a [`Store`]: a directory's ([`crate::store::FsStore`]) on the local stand, a
 //! bucket's on the Google Cloud stand.
 //!
