@@ -33,6 +33,10 @@ fn links_inside_the_directory_unpack() {
         ("copy.html", "index.html", false),
         // the symbolic link again, in the same directory
         ("css/again.css", "css/site.css", false),
+        // a hard link to `css/up` is `..` from `css` again: the root
+        ("css/up", "..", true),
+        ("css/up2", "css/up", false),
+        ("css/via.css", "up2/style.css", true),
     ];
     let files = [("index.html", "<p>hi</p>"), ("style.css", "p{}")];
     unpack(&layer(&files, &links), dest.path()).unwrap();
@@ -40,6 +44,7 @@ fn links_inside_the_directory_unpack() {
     assert_eq!(read("css/site.css"), "p{}");
     assert_eq!(read("copy.html"), "<p>hi</p>");
     assert_eq!(read("css/again.css"), "p{}");
+    assert_eq!(read("css/via.css"), "p{}");
 }
 
 #[test]
@@ -56,6 +61,10 @@ fn a_link_leading_outside_writes_nothing() {
         // link again, read from the hard link's: `../f` from the root
         ("leak", "d/up/d/sib", false),
         ("leak", "d/sib", false),
+        // on the way of another link, `d/h` is `d/up` again: the root, so
+        // `d/h/..` is outside
+        ("c", "d/h/..", true),
+        ("c", "d/h/../x", false),
     ] {
         let root = tempfile::tempdir().unwrap();
         let dest = root.path().join("assets");
@@ -63,6 +72,7 @@ fn a_link_leading_outside_writes_nothing() {
         let links = [
             ("d/up", "..", true),
             ("d/sib", "../d/f", true),
+            ("d/h", "d/up", false),
             (path, target, symlink),
         ];
         let e = unpack(&layer(&[("d/f", "x")], &links), &dest).unwrap_err();

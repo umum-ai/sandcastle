@@ -151,9 +151,9 @@ pub fn layer_of(manifest: &[u8]) -> anyhow::Result<String> {
 /// Every link it holds is resolved first, through the links before it, and an archive
 /// with one that leads outside `dest` (an absolute target, or one climbing
 /// out through `..`) writes nothing. A hard link to a symbolic link is
-/// checked as that symbolic link read from the hard link's directory too, as
-/// Linux's `link` makes it there (GNU tar writes one for a symbolic link
-/// with two names).
+/// that symbolic link read from the hard link's directory, as Linux's `link`
+/// makes it there (GNU tar writes one for a symbolic link with two names):
+/// so it is checked, and followed on the way of every other link.
 ///
 /// # Errors
 ///
@@ -179,9 +179,15 @@ pub fn unpack(layer: &[u8], dest: &Path) -> anyhow::Result<()> {
         let from = if *symlink { dir.clone() } else { Vec::new() };
         // a hard link to a symbolic link is that symbolic link again (Linux's
         // `link` follows no last link), read from the hard link's directory
-        let again = (!symlink).then(|| linked(&links, target, 0)).flatten();
+        let again = if *symlink {
+            Ok(None)
+        } else {
+            linked(&links, target, 0)
+        };
         let escapes = |t: &Path| resolve(&links, dir.clone(), t, 0).is_none();
-        if resolve(&links, from, target, 0).is_none() || again.is_some_and(escapes) {
+        if resolve(&links, from, target, 0).is_none()
+            || again.map_or(true, |s| s.is_some_and(escapes))
+        {
             bail!(
                 "it holds {}, a link to {} outside its directory",
                 path.join("/"),
@@ -208,34 +214,40 @@ fn normal(path: &Path) -> Option<Vec<String>> {
 }
 
 /// The target of the symbolic link that a hard link to `target` is again
-/// (through hard links to hard links); `None` when it links no symbolic link.
+/// (through hard links to hard links): `None` when it links no symbolic
+/// link.
 fn linked<'a>(
     links: &'a BTreeMap<Vec<String>, (bool, std::path::PathBuf)>,
     target: &Path,
     depth: usize,
-) -> Option<&'a Path> {
+) -> Result<Option<&'a Path>, Outside> {
     let mut parts: Vec<_> = target.components().collect();
     let Some(Component::Normal(last)) = parts.pop() else {
-        return None;
+        return Err(Outside);
     };
     // the directories on its way are followed, its last component is not
     let mut at = resolve(
         links,
         Vec::new(),
         &parts.iter().collect::<std::path::PathBuf>(),
-        0,
-    )?;
+        depth,
+    )
+    .ok_or(Outside)?;
     at.push(last.to_string_lossy().into_owned());
-    match links.get(&at)? {
-        (true, next) => Some(next),
-        (false, next) if depth < MAX_LINKS => linked(links, next, depth + 1),
-        (false, _) => None,
+    match links.get(&at) {
+        None => Ok(None),
+        Some((true, next)) => Ok(Some(next)),
+        Some((false, next)) => linked(links, next, depth + 1),
     }
 }
 
+/// A way that leaves the root or passes more than [`MAX_LINKS`] links.
+struct Outside;
+
 /// Where `target`, read from the directory `at`, leads, every symbolic link
-/// on its way followed; `None` when it leaves the root, is absolute or goes
-/// through more than [`MAX_LINKS`] links.
+/// on its way followed (a hard link to one too, read from its own
+/// directory); `None` when it leaves the root, is absolute or goes through
+/// more than [`MAX_LINKS`] links.
 fn resolve(
     links: &BTreeMap<Vec<String>, (bool, std::path::PathBuf)>,
     mut at: Vec<String>,
@@ -249,7 +261,12 @@ fn resolve(
         match c {
             Component::Normal(n) => {
                 at.push(n.to_string_lossy().into_owned());
-                if let Some((true, next)) = links.get(&at) {
+                let next = match links.get(&at) {
+                    Some((true, next)) => Some(next.as_path()),
+                    Some((false, target)) => linked(links, target, depth + 1).ok()?,
+                    None => None,
+                };
+                if let Some(next) = next {
                     at.pop();
                     at = resolve(links, at, next, depth + 1)?;
                 }

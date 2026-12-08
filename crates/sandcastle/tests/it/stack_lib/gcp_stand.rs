@@ -405,7 +405,12 @@ fn image_resolved_before_bootstrap() {
     shims.gh_blind();
     let (code, _, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
-    assert!(err.contains(&format!("stand/{tag} of origin is there, its build not found")), "{err}");
+    assert!(
+        err.contains(&format!(
+            "stand/{tag} of origin is there, its build not found"
+        )),
+        "{err}"
+    );
     assert!(!shims.log("git").contains("push "), "{}", shims.log("git"));
 
     // an image ghcr holds: copied by its digest, asked of nobody

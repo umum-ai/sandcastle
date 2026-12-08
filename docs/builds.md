@@ -82,9 +82,9 @@ from GitHub. The files are the service's, built from its untrusted code (PRD
 refuses, before it writes anything, an archive holding a symbolic or hard link
 that resolves outside the directory (an absolute target, or one climbing out
 through `..`, through the archive's other links); a hard link to a symbolic
-link is also checked as that symbolic link read from the hard link's
-directory, as Linux's `link` keeps it (GNU tar writes one for a symbolic link
-with two names). A failed push fails the step `build`; a failed pull or a
+link is that symbolic link read from the hard link's directory, as Linux's
+`link` keeps it (GNU tar writes one for a symbolic link with two names), both
+where it is checked and on the way of every other link. A failed push fails the step `build`; a failed pull or a
 refused archive fails the step `iac`, so no IaC command runs (a destroy's
 fails its step `destroy` before that bundle's destroy runs), naming the
 artifact's full reference with its digest.
