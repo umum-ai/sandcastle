@@ -173,12 +173,12 @@ grep "issue_comment edited of comment $r1: 204" "$glog"   # the delivery of the 
 writes true                                       # {"refused":true}
 "$acli" approve "$(id hello-1)" && "$cli" wait hello-1   # status: ready
 field 1 "$c1" status                              # awaiting_approval
-seen=$(grep -c "the reply to comment $c1: PATCH .*/issues/comments/$r1: 503" "$log")
-until [ "$(grep -c "the reply to comment $c1: PATCH .*/issues/comments/$r1: 503" "$log")" -gt "$seen" ]; do sleep 2; done
-#   serve's log: the reply to comment <c1>: PATCH <github>/repos/demo/hello/issues/comments/<r1>: 503 Service Unavailable,
-#   the pass's edit of that reply to ready, refused; the reply still shows awaiting_approval
+"$SANDCASTLE_RECONCILE" | grep "comment $c1"     # a pass by hand: reply to comment <c1>: PATCH <github>/repos/demo/hello/issues/comments/<r1>: 503 Service Unavailable,
+#   the pass's edit of that reply to ready, refused (or nothing, when serve's pass holds the reply);
+field 1 "$c1" status                              # awaiting_approval still
 writes false                                      # {"refused":false}
-until_shows 1 "$c1" ready
+"$SANDCASTLE_RECONCILE" >/dev/null                # a pass by hand edits it (or serve's did)
+field 1 "$c1" status                              # ready
 rid 1 "$c1"                                       # $r1: the same comment, edited
 
 # 4. its end: the basis, the composition and the URLs, which answer

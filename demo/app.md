@@ -152,7 +152,7 @@ until_replied 2 "$c2"; tries "$c2"                # …, then {guid: G, status: 
 rid 2 "$c2" >/dev/null && body 2 "$c2" | grep -E '^(name|seq|status):'   # one reply: name: red / seq: 1 / status: converging
 body 2 "$c2" | pinned                             # hello: / requested: feature / sha: <feature's>
 gone red
-# 3. API reads refused: 502 github_unavailable; restored, a later pass redelivers the same guid
+# 3. API reads refused: 502 github_unavailable; restored, a pass by hand redelivers the same guid
 reads true                                        # {"refused":true}
 c3=$(post 2 'sandcastle create una hello=feature'); until_tried "$c3"
 tries "$c3"     # [{guid: G, status: "Invalid HTTP Response: 502", status_code: 502, redelivery: false}]; each pass adds a failed redelivery of G
@@ -161,6 +161,7 @@ sig=$(openssl dgst -sha256 -hmac "$(cat "$SANDCASTLE_DATA_DIR/data/github-webhoo
 curl -sS -w ' %{http_code}\n' -H 'X-GitHub-Event: issue_comment' -H 'Content-Type: application/json' \
   -H "X-Hub-Signature-256: sha256=$sig" --data-binary @"$d" "$SANDCASTLE_WEBHOOK_URL"   # {"code":"github_unavailable",…} 502: nothing recorded
 reads false                                       # {"refused":false}
+"$SANDCASTLE_RECONCILE" | grep -i redeliver       # the pass asks GitHub to redeliver G
 until_replied 2 "$c3"; tries "$c3" | jq -c '.[-1]'   # {guid: G, status: "OK", status_code: 202, redelivery: true}
 rid 2 "$c3" >/dev/null && body 2 "$c3" | grep -E '^(name|seq|status):'   # one reply: name: una / seq: 1 / status: converging
 body 2 "$c3" | pinned                             # requested: feature
@@ -239,7 +240,7 @@ writes true
 ids=$(for b in 'sandcastle list' 'sandcastle status' 'sandcastle create both' 'sandcastle list'; do post 1 "$b"; done)
 for i in $ids; do until_taken "$i"; done          # all four owed
 writes false
-end=$((SECONDS + 90)); while [ $SECONDS -lt $end ]; do "$SANDCASTLE_RECONCILE" >/dev/null; done   # reconcile's passes beside serve's
+for _ in 1 2 3 4 5; do "$SANDCASTLE_RECONCILE" >/dev/null; done   # five passes by hand, beside whatever serve does
 for i in $ids; do rid 1 "$i"; done                # one reply id each: no "2 replies"
 gone both
 ```

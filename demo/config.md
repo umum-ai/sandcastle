@@ -132,7 +132,7 @@ back), the same way. The tampered source is the fake GitHub's
 `v<version>/tofu_<file>` and Terraform's `<version>/terraform_<file>`): its
 archives do not match the checksums it serves. The silent one
 (`<github>/silent-releases`) never answers: a fetch fails after its bound,
-120 s.
+120 s, which the acceptance tests hold on the clock and no walk waits for.
 
 The walks that hold OpenTofu as it was before Terraform (milestone 27's
 criteria 14–19), each named by its heading and steps:
@@ -141,7 +141,7 @@ criteria 14–19), each named by its heading and steps:
 |---|---|
 | 14, the shipped `tofu` | [OpenTofu on the stand](#opentofu-on-the-stand), step 1 |
 | 15, a downloaded OpenTofu version | [OpenTofu on the stand](#opentofu-on-the-stand), steps 2–6 |
-| 16, the tampered, missing and silent sources | [OpenTofu on the stand](#opentofu-on-the-stand), steps 7–9 |
+| 16, the tampered, missing and silent sources | [OpenTofu on the stand](#opentofu-on-the-stand), steps 7–8 (the silent one: its acceptance test, step 9) |
 | 17, trust and approval | [Each case on MCP, REST and the CLI](stacks.md#each-case-on-mcp-rest-and-the-cli), [the service's module](stacks.md#the-services-module-on-the-cli), [remote modules](stacks.md#remote-modules-demomodules), [REST on the stand](rest-cli.md#rest-on-the-stand) |
 | 18, the config | [The config on the stand](#the-config-on-the-stand) |
 | 19, expiry | [The bundle in the Store](stacks.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from): the destroy from the bundle (the expiry's is the same; its timer is held by the acceptance tests) |
@@ -211,12 +211,9 @@ ls "$SANDCASTLE_DATA_DIR/data/iac/tofu"    # 1.12.13 alone
 approve tofu-missing
 "$cli" create none && "$cli" wait none     # failed: step iac: tofu 0.0.1: downloading https://github.com/opentofu/opentofu/releases/download/v0.0.1/tofu_0.0.1_SHA256SUMS failed: … 404 Not Found
 "$cli" destroy none && "$cli" wait none    # destroyed
-# 9. a source that does not answer: fails at iac after 120 s
-"$SANDCASTLE_IAC_SOURCE" silent
-approve tofu-tampered                      # a version not kept, as in 7
-"$cli" create mute && "$cli" wait mute     # failed after about 120 s: step iac: tofu 1.11.14: <github>/silent-releases/v1.11.14/tofu_1.11.14_SHA256SUMS did not answer within 120s
-"$cli" destroy mute && "$cli" wait mute
-"$SANDCASTLE_IAC_SOURCE" official
+# 9. a source that does not answer fails at iac after its bound, 120 s: no walk waits
+#    for it (decision 21); a_fetch_with_no_answer_fails_at_its_bound_and_the_next_execution_proceeds
+#    holds it on the clock
 # 10, 11. kubectl and latest: problems of the pending config, never approved
 for c in kubectl latest; do
   "$SANDCASTLE_CONFIG_CHANGE" "$c" && "$SANDCASTLE_RECONCILE"
@@ -314,13 +311,9 @@ approve terraform-missing
 "$cli" create tfnone && "$cli" wait tfnone # failed: step iac: terraform 0.0.1: downloading https://releases.hashicorp.com/terraform/0.0.1/terraform_0.0.1_SHA256SUMS failed: … 404 Not Found
 "$cli" logs tfnone | grep -c 'step: apply' # 0
 "$cli" destroy tfnone && "$cli" wait tfnone
-# 8. a source that does not answer: fails at iac after 120 s
-"$SANDCASTLE_IAC_SOURCE" silent
-approve terraform-tampered                 # 1.17.2, not kept, as in 6
-"$cli" create tfmute && "$cli" wait tfmute # failed after about 120 s: step iac: terraform 1.17.2: <github>/silent-releases/1.17.2/terraform_1.17.2_SHA256SUMS did not answer within 120s
-"$cli" logs tfmute | grep -c 'step: apply' # 0
-"$cli" destroy tfmute && "$cli" wait tfmute
-"$SANDCASTLE_IAC_SOURCE" official
+# 8. a source that does not answer fails at iac after its bound, 120 s: no walk waits
+#    for it (decision 21); a_tampered_missing_or_silent_terraform_source_fails_at_iac_and_runs_nothing
+#    holds it on the clock
 # 13. two Terraform stagings created at once: both ready, each with its own provider cache
 approve terraform
 "$cli" create tfp & "$cli" create tfq & wait
