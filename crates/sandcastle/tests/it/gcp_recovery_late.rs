@@ -3,15 +3,19 @@
 //! start the pass counted dead is fenced by its launch key, the lease
 //! naming its successor's.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use sandcastle_core::{faults::Faults, staging::Status};
+use sandcastle_core::{
+    faults::Faults,
+    ops::{LEASE_LIVENESS, LEASE_RENEW},
+    staging::Status,
+};
 use sandcastle_gcp::double::run::{End, Ran};
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
     APPROVER, CONFIG, Runs, STATE, Serve, Stand, exchange, rest,
-    walk::{create, last_execution, restarted},
+    walk::{create, last_execution, pass, restarted},
 };
 
 const NAME: &str = "first";
@@ -44,6 +48,13 @@ fn touched(stand: &Stand) -> Touched {
 fn services_of(stand: &Stand) -> Vec<String> {
     let all = stand.google.services.services().into_keys();
     all.filter(|s| s.contains(NAME)).collect()
+}
+
+/// How many executions of `converge` Cloud Run has (a pass also launches
+/// the remover).
+fn converges(stand: &Stand) -> usize {
+    let all = stand.google.run.executions().into_iter();
+    all.filter(|e| e.args[0] == "converge").count()
 }
 
 /// Runs the late container `ran`: it is refused, and touches nothing.
@@ -108,5 +119,51 @@ async fn a_start_counted_dead_does_nothing_when_its_container_runs_late() {
         "{result:?}"
     );
     fenced(&stand, &first, "no execution of seq 1 was launched").await;
+    assert_eq!(services_of(&stand).len(), 1, "{:?}", services_of(&stand));
+}
+
+/// An execution Cloud Run reports cancelled whose container holds the lease
+/// mid-apply and keeps renewing it is alive: passes launch no successor and
+/// release nothing. Once its renewals stop for the liveness window on the
+/// clock, the next pass counts it dead and launches the next start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_execution_that_renews_its_lease_is_dead_only_once_its_renewals_stop() {
+    let stand = Stand::new(CONFIG).await;
+    let serve = stand.serve(Faults::default());
+    let waiting = create(&stand, &serve, NAME, json!({})).await;
+    let (applying, apply) = stand.faults.hold("mid-apply");
+    approve(&serve, &waiting.approval.unwrap().id).await;
+    applying.await.unwrap();
+    let (first, launched) = (last_execution(&stand), converges(&stand));
+    stand.google.run.end(&first, End::Cancelled);
+    let lock = format!("{NAME}/sandcastle.lock");
+    let locked = stand.google.object(STATE, &lock).expect("the lock record");
+
+    for _ in 0..4 {
+        stand.clock.until_sleeping(1).await;
+        stand.clock.advance(LEASE_RENEW);
+    }
+    stand.clock.until_sleeping(1).await;
+    let lines = pass(&stand).await;
+    assert!(!lines.iter().any(|l| l.contains("is dead")), "{lines:#?}");
+    assert_eq!(converges(&stand), launched, "{lines:#?}");
+    assert_eq!(stand.journal(NAME)["lease"]["holder"], json!(first));
+    assert_eq!(stand.google.object(STATE, &lock), Some(locked));
+
+    // its container stops: from its last renewal, the window passes
+    stand.freeze(&first).await;
+    drop(apply);
+    stand.clock.advance(LEASE_LIVENESS - Duration::from_secs(1));
+    let lines = pass(&stand).await;
+    assert_eq!(converges(&stand), launched, "{lines:#?}");
+    stand.clock.advance(Duration::from_secs(1));
+    let lines = pass(&stand).await;
+    assert!(restarted(&lines, NAME, 1, &first, 2), "{lines:#?}");
+    let result = stand.finished().await.result.unwrap();
+    assert_eq!(
+        (result.seq, result.status),
+        (1, Status::Ready),
+        "{result:?}"
+    );
     assert_eq!(services_of(&stand).len(), 1, "{:?}", services_of(&stand));
 }

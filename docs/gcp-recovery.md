@@ -6,10 +6,28 @@ and the labelled Cloud Run services a staging's state does not hold.
 ## Recovery
 
 A pass recovers a dead execution on `gcp` as on the local adapter (PRD
-§10), with no manual action. An execution is dead once Cloud Run reports
-it ended (its one task succeeded, failed or cancelled) or does not know it
-(a get answers 404: deleted); the pass logs it and launches the seq's next
-start, which converges from the top. Three dead starts of one seq end it
+§10), with no manual action. Cloud Run may report an execution cancelled
+and still start its container afterwards (seen live in 49's walk), so its
+report alone proves no death. An execution that took the lease renews it
+every 30 s while it runs (`LEASE_RENEW`, a write conditional on the
+generation read), and counts dead only once Cloud Run reports it ended (its
+one task succeeded, failed or cancelled) or does not know it (a get answers
+404: deleted) and its last renewal is 90 s old on the clock
+(`LEASE_LIVENESS`: the repository's choice, as for the processes' records
+in [gcp](gcp.md); three renewals missed). One that never took the lease counts dead on
+the report alone. A container that exits without its terminal write ends
+its renewals as it exits, so its death counts at the next pass. The pass
+logs it and launches the seq's next start, which converges from the top.
+
+A start counted dead is fenced by its launch key: the pass writes the next
+start's fresh key into the lease before it launches it (no holder recorded
+yet), and `converge` takes the lease only when its `--launch <key>` is the
+lease's, in a write conditional on the generation read. A late container of
+a replaced start exits before it writes anything to the journal, takes no
+lock, writes no state and touches no service; one already holding the lease
+and renewing it is alive, and no pass launches a successor or releases its
+lock while its renewals are fresh. The acceptance test `gcp_recovery_late`
+holds both. Three dead starts of one seq end it
 `failed` at `start`, naming them, and no fourth is launched. The successor
 releases the dead execution's record `<name>/sandcastle.lock`, at the
 generation read, when the journal names that execution as the locker, and

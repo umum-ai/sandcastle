@@ -163,7 +163,24 @@ never spawned): the start is lost and counted as a dead one, logged as
 `execution_started` then `lost_start`. No mark (the launcher died after its
 claim and before the mark): the launch never began and the same start is
 claimed again, uncounted. So a launcher crash may cost a seq one start, and
-no seq restarts without bound. Each start's `execution_started` event names who launched it
+no seq restarts without bound.
+
+The lease names the launch key of the one start that may run: the pass
+writes the next start's fresh key into the lease before it launches it, and
+`converge` takes the lease only when its `--launch <key>` is the lease's,
+in a write conditional on the generation read; any other start (one counted
+dead and replaced, its container run late) exits before it writes
+anything. Every take, renewal and release of the lease is such a write, so
+a pass counting a start dead and a late container taking the lease cannot
+both win. Where the `Executor`'s report of an end is proof of death (the
+local adapter: docker, the process's exit) that report is all a pass reads.
+Where it is not (`gcp`: Cloud Run may report an execution cancelled and
+still run its container), the holder renews the lease every 30 s
+(`LEASE_RENEW`) while it runs, and a holder the `Executor` reports ended
+counts dead only once its last renewal is 90 s old (`LEASE_LIVENESS`, the
+repository's choice, as for processes' records); one that exits without its
+terminal write ends its renewals as it exits, and counts dead at once
+([gcp recovery](gcp-recovery.md#recovery)). Each start's `execution_started` event names who launched it
 (`serve`, `sandcastle reconcile`, the request that admitted its seq);
 `sandcastle reconcile` prints first `pass of sandcastle reconcile <process
 id>` (the text an `expired` event's `by` carries), then one line per thing its pass did (a config
