@@ -38,6 +38,7 @@ mod destroy;
 mod errors;
 mod guards;
 mod journal;
+mod lease;
 mod probe;
 mod reads;
 mod reconcile;
@@ -46,6 +47,7 @@ mod refs;
 mod remover;
 mod run;
 mod slots;
+mod trusted;
 
 /// How often `wait` re-reads the record and a failing probe is tried again.
 pub const POLL: Duration = Duration::from_secs(1);

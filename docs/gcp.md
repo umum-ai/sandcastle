@@ -16,7 +16,8 @@ the converge job (`Executor`, `executor.rs`), which builds its image on
 Cloud Build (`Builder`, `build.rs`), applies the stack with `tofu` on the
 `gcs` backend (`sandcastle-iac`'s `gcs.rs`) under Sandcastle's lock on the
 state bucket (`StateBackend`, `state.rs`), and lists the labelled Cloud
-Run services outside the state (`Remnants`, `remnants.rs`). The images
+Run services outside the state (`Remnants`, `remnants.rs`,
+[recovery](gcp-recovery.md#remnants)). The images
 the builds push are listed, untagged and deleted on Artifact Registry
 (`Images`, `images.rs`, [below](#removing-an-image)) by the remover, an
 execution a pass launches ([below](#the-remover)). `serve` runs no
@@ -28,7 +29,7 @@ Not built yet, each refusing by name (`sandcastle-gcp`'s `Missing`: "the
 (Artifact Registry's assets: an `assets` build is refused naming the
 `Registry`, a reconciler pass's reclamation fails naming it) and `Jobs`
 (migrations). Recovery with no manual action is built and held on the
-doubles ([below](#recovery)); what the adapter assumes of Google's APIs
+doubles ([recovery](gcp-recovery.md)); what the adapter assumes of Google's APIs
 is checked by the contract tests against a real project, run on request
 ([below](#the-contract-tests)).
 
@@ -150,28 +151,6 @@ crash does. On the stand, the fake GitHub revokes a token by its id
 is issued: an execution's, never the App's own; a walk arms it before
 the command whose execution it means to crash.
 
-## Recovery
-
-A pass recovers a dead execution on `gcp` as on the local adapter (PRD
-§10), with no manual action. An execution is dead once Cloud Run reports
-it ended (its one task succeeded, failed or cancelled) or does not know it
-(a get answers 404: deleted); the pass logs it and launches the seq's next
-start, which converges from the top. Three dead starts of one seq end it
-`failed` at `start`, naming them, and no fourth is launched. The successor
-releases the dead execution's record `<name>/sandcastle.lock`, at the
-generation read, when the journal names that execution as the locker, and
-reads no other staging's record; a record someone else holds ends the seq
-`needs_attention`, naming its `ID` and `Who`. A destroy stopped after it
-began runs again from its bundles and ends `destroyed`; its image is then
-removed by the remover a later pass launches. A build the dead execution
-left on Cloud Build is found by its attempt tag (`builds.list`,
-`tags="<attempt>"`): still `WORKING`, it is waited for; ended `SUCCESS`, its
-image and its `logUrl` are taken, and nothing is submitted again. The
-pending bundle of an apply it left is replayed alone, launched with no token
-(above). The acceptance tests `gcp_recovery` and `gcp_recovery_locks` hold
-each, stopping the execution at a fault-injection point or by cancelling or
-deleting it on the Cloud Run double.
-
 ## Builds, state and remnants
 
 A build's context is staged as a gzipped tar at `contexts/<attempt>.tgz` of
@@ -220,42 +199,6 @@ other failure leaves the removal outstanding for a later pass. Google
 accepts the delete of a version a tag still names and ends its operation
 in `FAILED_PRECONDITION` (the contract tests, [below](#the-contract-tests)),
 which is done too; the operation is not done in its first answer.
-
-### Remnants
-
-The remnants are the Cloud Run services labelled `sandcastle=<name>` and
-`sandcastle-instance=<instance>` (all of the region's, read page by page:
-the API filters nothing); a state holds a service by its `uid`, and one it
-does not hold is outside it, ending the seq `needs_attention`
-(`outside_state`, nothing applied). Each such resource gives two commands
-that stand alone, needing no execution's directory (`GcsTofu::outside`):
-
-```
-sandcastle import --settings /secrets/settings/settings.yaml --name first --bundle 3f0c…e1 '<address>' projects/p/locations/europe-west1/services/sc-first-stray
-gcloud run services delete sc-first-stray --region europe-west1 --project p
-```
-
-`import` names the instance settings' path (the converge job's), the
-staging and the digest of the bundle the seq was applying; the human
-replaces `<address>` with the stack's resource address of the service and
-runs it in a directory of their own, with the instance settings at that
-path (or their own copy's path) and Google credentials that may read the
-Store and the state bucket (`GOOGLE_OAUTH_ACCESS_TOKEN`, which `tofu`'s
-`google` provider and `gcs` backend read too). `sandcastle import`
-(`gcp/import.rs`) reads the staging's journal and its recorded bundle from
-the Store, materialises the bundle (the stack and its modules as applied)
-under `./sandcastle-import/stack`, takes the bundle's binary at its
-version built for the host (the `tofu` on `PATH` reporting that version,
-else kept or downloaded under `./sandcastle-import/iac`, also when that
-`tofu` cannot answer `version`, as a `mise` shim outside its project; the bundle's
-checksum is of the converge job's `amd64`, which an `aarch64` host cannot
-run), writes the `gcs` backend (the state bucket,
-prefix `<name>`) into the root module and runs `init`, then `import
--input=false -no-color -lock=false` with the bundle's inputs (`-var name`,
-`images` by reference, `assets`, `refs`) and its environment (the config's
-`env`, `TF_VAR_*` included), then the address and the service's full name;
-it prints their output. `delete` deletes the service instead. Either way an
-approver's update or destroy then checks again.
 
 ## The Store's and the buckets' keys
 

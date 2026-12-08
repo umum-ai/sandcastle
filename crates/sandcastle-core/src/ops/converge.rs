@@ -26,9 +26,9 @@ use crate::{
 };
 
 use super::{
-    admission::{Finish, Waiting, closing, finish, go_on, holds, reads, supersede},
-    journal::{log_wait, put, update},
-    read,
+    admission::{Finish, Waiting, closing, finish, go_on, supersede},
+    journal::log_wait,
+    lease::crash,
     run::Run,
 };
 
@@ -298,91 +298,6 @@ impl Converge {
             }
         }
     }
-
-    /// Whether this execution's GitHub access does not cover the seq of
-    /// `journal` (its token was minted for another config's repositories);
-    /// then its lease is released, before `enter` counts a start: the seq
-    /// stays converging, and the next pass launches an execution of its own
-    /// for it.
-    fn uncovered(&self, name: &str, journal: &Journal) -> anyhow::Result<bool> {
-        if self.github.covers(&reads(journal)?) {
-            return Ok(false);
-        }
-        let me = self.execution.as_str();
-        update(&*self.store, name, |j| {
-            if holds(j, me) {
-                j.lease = None;
-            }
-        })?;
-        Ok(true)
-    }
-
-    /// The journal of `name` with this execution holding the lease of its
-    /// start `launched`, recorded and its start logged.
-    fn hold(&self, name: &str, launched: u64) -> anyhow::Result<Journal> {
-        let store = &*self.store;
-        let me = self.execution.as_str();
-        Ok(loop {
-            let Some((generation, mut journal)) = read(store, name)? else {
-                anyhow::bail!("no staging {name}");
-            };
-            let Some(lease) = journal.lease.as_mut() else {
-                anyhow::bail!("staging {name}: no execution of seq {launched} was launched");
-            };
-            let (seq, start, by) = (lease.seq, lease.start, lease.by.clone());
-            match &lease.holder {
-                Some(holder) if holder == me => {}
-                Some(holder) => {
-                    anyhow::bail!("staging {name}: the execution {holder} holds the lease")
-                }
-                None => {
-                    lease.holder = Some(me.into());
-                    if !put(store, name, &journal, generation)? {
-                        continue;
-                    }
-                }
-            }
-            // Its launcher recorded it and may have died before logging it.
-            events::started(store, name, seq, start, &by, &rfc3339(self.clock.now()))?;
-            break journal;
-        })
-    }
-
-    /// Counts this execution, which holds the lease, as the first start of
-    /// `seq` when it moves on to it: a seq's starts begin with the execution
-    /// that first converges it. `false` when it holds the lease no more.
-    fn enter(&self, name: &str, seq: u64) -> Result<bool, StoreError> {
-        let store = &*self.store;
-        loop {
-            let Some((generation, mut journal)) = read(store, name)? else {
-                return Ok(false);
-            };
-            if !holds(&journal, &self.execution) {
-                return Ok(false);
-            }
-            let lease = journal.lease.as_mut().expect("held");
-            if lease.seq == seq {
-                return Ok(true);
-            }
-            let by = format!(
-                "the execution {} of seq {}, moving on",
-                self.execution, lease.seq
-            );
-            (lease.seq, lease.start, lease.by) = (seq, 1, by.clone());
-            if put(store, name, &journal, generation)? {
-                events::started(store, name, seq, 1, &by, &rfc3339(self.clock.now()))?;
-                return Ok(true);
-            }
-        }
-    }
-}
-
-/// The end of a run whose seq failed once GitHub refused the execution's
-/// token: a crash, the seq not failed; the next pass starts it again, with a
-/// token minted anew.
-fn crash(name: &str, seq: u64, failure: &StagingError) -> anyhow::Error {
-    let message = &failure.message;
-    anyhow::anyhow!("staging {name} seq {seq}: GitHub refused this execution's token: {message}")
 }
 
 /// What the trust check read, all trusted: the stack's closure files, and

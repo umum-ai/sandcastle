@@ -24,6 +24,7 @@ pub mod github;
 pub mod github_pulls;
 pub mod iac;
 pub mod iac_runs;
+pub mod processes;
 pub mod registry;
 pub mod registry_calls;
 pub mod releases;
@@ -54,13 +55,10 @@ use std::{
 
 use axum::{Router, body::Body, http::Request};
 use sandcastle_core::{
-    binaries::Binaries,
     clock::{Clock, ManualClock},
     config::{Config, Settings},
     faults::Faults,
-    ops::{Converge, Ops, Providers},
-    providers::GitHub,
-    staging::ResultBlock,
+    ops::{Ops, Providers},
 };
 use serde_json::{Value, json};
 
@@ -251,160 +249,6 @@ impl Harness {
 
     pub fn work(&self) -> PathBuf {
         self.data.path().join("work")
-    }
-
-    /// The execution `id` the Executor double started, run in the test's
-    /// process.
-    pub fn converge_as(&self, id: &str) -> Converge {
-        Converge {
-            settings: self.settings.clone(),
-            store: self.store.clone(),
-            github: self.github.clone(),
-            builder: self.builder.clone(),
-            registry: self.registry.clone(),
-            iac: Arc::new(IacAs {
-                iac: self.iac.clone(),
-            }),
-            binaries: Arc::new(Binaries {
-                dir: self.data.path().join("iac"),
-                source: self.settings.iac_releases.clone(),
-                terraform_source: self.settings.terraform_releases.clone(),
-                platform: "linux_amd64".into(),
-                shipped: Some(self.shipped()),
-                fetch: self.releases.clone(),
-                clock: self.clock.clone(),
-            }),
-            jobs: self.jobs.clone(),
-            remnants: Arc::new(FakeRemnants {
-                docker: self.docker.clone(),
-                instance: self.instance.clone(),
-            }),
-            prober: self.targets.clone(),
-            clock: self.clock.clone(),
-            work: self.work(),
-            execution: id.into(),
-            executor: self.executor.clone(),
-            state: self.iac.clone(),
-            faults: self.faults.clone(),
-        }
-    }
-
-    /// Runs the execution of the latest start of `name` to its end; then its
-    /// process is gone.
-    pub async fn run(&self, name: &str, seq: u64) -> ResultBlock {
-        let id = self.executor.last(name);
-        let result = self.converge_as(&id).run(name, seq).await;
-        self.executor.kill(&id);
-        result.unwrap()
-    }
-
-    /// Runs `launch` (a command's admission or a reconciler pass) until it
-    /// has launched an execution and before it records it, and stops it
-    /// there for good (`after-launch`).
-    pub async fn stop_after_launch<F: std::future::Future>(&self, launch: F) {
-        let reached = self.faults.arm("after-launch");
-        tokio::select! {
-            biased;
-            _ = reached => {}
-            _ = launch => panic!("the launch was recorded before after-launch"),
-        }
-    }
-
-    /// After [`Harness::stop_after_launch`]: its launcher (this `serve`) and
-    /// the execution it launched of `name` die before either records it, as
-    /// when `serve` is killed between the spawn and the rename of the launch
-    /// record: the launch's mark stays, its record and its child are gone.
-    pub fn lose_launch(&mut self, name: &str) {
-        let journal = &self.store.dump()[&format!("journal/{name}")];
-        let journal: Value = serde_json::from_slice(&journal.value).unwrap();
-        assert_eq!(journal["lease"]["holder"], Value::Null, "{journal}");
-        self.restart();
-        self.executor
-            .lose(journal["lease"]["key"].as_str().unwrap());
-        self.executor.kill(&self.executor.last(name));
-    }
-
-    /// Runs `run` to its end, moving the clock a second on whenever a task
-    /// sleeps on it (a waiting execution polls the Store on the clock).
-    pub async fn driven<F: std::future::Future>(&self, run: F) -> F::Output {
-        let mut run = std::pin::pin!(run);
-        loop {
-            tokio::select! {
-                biased;
-                out = &mut run => return out,
-                () = self.clock.until_sleeping(1) => self.advance(1),
-            }
-        }
-    }
-
-    /// A new `serve` over the same Store, GitHub, Executor and clock: the
-    /// harness's Ops and router are replaced, the old process is dead (its
-    /// Ops live on only where a test kept them).
-    pub fn restart(&mut self) {
-        self.executor.kill(&self.ops.me);
-        self.ops = Arc::new(self.new_ops());
-        self.router = sandcastle_server::router(self.ops.clone(), KEY, None, Some(WEBHOOK_SECRET));
-    }
-
-    /// The router of a `serve` with the instance settings `settings`
-    /// (`{instance}` replaced) and the key `key`, on the config current in
-    /// the Store.
-    pub fn settings_with(&self, settings: &str, key: &[u8]) -> Router {
-        let settings = settings.replace("{instance}", &self.instance);
-        let settings = Settings::from_yaml(&settings).unwrap();
-        self.router_from(&settings, key)
-    }
-
-    pub fn router_from(&self, settings: &Settings, key: &[u8]) -> Router {
-        self.router_on(settings, key, self.github.clone())
-    }
-
-    /// The same, its GitHub `github` (the fake GitHub's client).
-    pub fn router_on(&self, settings: &Settings, key: &[u8], github: Arc<dyn GitHub>) -> Router {
-        let ops = Ops::new(
-            Providers {
-                settings: Arc::new(settings.clone()),
-                store: self.store.clone(),
-                github,
-                executor: self.executor.clone(),
-                images: self.images.clone(),
-                builder: self.builder.clone(),
-                registry: self.registry.clone(),
-                state: self.iac.clone(),
-                clock: self.clock.clone(),
-            },
-            self.executor.process(),
-        );
-        let ops = ops
-            .with_documents(self.documents.clone())
-            .with_comments(self.comments.clone())
-            .with_approvers(vec![APPROVER.into()])
-            .saying(saying(&self.said));
-        sandcastle_server::router(Arc::new(ops), key, None, Some(WEBHOOK_SECRET))
-    }
-
-    /// Another `serve` (or `sandcastle reconcile`) on the same Store, GitHub,
-    /// Executor and clock, with the same fault-injection points.
-    pub fn new_ops(&self) -> Ops {
-        let ops = Ops::new(
-            Providers {
-                settings: self.settings.clone(),
-                store: self.store.clone(),
-                github: self.github.clone(),
-                executor: self.executor.clone(),
-                images: self.images.clone(),
-                builder: self.builder.clone(),
-                registry: self.registry.clone(),
-                state: self.iac.clone(),
-                clock: self.clock.clone(),
-            },
-            self.executor.process(),
-        );
-        ops.with_faults(self.faults.clone())
-            .with_documents(self.documents.clone())
-            .with_comments(self.comments.clone())
-            .with_approvers(vec![APPROVER.into()])
-            .saying(saying(&self.said))
     }
 
     /// The lines reclamations wrote so far.

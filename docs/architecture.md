@@ -78,7 +78,7 @@ state does not hold: `sandcastle-iac` reads the ids of the managed
 writes for each container outside it the import command an apply would run
 (PRD §10, *Resources outside the state*); on `gcp` the labelled Cloud Run
 services, each with a `sandcastle import` from the recorded bundle and a
-`gcloud` delete, standing alone ([gcp](gcp.md#remnants)). Any one ends the seq
+`gcloud` delete, standing alone ([gcp](gcp-recovery.md#remnants)). Any one ends the seq
 `needs_attention` (`outside_state`), nothing applied, the bundle
 referenced by the journal so that a destroy runs from it once a container
 is imported; an approver's new update checks again. `get`, `wait`, `list` and `logs` read the Store.
