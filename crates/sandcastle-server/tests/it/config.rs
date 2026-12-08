@@ -24,6 +24,7 @@ use sha2::Digest as _;
 
 mod pending;
 mod runs_on;
+mod secret_values;
 mod secrets;
 
 /// A REST answer: its status and JSON body.

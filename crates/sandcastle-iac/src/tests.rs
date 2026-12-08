@@ -421,3 +421,44 @@ async fn a_malformed_sensitive_output_is_named_without_its_value() {
         assert_eq!(failed.output, "tofu init ran\ntofu apply ran\n");
     }
 }
+
+/// An env secret's value goes to the `IaC` process's environment alone:
+/// the import command holds none and sets the variable to what the
+/// secret's shell command prints when it runs, so a value changed since
+/// the apply is the one the import gets.
+#[tokio::test]
+async fn an_import_command_reads_an_env_secret_when_it_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let launcher = Arc::new(Recorder::default());
+    let data = tempfile::tempdir().unwrap();
+    let tofu = tofu(launcher.clone(), data.path());
+    let mut request = request();
+    // stands for the binary: prints the variable it was given
+    let binary = data.path().join("prints-key");
+    std::fs::write(&binary, "#!/bin/sh\nprintf '%s\\n' \"$TF_VAR_key\"\n").unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    request.binary = binary.display().to_string();
+    let read = sandcastle_core::providers::EnvSecret {
+        secret: "demo-key".into(),
+        value: "value-at-apply".into(),
+        shell: Some("printf %s value-now".into()),
+    };
+    request.secrets.insert("TF_VAR_key".into(), read);
+    tofu.apply(&request).await.unwrap();
+    let apply = launcher.0.lock().unwrap()[1].clone();
+    assert_eq!(apply.env["TF_VAR_key"], "value-at-apply");
+    let import = tofu.import_command(&request, &"c".repeat(64));
+    assert!(!import.contains("value-at-apply"), "{import}");
+    assert!(
+        import.contains("\"TF_VAR_key=$(printf %s value-now)\""),
+        "{import}"
+    );
+    let ran = std::process::Command::new("sh")
+        .args(["-c", &import])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(ran.stdout).unwrap(),
+        "value-now\nvalue-now\n"
+    );
+}

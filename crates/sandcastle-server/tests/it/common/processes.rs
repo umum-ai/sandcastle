@@ -17,6 +17,17 @@ use serde_json::Value;
 use super::{APPROVER, DockerCli, Harness, IacAs, KEY, WEBHOOK_SECRET, saying};
 
 impl Harness {
+    /// The instance's env file of secrets, which every Ops and execution of
+    /// the harness reads (absent until a test writes it).
+    pub fn env_file(&self) -> std::path::PathBuf {
+        self.data.path().join(ENV_FILE)
+    }
+
+    /// Writes the env file's lines `lines` (`NAME=value`), replacing it.
+    pub fn write_env_file(&self, lines: &str) {
+        std::fs::write(self.env_file(), lines).unwrap();
+    }
+
     /// The execution `id` the Executor double started, run in the test's
     /// process.
     pub fn converge_as(&self, id: &str) -> Converge {

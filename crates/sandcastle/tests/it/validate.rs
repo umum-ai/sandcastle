@@ -22,6 +22,7 @@ use sandcastle::cli::{Context, run};
 use sandcastle_core::{clock::SystemClock, config::Config, staging::Status};
 use serde_json::json;
 
+mod env_secrets;
 mod installations;
 mod reads;
 mod stack_contract;

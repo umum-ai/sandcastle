@@ -50,13 +50,16 @@ async fn an_execution_runs_on_the_config_it_read_and_bundles_destroy_after_a_cha
 
 /// An execution that died under A before any step is replaced, once B is
 /// approved, by one that reads B at its start: its apply has B's `IaC`
-/// environment, with the pins and sources the seq was admitted with.
+/// environment and `env_secrets` mapping (no bundle was written under A),
+/// with the pins and sources the seq was admitted with.
 #[tokio::test]
 async fn a_replacement_execution_runs_on_the_config_current_at_its_start() {
-    let h = Harness::with_config("test", Arc::default(), &tagged("a"));
+    let a = secrets::mapped(&tagged("a"), "TF_VAR_key: key-a");
+    let h = Harness::with_config("test", Arc::default(), &a);
+    h.write_env_file("key-a=value-a\nkey-b=value-b\n");
     create(&h.router, &TOKEN, "demo", json!({})).await.ok();
     h.crash_at("after-lease", "demo", 1).await;
-    let b = tagged("b");
+    let b = secrets::mapped(&tagged("b"), "TF_VAR_key: key-b");
     push_config(&h.github, &h.settings, &b);
     pass(&h.ops).await;
     approve(&h.router, &config_id(b.as_bytes())).await.ok();
@@ -68,6 +71,10 @@ async fn a_replacement_execution_runs_on_the_config_current_at_its_start() {
     assert_eq!(
         applies.iter().map(|a| tag(&a.request)).collect::<Vec<_>>(),
         ["b"]
+    );
+    assert_eq!(
+        secrets::given(&applies[0]),
+        ("key-b".into(), "value-b".into())
     );
 }
 

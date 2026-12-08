@@ -10,9 +10,9 @@ use common::Applied;
 /// The test config of instance `test` with `env_secrets` `mapping` (the
 /// YAML flow map's entries).
 pub(super) fn mapped(config: &str, mapping: &str) -> String {
-    let line = "TF_VAR_host: localhost}\n";
+    let line = "\nrepos: [";
     assert!(config.contains(line));
-    config.replacen(line, &format!("{line}env_secrets: {{{mapping}}}\n"), 1)
+    config.replacen(line, &format!("\nenv_secrets: {{{mapping}}}{line}"), 1)
 }
 
 /// The secret and the value `TF_VAR_key` was given by the run `applied`.
