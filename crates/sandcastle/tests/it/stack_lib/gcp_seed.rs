@@ -6,7 +6,7 @@
 //! for ahead of a start (`scripts/stack-build.sh`).
 
 use super::ROOT;
-use super::gcp::A;
+use super::gcp::{A, B};
 use super::gcp_shims::Shims;
 
 /// Where GitHub Actions pushes the image (`GHCR` of `stack-lib/gcp.sh`).
@@ -127,14 +127,15 @@ const ENV_SECRETS: &str = "{TF_VAR_demo_secret: sc-e4edd498-env-demo-secret}";
 
 /// The stand's env secret: made at the start (random, owner-only, in the
 /// stand's directory), created in Secret Manager with the key's label and
-/// its value as a version before the bootstrap applies, and passed to the
-/// bootstrap as its `env_secrets`; never one of the instance's own secrets
+/// its value as a version before the bootstrap applies, on a project whose
+/// Secret Manager API is off until gcp-up enables it, and passed to the
+/// first bootstrap as its `env_secrets`; never one of the instance's own secrets
 /// (`<prefix>-<file>` of `bootstrap/gcp/secrets.tf`), and no value of it is
 /// in the config, the variables, the calls or what gcp-up prints.
 #[test]
 fn gcp_up_creates_the_env_secret_and_passes_it_to_the_bootstrap() {
     let shims = Shims::new("ya29.t");
-    shims.answer("apis", APIS);
+    shims.answer("apis", &APIS.replace("secretmanager.googleapis.com\n", ""));
     let (code, out, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
     let name = "sc-e4edd498-env-demo-secret";
@@ -161,16 +162,25 @@ fn gcp_up_creates_the_env_secret_and_passes_it_to_the_bootstrap() {
             .position(|l| l == line)
             .unwrap_or_else(|| panic!("{line} in {gcloud}"))
     };
-    assert!(at(&create) < at(&add));
+    let enable = format!("services enable secretmanager.googleapis.com {P}");
+    assert!(at(&enable) < at(&create) && at(&create) < at(&add));
     assert_eq!(
         gcloud.matches(&format!("secrets create {name} ")).count(),
         1
     );
 
-    // passed to the bootstrap, which the script makes after creating it
+    // passed to the bootstrap, which the script makes after creating it:
+    // its first step applies them
     let vars: serde_json::Value =
         serde_json::from_str(&read(dir.join("stand.tfvars.json"))).unwrap();
     assert_eq!(vars["env_secrets"], serde_json::json!([name]));
+    let tofu = shims.log("tofu");
+    let first = tofu.lines().find(|l| l.contains(" apply ")).unwrap();
+    let var_file = format!("-var-file={}", dir.join("stand.tfvars.json").display());
+    assert!(
+        first.contains(&var_file) && !first.contains("-var=image="),
+        "{tofu}"
+    );
     let up = read(format!("{ROOT}/scripts/gcp-up.sh"));
     let first = |s: &str| up.find(s).unwrap_or_else(|| panic!("{s}"));
     assert!(
@@ -207,6 +217,33 @@ fn gcp_up_creates_the_env_secret_and_passes_it_to_the_bootstrap() {
     for (what, text) in seen {
         assert!(!text.contains(&value), "{what}");
     }
+}
+
+/// A secret of the env secret's name another key labelled, hidden from the
+/// start's first look while Secret Manager was off: gcp-up stops before it
+/// writes to it or applies anything.
+#[test]
+fn gcp_up_writes_no_env_secret_of_another_key() {
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", &APIS.replace("secretmanager.googleapis.com\n", ""));
+    let name = "sc-e4edd498-env-demo-secret";
+    shims.answer("secrets", &format!("projects/1/secrets/{name}\t{B}\n"));
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains(&format!("the secret {name} of fixmate-r0 is not {A}'s")),
+        "{err}"
+    );
+    let gcloud = shims.log("gcloud");
+    assert!(
+        !gcloud.contains(&format!("secrets create {name}")),
+        "{gcloud}"
+    );
+    assert!(
+        !gcloud.contains(&format!("secrets versions add {name}")),
+        "{gcloud}"
+    );
+    assert!(!shims.log("tofu").contains(" apply "));
 }
 
 /// The seeded config as `sandcastle validate` checks it, with the example

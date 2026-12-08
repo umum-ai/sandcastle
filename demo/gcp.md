@@ -103,9 +103,10 @@ client and webhook secrets, the stand's credential, random tokens of the
 demo accounts, the value of the stand's env secret); resolves the instance's image (below: the instance's
 repository holds it from an earlier start, or its digest on ghcr, asked of
 GitHub Actions and waited for when ghcr lacks it), before anything changes
-in the project; creates the stand's env secret, the Secret Manager secret
-`<prefix>-env-demo-secret` (labelled `sandcastle-stand=<key>`, its value a
-version of the random one it made), and applies the module's first step (the
+in the project; enables Secret Manager and creates the stand's env secret,
+the Secret Manager secret `<prefix>-env-demo-secret` (labelled
+`sandcastle-stand=<key>`, its value a version of the random one it made; one
+of that name labelled otherwise stops the start, nothing written to it), and applies the module's first step (the
 image null) from a copy of it there, its state there too, with that secret
 as the module's `env_secrets`, so that the converge identity reads its value
 and `serve` its metadata (it is an adopter's secret to the module, outside

@@ -16,6 +16,10 @@ const GCLOUD: &str = r#"
 echo "$*" >>"$D/gcloud.log"
 while IFS= read -r p; do [[ "$*" == $p ]] && { echo "ERROR: refused: $*" >&2; exit 1; }; done <"$D/fail"
 answer() { cat "$D/answers/$1" 2>/dev/null || true; }
+# Secret Manager answers only once its API is enabled (`services enable`
+# adds it to the listing of `apis`), as Google refuses SERVICE_DISABLED
+[[ "$1" != secrets ]] || grep -qx secretmanager.googleapis.com "$D/answers/apis" 2>/dev/null ||
+  { echo "ERROR: (gcloud.$1.$2) PERMISSION_DENIED: Secret Manager API has not been used in project before or it is disabled. reason: SERVICE_DISABLED" >&2; exit 1; }
 # with `live`, a removal drops the lines whose field <n> (or its last
 # segment) is <name> from the listing of <kind>
 drop() { # kind n name
@@ -53,6 +57,10 @@ case "$*" in
   'projects describe '*) echo 123456789012 ;;
   'config get account') echo stand@example.com ;;
   'iam service-accounts describe '*uniqueId*) set -- $*; echo "id-${4%%@*}" ;;
+  'services enable '*) echo "$3" >>"$D/answers/apis" ;;
+  # a secret the listing of `secrets` holds: its owner (the key's label)
+  'secrets describe '*--format=*) set -- $*
+    awk -F'\t' -v x="$3" '{f = $1; sub(/.*\//, "", f)} f == x {print $2; found = 1} END {exit !found}' "$D/answers/secrets" 2>/dev/null || exit 1 ;;
   'iam service-accounts describe '* | 'secrets describe '* | 'storage buckets describe '*) exit 1 ;;
   'artifacts repositories delete '*) set -- $*; rm -rf "$D/ar/$4"; drop repositories 1 "$4" ;;
   'artifacts docker images describe '*) set -- $*; cat "$D/ar/${5#*/*/}" 2>/dev/null || exit 1 ;;

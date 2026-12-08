@@ -174,10 +174,21 @@ M="$GCP_DIR/module"
 mkdir -p "$M"
 cp bootstrap/gcp/*.tf "$M/"
 # The stand's env secret (gcp.sh: GCP_ENV_SECRET), an adopter's secret of the
-# project the bootstrap grants (env_secrets), so it exists before it applies.
-gcloud secrets describe "$GCP_ENV_SECRET" "${P[@]}" >/dev/null 2>&1 ||
-  gcloud secrets create "$GCP_ENV_SECRET" "${P[@]}" --replication-policy=automatic --labels="$KEY=$EPIC_ID" >&2 &&
-  gcloud secrets versions add "$GCP_ENV_SECRET" "${P[@]}" --data-file="$S/demo-secret" >&2 || die "could not write the secret $GCP_ENV_SECRET"
+# project the bootstrap grants (env_secrets), so it exists before it applies:
+# Secret Manager enabled first (on a new project the bootstrap's apply
+# would enable it only after), and a secret of that name written only when
+# it is this key's (step 1 saw none of another while the API was off).
+gcloud services enable secretmanager.googleapis.com "${P[@]}" >&2 ||
+  die "could not enable Secret Manager in $GCP_PROJECT"
+if ! owner="$(gcloud secrets describe "$GCP_ENV_SECRET" "${P[@]}" --format="value(labels.$KEY)" 2>/dev/null)"; then
+  gcloud secrets create "$GCP_ENV_SECRET" "${P[@]}" --replication-policy=automatic --labels="$KEY=$EPIC_ID" >&2 ||
+    die "could not create the secret $GCP_ENV_SECRET"
+  owner="$EPIC_ID"
+fi
+[[ "$owner" == "$EPIC_ID" ]] ||
+  die "the secret $GCP_ENV_SECRET of $GCP_PROJECT is not $EPIC_ID's (its $KEY label: ${owner:-none}); nothing written to it"
+gcloud secrets versions add "$GCP_ENV_SECRET" "${P[@]}" --data-file="$S/demo-secret" >&2 ||
+  die "could not write the secret $GCP_ENV_SECRET"
 cat >"$GCP_DIR/stand.tfvars.json" <<JSON
 {"project": $(j "$GCP_PROJECT"), "region": $(j "$GCP_REGION"), "prefix": $(j "$GCP_PREFIX"),
  "labels": {$(j "$KEY"): $(j "$EPIC_ID")},
