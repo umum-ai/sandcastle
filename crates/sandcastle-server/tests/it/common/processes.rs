@@ -11,9 +11,10 @@ use sandcastle_core::{
     providers::GitHub,
     staging::ResultBlock,
 };
+use sandcastle_local::adapters::DockerRemnants;
 use serde_json::Value;
 
-use super::{APPROVER, FakeRemnants, Harness, IacAs, KEY, WEBHOOK_SECRET, saying};
+use super::{APPROVER, DockerCli, Harness, IacAs, KEY, WEBHOOK_SECRET, saying};
 
 impl Harness {
     /// The execution `id` the Executor double started, run in the test's
@@ -38,8 +39,11 @@ impl Harness {
                 clock: self.clock.clone(),
             }),
             jobs: self.jobs.clone(),
-            remnants: Arc::new(FakeRemnants {
-                docker: self.docker.clone(),
+            remnants: Arc::new(DockerRemnants {
+                launcher: Arc::new(DockerCli {
+                    docker: self.docker.clone(),
+                }),
+                binary: "docker".into(),
                 instance: self.instance.clone(),
             }),
             prober: self.targets.clone(),

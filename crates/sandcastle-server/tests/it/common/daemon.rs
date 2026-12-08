@@ -3,6 +3,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt::Write as _,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -10,7 +11,9 @@ use std::{
 use async_trait::async_trait;
 use sandcastle_core::{
     clock::ManualClock,
-    providers::{Image, Images, JobRun, Jobs, Labelled, ProbeResponse, Prober, Remnants},
+    process::{Cmd, Launcher, Output},
+    providers::{Image, Images, JobRun, Jobs, ProbeResponse, Prober},
+    staging::rfc3339,
 };
 
 use super::{FakeDocker, Gates};
@@ -58,25 +61,89 @@ impl Jobs for FakeJobs {
     }
 }
 
-/// `docker ps -a` on the daemon double, filtered on both labels.
-pub struct FakeRemnants {
+/// The `docker` CLI on the daemon double, as Docker documents it, for the
+/// remnant check (the real `DockerRemnants` runs on it): `ps --all
+/// --no-trunc` filtered on both labels prints each container's `{{.ID}}`
+/// and `{{.Names}}`; `container inspect` prints, for each full id it still
+/// has, `{{.Id}}` and `{{.Created}}` (RFC 3339 to the nanosecond), and
+/// fails naming each one gone; `rm --force <id>` is "No such container"
+/// once it is gone. With `down` the daemon answers nothing.
+pub struct DockerCli {
     pub(super) docker: Arc<FakeDocker>,
-    pub(super) instance: String,
 }
 
 #[async_trait]
-impl Remnants for FakeRemnants {
-    async fn containers(&self, name: &str) -> anyhow::Result<Vec<Labelled>> {
-        anyhow::ensure!(
-            !*self.docker.down.lock().unwrap(),
-            "docker ps failed: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
-        );
-        Ok(self.docker.listed(name, &self.instance))
+impl Launcher for DockerCli {
+    async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
+        let args: Vec<_> = cmd.args.iter().map(String::as_str).collect();
+        let mut out = Output {
+            code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        let gone = |out: &mut Output, id: &str| {
+            out.code = Some(1);
+            writeln!(
+                out.stderr,
+                "Error response from daemon: No such container: {id}"
+            )
+            .unwrap();
+        };
+        if *self.docker.down.lock().unwrap() {
+            out.code = Some(1);
+            out.stderr = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n".into();
+            return Ok(out);
+        }
+        let containers = self.docker.all();
+        match args[..] {
+            [
+                "ps",
+                "--all",
+                "--no-trunc",
+                "--filter",
+                staging,
+                "--filter",
+                instance,
+                "--format",
+                "{{.ID}} {{.Names}}",
+            ] => {
+                let staging = staging.strip_prefix("label=sandcastle=").unwrap();
+                let instance = instance.strip_prefix("label=sandcastle-instance=").unwrap();
+                for c in containers
+                    .iter()
+                    .filter(|c| c.staging == staging && c.instance == instance)
+                {
+                    writeln!(out.stdout, "{} {}", c.id, c.name).unwrap();
+                }
+            }
+            [
+                "container",
+                "inspect",
+                "--format",
+                "{{.Id}} {{.Created}}",
+                ref ids @ ..,
+            ] => {
+                for id in ids {
+                    match containers.iter().find(|c| c.id == *id) {
+                        Some(c) => writeln!(out.stdout, "{id} {}", rfc3339(c.created)).unwrap(),
+                        None => gone(&mut out, id),
+                    }
+                }
+            }
+            ["rm", "--force", id] => {
+                if self.docker.remove_id(id) {
+                    writeln!(out.stdout, "{id}").unwrap();
+                } else {
+                    gone(&mut out, id);
+                }
+            }
+            _ => panic!("the docker double has no {args:?}"),
+        }
+        Ok(out)
     }
 
-    /// `docker rm --force <id>`: "No such container" once it is gone.
-    async fn remove(&self, found: &Labelled) -> anyhow::Result<bool> {
-        Ok(self.docker.remove_id(&found.id))
+    async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
+        unreachable!("the remnant check spawns nothing")
     }
 }
 

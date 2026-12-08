@@ -95,7 +95,7 @@ impl Launcher for Scripted {
             return Ok(Output {
                 code: Some(0),
                 stdout: format!(
-                    "{} 2026-12-07 10:00:00 +0000 UTC sandcastle_epic-a_demo_hello_migrate\n{} 2026-12-07 10:00:00 +0000 UTC sandcastle_epic-a_demo_web\n",
+                    "{} sandcastle_epic-a_demo_hello_migrate\n{} sandcastle_epic-a_demo_web\n",
                     "a".repeat(64),
                     "b".repeat(64)
                 ),
@@ -143,7 +143,7 @@ impl Launcher for Ways {
         let program = cmd.program.display().to_string();
         self.0.lock().unwrap().push(("run", program));
         let stdout = match cmd.args[0].as_str() {
-            "ps" => format!("{} 2026-12-07 10:00:00 +0000 UTC {JOB}\n", "a".repeat(64)),
+            "ps" => format!("{} {JOB}\n", "a".repeat(64)),
             _ => String::new(),
         };
         write_iidfile(cmd);

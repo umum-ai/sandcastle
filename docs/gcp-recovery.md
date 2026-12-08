@@ -73,11 +73,12 @@ replacement included, and removes nothing more. The acceptance test
 `gcp_recovery_remnant` holds each; `recovery::remnant` the same on the
 local adapter, where a container is removed by its full id (`docker rm
 --force <id>`) and docker's creation time stands for `createTime` (docker
-records no creator). `docker ps` gives that time only to the second, cut
-down: a container counts as the dead start's only when its second is not
-before the lease's `first` itself, so one made earlier in the second of the
-first start never does, and one the dead start made later in that same
-second is left outside and ends the seq `needs_attention`, the safe side.
+records no creator). `docker ps` gives that time only to the second, too
+coarse beside the lease's `first`, kept to the nanosecond: the containers it
+lists are read again by id with `docker container inspect`, whose `Created`
+has the nanoseconds, so in the second of the first start a container made
+before it stays and one the dead start made after it is recovered. One gone
+between the two reads is no remnant any more.
 
 Each service left outside gives two commands
 that stand alone, needing no execution's directory (`GcsTofu::outside`):

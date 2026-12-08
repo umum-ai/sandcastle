@@ -256,10 +256,10 @@ impl Run<'_> {
     /// Removes, before a replay of the current seq's pending bundle, what
     /// its dead start created outside the state (PRD §10): each container
     /// of `outside` that the instance created (`by_instance`) since the
-    /// seq's first start was claimed (a listing that cuts its creation
-    /// time to the second, as `docker ps` does, only errs to leaving one
-    /// outside), each removed only while it is still
-    /// the one found. What is left outside is returned: any other
+    /// seq's first start was claimed (both to the nanosecond: the local
+    /// adapter reads the time from `docker container inspect`, not from
+    /// `docker ps`, which cuts it to the second), each removed only while
+    /// it is still the one found. What is left outside is returned: any other
     /// container, or, when a removal found its container gone or replaced,
     /// all that is outside then.
     async fn recover(

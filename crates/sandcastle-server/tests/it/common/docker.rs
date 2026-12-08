@@ -9,7 +9,7 @@ use std::{
 
 use sandcastle_core::{
     clock::{Clock, ManualClock},
-    providers::{Image, Labelled},
+    providers::Image,
 };
 
 /// A container of the Docker daemon double.
@@ -212,22 +212,6 @@ impl FakeDocker {
             .unwrap()
             .id
             .clone()
-    }
-
-    /// `docker ps -a --no-trunc` filtered on both labels: each container's
-    /// full id and name.
-    pub fn listed(&self, staging: &str, instance: &str) -> Vec<Labelled> {
-        let containers = self.containers.lock().unwrap();
-        containers
-            .iter()
-            .filter(|c| c.staging == staging && c.instance == instance)
-            .map(|c| Labelled {
-                name: c.name.clone(),
-                id: c.id.clone(),
-                created: Some(c.created),
-                by_instance: true,
-            })
-            .collect()
     }
 
     /// `docker ps -a` filtered on both labels: the containers' names.

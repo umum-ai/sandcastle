@@ -250,9 +250,9 @@ async fn an_approver_s_update_checks_again_and_converges_once_each_container_is_
     assert_eq!(result.status, Status::Ready, "{:?}", result.error);
     assert_eq!(h.iac.applies.lock().unwrap().len(), 2);
     // every labelled container is held by the state; the imported one replaced
-    assert!(!h.docker.listed("demo", "test").iter().any(|c| c.id == web));
+    assert!(!h.docker.all().iter().any(|c| c.id == web));
     assert_eq!(
-        h.docker.listed("demo", "test").len(),
+        h.docker.labelled("demo", "test").len(),
         h.iac.addresses("demo").unwrap().len()
     );
 }

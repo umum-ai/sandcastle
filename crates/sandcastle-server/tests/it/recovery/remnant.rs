@@ -84,3 +84,37 @@ async fn a_labelled_container_there_before_the_first_start_still_needs_attention
     assert_eq!(h.iac.applies.lock().unwrap().len(), 1);
     assert_eq!(journal(&h, "demo")["lease"], Value::Null);
 }
+
+/// Docker lists creation times to the second: in the second of the seq's
+/// first start, the container its dead apply created after that start is
+/// still the dead start's, removed, and a labelled one created before it
+/// is not, kept under its id and named in `needs_attention`.
+#[tokio::test]
+async fn the_second_of_the_first_start_is_told_apart_on_either_side_of_it() {
+    let mut h = Harness::new();
+    h.clock.advance(Duration::from_millis(100));
+    let left = killed_after_creating(&h).await;
+    let first: Duration =
+        serde_json::from_value(journal(&h, "demo")["lease"]["first"].clone()).unwrap();
+    let second = Duration::from_secs(first.as_secs());
+    let rest = first.subsec_nanos();
+    assert!(rest > 0, "the first start at {first:?} is past its second");
+    h.docker.create("by-hand", "demo", "test");
+    for c in h.docker.containers.lock().unwrap().iter_mut() {
+        if c.name == "by-hand" {
+            c.created = second;
+        } else if c.id == left {
+            c.created = first + Duration::from_nanos(u64::from(1_000_000_000 - rest) / 2);
+        }
+    }
+    let by_hand = h.docker.id_of("by-hand");
+    h.restart();
+    pass(&h).await;
+    let result = h.run("demo", 1).await;
+    assert_eq!(result.status, Status::NeedsAttention, "{:?}", result.error);
+    let attention = result.attention.unwrap();
+    let named: Vec<_> = attention.resources.iter().map(|r| &*r.name).collect();
+    assert_eq!(named, ["by-hand"]);
+    assert_eq!(h.docker.id_of("by-hand"), by_hand);
+    assert!(!h.docker.all().iter().any(|c| c.id == left));
+}

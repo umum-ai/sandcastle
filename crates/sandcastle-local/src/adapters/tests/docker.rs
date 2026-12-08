@@ -3,60 +3,102 @@
 
 use super::*;
 
-/// Answers every command with `docker ps`'s output for two containers.
-struct Ps(std::sync::Mutex<Vec<Cmd>>);
+/// A daemon with two labelled containers created in the same second, as
+/// documented: `docker ps` prints each one's full id and name;
+/// `docker container inspect` prints, for each id it still has, its id and
+/// its creation time to the nanosecond, and fails naming each one gone
+/// (`gone`), or with `failure` for all.
+#[derive(Default)]
+struct Ps {
+    cmds: Mutex<Vec<Cmd>>,
+    gone: Option<String>,
+    failure: Option<String>,
+}
 
 #[async_trait]
 impl Launcher for Ps {
     async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
-        self.0.lock().unwrap().push(cmd.clone());
-        Ok(Output {
+        self.cmds.lock().unwrap().push(cmd.clone());
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        if cmd.args[0] == "ps" {
+            return Ok(Output {
+                code: Some(0),
+                stdout: format!(
+                    "{a} sandcastle_epic-a_demo_web\n{b} sandcastle_epic-a_demo_hello\n"
+                ),
+                stderr: String::new(),
+            });
+        }
+        if let Some(failure) = &self.failure {
+            return Ok(Output {
+                code: Some(1),
+                stdout: String::new(),
+                stderr: failure.clone(),
+            });
+        }
+        let mut out = Output {
             code: Some(0),
-            stdout: format!(
-                "{} 2026-12-07 10:00:00 +0100 CET sandcastle_epic-a_demo_web\n{} 2026-12-07 09:00:01 +0000 UTC sandcastle_epic-a_demo_hello\n",
-                "a".repeat(64),
-                "b".repeat(64)
-            ),
+            stdout: String::new(),
             stderr: String::new(),
-        })
+        };
+        for (id, at) in [
+            (a, "2026-12-07T09:00:00.050000000Z"),
+            (b, "2026-12-07T09:00:00.400000000Z"),
+        ] {
+            if cmd.args.contains(&id) {
+                if self.gone.as_ref() == Some(&id) {
+                    out.code = Some(1);
+                    out.stderr = format!("Error response from daemon: No such container: {id}\n");
+                } else {
+                    writeln!(out.stdout, "{id} {at}").unwrap();
+                }
+            }
+        }
+        Ok(out)
     }
     async fn spawn(&self, _: &Cmd, _: &std::path::Path) -> anyhow::Result<String> {
         unreachable!()
     }
 }
 
-#[tokio::test]
-async fn the_remnant_check_lists_containers_by_both_labels_with_their_full_ids() {
-    let launcher = Arc::new(Ps(Mutex::default()));
+fn remnants(ps: Ps) -> (Arc<Ps>, DockerRemnants) {
+    let launcher = Arc::new(ps);
     let remnants = DockerRemnants {
         launcher: launcher.clone(),
         binary: "docker".into(),
         instance: "epic-a".into(),
     };
+    (launcher, remnants)
+}
+
+#[tokio::test]
+async fn the_remnant_check_lists_containers_by_both_labels_with_their_full_ids_and_times() {
+    let (launcher, remnants) = remnants(Ps::default());
     let listed = remnants.containers("demo").await.unwrap();
     let at = sandcastle_core::staging::parse_rfc3339;
     let listed: Vec<_> = listed
         .iter()
         .map(|c| (&*c.id, &*c.name, c.created, c.by_instance))
         .collect();
+    // the same second, told apart: what a seq's first start at 09:00:00.1 needs
     assert_eq!(
         listed,
         [
             (
                 "a".repeat(64).as_str(),
                 "sandcastle_epic-a_demo_web",
-                at("2026-12-07T09:00:00Z"),
+                at("2026-12-07T09:00:00.05Z"),
                 true
             ),
             (
                 "b".repeat(64).as_str(),
                 "sandcastle_epic-a_demo_hello",
-                at("2026-12-07T09:00:01Z"),
+                at("2026-12-07T09:00:00.4Z"),
                 true
             )
         ]
     );
-    let cmds = launcher.0.lock().unwrap();
+    let cmds = launcher.cmds.lock().unwrap();
     assert_eq!(cmds[0].program, PathBuf::from("docker"));
     assert_eq!(
         cmds[0].args,
@@ -69,9 +111,40 @@ async fn the_remnant_check_lists_containers_by_both_labels_with_their_full_ids()
             "--filter",
             "label=sandcastle-instance=epic-a",
             "--format",
-            "{{.ID}} {{.CreatedAt}} {{.Names}}"
+            "{{.ID}} {{.Names}}"
         ]
     );
+    let (a, b) = ("a".repeat(64), "b".repeat(64));
+    assert_eq!(
+        cmds[1].args,
+        [
+            "container",
+            "inspect",
+            "--format",
+            "{{.Id}} {{.Created}}",
+            &a,
+            &b
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_container_gone_before_its_inspection_is_no_remnant_and_another_failure_fails() {
+    let b = "b".repeat(64);
+    let (_, gone) = remnants(Ps {
+        gone: Some(b),
+        ..Ps::default()
+    });
+    let listed = gone.containers("demo").await.unwrap();
+    let ids: Vec<_> = listed.iter().map(|c| c.id.clone()).collect();
+    assert_eq!(ids, ["a".repeat(64)]);
+
+    let (_, down) = remnants(Ps {
+        failure: Some("Cannot connect to the Docker daemon\n".into()),
+        ..Ps::default()
+    });
+    let e = down.containers("demo").await.unwrap_err();
+    assert!(e.to_string().contains("docker container inspect"), "{e}");
 }
 
 fn jobs(code: i32) -> (Arc<Scripted>, DockerJobs) {
@@ -95,7 +168,7 @@ async fn a_job_is_its_labelled_container_started_and_awaited() {
     assert_eq!(
         cmds[0].args,
         DockerRemnants {
-            launcher: launcher.clone(),
+            launcher: Arc::new(Ps::default()),
             binary: "docker".into(),
             instance: "epic-a".into(),
         }

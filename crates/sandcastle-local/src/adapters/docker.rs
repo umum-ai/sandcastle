@@ -83,9 +83,13 @@ impl Images for DockerImages {
 ///
 /// Lists the containers of the local Docker daemon, running or not, that
 /// carry both `sandcastle=<name>` and `sandcastle-instance=<instance>`, each
-/// by its full id (`--no-trunc`, as `docker inspect` gives it), its creation
-/// time and its name. `{{.CreatedAt}}` prints the creation time to the
-/// second as Go's `Time.String` does, `2026-12-07 10:00:00 +0100 CET`.
+/// by its full id (`--no-trunc`, as `docker inspect` gives it) and its name,
+/// then reads their creation times by those ids from `docker container
+/// inspect`: `docker ps` has them only to the second (the API's list gives
+/// Unix seconds), too coarse to tell a container created just after the
+/// seq's first start from one created just before it in the same second;
+/// `{{.Created}}` is RFC 3339 to the nanosecond. A container gone between
+/// the two is left out ("No such container"): it is no remnant any more.
 /// Docker records no creator: each is the instance's. Images carry the same
 /// labels and are not remnants: `docker ps` lists none. A remnant is removed
 /// by its full id (`docker rm --force <id>`), which no other container has,
@@ -109,14 +113,12 @@ impl DockerRemnants {
             "--filter".into(),
             format!("label=sandcastle-instance={}", self.instance),
             "--format".into(),
-            "{{.ID}} {{.CreatedAt}} {{.Names}}".into(),
+            "{{.ID}} {{.Names}}".into(),
         ])
     }
-}
 
-#[async_trait]
-impl Remnants for DockerRemnants {
-    async fn containers(&self, name: &str) -> anyhow::Result<Vec<Labelled>> {
+    /// The full id and name of each container `docker ps` lists for `name`.
+    async fn listed(&self, name: &str) -> anyhow::Result<Vec<(String, String)>> {
         let out = self
             .launcher
             .run(&self.command(name))
@@ -127,17 +129,62 @@ impl Remnants for DockerRemnants {
             .map(str::trim)
             .filter(|l| !l.is_empty())
             .map(|l| match l.split_whitespace().collect::<Vec<_>>()[..] {
-                [id, date, time, offset, _zone, name] => Ok(Labelled {
-                    name: name.into(),
-                    id: id.into(),
-                    created: created(date, time, offset),
-                    by_instance: true,
-                }),
+                [id, name] => Ok((id.into(), name.into())),
                 _ => Err(anyhow::anyhow!(
-                    "docker ps printed {l:?}, not an id, a creation time and a name"
+                    "docker ps printed {l:?}, not an id and a name"
                 )),
             })
             .collect()
+    }
+
+    /// `docker container inspect` of `ids`: each one's full creation time.
+    #[must_use]
+    pub fn inspect(&self, ids: &[&str]) -> Cmd {
+        Cmd::new(&self.binary)
+            .args(["container", "inspect", "--format", "{{.Id}} {{.Created}}"])
+            .args(ids.iter().copied())
+    }
+}
+
+#[async_trait]
+impl Remnants for DockerRemnants {
+    async fn containers(&self, name: &str) -> anyhow::Result<Vec<Labelled>> {
+        let listed = self.listed(name).await?;
+        if listed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<_> = listed.iter().map(|(id, _)| id.as_str()).collect();
+        let out = self.launcher.run(&self.inspect(&ids)).await?;
+        // Docker prints the ones it found and fails naming each one gone.
+        let mut errors = out
+            .stderr
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .peekable();
+        let gone_only = errors.peek().is_some() && errors.all(|l| l.contains("No such container"));
+        let out = if gone_only {
+            out
+        } else {
+            out.check("docker container inspect")?
+        };
+        let created: std::collections::BTreeMap<_, _> = out
+            .stdout
+            .lines()
+            .filter_map(|l| l.trim().split_once(' '))
+            .map(|(id, at)| (id.to_owned(), parse_rfc3339(at)))
+            .collect();
+        Ok(listed
+            .into_iter()
+            .filter_map(|(id, name)| {
+                let at = *created.get(&id)?;
+                Some(Labelled {
+                    name,
+                    id,
+                    created: at,
+                    by_instance: true,
+                })
+            })
+            .collect())
     }
 
     async fn remove(&self, found: &Labelled) -> anyhow::Result<bool> {
@@ -149,12 +196,6 @@ impl Remnants for DockerRemnants {
         out.check("docker rm")?;
         Ok(true)
     }
-}
-
-/// The time `docker ps` prints as `2026-12-07 10:00:00 +0100`.
-fn created(date: &str, time: &str, offset: &str) -> Option<std::time::Duration> {
-    let (hours, minutes) = offset.split_at_checked(3)?;
-    parse_rfc3339(&format!("{date}T{time}{hours}:{minutes}"))
 }
 
 /// Runs a migration job by starting the container the stack created for it.
@@ -199,10 +240,10 @@ impl Jobs for DockerJobs {
         // a job of another staging's container.
         if !self
             .remnants()
-            .containers(name)
+            .listed(name)
             .await?
             .iter()
-            .any(|c| c.name == job)
+            .any(|(_, c)| c == job)
         {
             anyhow::bail!(
                 "migration job {job}: no container of that name labelled sandcastle={name}, sandcastle-instance={}",
