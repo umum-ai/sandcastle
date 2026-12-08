@@ -120,7 +120,8 @@ async fn a_push_whose_answer_is_lost_is_found_by_its_tag_with_no_second_build() 
 }
 
 #[tokio::test]
-async fn a_failed_pull_fails_its_run_before_the_apply_or_its_destroy_naming_the_digest_and_the_registry() {
+async fn a_failed_pull_fails_its_run_before_the_apply_or_its_destroy_naming_the_digest_and_the_registry()
+ {
     let h = harness(FIXED);
     let ready = h.ready("aa", json!({})).await;
     let digest = ready.builds["site"].digest.clone();

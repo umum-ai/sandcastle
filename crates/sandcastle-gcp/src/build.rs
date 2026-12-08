@@ -22,6 +22,7 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::Method;
 use sandcastle_core::{
+    builds::{Unpublished, Unread},
     clock::Clock,
     config::Output,
     ops::POLL,
@@ -243,12 +244,17 @@ impl CloudBuild {
             }
             .into());
         }
-        let made = self.made(&build, &request.attempt).await?;
-        let made = made.with_context(|| {
-            format!(
+        // what it published is unknown when its tag cannot be read, absent
+        // when it is not there: a sweep removed that digest meanwhile
+        let made = self.made(&build, &request.attempt).await.map_err(|e| {
+            let at = format!("reading the tag {} of {}", request.attempt, build.id);
+            e.context(Unread(at))
+        })?;
+        let made = made.ok_or_else(|| {
+            Unpublished(format!(
                 "Cloud Build build {} published nothing at the tag {} of its package",
                 build.id, request.attempt
-            )
+            ))
         })?;
         Ok((made, BuildLog::Link(build.log_url)))
     }

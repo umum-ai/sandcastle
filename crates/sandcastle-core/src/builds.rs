@@ -19,6 +19,27 @@ use crate::{
 
 pub const BUILDS: &str = "builds/";
 
+/// A published `assets` build that ended with nothing at its tag.
+///
+/// A builder that publishes ([`crate::providers::Builder::publishes`])
+/// answers it when the build ended successfully while its destination's
+/// tag holds nothing: removed since, by a sweep of the same digest. The
+/// build has ended and the absence is confirmed, so the
+/// core builds it again under a fresh claim; it is never pushed.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Unpublished(pub String);
+
+/// A published `assets` build whose tag could not be read.
+///
+/// The context of an error that a builder that publishes met reading its
+/// destination's tag once its build ended successfully: what the build
+/// published is unknown, not failed, and its claim stays for a takeover to
+/// find by tag.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Unread(pub String);
+
 /// The entry of the build key `key` in the incarnation `inc`.
 #[must_use]
 pub fn builds_key(inc: &str, key: &str) -> String {

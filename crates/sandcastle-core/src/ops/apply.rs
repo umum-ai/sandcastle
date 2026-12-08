@@ -95,7 +95,7 @@ impl Run<'_> {
     /// into a directory of this run (`assets/<svc>`) and unpacked, which
     /// refuses one holding a link out of it (PRD §11.1): the directories,
     /// by service. Run before the binary is resolved, so that a refused one
-    /// stops the run before any IaC command.
+    /// stops the run before any `IaC` command.
     pub(super) async fn pull_assets(
         &self,
         assets: &BTreeMap<String, String>,

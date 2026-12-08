@@ -144,3 +144,43 @@ async fn a_recovered_attempt_paused_between_its_find_and_its_hold_while_its_dige
     assert_eq!(entries_naming(&h, &digest).len(), 1);
     assert!(page(&h, "aa").await.starts_with("<h1>aa</h1>"));
 }
+
+#[tokio::test]
+async fn a_published_build_whose_tag_a_removal_deleted_before_its_lookup_builds_again() {
+    let h = harness(STAGED);
+    let digest = due(&h).await;
+    // a builder that publishes, as Cloud Build's does; another version: a
+    // miss of the same files, which it publishes at the digest due
+    *h.builder.publishes.lock().unwrap() = Some(h.registry.clone());
+    *h.builder.version.lock().unwrap() = "fake-builder 2".into();
+    let builds = h.builder.builds.lock().unwrap().len();
+    let release = h.gates.hold("published", "aa");
+    let seq = back(&h).await;
+    let (_, run) = h.spawn_run("aa", seq);
+    h.gates.entered.notified().await;
+    let sites = |h: &Harness| -> Vec<String> {
+        let all = h.builder.builds.lock().unwrap().clone();
+        let assets = all[builds..].iter().filter(|b| b.request.target.is_some());
+        assets.map(|b| b.request.attempt.clone()).collect()
+    };
+    let first = sites(&h)[0].clone();
+    assert_eq!(h.registry.tagged(INC, &first), Some(digest.clone()));
+
+    // the removal deletes the digest, and with it the attempt's tag
+    let lines = pass(&h).await;
+    assert_eq!(naming(&lines, &digest), [line(&h, &digest, 1)]);
+    assert_eq!(h.registry.tagged(INC, &first), None);
+    release.send(()).unwrap();
+    let result = run.await.unwrap().unwrap();
+    assert_eq!(result.status, Status::Ready, "{:?}", result.error);
+    // the ended build, then one fresh attempt, which published it again
+    let attempts = sites(&h);
+    assert_eq!(attempts.len(), 2, "{attempts:?}");
+    assert_eq!(attempts[0], first);
+    assert_eq!(h.registry.tagged(INC, &attempts[1]), Some(digest.clone()));
+    assert!(result.builds["site"].built);
+    assert_eq!(result.builds["site"].digest, digest);
+    assert_eq!(record(&h, &digest).unwrap().holds, holds(&[("aa", seq)]));
+    assert_eq!(entries_naming(&h, &digest).len(), 1);
+    assert!(page(&h, "aa").await.starts_with("<h1>aa</h1>"));
+}

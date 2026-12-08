@@ -9,14 +9,15 @@ use std::{
 
 use async_trait::async_trait;
 use sandcastle_core::{
+    builds::Unpublished,
     clock::ManualClock,
     config::Output,
     process::ToolFailed,
-    providers::{Attempt, BuildLog, BuildRequest, Builder},
+    providers::{Attempt, BuildLog, BuildRequest, Builder, Registry},
 };
 use serde_json::Value;
 
-use super::{FakeDocker, Gates, tool_failed};
+use super::{FakeDocker, FakeRegistry, Gates, tool_failed};
 
 /// What a build saw: the request, and the image it makes of its context.
 #[derive(Debug, Clone)]
@@ -43,7 +44,8 @@ pub struct Built {
 /// the context's `public/` into [`BuildRequest::exported`], each `@<ARG>@`
 /// replaced by that build arg's value (as the demo's asset stage templates
 /// its page), and gives that directory; without `public/` it fails, as the
-/// stage's `COPY public/ /` does.
+/// stage's `COPY public/ /` does. With `publishes` it publishes those files
+/// itself ([`FakeBuilder::publish`]).
 pub struct FakeBuilder {
     pub(super) instance: String,
     pub(super) clock: Arc<ManualClock>,
@@ -66,6 +68,12 @@ pub struct FakeBuilder {
     pub images: Mutex<Option<String>>,
     /// Greeting → the image ID its builds give.
     pub ids: Mutex<BTreeMap<String, String>>,
+    /// The registry an `assets` build publishes its asset bundle into
+    /// itself, as Cloud Build's does ([`Builder::publishes`]); none: it
+    /// gives its files for the core to push.
+    pub publishes: Mutex<Option<Arc<FakeRegistry>>>,
+    /// Each attempt that published, by attempt: its incarnation.
+    pub published: Mutex<BTreeMap<String, String>>,
 }
 
 impl FakeBuilder {
@@ -180,6 +188,10 @@ impl Builder for FakeBuilder {
             let dest = request.exported();
             export(&request.context.join("public"), &dest, &request.args)?;
             let log = self.log(Self::output(&built));
+            let publishes = self.publishes.lock().unwrap().clone();
+            if let Some(registry) = publishes {
+                return self.publish(&registry, request, &dest, &staging, log).await;
+            }
             return Ok((dest.display().to_string(), log));
         }
         let output = self.finished(&built);
@@ -188,8 +200,22 @@ impl Builder for FakeBuilder {
 
     async fn find(&self, attempt: &str) -> anyhow::Result<Attempt> {
         self.finds.lock().unwrap().push(attempt.into());
-        let attempts = self.attempts.lock().unwrap();
-        Ok(attempts.get(attempt).cloned().unwrap_or(Attempt::Absent))
+        let found = self.attempts.lock().unwrap().get(attempt).cloned();
+        let published = self.published.lock().unwrap().get(attempt).cloned();
+        let registry = self.publishes.lock().unwrap().clone();
+        // a published one ended: its digest is its destination's tag's
+        if let (Some(inc), Some(registry)) = (published, registry) {
+            let digest = registry.find(&inc, attempt).await?;
+            return Ok(digest.map_or(Attempt::Absent, |digest| Attempt::Finished {
+                digest,
+                log: None,
+            }));
+        }
+        Ok(found.unwrap_or(Attempt::Absent))
+    }
+
+    fn publishes(&self) -> bool {
+        self.publishes.lock().unwrap().is_some()
     }
 
     async fn version(&self) -> anyhow::Result<String> {
@@ -203,6 +229,38 @@ impl Builder for FakeBuilder {
     fn reference(&self, digest: &str) -> String {
         let images = self.images.lock().unwrap().clone();
         images.map_or_else(|| digest.to_owned(), |i| format!("{i}@{digest}"))
+    }
+}
+
+impl FakeBuilder {
+    /// An `assets` build that publishes: its files `dir` pushed into
+    /// `registry` at its destination (the attempt's tag of its
+    /// incarnation's repository), then held at the gate `published` of the
+    /// staging, then its digest read from that tag, as Cloud Build's
+    /// asset publishing step and its lookup do; nothing there is
+    /// [`Unpublished`].
+    async fn publish(
+        &self,
+        registry: &FakeRegistry,
+        request: &BuildRequest,
+        dir: &Path,
+        staging: &str,
+        log: BuildLog,
+    ) -> anyhow::Result<(String, BuildLog)> {
+        let (inc, attempt) = (&request.inc, &request.attempt);
+        let destination = request.destination.as_deref();
+        assert_eq!(destination, Some(&*registry.destination(inc, attempt)));
+        registry.push(inc, dir, attempt, &|_, _| Ok(())).await?;
+        let published = self
+            .published
+            .lock()
+            .unwrap()
+            .insert(attempt.clone(), inc.clone());
+        assert_eq!(published, None);
+        self.gates.pass("published", staging).await;
+        let digest = registry.find(inc, attempt).await?;
+        let digest = digest.ok_or_else(|| Unpublished(format!("nothing at the tag {attempt}")))?;
+        Ok((digest, log))
     }
 }
 

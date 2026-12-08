@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    builds::{self, Entry},
+    builds::{self, Entry, Unpublished, Unread},
     config::Output,
     events::What,
     faults::{during, fault},
@@ -287,9 +287,9 @@ impl Run<'_> {
     /// needs it claims it again. A push whose fate is unknown (its answer
     /// lost, and the registry not telling whether the attempt's tag is
     /// there) keeps the claim: the execution that takes it over asks the
-    /// registry for the tag. A published asset bundle found absent at its
-    /// hold (removed meanwhile) is built again under a fresh claim, its
-    /// build ended and its absence confirmed.
+    /// registry for the tag. A published asset bundle found absent after
+    /// its build ended, at its tag or at its hold (removed meanwhile), is
+    /// built again under a fresh claim, its absence confirmed.
     async fn submit(
         &self,
         svc: &str,
@@ -299,7 +299,11 @@ impl Run<'_> {
     ) -> anyhow::Result<ImageBuild> {
         let (digest, link) = loop {
             let made = async {
-                let (mut digest, link) = self.make(svc, request).await?;
+                // none: the build ended and its asset bundle is confirmed
+                // absent (removed meanwhile): built again, as below
+                let Some((mut digest, link)) = self.make(svc, request).await? else {
+                    return Ok(None);
+                };
                 // Held before the entry names it; an asset the registry no
                 // longer holds (removed between the push and the hold) is
                 // pushed again, or built again when the build published it.
@@ -338,17 +342,26 @@ impl Run<'_> {
     /// it: the digest, and the link to the build's output. A failed push is
     /// asked of the registry by the attempt's tag: a registry commits the
     /// manifest and its tag before it answers, so a lost answer leaves them
-    /// there, and the push counts as done.
-    async fn make(&self, svc: &str, request: &BuildRequest) -> Result<(String, String), Made> {
+    /// there, and the push counts as done. `None`: a builder that publishes
+    /// ended the build and found nothing at its tag ([`Unpublished`]); one
+    /// that could not read that tag ([`Unread`]) leaves the attempt unknown.
+    async fn make(
+        &self,
+        svc: &str,
+        request: &BuildRequest,
+    ) -> Result<Option<(String, String)>, Made> {
         let c = self.c;
-        let (built, log) = during!(c.faults, "mid-build", c.builder.build(request))
-            .await
-            .map_err(Made::Failed)?;
+        let (built, log) = match during!(c.faults, "mid-build", c.builder.build(request)).await {
+            Ok(made) => made,
+            Err(e) if e.is::<Unpublished>() => return Ok(None),
+            Err(e) if e.is::<Unread>() => return Err(Made::Unknown(e)),
+            Err(e) => return Err(Made::Failed(e)),
+        };
         // Unknown, not failed: an image is already tagged, and its claim
         // stays for a takeover (or a removal) to settle that tag.
         let link = self.link(log).map_err(|e| Made::Unknown(e.into()))?;
         if request.output == Output::Image {
-            return Ok((built, link));
+            return Ok(Some((built, link)));
         }
         if self.c.builder.publishes() {
             self.published(request.output, &built)
@@ -358,10 +371,10 @@ impl Run<'_> {
                 reference: self.c.registry.reference(&self.inc(), &built),
             })
             .map_err(|e| Made::Unknown(e.into()))?;
-            return Ok((built, link));
+            return Ok(Some((built, link)));
         }
         let digest = self.push(svc, Path::new(&built), &request.attempt);
-        Ok((digest.await?, link))
+        Ok(Some((digest.await?, link)))
     }
 
     /// Pushes the asset files under `dir` tagged with `attempt` to the
