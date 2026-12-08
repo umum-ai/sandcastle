@@ -81,10 +81,8 @@ async fn the_sweep_removes_what_carries_the_prefix_and_nothing_else() {
         .list(&format!("{}/v2/{PARENT}/jobs", bases.run), "jobs")
         .await
         .unwrap();
-    assert_eq!(
-        jobs,
-        [json!({"name": format!("{PARENT}/jobs/sandcastle-converge")})]
-    );
+    let names: Vec<_> = jobs.iter().map(|j| j["name"].clone()).collect();
+    assert_eq!(names, [json!(format!("{PARENT}/jobs/sandcastle-converge"))]);
     assert_eq!(
         google
             .artifacts
