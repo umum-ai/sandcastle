@@ -86,9 +86,9 @@ impl FakeExecutor {
     /// The key the execution `id` was launched with (its `--launch`); none
     /// for an id this executor never started.
     pub fn key_of(&self, id: &str) -> String {
-        let spawned = self.spawned.lock().unwrap();
-        let key = spawned.iter().find(|(_, child)| *child == id);
-        key.map_or_else(|| format!("never launched: {id}"), |(k, _)| k.clone())
+        let spawned = self.spawned.lock().unwrap().clone();
+        let key = spawned.into_iter().find(|(_, child)| child == id);
+        key.map_or_else(|| format!("never launched: {id}"), |(k, _)| k)
     }
 
     /// The execution ends or is killed: it lives no more.
