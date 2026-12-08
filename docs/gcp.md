@@ -385,8 +385,8 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 
 | Identity | Runs | Can |
 |---|---|---|
-| service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
-| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret alone, never the App key's; submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository, read it and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions, asset bundles among them) |
+| service | `serve` and the reconcile job | run the converge job with overrides (`run.jobsExecutorWithOverrides` on the job) and read and list its executions (`run.viewer` on the job: the executor role has neither `run.executions.get` nor `.list`); invoke the reconcile job (`run.invoker` on that job alone: the Scheduler's tick calls it with this identity's token); read every instance secret, the App key among them (it mints the executions' tokens); write the whole Store bucket; read the state bucket (`unlock` reads the lock records). Metadata only (`secretmanager.viewer`) of each adopter secret in `env_secrets`, each alone. Nothing on Artifact Registry or Cloud Build, at the project or on a repository: images are a staging's resources (decision 7), the deployer removes them |
+| deployer | the converge job | read the whole Store bucket, write it but `trust/` and `config/` (`objectAdmin` under an IAM condition excluding both prefixes); write the state bucket; stage and remove build contexts in the source bucket; read the settings secret and the adopter's `env_secrets` (each alone), never the App key's; submit and list builds (`cloudbuild.builds.editor`); deploy Cloud Run services (`run.admin` under an IAM condition: never on the instance's own service and jobs, below) and read every Cloud Run resource (`run.viewer`); act as builder and runtime; push to the images repository, read it and remove from it (`artifactregistry.repoAdmin` on that repository alone: tags and versions, asset bundles among them) |
 | builder | Cloud Build | push to the images repository (images, and asset bundles from the asset publishing step); read the build source bucket; write logs |
 | runtime | the stagings' services | nothing yet |
 
@@ -460,6 +460,19 @@ the project, region, prefix, labels (every resource that takes labels; a
 service account's description holds them), the image, the settings' GitHub
 part and the control repository, the approvers (`serve`'s
 `SANDCASTLE_APPROVERS`) and the App's secrets.
+
+The variable `env_secrets` (list of secret ids, default `[]`; each 1-255 of
+letters, digits, `_` and `-`) names the adopter's Secret Manager secrets in
+`var.project` that a staging's `env_secrets` may name (PRD §12). The module
+makes no secret nor version of them. It grants the deployer
+`roles/secretmanager.secretAccessor` on each secret alone (beside its grant on
+the settings secret) and the service identity `roles/secretmanager.viewer` on
+each alone (metadata: `serve` and the reconcile job judge a secret's reach
+without its value). No other identity gets anything on them. The plan fails
+(a `precondition` of the deployer's grant, `deployer_env_secrets`) for a name
+that is one of the instance's own secrets, `<prefix>-<file>` of every key of
+`local.secret_files`, the settings and the App key among them. The settings
+list them as `cloud.gcp.env_secrets`, an output too.
 
 The sizes are variables too, each with the default of milestone 48 (as
 Cloud Run takes them: a CPU such as `1` or `1000m`, a memory such as

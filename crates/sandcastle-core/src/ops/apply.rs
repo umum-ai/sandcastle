@@ -168,7 +168,14 @@ impl Run<'_> {
             })?;
             let shell = self.c.secrets.shell(secret);
             let secret = secret.clone();
-            secrets.insert(var.clone(), EnvSecret { secret, value, shell });
+            secrets.insert(
+                var.clone(),
+                EnvSecret {
+                    secret,
+                    value,
+                    shell,
+                },
+            );
         }
         Ok(secrets)
     }

@@ -99,14 +99,20 @@ impl Tofu {
             .bare(request, &["import", "-input=false", &state])
             .args(vars(&request.inputs))
             .args([ADDRESS, id]);
-        let read = request.secrets.iter().map(|(var, s)| match &s.shell {
-            Some(shell) => format!("\"{var}=$({shell})\""),
-            // shortcut: an adapter without a shell command leaves the
-            // variable for the human to set; the local adapter has one
-            None => format!("\"{var}=${{{var}:?the value of the secret {}}}\"", s.secret),
+        // shortcut: an adapter without a shell command leaves the variable
+        // for the human to set; the local adapter has one
+        let read = request.secrets.iter().map(|(var, s)| {
+            let unset = || format!("\"{var}=${{{var}:?the value of the secret {}}}\"", s.secret);
+            s.shell
+                .as_ref()
+                .map_or_else(unset, |shell| format!("\"{var}=$({shell})\""))
         });
         let read: Vec<String> = read.collect();
-        format!("{} && {}", line_with(&init, &read), line_with(&import, &read))
+        format!(
+            "{} && {}",
+            line_with(&init, &read),
+            line_with(&import, &read)
+        )
     }
 
     /// `init`, then `verb` (apply or destroy) with the state and the inputs;

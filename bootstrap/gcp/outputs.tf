@@ -24,6 +24,10 @@ output "images_repository" {
   value = local.gcp.images_repository
 }
 
+output "env_secrets" {
+  value = local.gcp.env_secrets
+}
+
 # The value of the label sandcastle-instance on what the instance makes.
 output "instance" {
   value = local.gcp.instance

@@ -100,7 +100,11 @@ pub async fn import(
         let value = (secrets.read(secret).await)
             .with_context(|| format!("the env secret {secret} of {var} cannot be read"))?;
         let secret = secret.clone();
-        let read = EnvSecret { secret, value, shell: None };
+        let read = EnvSecret {
+            secret,
+            value,
+            shell: None,
+        };
         env_secrets.insert(var.clone(), read);
     }
     let request = ApplyRequest {

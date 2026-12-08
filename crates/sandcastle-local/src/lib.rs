@@ -3,8 +3,8 @@
 //! the local Docker, HTTP probes, and the fake GitHub of the demo project.
 
 pub mod adapters;
-pub mod fake_github;
 pub mod env_file;
+pub mod fake_github;
 pub mod gate;
 pub mod process;
 pub mod registry;

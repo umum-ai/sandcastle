@@ -27,7 +27,8 @@ pub const PROVIDER_CREDENTIALS: &[&str] = &[
 /// one of [`PROVIDER_CREDENTIALS`].
 #[must_use]
 pub fn reaches_iac(var: &str) -> bool {
-    var.strip_prefix("TF_VAR_").is_some_and(|n| !n.is_empty()) || PROVIDER_CREDENTIALS.contains(&var)
+    var.strip_prefix("TF_VAR_").is_some_and(|n| !n.is_empty())
+        || PROVIDER_CREDENTIALS.contains(&var)
 }
 
 /// Whether `name` is a secret's name: 1 to 255 of letters, digits, `_` and

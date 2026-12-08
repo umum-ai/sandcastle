@@ -1,0 +1,161 @@
+//! `bootstrap/gcp` and the adopter's secrets (PRD §12), read from its `.tf`
+//! files without tofu: the deployer reads the values of the secrets
+//! `var.env_secrets` names and `serve` their metadata, each secret alone.
+
+use hcl::Block;
+
+use super::bootstrap_gcp::{attr, blocks, grants, local, nested, object, resources, value};
+
+const SECRET_IAM: &str = "google_secret_manager_secret_iam_member";
+const FOR_EACH_NAMED: &str = "toset(var.env_secrets)";
+
+/// The deployer gets `secretAccessor` on the settings secret and on each
+/// secret of `var.env_secrets` alone; the service identity only `viewer` on
+/// those; no other identity anything on an adopter secret; the settings
+/// list them; the instance's own names are refused; the module makes no
+/// secret from them.
+#[test]
+fn bootstrap_grants_exactly_the_env_secrets() {
+    let blocks = blocks();
+    let grants = grants(&blocks);
+    // every grant on a secret: (identity, secret_id, role, for_each)
+    let on_secrets: Vec<_> = grants
+        .iter()
+        .filter(|(_, kind, _)| *kind == SECRET_IAM)
+        .map(|(identity, _, body)| {
+            let for_each = body
+                .attributes()
+                .find(|a| a.key.as_str() == "for_each")
+                .map(|a| a.expr.to_string());
+            (
+                identity.as_str(),
+                attr(body, "secret_id"),
+                attr(body, "role"),
+                for_each,
+            )
+        })
+        .collect();
+    let named = |identity: &str, role: &str| -> Vec<_> {
+        on_secrets
+            .iter()
+            .filter(|(i, id, r, f)| {
+                *i == identity
+                    && id == "each.value"
+                    && r == role
+                    && f.as_deref() == Some(FOR_EACH_NAMED)
+            })
+            .collect()
+    };
+    let accessor = "\"roles/secretmanager.secretAccessor\"";
+    let viewer = "\"roles/secretmanager.viewer\"";
+
+    // deployer: the settings secret and the named ones, nothing else
+    let deployer: Vec<_> = on_secrets
+        .iter()
+        .filter(|(i, ..)| *i == "deployer")
+        .collect();
+    assert_eq!(deployer.len(), 2, "{deployer:?}");
+    assert_eq!(named("deployer", accessor).len(), 1);
+    assert!(deployer.iter().any(|(_, id, role, f)| {
+        id == "google_secret_manager_secret.secret[\"settings\"].id"
+            && role == accessor
+            && f.is_none()
+    }));
+    // service: the instance's own secrets (as before) and the named ones
+    // by metadata only
+    let service: Vec<_> = on_secrets
+        .iter()
+        .filter(|(i, ..)| *i == "service")
+        .collect();
+    assert_eq!(service.len(), 2, "{service:?}");
+    assert_eq!(named("service", viewer).len(), 1);
+    assert!(service.iter().any(|(_, id, role, f)| {
+        id == "each.value.id"
+            && role == accessor
+            && f.as_deref() == Some("google_secret_manager_secret.secret")
+    }));
+    // nobody else holds a secret grant, and no project role gives Secret Manager
+    for (identity, ..) in &on_secrets {
+        assert!(["deployer", "service"].contains(identity), "{identity}");
+    }
+    for block in blocks.iter().filter(|b| {
+        b.identifier.as_str() == "resource"
+            && b.labels[0].as_str().starts_with("google_project_iam")
+    }) {
+        let text = hcl::format::to_string(&block.body).unwrap();
+        assert!(!text.contains("secretmanager"), "{text}");
+    }
+    // each named secret is granted in the instance's project
+    for (_, kind, body) in &grants {
+        if *kind == SECRET_IAM && attr(body, "secret_id") == "each.value" {
+            assert_eq!(attr(body, "project"), "var.project");
+        }
+    }
+
+    // the settings list them, and so does an output
+    let gcp = local(&blocks, "gcp");
+    assert_eq!(
+        value(object(&gcp), "env_secrets").to_string(),
+        "var.env_secrets"
+    );
+
+    // the variable: a list of secret ids, empty by default
+    let variable = blocks
+        .iter()
+        .find(|b| b.identifier.as_str() == "variable" && b.labels[0].as_str() == "env_secrets")
+        .unwrap();
+    assert_eq!(attr(&variable.body, "type"), "list(string)");
+    assert_eq!(attr(&variable.body, "default"), "[]");
+    let condition = attr(nested(&variable.body, &["validation"]), "condition");
+    assert!(condition.contains("[A-Za-z0-9_-]{1,255}"), "{condition}");
+
+    refuses_the_instances_own_names(&blocks);
+    makes_no_secret_of_them(&blocks);
+}
+
+/// A precondition of the deployer's grant refuses `<prefix>-<key>` of each
+/// key of `local.secret_files`, the settings and the App key among them.
+fn refuses_the_instances_own_names(blocks: &[Block]) {
+    // the instance's own secrets are refused: <prefix>-<key> of each
+    // local.secret_files key, by a precondition of the deployer's grant
+    let deployer_grants = resources(blocks, SECRET_IAM);
+    let (_, grant) = deployer_grants
+        .iter()
+        .find(|(n, _)| *n == "deployer_env_secrets")
+        .expect("deployer_env_secrets");
+    let precondition = attr(nested(grant, &["lifecycle", "precondition"]), "condition");
+    for part in [
+        "contains(",
+        "keys(local.secret_files)",
+        "var.prefix",
+        "each.value",
+    ] {
+        assert!(precondition.contains(part), "{part}: {precondition}");
+    }
+    let own: Vec<String> = match local(blocks, "secret_files") {
+        hcl::Expression::Object(o) => o.keys().map(ToString::to_string).collect(),
+        other => panic!("secret_files: {other}"),
+    };
+    for key in ["settings", "github-app-key"] {
+        assert!(own.iter().any(|k| k.trim_matches('"') == key), "{own:?}");
+    }
+}
+
+/// The module makes no secret nor version from `var.env_secrets`.
+fn makes_no_secret_of_them(blocks: &[Block]) {
+    // the module makes no secret nor version from them
+    for kind in [
+        "google_secret_manager_secret",
+        "google_secret_manager_secret_version",
+    ] {
+        for (name, body) in resources(blocks, kind) {
+            assert_eq!(attr(body, "for_each"), "local.secret_files", "{name}");
+            assert!(
+                !hcl::format::to_string(body)
+                    .unwrap()
+                    .contains("env_secrets"),
+                "{name}"
+            );
+        }
+    }
+}

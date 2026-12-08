@@ -58,9 +58,10 @@ impl Secrets {
     ///
     /// When the lock on the double's state is poisoned.
     pub fn add(&self, project: &str, secret: &str, data: &str) {
-        let mut state = self.0.lock().unwrap();
-        let versions = state.secrets.entry((project.into(), secret.into()));
-        versions.or_default().push((data.into(), true));
+        let key = (project.into(), secret.into());
+        (self.0.lock().unwrap().secrets.entry(key))
+            .or_default()
+            .push((data.into(), true));
     }
 
     /// Disables the newest version of the secret `secret` of `project`.
@@ -69,9 +70,15 @@ impl Secrets {
     ///
     /// When the lock on the double's state is poisoned or it has no version.
     pub fn disable(&self, project: &str, secret: &str) {
+        let key = (project.into(), secret.into());
         let mut state = self.0.lock().unwrap();
-        let versions = state.secrets.get_mut(&(project.into(), secret.into()));
-        versions.and_then(|v| v.last_mut()).unwrap().1 = false;
+        state
+            .secrets
+            .get_mut(&key)
+            .and_then(|v| v.last_mut())
+            .unwrap()
+            .1 = false;
+        drop(state);
     }
 
     /// Deletes the secret `secret` of `project` with its versions.
@@ -99,9 +106,11 @@ impl Secrets {
     ///
     /// When the lock on the double's state is poisoned.
     pub fn calls(&self) -> Vec<Call> {
-        let state = self.0.lock().unwrap();
-        let calls = state.calls.iter().cloned();
-        calls.map(|(secret, access)| Call { secret, access }).collect()
+        let calls = self.0.lock().unwrap().calls.clone();
+        let calls = calls.into_iter();
+        calls
+            .map(|(secret, access)| Call { secret, access })
+            .collect()
     }
 }
 
@@ -135,9 +144,8 @@ async fn version(
         );
         return error(StatusCode::FORBIDDEN, &message);
     }
-    let versions = state.secrets.get(&(project, secret.clone()));
-    let Some((n, (data, enabled))) = versions.and_then(|v| v.iter().enumerate().next_back())
-    else {
+    let versions = state.secrets.get(&(project, secret));
+    let Some((n, (data, enabled))) = versions.and_then(|v| v.iter().enumerate().next_back()) else {
         return error(
             StatusCode::NOT_FOUND,
             &format!("Secret [{name}] not found or has no versions."),
@@ -146,7 +154,8 @@ async fn version(
     let version = format!("{name}/versions/{}", n + 1);
     let state_name = if *enabled { "ENABLED" } else { "DISABLED" };
     if !access {
-        let body = json!({"name": version, "createTime": "2026-01-01T00:00:00Z", "state": state_name});
+        let body =
+            json!({"name": version, "createTime": "2026-01-01T00:00:00Z", "state": state_name});
         return Json(body).into_response();
     }
     if !enabled {

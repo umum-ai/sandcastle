@@ -71,6 +71,16 @@ resource "google_secret_manager_secret_iam_member" "service_reads" {
   member    = google_service_account.service.member
 }
 
+# The adopter's secrets var.env_secrets name: their metadata (the state of
+# the latest version) and never a value, each secret alone.
+resource "google_secret_manager_secret_iam_member" "service_env_secrets" {
+  for_each  = toset(var.env_secrets)
+  project   = var.project
+  secret_id = each.value
+  role      = "roles/secretmanager.viewer"
+  member    = google_service_account.service.member
+}
+
 # Writes the whole Store, trust/ and config/ (the app-only area) among it.
 resource "google_storage_bucket_iam_member" "service_store" {
   bucket = google_storage_bucket.bucket["store"].name
@@ -125,6 +135,22 @@ resource "google_secret_manager_secret_iam_member" "deployer_settings" {
   secret_id = google_secret_manager_secret.secret["settings"].id
   role      = "roles/secretmanager.secretAccessor"
   member    = google_service_account.deployer.member
+}
+
+# Reads the values of the adopter's secrets var.env_secrets name, each secret
+# alone. Never an instance secret: the plan fails if one is named.
+resource "google_secret_manager_secret_iam_member" "deployer_env_secrets" {
+  for_each  = toset(var.env_secrets)
+  project   = var.project
+  secret_id = each.value
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.deployer.member
+  lifecycle {
+    precondition {
+      condition     = !contains([for k in keys(local.secret_files) : "${var.prefix}-${k}"], each.value)
+      error_message = "env_secrets: ${each.value} is one of the instance's own secrets (<prefix>-<file>), which no staging may name."
+    }
+  }
 }
 
 # Submits the stagings' builds (Cloud Build), finds them again by tag (the

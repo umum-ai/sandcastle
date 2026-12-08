@@ -62,14 +62,14 @@ pub fn nested<'a>(body: &'a Body, path: &[&str]) -> &'a Body {
     })
 }
 
-fn object(expr: &Expression) -> &hcl::Object<hcl::ObjectKey, Expression> {
+pub fn object(expr: &Expression) -> &hcl::Object<hcl::ObjectKey, Expression> {
     let Expression::Object(object) = expr else {
         panic!("not an object: {expr}")
     };
     object
 }
 
-fn value<'a>(object: &'a hcl::Object<hcl::ObjectKey, Expression>, key: &str) -> &'a Expression {
+pub fn value<'a>(object: &'a hcl::Object<hcl::ObjectKey, Expression>, key: &str) -> &'a Expression {
     object
         .iter()
         .find(|(k, _)| k.to_string() == key)
@@ -122,9 +122,11 @@ fn settings_cloud_gcp_is_gcp_cloud_and_each_key_an_output() {
     let gcp = local(&blocks, "gcp");
     let keys: Vec<String> = object(&gcp).keys().map(ToString::to_string).collect();
     // GcpCloud denies unknown fields and requires every one of its own
-    let fields = keys
-        .iter()
-        .fold(String::new(), |s, k| s + "    " + k + ": x\n");
+    let fields = keys.iter().fold(String::new(), |s, k| {
+        // env_secrets is the one list
+        let v = if k == "env_secrets" { "[]" } else { "x" };
+        s + "    " + k + ": " + v + "\n"
+    });
     let yaml = format!(
         "version: 1\ncloud:\n  adapter: gcp\n  gcp:\n{fields}public_url: https://x.run.app\n\
          github: {{url: https://api.github.com}}\ncontrol: {{repo: a/b, path: c.yaml}}\n"
@@ -153,8 +155,9 @@ fn settings_cloud_gcp_is_gcp_cloud_and_each_key_an_output() {
     assert_eq!(output("public_url"), "local.public_url");
 }
 
-/// The converge identity (deployer) reads the settings' secret only, and
-/// no project role gives it Secret Manager.
+/// The converge identity (deployer) reads the settings' secret and the
+/// adopter's `var.env_secrets` (`bootstrap_grants_exactly_the_env_secrets`),
+/// and no project role gives it Secret Manager.
 #[test]
 fn the_converge_identity_never_reads_the_app_key() {
     let blocks = blocks();
@@ -164,13 +167,17 @@ fn the_converge_identity_never_reads_the_app_key() {
         .iter()
         .filter(|(_, kind, _)| kind.starts_with("google_secret_manager_secret_iam"))
         .collect();
-    assert_eq!(secrets.len(), 1);
-    for (_, _, body) in &secrets {
-        assert_eq!(
-            attr(body, "secret_id"),
-            "google_secret_manager_secret.secret[\"settings\"].id"
-        );
-    }
+    let ids: Vec<_> = secrets
+        .iter()
+        .map(|(_, _, b)| attr(b, "secret_id"))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "google_secret_manager_secret.secret[\"settings\"].id",
+            "each.value"
+        ]
+    );
     for (_, kind, body) in &deployer {
         let text = hcl::format::to_string(*body).unwrap();
         if kind.starts_with("google_project_iam") {

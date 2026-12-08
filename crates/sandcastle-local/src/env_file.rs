@@ -1,5 +1,7 @@
-//! The local adapter's env secrets (PRD §8 `Secrets`, §12): the instance's
-//! env file, named by `cloud.local.env_file`, of `NAME=value` lines (blank
+//! The local adapter's env secrets (PRD §8 `Secrets`, §12).
+//!
+//! They are the instance's env file, named by `cloud.local.env_file`, of
+//! `NAME=value` lines (blank
 //! lines and lines starting with `#` skipped; the value is the rest of the
 //! line after the first `=`, as it is; of two lines of one name, the last).
 //! It is read anew at each call: a value changed in it is the one the next
@@ -21,9 +23,9 @@ impl EnvFile {
         let path = self.path.display();
         let text = std::fs::read_to_string(&self.path)
             .with_context(|| format!("the instance's env file {path} cannot be read"))?;
-        let lines = text.lines().filter(|l| !l.starts_with('#'));
-        let found = lines.filter_map(|l| l.split_once('=')).filter(|(n, _)| *n == name);
-        Ok(found.last().map(|(_, v)| v.to_owned()))
+        let lines = text.lines().rev().filter(|l| !l.starts_with('#'));
+        let mut found = lines.filter_map(|l| l.split_once('='));
+        Ok(found.find(|(n, _)| *n == name).map(|(_, v)| v.to_owned()))
     }
 
     fn absent(&self, name: &str) -> anyhow::Error {

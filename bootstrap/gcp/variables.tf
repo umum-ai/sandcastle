@@ -86,6 +86,16 @@ variable "approvers" {
   type        = string
 }
 
+variable "env_secrets" {
+  description = "The adopter's Secret Manager secrets in var.project (their ids) that a staging's env_secrets may name: the deployer reads their values, serve their metadata. The module makes none of them; the instance's own secrets are refused (identities.tf)."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for s in var.env_secrets : can(regex("^[A-Za-z0-9_-]{1,255}$", s))])
+    error_message = "env_secrets: each a secret id, 1-255 characters of letters, digits, _ and -."
+  }
+}
+
 variable "github_app_id" {
   description = "The GitHub App's id."
   type        = string

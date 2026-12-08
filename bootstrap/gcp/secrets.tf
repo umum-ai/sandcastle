@@ -36,6 +36,7 @@ locals {
     deployer_account  = google_service_account.deployer.email
     builder_account   = google_service_account.builder.email
     runtime_account   = google_service_account.runtime.email
+    env_secrets       = var.env_secrets
   }
   # each secret's data, base64: the signing key is 32 raw bytes
   secret_data = {

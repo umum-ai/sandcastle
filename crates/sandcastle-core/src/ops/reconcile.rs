@@ -148,7 +148,15 @@ impl Ops {
                 failed = Some(format!("{part}: {e:#}"));
             }
         };
-        match control::read(&*self.store, &*self.github, &*self.clock, &self.settings, &*self.secrets).await {
+        match control::read(
+            &*self.store,
+            &*self.github,
+            &*self.clock,
+            &self.settings,
+            &*self.secrets,
+        )
+        .await
+        {
             Ok(line) => done.extend(line),
             Err(e) => fail("the control repository's config", &e, on_store(&e)),
         }
