@@ -120,11 +120,9 @@ async fn run(h: &Harness, name: &str, overrides: Value) -> ResultBlock {
 fn trusted(h: &Harness) -> Vec<(String, Trust)> {
     let records = h.store.dump().into_iter();
     records
+        .filter(|(k, _)| !k.starts_with(trust::DIRS))
         .filter_map(|(k, v)| {
             let digest = k.strip_prefix(trust::TRUST)?.to_owned();
-            if k.starts_with(trust::DIRS) {
-                return None;
-            }
             Some((digest, serde_json::from_slice(&v.value).unwrap()))
         })
         .collect()

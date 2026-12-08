@@ -203,6 +203,14 @@ impl Ops {
         };
         let approval = pending.result.approval.expect("waiting");
         let at = rfc3339(self.clock.now());
+        // Every directory of the whole closure, not only what the approval
+        // listed, before the first component's trust: that record is what
+        // lets a pass (or a waiting execution) release a staging.
+        for u in &pending.untrusted {
+            for dir in u.directories.iter().chain(&u.remote_modules) {
+                trust::record_dir(store, dir, id, actor, &at)?;
+            }
+        }
         for (u, component) in pending.untrusted.iter().zip(&approval.components) {
             let trust = Trust {
                 role: u.role.clone(),
@@ -212,11 +220,6 @@ impl Ops {
                 at: at.clone(),
             };
             trust::record(store, &u.digest, &trust)?;
-            // the whole closure, not only what the approval listed, before
-            // any staging goes on
-            for dir in u.directories.iter().chain(&u.remote_modules) {
-                trust::record_dir(store, dir, id, actor, &at)?;
-            }
         }
         let by = format!("approval {id} by {actor}");
         let mut restarted = Vec::new();
