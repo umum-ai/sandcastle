@@ -752,13 +752,14 @@ approvers stay in the service's environment (§11.1).
 say what a staging gets, so an approval covers them. The settings say what
 the instance can reach, never a value: on the local adapter `cloud.local`
 names its env file of secrets (`NAME=value` lines, the instance's own, like
-its secret area), and a `read_state` entry is a path of the local backend's
-state outside the instance's data; on `gcp`, `cloud.gcp` lists the Secret
-Manager secrets and the `gs://` prefixes that `bootstrap/gcp` granted, from
-the module's variables (the deployer reads the env secrets and the states,
-the builder the build secrets). A config naming a secret or a state outside
-what the settings reach, or a state where stagings write, has a problem
-naming it. `roots` (§14) takes its side with its milestone.
+its secret area); on `gcp`, `cloud.gcp` lists the adopter's Secret Manager
+secrets that `bootstrap/gcp` granted, from the module's variables (the
+deployer reads the env secrets, the builder the build secrets; never one of
+the instance's own secrets). A config naming a secret outside that reach,
+or one that does not exist there, has a problem naming it, judged again on
+every pass and at its approval. How the instance reaches a `read_state`
+and keeps it read only is settled with the epic that builds it; `roots`
+(§14) takes its side with its milestone.
 
 Only an approved config is in effect: `config/current` holds its id (the
 first 16 hex of SHA-256 over the file's bytes), the control repository's
