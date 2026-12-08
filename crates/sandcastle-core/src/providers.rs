@@ -389,13 +389,21 @@ pub trait IacRunner: Send + Sync {
     async fn remove_state(&self, name: &str) -> Result<()>;
 }
 
-/// A container labelled with a staging and the instance: its name and its
-/// full id, as the daemon lists them. On Google Cloud it is a Cloud Run
-/// service: `name` its full resource name, `id` its `uid`.
+/// A container labelled with a staging and the instance.
+///
+/// Its name and its full id, as the daemon lists them, when it was created
+/// and whether the instance's own identity created it. On Google Cloud it is a Cloud Run
+/// service: `name` its full resource name, `id` its `uid`, `created` its
+/// `createTime`, made by the instance when its `creator` is the settings'
+/// `deployer_account`; docker records no creator, so on the local adapter
+/// every container is the instance's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Labelled {
     pub name: String,
     pub id: String,
+    /// Since the epoch; `None` when the listing gives no time it reads.
+    pub created: Option<Duration>,
+    pub by_instance: bool,
 }
 
 /// What the stack may have left of a staging outside its state: the
@@ -403,6 +411,10 @@ pub struct Labelled {
 #[async_trait]
 pub trait Remnants: Send + Sync {
     async fn containers(&self, name: &str) -> Result<Vec<Labelled>>;
+    /// Removes the container `found` only while it is still that one (its
+    /// `id`): `false` when it is gone or another took its name, nothing
+    /// removed then.
+    async fn remove(&self, found: &Labelled) -> Result<bool>;
 }
 
 /// Runs the migration jobs a stack declares (PRD §8 `Jobs`).

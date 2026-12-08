@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use sandcastle_core::{
     process::{Cmd, Launcher},
     providers::{Image, Images, JobRun, Jobs, Labelled, Remnants},
+    staging::parse_rfc3339,
 };
 
 /// Lists and untags the images of the local Docker daemon labelled with the instance.
@@ -82,9 +83,13 @@ impl Images for DockerImages {
 ///
 /// Lists the containers of the local Docker daemon, running or not, that
 /// carry both `sandcastle=<name>` and `sandcastle-instance=<instance>`, each
-/// by its full id (`--no-trunc`, as `docker inspect` gives it) and name.
-/// Images carry the same labels and are not remnants: `docker ps` lists
-/// none.
+/// by its full id (`--no-trunc`, as `docker inspect` gives it), its creation
+/// time and its name. `{{.CreatedAt}}` prints the creation time to the
+/// second as Go's `Time.String` does, `2026-12-07 10:00:00 +0100 CET`.
+/// Docker records no creator: each is the instance's. Images carry the same
+/// labels and are not remnants: `docker ps` lists none. A remnant is removed
+/// by its full id (`docker rm --force <id>`), which no other container has,
+/// so a container that took its name meanwhile stays.
 pub struct DockerRemnants {
     pub launcher: Arc<dyn Launcher>,
     pub binary: String,
@@ -104,7 +109,7 @@ impl DockerRemnants {
             "--filter".into(),
             format!("label=sandcastle-instance={}", self.instance),
             "--format".into(),
-            "{{.ID}} {{.Names}}".into(),
+            "{{.ID}} {{.CreatedAt}} {{.Names}}".into(),
         ])
     }
 }
@@ -121,17 +126,35 @@ impl Remnants for DockerRemnants {
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
-            .map(|l| match l.split_once(' ') {
-                Some((id, name)) => Ok(Labelled {
+            .map(|l| match l.split_whitespace().collect::<Vec<_>>()[..] {
+                [id, date, time, offset, _zone, name] => Ok(Labelled {
                     name: name.into(),
                     id: id.into(),
+                    created: created(date, time, offset),
+                    by_instance: true,
                 }),
-                None => Err(anyhow::anyhow!(
-                    "docker ps printed {l:?}, not an id and a name"
+                _ => Err(anyhow::anyhow!(
+                    "docker ps printed {l:?}, not an id, a creation time and a name"
                 )),
             })
             .collect()
     }
+
+    async fn remove(&self, found: &Labelled) -> anyhow::Result<bool> {
+        let rm = Cmd::new(&self.binary).args(["rm", "--force", &found.id]);
+        let out = self.launcher.run(&rm).await?;
+        if !out.success() && out.stderr.contains("No such container") {
+            return Ok(false);
+        }
+        out.check("docker rm")?;
+        Ok(true)
+    }
+}
+
+/// The time `docker ps` prints as `2026-12-07 10:00:00 +0100`.
+fn created(date: &str, time: &str, offset: &str) -> Option<std::time::Duration> {
+    let (hours, minutes) = offset.split_at_checked(3)?;
+    parse_rfc3339(&format!("{date}T{time}{hours}:{minutes}"))
 }
 
 /// Runs a migration job by starting the container the stack created for it.

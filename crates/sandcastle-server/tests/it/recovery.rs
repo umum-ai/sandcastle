@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 mod launches;
 mod reconcile_command;
+mod remnant;
 mod slots;
 
 const POINTS: [&str; 7] = [
@@ -183,39 +184,6 @@ async fn a_lock_another_holder_took_is_never_released_and_the_seq_needs_attentio
     );
     // nothing more was applied
     assert_eq!(h.iac.applies.lock().unwrap().len(), 1);
-}
-
-/// A dead apply that had created hello's container, not yet in the state:
-/// the replay of its pending bundle checks the labelled containers first,
-/// ends in `needs_attention` naming that container, applies nothing and
-/// frees the staging.
-#[tokio::test]
-async fn a_replay_meeting_a_container_its_dead_apply_left_outside_the_state_needs_attention() {
-    let mut h = Harness::new();
-    h.create("demo", json!({})).await.unwrap();
-    *h.iac.unrecorded.lock().unwrap() = true;
-    h.crash_at("mid-apply", "demo", 1).await;
-    let left = "sandcastle_test_demo_hello";
-    assert!(h.docker.has(left, "demo", "test"));
-    assert_eq!(h.iac.addresses("demo").unwrap(), [] as [String; 0]);
-    h.restart();
-    pass(&h).await;
-    let result = h.run("demo", 1).await;
-    assert_eq!(result.status, Status::NeedsAttention, "{:?}", result.error);
-    let attention = result.attention.unwrap();
-    let names: Vec<_> = attention
-        .resources
-        .iter()
-        .map(|r| (&*r.name, &*r.id))
-        .collect();
-    assert_eq!(names, [(left, h.docker.id_of(left).as_str())]);
-    assert_eq!(h.iac.applies.lock().unwrap().len(), 1);
-    assert_eq!(
-        block(h.wait("demo", 1, 0).await.unwrap()).status,
-        Status::NeedsAttention
-    );
-    assert_eq!(journal(&h, "demo")["lease"], Value::Null);
-    assert_eq!(starts(&h), 2);
 }
 
 #[tokio::test]
@@ -425,7 +393,7 @@ async fn a_lease_left_on_a_terminal_staging_is_cleared() {
     let h = Harness::new();
     h.ready("demo", json!({})).await;
     let mut record: Value = journal(&h, "demo");
-    record["lease"] = json!({"holder": "exec-9", "launcher": "serve-9", "by": "serve", "key": "k", "seq": 1, "start": 1});
+    record["lease"] = json!({"holder": "exec-9", "launcher": "serve-9", "by": "serve", "key": "k", "seq": 1, "start": 1, "first": 0});
     let generation = h.store.dump()["journal/demo"].generation;
     let value = serde_json::to_vec(&record).unwrap();
     sandcastle_core::store::Store::put(&*h.store, "journal/demo", &value, generation).unwrap();

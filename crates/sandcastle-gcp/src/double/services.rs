@@ -1,18 +1,25 @@
-//! Cloud Run's services (Admin API v2), as the remnants list them.
+//! Cloud Run's services (Admin API v2), as the remnants list and remove
+//! them.
 //!
-//! `GET /v2/projects/{project}/locations/{location}/services`, in pages, and
-//! the test side that makes and drops them (as a stack's apply and destroy
-//! would).
+//! `GET /v2/projects/{project}/locations/{location}/services`, in pages; `GET`
+//! and `DELETE` of one service, `…/services/{id}`; and the test side that
+//! makes and drops them (as a stack's apply and destroy would).
 //!
 //! As the API documents it: a `Service`'s `name` is its full resource name
 //! `projects/{project}/locations/{location}/services/{id}`, its `uid` a
-//! UUID4 the server assigns; the list has no filter, answers
+//! UUID4 the server assigns, `creator` the email of the identity that
+//! created it, `createTime` when (the test gives both, from its clock), and
+//! `etag` a fingerprint of its version; the list has no filter, answers
 //! `{"services": [...], "nextPageToken": ...}` and, without `showDeleted`,
-//! no deleted service, so no `deleteTime`.
+//! no deleted service, so no `deleteTime`. A `DELETE` whose `etag` is not
+//! the service's is refused `409 ABORTED`, an unknown service `404`; a
+//! delete answers its long-running `Operation`, done at once here (the
+//! service gone).
 
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -22,8 +29,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use sandcastle_core::staging::rfc3339;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Google, Shared, error};
 
@@ -33,29 +41,56 @@ pub struct Services(Mutex<Inner>);
 
 #[derive(Default)]
 struct Inner {
-    /// Each service by its full name: its `uid` and labels.
-    services: BTreeMap<String, (String, BTreeMap<String, String>)>,
-    /// Counts the services made, so that no `uid` repeats.
+    /// Each service by its full name.
+    services: BTreeMap<String, Service>,
+    /// Counts the services made, so that no `uid` or `etag` repeats.
     made: u64,
     /// The largest page a list answers (else 100).
     page: Option<usize>,
 }
 
+struct Service {
+    uid: String,
+    labels: BTreeMap<String, String>,
+    creator: String,
+    created: String,
+    etag: String,
+}
+
+impl Service {
+    fn resource(&self, name: &str) -> Value {
+        json!({"name": name, "uid": self.uid, "labels": self.labels,
+            "creator": self.creator, "createTime": self.created, "etag": self.etag})
+    }
+}
+
 impl Services {
-    /// Makes the service `name` (its full resource name) with `labels`, or
-    /// replaces it, and gives its new `uid`.
+    /// Makes the service `name` (its full resource name) with `labels`, as
+    /// `creator` at `at` since the epoch, or replaces it, and gives its new
+    /// `uid`.
     ///
     /// # Panics
     ///
     /// When the lock on the double's state is poisoned.
-    pub fn service(&self, name: &str, labels: &[(&str, &str)]) -> String {
+    pub fn service(
+        &self,
+        name: &str,
+        labels: &[(&str, &str)],
+        creator: &str,
+        at: Duration,
+    ) -> String {
         let mut inner = self.0.lock().unwrap();
         inner.made += 1;
         let uid = format!("{:08x}-0000-4000-8000-{:012x}", inner.made, inner.made);
         let labels = labels.iter().map(|(k, v)| ((*k).into(), (*v).into()));
-        inner
-            .services
-            .insert(name.into(), (uid.clone(), labels.collect()));
+        let service = Service {
+            uid: uid.clone(),
+            labels: labels.collect(),
+            creator: creator.into(),
+            created: rfc3339(at),
+            etag: format!("\"e{}\"", inner.made),
+        };
+        inner.services.insert(name.into(), service);
         uid
     }
 
@@ -78,7 +113,7 @@ impl Services {
         let all = inner
             .services
             .iter()
-            .map(|(n, (uid, _))| (n.clone(), uid.clone()));
+            .map(|(n, s)| (n.clone(), s.uid.clone()));
         let all = all.collect();
         drop(inner);
         all
@@ -95,10 +130,15 @@ impl Services {
 }
 
 pub(super) fn routes() -> Router<Arc<Google>> {
-    Router::new().route(
-        "/v2/projects/{project}/locations/{location}/services",
-        get(list),
-    )
+    Router::new()
+        .route(
+            "/v2/projects/{project}/locations/{location}/services",
+            get(list),
+        )
+        .route(
+            "/v2/projects/{project}/locations/{location}/services/{id}",
+            get(one).delete(delete),
+        )
 }
 
 #[derive(Deserialize)]
@@ -130,7 +170,7 @@ async fn list(
     let services: Vec<_> = under
         .iter()
         .take(page)
-        .map(|(name, (uid, labels))| json!({"name": name, "uid": uid, "labels": labels}))
+        .map(|(name, s)| s.resource(name))
         .collect();
     let next = (under.len() > page).then(|| under[page - 1].0.clone());
     drop(inner);
@@ -142,4 +182,60 @@ async fn list(
         body["nextPageToken"] = json!(next);
     }
     Json(body).into_response()
+}
+
+/// The service's full name from the path.
+fn full(project: &str, location: &str, id: &str) -> String {
+    format!("projects/{project}/locations/{location}/services/{id}")
+}
+
+async fn one(
+    State(google): Shared,
+    Path((project, location, id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let name = full(&project, &location, &id);
+    let found = google
+        .services
+        .0
+        .lock()
+        .unwrap()
+        .services
+        .get(&name)
+        .map(|s| s.resource(&name));
+    found.map_or_else(
+        || error(StatusCode::NOT_FOUND, &format!("Resource '{id}' not found")),
+        |service| Json(service).into_response(),
+    )
+}
+
+#[derive(Deserialize)]
+struct Deleting {
+    etag: Option<String>,
+}
+
+async fn delete(
+    State(google): Shared,
+    Path((project, location, id)): Path<(String, String, String)>,
+    Query(q): Query<Deleting>,
+    headers: HeaderMap,
+) -> Response {
+    if !google.authorized(&headers) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    let name = full(&project, &location, &id);
+    let mut inner = google.services.0.lock().unwrap();
+    let Some(service) = inner.services.get(&name) else {
+        return error(StatusCode::NOT_FOUND, &format!("Resource '{id}' not found"));
+    };
+    if q.etag.is_some_and(|etag| etag != service.etag) {
+        return error(StatusCode::CONFLICT, "etag mismatch");
+    }
+    let gone = inner.services.remove(&name).unwrap().resource(&name);
+    drop(inner);
+    let operation = format!("projects/{project}/locations/{location}/operations/delete-{id}");
+    Json(json!({"name": operation, "done": true, "response": gone})).into_response()
 }

@@ -1,13 +1,13 @@
 //! The bundle of a run and its apply, under the lock of the staging's `IaC` state.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use crate::{
     binaries::{Got, Resolved},
     bundles::{self, Bundle},
     events::What,
     faults::{during, fault},
-    providers::{ApplyRequest, StackInputs, StackOutput, StateLock, Took},
+    providers::{ApplyRequest, Labelled, StackInputs, StackOutput, StateLock, Took},
     staging::{Lock, Outside, Pending},
     store::StoreError,
     sweep::{self, Held, Take},
@@ -192,7 +192,10 @@ impl Run<'_> {
         // staging's.
         let labelled = self.c.remnants.containers(name).await?;
         if !labelled.is_empty() {
-            let outside = self.c.iac.outside(&request, &labelled).await?;
+            let mut outside = self.c.iac.outside(&request, &labelled).await?;
+            if replay && !outside.is_empty() {
+                outside = self.recover(&request, &labelled, outside).await?;
+            }
             if !outside.is_empty() {
                 // Referenced, as for a failed apply: a container imported
                 // with its command is in the state this bundle's destroy runs.
@@ -247,6 +250,44 @@ impl Run<'_> {
             }
         })?;
         Ok(Ok(output))
+    }
+
+    /// Removes, before a replay of the current seq's pending bundle, what
+    /// its dead start created outside the state (PRD §10): each container
+    /// of `outside` that the instance created (`by_instance`) since the
+    /// seq's first start was claimed, each removed only while it is still
+    /// the one found. What is left outside is returned: any other
+    /// container, or, when a removal found its container gone or replaced,
+    /// all that is outside then.
+    async fn recover(
+        &self,
+        request: &ApplyRequest,
+        labelled: &[Labelled],
+        outside: Vec<Outside>,
+    ) -> anyhow::Result<Vec<Outside>> {
+        let Some(first) = self.journal.lease.as_ref().map(|l| l.first) else {
+            return Ok(outside);
+        };
+        let since = Duration::from_secs(first);
+        let dead_starts = |o: &Outside| {
+            labelled
+                .iter()
+                .find(|l| l.id == o.id)
+                .filter(|l| l.by_instance && l.created.is_some_and(|at| at >= since))
+        };
+        let mut left = Vec::new();
+        let mut refused = false;
+        for o in outside {
+            match dead_starts(&o) {
+                Some(found) => refused |= !self.c.remnants.remove(found).await?,
+                None => left.push(o),
+            }
+        }
+        if refused {
+            let labelled = self.c.remnants.containers(self.name()).await?;
+            return self.c.iac.outside(request, &labelled).await;
+        }
+        Ok(left)
     }
 
     /// Takes the record of the staging's state lock for this execution,

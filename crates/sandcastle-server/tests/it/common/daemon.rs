@@ -73,6 +73,11 @@ impl Remnants for FakeRemnants {
         );
         Ok(self.docker.listed(name, &self.instance))
     }
+
+    /// `docker rm --force <id>`: "No such container" once it is gone.
+    async fn remove(&self, found: &Labelled) -> anyhow::Result<bool> {
+        Ok(self.docker.remove_id(&found.id))
+    }
 }
 
 /// The probes' targets: a URL the test set answers that; else the Docker

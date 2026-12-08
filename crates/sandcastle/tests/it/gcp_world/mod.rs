@@ -138,7 +138,9 @@ impl Stand {
         google.run.job(JOB);
         let base = google.clone().serve().await;
         let parent = format!("projects/{PROJECT}/locations/{REGION}");
-        let tofu = Arc::new(TofuDouble::new(google.clone(), &parent, INSTANCE));
+        let clock = Arc::new(ManualClock::new(Duration::from_hours(500_000)));
+        let tofu = TofuDouble::new(google.clone(), &parent, INSTANCE, clock.clone());
+        let tofu = Arc::new(tofu);
         let (tell, ended) = mpsc::unbounded_channel();
         let (removed_tell, removed) = mpsc::unbounded_channel();
         let stand = Arc::new(Self {
@@ -149,7 +151,7 @@ impl Stand {
             fake,
             mint_down,
             fetch_forbidden,
-            clock: Arc::new(ManualClock::new(Duration::from_hours(500_000))),
+            clock,
             tofu,
             faults: Faults::new(),
             runs: Mutex::new(Runs::Converge),

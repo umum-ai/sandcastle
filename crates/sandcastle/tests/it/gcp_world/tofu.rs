@@ -15,8 +15,14 @@
 //!   `<prefix>/default.tfstate`, format 4: after an apply, one
 //!   `google_cloud_run_v2_service` per image of `-var images=…` (its `uid`
 //!   the service's in the double, which the apply makes, labelled with the
-//!   staging and the instance) and the `sandcastle` output; after a destroy,
-//!   no resource (the services dropped).
+//!   staging and the instance, created by the deployer `DEPLOYER` at the
+//!   clock's time) and the `sandcastle` output; after a destroy, no
+//!   resource (the services dropped). As the provider does, an apply that
+//!   would create a service whose name exists outside its state fails
+//!   (`Error 409 … already exists`) before it changes anything. With
+//!   `unrecorded` the next apply creates its services, then yields before
+//!   its state holds them: an execution stopped then (`mid-apply`) leaves
+//!   them outside.
 //! - `import <address> <id>` gets the state manager and locks as `apply`
 //!   does; the `id` is a service's full name in the services double, put in
 //!   the state at `address` (`[module.<m>.]<type>.<name>`) with its `uid`;
@@ -34,13 +40,19 @@ use std::{
 };
 
 use async_trait::async_trait;
-use sandcastle_core::process::{Cmd, Launcher, Output};
+use sandcastle_core::{
+    clock::{Clock, ManualClock},
+    process::{Cmd, Launcher, Output},
+};
 use sandcastle_gcp::{double::Google, state::LOCK_OBJECT};
 use sandcastle_iac::gcs::BACKEND_FILE;
 use serde_json::{Value, json};
 
 /// The version the double reports.
 pub const VERSION: &str = "1.13.11";
+
+/// The settings' `deployer_account`, the identity applies run as.
+pub const DEPLOYER: &str = "d@p.iam.gserviceaccount.com";
 
 /// One apply, as the double saw it.
 #[derive(Debug, Clone)]
@@ -62,6 +74,8 @@ pub struct TofuDouble {
     pub applies: Mutex<Vec<Applied>>,
     /// Every command, in order.
     pub commands: Mutex<Vec<Cmd>>,
+    clock: Arc<ManualClock>,
+    pub unrecorded: Mutex<bool>,
 }
 
 fn exit(code: i32, stdout: &str, stderr: &str) -> Output {
@@ -81,7 +95,7 @@ fn var<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 }
 
 impl TofuDouble {
-    pub fn new(google: Arc<Google>, parent: &str, instance: &str) -> Self {
+    pub fn new(google: Arc<Google>, parent: &str, instance: &str, clock: Arc<ManualClock>) -> Self {
         Self {
             google,
             parent: parent.into(),
@@ -89,6 +103,8 @@ impl TofuDouble {
             backends: Mutex::default(),
             applies: Mutex::default(),
             commands: Mutex::default(),
+            clock,
+            unrecorded: Mutex::default(),
         }
     }
 
@@ -159,8 +175,15 @@ impl TofuDouble {
         Ok(())
     }
 
-    /// `apply` or `destroy`, under the backend's lock unless `-lock=false`.
-    fn change(&self, verb: &str, args: &[String], bucket: &str, prefix: &str) -> Output {
+    /// `apply` or `destroy`, under the backend's lock unless `-lock=false`;
+    /// `made` the services this apply already created.
+    fn change(
+        &self,
+        verb: &str,
+        args: &[String],
+        (bucket, prefix): (&str, &str),
+        made: &[String],
+    ) -> Output {
         if let Err(refused) = self.state_mgr(bucket, prefix) {
             return refused;
         }
@@ -183,7 +206,15 @@ impl TofuDouble {
                 images: images.clone(),
                 lock: held.map(|(_, b)| serde_json::from_slice(&b).unwrap()),
             });
-            self.applied(&name, &images)
+            match self.applied(&name, &images, old.as_ref(), made) {
+                Ok(state) => state,
+                Err(conflict) => {
+                    if native {
+                        self.google.remove(bucket, &lock);
+                    }
+                    return exit(1, "", &conflict);
+                }
+            }
         } else {
             for service in services(old.as_ref()) {
                 self.google.services.drop_service(&service);
@@ -200,21 +231,67 @@ impl TofuDouble {
         exit(0, &format!("{verb} complete!\n"), "")
     }
 
+    /// The full name of the staging `name`'s service `svc`.
+    fn full(&self, name: &str, svc: &str) -> String {
+        format!("{}/services/{}-{name}-{svc}", self.parent, self.instance)
+    }
+
+    /// Creates the service `full` of the staging `name`, as the deployer
+    /// now: its `uid`.
+    fn create(&self, name: &str, full: &str) -> String {
+        let labels = [
+            ("sandcastle", name),
+            ("sandcastle-instance", &self.instance),
+        ];
+        let services = &self.google.services;
+        services.service(full, &labels, DEPLOYER, self.clock.now())
+    }
+
+    /// Creates the services of `-var images=…` that are not there, before
+    /// the state holds them: their full names.
+    fn create_unrecorded(&self, args: &[String]) -> Vec<String> {
+        let name = var(args, "name").unwrap_or_default();
+        let images: BTreeMap<String, String> =
+            serde_json::from_str(var(args, "images").unwrap_or("{}")).unwrap();
+        let existing = self.google.services.services();
+        let missing = images.keys().map(|svc| self.full(name, svc));
+        let missing: Vec<_> = missing.filter(|f| !existing.contains_key(f)).collect();
+        for full in &missing {
+            self.create(name, full);
+        }
+        missing
+    }
+
     /// The state after an apply of `images` for the staging `name`: one
-    /// service per image, kept with its `uid` when it is there.
-    fn applied(&self, name: &str, images: &BTreeMap<String, String>) -> Value {
+    /// service per image, kept with its `uid` when the state `old` holds it
+    /// (or this apply made it, `made`); a service of that name outside the
+    /// state is the provider's conflict, before anything is created.
+    fn applied(
+        &self,
+        name: &str,
+        images: &BTreeMap<String, String>,
+        old: Option<&Value>,
+        made: &[String],
+    ) -> Result<Value, String> {
+        let held = uids(old);
+        let existing = self.google.services.services();
+        for svc in images.keys() {
+            let full = self.full(name, svc);
+            if existing
+                .get(&full)
+                .is_some_and(|uid| !held.contains(uid) && !made.contains(&full))
+            {
+                return Err(format!(
+                    "Error: Error creating Service: googleapi: Error 409: Resource '{full}' already exists.\n"
+                ));
+            }
+        }
         let (mut resources, mut urls, mut probes) = (Vec::new(), json!({}), Vec::new());
         for svc in images.keys() {
             let id = format!("{}-{name}-{svc}", self.instance);
-            let full = format!("{}/services/{id}", self.parent);
-            let existing = self.google.services.services().get(&full).cloned();
-            let uid = existing.unwrap_or_else(|| {
-                let labels = [
-                    ("sandcastle", name),
-                    ("sandcastle-instance", &self.instance),
-                ];
-                self.google.services.service(&full, &labels)
-            });
+            let full = self.full(name, svc);
+            let existing = existing.get(&full).cloned();
+            let uid = existing.unwrap_or_else(|| self.create(name, &full));
             resources.push(json!({
                 "module": format!("module.{svc}"), "mode": "managed",
                 "type": "google_cloud_run_v2_service", "name": "service",
@@ -226,10 +303,10 @@ impl TofuDouble {
             urls[svc] = json!(url);
         }
         let sandcastle = json!({"urls": urls, "probes": probes});
-        json!({
+        Ok(json!({
             "version": 4, "terraform_version": VERSION, "resources": resources,
             "outputs": {"sandcastle": {"value": sandcastle, "type": "dynamic"}},
-        })
+        }))
     }
 }
 
@@ -305,6 +382,18 @@ fn services(state: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+/// The `uid`s of the services a state holds.
+fn uids(state: Option<&Value>) -> Vec<String> {
+    let resources = state.and_then(|s| s["resources"].as_array().cloned());
+    let instances = resources.into_iter().flatten().flat_map(|r| {
+        let all = r["instances"].as_array().cloned().unwrap_or_default();
+        all.into_iter()
+    });
+    instances
+        .filter_map(|i| i["attributes"]["uid"].as_str().map(str::to_owned))
+        .collect()
+}
+
 /// A state's addresses, as `state list` prints them.
 fn addresses(state: &Value) -> String {
     let resources = state["resources"].as_array().into_iter().flatten();
@@ -355,9 +444,16 @@ impl Launcher for TofuDouble {
             ));
         };
         Ok(match (verb, args.get(2).map(String::as_str)) {
+            ("apply", _) if std::mem::take(&mut *self.unrecorded.lock().unwrap()) => {
+                let made = self.create_unrecorded(&args);
+                // created, not yet in the state: an execution stopped now
+                // (`mid-apply`) leaves them outside
+                tokio::task::yield_now().await;
+                self.change(verb, &args, (&bucket, &prefix), &made)
+            }
             ("apply" | "destroy", _) => {
                 tokio::task::yield_now().await;
-                self.change(verb, &args, &bucket, &prefix)
+                self.change(verb, &args, (&bucket, &prefix), &[])
             }
             ("import", _) => self.import(&args, &bucket, &prefix),
             ("output", _) => {

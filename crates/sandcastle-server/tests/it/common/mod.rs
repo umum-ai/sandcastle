@@ -130,6 +130,7 @@ impl Harness {
         config: &str,
     ) -> Self {
         let clock = Arc::new(ManualClock::new(Duration::from_hours(500_000)));
+        *docker.clock.lock().unwrap() = Some(clock.clone());
         let gates = Arc::new(Gates::default());
         let github = demo_github(&gates);
         let settings = Settings::from_yaml(&settings.replace(INSTANCE_MARK, instance)).unwrap();

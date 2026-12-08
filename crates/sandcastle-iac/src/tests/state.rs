@@ -43,6 +43,8 @@ fn labelled(name: &str, id: &str) -> Labelled {
     Labelled {
         name: name.into(),
         id: id.into(),
+        created: None,
+        by_instance: true,
     }
 }
 

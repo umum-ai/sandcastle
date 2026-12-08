@@ -228,6 +228,8 @@ async fn a_labelled_service_is_outside_when_the_state_holds_no_managed_service_o
     let service = |n: &str, id: &str| Labelled {
         name: format!("projects/p/locations/europe-west1/services/{n}"),
         id: id.into(),
+        created: None,
+        by_instance: true,
     };
     let labelled = [
         service("demo-hello", "uid-1"),

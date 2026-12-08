@@ -281,7 +281,8 @@ async fn a_handoff_the_token_does_not_cover_ends_the_execution_and_a_pass_starts
     let path = format!("/v1/approvals/{id}");
     let (status, body) = rest(router, "POST", &path, &approver, Value::Null).await;
     assert_eq!(status, 200, "{body}");
-    stand.clock.until_sleeping(1).await;
+    // its build's poll, and its lease's renewal
+    stand.clock.until_sleeping(2).await;
 
     // seq 2, admitted under a config reading demo/web too
     stand.approve_config(&wider());

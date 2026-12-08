@@ -153,7 +153,9 @@ async fn a_cancelled_execution_that_renews_its_lease_is_dead_only_once_its_renew
     // its container stops: from its last renewal, the window passes
     stand.freeze(&first).await;
     drop(apply);
-    stand.clock.advance(LEASE_LIVENESS - Duration::from_secs(1));
+    stand
+        .clock
+        .advance(LEASE_LIVENESS.checked_sub(Duration::from_secs(1)).unwrap());
     let lines = pass(&stand).await;
     assert_eq!(converges(&stand), launched, "{lines:#?}");
     stand.clock.advance(Duration::from_secs(1));

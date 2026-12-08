@@ -8,14 +8,27 @@
 //! (`GET /v2/{parent}/services`, `nextPageToken`) and filters on nothing,
 //! so every page is read and the labels are matched here. A service being
 //! deleted (`deleteTime` set) is no remnant. Each is a `Labelled` of its
-//! full resource name and its `uid`, by which the state holds it.
+//! full resource name and its `uid`, by which the state holds it, its
+//! `createTime`, and whether its `creator` is the instance's deployer.
+//!
+//! A remnant is removed only while it is the service found: a `GET` of it
+//! must answer the `uid` found, and its `DELETE` carries the `etag` that
+//! `GET` answered, which Cloud Run refuses (`409 ABORTED`) once the service
+//! changed or another took its name; the long-running `Operation` the
+//! delete answers is read every [`POLL`] on the clock until it is done.
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use async_trait::async_trait;
-use sandcastle_core::providers::{Labelled, Remnants};
-use serde::Deserialize;
+use reqwest::{Method, StatusCode};
+use sandcastle_core::{
+    clock::Clock,
+    ops::POLL,
+    providers::{Labelled, Remnants},
+    staging::parse_rfc3339,
+};
+use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::credentials::Credentials;
 
@@ -24,7 +37,9 @@ pub struct CloudRunServices {
     base: String,
     parent: String,
     instance: String,
+    deployer: String,
     credentials: Arc<Credentials>,
+    clock: Arc<dyn Clock>,
 }
 
 #[derive(Deserialize)]
@@ -44,26 +59,73 @@ struct Service {
     #[serde(default)]
     labels: BTreeMap<String, String>,
     delete_time: Option<String>,
+    create_time: Option<String>,
+    #[serde(default)]
+    creator: String,
+    #[serde(default)]
+    etag: String,
+}
+
+/// A long-running `Operation`, the fields read here.
+#[derive(Deserialize)]
+struct Operation {
+    name: String,
+    #[serde(default)]
+    done: bool,
+    error: Option<serde_json::Value>,
 }
 
 impl CloudRunServices {
     /// The services of `project` in `region` on the Admin API at `base`
-    /// (`Endpoints::run`), of the instance `instance`.
+    /// (`Endpoints::run`), of the instance `instance`, whose deployer is the
+    /// service account `deployer`.
     #[must_use]
     pub fn new(
         base: &str,
-        project: &str,
-        region: &str,
-        instance: &str,
+        (project, region): (&str, &str),
+        (instance, deployer): (&str, &str),
         credentials: Arc<Credentials>,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             http: reqwest::Client::new(),
             base: base.trim_end_matches('/').into(),
             parent: format!("projects/{project}/locations/{region}"),
             instance: instance.into(),
+            deployer: deployer.into(),
             credentials,
+            clock,
         }
+    }
+
+    /// A call on `path` (under `/v2/`) with `query`: its status and body.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> anyhow::Result<(StatusCode, Vec<u8>)> {
+        let url = format!("{}/v2/{path}", self.base);
+        let answer = (self.http.request(method.clone(), &url))
+            .query(query)
+            .bearer_auth(self.credentials.token().await?)
+            .send()
+            .await
+            .with_context(|| format!("{method} {url}"))?;
+        let status = answer.status();
+        Ok((status, answer.bytes().await?.to_vec()))
+    }
+
+    /// The JSON of a successful answer, else an error naming the call.
+    fn parse<T: DeserializeOwned>(
+        path: &str,
+        status: StatusCode,
+        body: &[u8],
+    ) -> anyhow::Result<T> {
+        if !status.is_success() {
+            bail!("{path}: {status}: {}", String::from_utf8_lossy(body).trim());
+        }
+        serde_json::from_slice(body).with_context(|| format!("{path}: the answer"))
     }
 
     /// One page of the list.
@@ -105,6 +167,9 @@ impl Remnants for CloudRunServices {
                             && s.delete_time.is_none()
                     })
                     .map(|s| Labelled {
+                        // `creator`: the email of the identity that created it
+                        by_instance: s.creator == self.deployer,
+                        created: s.create_time.as_deref().and_then(parse_rfc3339),
                         name: s.name,
                         id: s.uid,
                     }),
@@ -115,5 +180,34 @@ impl Remnants for CloudRunServices {
                 None => return Ok(found),
             }
         }
+    }
+    async fn remove(&self, found: &Labelled) -> anyhow::Result<bool> {
+        let (status, body) = self.send(Method::GET, &found.name, &[]).await?;
+        if status == StatusCode::NOT_FOUND {
+            return Ok(false);
+        }
+        let service: Service = Self::parse(&found.name, status, &body)?;
+        if service.uid != found.id || service.delete_time.is_some() {
+            return Ok(false);
+        }
+        let path = &found.name;
+        let etag = [("etag", service.etag.as_str())];
+        let (status, body) = self.send(Method::DELETE, path, &etag).await?;
+        if matches!(
+            status,
+            StatusCode::NOT_FOUND | StatusCode::CONFLICT | StatusCode::PRECONDITION_FAILED
+        ) {
+            return Ok(false);
+        }
+        let mut operation: Operation = Self::parse(path, status, &body)?;
+        while !operation.done {
+            self.clock.sleep(POLL).await;
+            let (status, body) = self.send(Method::GET, &operation.name, &[]).await?;
+            operation = Self::parse(&operation.name, status, &body)?;
+        }
+        if let Some(error) = operation.error {
+            bail!("DELETE {}: the operation failed: {error}", found.name);
+        }
+        Ok(true)
     }
 }

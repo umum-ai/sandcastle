@@ -3,10 +3,14 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
-use sandcastle_core::providers::{Image, Labelled};
+use sandcastle_core::{
+    clock::{Clock, ManualClock},
+    providers::{Image, Labelled},
+};
 
 /// A container of the Docker daemon double.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +30,8 @@ pub struct Container {
     /// 0 for a container created stopped (a migration job), which publishes
     /// nothing.
     pub port: u16,
+    /// When it was created, on the daemon's clock.
+    pub created: Duration,
 }
 
 /// One Docker daemon: containers with labels, each publishing a port from
@@ -47,9 +53,16 @@ pub struct FakeDocker {
     pub labels: Mutex<BTreeMap<String, String>>,
     /// Tags whose removal the daemon refuses.
     pub refused: Mutex<BTreeSet<String>>,
+    /// The clock containers are created on (else at the epoch).
+    pub clock: Mutex<Option<Arc<ManualClock>>>,
 }
 
 impl FakeDocker {
+    fn now(&self) -> Duration {
+        let clock = self.clock.lock().unwrap();
+        clock.as_ref().map_or(Duration::ZERO, |c| c.now())
+    }
+
     /// A new container id.
     fn new_id(&self) -> String {
         let mut created = self.created.lock().unwrap();
@@ -154,6 +167,7 @@ impl FakeDocker {
             sha: sha.into(),
             image: image.into(),
             port,
+            created: self.now(),
         });
         drop(containers);
         Some(format!("http://localhost:{port}"))
@@ -161,7 +175,7 @@ impl FakeDocker {
 
     /// Creates a container stopped, labelled for a staging and an instance.
     pub fn create(&self, name: &str, staging: &str, instance: &str) {
-        let id = self.new_id();
+        let (id, created) = (self.new_id(), self.now());
         let mut containers = self.containers.lock().unwrap();
         containers.retain(|c| c.name != name);
         containers.push(Container {
@@ -173,6 +187,7 @@ impl FakeDocker {
             sha: String::new(),
             image: String::new(),
             port: 0,
+            created,
         });
     }
 
@@ -180,9 +195,12 @@ impl FakeDocker {
         self.labelled(staging, instance).iter().any(|c| c == name)
     }
 
-    /// `docker rm -f <id>`.
-    pub fn remove_id(&self, id: &str) {
-        self.containers.lock().unwrap().retain(|c| c.id != id);
+    /// `docker rm -f <id>`: whether there was such a container.
+    pub fn remove_id(&self, id: &str) -> bool {
+        let mut containers = self.containers.lock().unwrap();
+        let before = containers.len();
+        containers.retain(|c| c.id != id);
+        containers.len() < before
     }
 
     /// The id of the container `name`.
@@ -206,6 +224,8 @@ impl FakeDocker {
             .map(|c| Labelled {
                 name: c.name.clone(),
                 id: c.id.clone(),
+                created: Some(c.created),
+                by_instance: true,
             })
             .collect()
     }

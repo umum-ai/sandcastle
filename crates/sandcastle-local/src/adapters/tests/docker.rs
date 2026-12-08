@@ -13,7 +13,7 @@ impl Launcher for Ps {
         Ok(Output {
             code: Some(0),
             stdout: format!(
-                "{} sandcastle_epic-a_demo_web\n{} sandcastle_epic-a_demo_hello\n",
+                "{} 2026-12-07 10:00:00 +0100 CET sandcastle_epic-a_demo_web\n{} 2026-12-07 09:00:01 +0000 UTC sandcastle_epic-a_demo_hello\n",
                 "a".repeat(64),
                 "b".repeat(64)
             ),
@@ -34,12 +34,26 @@ async fn the_remnant_check_lists_containers_by_both_labels_with_their_full_ids()
         instance: "epic-a".into(),
     };
     let listed = remnants.containers("demo").await.unwrap();
-    let listed: Vec<_> = listed.iter().map(|c| (&*c.id, &*c.name)).collect();
+    let at = sandcastle_core::staging::parse_rfc3339;
+    let listed: Vec<_> = listed
+        .iter()
+        .map(|c| (&*c.id, &*c.name, c.created, c.by_instance))
+        .collect();
     assert_eq!(
         listed,
         [
-            ("a".repeat(64).as_str(), "sandcastle_epic-a_demo_web"),
-            ("b".repeat(64).as_str(), "sandcastle_epic-a_demo_hello")
+            (
+                "a".repeat(64).as_str(),
+                "sandcastle_epic-a_demo_web",
+                at("2026-12-07T09:00:00Z"),
+                true
+            ),
+            (
+                "b".repeat(64).as_str(),
+                "sandcastle_epic-a_demo_hello",
+                at("2026-12-07T09:00:01Z"),
+                true
+            )
         ]
     );
     let cmds = launcher.0.lock().unwrap();
@@ -55,7 +69,7 @@ async fn the_remnant_check_lists_containers_by_both_labels_with_their_full_ids()
             "--filter",
             "label=sandcastle-instance=epic-a",
             "--format",
-            "{{.ID}} {{.Names}}"
+            "{{.ID}} {{.CreatedAt}} {{.Names}}"
         ]
     );
 }

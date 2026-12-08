@@ -58,10 +58,10 @@ pub async fn converge(
         jobs: missing,
         remnants: Arc::new(CloudRunServices::new(
             &world.apis.run,
-            &gcp.project,
-            &gcp.region,
-            &gcp.instance,
+            (&gcp.project, &gcp.region),
+            (&gcp.instance, &gcp.deployer_account),
             world.credentials.clone(),
+            world.clock.clone(),
         )),
         iac: Arc::new(runner(world, &gcp, work)),
         binaries: Arc::new(binaries(world, &settings, work)),

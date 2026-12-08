@@ -11,6 +11,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use sandcastle::gcp::World;
+use sandcastle_core::clock::Clock;
 use sandcastle_core::{
     binaries::{platform, sha256, urls, zip},
     bundles::Bundle,
@@ -24,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::gcp_world::{
     AGENT, APPROVER, CONFIG, IMAGES, STATE, Serve, Stand, exchange, rest,
-    tofu::{TofuDouble, VERSION},
+    tofu::{DEPLOYER, TofuDouble, VERSION},
     walk::ready,
 };
 
@@ -58,7 +59,10 @@ fn flag<'a>(words: &'a [String], flag: &str) -> &'a str {
 async fn meets_it(stand: &Stand, serve: &Serve) -> (String, Outside, String) {
     ready(stand, serve, NAME, json!({})).await;
     let labels = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
-    let uid = stand.google.services.service(STRAY, &labels);
+    let uid = stand
+        .google
+        .services
+        .service(STRAY, &labels, DEPLOYER, stand.clock.now());
     let applies = stand.tofu.applies.lock().unwrap().len();
     let agent = exchange(&serve.router, AGENT).await;
     let update = json!({"name": NAME, "overrides": {"hello": "feature"}});

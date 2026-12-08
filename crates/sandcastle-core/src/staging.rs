@@ -303,6 +303,42 @@ pub fn rfc3339(t: Duration) -> String {
     )
 }
 
+/// The time since the epoch an RFC3339 timestamp names
+/// (`2026-12-07T10:00:00.5Z`, `…+01:00`); `None` when it is not one.
+#[must_use]
+pub fn parse_rfc3339(text: &str) -> Option<Duration> {
+    let (date, rest) = text.split_once(['T', 't'])?;
+    let mut ymd = date.splitn(3, '-').map(|n| n.parse::<i64>().ok());
+    let (year, month, day) = (ymd.next()??, ymd.next()??, ymd.next()??);
+    let zone = rest.find(['Z', 'z', '+', '-'])?;
+    let (time, offset) = rest.split_at(zone);
+    let (hms, fraction) = time.split_once('.').unwrap_or((time, ""));
+    let mut hms = hms.splitn(3, ':').map(|n| n.parse::<i64>().ok());
+    let (h, m, sec) = (hms.next()??, hms.next()??, hms.next()??);
+    let offset = match offset.split_at(1) {
+        ("Z" | "z", "") => 0,
+        (sign, hm) => {
+            let (oh, om) = hm.split_once(':')?;
+            let minutes = oh.parse::<i64>().ok()? * 60 + om.parse::<i64>().ok()?;
+            if sign == "-" {
+                -minutes * 60
+            } else {
+                minutes * 60
+            }
+        }
+    };
+    // The civil date to days (H. Hinnant's `days_from_civil`).
+    let y = year - i64::from(month <= 2);
+    let (era, yoe) = (y.div_euclid(400), y.rem_euclid(400));
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + h * 3600 + m * 60 + sec - offset;
+    let nanos = format!("{fraction:0<9}").get(..9)?.parse::<u32>().ok()?;
+    Some(Duration::new(u64::try_from(secs).ok()?, nanos))
+}
+
 /// PRD §6.1: lowercase `[a-z][a-z0-9-]*`, 2–29 characters.
 #[must_use]
 pub fn valid_name(name: &str) -> bool {
@@ -315,7 +351,7 @@ pub fn valid_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, rfc3339, valid_name};
+    use super::{Duration, parse_rfc3339, rfc3339, valid_name};
 
     #[test]
     fn times_are_rfc3339_utc() {
@@ -332,6 +368,21 @@ mod tests {
             rfc3339(Duration::new(0, 1)),
             "1970-01-01T00:00:00.000000001Z"
         );
+    }
+
+    #[test]
+    fn rfc3339_times_parse_back() {
+        for t in [0, 951_782_400, 1_800_000_000, 4_102_444_799] {
+            let t = Duration::from_secs(t);
+            assert_eq!(parse_rfc3339(&rfc3339(t)), Some(t));
+        }
+        let half = Duration::from_millis(1_800_000_120_500);
+        assert_eq!(parse_rfc3339("2027-01-15T08:02:00.5Z"), Some(half));
+        assert_eq!(
+            parse_rfc3339("2027-01-15T09:02:00.500000000+01:00"),
+            Some(half)
+        );
+        assert_eq!(parse_rfc3339("2027-01-15 08:02:00Z"), None);
     }
 
     #[test]
