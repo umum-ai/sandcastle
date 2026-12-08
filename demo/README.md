@@ -24,21 +24,18 @@ The walks, each in its own document:
 The stand, the local instance, is started by `scripts/stack-up.sh` and stopped
 by `scripts/stack-down.sh` (the `stack-up` / `stack-down` scripts of
 `t3.json`): `serve` on the local adapter, a fake GitHub serving a demo
-project, all of it keyed by `EPIC_ID`. The walks start it with `limits.ttl`
-30m, `limits.expiry_interval` 30s and `limits.stagings` 3 (`SANDCASTLE_TTL`,
-`SANDCASTLE_EXPIRY_INTERVAL`, `SANDCASTLE_STAGINGS`): a staging awaiting a
-manual approval outlives a walk of a few minutes. The `stack-up` entry of
-`t3.json` sets only the number, 3, and the Google Cloud stand's it starts
-beside its own, 10 (`SANDCASTLE_GCP_STAGINGS`): both stands take the
-product's TTL and expiry interval (decision 21). The script's own defaults
-are 72h, 5m and 6. A walk that
-waits for an expiry (those of [the stacks](stacks.md), [the config](config.md),
-[comments](comments.md), [locks](locks.md) and [the sweeper](validate.md#the-sweeper))
-starts a fresh stand with the short TTL explicitly:
+project, all of it keyed by `EPIC_ID`. The walks start it as the `stack-up`
+entry of `t3.json` does: `limits.stagings` 3 (`SANDCASTLE_STAGINGS`; the Google
+Cloud stand it starts beside its own takes 10, `SANDCASTLE_GCP_STAGINGS`) and
+the product's defaults for the rest (decision 21): `limits.ttl` 72h and
+`limits.expiry_interval` 5m, as `Limits::default()` in
+`crates/sandcastle-core/src/config`. No walk waits in real time for a
+product's timer (a TTL's expiry, the expiry interval, `serve`'s tick, a
+retry, a token's lifetime): the acceptance tests hold those on a controlled
+clock. The script's own defaults are 72h, 5m and 6.
 
 ```sh
-EPIC_ID=… ./scripts/stack-down.sh   # a fresh stand, with the short TTL
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 ```
 
 It prints the instance URL (the tokens' audience), a ready Sandcastle token of
@@ -144,8 +141,8 @@ the private key in the secret area (`$SANDCASTLE_DATA_DIR/data/github-app-key`,
 its id `4242` in `github-app-id`) and the public key, which the fake GitHub
 verifies the App's JWT with, beside the stand
 (`$SANDCASTLE_DATA_DIR/github-app-public-key.pem`). Its installation tokens
-live 8 minutes, not GitHub's hour, so a walk of a few minutes sees one
-renewed. Its `/_stand` pages show and switch what a walk of the App needs,
+live 8 minutes, not GitHub's hour; no walk waits for one to expire or be
+renewed (the acceptance tests hold that on a controlled clock). Its `/_stand` pages show and switch what a walk of the App needs,
 each a page with buttons, JSON with `-H 'Accept: application/json'` where
 it lists:
 

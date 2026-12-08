@@ -21,10 +21,11 @@ JSON object fails the apply or destroy as an error naming the file.
 The walk leaves a foreign lock by hand, so that each update or destroy
 meets it. It runs on a stand whose stack content is trusted (a fresh stand's
 first create waits for the approver: `ready` approves it), as it comes from
-`stack-up` started with the short TTL ([the stand](README.md#the-stand-stack-up-and-stack-down); `limits.ttl` 2m, `limits.stagings` 3), and the answers shown are
-those of a fresh stand, where `demo` was never created: the seqs go on. Steps
-1 to 7 run within the 2-minute TTL of the creates they follow; step 8 waits
-past it on purpose.
+`stack-up` starts it ([the stand](README.md#the-stand-stack-up-and-stack-down); `limits.stagings` 3), and the answers shown are
+those of a fresh stand, where `demo` was never created: the seqs go on. No
+step waits for a TTL: that a staging that needs attention is not expired is
+held by the acceptance tests on a controlled clock, and step 8 runs a pass by
+hand.
 
 ```sh
 unset SANDCASTLE_TOKEN
@@ -114,11 +115,11 @@ flock "$state/demo.guard" rm "$state/demo.lock"
 "$acli" destroy demo && "$cli" wait demo   # seq 8: destroyed (exit 0): the approver's destroy reads the lock again
 ls "$state"                                # demo.guard stays after a destroy
 
-# 8. a staging that needs attention is not expired, and keeps its slot of limits.stagings
+# 8. a staging that needs attention keeps its slot of limits.stagings through a pass
 "$cli" create demo && ready demo           # seq 9: ready
 foreign demo
 "$cli" create demo web=feature && "$cli" wait demo   # seq 10: needs_attention (exit 1)
-sleep 180                                  # past the 2-minute TTL and several reconciler passes
+"$SANDCASTLE_RECONCILE" >/dev/null           # a reconciler pass
 "$cli" status demo                         # still seq 10, needs_attention
 "$cli" create aa && ready aa
 "$cli" create bb && ready bb
@@ -151,7 +152,7 @@ as a crash mid-apply would leave it: created, not in the state), imports it
 as printed, then starts a labelled container by hand and removes it by hand.
 It runs with the helpers of [the foreign lock's walk](#a-foreign-lock-on-the-stand)
 (`cli`, `acli`, `state`, `ready`, `page`, `auth`, `mcp`) on a stand as
-`stack-up` leaves it, started with the short TTL (`limits.ttl` 2m, `limits.stagings` 3) with no other
+`stack-up` leaves it (`limits.stagings` 3) with no other
 staging live, and needs `jq`. It names seqs 1 to 10 of `demo`, so `demo`
 must never have been created on the stand (a fresh `stack-up`): a destroyed
 staging's seqs go on from its last. The stand's config names no IaC binary, so the
@@ -188,8 +189,8 @@ page demo web                              # still web from main: nothing was ap
 import 0                                   # env TF_IN_AUTOMATION=1 TF_PLUGIN_CACHE_DIR=… TF_VAR_…=… <tofu> '-chdir=<data>/work/demo/2/<attempt>/stack/stack' init -input=false && … import -input=false '-state=<data>/state/demo.tfstate' -var name=demo -var 'images={…}' … '<address>' <id>
 ls -d "$(import 0 | grep -o "chdir=[^' ]*" | head -1 | cut -d= -f2)"   # the directory it names is there
 
-# 3. expiry passes leave it, and it keeps its slot of limits.stagings
-sleep 180                                  # past the 2-minute TTL and several reconciler passes
+# 3. a reconciler pass leaves it, and it keeps its slot of limits.stagings
+"$SANDCASTLE_RECONCILE" >/dev/null           # a reconciler pass
 "$cli" status demo                         # still seq 2, needs_attention
 "$cli" create aa && ready aa
 "$cli" create bb && ready bb

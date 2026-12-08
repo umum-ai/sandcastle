@@ -112,8 +112,8 @@ none was sent), which block 21 below signs and sends again.
 
 The walk of commands by comment, `create` and `destroy` included, numbered
 by the criteria of milestone 32. It runs on a **freshly started** stand,
-started with the short TTL (`limits.ttl` 2m, `limits.expiry_interval`
-30s, `limits.stagings` 3), its config unchanged. Blocks 1–4 come first: they
+started as `stack-up` starts it (`limits.stagings` 3, the product's
+`limits.ttl` and `limits.expiry_interval`), its config unchanged. Blocks 1–4 come first: they
 use the fresh stand's one approval wait (the stack and web's module); trust
 records are never removed, so no later create waits. No block uses
 `web=module-change` or `$SANDCASTLE_STACK_CHANGE`, which stay for the walks of
@@ -121,20 +121,18 @@ the stack's trust above.
 
 A reply of a `create` or `destroy` is posted at admission, showing its seq
 `converging` (or the refusal), and then edited in place, the same comment,
-by `serve`'s pass (every `limits.expiry_interval`, 30s) as its seq moves on:
+by `serve`'s pass (every `limits.expiry_interval`) as its seq moves on:
 it may skip a state that passed between two passes, and it ends at its seq's
 result as `get` shows it. Each block starts with its own create or update of
-the staging it uses, so that it fits the 2-minute TTL (but block 19, which
-waits for the expiry), and moves on by the states it observes, never by a
+the staging it uses, and moves on by the states it observes, never by a
 fixed delay; `until_shows` gives up after 150s and says what it saw. Blocks
 1–4 run one after another without a pause: `hello-1`'s TTL runs from its
 create, through its wait for approval. `bound <issue>` is the setup of the
 blocks that need `hello-1` live and bound to that issue: a create by comment
-from it, an update while it is live, a new create once it expired.
+from it, an update while it is live, a new create when it is not.
 
 ```sh
-EPIC_ID=… ./scripts/stack-down.sh   # a fresh stand, with the short TTL
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"
 printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
@@ -148,7 +146,7 @@ rid() { replies "$1" "$2" | jq -r 'if length == 1 then .[0].id else error("\(len
 body() { replies "$1" "$2" | jq -r '.[0].body'; }   # the reply: the command quoted, then the YAML block or the refusal, then the marker
 field() { body "$1" "$2" | sed -n "s/^$3: //p" | head -1; }   # field <issue> <comment id> <key>: a top-level field of the reply's block
 until_replied() { until [ "$(replies "$1" "$2" | jq length)" = 1 ]; do sleep 1; done; }
-until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "the reply to $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; sleep 2; done; }
+until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "the reply to $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; "$SANDCASTLE_RECONCILE" >/dev/null; sleep 2; done; }   # a pass by hand edits the reply
 bound() { local i; i=$(post "$1" 'sandcastle create hello-1'); until_shows "$1" "$i" ready; }   # bound <issue>: hello-1 live, bound to demo/hello#<issue>
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }   # the approval id a staging waits on
 auth() { printf 'Authorization: Bearer %s' "$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"; }
@@ -187,7 +185,7 @@ rid 1 "$c1"                                       # $r1: the same comment, edite
 body 1 "$c1"        # status: ready, basis: demo/hello#1, composition: {hello: {requested: main, sha: …}, web: …}, urls: {hello: …, web: …}
 curl -sS "$(body 1 "$c1" | sed -n 's/^  hello: \(http.*\)/\1/p')"   # hello's page answers
 
-# 5. the basis on every surface (an update from its issue first: the TTL starts again)
+# 5. the basis on every surface (an update from its issue first)
 c5=$(post 1 'sandcastle create'); until_shows 1 "$c5" ready
 "$cli" status hello-1 | grep '^basis'             # basis: demo/hello#1
 "$cli" wait hello-1 | grep '^basis'               # basis: demo/hello#1
@@ -241,13 +239,13 @@ bound 2                                           # hello-1 bound to demo/hello#
 "$cli" destroy hello-1 && "$cli" wait hello-1     # status: destroyed
 
 # 14. a create by comment of a live staging without a basis: admitted, it stays unbound
-"$cli" create plain && "$cli" wait plain          # status: ready (an update over the CLI: the TTL starts again)
+"$cli" create plain && "$cli" wait plain          # status: ready (an update over the CLI)
 c14=$(post 1 'sandcastle create plain hello=feature'); until_shows 1 "$c14" ready
 field 1 "$c14" basis                              # null
 "$cli" status plain | grep '^basis'               # basis: null
 
 # 15. a destroy by comment of it
-"$cli" create plain && "$cli" wait plain          # status: ready, basis: null (an update, or a new create once it expired)
+"$cli" create plain && "$cli" wait plain          # status: ready, basis: null (an update, or a new create when it is not live)
 c15=$(post 1 'sandcastle destroy plain'); until_shows 1 "$c15" destroyed
 field 1 "$c15" basis                              # null
 
@@ -277,9 +275,9 @@ until_shows 1 "$u18" ready
 rid 1 "$u18"                                      # the same comment as before the unlock
 "$cli" destroy locked && "$cli" wait locked       # status: destroyed
 
-# 19. expiry: once its down has ended, the name is created from another issue
+# 19. once its down has ended, the name is created from another issue (the expiry's down is held on the clock by the acceptance tests)
 c19=$(post 1 'sandcastle create hello-1'); until_shows 1 "$c19" ready
-until "$cli" status hello-1 | grep -q '^status: destroyed'; do sleep 10; done   # limits.ttl (2m), then a pass's down
+"$cli" destroy hello-1 && "$cli" wait hello-1     # status: destroyed
 field 1 "$c19" status                             # ready: its own seq's result, never edited again
 e19=$(post 2 'sandcastle create hello-1'); until_shows 2 "$e19" ready
 field 2 "$e19" basis                              # demo/hello#2
@@ -289,7 +287,7 @@ y="slow-build-$(date +%H%M%S)"
 c20=$(post 2 "sandcastle create slow hello=$y"); until_replied 2 "$c20"; r20=$(rid 2 "$c20")
 "$cli" status slow | grep '^status'               # status: converging
 kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
-EPIC_ID=$SANDCASTLE_EPIC_ID env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh >/dev/null   # serve again
+EPIC_ID=$SANDCASTLE_EPIC_ID env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh >/dev/null   # serve again
 until_shows 2 "$c20" ready
 rid 2 "$c20"                                      # $r20: the same comment
 "$cli" destroy slow && "$cli" wait slow           # status: destroyed
@@ -325,7 +323,7 @@ or two, quoting the command and ending with `<!-- sandcastle-reply:
 
 ```sh
 c="$SANDCASTLE_COMMENT"
-bound 2                                         # hello-1 live: an update from demo/hello#2, or a new create once it expired
+bound 2                                         # hello-1 live: an update from demo/hello#2, or a new create when it is not live
 # 24. status and list
 "$c" demo-agent 1 'sandcastle list'             # one reply: stagings: [{name: hello-1, seq, status, …}], as "$cli" list shows them
 "$c" demo-agent 1 'sandcastle status hello-1'   # one reply: the result block, as "$cli" status hello-1 (or GET /v1/stagings/hello-1)
@@ -348,19 +346,19 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'X-GitHub-Event: issue_comment' \
 # waits until serve took comment $1's delivery (202: its reply is recorded, owed or posted)
 taken() { until grep -q "issue_comment created of comment $1: 202" "$glog"; do sleep 0.2; done; }
 
-# writes refused, then allowed: the reply comes by serve's pass, within limits.expiry_interval (30s)
+# writes refused, then allowed: the reply comes by a pass, run by hand
 writes true
 id=$("$c" demo-agent 1 'sandcastle list' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 taken "$id"                                     # taken, and no reply yet
-writes false                                    # exactly one reply within 30s
+writes false; "$SANDCASTLE_RECONCILE" >/dev/null   # exactly one reply
 
 # the same with a restart of serve between: posted at serve's start or its next pass
 writes true
 id=$("$c" demo-agent 1 'sandcastle list' | grep -o '"id":[0-9]*' | head -1 | cut -d: -f2)
 taken "$id"                                     # recorded before serve goes down
 kill "$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"   # serve alone
-EPIC_ID=$SANDCASTLE_EPIC_ID env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh >/dev/null   # serve again
-writes false                                    # exactly one reply within 30s
+EPIC_ID=$SANDCASTLE_EPIC_ID env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh >/dev/null   # serve again
+writes false; "$SANDCASTLE_RECONCILE" >/dev/null   # exactly one reply
 ```
 
 A comment delivered while `serve` itself is down fails (`failed to connect

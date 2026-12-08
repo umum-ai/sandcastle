@@ -156,38 +156,28 @@ fn the_t3_entry_starts_both_stands_with_the_products_timers() {
     );
 }
 
-/// The documented walks of the local stand start it with 30m and 30s, 3
-/// stagings: a staging awaiting a manual approval outlives a walk of a few
-/// minutes. Those that wait for an expiry start a fresh stand with a 2m TTL.
+/// Every documented start of the local stand, in every demo walk but gcp's, is
+/// `stack-up`'s entry of `t3.json` with the product's TTL and expiry interval:
+/// no walk tunes a limit so that a timer fires (decision 21).
 #[test]
-fn the_walks_start_the_local_stand_with_their_limits() {
-    let command = "env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh";
-    let short = command.replace("TTL=30m", "TTL=2m");
-    for (doc, start) in [
-        ("demo/rest-cli.md", command),
-        ("demo/pulls.md", command),
-        ("demo/basis.md", command),
-        ("demo/stacks.md", &short),
-        ("demo/config.md", &short),
-        ("demo/comments.md", &short),
-        ("demo/README.md", &short),
-    ] {
-        let text = std::fs::read_to_string(format!("{ROOT}/{doc}")).unwrap();
-        let lines: Vec<_> = text.lines().collect();
-        let starts: Vec<_> = (0..lines.len())
-            .filter(|&i| lines[i].contains("./scripts/stack-up.sh)\""))
-            .collect();
-        assert!(!starts.is_empty(), "{doc} starts no stand");
-        for i in starts {
-            let line = lines[i];
-            assert!(
-                line.contains(&format!("eval \"$(EPIC_ID=… {start})\"")),
-                "{doc}: {line}"
-            );
-            // a short-TTL walk starts afresh, but the instance with nothing approved
-            let fresh = lines[i - 1].starts_with("EPIC_ID=… ./scripts/stack-down.sh")
-                || lines[i - 1] == "export SANDCASTLE_UNAPPROVED=1";
-            assert!(start == command || fresh, "{doc}: {line}");
+fn the_walks_start_the_local_stand_with_the_product_s_timers() {
+    let start = "eval \"$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)\"";
+    let mut docs: Vec<_> = std::fs::read_dir(format!("{ROOT}/demo"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md") && !p.ends_with("gcp.md"))
+        .collect();
+    docs.sort();
+    for doc in docs {
+        let text = std::fs::read_to_string(&doc).unwrap();
+        for var in ["SANDCASTLE_TTL", "SANDCASTLE_EXPIRY_INTERVAL"] {
+            assert!(!text.contains(var), "{}: {var}", doc.display());
+        }
+        for line in text
+            .lines()
+            .filter(|l| l.contains("./scripts/stack-up.sh)\""))
+        {
+            assert!(line.contains(start), "{}: {line}", doc.display());
         }
     }
 }

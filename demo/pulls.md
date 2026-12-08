@@ -8,17 +8,16 @@ The walk of `#<PR>` refs on [the stand's pull requests](README.md#pull-requests-
 over the CLI, REST, MCP and by comment, numbered by the criteria of
 milestone 33; the blocks marked 34 (a number past `u64`, the merged `#6`)
 are milestone 34's. It runs on a stand started as the walks start it
-(`limits.ttl` 30m, `limits.stagings` 3); on a fresh one the first create
+(the product's `limits.ttl` and `limits.expiry_interval`, `limits.stagings` 3); on a fresh one the first create
 waits for the approval of the stack and web's module, which `ready`
 gives at once. Each staging that stands alone is destroyed before the next
 is created; a create, its push and its update run together, the `ready`
-seq noted before the push; blocks 12 to 15 run without a pause, within
-`pr-closed`'s TTL (create it again if it expired). A refusal names a
+seq noted before the push; blocks 12 to 15 run without a pause. A refusal names a
 never-used name and expects `not_found` after it. The CLI prints
 `requested: '#3'`: YAML quotes a value that starts with `#`.
 
 ```sh
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL"
 printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
@@ -44,7 +43,7 @@ replies() { curl -sS "$gh/repos/demo/hello/issues/$1/comments?per_page=100" -H "
 body() { replies "$1" "$2" | jq -r '.[0].body'; }
 field() { body "$1" "$2" | sed -n "s/^$3: //p" | head -1; }
 until_replied() { until [ "$(replies "$1" "$2" | jq length)" = 1 ]; do sleep 1; done; }
-until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "the reply to $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; sleep 2; done; }
+until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "the reply to $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; "$SANDCASTLE_RECONCILE" >/dev/null; sleep 2; done; }   # a pass by hand edits the reply
 
 # 1, 2. over the CLI: hello=#3 deploys #3's head
 "$cli" create pr hello=#3 && ready pr             # status: ready
@@ -183,16 +182,15 @@ the PR as basis, numbered by the criteria of milestone 35. A command on
 `#3` (open, head `pr-greeting`) composes `hello-3`: `hello` at `#3`'s head
 branch, `web` at `demo/web`'s branch of the same name (`pr-greeting`, whose
 page shows `web from pr-greeting`), `site` at its default branch, the stack
-at its own. It runs on a stand started as the walks start it (`limits.ttl`
-30m, `limits.expiry_interval` 30s, `limits.stagings` 3); on a **fresh**
+at its own. It runs on a stand started as the walks start it (the product's
+`limits.ttl` and `limits.expiry_interval`, `limits.stagings` 3); on a **fresh**
 stand the first create waits for the approval of the stack and web's
 module, approved as in [the PR-ref walk](#pull-requests-on-the-stand), and
 the same reply goes on to `ready`; trust records stay, so no later create
-waits. `live3` (re)creates `hello-3` from `#3` when its TTL may have ended
-since the block before; each block destroys what it alone created.
+waits. `live3` (re)creates `hello-3` from `#3` when it is not live; each block destroys what it alone created.
 
 ```sh
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL" c="$SANDCASTLE_COMMENT"
 printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
@@ -205,12 +203,12 @@ rid() { replies "$1" "$2" | jq -r 'if length == 1 then .[0].id else error("\(len
 body() { replies "$1" "$2" | jq -r '.[0].body'; }
 field() { body "$1" "$2" | sed -n "s/^$3: //p" | head -1; }
 until_replied() { until [ "$(replies "$1" "$2" | jq length)" = 1 ]; do sleep 1; done; }
-until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "the reply to $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; sleep 2; done; }
+until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "the reply to $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; "$SANDCASTLE_RECONCILE" >/dev/null; sleep 2; done; }   # a pass by hand edits the reply
 svc() { body "$1" "$2" | grep -A2 "^  $3:\$"; }      # svc <PR> <comment id> <service>: its requested and sha in the reply's block
 url() { body "$1" "$2" | sed -n "s/^  $3: \(http.*\)/\1/p"; }   # url <PR> <comment id> <service>: its URL in the block
 head_sha() { curl -sS "$gh/repos/demo/hello/pulls/$1" | jq -r .head.sha; }
 branch_sha() { curl -sS "$gh/repos/$1/branches/$2" | jq -r .commit.sha; }
-live3() { local i; i=$(post 3 'sandcastle create'); until_shows 3 "$i" ready; }   # hello-3 live, bound to #3 (an update, or a new create once it expired)
+live3() { local i; i=$(post 3 'sandcastle create'); until_shows 3 "$i" ready; }   # hello-3 live, bound to #3 (an update, or a new create when it is not live)
 auth() { printf 'Authorization: Bearer %s' "$("$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN")"; }
 rest() { curl -sS "$SANDCASTLE_REST_URL$1" -H "$(auth)"; }
 mcp() {   # mcp <tool> <arguments JSON>: the answer of the tool, as demo-agent
@@ -301,7 +299,7 @@ field 3 "$d9" basis # demo/hello#3
 # basis is downed by the next reconciler pass, a create still converging
 # superseded by it (docs/github.md#when-the-basis-closes), so neither
 # `ready` nor its services live are waited for. Read the reply at once:
-# when `serve`'s pass (every 30s) came first, it shows `superseded` and no
+# when `serve`'s pass came first, it shows `superseded` and no
 # composition; post the create again (the staging is destroyed by then).
 for n in 4 6; do
   i=$(post $n 'sandcastle create'); until_replied $n "$i"
@@ -402,19 +400,19 @@ d=$(post 9 'sandcastle destroy'); until_shows 9 "$d" destroyed
 The walk of [the `down` of a closed basis](../docs/github.md#when-the-basis-closes),
 numbered by the criteria 6 to 10 of milestone 44, with the helpers of
 [the walk above](#linked-pull-requests-on-the-stand), on a stand started
-as the walks start it (`limits.ttl` 30m, `limits.expiry_interval` 30s): a
-close and the pass after it run back to back, well within the TTL, and when
+as the walks start it (the product's `limits.ttl` and `limits.expiry_interval`): a
+close and the pass after it run back to back, and when
 `serve`'s own pass came between them it is that pass that queued the
 `down` (the reconcile then names none, and `get` shows the same). On a
 fresh stand approve the first wait as there. It merges the PR `#9`, which no call
 reopens: run it last, or on a stand of its own.
 
 ```sh
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 stand() { curl -sS -X POST "$gh/_stand/repos/demo/hello/$1"; echo; }   # stand issues/1/close …
 "$cli" create --basis demo/hello#2 && ready hello-2
 "$cli" create --basis demo/hello#1 && ready hello-1   # last: its TTL runs from here
-"$cli" status hello-1 | grep -E '^(seq|expires_at):'   # seq: <S> / expires_at: <30 minutes on>
+"$cli" status hello-1 | grep -E '^(seq|expires_at):'   # seq: <S> / expires_at: <the TTL on>
 
 # 6, 7. issue #1 closed: one pass downs hello-1 and leaves hello-2, bound to the open #2
 n1=$(comments 1 | jq length)
@@ -438,5 +436,5 @@ stand issues/1/reopen                             # {"number":1,"state":"open"}
 # 10. a create by comment on the reopened #1 is bound to it and stays live after a pass
 i=$(ready_on 1 'sandcastle create'); field 1 "$i" basis   # demo/hello#1
 "$SANDCASTLE_RECONCILE" >/dev/null; "$cli" status hello-1 | grep '^status'   # status: ready
-"$cli" destroy hello-1; "$cli" destroy hello-2     # the stand as it was, but #9 (hello-2 may have expired)
+"$cli" destroy hello-1; "$cli" destroy hello-2     # the stand as it was, but #9 (hello-2 may be gone)
 ```

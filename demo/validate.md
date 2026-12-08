@@ -156,7 +156,7 @@ restarts `serve`: the earlier lines stay.
 
 When a staging ends `destroyed` (a `destroy_staging`, or its TTL expiring),
 everything of its build goes with it at the next reconciler pass at the
-latest (`serve`'s, every `limits.expiry_interval`, 30s on the stand; or
+latest (`serve`'s, every `limits.expiry_interval`; or
 `sandcastle reconcile`): the image tags issued for its builds (an image
 another staging also built stays with that one's tags), its asset manifests,
 then every blob it pushed to its repository, its build index entries and its
@@ -180,17 +180,14 @@ storage; nothing can fetch them.
 While a staging lives, an update can leave artifacts behind: an asset (or an
 image, a bundle) its earlier seq built and its current one no longer uses.
 Once a later seq ended `ready`, the sweeper removes such an artifact when it
-has been unreferenced for more than twice `limits.ttl` (about 4 to 5 minutes
-on a stand started with the short TTL of [the stand](README.md#the-stand-stack-up-and-stack-down)) since the first pass that found it so: an asset's manifest by
+has been unreferenced for more than twice `limits.ttl` (the product's 72h; the
+acceptance tests hold that grace on a controlled clock, no walk waits for it)
+since the first pass that found it so: an asset's manifest by
 digest, with every tag, in the staging's repository only (its blobs stay
 there until the staging is removed), with the build index's entries naming
 it. A reconciler pass logs one line, `swept asset
 <registry>/sandcastle/<EPIC_ID>-i/<name>-<n>@sha256:…; last held by <name>
-seq <m>`; then `"$SANDCASTLE_REGISTRY_GET"` answers 404 for it. To see it,
-keep the staging live past its TTL with updates, each before its TTL ends
-(an update renews it) and none returning to the old content: for instance
-create with `site` at `second`, update to `main`, then update to `main`
-again every minute or so until the line shows. Nothing the staging's
+seq <m>`; then `"$SANDCASTLE_REGISTRY_GET"` answers 404 for it. Nothing the staging's
 current or pending seq pins is removed. A staging's repository is
 Sandcastle's own; content in any other repository (`qa/…`, say) is never
 touched, and a manifest pushed by hand into a staging's repository under a

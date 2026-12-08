@@ -57,8 +57,7 @@ service's module (`demo/web`, path `deploy`)
 (`"$SANDCASTLE_APPROVER_LOGIN"` once, then `"$SANDCASTLE_APPROVER_CLI"
 approve <id>`). Each component's content is approved once; trust stays across
 restarts of `serve` and `stack-up` (it lives in the Store of the data
-directory), until `stack-down` removes the stand. A pending approval is
-approved within the stand's 2-minute TTL (`limits.ttl`), so every walk below
+directory), until `stack-down` removes the stand. Every walk below
 approves right after its wait.
 
 ## The service module: `demo/web`
@@ -91,8 +90,7 @@ The same block answers on each surface: the CLI's `status <name>`
 only.
 
 ```sh
-EPIC_ID=… ./scripts/stack-down.sh   # a fresh stand, with the short TTL
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 cli="$SANDCASTLE_CLI"; auth="Authorization: Bearer $SANDCASTLE_TOKEN"
 block() { curl -sS "$SANDCASTLE_REST_URL/stagings/$1" -H "$auth"; }   # REST
 id() { "$cli" status "$1" | sed -n 's/^  id: //p'; }
@@ -153,10 +151,11 @@ grep -o '"path":"[^"]*","exec"' "$SANDCASTLE_DATA_DIR/data/store/bundles/demo-1/
 ```
 
 Destroy and TTL expiry run from the stored bundle and fetch nothing from
-GitHub (run this right after the walk above, while `demo`'s last create is
-younger than the 2-minute TTL), so they work with a default branch switched elsewhere, the stack's or
+GitHub, so they work with a default branch switched elsewhere, the stack's or
 a service's, and with the fake GitHub stopped. Their `destroy_bundle` events
-name the digest they ran from: the one the apply recorded.
+name the digest they ran from: the one the apply recorded. The expiry's
+destroy is the same one; no walk waits for a TTL, the acceptance tests hold
+it on a controlled clock.
 
 ```sh
 digest demo 3                              # the last apply's (seq 3, outside-change)
@@ -172,17 +171,6 @@ digest demo 7                              # apply_bundle
 "$cli" destroy demo && "$cli" wait demo    # seq 8: destroyed
 digest demo 8                              # destroy_bundle: seq 7's digest
 "$SANDCASTLE_GITHUB_START"
-"$SANDCASTLE_STACK_CHANGE" demo/web main
-# expiry: a staging left past limits.ttl (2m on the stand) is destroyed by
-# a reconciler pass (every 30s), the same way
-"$cli" create gone && "$cli" wait gone && digest gone 1
-"$SANDCASTLE_STACK_CHANGE" remote-module
-"$SANDCASTLE_STACK_CHANGE" demo/web module-change
-"$SANDCASTLE_GITHUB_STOP"
-sleep 180; "$cli" wait gone --seq 2        # destroyed, by the expiry
-digest gone 2                              # destroy_bundle: seq 1's digest
-"$SANDCASTLE_GITHUB_START"
-"$SANDCASTLE_STACK_CHANGE" main
 "$SANDCASTLE_STACK_CHANGE" demo/web main
 ```
 
@@ -263,12 +251,6 @@ done
 # with the fake GitHub stopped, destroy runs from the bundle, the remote module in it
 "$SANDCASTLE_GITHUB_STOP"
 "$cli" destroy rm && "$cli" wait rm        # seq 2: destroyed
-"$SANDCASTLE_GITHUB_START"
-# expiry, the same way: a staging that calls the remote module, left past the TTL
-"$SANDCASTLE_STACK_CHANGE" remote-pinned
-"$cli" create rmx && "$cli" wait rmx       # ready (approved above)
-"$SANDCASTLE_GITHUB_STOP"
-sleep 180; "$cli" wait rmx --seq 2         # destroyed, by the expiry
 "$SANDCASTLE_GITHUB_START"
 "$SANDCASTLE_STACK_CHANGE" main
 "$SANDCASTLE_STACK_CHANGE" demo/modules main

@@ -11,7 +11,7 @@ the comment each writes on the basis's page, the refusals, and `list` with
 (`#3` open from `pr-greeting`, which `demo/web` has too and `demo/site` has
 not; `#5` a fork's; issues 1 and 2). Its blocks are numbered by the criteria
 of milestone 43. It runs on a stand started as the walks start it
-(`limits.ttl` 30m, `limits.stagings` 3); on a fresh one the first create
+(the product's `limits.ttl` and `limits.expiry_interval`, `limits.stagings` 3); on a fresh one the first create
 waits for the approval of the stack and web's module. A comment is posted
 at admission and edited by `serve`'s pass, every few seconds: reload the
 page (`SANDCASTLE_PR_PAGE` for `#3`, `SANDCASTLE_ISSUE_PAGE` for issue 1),
@@ -30,7 +30,7 @@ stack-up: demo-agent's CLI ("$SANDCASTLE_CLI") is not logged in: run "$SANDCASTL
 ```
 
 ```sh
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=30m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI" gh="$SANDCASTLE_GITHUB_URL"
 "$SANDCASTLE_LOGIN"                               # logged in to http://127.0.0.1:<port>, then agent-login: logged in as demo-agent
@@ -48,7 +48,7 @@ mcp() {   # mcp <tool> <arguments JSON>: the answer of the tool, as demo-agent
 bot() { curl -sS "$gh/repos/demo/hello/issues/$1/comments?per_page=100" -H "Authorization: Bearer $SANDCASTLE_GITHUB_TOKEN" | jq -c '[.[] | select(.user.login == "sandcastle-stand[bot]")]'; }   # bot <n>: the bot's comments on n
 ours() { bot "$1" | jq -c --arg m "<!-- sandcastle-reply: request-$2 -->" '[.[] | select(.body | endswith($m))]'; }   # ours <n> <request id>
 field() { ours "$1" "$2" | jq -r '.[0].body' | sed -n "s/^$3: //p" | head -1; }
-until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "request $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; sleep 2; done; }
+until_shows() { local n=0; until [ "$(field "$1" "$2" status)" = "$3" ]; do [ $((n += 2)) -le 150 ] || { echo "request $2 shows $(field "$1" "$2" status), not $3" >&2; return 1; }; "$SANDCASTLE_RECONCILE" >/dev/null; sleep 2; done; }   # a pass by hand edits the reply
 
 # 1-5. over the CLI: a create with a PR basis and no name
 "$cli" create --basis demo/hello#3 --request-id walk-c1   # name: hello-3 / seq: 1 / request_id: walk-c1
@@ -69,7 +69,7 @@ field 3 walk-c1 seq; field 3 walk-c1 status       # 1, ready: the create's comme
 "$cli" list                                       # hello-3 with basis: demo/hello#3, plain with basis: null
 n=$(bot 3 | jq length)
 "$cli" create hello-3 web=feature && "$cli" wait hello-3   # ready, still basis: demo/hello#3
-sleep 10; bot 3 | jq length                       # $n: no new comment
+"$SANDCASTLE_RECONCILE" >/dev/null; bot 3 | jq length                       # $n: no new comment
 
 # 11. a destroy with the basis: its own comment, ending on destroyed
 "$cli" destroy hello-3 --basis demo/hello#3 --request-id walk-d1 && "$cli" wait hello-3   # destroyed

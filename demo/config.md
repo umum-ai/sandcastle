@@ -7,17 +7,15 @@ The config and the IaC binary, walked on the stand ([the stand](README.md)).
 The config is the control repository's file, in effect only once approved
 ([REST](../docs/rest.md): `GET /v1/config`, `POST /v1/config/{id}`; the CLI's
 `config` and `approve-config`; never over MCP). `"$SANDCASTLE_CONFIG_CHANGE"
-<config>` switches the head; the next reconciler pass (`serve`'s, every 30s on
-the stand, or `"$SANDCASTLE_RECONCILE"` at once) shows it as pending, with
+<config>` switches the head; the next reconciler pass (`serve`'s, every `limits.expiry_interval`,
+or `"$SANDCASTLE_RECONCILE"` at once, which the walk uses) shows it as pending, with
 its id, commit, link and problems; the approver approves it, and it applies
 from the next call, `serve` not restarted. Run on a fresh stand (`stack-up`
 approved `main`; the first create waits for the approver, as in [the walk of
-each case](stacks.md#each-case-on-mcp-rest-and-the-cli)), within the 2-minute TTL of
-each wait:
+each case](stacks.md#each-case-on-mcp-rest-and-the-cli)):
 
 ```sh
-EPIC_ID=… ./scripts/stack-down.sh   # a fresh stand, with the short TTL
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_TOKEN
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"
 printf %s "$SANDCASTLE_GITHUB_TOKEN" | "$cli" login --github-token
@@ -94,7 +92,7 @@ answer.
 
 ```sh
 export SANDCASTLE_UNAPPROVED=1
-eval "$(EPIC_ID=… env SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
+eval "$(EPIC_ID=… env SANDCASTLE_STAGINGS=3 ./scripts/stack-up.sh)"
 unset SANDCASTLE_UNAPPROVED
 echo "${SANDCASTLE_TOKEN:-empty}"                 # empty
 "$SANDCASTLE_EXCHANGE" "$SANDCASTLE_GITHUB_TOKEN" # invalid_request: … (exit 1): no approved config allows demo-agent
@@ -146,7 +144,7 @@ criteria 14–19), each named by its heading and steps:
 | 16, the tampered, missing and silent sources | [OpenTofu on the stand](#opentofu-on-the-stand), steps 7–9 |
 | 17, trust and approval | [Each case on MCP, REST and the CLI](stacks.md#each-case-on-mcp-rest-and-the-cli), [the service's module](stacks.md#the-services-module-on-the-cli), [remote modules](stacks.md#remote-modules-demomodules), [REST on the stand](rest-cli.md#rest-on-the-stand) |
 | 18, the config | [The config on the stand](#the-config-on-the-stand) |
-| 19, expiry | [The bundle in the Store](stacks.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from), its last block |
+| 19, expiry | [The bundle in the Store](stacks.md#the-bundle-in-the-store-and-the-digest-a-destroy-runs-from): the destroy from the bundle (the expiry's is the same; its timer is held by the acceptance tests) |
 
 Terraform's walk, criteria 1–13, is [Terraform on the
 stand](#terraform-on-the-stand).
@@ -178,8 +176,7 @@ iac base 2                                 # nothing: the destroy downloaded not
 # 2. an earlier release, approved with no restart of serve
 "$cli" create before && "$cli" wait before   # ready under 1.13.11, before the switch
 approve tofu-older
-# 6. the staging created under 1.13.11 is destroyed with it, within the TTL
-# (2m on the stand, so right after the switch), the config naming 1.12.13
+# 6. the staging created under 1.13.11 is destroyed with it, the config naming 1.12.13
 "$cli" destroy before && "$cli" wait before && iac before 2   # destroyed; nothing: the shipped tofu
 bundle_iac before-1 "$(digest before 1)"   # "version":"1.13.11"
 digest before 2                            # destroy_bundle: seq 1's digest
@@ -252,10 +249,8 @@ The stand's configs `terraform` (1.17.3, current), `terraform-missing`
 config, so never kept before the tampered source serves it) are approved
 like the OpenTofu ones. Run the walk on a fresh stand, or after the
 OpenTofu walk above, with its helpers, and with no other live staging
-(limits.stagings is 3). Steps 1 to 5 run within the 2-minute TTL: `tfa`'s
-update (step 3) is younger than the TTL when step 4 destroys it, and `tfb`
-is created right before the switch to OpenTofu, so that its expiry comes
-after step 4.
+(limits.stagings is 3). No step waits for a TTL: the acceptance tests hold
+the expiry on a controlled clock.
 
 ```sh
 cli="$SANDCASTLE_CLI" acli="$SANDCASTLE_APPROVER_CLI"
@@ -299,9 +294,9 @@ iac tfa 3                                  # iac_downloaded: terraform, 1.17.3, 
 digest tfa 3                               # destroy_bundle: seq 2's digest
 kept                                       # …/iac/terraform/1.17.3/<the checksum of tfa's bundle> again
 left tfa                                   # 0
-# 5. removed again: tfb's expiry downloads it too
+# 5. removed again: tfb's destroy downloads it too (the expiry's is the same destroy)
 rm -r "$SANDCASTLE_DATA_DIR/data/iac/terraform/1.17.3"
-sleep 150; "$cli" wait tfb --seq 2         # destroyed, by the expiry
+"$cli" destroy tfb && "$cli" wait tfb      # seq 2: destroyed
 iac tfb 2                                  # iac_downloaded: terraform, 1.17.3
 kept; echo "$b"                            # the kept copy's name is the checksum in $b
 left tfb                                   # 0
