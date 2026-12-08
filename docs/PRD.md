@@ -746,9 +746,19 @@ the state's buckets, the Artifact Registry repositories, the converge job,
 the identities), written from the module's outputs, e.g.
 `cloud: {adapter: gcp, gcp: {project: acme-staging, region: europe-west1, …}}`;
 the config holds no cloud key. The
-approvers stay in the service's environment (§11.1). Which side
-`env_secrets`, `build_secrets`, `read_state` and `roots` take is settled
-with their milestones.
+approvers stay in the service's environment (§11.1).
+
+`env_secrets`, `build_secrets` and `read_state` are the config's (51): they
+say what a staging gets, so an approval covers them. The settings say what
+the instance can reach, never a value: on the local adapter `cloud.local`
+names its env file of secrets (`NAME=value` lines, the instance's own, like
+its secret area), and a `read_state` entry is a path of the local backend's
+state outside the instance's data; on `gcp`, `cloud.gcp` lists the Secret
+Manager secrets and the `gs://` prefixes that `bootstrap/gcp` granted, from
+the module's variables (the deployer reads the env secrets and the states,
+the builder the build secrets). A config naming a secret or a state outside
+what the settings reach, or a state where stagings write, has a problem
+naming it. `roots` (§14) takes its side with its milestone.
 
 Only an approved config is in effect: `config/current` holds its id (the
 first 16 hex of SHA-256 over the file's bytes), the control repository's
