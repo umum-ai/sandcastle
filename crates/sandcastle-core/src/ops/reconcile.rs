@@ -8,10 +8,37 @@ use crate::{
     events::{self, Event, What},
     reclaim,
     staging::{JOURNALS, Live, Op, Status, rfc3339},
+    store::StoreError,
     sweep,
 };
 
 use super::{OpError, Ops, admission::go_on_trusted, journal::put, read};
+
+/// What a reconciler pass did.
+pub struct Pass {
+    /// One line per thing its first parts and its sweep did.
+    pub done: Vec<String>,
+    /// How many lines its reclamation wrote ([`Ops::say`]).
+    pub said: usize,
+    /// The first failure of the Store that kept a part of it from its work
+    /// (on `gcp` Google's credentials fail so too): the pass could not do
+    /// its work, and running it again may. An error of one part that is no
+    /// Store's (a staging's, GitHub's, the remover's launch, the registry's
+    /// link scan) is no failure of the pass.
+    pub failed: Option<String>,
+}
+
+/// Whether `e` is a failure of the Store to answer, not a conflict.
+fn on_store(e: &anyhow::Error) -> bool {
+    e.chain()
+        .any(|c| matches!(c.downcast_ref::<StoreError>(), Some(StoreError::Io(_))))
+}
+
+/// The same of an operation's error: a [`StoreError::Io`] it was made from
+/// (`internal`, its text `store: …`).
+fn op_on_store(e: &OpError) -> bool {
+    e.code == "internal" && e.message.starts_with("store: ")
+}
 
 impl Ops {
     /// The live stagings: every one not destroyed.
@@ -102,34 +129,43 @@ impl Ops {
     /// Then the registry's stored bytes owed by removed incarnations are
     /// reclaimed ([`reclaim`]); those lines are written by [`Ops::say`] as
     /// their events happen, and only counted here: the second value.
-    pub async fn reconcile(&self, by: &str) -> (Vec<String>, usize) {
-        let (mut done, swept, said) = self.pass(by).await;
-        done.extend(swept);
-        (done, said)
+    ///
+    /// A part that failed on the Store makes the pass failed
+    /// ([`Pass::failed`]), its lines kept.
+    pub async fn reconcile(&self, by: &str) -> Pass {
+        let (mut pass, swept) = self.pass(by).await;
+        pass.done.extend(swept);
+        pass
     }
 
-    /// A pass: the lines of its first parts, the sweep's, and the number of
-    /// lines its reclamation wrote.
-    async fn pass(&self, by: &str) -> (Vec<String>, Vec<String>, usize) {
+    /// A pass, and the sweep's lines apart from those of its first parts.
+    async fn pass(&self, by: &str) -> (Pass, Vec<String>) {
         let mut done = Vec::new();
+        let mut failed = None;
+        let mut fail = |part: &str, e: &dyn std::fmt::Display, store: bool| {
+            eprintln!("{part}: {e:#}");
+            if store && failed.is_none() {
+                failed = Some(format!("{part}: {e:#}"));
+            }
+        };
         match control::read(&*self.store, &*self.github, &*self.clock, &self.settings).await {
             Ok(line) => done.extend(line),
-            Err(e) => eprintln!("the control repository's config: {e:#}"),
+            Err(e) => fail("the control repository's config", &e, on_store(&e)),
         }
         if let Err(e) = self.redeliver(&mut done).await {
-            eprintln!("the App's delivery log: {e:#}");
+            fail("the App's delivery log", &e, on_store(&e));
         }
         if let Err(e) = self.resume(by, &mut done).await {
-            eprintln!("receipts: {e}");
+            fail("receipts", &e, op_on_store(&e));
         }
         if let Err(e) = self.recover(by, &mut done).await {
-            eprintln!("recovery: {e}");
+            fail("recovery", &e, op_on_store(&e));
         }
         if let Err(e) = self.expire(by, &mut done).await {
-            eprintln!("expiry check: {e}");
+            fail("expiry check", &e, op_on_store(&e));
         }
         if let Err(e) = self.close_down(by, &mut done).await {
-            eprintln!("closed bases: {e}");
+            fail("closed bases", &e, op_on_store(&e));
         }
         let mut swept = Vec::new();
         let limits = &self.limits();
@@ -152,12 +188,12 @@ impl Ops {
                 if let Some(remover) = &self.remover {
                     match self.launch_remover(&**remover).await {
                         Ok(line) => swept.extend(line),
-                        Err(e) => eprintln!("the remover: {e:#}"),
+                        Err(e) => fail("the remover", &e, on_store(&e)),
                     }
                 }
             }
             Ok(false) => {}
-            Err(e) => eprintln!("sweep: {e}"),
+            Err(e) => fail("sweep", &e, matches!(e, StoreError::Io(_))),
         }
         let said = std::sync::atomic::AtomicUsize::new(0);
         let say = |line: &str| {
@@ -173,8 +209,12 @@ impl Ops {
         };
         if let Err(e) = reclaimer.pass().await {
             say(&format!("reclamation of the registry's stored bytes: {e}"));
+            if matches!(e, StoreError::Io(_)) && failed.is_none() {
+                failed = Some(format!("reclamation of the registry's stored bytes: {e}"));
+            }
         }
-        (done, swept, said.into_inner())
+        let said = said.into_inner();
+        (Pass { done, said, failed }, swept)
     }
 
     async fn recover(&self, by: &str, done: &mut Vec<String>) -> Result<(), OpError> {
@@ -185,6 +225,8 @@ impl Ops {
             }
             match self.ensure(name, by).await {
                 Ok(line) => done.extend(line.map(|l| format!("{name} {l}"))),
+                // the Store failing here fails the part, and so the pass
+                Err(e) if op_on_store(&e) => return Err(e),
                 Err(e) => eprintln!("{name}: {e}"),
             }
         }

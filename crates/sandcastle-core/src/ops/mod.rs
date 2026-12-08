@@ -24,6 +24,7 @@ pub(crate) use commands::request_id;
 pub use converge::{Converge, superseded};
 pub use errors::OpError;
 pub(crate) use journal::{read, release};
+pub use reconcile::Pass;
 pub use remover::REMOVER;
 
 mod admission;

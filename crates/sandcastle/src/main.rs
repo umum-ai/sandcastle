@@ -269,10 +269,18 @@ async fn reconcile(settings: &Path) -> anyhow::Result<()> {
     println!("{}", sandcastle::serve::header(&ops));
     // A reclamation's lines are printed as they happen.
     let ops = ops.saying(Arc::new(|line| println!("{line}")));
-    for line in sandcastle_server::reconcile(&ops).await {
+    // the lines first, also of a pass the Store failed: then a non-zero
+    // exit, which the reconcile job retries
+    let (lines, failed) = match sandcastle_server::pass(&ops).await {
+        Ok(lines) => (lines, None),
+        Err(f) => (f.lines, Some(f.error)),
+    };
+    for line in lines {
         println!("{line}");
     }
-    Ok(())
+    failed.map_or(Ok(()), |e| {
+        Err(anyhow::anyhow!("the pass could not do its work: {e}"))
+    })
 }
 
 /// `remove`: the remover execution on gcp, each removal printed.

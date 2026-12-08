@@ -40,13 +40,26 @@ pub struct GatedStore {
     pub delete_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
     pub list_gate: Mutex<Option<(PutFilter, std::sync::mpsc::Receiver<()>)>>,
     pub entered: Notify,
+    /// While set, every call on a key it accepts fails, as a Store that
+    /// cannot be reached (or whose credentials are refused) answers.
+    pub failing: Mutex<Option<KeyFilter>>,
 }
+
+pub type KeyFilter = Box<dyn Fn(&str) -> bool + Send + Sync>;
 
 type PutFilter = Box<dyn Fn(&str, &[u8]) -> bool + Send + Sync>;
 
 impl GatedStore {
     pub fn dump(&self) -> BTreeMap<String, Versioned> {
         self.inner.dump()
+    }
+
+    /// The failure of a call on `key` while it fails.
+    fn down(&self, key: &str) -> Result<(), StoreError> {
+        match &*self.failing.lock().unwrap() {
+            Some(when) if when(key) => Err(StoreError::Io(format!("{key}: unreachable"))),
+            _ => Ok(()),
+        }
     }
 
     /// Waits at `gate` when its filter accepts the write; `false` when the
@@ -77,10 +90,12 @@ impl GatedStore {
 
 impl Store for GatedStore {
     fn get(&self, key: &str) -> Result<Option<Versioned>, StoreError> {
+        self.down(key)?;
         self.inner.get(key)
     }
 
     fn put(&self, key: &str, value: &[u8], if_generation: u64) -> Result<u64, StoreError> {
+        self.down(key)?;
         if !self.pass(&self.gate, key, value) {
             return Err(StoreError::Io(format!("{key}: the write was discarded")));
         }
@@ -88,6 +103,7 @@ impl Store for GatedStore {
     }
 
     fn delete(&self, key: &str, if_generation: u64) -> Result<(), StoreError> {
+        self.down(key)?;
         if !self.pass(&self.delete_gate, key, &[]) {
             return Err(StoreError::Io(format!("{key}: the delete was discarded")));
         }
@@ -95,6 +111,7 @@ impl Store for GatedStore {
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
+        self.down(prefix)?;
         if !self.pass(&self.list_gate, prefix, &[]) {
             return Err(StoreError::Io(format!("{prefix}: the list was discarded")));
         }

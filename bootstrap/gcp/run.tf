@@ -113,8 +113,11 @@ resource "google_cloud_run_v2_job" "converge" {
 
 # `sandcastle reconcile`, one pass per execution, as the service identity
 # with serve's secrets (it acts as the App: replies, redelivery, tokens of
-# the executions it starts): one task, never retried (the next tick is the
-# next pass).
+# the executions it starts): one task, retried once when it fails (the pass
+# exits non-zero only when the Store or Google's credentials failed it). Its
+# timeout leaves room within the tick's 5 minutes for Cloud Run's delay
+# before the retry, which Google sets and the module cannot; a retried pass
+# need not end before the next tick.
 resource "google_cloud_run_v2_job" "reconcile" {
   count               = local.deployed ? 1 : 0
   name                = local.reconcile_job
@@ -124,8 +127,8 @@ resource "google_cloud_run_v2_job" "reconcile" {
     task_count = 1
     template {
       service_account = google_service_account.service.email
-      max_retries     = 0
-      timeout         = "600s"
+      max_retries     = 1
+      timeout         = "180s"
       containers {
         image = var.image
         args  = ["reconcile", "--settings", "/secrets/settings/settings.yaml"]
@@ -168,16 +171,24 @@ resource "google_cloud_run_v2_job" "reconcile" {
 
 # The tick: every 5 minutes, the Run API's run of the reconcile job, called
 # with an OAuth token of the service identity (which may only invoke that
-# job). Scheduler jobs take no labels: the description holds the owner.
+# job). A run Google refuses (49's walk saw two 401s) or that gets no answer
+# within the attempt's deadline is tried again, the first retry 10 s after a
+# 60 s deadline at the latest, the last within 4 minutes of the tick: before
+# the next. Scheduler jobs take no labels: the description holds the owner.
 resource "google_cloud_scheduler_job" "tick" {
-  count       = local.deployed ? 1 : 0
-  name        = local.scheduler_job
-  region      = var.region
-  description = local.owner
-  schedule    = "*/5 * * * *"
-  time_zone   = "Etc/UTC"
+  count            = local.deployed ? 1 : 0
+  name             = local.scheduler_job
+  region           = var.region
+  description      = local.owner
+  schedule         = "*/5 * * * *"
+  time_zone        = "Etc/UTC"
+  attempt_deadline = "60s"
   retry_config {
-    retry_count = 0
+    retry_count          = 3
+    max_retry_duration   = "240s"
+    min_backoff_duration = "10s"
+    max_backoff_duration = "40s"
+    max_doublings        = 2
   }
   http_target {
     http_method = "POST"

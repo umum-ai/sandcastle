@@ -116,3 +116,64 @@ async fn the_reconcile_command_runs_one_pass_and_returns() {
     assert_eq!(starts(&h), 2);
     assert_eq!(h.run("demo", 1).await.status, Status::Ready);
 }
+
+/// A pass the Store fails (unreachable, or on `gcp` Google's credentials
+/// refused) could not do its work: the command exits non-zero with what it
+/// printed, and the reconcile job's retry does the work once the Store
+/// answers again.
+#[tokio::test]
+async fn a_pass_the_store_fails_exits_non_zero_and_its_retry_does_the_work() {
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    let dead = h.crash_at("mid-build", "demo", 1).await;
+    h.store.fail(|_| true);
+    let failed = sandcastle_server::pass(&h.new_ops()).await.unwrap_err();
+    assert!(failed.error.contains("unreachable"), "{failed:?}");
+    assert_eq!(starts(&h), 1);
+    h.store.heal();
+    let printed = sandcastle_server::pass(&h.new_ops()).await.unwrap();
+    assert_eq!(
+        printed,
+        [format!(
+            "demo seq 1: holder {dead} of start 1 is dead; launched start 2"
+        )]
+    );
+    assert_eq!(h.run("demo", 1).await.status, Status::Ready);
+}
+
+/// The Store failing a later part (the sweep's journals) fails the pass, and
+/// the lines of what it did before are printed all the same.
+#[tokio::test]
+async fn a_pass_the_store_fails_midway_keeps_its_lines() {
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    let dead = h.crash_at("mid-build", "demo", 1).await;
+    h.store.fail(|key| key.starts_with("sweep/"));
+    let failed = sandcastle_server::pass(&h.new_ops()).await.unwrap_err();
+    assert!(failed.error.starts_with("sweep: "), "{failed:?}");
+    assert_eq!(
+        failed.lines,
+        [format!(
+            "demo seq 1: holder {dead} of start 1 is dead; launched start 2"
+        )]
+    );
+}
+
+/// An error of one part that is no Store's (the registry refusing its link
+/// scan, as `gcp`'s unbuilt `Registry` refuses) is a line: the command
+/// exits 0.
+#[tokio::test]
+async fn a_pass_whose_registry_refuses_exits_zero() {
+    let h = Harness::new();
+    let owed = json!({"counter": 0, "owed": [["gone-1", format!("sha256:{}", "a".repeat(64))]], "hold": null});
+    let record = owed.to_string();
+    sandcastle_core::store::Store::put(&*h.store, "reclaim", record.as_bytes(), 0).unwrap();
+    *h.registry.fail_scan.lock().unwrap() = true;
+    let printed = sandcastle_server::pass(&h.new_ops()).await.unwrap();
+    assert_eq!(printed, Vec::<String>::new());
+    let said = h.said();
+    assert!(
+        said.iter().any(|l| l.contains("the link scan failed")),
+        "{said:?}"
+    );
+}

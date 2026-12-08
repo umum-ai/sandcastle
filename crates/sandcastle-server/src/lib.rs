@@ -68,16 +68,42 @@ pub struct Account(pub String);
 /// one per thing it did, or one saying there was nothing to do. What it
 /// starts outlives it.
 pub async fn reconcile(ops: &Ops) -> Vec<String> {
-    let (mut done, said) = ops.reconcile("sandcastle reconcile").await;
+    pass(ops).await.unwrap_or_else(|failed| failed.lines)
+}
+
+/// A pass that could not do its work: the Store failed it (on `gcp`, or
+/// Google's credentials), and its lines so far.
+#[derive(Debug)]
+pub struct Failed {
+    pub lines: Vec<String>,
+    pub error: String,
+}
+
+/// [`reconcile`] as `sandcastle reconcile` runs it.
+///
+/// Its lines, or, when the Store failed a part of it ([`sandcastle_core::ops::Pass::failed`]), the
+/// same lines and that failure, for the command to exit non-zero (the
+/// reconcile job retries it). An error of one part that is no Store's is a
+/// line of stderr and fails nothing.
+///
+/// # Errors
+///
+/// When the Store failed a part of the pass.
+pub async fn pass(ops: &Ops) -> Result<Vec<String>, Failed> {
+    let pass = ops.reconcile("sandcastle reconcile").await;
+    let mut done = pass.done;
     // boxed: the pass and the publication in one future are too large
     done.extend(Box::pin(ops.publish()).await);
-    if done.is_empty() && said == 0 {
+    if done.is_empty() && pass.said == 0 && pass.failed.is_none() {
         done.push(
             "nothing to do: no delivery to redeliver, no receipt to settle, no staging to recover or expire, nothing to sweep or reclaim, no reply to write"
                 .into(),
         );
     }
-    done
+    match pass.failed {
+        Some(error) => Err(Failed { lines: done, error }),
+        None => Ok(done),
+    }
 }
 
 /// The axum router of `serve`.

@@ -24,7 +24,7 @@ fn the_scheduler_api_is_enabled() {
 }
 
 /// The reconcile job runs `sandcastle reconcile` as the service identity,
-/// one task never retried, at its sizes.
+/// one task, at its sizes.
 #[test]
 fn the_reconcile_job_runs_reconcile_as_the_service_identity() {
     let blocks = blocks();
@@ -36,7 +36,6 @@ fn the_reconcile_job_runs_reconcile_as_the_service_identity() {
         attr(task, "service_account"),
         "google_service_account.service.email"
     );
-    assert_eq!(attr(task, "max_retries"), "0");
     let container = nested(task, &["containers"]);
     assert_eq!(attr(container, "image"), "var.image");
     assert_eq!(
@@ -83,6 +82,46 @@ fn the_tick_runs_the_reconcile_job_every_5_minutes_as_the_service_identity() {
             .contains("oidc_token"),
         "the Run API takes OAuth"
     );
+}
+
+/// Seconds of a duration as the module writes them (`"180s"`).
+fn seconds(text: &str) -> u64 {
+    let text = text.trim_matches('"');
+    text.strip_suffix('s').unwrap().parse().unwrap()
+}
+
+/// A tick Google refuses is tried again before the next: the Scheduler
+/// retries a refused run at least once, its first attempt's deadline and
+/// first backoff well within the 5 minutes, all of its retries too. A pass
+/// that fails (it exits non-zero only when the Store or the credentials
+/// failed it) is retried by the reconcile job once, its task's timeout
+/// leaving a third of the 5 minutes to Cloud Run's delay before the retry,
+/// which Google sets.
+#[test]
+fn a_refused_tick_and_a_failed_pass_are_retried_within_the_period() {
+    const PERIOD: u64 = 300;
+    let blocks = blocks();
+    let tick = resource(&blocks, "google_cloud_scheduler_job", "tick");
+    let retry = nested(tick, &["retry_config"]);
+    let count: u64 = attr(retry, "retry_count").parse().unwrap();
+    assert!(count >= 1, "{count}");
+    let deadline = seconds(&attr(tick, "attempt_deadline"));
+    let backoff = seconds(&attr(retry, "min_backoff_duration"));
+    assert!((15..=60).contains(&deadline), "{deadline}");
+    assert!(deadline + backoff <= PERIOD / 2, "{deadline} + {backoff}");
+    assert!(seconds(&attr(retry, "max_retry_duration")) < PERIOD);
+    assert!(seconds(&attr(retry, "max_backoff_duration")) >= backoff);
+    let job = resource(&blocks, "google_cloud_run_v2_job", "reconcile");
+    let task = nested(job, &["template", "template"]);
+    let retries: u64 = attr(task, "max_retries").parse().unwrap();
+    assert!(retries >= 1, "{retries}");
+    let timeout = seconds(&attr(task, "timeout"));
+    assert!(timeout * 3 <= PERIOD * 2, "{timeout}");
+    // converge's executions are never retried: a retry is a start the
+    // journal does not count
+    let converge = resource(&blocks, "google_cloud_run_v2_job", "converge");
+    let task = nested(converge, &["template", "template"]);
+    assert_eq!(attr(task, "max_retries"), "0");
 }
 
 /// On the reconcile job, the service identity may only invoke; no other

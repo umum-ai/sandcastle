@@ -60,3 +60,49 @@ prefix `<name>`) into the root module and runs `init`, then `import
 `env`, `TF_VAR_*` included), then the address and the service's full name;
 it prints their output. `delete` deletes the service instead. Either way an
 approver's update or destroy then checks again.
+
+## The tick and its retries
+
+The Scheduler job `<prefix>-tick` ([gcp](gcp.md#the-bootstrap-module))
+runs the reconcile job every 5 minutes. A run that Google refuses or that
+gets no answer within the attempt's deadline (60 s) is tried again: up to
+three retries, the first 10 s after the failed attempt, the backoff
+doubling twice up to 40 s, none later than 240 s after the tick, so before
+the next one. Retrying a run that did start costs one more pass, which
+does nothing the first did not.
+
+`sandcastle reconcile` exits non-zero only when its pass could not do its
+work: the Store failed a part of it (on `gcp` the Store is Cloud Storage,
+so Google's credentials refused fail it so too), or the settings or the
+process's record could not be read or written before it began. Its lines
+are printed all the same. An error of one part that is no Store's (a
+staging's, GitHub's, the sweep's removals, the remover's launch, the
+reclamation refused naming the `Registry`, not built on `gcp`) is a line of
+stderr, and the command exits 0. The reconcile job retries a failed
+execution once (`max_retries` 1): Cloud Run starts the retry after a delay
+that Google sets and the module cannot; the task's timeout, 180 s, leaves
+the rest of the 5 minutes to it. A retried pass need not end before the
+next tick: a pass takes over nothing a live one holds.
+
+### The two 401s of 49's walk
+
+Two ticks of 49's walk on `fixmate-r0` were refused by the Run API with
+401 (the Scheduler's log: `UNAUTHENTICATED`, `URL_ERROR-ERROR_AUTHENTICATION`),
+at 00:00:03 and 00:15:16 on 2026-12-08; every other tick of both stands
+of that walk got 200 (read with `gcloud logging read`, decision 4). What
+was checked in `bootstrap/gcp` and found right: the token is OAuth (the
+Run API takes no OIDC token) of scope `cloud-platform`, minted for the
+service identity, which holds `run.invoker` on the reconcile job (a
+missing role answers 403, not 401), and the project's Cloud Scheduler
+service agent holds `roles/cloudscheduler.serviceAgent`, which may mint it
+(without it every tick would fail). Both refusals came on the walk's second
+stand: its teardown at 23:31 deleted the service identity, and its second
+`gcp-up` created one under the same email at 23:43, the reconcile job and
+its grant at 23:58:03, the Scheduler job at 23:58:15; the first refused
+tick came two minutes later, the second after two that passed. A grant
+not yet in effect would answer 403, and a token minted for an identity
+deleted minutes before under the same email is the likeliest cause left
+(Google warns that a new service account reusing a deleted one's name may
+be confused with it for a while); that is unverified. The cause stays
+unknown, and nothing in the module could be shown wrong: the retries above
+are the repair, a refused tick being tried again within seconds.

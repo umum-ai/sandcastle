@@ -96,7 +96,10 @@ edits (a reply edited as its seq moves on is edited at the next pass).
 
 `sandcastle reconcile` prints first `pass of sandcastle reconcile <process
 id>`, the text the `by` of an `expired` event it logs carries, then its
-lines, and exits 0, also with nothing to do.
+lines, and exits 0, also with nothing to do, but when the Store (or
+Google's credentials) failed a part of its pass: then non-zero, its lines
+printed all the same, and the reconcile job retries it
+([recovery](gcp-recovery.md#the-tick-and-its-retries)).
 
 ## The remover
 
@@ -381,10 +384,11 @@ kept) makes an instance in a project, in two steps of its variable `image`:
    invoker check off rather than an `allUsers` binding, health `GET
    /v1/health`), the converge job (one task, no retries), the reconcile
    job (`sandcastle reconcile --settings …` as the service identity with
-   `serve`'s secrets, one task, no retries) and the Cloud Scheduler job
-   `<prefix>-tick` (enabling `cloudscheduler.googleapis.com`), which every 5
-   minutes POSTs the Run API's `…/jobs/<prefix>-reconcile:run` with an
-   OAuth token of the service identity, its description the module's
+   `serve`'s secrets, one task retried once, 180 s) and the Cloud
+   Scheduler job `<prefix>-tick` (enabling `cloudscheduler.googleapis.com`),
+   which every 5 minutes POSTs the Run API's `…/jobs/<prefix>-reconcile:run`
+   with an OAuth token of the service identity, retrying a refused run
+   ([recovery](gcp-recovery.md#the-tick-and-its-retries)), its description the module's
    labels (Scheduler jobs take none), all of that digest.
 
 Every bucket (the Store's, the state's, the build source) has soft delete

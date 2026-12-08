@@ -175,6 +175,16 @@ impl Gates {
 }
 
 impl GatedStore {
+    /// Every call on a key (or a listed prefix) `when` accepts fails from
+    /// now on, until [`GatedStore::heal`].
+    pub fn fail(&self, when: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        *self.failing.lock().unwrap() = Some(Box::new(when));
+    }
+
+    pub fn heal(&self) {
+        *self.failing.lock().unwrap() = None;
+    }
+
     /// Every record but the receipts, which every command writes first;
     /// `config/current` by its value alone, since every pass that reads the
     /// control repository writes it (its generation fences older reads).
