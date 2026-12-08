@@ -8,7 +8,7 @@
 # the image is built from the commit, not from the working tree.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-# What the image is built from; the paths of image.yml's push list the same.
+# What the image is built from.
 inputs=(Cargo.toml Cargo.lock crates xtask skills demo/repos bootstrap/gcp/Dockerfile .github/workflows/image.yml)
 changed="$(git status --porcelain -- "${inputs[@]}" | cut -c4- | tr '\n' ' ')"
 [[ -z "$changed" ]] || {

@@ -145,13 +145,17 @@ for `linux/amd64` (`.github/workflows/image.yml`, decision 20) into
 hash (`scripts/image-tag.sh`: their modes and symlink targets too), and
 `gcp-up.sh` reads it there anonymously (`crane`), so the package must be
 public: a refused read stops the start and names the package's settings.
+Only a stand asks for a build: no push of a work branch runs the workflow.
 A start whose tag ghcr lacks pushes HEAD to `stand/<tag>` of `origin`
 (never forced; a branch of that name holds the same inputs already), whose
-creation runs the workflow, which deletes the branch once the image is
+push runs the workflow, which deletes the branch once the image is
 pushed; it says the run's URL (`gh run list`, when `gh` is there) and waits
 up to 20 minutes for the tag. Up, down, up with the same inputs builds
 once: the teardown removes the instance's repository, ghcr keeps the
-image.
+image. `scripts/stack-build.sh` (the `stack-build` of `t3.json`) asks for
+the same build ahead of a start and returns at once, so that the image
+builds while other work goes on; the start then finds it, or waits for
+the rest.
 
 `gcp-down.sh` removes, by kind and without the module's state, what that
 label selects: the instance's Cloud Scheduler jobs (first, so no tick

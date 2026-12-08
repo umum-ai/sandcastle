@@ -2,7 +2,8 @@
 //! `gcp_shims`: the config of one built service with Google Cloud's example
 //! stack, each key's own when two start at once, and the instance's image
 //! copied from ghcr by its digest, so that a start after a teardown builds
-//! nothing; and the image's tag (`scripts/image-tag.sh`).
+//! nothing; the image's tag (`scripts/image-tag.sh`); and the image asked
+//! for ahead of a start (`scripts/stack-build.sh`).
 
 use super::ROOT;
 use super::gcp::A;
@@ -271,4 +272,33 @@ fn two_keys_starting_at_once_each_seed_and_approve_their_own_config() {
             "{gcloud}"
         );
     }
+}
+
+/// `stack-build.sh` asks GitHub Actions for the image ghcr lacks and returns
+/// without waiting for it; an image ghcr holds, or a stand with no project,
+/// asks for nothing.
+#[test]
+fn stack_build_asks_for_the_image_ghcr_lacks_and_does_not_wait() {
+    let shims = Shims::new("ya29.t");
+    let (code, out, err) = shims.run(A, None, "scripts/stack-build.sh");
+    assert_eq!((code, out.as_str()), (0, ""), "{err}");
+    assert_eq!(shims.log("git"), "");
+
+    let build = || shims.run(A, Some("fixmate-r0"), "scripts/stack-build.sh");
+    let (code, out, err) = build();
+    assert_eq!(code, 0, "{err}");
+    let asked = format!("stack-build: GitHub Actions builds {GHCR}:src-");
+    assert!(out.starts_with(&asked), "{out}");
+    let (code, out, err) = build();
+    assert_eq!(code, 0, "{err}");
+    assert!(out.ends_with(" is built"), "{out}");
+    let git = shims.log("git");
+    let pushes = git.matches("push origin HEAD:refs/heads/stand/src-");
+    assert_eq!(pushes.count(), 1, "{git}");
+    assert_eq!(shims.log("gh"), "");
+
+    shims.ghcr_denied();
+    let (code, _, err) = build();
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("the package must be public"), "{err}");
 }

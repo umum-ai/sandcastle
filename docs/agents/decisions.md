@@ -116,3 +116,18 @@ makes it a decision by saying so.
    запроса. агент может попросить за e2e, но не стартовать это по своей
    инициативе», «агент делает код и это остается как детерменированный тест,
    под явный запрос»).
+- **23.** 2026-12-08: an image is built only when a stand asks for it: no push
+   of a work branch builds one. Its build is asked for ahead, as soon as a
+   milestone that gets a stand has passed its epic, so that it is ready, or
+   nearly, when the stand comes up. An end-to-end test is a test of the whole
+   setup on a live stand, at the level of the root repository: no loop of a
+   repository writes or runs one. Within the owner's request (decision 22)
+   the architect of the milestone says which to write and which of the
+   existing ones to run; they are written by a loop of their own once the
+   milestone is built, and run on the stand QA uses. This replaces 22's "the
+   task naming it" (the owner: «лишние построения образа надо убрать», «e2e
+   это когда пользователь запросил тест на живом стенде для всего сетапа»,
+   «это тест на уровне рут репо», «надо ли такие тесты писать, должен
+   сказать архитектор, как и то, какие тесты запустить», «стенд надо, как
+   раз тот же, что и пользуется для qa», «образы-то разумно начать строить
+   ДО того как они реально потребовались»).
