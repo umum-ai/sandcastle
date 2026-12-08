@@ -342,7 +342,12 @@ pub fn files(dir: &Path) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     let mut todo = vec![dir.to_path_buf()];
     while let Some(d) = todo.pop() {
         for entry in std::fs::read_dir(&d)? {
-            let path = entry?.path();
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_symlink() {
+                // a link is no file of its own: not followed
+                continue;
+            }
             if path.is_dir() {
                 todo.push(path);
             } else {

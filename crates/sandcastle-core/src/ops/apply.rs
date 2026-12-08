@@ -115,7 +115,7 @@ impl Run<'_> {
                     std::fs::remove_dir_all(&dest)?;
                 }
                 std::fs::create_dir_all(&dest)?;
-                registry.pull(&inc, asset, &dest).await
+                crate::assets::pull_into(&**registry, &inc, asset, &dest).await
             };
             self.guard()
                 .call(pull)

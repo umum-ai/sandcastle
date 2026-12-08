@@ -56,7 +56,9 @@ async fn an_artifact_pushed_under_its_attempt_tag_is_found_by_it_and_pulled_by_d
 
     // pulled by digest: the same files
     let dest = tempfile::tempdir().unwrap();
-    registry.pull(INC, &digest, dest.path()).await.unwrap();
+    sandcastle_core::assets::pull_into(&registry, INC, &digest, dest.path())
+        .await
+        .unwrap();
     assert_eq!(files(dest.path()), files(dir.path()));
 }
 
@@ -85,7 +87,9 @@ async fn every_call_goes_to_the_repository_of_its_incarnation() {
     has(&took(&double, REPO), "GET", &format!("manifests/{ATTEMPT}"));
 
     let dest = tempfile::tempdir().unwrap();
-    registry.pull(INC, &digest, dest.path()).await.unwrap();
+    sandcastle_core::assets::pull_into(&registry, INC, &digest, dest.path())
+        .await
+        .unwrap();
     let requests = took(&double, REPO);
     has(&requests, "GET", &format!("manifests/{digest}"));
     assert!(
@@ -101,8 +105,7 @@ async fn every_call_goes_to_the_repository_of_its_incarnation() {
     let dest = tempfile::tempdir().unwrap();
     assert_eq!(registry.find("demo-2", ATTEMPT).await.unwrap(), None);
     assert!(!registry.contains("demo-2", &digest).await.unwrap());
-    registry
-        .pull("demo-2", &digest, dest.path())
+    sandcastle_core::assets::pull_into(&registry, "demo-2", &digest, dest.path())
         .await
         .unwrap_err();
     took(&double, "sandcastle/epic-a-i/demo-2");
@@ -210,6 +213,8 @@ async fn a_push_whose_answer_is_lost_is_found_by_its_tag_with_the_digest_it_name
     let digest = registry.find(INC, ATTEMPT).await.unwrap().expect("the tag");
     assert!(e.contains(&registry.reference(INC, &digest)), "{e}");
     let dest = tempfile::tempdir().unwrap();
-    registry.pull(INC, &digest, dest.path()).await.unwrap();
+    sandcastle_core::assets::pull_into(&registry, INC, &digest, dest.path())
+        .await
+        .unwrap();
     assert_eq!(files(dest.path()), files(dir.path()));
 }

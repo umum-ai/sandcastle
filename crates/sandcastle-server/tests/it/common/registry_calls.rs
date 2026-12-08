@@ -40,6 +40,7 @@ impl Registry for FakeRegistry {
             contents.insert(layer.clone(), files);
             contents.insert(config.clone(), Files::new());
         }
+        (self.layers.lock().unwrap()).insert(layer.clone(), sandcastle_core::assets::pack(dir)?);
         self.store_data(&layer, layer_bytes.len());
         self.store_data(&config, 2);
         self.change(inc, |r| r.blobs.extend([layer.clone(), config.clone()]));
@@ -65,7 +66,7 @@ impl Registry for FakeRegistry {
         Ok(self.tagged(inc, tag))
     }
 
-    async fn pull(&self, inc: &str, digest: &str, dest: &Path) -> anyhow::Result<()> {
+    async fn pull(&self, inc: &str, digest: &str) -> anyhow::Result<Vec<u8>> {
         let at = format!("pulling {} from", self.reference(inc, digest));
         self.refused(&at)?;
         if matches!(self.trapped(Call::Pull), Some(Trap::Fail)) {
@@ -75,15 +76,12 @@ impl Registry for FakeRegistry {
         if !self.holds(inc, digest) {
             anyhow::bail!("{at} the registry {REGISTRY}: MANIFEST_UNKNOWN");
         }
-        let artifact = self.files(inc, digest);
-        let artifact = artifact
-            .ok_or_else(|| anyhow::anyhow!("{at} the registry {REGISTRY}: BLOB_UNKNOWN"))?;
-        for (path, bytes) in artifact {
-            let file = dest.join(path);
-            std::fs::create_dir_all(file.parent().unwrap())?;
-            std::fs::write(file, bytes)?;
-        }
-        Ok(())
+        let unknown = || anyhow::anyhow!("{at} the registry {REGISTRY}: BLOB_UNKNOWN");
+        // both blobs linked: the files it holds, as the adapter packed them
+        self.files(inc, digest).ok_or_else(unknown)?;
+        let layer = self.layer_of(inc, digest).ok_or_else(unknown)?;
+        let layer = self.layers.lock().unwrap().get(&layer).cloned();
+        layer.ok_or_else(unknown)
     }
 
     async fn delete(&self, inc: &str, digest: &str) -> anyhow::Result<()> {

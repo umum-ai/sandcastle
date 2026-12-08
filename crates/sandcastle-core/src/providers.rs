@@ -200,9 +200,11 @@ pub trait Registry: Send + Sync {
     /// The digest of the artifact tagged `tag` in the repository of `inc`;
     /// `None` when none is.
     async fn find(&self, inc: &str, tag: &str) -> Result<Option<String>>;
-    /// Writes the files of the artifact `digest` of `inc` into the empty
-    /// directory `dest`. A failure names the digest and the registry.
-    async fn pull(&self, inc: &str, digest: &str, dest: &Path) -> Result<()>;
+    /// The layer of the artifact `digest` of `inc`, the gzipped tar of its
+    /// files, once its manifest is read as an asset bundle's
+    /// ([`crate::assets::layer_of`]); [`crate::assets::pull_into`] unpacks
+    /// it. A failure names the digest and the registry.
+    async fn pull(&self, inc: &str, digest: &str) -> Result<Vec<u8>>;
     /// Deletes the manifest `digest` from the repository of `inc` (and no
     /// other), by digest: the registry drops it with every tag naming it and
     /// keeps its blobs. One already absent counts as deleted. A refusal, or

@@ -91,7 +91,9 @@ async fn an_incarnation_removal_leaves_none_of_its_artifacts_and_nothing_else() 
     }
 
     let dest = tempfile::tempdir().unwrap();
-    registry.pull("demo-2", &a, dest.path()).await.unwrap();
+    sandcastle_core::assets::pull_into(&registry, "demo-2", &a, dest.path())
+        .await
+        .unwrap();
     assert_eq!(files(dest.path()), files(dir.path()));
     let repo = "sandcastle/epic-a-i/demo-2";
     assert_eq!(get(&address, repo, &format!("manifests/{a}")).await, 200);
@@ -136,7 +138,9 @@ async fn a_live_sweep_manifest_delete_leaves_another_artifact_of_the_repository_
         Some(b.clone())
     );
     let dest = tempfile::tempdir().unwrap();
-    registry.pull(INC, &b, dest.path()).await.unwrap();
+    sandcastle_core::assets::pull_into(&registry, INC, &b, dest.path())
+        .await
+        .unwrap();
     assert_eq!(files(dest.path()), files(other.path()));
     let config = double.lock().unwrap().repos[REPO].manifests[&b].1.clone();
     let config: serde_json::Value = serde_json::from_slice(&config).unwrap();
@@ -235,7 +239,9 @@ async fn a_layer_deleted_under_a_live_manifest_leaves_the_manifest_but_fails_its
     let dest = tempfile::tempdir().unwrap();
     let e = format!(
         "{:#}",
-        registry.pull(INC, &digest, dest.path()).await.unwrap_err()
+        sandcastle_core::assets::pull_into(&registry, INC, &digest, dest.path())
+            .await
+            .unwrap_err()
     );
     assert!(e.contains(&digest), "{e}");
 }
@@ -273,7 +279,9 @@ async fn a_deleted_artifact_is_not_found_pulled_or_contained() {
     registry.delete(INC, &digest).await.unwrap();
     assert_eq!(registry.find(INC, ATTEMPT).await.unwrap(), None);
     let dest = tempfile::tempdir().unwrap();
-    registry.pull(INC, &digest, dest.path()).await.unwrap_err();
+    sandcastle_core::assets::pull_into(&registry, INC, &digest, dest.path())
+        .await
+        .unwrap_err();
     assert!(!registry.contains(INC, &digest).await.unwrap());
 }
 

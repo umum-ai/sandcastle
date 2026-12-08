@@ -325,7 +325,9 @@ async fn serve_and_sandcastle_reconcile_both_sweep_assets_deleting_the_manifest_
     assert_eq!(h.registry.blobs_of(INC, &site)[1], config);
     assert!(h.registry.files(INC, &site).is_some());
     let dest = tempfile::tempdir().unwrap();
-    h.registry.pull(INC, &site, dest.path()).await.unwrap();
+    sandcastle_core::assets::pull_into(&*h.registry, INC, &site, dest.path())
+        .await
+        .unwrap();
 }
 
 /// Admits an update of `aa` with no overrides (back to the first site and
@@ -440,7 +442,9 @@ async fn an_asset_stays_while_a_bundle_naming_it_remains_and_an_unreadable_bundl
     assert!(h.store.get(&bundle).unwrap().is_some());
     assert!(record(&h, &digest).unwrap().removing.is_none());
     let dest = tempfile::tempdir().unwrap();
-    h.registry.pull(INC, &digest, dest.path()).await.unwrap();
+    sandcastle_core::assets::pull_into(&*h.registry, INC, &digest, dest.path())
+        .await
+        .unwrap();
     // the bundle goes, then its asset in the same pass
     let lines = pass(&h).await;
     assert!(h.store.get(&bundle).unwrap().is_none());

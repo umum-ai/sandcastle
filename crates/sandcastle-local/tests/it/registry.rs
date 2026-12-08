@@ -387,7 +387,9 @@ async fn a_missing_digest_fails_its_pull_naming_the_digest_and_the_registry() {
     let dest = tempfile::tempdir().unwrap();
     let e = format!(
         "{:#}",
-        registry.pull(INC, &missing, dest.path()).await.unwrap_err()
+        sandcastle_core::assets::pull_into(&registry, INC, &missing, dest.path())
+            .await
+            .unwrap_err()
     );
     assert!(e.contains(&missing), "{e}");
     assert!(e.contains(&format!("the registry {address}")), "{e}");

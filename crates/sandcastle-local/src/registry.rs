@@ -4,30 +4,28 @@
 //! registry is local to the stand). An asset bundle is one OCI artifact in
 //! the repository of its staging incarnation, under the instance's
 //! (`sandcastle/<instance>-i/<incarnation>`): an empty config, one gzipped
-//! tar layer of the exported files, the artifact type [`ARTIFACT_TYPE`]; it
-//! is tagged with the attempt that built it and addressed by its manifest's
-//! digest.
+//! tar layer of the exported files, the artifact type [`ARTIFACT_TYPE`]
+//! (the layout of `sandcastle_core::assets`); it is tagged with the attempt
+//! that built it and addressed by its manifest's digest.
 
-use std::{fmt::Write as _, path::Path};
+use std::path::Path;
 
 use anyhow::Context;
 use async_trait::async_trait;
 use oci_client::{
     Client, Reference,
-    client::{ClientConfig, ClientProtocol, Config, ImageLayer},
+    client::{ClientConfig, ClientProtocol},
     errors::{OciDistributionError, OciErrorCode},
-    manifest::{IMAGE_LAYER_GZIP_MEDIA_TYPE, OCI_IMAGE_MEDIA_TYPE, OciImageManifest},
+    manifest::OCI_IMAGE_MEDIA_TYPE,
     secrets::RegistryAuth,
 };
-use sandcastle_core::providers::{Collected, Recorder, Registry, Scan};
-use sha2::{Digest, Sha256};
+pub use sandcastle_core::assets::ARTIFACT_TYPE;
+use sandcastle_core::{
+    assets,
+    providers::{Collected, Recorder, Registry, Scan},
+};
 
 use crate::gate::Gate;
-
-/// The `artifactType` of an asset bundle's manifest.
-pub const ARTIFACT_TYPE: &str = "application/vnd.sandcastle.assets.v1";
-/// The empty config of an OCI 1.1 artifact.
-const EMPTY_CONFIG: &str = "application/vnd.oci.empty.v1+json";
 
 pub struct OciRegistry {
     client: Client,
@@ -90,66 +88,25 @@ impl OciRegistry {
         Ok(reference)
     }
 
-    async fn download(&self, inc: &str, digest: &str, dest: &Path) -> anyhow::Result<()> {
+    async fn download(&self, inc: &str, digest: &str) -> anyhow::Result<Vec<u8>> {
         let reference = self.at(inc, digest, true).await?;
         let auth = RegistryAuth::Anonymous;
         let (body, _) = self
             .client
             .pull_manifest_raw(&reference, &auth, &[OCI_IMAGE_MEDIA_TYPE])
             .await?;
-        let manifest: OciImageManifest = serde_json::from_slice(&body)?;
-        anyhow::ensure!(
-            manifest.artifact_type.as_deref() == Some(ARTIFACT_TYPE),
-            "not an asset bundle: artifact type {:?}",
-            manifest.artifact_type
-        );
-        for layer in &manifest.layers {
-            let mut bytes = Vec::new();
-            self.client.pull_blob(&reference, layer, &mut bytes).await?;
-            tar::Archive::new(flate2::read::GzDecoder::new(&bytes[..])).unpack(dest)?;
-        }
-        Ok(())
+        let layer = assets::layer_of(&body)?;
+        let mut bytes = Vec::new();
+        let descriptor = oci_client::manifest::OciDescriptor {
+            media_type: assets::LAYER.into(),
+            digest: layer,
+            ..Default::default()
+        };
+        self.client
+            .pull_blob(&reference, &descriptor, &mut bytes)
+            .await?;
+        Ok(bytes)
     }
-}
-
-/// The files under `dir` as a gzipped tar, links kept as links, with
-/// neither times nor owners, in the order of their names: the same files
-/// give the same digest, whatever order the directory lists them in.
-fn pack(dir: &Path) -> std::io::Result<Vec<u8>> {
-    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    let mut tar = tar::Builder::new(gz);
-    tar.mode(tar::HeaderMode::Deterministic);
-    tar.follow_symlinks(false);
-    append_sorted(&mut tar, dir, dir)?;
-    tar.into_inner()?.finish()
-}
-
-fn append_sorted<W: std::io::Write>(
-    tar: &mut tar::Builder<W>,
-    root: &Path,
-    dir: &Path,
-) -> std::io::Result<()> {
-    let mut entries = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
-    entries.sort_by_key(std::fs::DirEntry::file_name);
-    for entry in entries {
-        let path = entry.path();
-        let name = path.strip_prefix(root).expect("under the root");
-        tar.append_path_with_name(&path, name)?;
-        if entry.file_type()?.is_dir() {
-            append_sorted(tar, root, &path)?;
-        }
-    }
-    Ok(())
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    let hex = Sha256::digest(bytes)
-        .iter()
-        .fold(String::new(), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        });
-    format!("sha256:{hex}")
 }
 
 impl OciRegistry {
@@ -189,26 +146,23 @@ impl Registry for OciRegistry {
         tag: &str,
         record: &Recorder<'_>,
     ) -> anyhow::Result<String> {
-        let layer = ImageLayer::new(pack(dir)?, IMAGE_LAYER_GZIP_MEDIA_TYPE.into(), None);
-        let config = Config::new(b"{}".to_vec(), EMPTY_CONFIG.into(), None);
-        let mut manifest = OciImageManifest::build(std::slice::from_ref(&layer), &config, None);
-        manifest.media_type = Some(OCI_IMAGE_MEDIA_TYPE.into());
-        manifest.artifact_type = Some(ARTIFACT_TYPE.into());
-        let bytes = serde_json::to_vec(&manifest)?;
-        let digest = sha256(&bytes);
-        let (layer_digest, config_digest) = (&manifest.layers[0].digest, &manifest.config.digest);
+        let made = assets::artifact(assets::pack(dir)?);
+        let digest = made.digest.clone();
+        let (layer_digest, config_digest) = (&made.layer_digest, &made.config_digest);
         record(&[layer_digest.clone(), config_digest.clone()], &digest)?;
         let pushed = async {
             let reference = self.at(inc, tag, false).await?;
             let client = &self.client;
             client
-                .push_blob(&reference, layer.data, layer_digest)
+                .push_blob(&reference, made.layer, layer_digest)
                 .await?;
             client
-                .push_blob(&reference, config.data, config_digest)
+                .push_blob(&reference, assets::EMPTY.to_vec(), config_digest)
                 .await?;
             let kind = OCI_IMAGE_MEDIA_TYPE.parse().expect("a header value");
-            client.push_manifest_raw(&reference, bytes, kind).await?;
+            client
+                .push_manifest_raw(&reference, made.manifest, kind)
+                .await?;
             anyhow::Ok(())
         };
         pushed.await.map_err(|e| {
@@ -247,8 +201,8 @@ impl Registry for OciRegistry {
         }
     }
 
-    async fn pull(&self, inc: &str, digest: &str, dest: &Path) -> anyhow::Result<()> {
-        self.download(inc, digest, dest).await.map_err(|e| {
+    async fn pull(&self, inc: &str, digest: &str) -> anyhow::Result<Vec<u8>> {
+        self.download(inc, digest).await.map_err(|e| {
             anyhow::anyhow!(
                 "pulling {} from the registry {}: {e:#}",
                 self.reference(inc, digest),

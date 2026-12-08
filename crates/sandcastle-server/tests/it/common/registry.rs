@@ -64,6 +64,10 @@ pub struct FakeRegistry {
     pub repos: Arc<Mutex<BTreeMap<String, Repo>>>,
     /// Every blob uploaded, by digest: a layer's files (the config's none).
     pub contents: Mutex<BTreeMap<String, Files>>,
+    /// Each layer uploaded, by digest: the gzipped tar the adapter packed
+    /// (`sandcastle_core::assets::pack`, links kept as links), which a pull
+    /// answers.
+    pub layers: Mutex<BTreeMap<String, Vec<u8>>>,
     pub down: Mutex<bool>,
     pub push_error: Mutex<Option<PushError>>,
     /// Every push, by tag, and every pull, by digest.
@@ -168,6 +172,7 @@ impl FakeRegistry {
             clock,
             repos: Arc::default(),
             contents: Mutex::default(),
+            layers: Mutex::default(),
             down: Mutex::default(),
             push_error: Mutex::default(),
             pushes: Mutex::default(),
@@ -289,12 +294,16 @@ impl FakeRegistry {
 
     /// The files of the artifact `digest` of `inc`, when it pulls whole.
     pub fn files(&self, inc: &str, digest: &str) -> Option<Files> {
+        let layer = self.layer_of(inc, digest)?;
+        self.contents.lock().unwrap().get(&layer).cloned()
+    }
+
+    /// The digest of the layer of the artifact `digest` of `inc`, while the
+    /// repository holds the artifact and links both its blobs.
+    pub fn layer_of(&self, inc: &str, digest: &str) -> Option<String> {
         let repo = self.repo(inc);
         let [layer, config] = repo.manifests.get(digest)?;
-        if !(repo.blobs.contains(layer) && repo.blobs.contains(config)) {
-            return None;
-        }
-        self.contents.lock().unwrap().get(layer).cloned()
+        (repo.blobs.contains(layer) && repo.blobs.contains(config)).then(|| layer.clone())
     }
 
     /// The digest the tag `tag` of `inc` names.

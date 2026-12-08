@@ -27,7 +27,7 @@ impl Registry for Missing {
     async fn find(&self, _: &str, _: &str) -> Result<Option<String>> {
         missing("Registry (Artifact Registry)")
     }
-    async fn pull(&self, _: &str, _: &str, _: &Path) -> Result<()> {
+    async fn pull(&self, _: &str, _: &str) -> Result<Vec<u8>> {
         missing("Registry (Artifact Registry)")
     }
     async fn delete(&self, _: &str, _: &str) -> Result<()> {
