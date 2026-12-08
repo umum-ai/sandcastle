@@ -31,12 +31,15 @@ fn links_inside_the_directory_unpack() {
         ("css/site.css", "../style.css", true),
         ("same.txt", "./index.html", true),
         ("copy.html", "index.html", false),
+        // the symbolic link again, in the same directory
+        ("css/again.css", "css/site.css", false),
     ];
     let files = [("index.html", "<p>hi</p>"), ("style.css", "p{}")];
     unpack(&layer(&files, &links), dest.path()).unwrap();
     let read = |p: &str| std::fs::read_to_string(dest.path().join(p)).unwrap();
     assert_eq!(read("css/site.css"), "p{}");
     assert_eq!(read("copy.html"), "<p>hi</p>");
+    assert_eq!(read("css/again.css"), "p{}");
 }
 
 #[test]
@@ -49,11 +52,19 @@ fn a_link_leading_outside_writes_nothing() {
         // through another link: `up` is the root, so `up/..` is outside
         ("d/c", "up/..", true),
         ("loop", "loop/x", true),
+        // a hard link to a symbolic link inside its own directory is that
+        // link again, read from the hard link's: `../f` from the root
+        ("leak", "d/up/d/sib", false),
+        ("leak", "d/sib", false),
     ] {
         let root = tempfile::tempdir().unwrap();
         let dest = root.path().join("assets");
         std::fs::create_dir(&dest).unwrap();
-        let links = [("d/up", "..", true), (path, target, symlink)];
+        let links = [
+            ("d/up", "..", true),
+            ("d/sib", "../d/f", true),
+            (path, target, symlink),
+        ];
         let e = unpack(&layer(&[("d/f", "x")], &links), &dest).unwrap_err();
         let said = format!("it holds {path}, a link to {target} outside its directory");
         assert_eq!(e.to_string(), said);

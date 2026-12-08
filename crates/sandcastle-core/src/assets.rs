@@ -150,7 +150,10 @@ pub fn layer_of(manifest: &[u8]) -> anyhow::Result<String> {
 ///
 /// Every link it holds is resolved first, through the links before it, and an archive
 /// with one that leads outside `dest` (an absolute target, or one climbing
-/// out through `..`) writes nothing.
+/// out through `..`) writes nothing. A hard link to a symbolic link is
+/// checked as that symbolic link read from the hard link's directory too, as
+/// Linux's `link` makes it there (GNU tar writes one for a symbolic link
+/// with two names).
 ///
 /// # Errors
 ///
@@ -172,12 +175,13 @@ pub fn unpack(layer: &[u8], dest: &Path) -> anyhow::Result<()> {
     }
     for (path, (symlink, target)) in &links {
         // a symbolic link is relative to its directory, a hard link to the root
-        let from = if *symlink {
-            path[..path.len() - 1].to_vec()
-        } else {
-            Vec::new()
-        };
-        if resolve(&links, from, target, 0).is_none() {
+        let dir = path[..path.len() - 1].to_vec();
+        let from = if *symlink { dir.clone() } else { Vec::new() };
+        // a hard link to a symbolic link is that symbolic link again (Linux's
+        // `link` follows no last link), read from the hard link's directory
+        let again = (!symlink).then(|| linked(&links, target, 0)).flatten();
+        let escapes = |t: &Path| resolve(&links, dir.clone(), t, 0).is_none();
+        if resolve(&links, from, target, 0).is_none() || again.is_some_and(escapes) {
             bail!(
                 "it holds {}, a link to {} outside its directory",
                 path.join("/"),
@@ -201,6 +205,32 @@ fn normal(path: &Path) -> Option<Vec<String>> {
         }
     }
     Some(parts)
+}
+
+/// The target of the symbolic link that a hard link to `target` is again
+/// (through hard links to hard links); `None` when it links no symbolic link.
+fn linked<'a>(
+    links: &'a BTreeMap<Vec<String>, (bool, std::path::PathBuf)>,
+    target: &Path,
+    depth: usize,
+) -> Option<&'a Path> {
+    let mut parts: Vec<_> = target.components().collect();
+    let Some(Component::Normal(last)) = parts.pop() else {
+        return None;
+    };
+    // the directories on its way are followed, its last component is not
+    let mut at = resolve(
+        links,
+        Vec::new(),
+        &parts.iter().collect::<std::path::PathBuf>(),
+        0,
+    )?;
+    at.push(last.to_string_lossy().into_owned());
+    match links.get(&at)? {
+        (true, next) => Some(next),
+        (false, next) if depth < MAX_LINKS => linked(links, next, depth + 1),
+        (false, _) => None,
+    }
 }
 
 /// Where `target`, read from the directory `at`, leads, every symbolic link
