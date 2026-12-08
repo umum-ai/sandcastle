@@ -14,8 +14,8 @@ gets its row in the change that brings it.
 | `docs/system/rules.md` | always: the rules binding every change |
 | `docs/system/overview.md` | always: what Sandcastle is, the repositories, the glossary of its terms |
 | `docs/PRD.md` | a requirement is in question |
-| `docs/agents/decisions.md` | a behaviour, a setting or an interface changes: the owner's decisions, not revisited |
-| `docs/roadmap.md` | planning: the milestones done and ahead, what still holds |
+| `docs/agents/decisions.md` | a behaviour, a setting or an interface changes: the owner's decisions, not revisited; or the owner said something: what of it is a decision, and what becomes of the rest |
+| `docs/roadmap.md` | planning: the owner's directions to the program, the milestones done and ahead, what still holds |
 | `docs/architecture.md` | a change crosses parts, or you need to know where something lives |
 | `docs/trust.md` | a change touches the stack's or a module's code, trust or approvals |
 | `docs/builds.md` | a change touches builds or assets |

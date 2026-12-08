@@ -17,24 +17,29 @@ infrastructure roots. What is built and how: [architecture](architecture.md), an
 Recorded once, in [agents/decisions.md](agents/decisions.md), under stable
 numbers: a line of this roadmap that a decision bounds names its number.
 
-- [1: masking secrets is a nice-to-have, when cheap](agents/decisions.md#L10)
-- [2: a destroyed staging's logs and history may be wiped or kept](agents/decisions.md#L12)
-- [3: links to full output are capability URLs, an optional password](agents/decisions.md#L14)
-- [4: the GCP project `fixmate-r0` for experiments and contract tests](agents/decisions.md#L16)
-- [5: OAuth 2.1 tokens for MCP and REST are mandatory](agents/decisions.md#L18)
-- [6: nothing is shared between stagings](agents/decisions.md#L20)
-- [7: a destroyed staging takes everything of its build](agents/decisions.md#L23)
-- [8: the BuildKit layer cache stays shared](agents/decisions.md#L26)
-- [9: release tags `v*`; choices reported up to 2026-12-05 stand](agents/decisions.md#L29)
-- [10: every note forecasts the milestones remaining](agents/decisions.md#L31)
-- [11: no single-token revocation or scopes; `allow` checked on every call](agents/decisions.md#L33)
-- [12: trust choices of 20 confirmed; the architect decides what is open](agents/decisions.md#L37)
-- [14: a file of at most 500 lines, every clippy warning on; first](agents/decisions.md#L43)
-- [17: a milestone takes up to 13,000 changed lines, filled to that size](agents/decisions.md#L55)
-- [18: the Google Cloud stand approved, on a budget of $10](agents/decisions.md#L60)
-- [20: public images built free on GitHub Actions, pulled from ghcr; free before paid](agents/decisions.md#L72)
-- [21: QA a fast live smoke test, waiting for no timer of the product](agents/decisions.md#L86)
-- [22: criteria are acceptance criteria; end-to-end tests only on the owner's request](agents/decisions.md#L101)
+- [1: masking secrets is a nice-to-have, when cheap](agents/decisions.md#L31)
+- [2: a destroyed staging's logs and history may be wiped or kept](agents/decisions.md#L33)
+- [3: links to full output are capability URLs, an optional password](agents/decisions.md#L35)
+- [4: the GCP project `fixmate-r0` for experiments and contract tests](agents/decisions.md#L37)
+- [5: OAuth 2.1 tokens for MCP and REST are mandatory](agents/decisions.md#L39)
+- [6: nothing is shared between stagings](agents/decisions.md#L41)
+- [7: a destroyed staging takes everything of its build](agents/decisions.md#L44)
+- [8: the BuildKit layer cache stays shared](agents/decisions.md#L47)
+- [9: release tags `v*`](agents/decisions.md#L50)
+- [11: no single-token revocation or scopes; `allow` checked on every call](agents/decisions.md#L51)
+- [14: a file of at most 500 lines, every clippy warning on](agents/decisions.md#L55)
+- [18: the Google Cloud stand approved, on a budget of $10](agents/decisions.md#L64)
+- [20: public images built free on GitHub Actions, pulled from ghcr; free before paid](agents/decisions.md#L76)
+- [21: QA a fast live smoke test, waiting for no timer of the product](agents/decisions.md#L90)
+- [22: criteria are acceptance criteria; end-to-end tests only on the owner's request](agents/decisions.md#L105)
+
+## Owner's directions
+
+What the owner told this program to do: no decision and no rule of the
+product. Each is in force until what ends it, and its line goes then.
+
+- 2026-12-05: every note to the owner gives a forecast of how many milestones remain, rough («в следующих ответах дай прогноз сколько вех осталось до завершения»). Ends with the program.
+- 2026-12-07: a milestone takes up to 13,000 changed lines, a small overrun is acceptable, and the roadmap fills milestones to that size, unrelated steps taken together when one alone falls short («подними лимит еще, до 13к строк (если будет небольшое превышение - не страшно). тебе надо переделать роадмэп под эти реалии»). Ends with the program.
 
 ## Done
 
@@ -90,8 +95,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 ## What still holds
 
 - Only `root`. The full CI is `./scripts/ci.sh` (961 tests and the doctests; budget 300 s); build and review loops tend to run raw Cargo instead, which skips the script's tracked-file scan and budgets: every task says the gate's evidence is the script's own run on the committed state after the last change, its log kept with the commit it ran on.
-- Decision 14: every member under the workspace lints, every tracked file at most 500 lines but `Cargo.lock` and `docs/PRD.md` (the decision's exceptions); the gate skips symlinks and untracked files and counts an unterminated last line. A file near 500 is split by subject before it grows. A moved line counts twice in a milestone's 13,000 (decision 17); a split that leaves a file's own part in place counts only what moves. Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see. The layout of a split test file is the one [architecture](architecture.md) describes (41).
-- Decision 17: a milestone is filled to about 13,000 changed lines, unrelated steps of the roadmap taken together when one alone falls short.
+- Decision 14: every member under the workspace lints, every tracked file at most 500 lines but `Cargo.lock` and `docs/PRD.md` (the decision's exceptions); the gate skips symlinks and untracked files and counts an unterminated last line. A file near 500 is split by subject before it grows. A moved line counts twice in a milestone's 13,000 ([the owner's direction](#owners-directions)); a split that leaves a file's own part in place counts only what moves. Splitting moves code and changes no behaviour: `ci` holds it, and QA has nothing new to see. The layout of a split test file is the one [architecture](architecture.md) describes (41).
 - GitHub's `ci` is no gate, `./scripts/ci.sh` is: a run red where `./scripts/ci.sh` is green is an anomaly, read from the checks of the program's pull request and repaired like any defect. A test writes only in a directory of its own; some tests still read the host's environment (unaudited).
 - The only HTTPS to a real service is the IaC binary download, on the stand only; GitHub's API and metadata documents over TLS are unexercised until a real App (52).
 - QA's headless Chromium often cannot start (host libraries): pages are checked over HTTP, their look unseen.
@@ -106,7 +110,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 - A local build dies with its execution; recovery rebuilds it.
 - Trust: no revocation, records never removed, sharing the Store (app-only area: 46); `diff_url` is GitHub's compare view against the default branch (45); approvals over REST, the CLI and by comment.
 - `validate` checks nothing that needs the network (remote modules' contents, provider locks).
-- The choices of 20 confirmed by decision 12 are those [trust.md](trust.md) describes; the agents' choices of 21–45 (45's: the stack's compare link against its own default branch, a reply POST retried after two minutes, the App's credentials required at startup, the watermark across surfaces; 43's error codes of a basis; 44's `already_current` on approving the current config, linked PRs read in pages of 100, approvers commanding by comment outside `allow`, a claimed command lost in a crash not rerun, among them), reported in their issues and described in the system documents, stand until the owner corrects them.
+- The owner accepted the agents' choices reported up to 2026-12-05 and those of 20, which [trust.md](trust.md) describes: an acceptance, so they stay agents' choices. The agents' choices of 21–45 (45's: the stack's compare link against its own default branch, a reply POST retried after two minutes, the App's credentials required at startup, the watermark across surfaces; 43's error codes of a basis; 44's `already_current` on approving the current config, linked PRs read in pages of 100, approvers commanding by comment outside `allow`, a claimed command lost in a crash not rerun, among them), reported in their issues and described in the system documents, stand until the owner corrects them.
 - `docs/system/overview.md` is in every prompt: keep it short (what Sandcastle is, the glossary); stand fixtures differ by a file, not a copied tree.
 - A milestone that changes what every create goes through makes every test and stand walk that creates a staging meet it: plan that churn.
 - Accepted leaks of removal: Store tombstones, sweep records of hand-moved tags, empty registry repositories, a removal line lost on a crash; a reclamation stops the stand's registry for seconds.
@@ -134,7 +138,7 @@ numbers: a line of this roadmap that a decision bounds names its number.
 
 Forecast on 2026-12-07 (after 48): about four milestones (49 to 52).
 
-49. Google Cloud, part 1 finished: 48's second epic (a destroy dead midway, the token's refusals and the fake's revocation, two installations refused at approval, recovery on `gcp` with no manual action, the remnant's commands, the contract tests on request and their one run on `fixmate-r0`), the approval's compare link from the last approved commit, the walk of 48's criterion 13 repaired, the image reuse and the fake's replacement walked. The architect's picks (decision 12): the contract tests read an `authorized_user` ADC file (`GOOGLE_APPLICATION_CREDENTIALS`, the form `gcloud` keeps per account), never run by the gate. The architect's picks of 49's first epic: the two installations are judged when `approve-config` runs on `gcp` (`serve` asks GitHub as the App), not by the pass and never by `validate`, refused `config_problems` naming them; a token refused 401 or 403 ends its execution as a crash, the start counted; the fake's revocation can be armed for the next token minted with a scope (the App's own tokens have none), revoked as it is issued, so a walk arms it before the create; the remnant's import command stands alone (the staging's recorded bundle, its `gcs` backend and inputs, no execution's directory), its alternative deletes the service; the contract suite runs once, its log kept with the commit it ran on. The second installation's repository has an owner of its own, and the fake mints only for the installation addressed. The stand's stack fixture may hold an apply and a destroy open long enough to cancel them, a fixture differing by a file. The compare link from the approved commit is 49's second epic, walked on the Google Cloud stand from a start of its own and ending with `gcp-down`, whose spend is then the program's.
+49. Google Cloud, part 1 finished: 48's second epic (a destroy dead midway, the token's refusals and the fake's revocation, two installations refused at approval, recovery on `gcp` with no manual action, the remnant's commands, the contract tests on request and their one run on `fixmate-r0`), the approval's compare link from the last approved commit, the walk of 48's criterion 13 repaired, the image reuse and the fake's replacement walked. The architect's picks: the contract tests read an `authorized_user` ADC file (`GOOGLE_APPLICATION_CREDENTIALS`, the form `gcloud` keeps per account), never run by the gate. The architect's picks of 49's first epic: the two installations are judged when `approve-config` runs on `gcp` (`serve` asks GitHub as the App), not by the pass and never by `validate`, refused `config_problems` naming them; a token refused 401 or 403 ends its execution as a crash, the start counted; the fake's revocation can be armed for the next token minted with a scope (the App's own tokens have none), revoked as it is issued, so a walk arms it before the create; the remnant's import command stands alone (the staging's recorded bundle, its `gcs` backend and inputs, no execution's directory), its alternative deletes the service; the contract suite runs once, its log kept with the commit it ran on. The second installation's repository has an owner of its own, and the fake mints only for the installation addressed. The stand's stack fixture may hold an apply and a destroy open long enough to cancel them, a fixture differing by a file. The compare link from the approved commit is 49's second epic, walked on the Google Cloud stand from a start of its own and ending with `gcp-down`, whose spend is then the program's.
 50. Google Cloud, part 2: asset bundles in Artifact Registry and their removal, migration jobs, build secrets and package tokens, `env_secrets` and `read_state`, the two-service example (criterion 13). Open: a remote build ending after its staging's removal leaves nothing behind.
 51. Long-lived infrastructure roots (§14).
 52. Release pipeline, documentation complete (the install guide's App by the manifest flow), the first `v*` release and scenario 6. Open: the owner's go-ahead for the tag; a check against a real GitHub App.
