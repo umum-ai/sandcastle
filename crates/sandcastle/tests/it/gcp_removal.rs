@@ -168,10 +168,11 @@ async fn a_claims_image_is_deleted_by_the_next_remover_after_one_stopped_after_i
     let path = format!("/v1/approvals/{}", waiting.approval.unwrap().id);
     let (status, body) = rest(&serve.router, "POST", &path, &approver, Value::Null).await;
     assert_eq!(status, 200, "{body}");
-    // the execution polls its build, held queued, on the clock
-    stand.clock.until_sleeping(1).await;
+    // the execution polls its build, held queued, and renews its lease on
+    // the clock; then it dies
+    stand.clock.until_sleeping(2).await;
     let execution = stand.google.run.executions().last().unwrap().name.clone();
-    stand.google.run.end(&execution, End::Failed);
+    stand.cancel(&execution).await;
     destroyed(&stand, &serve, NAME).await;
     let build = stand.google.build.builds()[0]["id"]
         .as_str()

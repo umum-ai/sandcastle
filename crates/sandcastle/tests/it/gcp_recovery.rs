@@ -6,11 +6,7 @@
 //! replayed alone, the replay launched with no GitHub token. Three dead
 //! starts end the seq `failed` at `start`, as on the local adapter.
 
-use sandcastle_core::{
-    faults::Faults,
-    ops::{LEASE_LIVENESS, POLL},
-    staging::Status,
-};
+use sandcastle_core::{faults::Faults, ops::POLL, staging::Status};
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
@@ -101,8 +97,6 @@ async fn a_build_left_working_by_a_cancelled_execution_is_found_by_its_tag_and_t
     assert_eq!(build["status"], "WORKING", "{build:#}");
     let cancelled = last_execution(&stand);
     stand.cancel(&cancelled).await;
-    // it renewed its lease when it took it: dead once that renewal is stale
-    stand.clock.advance(LEASE_LIVENESS);
 
     let lines = pass(&stand).await;
     assert!(restarted(&lines, NAME, 1, &cancelled, 2), "{lines:#?}");

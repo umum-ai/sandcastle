@@ -57,11 +57,12 @@ impl Converge {
             }
             let (seq, start, by) = (lease.seq, lease.start, lease.by.clone());
             match &lease.holder {
-                Some(holder) if holder == me => {}
-                Some(holder) => {
+                Some(holder) if holder == me && !self.renews => {}
+                Some(holder) if holder != me => {
                     anyhow::bail!("staging {name}: the execution {holder} holds the lease")
                 }
-                None => {
+                // taken, or recorded by its launcher: renewed from now on
+                _ => {
                     lease.holder = Some(me.into());
                     if self.renews {
                         lease.renewed = Some(self.clock.now().as_secs());
@@ -93,6 +94,24 @@ impl Converge {
             lease.renewed = Some(self.clock.now().as_secs());
             if put(store, name, &journal, generation)? {
                 return Ok(true);
+            }
+        }
+    }
+
+    /// Ends the renewals of the lease of `name` while this execution holds
+    /// it, as it exits without its terminal write.
+    pub(super) fn unrenew(&self, name: &str) -> Result<(), StoreError> {
+        let store = &*self.store;
+        loop {
+            let Some((generation, mut journal)) = read(store, name)? else {
+                return Ok(());
+            };
+            if !holds(&journal, &self.execution) {
+                return Ok(());
+            }
+            journal.lease.as_mut().expect("held").renewed = None;
+            if put(store, name, &journal, generation)? {
+                return Ok(());
             }
         }
     }

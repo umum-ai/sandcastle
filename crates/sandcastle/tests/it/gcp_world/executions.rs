@@ -9,7 +9,7 @@
 use std::sync::Weak;
 
 use sandcastle::gcp::Execution;
-use sandcastle_core::staging::ResultBlock;
+use sandcastle_core::{ops::LEASE_LIVENESS, staging::ResultBlock};
 use sandcastle_gcp::{
     double::run::{End, Ran},
     executor::{REPOS_VAR, TOKEN_VAR},
@@ -114,12 +114,14 @@ impl Stand {
     }
 
     /// Stops the run of `name` and waits until it stopped: nothing of it
-    /// (a renewal of its lease) runs after.
+    /// (a renewal of its lease) runs after; then the clock passes the
+    /// lease's liveness window, as its renewals stopped.
     async fn stop(&self, name: &str) {
         let task = self.tasks.lock().unwrap().remove(name);
         if let Some(task) = task {
             task.abort();
             let _ = task.await;
         }
+        self.clock.advance(LEASE_LIVENESS);
     }
 }

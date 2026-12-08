@@ -211,13 +211,21 @@ impl Converge {
                 }
             }
         };
-        tokio::select! {
+        let result = tokio::select! {
             biased;
             result = self.held(name, launched) => result,
-            () = renewing => Err(anyhow::anyhow!(
+            () = renewing => return Err(anyhow::anyhow!(
                 "staging {name}: another execution holds the lease"
             )),
+        };
+        // it exits: a lease it still holds (a crash) is no longer renewed,
+        // so the next pass counts it dead at once
+        if result.is_err()
+            && let Err(e) = self.unrenew(name)
+        {
+            eprintln!("staging {name}: ending the lease's renewals: {e}");
         }
+        result
     }
 
     /// [`Converge::run`], its lease renewed meanwhile when it renews one.
