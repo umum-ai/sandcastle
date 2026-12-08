@@ -53,9 +53,14 @@ state still holds resources).
 ## Running from a bundle
 
 Destroy, expiry and the replay of a dead apply run from the stored bundle with
-exactly the IaC executable it records and fetch nothing from GitHub (a replay
-of the seq whose apply died applies that seq's pending bundle without building
-again). Every state read for a bundle a destroy visits uses that bundle's
+exactly the IaC executable it records, and fetch none of the project's code
+(a replay of the seq whose apply died applies that seq's pending bundle
+without building again, and reads no repository). The executable is the
+shipped `tofu` or a kept one when its bytes hash to the bundle's checksum;
+else it is downloaded again from its release source, the instance settings'
+`iac_releases` or `terraform_releases` (by default OpenTofu's GitHub Releases
+and HashiCorp's releases), its `SHA256SUMS` file and its archive, and run
+only when it hashes to that checksum ([below](#the-iac-binary)). Every state read for a bundle a destroy visits uses that bundle's
 executable, whatever the approved config names now (on `gcp`, `sandcastle
 import` runs its version built for its host instead,
 [below](#on-google-cloud)). A staging with no bundle
@@ -161,10 +166,12 @@ scratch space (`$TMPDIR/sandcastle/iac`, `…/plugins`), gone when it ends.
 So a replay of a pending bundle, a destroy and an expiry run the image's
 `tofu` when its bytes hash to the bundle's checksum and download nothing
 else of the binary; a bundle of any other binary or version is downloaded
-and verified again by every execution that runs it. Either way `init`
-downloads the stack's providers again, the cache being empty. A replay
-fetches nothing from GitHub (it runs from the bundle) and is launched with
-no token.
+from its release source (`iac_releases`, by default OpenTofu's GitHub
+Releases; `terraform_releases` for Terraform), its `SHA256SUMS` and its
+archive, and verified again by every execution that runs it. Either way
+`init` downloads the stack's providers again, the cache being empty. A
+replay reads no repository of the project (it runs from the bundle) and is
+launched with no GitHub token: a release download needs none.
 
 `sandcastle import` ([gcp](gcp-recovery.md#remnants)) runs on a human's
 host, whose platform is not the converge job's `linux_amd64` that the
@@ -172,8 +179,11 @@ bundle's checksum is of: it resolves the bundle's binary by its name and
 version as a create resolves a configured one, for its host (the `tofu` on
 `PATH` reporting that version, else one kept or downloaded under
 `./sandcastle-import/iac`, which stays between its runs), not by the
-checksum. It reads the bundle and the journal from the Store and fetches
-nothing from GitHub; `init` downloads the providers into
+checksum: with no such `tofu` on `PATH` and none kept, it downloads that
+version's `SHA256SUMS` and archive for its host from the release source of
+its instance settings (by default OpenTofu's GitHub Releases) and verifies
+it. It reads the bundle and the journal from the Store and reads no
+repository of the project; `init` downloads the providers into
 `./sandcastle-import/plugins`.
 
 ### The provider plugin cache
