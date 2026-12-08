@@ -8,7 +8,7 @@ locals {
     store = "${var.prefix}-store-${local.number}"
     # the stagings' IaC states
     state = "${var.prefix}-state-${local.number}"
-    # where `gcloud builds submit --gcs-source-staging-dir=gs://<it>/source` stages sources
+    # the stagings' build contexts, staged for Cloud Build
     source = "${var.prefix}-source-${local.number}"
   }
 }

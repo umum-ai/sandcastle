@@ -2,7 +2,7 @@
 rust = { version = "1.100.0", components = "rustfmt,clippy" }
 opentofu = "1.13.11"
 "github:docker/buildx" = { version = "0.39.1", bin = "buildx" }
-# The Google Cloud stand keeps its instance image on the host and pushes it by digest (gcp-up.sh).
+# The Google Cloud stand copies its instance image from ghcr by digest (gcp-up.sh).
 crane = "0.22.0"
 # demo/gcp.md's walk and inventory read JSON with it; so do the tests that run them.
 jq = "1.8.2"

@@ -62,12 +62,12 @@ output "serve_url" {
 }
 
 output "instance_repository" {
-  description = "Where the sandcastle image is pushed."
+  description = "Where the stand copies the sandcastle image from ghcr, by its digest."
   value       = "${local.registry}/${google_artifact_registry_repository.instance.repository_id}"
 }
 
 output "source_bucket" {
-  description = "The bucket Cloud Build stages the image's source in."
+  description = "The bucket the stagings' build contexts are staged in for Cloud Build."
   value       = local.gcp.source_bucket
 }
 

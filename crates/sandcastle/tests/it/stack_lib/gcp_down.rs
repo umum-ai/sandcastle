@@ -157,11 +157,14 @@ fn a_partial_start_of_one_key_goes_and_another_keys_stays() {
     let shims = Shims::new("ya29.t");
     // the run API not on yet: nothing of it is listed
     shims.answer("apis", "storage.googleapis.com\niam.googleapis.com\n");
-    shims.fail("builds submit *");
+    shims.ghcr_denied();
     for id in [A, B] {
         let (code, _, err) = gcp_up(&shims, id);
         assert_eq!(code, 1, "{err}");
-        assert!(err.contains("the image's build failed"), "{err}");
+        assert!(
+            err.contains("could not read ghcr.io/umum-ai/sandcastle:src-"),
+            "{err}"
+        );
         assert!(
             shims
                 .stand("fixmate-r0", id)

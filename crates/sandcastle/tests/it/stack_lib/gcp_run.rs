@@ -96,13 +96,8 @@ fn gcp_up_prints_the_spend_the_jobs_the_build_and_the_sizes() {
     let build = |printed: &BTreeMap<String, String>| {
         let id = &printed["SANDCASTLE_GCP_IMAGE_BUILD_ID"];
         let took = &printed["SANDCASTLE_GCP_IMAGE_BUILD_DURATION"];
-        let seconds = took
-            .strip_suffix('s')
-            .is_some_and(|n| n.parse::<u32>().is_ok());
-        assert!(
-            !id.is_empty() && (seconds || took == "unknown"),
-            "{id} {took}"
-        );
+        assert!(id == RUN || id == "unknown", "{id}");
+        assert!(seconds(took) || took == "unknown", "{took}");
     };
     build(&printed);
     // the module gets the overrides set, and no other; the fake GitHub its own
@@ -399,71 +394,84 @@ fn one_measure_of_the_spend_decides_for_both_stands() {
     assert_eq!(stack_up.matches("gcp-up.sh").count(), 1, "{stack_up}");
 }
 
-/// The image's build on an up, down, up: the first start builds it and says
-/// how long Cloud Build took; after the teardown the next start pushes it
-/// from the host, says it was reused and names that build, from Cloud
-/// Build's history and, without it, from the record kept beside the image.
+/// The Actions run of the image's build (the `gh` shim's).
+const RUN: &str = "https://github.com/umum-ai/sandcastle/actions/runs/1";
+
+/// A duration in seconds, such as `431s`.
+fn seconds(text: &str) -> bool {
+    text.strip_suffix('s')
+        .is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
+/// The image's build on an up, down, up: the first start has GitHub
+/// Actions build it and says its run and how long it waited; after the
+/// teardown the next start copies it from ghcr and says it was reused.
 #[test]
 fn the_images_build_is_said_and_its_reuse_after_a_teardown() {
     let shims = Shims::new("ya29.t");
     shims.answer("apis", APIS);
-    let built = |expected: &str| {
+    let up = || {
         let (code, out, err) = shims.run(
             A,
             Some("fixmate-r0"),
             "env -u SANDCASTLE_TTL scripts/gcp-up.sh",
         );
         assert_eq!(code, 0, "{err}");
-        let printed = env(&shims, &out);
-        let said = format!("was {expected}; its Cloud Build build build-1 took 431s");
-        assert!(err.contains(&said), "{err}");
-        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD"], expected);
-        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_ID"], "build-1");
-        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_DURATION"], "431s");
+        (env(&shims, &out), err)
     };
-    let down = || {
-        let repository =
-            "projects/fixmate-r0/locations/europe-west1/repositories/sc-e4edd498-instance";
-        shims.answer("repositories", &format!("{repository}\t{A}\n"));
-        shims.live();
-        let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
-        assert_eq!(code, 0, "{err}");
-        assert!(shims.images("sc-e4edd498-instance").is_empty());
-    };
-    built("built");
-    down();
-    built("reused");
-    // Cloud Build's history gone, the record beside the kept image says it
-    down();
-    std::fs::remove_file(shims.dir.path().join("history")).unwrap();
-    built("reused");
-    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
+    let (printed, err) = up();
+    assert!(err.contains(&format!("its build: {RUN}\n")), "{err}");
+    assert!(
+        err.contains(&format!("was built; its build: {RUN}, waited for ")),
+        "{err}"
+    );
+    assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD"], "built");
+    assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_ID"], RUN);
+    assert!(seconds(&printed["SANDCASTLE_GCP_IMAGE_BUILD_DURATION"]));
+    let repository = "projects/fixmate-r0/locations/europe-west1/repositories/sc-e4edd498-instance";
+    shims.answer("repositories", &format!("{repository}\t{A}\n"));
+    shims.live();
+    let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
+    assert_eq!(code, 0, "{err}");
+    assert!(shims.images("sc-e4edd498-instance").is_empty());
+    let (printed, err) = up();
+    assert!(
+        err.contains("was reused; its build: unknown, waited for unknown"),
+        "{err}"
+    );
+    assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD"], "reused");
+    assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_ID"], "unknown");
+    assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_DURATION"], "unknown");
+    assert_eq!(shims.log("git").matches("push ").count(), 1);
+    assert_eq!(shims.log("gh").matches("run list ").count(), 1);
 }
 
-/// The build's provenance needs no history: with every lookup of Cloud
-/// Build's history by tag failing, the first start says the build from its
-/// own submission and keeps it beside the image; after a teardown the next
-/// start says the reuse with that build, and nothing is built twice.
+/// Inputs with uncommitted changes start nothing, nothing is made; a ghcr
+/// that refuses an anonymous read stops the start before any push, naming
+/// the package's settings.
 #[test]
-fn the_images_build_is_said_without_the_history() {
+fn uncommitted_inputs_or_a_private_package_stop_the_start() {
     let shims = Shims::new("ya29.t");
     shims.answer("apis", APIS);
-    shims.fail("builds list *images:*");
-    for expected in ["built", "reused"] {
-        let (code, out, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-up.sh");
-        assert_eq!(code, 0, "{err}");
-        let printed = env(&shims, &out);
-        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD"], expected);
-        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_ID"], "build-1");
-        assert_eq!(printed["SANDCASTLE_GCP_IMAGE_BUILD_DURATION"], "431s");
-        let repository =
-            "projects/fixmate-r0/locations/europe-west1/repositories/sc-e4edd498-instance";
-        shims.answer("repositories", &format!("{repository}\t{A}\n"));
-        shims.live();
-        let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
-        assert_eq!(code, 0, "{err}");
-    }
-    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
+    shims.dirty(" M crates/sandcastle/src/main.rs\n?? crates/new.rs\n");
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.ends_with(
+        "image-tag: the image's inputs have uncommitted changes, commit them first: crates/sandcastle/src/main.rs crates/new.rs"
+    ), "{err}");
+    assert_eq!(shims.log("tofu"), "");
+
+    shims.dirty("");
+    shims.ghcr_denied();
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 1, "{err}");
+    let settings = "https://github.com/orgs/umum-ai/packages/container/sandcastle/settings";
+    assert!(
+        err.contains(&format!("the package must be public ({settings})")),
+        "{err}"
+    );
+    assert!(err.contains("DENIED"), "{err}");
+    assert_eq!(shims.log("git"), "");
 }
 
 /// serve runs no reconciler on gcp: gcp-up runs the reconcile job once

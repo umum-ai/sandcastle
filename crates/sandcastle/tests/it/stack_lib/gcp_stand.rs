@@ -78,7 +78,7 @@ fn gcp_up_brings_the_stand_up_and_prints_it() {
     let (code, again, err) = gcp_up(&shims, A);
     assert_eq!(code, 0, "{err}");
     assert_eq!(again.lines().count(), 45);
-    assert_eq!(shims.log("gcloud").matches("builds submit").count(), 1);
+    assert_eq!(shims.log("git").matches("push ").count(), 1);
     // its first step keeps the image serve runs
     let tofu = shims.log("tofu");
     let applies: Vec<_> = tofu.lines().filter(|l| l.contains(" apply ")).collect();
@@ -185,16 +185,20 @@ fn bootstrapped(shims: &Shims, dir: &std::path::Path) -> String {
     image
 }
 
-/// The image built once, the fake GitHub's account and secrets, the stand's grant.
+/// The image built once on GitHub Actions (HEAD pushed to its stand
+/// branch), the fake GitHub's account and secrets, the stand's grant.
 fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
+    let git = shims.log("git");
+    let pushes: Vec<_> = git.lines().filter(|l| l.starts_with("push ")).collect();
+    assert_eq!(pushes.len(), 1, "{git}");
+    assert!(
+        pushes[0].starts_with("push origin HEAD:refs/heads/stand/src-"),
+        "{git}"
+    );
     let gcloud = shims.log("gcloud");
+    assert!(!gcloud.contains("builds submit"), "{gcloud}");
     let account = "sc-e4edd498-github@fixmate-r0.iam.gserviceaccount.com";
     let mut calls = vec![
-        format!(
-            "builds submit {src} {P} --region=global --config={src}/bootstrap/gcp/cloudbuild.yaml --gcs-source-staging-dir=gs://{}/source --format=json",
-            output("source_bucket"),
-            src = dir.join("src").display()
-        ),
         format!("iam service-accounts create sc-e4edd498-github {P}"),
         format!("--description=sandcastle-stand={A}"),
         format!(
@@ -221,7 +225,13 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
             output("deployer_account")
         ),
     ];
-    for f in ["stand-credential", "github-tokens", "github-app-public-key"] {
+    for f in [
+        "stand-credential",
+        "github-tokens",
+        "github-app-public-key",
+        "control",
+        "control-two-installations",
+    ] {
         calls.push(format!(
             "secrets create sc-e4edd498-{f} {P} --replication-policy=automatic --labels=sandcastle-stand={A}"
         ));
@@ -234,6 +244,8 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
         "stand-credential",
         "github-tokens",
         "github-app-public-key",
+        "control",
+        "control-two-installations",
         "github-app-client-secret",
         "github-webhook-secret",
     ] {
@@ -245,13 +257,23 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
     for call in calls {
         assert!(gcloud.contains(&call), "{call} in {gcloud}");
     }
+    // the control repository's configs, uploaded as those secrets
+    for (secret, config) in [
+        ("control", "gcp_control"),
+        ("control-two-installations", "gcp_control_two_installations"),
+    ] {
+        let expected = shims.lib(A, &format!("{config} {}", output("runtime_account")));
+        let uploaded = read(dir.join("secrets").join(secret));
+        assert_eq!(uploaded.trim(), expected, "{secret}");
+    }
 }
 
 fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
     let account = "sc-e4edd498-github@fixmate-r0.iam.gserviceaccount.com";
     // the fake GitHub: public without allUsers, one instance always on, its
-    // secrets each a volume, mode 0400, its args gcp_github_args's, its
-    // state in its bucket
+    // secrets (its control repository's config among them, which the
+    // image's /stand/control links to) each a volume, mode 0400, its args
+    // gcp_github_args's, its state in its bucket
     let service: serde_yaml::Value = serde_yaml::from_str(&read(dir.join("github.yaml"))).unwrap();
     let meta = &service["metadata"];
     assert_eq!(meta["name"], "sc-e4edd498-github");
@@ -281,9 +303,28 @@ fn the_fake_github(shims: &Shims, dir: &std::path::Path, image: &str) {
     let call = format!("gcp_github_args {} {GITHUB_STATE}", output("public_url"));
     let expected = shims.lib(A, &call);
     assert_eq!(args, expected.lines().collect::<Vec<_>>());
+    // each branch of the image's control repository is a mounted secret,
+    // at the repository and path the stand's settings name
+    let dockerfile = read(format!("{}/bootstrap/gcp/Dockerfile", super::ROOT)).replace("\\\n", " ");
+    let dockerfile = dockerfile.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (secret, branch) in [
+        ("control", "main"),
+        ("control-two-installations", "two-installations"),
+    ] {
+        let link = shims.lib(
+            A,
+            &format!(
+                "echo \"/secrets/{secret}/{secret} /stand/control/$CONTROL_REPO/{branch}/$CONTROL_PATH\""
+            ),
+        );
+        assert!(
+            dockerfile.contains(&format!("ln -s {link} ")),
+            "{dockerfile}"
+        );
+    }
     let volumes = spec["volumes"].as_sequence().unwrap();
     let mounts = container["volumeMounts"].as_sequence().unwrap();
-    assert_eq!((volumes.len(), mounts.len()), (5, 5));
+    assert_eq!((volumes.len(), mounts.len()), (7, 7));
     let flag = args
         .iter()
         .position(|a| *a == "--state-bucket")

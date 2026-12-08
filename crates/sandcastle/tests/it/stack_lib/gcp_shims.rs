@@ -3,9 +3,10 @@
 //! `gcloud` (its `value(...)` listings, tab-separated), `tofu` (`output
 //! -raw`), `curl` (the bodies of the fake GitHub and serve, and the
 //! storage JSON API's soft-deleted buckets, Cloud Monitoring's time
-//! series), `bq` (the billing export), `crane` (an
-//! OCI layout pulled, pushed back by its digest) and the `sandcastle`
-//! binary's `app-key`.
+//! series), `bq` (the billing export), `crane` (ghcr's digests, a copy by
+//! digest into Artifact Registry), `git` (the push of a stand branch, which
+//! GitHub Actions builds into ghcr), `gh` (the run of that build) and the
+//! `sandcastle` binary's `app-key`.
 
 use super::*;
 
@@ -53,34 +54,19 @@ case "$*" in
   'iam service-accounts describe '* | 'secrets describe '* | 'storage buckets describe '*) exit 1 ;;
   'artifacts repositories delete '*) set -- $*; rm -rf "$D/ar/$4"; drop repositories 1 "$4" ;;
   'artifacts docker images describe '*) set -- $*; cat "$D/ar/${5#*/*/}" 2>/dev/null || exit 1 ;;
-  # the image's build by its tag, in the history that outlives a teardown
-  'builds list '*'images:'*)
-    for a; do [[ "$a" != --filter=* ]] || image="${a#*images:\"}"; done
-    awk -F'\t' -v i="${image%\"}" '$1 == i {l = "{\"id\":\"" $2 "\",\"startTime\":\"" $3 "\",\"finishTime\":\"" $4 "\"}"}
-      END {print "[" l "]"}' "$D/history" 2>/dev/null || echo '[]' ;;
   'builds list '*--region=global*) answer builds ;;
   'builds list '*--region=*) answer builds-regional ;;
   # serve runs no reconciler: only a pass of the reconcile job finds the seeded config
   'run jobs execute '*) touch "$D/reconciled-$EPIC_ID" ;;
   'builds list '*) answer builds ;;
-  'builds submit '*)
-    set -- $*
-    # another key's gcp-up.sh, once, while this one's source waits for upload
+  # the control repository's config, as the key wrote it
+  'secrets versions add '*-control' '*)
+    # another key's gcp-up.sh, once, while this one's config waits for its upload
     if [[ -f "$D/meanwhile" ]]; then
       other="$(cat "$D/meanwhile")" && rm "$D/meanwhile"
       EPIC_ID="$other" scripts/gcp-up.sh >/dev/null 2>"$D/meanwhile.err"; echo $? >"$D/meanwhile.code"
     fi
-    cp "$3/.stand/control/demo/control/main/sandcastle.yaml" "$D/submitted-$EPIC_ID"
-    # gcloud refreshes its cached token while a long build runs
-    [[ ! -f "$D/token-after-build" ]] || mv "$D/token-after-build" "$D/token"
-    # a digest of its own: a build of the same inputs again gives another
-    for a; do [[ "$a" != --substitutions=* ]] || image="${a#*_IMAGE=}"; done; image="${image%%,*}"; ref="${image#*/*/}"
-    mkdir -p "$D/ar/${ref%%/*}" && echo "sha256:$(echo "$image $RANDOM$RANDOM" | sha256sum | cut -c1-64)" >"$D/ar/$ref"
-    # its record in Cloud Build's history: 431 s long
-    n=$(($(wc -l <"$D/history" 2>/dev/null || echo 0) + 1))
-    printf '%s\tbuild-%s\t2026-12-07T10:00:00.123Z\t2026-12-07T10:07:11.123Z\n' "$image" "$n" >>"$D/history"
-    # the Build, once it ended (`--format=json`)
-    printf '{"id":"build-%s","status":"SUCCESS","startTime":"2026-12-07T10:00:00.123Z","finishTime":"2026-12-07T10:07:11.123Z"}\n' "$n" ;;
+    for a; do [[ "$a" != --data-file=* ]] || cp "${a#--data-file=}" "$D/submitted-$EPIC_ID"; done ;;
 esac
 exit 0
 "#;
@@ -147,16 +133,43 @@ case "${*: -1}" in
 esac
 "#;
 
-/// `crane pull --format=oci <image@digest> <dir>` writes the layout of that
-/// digest (its credential logged), `crane push <dir> <image:tag>` makes the
-/// tag's image exist again with the layout's digest.
+/// `crane digest <ghcr image:tag>` answers `ghcr/<tag>`, else ghcr's
+/// manifest unknown (refused while `ghcr-denied` exists, as ghcr refuses
+/// an anonymous read of a private package); `crane copy <ghcr image@digest>
+/// <image:tag>` makes the tag's image exist with that digest.
 const CRANE: &str = r#"
 echo "$* auth: $(cat "$DOCKER_CONFIG/config.json")" >>"$D/crane.log"
 case "$1" in
-  pull) mkdir "${*: -1}" && printf '{"manifests":[{"digest":"%s"}]}\n' "${3##*@}" >"${*: -1}/index.json" ;;
-  push) ref="${3#*/*/}"; mkdir -p "$D/ar/${ref%%/*}" && sed 's/.*"digest":"\([^"]*\)".*/\1/' "$2/index.json" >"$D/ar/$ref" ;;
+  digest) [[ ! -f "$D/ghcr-denied" ]] || { echo "Error: GET https://ghcr.io/token: DENIED: requested access to the resource is denied" >&2; exit 1; }
+    cat "$D/ghcr/${2##*:}" 2>/dev/null || { echo "Error: GET https://ghcr.io/v2/: MANIFEST_UNKNOWN: manifest unknown" >&2; exit 1; } ;;
+  copy) ref="${3#*/*/}"; mkdir -p "$D/ar/${ref%%/*}" && echo "${2##*@}" >"$D/ar/$ref" ;;
   *) exit 2 ;;
 esac
+"#;
+
+/// `git`: `status` answers `dirty` (none: a clean tree), `ls-remote` finds
+/// no branch, `push origin HEAD:refs/heads/stand/<tag>` has GitHub Actions
+/// build ghcr's `<tag>` (its digest the tag's own); the rest is the real
+/// git's.
+const GIT: &str = r#"
+case "$1" in
+  status) cat "$D/dirty" 2>/dev/null; exit 0 ;;
+  ls-remote) echo "$*" >>"$D/git.log"; exit 2 ;;
+  push) echo "$*" >>"$D/git.log"; tag="${3##*/}"
+    # gcloud refreshes its cached token while GitHub Actions builds
+    [[ ! -f "$D/token-after-build" ]] || mv "$D/token-after-build" "$D/token"
+    mkdir -p "$D/ghcr" && echo "sha256:$(printf %s "$tag" | sha256sum | cut -c1-64)" >"$D/ghcr/$tag"; exit 0 ;;
+esac
+IFS=: read -ra dirs <<<"$PATH"
+for d in "${dirs[@]}"; do [[ "$d" == "$D/bin" || ! -x "$d/git" ]] || exec "$d/git" "$@"; done
+exit 127
+"#;
+
+/// `gh run list` names the Actions run of the image's build.
+const GH: &str = r#"
+echo "$*" >>"$D/gh.log"
+[[ "$1 $2" == 'run list' ]] || exit 2
+echo https://github.com/umum-ai/sandcastle/actions/runs/1
 "#;
 
 /// `sandcastle app-key --data <dir>`: the private key there, the public
@@ -214,14 +227,14 @@ pub(super) struct Shims {
 }
 
 impl Shims {
-    /// While the next gcp-up.sh submits its build, the gcp-up.sh of `other`
-    /// runs to its end (once).
+    /// While the next gcp-up.sh uploads its control repository's config,
+    /// the gcp-up.sh of `other` runs to its end (once).
     pub(super) fn meanwhile(&self, other: &str) {
         std::fs::write(self.dir.path().join("meanwhile"), other).unwrap();
     }
 
-    /// The control repository's main config `id`'s gcp-up.sh submitted to
-    /// Cloud Build, as it was when the upload began.
+    /// The control repository's main config `id`'s gcp-up.sh uploaded, as
+    /// it was when the upload began.
     pub(super) fn submitted(&self, id: &str) -> String {
         std::fs::read_to_string(self.dir.path().join(format!("submitted-{id}"))).unwrap()
     }
@@ -262,6 +275,8 @@ impl Shims {
             ("tofu", TOFU),
             ("curl", CURL),
             ("crane", CRANE),
+            ("git", GIT),
+            ("gh", GH),
             ("bq", BQ),
             ("sandcastle", SANDCASTLE),
         ] {
@@ -284,6 +299,16 @@ impl Shims {
     /// listings, as the cloud would.
     pub(super) fn live(&self) {
         std::fs::write(self.dir.path().join("live"), "").unwrap();
+    }
+
+    /// ghcr refuses every read, as of a private package.
+    pub(super) fn ghcr_denied(&self) {
+        std::fs::write(self.dir.path().join("ghcr-denied"), "").unwrap();
+    }
+
+    /// `git status` reports `lines` (porcelain) as uncommitted.
+    pub(super) fn dirty(&self, lines: &str) {
+        std::fs::write(self.dir.path().join("dirty"), lines).unwrap();
     }
 
     /// `gcloud` fails each call whose arguments match the glob `pattern`.
@@ -336,7 +361,8 @@ impl Shims {
         out
     }
 
-    /// The calls of `tool` (`gcloud`, `tofu`, `curl`), one per line.
+    /// The calls of `tool` (`gcloud`, `tofu`, `curl`, `crane`, `git`, `gh`),
+    /// one per line.
     pub(super) fn log(&self, tool: &str) -> String {
         std::fs::read_to_string(self.dir.path().join(format!("{tool}.log"))).unwrap_or_default()
     }

@@ -93,18 +93,21 @@ whether Cloud Run supports a well-formed size, and in that combination
 (e.g. `0Mi`, or a memory too large for the CPU), Cloud Run checks when it
 deploys it, and a size it refuses fails that step of `gcp-up.sh`, exit 1.
 
-`gcp-up.sh`, in order: refuses while a resource of its prefix
+`gcp-up.sh`, in order: refuses (exit 1, nothing made) while the image's
+inputs have uncommitted changes (`scripts/image-tag.sh`: the image is built
+from the commit); refuses while a resource of its prefix
 (`sc-` and 8 hex of the key's SHA-256) belongs to another key; makes the
 stand's secrets under its directory
 (`~/.local/state/sandcastle/gcp/<project>/<key>`: the App's key pair, the
 client and webhook secrets, the stand's credential, random tokens of the
 demo accounts); applies the module's first step (the image null) from a
-copy of it there, its state there too; stages the image's sources there
-(`src/`, with the control repository at `src/.stand/control`, so two keys
-starting at once each build their own) and builds the image on Cloud Build for `linux/amd64`
-(skipped when the image of the same inputs is in the repository; pushed by
-its digest from the host when it is kept there, below); deploys the fake
-GitHub on Cloud Run (`<prefix>-github`, its own account and secrets,
+copy of it there, its state there too; copies the image into the instance's
+repository by its digest from ghcr (below; skipped when the repository
+holds the image of the same inputs); deploys the fake
+GitHub on Cloud Run (`<prefix>-github`, its own account and secrets, the
+control repository's config among them (the secret `<prefix>-control`,
+which the image's `/stand/control/demo/control/main/sandcastle.yaml` links
+to, so that two keys starting at once each serve their own),
 and its state in a bucket of its own, `<prefix>-github-state-<number>`
 (`fake-github --state-bucket`), which only its account reads and writes:
 Cloud Run replaces its instance at will, and the replacement reads it back;
@@ -136,14 +139,19 @@ a walk makes it the default branch (`POST
 runs the reconcile job, sees it pending without problems and
 `approve-config` refuse it `config_problems`, and moves `main` back.
 
-The instance's image is kept on the host, an OCI layout under
-`~/.local/state/sandcastle/gcp-images/<tag>` (`crane pull`, its tag the hash
-of the image's inputs), outside every key's directory and project: a start
-whose repository lacks it, after a teardown, pushes it from there with the
-same digest (`crane push`) instead of building it. Up, down, up with the
-same inputs submits one build (the image's mode bits and symlink targets
-are in its tag). An image unused for two weeks goes, but the last one of
-each key (`gcp-images/last/<project>/<key>` names its tag) stays.
+The instance's image is the same for every stand: GitHub Actions builds it
+for `linux/amd64` (`.github/workflows/image.yml`, decision 20) into
+`ghcr.io/umum-ai/sandcastle`, tagged by its commit and by its inputs'
+hash (`scripts/image-tag.sh`: their modes and symlink targets too), and
+`gcp-up.sh` reads it there anonymously (`crane`), so the package must be
+public: a refused read stops the start and names the package's settings.
+A start whose tag ghcr lacks pushes HEAD to `stand/<tag>` of `origin`
+(never forced; a branch of that name holds the same inputs already), whose
+creation runs the workflow, which deletes the branch once the image is
+pushed; it says the run's URL (`gh run list`, when `gh` is there) and waits
+up to 20 minutes for the tag. Up, down, up with the same inputs builds
+once: the teardown removes the instance's repository, ghcr keeps the
+image.
 
 `gcp-down.sh` removes, by kind and without the module's state, what that
 label selects: the instance's Cloud Scheduler jobs (first, so no tick
@@ -156,7 +164,7 @@ directory. What the stagings made goes with them: their services by the
 key's label, their IaC states and locks with the state bucket, their build
 sources with the source bucket, their images with the images repository.
 It works after a partial start, leaves the project's APIs enabled, the
-image kept on the host and anything of another key alone; it exits 1 and
+image on ghcr and anything of another key alone; it exits 1 and
 keeps its directory when something stays. Then it lists each kind again,
 and that inventory decides: anything the key still owns, or a kind it could
 not list again, fails it (exit 1) and keeps its directory. It
@@ -195,15 +203,11 @@ passes', `gcloud run jobs execute "$SANDCASTLE_GCP_RECONCILE_JOB" --project
 by hand) and
 `SANDCASTLE_GCP_SCHEDULER_JOB` (the Cloud Scheduler job that runs it every
 5 minutes); `SANDCASTLE_GCP_IMAGE` (the sandcastle image by digest),
-`_IMAGE_BUILD` (`built` by this start, or `reused`: found in the repository
-or pushed from the host), `_IMAGE_BUILD_ID` and `_IMAGE_BUILD_DURATION`
-(the Cloud Build build that made it, its duration in seconds such as
-`431s`, Cloud Build's own start to finish: from the Build `gcloud builds
-submit --region=global` returns when this start built it, else from the
-global history by the image's tag, which outlives a teardown; either is
-recorded as `build` in the image's layout kept on the host, which says it
-when the history cannot be read or holds nothing of it, as for an image
-another key built; `unknown` when no record of it is left); and the deployed sizes
+`_IMAGE_BUILD` (`built`: this start had GitHub Actions build it, or
+`reused`: the instance's repository or ghcr held it), `_IMAGE_BUILD_ID` and
+`_IMAGE_BUILD_DURATION` (the URL of the Actions run that built it for this
+start and how long the start waited for it in seconds, such as `431s`;
+each `unknown` when reused or no run was found); and the deployed sizes
 `SANDCASTLE_GCP_<SIZE>` of each name above. Its stderr says the spend
 first, then the image's build and the sizes.
 

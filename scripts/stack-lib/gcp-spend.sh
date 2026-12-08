@@ -2,8 +2,7 @@
 # $10 for the program's whole spend on SANDCASTLE_GCP_TEST_PROJECT); sourced
 # by stack-lib/gcp.sh. stack-up.sh checks it once before it starts either
 # stand (gcp_stack_up of stack-lib/gcp.sh), gcp-up.sh run alone before it
-# creates anything (so before any image build),
-# and gcp-down.sh prints it after its teardown.
+# creates anything, and gcp-down.sh prints it after its teardown.
 #
 # The limit is SANDCASTLE_GCP_SPEND_LIMIT, dollars (e.g. 4 or 2.50), 10 when
 # unset: a value may lower decision 18's $10, never raise it (above 10, or
