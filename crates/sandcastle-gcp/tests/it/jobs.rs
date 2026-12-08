@@ -22,6 +22,25 @@ const JOB: &str = "projects/p/locations/europe-west1/jobs/migrate";
 /// short to end there), whenever its end was seen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_executions_output_is_read_until_two_minutes_after_its_completion_time() {
+    let (last, reads) = read_failed(None).await;
+    assert_eq!(last, "line 120");
+    // at 52 s, 57 s, … 117 s, then 120 s
+    assert_eq!(reads, 15);
+}
+
+/// The same, its last wait (117 s to 120 s) woken late at 130 s: the read
+/// of 117 s is kept, and nothing is read past the 2 minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_wake_past_two_minutes_reads_no_more() {
+    let (last, reads) = read_failed(Some(117)).await;
+    assert_eq!(last, "line 117");
+    assert_eq!(reads, 14);
+}
+
+/// Runs a job whose execution fails, the clock moving a second at each
+/// wait, or 13 s at the wait that starts `late` seconds after its end; gives
+/// the output's last line before the `logUri` and the count of reads.
+async fn read_failed(late: Option<u64>) -> (String, usize) {
     let google = Arc::new(Google::default());
     let labels = [("sandcastle", "demo"), ("sandcastle-instance", "sc")];
     google
@@ -54,11 +73,15 @@ async fn a_failed_executions_output_is_read_until_two_minutes_after_its_completi
     }
     google.run.end(&ran.name, End::Exited(1));
     clock.advance(Duration::from_secs(52));
+    let late = late.map(|at| ended + Duration::from_secs(at));
     let ran = loop {
         tokio::select! {
             biased;
             ran = &mut run => break ran.unwrap().unwrap(),
-            () = clock.until_sleeping(1) => clock.advance(Duration::from_secs(1)),
+            () = clock.until_sleeping(1) => {
+                let step = if Some(clock.now()) == late { 13 } else { 1 };
+                clock.advance(Duration::from_secs(step));
+            }
         }
     };
     assert_eq!(ran.exit, Exit::Code(1));
@@ -66,9 +89,6 @@ async fn a_failed_executions_output_is_read_until_two_minutes_after_its_completi
     let [.., last, uri] = lines[..] else {
         panic!("{}", ran.output)
     };
-    assert_eq!(last, "line 120", "{}", ran.output);
     assert!(uri.contains("logs/viewer?execution="), "{uri}");
-    let reads = google.logging.requests().len();
-    // at 52 s, 57 s, … 117 s, then 120 s
-    assert_eq!(reads, 15);
+    (last.to_owned(), google.logging.requests().len())
 }

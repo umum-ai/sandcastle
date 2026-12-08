@@ -85,6 +85,10 @@ impl CloudRunJobs {
                 .sleep(REREAD.min(deadline.saturating_sub(self.clock.now())))
                 .await;
             let now = self.clock.now();
+            if now > deadline {
+                // A wake late past the window reads nothing more.
+                break;
+            }
             let lines = self.entries(job, execution).await?;
             let before = reads.iter().rev().find(|(at, _)| *at + SETTLE <= now);
             let settled = before.is_some_and(|(_, earlier)| *earlier == lines);
