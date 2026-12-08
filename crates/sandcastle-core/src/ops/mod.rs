@@ -13,7 +13,7 @@ use crate::{
     faults::Faults,
     providers::{
         Builder, Documents, Executor, GitHub, HookDeliveries, Images, IssueComments, NoDocuments,
-        Registry, Remover, RepoTokens, StateBackend,
+        NoSecrets, Registry, Remover, RepoTokens, Secrets, StateBackend,
     },
     store::Store,
 };
@@ -132,6 +132,10 @@ pub struct Ops {
     /// config before it is approved ([`Ops::with_installations`]); none:
     /// not asked.
     pub installations: Option<Arc<dyn RepoTokens>>,
+    /// The secrets the instance reaches, whose reach each pass and each
+    /// `approve-config` judge for a pending config's `env_secrets`
+    /// ([`Ops::with_secrets`]); by default none.
+    pub secrets: Arc<dyn Secrets>,
 }
 
 /// The variable of `serve`'s environment that names the approvers: GitHub
@@ -201,7 +205,14 @@ impl Ops {
             hooks: None,
             remover: None,
             installations: None,
+            secrets: Arc::new(NoSecrets),
         }
+    }
+
+    /// The same, judging the reach of a config's `env_secrets` in `secrets`.
+    #[must_use]
+    pub fn with_secrets(self, secrets: Arc<dyn Secrets>) -> Self {
+        Self { secrets, ..self }
     }
 
     /// The same, stopping at the fault-injection points `faults` arms.

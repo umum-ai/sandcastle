@@ -8,10 +8,10 @@ use sandcastle_core::{
     binaries::Binaries,
     config::Settings,
     ops::{Converge, Ops, Providers},
-    providers::GitHub,
+    providers::{GitHub, Secrets},
     staging::ResultBlock,
 };
-use sandcastle_local::adapters::DockerRemnants;
+use sandcastle_local::{adapters::DockerRemnants, env_file::EnvFile};
 use serde_json::Value;
 
 use super::{APPROVER, DockerCli, Harness, IacAs, KEY, WEBHOOK_SECRET, saying};
@@ -39,6 +39,7 @@ impl Harness {
                 clock: self.clock.clone(),
             }),
             jobs: self.jobs.clone(),
+            secrets: env_secrets(self.data.path()),
             remnants: Arc::new(DockerRemnants {
                 launcher: Arc::new(DockerCli {
                     docker: self.docker.clone(),
@@ -148,6 +149,7 @@ impl Harness {
             .with_documents(self.documents.clone())
             .with_comments(self.comments.clone())
             .with_approvers(vec![APPROVER.into()])
+            .with_secrets(env_secrets(self.data.path()))
             .saying(saying(&self.said));
         sandcastle_server::router(Arc::new(ops), key, None, Some(WEBHOOK_SECRET))
     }
@@ -173,6 +175,17 @@ impl Harness {
             .with_documents(self.documents.clone())
             .with_comments(self.comments.clone())
             .with_approvers(vec![APPROVER.into()])
+            .with_secrets(env_secrets(self.data.path()))
             .saying(saying(&self.said))
     }
 }
+
+/// The env file in the data directory `data`: the local adapter's secrets.
+pub fn env_secrets(data: &std::path::Path) -> Arc<dyn Secrets> {
+    Arc::new(EnvFile {
+        path: data.join(ENV_FILE),
+    })
+}
+
+/// The env file's name in the harness's data directory.
+pub const ENV_FILE: &str = "secrets.env";

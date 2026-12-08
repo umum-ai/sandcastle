@@ -112,7 +112,7 @@ async fn the_pending_configs_link_shows_its_bytes_at_its_commit_after_the_branch
     // never moved: the read's deadline does not pass
     let clock = ManualClock::new(std::time::Duration::ZERO);
     let pending = async || {
-        control::read(&store, &github, &clock, &settings)
+        control::read(&store, &github, &clock, &settings, &sandcastle_core::providers::NoSecrets)
             .await
             .unwrap();
         control::configs(&store).unwrap().pending.unwrap()

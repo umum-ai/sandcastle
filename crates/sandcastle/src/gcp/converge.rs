@@ -53,6 +53,7 @@ pub async fn converge(
     let github = HttpGitHub::new(&settings.github.url).with_token(execution.token, execution.repos);
     let work = &world.work;
     let converge = Converge {
+        secrets: Arc::new(world.secrets(&gcp)),
         registry: Arc::new(world.assets(&gcp)),
         builder: Arc::new(world.builder(&gcp)),
         jobs: Arc::new(CloudRunJobs::new(

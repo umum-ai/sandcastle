@@ -39,6 +39,7 @@ use sandcastle_gcp::{
     executor::CloudRun,
     images::{ArtifactImages, PACKAGE},
     process::Process,
+    secrets::SecretManager,
     state::GcsState,
     storage::GcsStore,
 };
@@ -185,6 +186,18 @@ impl World {
         }
     }
 
+    /// The adopter's secrets of `gcp` on Secret Manager that
+    /// `bootstrap/gcp` granted, read with this process's identity.
+    #[must_use]
+    pub fn secrets(&self, gcp: &GcpCloud) -> SecretManager {
+        SecretManager {
+            base: self.apis.secrets.clone(),
+            project: gcp.project.clone(),
+            granted: gcp.env_secrets.clone(),
+            credentials: self.credentials.clone(),
+        }
+    }
+
     /// The lock records on the state bucket of `gcp`.
     fn state(&self, gcp: &GcpCloud) -> GcsState {
         GcsState {
@@ -257,7 +270,9 @@ pub fn start(settings: Settings, world: &World) -> anyhow::Result<Started> {
     );
     let settings = ops.settings.clone();
     Ok(Started {
-        ops: (ops.with_hooks(http.clone()).with_remover(executor)).with_installations(http.clone()),
+        ops: (ops.with_hooks(http.clone()).with_remover(executor))
+            .with_installations(http.clone())
+            .with_secrets(Arc::new(world.secrets(&gcp))),
         settings,
         http,
         secrets,

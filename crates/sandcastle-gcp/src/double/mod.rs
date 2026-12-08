@@ -35,6 +35,7 @@ pub mod artifacts;
 pub mod build;
 pub mod logging;
 pub mod run;
+pub mod secrets;
 pub mod services;
 mod storage;
 
@@ -50,6 +51,8 @@ pub struct Google {
     pub build: build::Builds,
     /// Artifact Registry's images, where the builds push theirs.
     pub artifacts: Arc<artifacts::Artifacts>,
+    /// Secret Manager's secrets.
+    pub secrets: secrets::Secrets,
 }
 
 impl Default for Google {
@@ -62,6 +65,7 @@ impl Default for Google {
             logging: logging::Logging::default(),
             build: build::Builds::new(artifacts.clone()),
             artifacts,
+            secrets: secrets::Secrets::default(),
         }
     }
 }
@@ -151,6 +155,7 @@ impl Google {
             .merge(logging::routes())
             .merge(build::routes())
             .merge(artifacts::routes())
+            .merge(secrets::routes())
             .with_state(self)
     }
 

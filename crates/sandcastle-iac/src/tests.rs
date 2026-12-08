@@ -98,6 +98,7 @@ fn request() -> ApplyRequest {
             refs: BTreeMap::from([("hello".into(), "3f9c".into())]),
         },
         env: BTreeMap::from([("TF_VAR_instance".into(), "epic-a".into())]),
+        secrets: BTreeMap::new(),
         bundle: "b1".repeat(32),
     }
 }

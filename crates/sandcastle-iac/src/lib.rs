@@ -54,10 +54,20 @@ impl Tofu {
         }
     }
 
-    /// A command of the request's binary. The cache is set explicitly, over
-    /// any `TF_PLUGIN_CACHE_DIR` of the host or of the config's `env`.
+    /// A command of the request's binary, its env secrets' values in its
+    /// environment. The cache is set explicitly, over any
+    /// `TF_PLUGIN_CACHE_DIR` of the host or of the config's `env`.
     #[must_use]
     pub fn cmd(&self, request: &ApplyRequest, args: &[&str]) -> Cmd {
+        let mut cmd = self.bare(request, args);
+        let secrets = request.secrets.iter();
+        cmd.env
+            .extend(secrets.map(|(var, s)| (var.clone(), s.value.clone())));
+        cmd
+    }
+
+    /// [`Tofu::cmd`] without the env secrets: what an import command shows.
+    fn bare(&self, request: &ApplyRequest, args: &[&str]) -> Cmd {
         let mut cmd = Cmd::new(&request.binary)
             .args([format!("-chdir={}", request.dir.display())])
             .args(args.iter().copied());
@@ -77,16 +87,26 @@ impl Tofu {
     /// The command that imports the container `id` at `<address>` into the
     /// staging's state as the apply of `request` would run, for a POSIX
     /// shell: `init`, then `import`, each run by `env` with the apply's
-    /// environment, every word quoted.
+    /// environment, every word quoted. An env secret is no value of it:
+    /// its variable is set to what the secret's shell command
+    /// ([`sandcastle_core::providers::Secrets::shell`]) prints when the
+    /// command runs, so a value changed since is the one imported with.
     #[must_use]
     pub fn import_command(&self, request: &ApplyRequest, id: &str) -> String {
         let state = format!("-state={}", self.state_file(&request.inputs.name).display());
-        let init = self.cmd(request, &["init", "-input=false"]);
+        let init = self.bare(request, &["init", "-input=false"]);
         let import = self
-            .cmd(request, &["import", "-input=false", &state])
+            .bare(request, &["import", "-input=false", &state])
             .args(vars(&request.inputs))
             .args([ADDRESS, id]);
-        format!("{} && {}", line(&init), line(&import))
+        let read = request.secrets.iter().map(|(var, s)| match &s.shell {
+            Some(shell) => format!("\"{var}=$({shell})\""),
+            // shortcut: an adapter without a shell command leaves the
+            // variable for the human to set; the local adapter has one
+            None => format!("\"{var}=${{{var}:?the value of the secret {}}}\"", s.secret),
+        });
+        let read: Vec<String> = read.collect();
+        format!("{} && {}", line_with(&init, &read), line_with(&import, &read))
     }
 
     /// `init`, then `verb` (apply or destroy) with the state and the inputs;
@@ -126,15 +146,21 @@ impl Tofu {
 /// (with none, as it is), every word quoted.
 #[must_use]
 pub fn line(cmd: &Cmd) -> String {
+    line_with(cmd, &[])
+}
+
+/// [`line`] with `read`, words of the shell's own (each `"NAME=$(…)"`),
+/// among the operands of `env` after the command's environment.
+fn line_with(cmd: &Cmd, read: &[String]) -> String {
     // Operands of `env`, not shell assignments: a name the process
     // environment takes, such as `TF_VAR_external-port`, is no assignment to
     // a shell.
-    let env = cmd.env.iter().map(|(k, v)| format!("{k}={v}"));
+    let env = cmd.env.iter().map(|(k, v)| quote(&format!("{k}={v}")));
     let program = std::iter::once(cmd.program.display().to_string());
-    let words = env.chain(program).chain(cmd.args.iter().cloned());
-    let prefix = (!cmd.env.is_empty()).then(|| "env".to_owned());
-    let words = prefix.into_iter().chain(words.map(|w| quote(&w)));
-    words.collect::<Vec<_>>().join(" ")
+    let rest = program.chain(cmd.args.iter().cloned()).map(|w| quote(&w));
+    let prefix = (!cmd.env.is_empty() || !read.is_empty()).then(|| "env".to_owned());
+    let words = prefix.into_iter().chain(env).chain(read.iter().cloned());
+    words.chain(rest).collect::<Vec<_>>().join(" ")
 }
 
 /// The §9.1 inputs as `-var` arguments.

@@ -17,6 +17,17 @@ use super::doubles::{INTERVAL, block};
 use super::shared::{BASE, Harness, serve_config};
 
 impl Harness {
+    /// The instance's env file of secrets, which every Ops and execution of
+    /// the harness reads (absent until a test writes it).
+    pub fn env_file(&self) -> std::path::PathBuf {
+        self.data.path().join(super::shared::processes::ENV_FILE)
+    }
+
+    /// Writes the env file's lines `lines` (`NAME=value`), replacing it.
+    pub fn write_env_file(&self, lines: &str) {
+        std::fs::write(self.env_file(), lines).unwrap();
+    }
+
     /// A fresh instance `test`: the config `config` (`{instance}` replaced)
     /// is the head of the control repository and nothing is approved (no
     /// `config/current`, nothing pending yet).

@@ -122,4 +122,9 @@ pub struct GcpCloud {
     pub deployer_account: String,
     pub builder_account: String,
     pub runtime_account: String,
+    /// The adopter's Secret Manager secrets of the project that
+    /// `bootstrap/gcp` granted the deployer (and `serve` their metadata):
+    /// those a config's `env_secrets` may name.
+    #[serde(default)]
+    pub env_secrets: Vec<String>,
 }

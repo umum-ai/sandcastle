@@ -7,7 +7,7 @@ use crate::{
     bundles::{self, Bundle},
     events::What,
     faults::{during, fault},
-    providers::{ApplyRequest, Labelled, StackInputs, StackOutput, StateLock, Took},
+    providers::{ApplyRequest, EnvSecret, Labelled, StackInputs, StackOutput, StateLock, Took},
     staging::{Lock, Outside, Pending},
     store::StoreError,
     sweep::{self, Held, Take},
@@ -73,6 +73,7 @@ impl Run<'_> {
             refs,
         };
         let env = self.config.env.clone();
+        let env_secrets = self.config.env_secrets.clone();
         let (files, path, modules, overrides, empty) = bundles::layout(
             &closures.entry,
             closures.stack,
@@ -87,6 +88,7 @@ impl Run<'_> {
             empty,
             inputs,
             env,
+            env_secrets,
             iac: resolved.iac.clone(),
         }
     }
@@ -128,8 +130,9 @@ impl Run<'_> {
     /// The request that runs `bundle`, its files materialised into this
     /// run's `stack` directory, the stack given `assets`, the directories
     /// [`Run::pull_assets`] made of the digests the bundle names; `binary`
-    /// is the verified executable of the bundle's binary.
-    pub(super) fn request(
+    /// is the verified executable of the bundle's binary; each secret of
+    /// the bundle's `env_secrets` is read again now ([`Run::env_secrets`]).
+    pub(super) async fn request(
         &self,
         bundle: &Bundle,
         binary: &Path,
@@ -141,6 +144,7 @@ impl Run<'_> {
             *image = self.c.builder.reference(image);
         }
         inputs.assets.clone_from(assets);
+        let secrets = self.env_secrets(bundle).await?;
         Ok(ApplyRequest {
             binary: binary.display().to_string(),
             iac: bundle.iac.binary.clone(),
@@ -148,8 +152,25 @@ impl Run<'_> {
             dir: bundle.materialise(&self.work.join("stack"))?,
             inputs,
             env: bundle.env.clone(),
+            secrets,
             bundle: bundle.digest(),
         })
+    }
+
+    /// Each secret of the bundle's `env_secrets` read now, by its variable:
+    /// one that cannot be read fails the run's step, naming the secret and
+    /// its variable, never a value.
+    async fn env_secrets(&self, bundle: &Bundle) -> anyhow::Result<BTreeMap<String, EnvSecret>> {
+        let mut secrets = BTreeMap::new();
+        for (var, secret) in &bundle.env_secrets {
+            let value = (self.c.secrets.read(secret).await).map_err(|e| {
+                anyhow::anyhow!("the env secret {secret} of {var} cannot be read: {e:#}")
+            })?;
+            let shell = self.c.secrets.shell(secret);
+            let secret = secret.clone();
+            secrets.insert(var.clone(), EnvSecret { secret, value, shell });
+        }
+        Ok(secrets)
     }
 
     /// The hold of a replay on each asset its pending `bundle` pins, bound
@@ -207,7 +228,7 @@ impl Run<'_> {
             let bundle = bundles::read(store, &self.inc(), &pending.bundle)?;
             (pending.bundle.clone(), bundle, true)
         };
-        let request = self.request(&bundle, &resolved.path, assets)?;
+        let request = self.request(&bundle, &resolved.path, assets).await?;
         // The request's directory, which the import commands name, stays
         // under this run's work directory until a destroy removes the
         // staging's.

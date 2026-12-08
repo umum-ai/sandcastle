@@ -6,8 +6,8 @@
 //! id, the control repository's commit it came from and its content as
 //! approved), which every call, command and pass reads and nothing else is
 //! in effect; the pending config (its id, commit, link to the file at that
-//! commit, the problems `sandcastle validate` reports on it as a config,
-//! and its content when it has none); and every id once pending, so that
+//! commit, the problems `sandcastle validate` reports on it as a config
+//! with those of its reach, and its content when its bytes have none); and every id once pending, so that
 //! every process, and one restarted, tells a stale id from an unknown one.
 //!
 //! One record, so that each change is one write conditional on the
@@ -26,7 +26,7 @@ use crate::{
     config::{self, Config, Configs, CurrentConfig, PendingConfig, Settings},
     faults::{Faults, fault},
     ops::OpError,
-    providers::GitHub,
+    providers::{GitHub, Secrets},
     store::{Store, StoreError},
     trust,
 };
@@ -69,11 +69,41 @@ struct Record {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Pending {
+    /// Its problems are those of its bytes ([`Pending::offline`]) and, when
+    /// they have none, those of its reach, judged again on every pass.
     #[serde(flatten)]
     view: PendingConfig,
-    /// The file's content, kept only when it has no problems (only then can
-    /// it be approved).
+    /// The problems of the file's bytes ([`problems`]), judged once.
+    #[serde(default)]
+    offline: Vec<String>,
+    /// The file's content, kept only when its bytes have no problems (only
+    /// then can it be approved).
     content: Option<String>,
+}
+
+impl Pending {
+    /// Its problems with those of its reach in `secrets` judged now: a
+    /// secret removed or restored changes them while its bytes stay.
+    async fn judged(&mut self, secrets: &dyn Secrets) {
+        let mut problems = self.offline.clone();
+        if let Some(config) = (self.content.as_deref()).and_then(|c| Config::from_yaml(c).ok()) {
+            problems.extend(reach(secrets, &config).await);
+        }
+        self.view.problems = problems;
+    }
+}
+
+/// The problems of `config`'s reach: each secret of its `env_secrets` the
+/// instance does not reach in `secrets`, named with its variable and why,
+/// judged from what `secrets` tells without a value (PRD §12).
+pub async fn reach(secrets: &dyn Secrets, config: &Config) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (var, secret) in &config.env_secrets {
+        if let Err(e) = secrets.reach(secret).await {
+            problems.push(format!("env_secrets.{var}: {e:#}"));
+        }
+    }
+    problems
 }
 
 /// The record with its generation (0: absent).
@@ -138,8 +168,9 @@ pub fn configs(store: &dyn Store) -> Result<Configs, StoreError> {
     Ok(Configs { current, pending })
 }
 
-/// The content of the pending config `id` while it has no problems: what
-/// [`approve`] would make current; `None` for any other id.
+/// The content of the pending config `id` while its bytes have no
+/// problems: what [`approve`] would make current once its reach is judged
+/// ([`reach`]); `None` for any other id.
 ///
 /// # Errors
 ///
@@ -148,7 +179,7 @@ pub fn approvable(store: &dyn Store, id: &str) -> Result<Option<String>, StoreEr
     let (_, record) = record(store)?;
     let pending = record
         .pending
-        .filter(|p| p.view.id == id && p.view.problems.is_empty());
+        .filter(|p| p.view.id == id && p.offline.is_empty());
     Ok(pending.and_then(|p| p.content))
 }
 
@@ -175,8 +206,8 @@ pub fn problems(bytes: &[u8]) -> Vec<String> {
 /// A pass's read of the control repository.
 ///
 /// The config file at the head of its default branch becomes the pending
-/// config when its bytes differ from the current config's (a pending config with the same id stays as it
-/// is); when they are the current config's, a pending config is withdrawn
+/// config when its bytes differ from the current config's (a pending config with the same id stays, its
+/// reach judged again in `secrets`, as for a new one); when they are the current config's, a pending config is withdrawn
 /// and the current config keeps its approved commit. Every successful read
 /// writes the record, changed or not. What changed, as a line; an error (the
 /// read failed, or took longer than [`READ_DEADLINE`] on `clock`) changes
@@ -191,6 +222,7 @@ pub async fn read(
     github: &dyn GitHub,
     clock: &dyn Clock,
     settings: &Settings,
+    secrets: &dyn Secrets,
 ) -> anyhow::Result<Option<String>> {
     let control = &settings.control;
     loop {
@@ -215,18 +247,25 @@ pub async fn read(
                     withdrawn.view.id, control.repo, head.commit
                 )
             })
-        } else if record.pending.as_ref().is_some_and(|p| p.view.id == id) {
-            None
+        } else if let Some(pending) = record.pending.as_mut().filter(|p| p.view.id == id) {
+            let before = pending.view.problems.clone();
+            pending.judged(secrets).await;
+            let n = pending.view.problems.len();
+            (pending.view.problems != before).then(|| {
+                format!(
+                    "the pending config {id} has now {n} problem{}",
+                    if n == 1 { "" } else { "s" }
+                )
+            })
         } else {
-            let problems = problems(&head.bytes);
-            let content = if problems.is_empty() {
+            let offline = problems(&head.bytes);
+            let content = if offline.is_empty() {
                 String::from_utf8(head.bytes.clone()).ok()
             } else {
                 None
             };
-            let n = problems.len();
             record.once.insert(id.clone());
-            record.pending = Some(Pending {
+            let mut pending = Pending {
                 view: PendingConfig {
                     id: id.clone(),
                     commit: head.commit.clone(),
@@ -236,10 +275,14 @@ pub async fn read(
                         &head.commit,
                         &control.path,
                     ),
-                    problems,
+                    problems: Vec::new(),
                 },
+                offline,
                 content,
-            });
+            };
+            pending.judged(secrets).await;
+            let n = pending.view.problems.len();
+            record.pending = Some(pending);
             Some(format!(
                 "the config {id} of {} at {} is pending, with {n} problem{}",
                 control.repo,
@@ -265,8 +308,8 @@ fn refused(code: &str, message: String) -> OpError {
 
 /// Approves the pending config `id` (the caller checked the approver).
 ///
-/// It is promoted only when it is the pending config and has no problems;
-/// else refused with `config_problems` (each named), `stale_config` (once
+/// It is promoted only when it is the pending config and its bytes have no
+/// problems (the caller judged its reach, [`reach`]); else refused with `config_problems` (each named), `stale_config` (once
 /// pending, no longer), `already_current` (the current config's id) or
 /// `unknown_config`, changing nothing.
 ///
@@ -301,13 +344,13 @@ pub async fn approve(store: &dyn Store, faults: &Faults, id: &str) -> Result<Cur
             }
         };
         let content = match pending.content {
-            Some(content) if pending.view.problems.is_empty() => content,
+            Some(content) if pending.offline.is_empty() => content,
             _ => {
                 return Err(refused(
                     "config_problems",
                     format!(
                         "the config {id} has problems, and is not approved: {}",
-                        pending.view.problems.join("; ")
+                        pending.offline.join("; ")
                     ),
                 ));
             }

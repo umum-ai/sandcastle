@@ -321,6 +321,7 @@ async fn converge(settings: &Path, name: &str, seq: u64, launch: String) -> anyh
     };
     let instance = local.instance();
     let converge = Converge {
+        secrets: local.env_secrets(),
         registry: Arc::new(local.oci_registry()),
         builder: Arc::new(Buildx {
             launcher: local.launcher.clone(),

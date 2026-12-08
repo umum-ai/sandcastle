@@ -18,9 +18,11 @@ pub use github::{
     PullHead, Refused, RepoTokens,
 };
 pub use jobs::{Exit, JobRun, Jobs};
+pub use secrets::{EnvSecret, NoSecrets, Secrets};
 
 mod github;
 mod jobs;
+mod secrets;
 
 pub type Result<T> = anyhow::Result<T>;
 
@@ -358,6 +360,10 @@ pub struct ApplyRequest {
     pub inputs: StackInputs,
     /// The config's `env` (PRD §12) at apply; the bundle's at destroy.
     pub env: BTreeMap<String, String>,
+    /// The bundle's `env_secrets`, by variable, each read again for this
+    /// run: their values go to the `IaC` process's environment alone, never
+    /// into an import command or anything Sandcastle writes.
+    pub secrets: BTreeMap<String, EnvSecret>,
     /// The digest of the bundle it runs, which an import command names.
     pub bundle: String,
 }

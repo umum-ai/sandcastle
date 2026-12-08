@@ -88,6 +88,7 @@ fn world() -> World {
             refs: BTreeMap::from([("hello".into(), "3f9c".into())]),
         },
         env: BTreeMap::new(),
+        secrets: BTreeMap::new(),
         bundle: "b1".repeat(32),
     };
     World {

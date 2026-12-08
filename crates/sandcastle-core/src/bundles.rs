@@ -55,6 +55,11 @@ pub struct Bundle {
     pub inputs: StackInputs,
     /// The environment the `IaC` run was given.
     pub env: BTreeMap<String, String>,
+    /// The config's `env_secrets` the apply ran with: each variable's
+    /// secret by name, never a value; every run of the bundle (destroy,
+    /// expiry, replay, `sandcastle import`) reads each secret again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env_secrets: BTreeMap<String, String>,
     pub iac: IacBinary,
 }
 

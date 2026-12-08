@@ -16,12 +16,13 @@ use sandcastle_core::{
     config::Settings,
     ops::{Ops, Providers},
     process::Launcher,
-    providers::GitHub,
+    providers::{GitHub, NoSecrets, Secrets},
     store::Store,
 };
 use sandcastle_github::{Bot, HttpGitHub};
 use sandcastle_local::{
     adapters::{Buildx, DockerImages, LocalExecutor, LocalState},
+    env_file::EnvFile,
     gate::RegistryGate,
     process::{SystemLauncher, identity},
     registry::OciRegistry,
@@ -130,6 +131,7 @@ impl Local {
             instance: self.instance(),
         };
         let hooks = self.http.clone();
+        let secrets = self.env_secrets();
         let ops = Ops::new(
             Providers {
                 settings: self.settings,
@@ -146,7 +148,18 @@ impl Local {
             },
             identity(std::process::id())?,
         );
-        Ok(ops.with_hooks(hooks))
+        Ok(ops.with_hooks(hooks).with_secrets(secrets))
+    }
+
+    /// The instance's env secrets: its env file (`cloud.local.env_file`),
+    /// else none.
+    #[must_use]
+    pub fn env_secrets(&self) -> Arc<dyn Secrets> {
+        let local = self.settings.cloud.local.as_ref();
+        match local.and_then(|l| l.env_file.as_ref()) {
+            Some(path) => Arc::new(EnvFile { path: path.into() }),
+            None => Arc::new(NoSecrets),
+        }
     }
 
     /// The local `Registry`, with the gate of `cloud.local.registry_container`

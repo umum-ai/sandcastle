@@ -2,8 +2,8 @@
 //! endpoints through `reqwest` (PRD §13). Built so far: the credentials, the
 //! Store on Cloud Storage, the executions on Cloud Run, the builds on Cloud
 //! Build, the images and the asset bundles on Artifact Registry, the state
-//! locks, the remnants, and the migration jobs on Cloud Run with their
-//! output on Cloud Logging.
+//! locks, the remnants, the migration jobs on Cloud Run with their
+//! output on Cloud Logging, and the env secrets on Secret Manager.
 
 pub mod assets;
 pub mod build;
@@ -15,6 +15,7 @@ pub mod images;
 pub mod jobs;
 pub mod process;
 pub mod remnants;
+pub mod secrets;
 pub mod state;
 pub mod storage;
 
@@ -31,6 +32,8 @@ pub struct Endpoints {
     pub artifacts: String,
     /// Cloud Logging's API v2.
     pub logging: String,
+    /// Secret Manager's API v1.
+    pub secrets: String,
     /// The OCI distribution API of a repository's host, `<host>` standing
     /// for the host (`<region>-docker.pkg.dev`).
     pub docker: String,
@@ -46,6 +49,7 @@ impl Endpoints {
             build: "https://cloudbuild.googleapis.com".into(),
             artifacts: "https://artifactregistry.googleapis.com".into(),
             logging: "https://logging.googleapis.com".into(),
+            secrets: "https://secretmanager.googleapis.com".into(),
             docker: "https://<host>".into(),
         }
     }
@@ -60,6 +64,7 @@ impl Endpoints {
             build: base.into(),
             artifacts: base.into(),
             logging: base.into(),
+            secrets: base.into(),
             docker: format!("{base}/<host>"),
         }
     }

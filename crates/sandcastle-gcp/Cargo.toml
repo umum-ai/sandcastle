@@ -11,7 +11,7 @@ sandcastle-core.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum = { workspace = true, optional = true }
-base64 = { workspace = true, optional = true }
+base64.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
 reqwest.workspace = true
@@ -25,7 +25,7 @@ url.workspace = true
 [features]
 # The in-process doubles of the Google APIs (PRD §13), for the tests of this
 # crate and of the wiring; never in the binary.
-double = ["dep:axum", "dep:base64", "dep:sha2"]
+double = ["dep:axum", "dep:sha2"]
 
 [dev-dependencies]
 sandcastle-gcp = { path = ".", features = ["double"] }

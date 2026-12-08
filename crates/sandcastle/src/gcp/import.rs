@@ -14,16 +14,18 @@
 //! bucket, prefix the staging's name) into the root module and runs `init`,
 //! then `import` of the service at the address the human gave, with the
 //! bundle's inputs (its images by reference, its assets as those
-//! directories) and environment. No execution's directory is read.
+//! directories) and environment, each secret of its `env_secrets` read
+//! again from Secret Manager with the caller's own credential (it needs
+//! `secretAccessor` on them). No execution's directory is read.
 
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 use anyhow::Context;
 use sandcastle_core::{
     assets::pull_into,
     bundles,
     config::{Iac, Settings},
-    providers::{ApplyRequest, Builder},
+    providers::{ApplyRequest, Builder, EnvSecret, Secrets},
     staging::{Journal, journal_key},
 };
 
@@ -90,6 +92,17 @@ pub async fn import(
     for image in inputs.images.values_mut() {
         *image = builder.reference(image);
     }
+    // each read again now, with the caller's own credential: a value
+    // changed since the apply is the one imported with
+    let secrets = world.secrets(&gcp);
+    let mut env_secrets = BTreeMap::new();
+    for (var, secret) in &bundle.env_secrets {
+        let value = (secrets.read(secret).await)
+            .with_context(|| format!("the env secret {secret} of {var} cannot be read"))?;
+        let secret = secret.clone();
+        let read = EnvSecret { secret, value, shell: None };
+        env_secrets.insert(var.clone(), read);
+    }
     let request = ApplyRequest {
         binary: resolved.path.display().to_string(),
         iac: bundle.iac.binary.clone(),
@@ -99,6 +112,7 @@ pub async fn import(
             .with_context(|| format!("writing the bundle into {}", dir.display()))?,
         inputs,
         env: bundle.env.clone(),
+        secrets: env_secrets,
         bundle: digest.into(),
     };
     runner.import(&request, address, id).await

@@ -92,7 +92,8 @@ impl Ops {
     /// Approves the pending config `id` as `actor`, making it the current
     /// config (REST and the CLI, never MCP): refused with `not_approver`
     /// unless `actor` is an approver; else with `config_problems` (each
-    /// problem named) for the pending config when it has problems,
+    /// problem named) for the pending config when its bytes have problems
+    /// or a secret of its `env_secrets` is out of reach, judged now,
     /// `stale_config` for an id once pending and no longer, `already_current`
     /// for the current config's id, and
     /// `unknown_config` for any other id ([`control::approve`]); with the
@@ -114,11 +115,23 @@ impl Ops {
                 format!("{actor} is not an approver of this instance"),
             ));
         }
-        if let Some(app) = &self.installations
-            && let Some(content) = control::approvable(&*self.store, id)?
-        {
+        if let Some(content) = control::approvable(&*self.store, id)? {
             let config = Config::from_yaml(&content).map_err(|e| err("internal", e.to_string()))?;
-            self.one_installation(&**app, id, &config.repos).await?;
+            // judged now, whatever the last pass found: a secret removed or
+            // restored since changes them while the config's bytes stay
+            let reach = control::reach(&*self.secrets, &config).await;
+            if !reach.is_empty() {
+                return Err(err(
+                    "config_problems",
+                    format!(
+                        "the config {id} has problems, and is not approved: {}",
+                        reach.join("; ")
+                    ),
+                ));
+            }
+            if let Some(app) = &self.installations {
+                self.one_installation(&**app, id, &config.repos).await?;
+            }
         }
         let current = control::approve(&*self.store, &self.faults, id).await?;
         self.approved.notify_waiters();

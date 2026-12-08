@@ -13,8 +13,8 @@
 //! `allow_http_client_ids`, `control` (the control repository and the
 //! config file's path in it), `iac_releases` and `terraform_releases`
 //! (where `OpenTofu`'s and Terraform's binaries are downloaded from). The approvers stay in `SANDCASTLE_APPROVERS`.
-//! The config holds `allow`, `limits`, `repos`, `env`, `iac`, `stack` and
-//! `services`.
+//! The config holds `allow`, `limits`, `repos`, `env`, `env_secrets`,
+//! `iac`, `stack` and `services`.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -22,9 +22,11 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer};
 
 pub use head::{Configs, CurrentConfig, Head, PendingConfig, config_id, file_link, head};
+pub use secrets::{PROVIDER_CREDENTIALS, reaches_iac, secret_name};
 pub use settings::{Control, GcpCloud, Settings};
 
 mod head;
+mod secrets;
 mod settings;
 
 /// The adopter's config (PRD §12): one file in the control repository.
@@ -40,6 +42,11 @@ pub struct Config {
     /// Passed to the `IaC` run as its environment (`TF_VAR_…`).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Variables of the `IaC` run's environment, each mapped to the name of
+    /// a secret the instance reaches (PRD §12): read for each run, never
+    /// kept.
+    #[serde(default)]
+    pub env_secrets: BTreeMap<String, String>,
     pub stack: Stack,
     pub services: BTreeMap<String, Service>,
     #[serde(default)]
@@ -158,6 +165,11 @@ pub struct LocalCloud {
     /// `stack-down` removes all three with the instance's labelled objects.
     #[serde(default)]
     pub registry_container: Option<String>,
+    /// The instance's env file of secrets (`NAME=value` lines, the
+    /// instance's own, like its secret area): the secrets a config's
+    /// `env_secrets` may name. Unset: the instance reaches none.
+    #[serde(default)]
+    pub env_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -385,6 +397,7 @@ impl Config {
                 ));
             }
         }
+        problems.extend(secrets::problems(&config));
         // repos is everything Sandcastle may fetch (PRD §12): the stack's
         // and the services' own repositories too
         let stack = std::iter::once((config.stack.repo.as_str(), "the stack's".to_owned()));

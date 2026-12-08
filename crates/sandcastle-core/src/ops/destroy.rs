@@ -57,7 +57,7 @@ impl Run<'_> {
                 break;
             }
             let assets = self.pull_assets(&bundle.inputs.assets).await?;
-            let request = self.request(&bundle, &resolved.path, &assets)?;
+            let request = self.request(&bundle, &resolved.path, &assets).await?;
             self.event(What::DestroyBundle {
                 bundle: digest.clone(),
             })?;
