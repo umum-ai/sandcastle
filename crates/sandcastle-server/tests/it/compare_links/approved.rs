@@ -177,3 +177,56 @@ async fn a_staging_still_waiting_is_shown_against_an_approval_meanwhile() {
     assert_eq!(links(&replied(&h, "5002")), want);
     assert_eq!(h.get("on-c").await.unwrap()["status"], "awaiting_approval");
 }
+
+/// Two approvals show a third waiting staging again from the same journal,
+/// the older rendering written first: the newer one, meeting that write,
+/// reads the records again, and the staging ends on the latest bases.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rendering_that_loses_its_write_reads_the_latest_records_again() {
+    let h = Harness::new();
+    let a = infra(&h, "infra-a", "stack", "run one", "web one");
+    let first = waiting(&h, "on-a").await;
+    approve(&h, "on-a", &first).await;
+    infra(&h, "infra-b", "stack two", "run one", "web one");
+    let on_b = waiting(&h, "on-b").await;
+    let c = infra(&h, "infra-c", "stack two", "run two", "web one");
+    waiting(&h, "on-c").await;
+    let d = infra(&h, "infra-d", "stack two", "run two", "web two");
+    // on-a, updated: the staging limit is 3
+    let on_d = waiting(&h, "on-a").await;
+    assert_eq!(
+        links(&on_d),
+        [
+            link("modules/web", &a, &d),
+            link("stack", &a, &d),
+            link("stack/modules/run", &a, &d)
+        ]
+    );
+
+    let post = |approval: &Value| {
+        let id = approval["id"].as_str().unwrap();
+        let token = common::token_for(common::KEY, APPROVER, common::BASE, 4_000_000_000);
+        let request = axum::http::Request::post(format!("/v1/approvals/{id}"))
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        tokio::spawn(common::send(h.router.clone(), request))
+    };
+    // B's approval renders on-c against its records, and waits to write it
+    let older = h.store.hold(|key, _| key == "journal/on-c");
+    let first = post(&on_b);
+    h.store.entered.notified().await;
+    // D's renders it against B's and D's records, from the same journal
+    let newer = h.store.hold(|key, _| key == "journal/on-c");
+    let second = post(&on_d);
+    h.store.entered.notified().await;
+    older.send(()).unwrap();
+    assert_eq!(first.await.unwrap().0, 200);
+    newer.send(()).unwrap();
+    assert_eq!(second.await.unwrap().0, 200);
+
+    let want = [link("modules/web", &d, &c)];
+    let mcp = h.get("on-c").await.unwrap()["approval"].clone();
+    assert_eq!(links(&mcp), want, "{mcp}");
+    assert_eq!(rest(&h, "on-c").await, mcp);
+}

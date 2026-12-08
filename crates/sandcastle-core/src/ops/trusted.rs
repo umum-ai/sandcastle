@@ -182,7 +182,8 @@ impl Run<'_> {
 /// approvals of its directories ([`trust::shown`]), written when it shows
 /// something else: an approval of other content meanwhile narrows its list
 /// and moves its bases, on every surface that reads the journal. A write
-/// that meets another is left to it (that writer read the records later).
+/// that meets another reads the journal and the records again: the other
+/// writer may have read older records than these.
 ///
 /// # Errors
 ///
@@ -192,28 +193,31 @@ pub(super) fn show_again(
     github: &crate::config::GitHub,
     name: &str,
 ) -> Result<(), crate::store::StoreError> {
-    let Some((generation, mut journal)) = super::read(store, name)? else {
-        return Ok(());
-    };
-    let Some(approval) = journal
-        .result
-        .approval
-        .as_mut()
-        .filter(|_| journal.result.status == crate::staging::Status::AwaitingApproval)
-    else {
-        return Ok(());
-    };
-    let shown = journal
-        .untrusted
-        .iter()
-        .map(|u| trust::shown(store, github, u))
-        .collect::<Result<Vec<_>, _>>()?;
-    if approval.components == shown {
-        return Ok(());
+    loop {
+        let Some((generation, mut journal)) = super::read(store, name)? else {
+            return Ok(());
+        };
+        let Some(approval) = journal
+            .result
+            .approval
+            .as_mut()
+            .filter(|_| journal.result.status == crate::staging::Status::AwaitingApproval)
+        else {
+            return Ok(());
+        };
+        let shown = journal
+            .untrusted
+            .iter()
+            .map(|u| trust::shown(store, github, u))
+            .collect::<Result<Vec<_>, _>>()?;
+        if approval.components == shown {
+            return Ok(());
+        }
+        approval.components = shown;
+        if super::journal::put(store, name, &journal, generation)? {
+            return Ok(());
+        }
     }
-    approval.components = shown;
-    super::journal::put(store, name, &journal, generation)?;
-    Ok(())
 }
 
 /// [`go_on`] for the execution that wrote the wait of `name`'s `seq` on
