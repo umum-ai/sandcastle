@@ -122,8 +122,10 @@ every staging using that content.
 `attention.cause` is `lock` (`lock: {id, holder}`: a lock on the staging's IaC
 state that no dead execution of this staging left) or `outside_state`
 (`resources: [{name, id, import}]`, on Google Cloud also `delete`, `message`:
-containers labelled with the staging that its IaC state does not hold; nothing
-was applied). Only an approver clears it: `unlock <name> <lock-id>` (REST, CLI
+containers labelled with the staging that its IaC state does not hold and that
+no dead start of the seq created; nothing was applied: what a dead start of the
+seq created outside its state is removed by the next start, which goes on by
+itself). Only an approver clears it: `unlock <name> <lock-id>` (REST, CLI
 or comment, never MCP; for a lock only), or a new update or destroy from an
 approver. The same command from you is refused `approver_required`, naming the
 cause. Report the cause, the lock id and holder, or the containers and their

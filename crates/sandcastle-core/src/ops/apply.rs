@@ -142,9 +142,10 @@ impl Run<'_> {
     /// fails: the bundle of what was `built` (written to the Store first), or
     /// with none the pending bundle a dead execution of this seq left, which
     /// needs nothing from GitHub. Before it applies, the containers labelled
-    /// with the staging are checked against its state (PRD §10): with any
-    /// outside it, nothing is applied and they are returned, each with the
-    /// command that imports it as this apply would run.
+    /// with the staging are checked against its state (PRD §10): a replay
+    /// first removes those its dead start created ([`Run::recover`]); with
+    /// any other outside it, nothing is applied and they are returned, each
+    /// with the command that imports it as this apply would run.
     pub(super) async fn apply(
         &self,
         built: Option<(Built, Closures)>,

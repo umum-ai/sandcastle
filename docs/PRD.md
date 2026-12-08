@@ -565,7 +565,17 @@ that no shell assigns is passed too, then the bundle's kept IaC executable runs
 `init` and then `import` with the apply's directory (which stays while the
 seq is the staging's latest), `-state` and `-var` inputs, the placeholder
 `<address>` and the container id as the import id, every word quoted.
-Sandcastle does not infer the address. No check runs before a destroy: the
+Sandcastle does not infer the address. A replay of the current seq's
+pending bundle first takes back what its dead start created: a container
+outside the state that the instance created since the seq's first start
+(its creation time not before it; on `gcp` also its `creator` the
+settings' `deployer_account`; docker records no creator) is removed at the
+id found, a removal that touches nothing once that id is gone or another
+took its name, and the bundle is then applied, with no manual action. Any
+other container outside the state (there before that start, or made by
+another identity) still ends the seq `needs_attention`, left untouched; so
+does everything outside it when a removal found its container replaced. No
+check runs before a destroy: the
 check after a destroy reports what remains. On `gcp` the same check holds
 the Cloud Run services labelled with the staging and the instance by their
 `uid`; a service outside the state gets an `import` that stands alone (it

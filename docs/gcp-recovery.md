@@ -48,8 +48,32 @@ deleting it on the Cloud Run double.
 The remnants are the Cloud Run services labelled `sandcastle=<name>` and
 `sandcastle-instance=<instance>` (all of the region's, read page by page:
 the API filters nothing); a state holds a service by its `uid`, and one it
-does not hold is outside it, ending the seq `needs_attention`
-(`outside_state`, nothing applied). Each such resource gives two commands
+does not hold is outside it.
+
+A replay of the current seq's pending bundle takes back what its dead start
+created: a service outside the state whose `creator` is the settings'
+`deployer_account` (the identity every apply runs as) and whose `createTime`
+is not before the seq's first start (the lease's `first`, on the pass's
+clock, to the second) is the dead start's. It is deleted, not imported (an
+import would need the address the bundle's plan creates it under, which
+Sandcastle does not infer): a `GET` must still answer the `uid` found, and
+the `DELETE` carries the `etag` that `GET` answered, which Cloud Run
+refuses (`409`) once the service changed or another took its name; its
+`Operation` is awaited, then the bundle is applied and creates the service
+anew. This is 49's failure: a late container that created the service and
+was stopped before the state recorded it recovers alone, one service left.
+A service no start of the seq created (there before its first start, or
+made by another identity) ends the seq `needs_attention` (`outside_state`,
+nothing applied) and is left untouched, also when the dead start's own was
+removed in the same pass; a removal refused because the service was
+replaced meanwhile lists everything outside the state then, the
+replacement included, and removes nothing more. The acceptance test
+`gcp_recovery_remnant` holds each; `recovery::remnant` the same on the
+local adapter, where a container is removed by its full id (`docker rm
+--force <id>`) and docker's creation time stands for `createTime` (docker
+records no creator).
+
+Each service left outside gives two commands
 that stand alone, needing no execution's directory (`GcsTofu::outside`):
 
 ```

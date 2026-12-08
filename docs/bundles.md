@@ -55,7 +55,11 @@ state still holds resources).
 Destroy, expiry and the replay of a dead apply run from the stored bundle with
 exactly the IaC executable it records, and fetch none of the project's code
 (a replay of the seq whose apply died applies that seq's pending bundle
-without building again, and reads no repository). The executable is the
+without building again, and reads no repository). Before it applies, the
+replay removes what that dead apply created outside the state (a labelled
+container or service the instance created since the seq's first start),
+each at the id found; anything else outside the state stops it
+`needs_attention` (PRD §10, [gcp recovery](gcp-recovery.md#remnants)). The executable is the
 shipped `tofu` or a kept one when its bytes hash to the bundle's checksum;
 else it is downloaded again from its release source, the instance settings'
 `iac_releases` or `terraform_releases` (by default OpenTofu's GitHub Releases
