@@ -20,9 +20,14 @@ session needs.
 - No test's result depends on what an earlier run, a cache or another commit
   left in `target/` (complete, partial or stale).
 - What only the assembled product shows is an end-to-end test that runs on
-  the stand (`stack-up`), never in `ci`.
-- QA reports what a milestone built, on the stand; it is no regression run.
-  What earlier milestones built is held by `ci`, and is not walked again.
+  the stand (`stack-up`), never in `ci`. It is written and run only on the
+  owner's request (decision 22): the ones asked, or all of them. An agent
+  may ask for one and starts none.
+- A criterion of a milestone is an acceptance criterion: it names the
+  acceptance scenario that holds it (decision 22).
+- QA reports what a milestone built, on the stand, and accepts no criterion;
+  it is no regression run. What earlier milestones built is held by `ci`, and
+  is not walked again.
 - QA is a fast live smoke test (decision 21): it tries on the stand only what
   could break live, and never waits in real time for the product's timers
   (a TTL, the tick, scaling to zero, retries, token lifetimes); acceptance

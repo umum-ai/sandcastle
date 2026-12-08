@@ -98,3 +98,17 @@ a retired number is not reused, and its line names what replaced it.
    fire, and the repository keeps no script of a walk by hand. This replaces
    48's choices of a Google Cloud stand's TTL (45, then 20 minutes) and of a
    walk on a 50-minute timeline.
+22. 2026-12-08: the criteria of a milestone are acceptance criteria: each
+   names the acceptance scenario that holds it, and QA's smoke on the stand
+   reports on them and accepts none. An end-to-end test, the gcp adapter's
+   contract tests with them, is written and run only on the owner's explicit
+   request (the owner's comment on the issue, or the task naming it): the
+   ones asked, or all of them when the owner asks for all. An agent may ask
+   for one, saying what it would show that nothing cheaper shows, and never
+   writes or starts one on its own; what is asked is code, a deterministic
+   test kept in the repository, never a walk by hand. This replaces the run
+   of the end-to-end tests when a milestone is accepted (the owner: «e2e под
+   явное одобрение пользователя, запускаются те, что запрошены, или все с его
+   запроса. агент может попросить за e2e, но не стартовать это по своей
+   инициативе», «агент делает код и это остается как детерменированный тест,
+   под явный запрос»).
