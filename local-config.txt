@@ -1,0 +1,5 @@
+GET http://127.0.0.1:23606/v1/config
+Authorization: Bearer ***
+
+HTTP 200
+{"current":{"id":"e4be21f2cc351f4e","commit":"fb47af7b828ef3ad2cde4b780ebae3e6cc146021"},"pending":null}
