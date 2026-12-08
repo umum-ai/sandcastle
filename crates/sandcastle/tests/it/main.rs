@@ -11,6 +11,7 @@ mod demo_infra;
 mod demo_infra_gcp;
 mod demo_modules;
 mod gcp;
+mod gcp_assets;
 mod gcp_builds;
 mod gcp_grace;
 mod gcp_installations;

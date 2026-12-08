@@ -5,6 +5,7 @@
 //! `reconcile`) over the same Store; an execution of the converge job is
 //! what [`Runs`] says ([`executions`]).
 
+pub mod assets;
 pub mod executions;
 mod github;
 pub mod tofu;
