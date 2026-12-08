@@ -66,23 +66,7 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
         Runs::Converge => {
             let (id, tasks) = (ran.name.clone(), stand.tasks.clone());
             let task = tokio::spawn(async move {
-                let arg = |name: &str| {
-                    let at = ran.args.iter().position(|a| a == name).unwrap();
-                    ran.args[at + 1].clone()
-                };
-                let (name, seq) = (arg("--name"), arg("--seq").parse().unwrap());
-                let execution = Execution {
-                    id: ran.name.clone(),
-                    token: ran.env.get(TOKEN_VAR).cloned(),
-                    repos: ran.env.get(REPOS_VAR).map_or_else(Vec::new, |r| {
-                        r.split_whitespace().map(str::to_owned).collect()
-                    }),
-                    launch: arg("--launch"),
-                };
-                let settings = stand.execution_settings();
-                let world = stand.world();
-                let result = sandcastle::gcp::converge(settings, &world, execution, &name, seq);
-                let result = result.await.map_err(|e| format!("{e:#}"));
+                let result = stand.container(&ran).await;
                 stand.google.run.end(&ran.name, ended(result.is_ok()));
                 let _ = stand.tell.send(Ended {
                     execution: ran.name,
@@ -117,11 +101,40 @@ impl Stand {
     /// (a renewal of its lease) runs after; then the clock passes the
     /// lease's liveness window, as its renewals stopped.
     async fn stop(&self, name: &str) {
+        self.freeze(name).await;
+        self.clock.advance(LEASE_LIVENESS);
+    }
+
+    /// Stops the run of `name` where it is and waits until it stopped, the
+    /// clock left where it is; Cloud Run's report of it unchanged.
+    pub async fn freeze(&self, name: &str) {
         let task = self.tasks.lock().unwrap().remove(name);
         if let Some(task) = task {
             task.abort();
             let _ = task.await;
         }
-        self.clock.advance(LEASE_LIVENESS);
+    }
+
+    /// Runs the container of the converge execution `ran` with its own
+    /// arguments and environment, whatever Cloud Run reports of it (a late
+    /// container of an execution it reported cancelled): what `converge`
+    /// returned.
+    pub async fn container(&self, ran: &Ran) -> Result<ResultBlock, String> {
+        let arg = |name: &str| {
+            let at = ran.args.iter().position(|a| a == name).unwrap();
+            ran.args[at + 1].clone()
+        };
+        let (name, seq) = (arg("--name"), arg("--seq").parse().unwrap());
+        let execution = Execution {
+            id: ran.name.clone(),
+            token: ran.env.get(TOKEN_VAR).cloned(),
+            repos: ran.env.get(REPOS_VAR).map_or_else(Vec::new, |r| {
+                r.split_whitespace().map(str::to_owned).collect()
+            }),
+            launch: arg("--launch"),
+        };
+        let (settings, world) = (self.execution_settings(), self.world());
+        let result = sandcastle::gcp::converge(settings, &world, execution, &name, seq);
+        result.await.map_err(|e| format!("{e:#}"))
     }
 }
