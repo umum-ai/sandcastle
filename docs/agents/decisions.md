@@ -95,13 +95,11 @@ makes it a decision by saying so.
    tests) hold the rest. QA never waits in real time for the program's own
    timers (a TTL's expiry, the scheduled tick, `serve` scaling to zero after
    idle, retries, backoffs, token lifetimes): acceptance tests hold them on
-   doubles and a controlled clock. On the stand QA at most runs a pass by
-   hand (`gcloud run jobs execute … --wait`) and reads what it did, or reads
-   a configuration (the Scheduler job's `*/5`, `minScale` 0). Nothing on the
-   stand (its TTL, its intervals) is tuned so that a walk can watch a timer
-   fire, and the repository keeps no script of a walk by hand. This replaces
-   48's choices of a Google Cloud stand's TTL (45, then 20 minutes) and of a
-   walk on a 50-minute timeline.
+   doubles and a controlled clock. Nothing on the stand (its TTL, its
+   intervals) is tuned so that a walk can watch a timer fire, and the
+   repository keeps no script of a walk by hand. This replaces 48's choices
+   of a Google Cloud stand's TTL (45, then 20 minutes) and of a walk on a
+   50-minute timeline.
 - **22.** 2026-12-08: the criteria of a milestone are acceptance criteria: each
    names the acceptance scenario that holds it, and QA's smoke on the stand
    reports on them and accepts none. An end-to-end test, the gcp adapter's
@@ -131,3 +129,16 @@ makes it a decision by saying so.
    сказать архитектор, как и то, какие тесты запустить», «стенд надо, как
    раз тот же, что и пользуется для qa», «образы-то разумно начать строить
    ДО того как они реально потребовались»).
+- **24.** 2026-12-09: QA on the stand goes through the doors a user goes
+   through, and only those the stand's start printed: the MCP server, REST,
+   the CLI, the commands by comment and the pages of a staging, with the
+   stand's own logins. It gets no access of its own behind the product: no
+   console of Google Cloud and no `gcloud`. What it is to do there (run a
+   pass now, read a setting of the deployment) it does only by a script the
+   stand's start names, which holds the access it needs. A stand that could
+   not be checked (a credential it lacks, a spend at the limit, a QA that
+   could not look) is no fault of the work: the owner is asked, and nothing
+   is built again. This replaces 21's pass run by hand with `gcloud` and its
+   reading of a configuration (the owner: «я не собираюсь давать ей доступ к
+   реальной консоли чтобы оно скрины взяло. это перебор», «за пределы
+   разного уровня песочниц оно не ходит»).
