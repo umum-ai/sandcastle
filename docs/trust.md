@@ -205,8 +205,12 @@ reached directory: a nested module's files (`stack/modules/run`) are its
 own, not the stack's. The latest approval of a directory replaces its
 record; the component's trust digest is unchanged by any of this. The
 records are in the app-only area (`serve` writes them, the converge
-identity reads them) and are durable before the approval turns any staging
-back to converging.
+identity reads them) and are all written before the first of the
+approval's trust records: a trust record is what lets a pass (or a waiting
+execution) turn a staging back to converging, so none goes on before every
+directory of the approved closure is recorded. A still-pending approval is
+rendered again against the records each later approval wrote; a rendering
+whose journal write meets another reads the journal and the records again.
 
 ## Waiting for approval
 
