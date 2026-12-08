@@ -5,7 +5,10 @@
 //! removes that service (the instance's deployer created it since the
 //! seq's first start) at the `uid` found, then applies: `ready`, one
 //! service. A labelled service no start created stays and ends the seq
-//! `needs_attention`, as does one replaced under its name meanwhile.
+//! `needs_attention`, as does one replaced under its name meanwhile. The
+//! same holds of the migration job the stack declares: the dead start's own
+//! is removed by its identity, another stays and is named with its own
+//! commands.
 
 use std::{sync::Arc, time::Duration};
 
@@ -19,13 +22,14 @@ use sandcastle_gcp::double::run::End;
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
-    APPROVER, CONFIG, Runs, Serve, Stand, exchange, rest,
+    APPROVER, CONFIG, JOB, Runs, Serve, Stand, exchange, rest,
     tofu::DEPLOYER,
     walk::{create, events, pass, restarted},
 };
 
 const NAME: &str = "first";
 const SERVICE: &str = "projects/p/locations/europe-west1/services/sc-first-hello";
+const MIGRATE: &str = "projects/p/locations/europe-west1/jobs/sc-first-hello-migrate";
 
 /// The approval `id` over REST, its execution not awaited.
 async fn approve(serve: &Serve, id: &str) {
@@ -54,7 +58,8 @@ async fn late_apply_then_recovery(stand: &Arc<Stand>, during: impl FnOnce(&Stand
     let waiting = create(stand, &serve, NAME, json!({})).await;
     stand.runs(Runs::Idle);
     approve(&serve, &waiting.approval.unwrap().id).await;
-    let first = stand.google.run.executions().last().unwrap().clone();
+    let mut converges = stand.google.run.executions().into_iter();
+    let first = converges.rfind(|r| r.job == JOB).unwrap();
     stand.google.run.end(&first.name, End::Cancelled);
 
     *stand.tofu.unrecorded.lock().unwrap() = true;
@@ -173,4 +178,79 @@ async fn a_service_replaced_under_its_name_before_the_removal_stays() {
         .map(|r| (&r.name, &r.id))
         .collect();
     assert_eq!(named, [(&name, &uid)]);
+}
+
+/// The stack declares hello's migration job: the late container's apply
+/// left it outside the state beside the service; the replay removes both
+/// (at the `uid`s found) and makes them anew, and runs the job once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_job_a_late_container_left_outside_the_state_is_recovered_alone() {
+    let stand = Stand::new(CONFIG).await;
+    *stand.tofu.migrate.lock().unwrap() = 1;
+    let mut original = String::new();
+    let result = late_apply_then_recovery(&stand, |stand| {
+        original = stand.google.run.jobs()[MIGRATE].clone();
+    })
+    .await;
+    assert_eq!(
+        (result.seq, result.status),
+        (1, Status::Ready),
+        "{result:?}"
+    );
+    let jobs = stand.google.run.jobs();
+    assert_ne!(jobs[MIGRATE], original, "{jobs:?}");
+    let runs = stand.google.run.executions().into_iter();
+    assert_eq!(runs.filter(|r| r.job == MIGRATE).count(), 1);
+}
+
+/// Labelled jobs of the staging outside its state that no dead start made
+/// (one there before the seq's first start, one made by someone else) keep
+/// their `uid`s and are named, each with its import and its `gcloud run
+/// jobs delete`; the dead start's own job is removed all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_no_start_created_stays_and_needs_attention_with_its_own_commands() {
+    let stand = Stand::new(CONFIG).await;
+    *stand.tofu.migrate.lock().unwrap() = 1;
+    let older = format!("{MIGRATE}-older");
+    let foreign = format!("{MIGRATE}-foreign");
+    let mut kept = Vec::new();
+    let mut original = String::new();
+    let result = late_apply_then_recovery(&stand, |stand| {
+        original = stand.google.run.jobs()[MIGRATE].clone();
+        let labels = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
+        let run = &stand.google.run;
+        let first = &stand.journal(NAME)["lease"]["first"];
+        let second = Duration::from_secs(first["secs"].as_u64().unwrap());
+        kept.push(run.labelled_job(&older, &labels, DEPLOYER, second, 1));
+        let now = stand.clock.now();
+        kept.push(run.labelled_job(&foreign, &labels, "someone@example.com", now, 1));
+    })
+    .await;
+    assert_eq!(result.status, Status::NeedsAttention, "{result:?}");
+    let attention = result.attention.unwrap();
+    let mut named: Vec<_> = attention.resources.iter().collect();
+    named.sort_by(|a, b| a.name.cmp(&b.name));
+    let pairs: Vec<_> = named
+        .iter()
+        .map(|r| (r.name.clone(), r.id.clone()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            (foreign.clone(), kept[1].clone()),
+            (older.clone(), kept[0].clone())
+        ]
+    );
+    for (r, id) in named.iter().zip([
+        "sc-first-hello-migrate-foreign",
+        "sc-first-hello-migrate-older",
+    ]) {
+        assert!(r.import.starts_with("sandcastle import"), "{}", r.import);
+        assert!(r.import.ends_with(&format!(" {}", r.name)), "{}", r.import);
+        let delete = format!("gcloud run jobs delete {id} --region europe-west1 --project p");
+        assert_eq!(r.delete.as_deref(), Some(delete.as_str()));
+    }
+    let jobs = stand.google.run.jobs();
+    assert_eq!((&jobs[&older], &jobs[&foreign]), (&kept[0], &kept[1]));
+    assert!(!jobs.values().any(|uid| *uid == original), "{jobs:#?}");
 }

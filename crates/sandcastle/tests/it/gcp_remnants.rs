@@ -5,7 +5,8 @@
 //! clean directory once the execution's directory is gone: the staging's
 //! recorded bundle as the working tree, the `gcs` backend, the bundle's
 //! inputs and environment (none of it in the caller's environment); an
-//! approver's update then goes on.
+//! approver's update then goes on. A labelled Cloud Run job of the staging
+//! that survives its destroy keeps it from ending `destroyed`.
 
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -275,4 +276,38 @@ async fn the_import_takes_the_bundles_version_when_the_tofu_on_path_cannot_say_i
     the_import_ran(&stand, clean.path(), &digest, ran, &downloaded);
     let state = stand.google.object(STATE, "first/default.tfstate").unwrap();
     assert!(String::from_utf8(state.1).unwrap().contains(&uid));
+}
+
+/// The destroy removes the job the state recorded; a labelled job of the
+/// staging that survives it (outside the state) keeps it from ending
+/// `destroyed`, its verification naming that job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_destroy_a_labelled_job_survives_is_not_destroyed_and_names_it() {
+    const MIGRATE: &str = "projects/p/locations/europe-west1/jobs/sc-first-hello-migrate";
+    const LEFT: &str = "projects/p/locations/europe-west1/jobs/sc-first-left";
+    let stand = Stand::new(CONFIG).await;
+    *stand.tofu.migrate.lock().unwrap() = 1;
+    let serve = stand.serve(Faults::default());
+    ready(&stand, &serve, NAME, json!({})).await;
+    assert!(stand.google.run.jobs().contains_key(MIGRATE));
+    let labels = [("sandcastle", NAME), ("sandcastle-instance", "sc")];
+    let now = stand.clock.now();
+    stand
+        .google
+        .run
+        .labelled_job(LEFT, &labels, DEPLOYER, now, 1);
+    let agent = exchange(&serve.router, AGENT).await;
+    let path = format!("/v1/stagings/{NAME}");
+    let (status, handle) = rest(&serve.router, "DELETE", &path, &agent, Value::Null).await;
+    assert_eq!(status, 200, "{handle}");
+    let result = stand.finished().await.result.unwrap();
+    assert_ne!(result.status, Status::Destroyed, "{result:?}");
+    let error = result.error.unwrap();
+    assert_eq!(error.step, "destroy");
+    assert!(error.message.contains(LEFT), "{}", error.message);
+    let jobs = stand.google.run.jobs();
+    assert!(
+        !jobs.contains_key(MIGRATE) && jobs.contains_key(LEFT),
+        "{jobs:?}"
+    );
 }

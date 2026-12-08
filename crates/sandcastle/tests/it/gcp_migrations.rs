@@ -30,13 +30,13 @@ use crate::{
     },
 };
 
-const NAME: &str = "first";
-const SHORT: &str = "sc-first-hello-migrate";
-const MIGRATE: &str = "projects/p/locations/europe-west1/jobs/sc-first-hello-migrate";
+pub const NAME: &str = "first";
+pub const SHORT: &str = "sc-first-hello-migrate";
+pub const MIGRATE: &str = "projects/p/locations/europe-west1/jobs/sc-first-hello-migrate";
 
 /// The stand, its stack declaring hello's migration job of `tasks` tasks,
 /// and its `serve`.
-async fn stand(tasks: usize) -> (Arc<Stand>, Serve) {
+pub async fn stand(tasks: usize) -> (Arc<Stand>, Serve) {
     let stand = Stand::new(CONFIG).await;
     *stand.tofu.migrate.lock().unwrap() = tasks;
     let serve = stand.serve(Faults::default());
@@ -44,14 +44,14 @@ async fn stand(tasks: usize) -> (Arc<Stand>, Serve) {
 }
 
 /// The executions of the job `job`.
-fn runs_of(stand: &Stand, job: &str) -> Vec<Ran> {
+pub fn runs_of(stand: &Stand, job: &str) -> Vec<Ran> {
     let all = stand.google.run.executions().into_iter();
     all.filter(|r| r.job == job).collect()
 }
 
 /// Moves the clock a second at a time while something sleeps on it within
 /// 5 s, until an execution of converge ends: what it ended with.
-async fn drive(stand: &Stand) -> Ended {
+pub async fn drive(stand: &Stand) -> Ended {
     loop {
         tokio::select! {
             biased;
@@ -76,6 +76,13 @@ async fn opened(serve: &Serve, link: &str) -> String {
 /// A create of `NAME` that approves nothing (the stack approved by a ready
 /// staging `warm` first), its migration held: the execution of the job.
 async fn held(stand: &Arc<Stand>, serve: &Serve) -> Ran {
+    hold(stand, serve).await;
+    stand.migration().await
+}
+
+/// A create of `NAME` begun, the stack approved by a ready staging `warm`
+/// first, the migrations held from now on.
+pub async fn hold(stand: &Arc<Stand>, serve: &Serve) {
     ready(stand, serve, "warm", json!({})).await;
     stand.migration().await;
     *stand.migrations.lock().unwrap() = Migrations::Hold;
@@ -83,7 +90,6 @@ async fn held(stand: &Arc<Stand>, serve: &Serve) -> Ran {
     let body = json!({"name": NAME});
     let (status, handle) = rest(&serve.router, "POST", "/v1/stagings", &agent, body).await;
     assert_eq!(status, 200, "{handle}");
-    stand.migration().await
 }
 
 /// The error of `NAME`'s seq 1 over REST, MCP and the CLI.
