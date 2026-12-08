@@ -2154,7 +2154,6 @@ dependencies = [
  "async-trait",
  "sandcastle-core",
  "serde_json",
- "shlex",
  "tempfile",
  "tokio",
 ]

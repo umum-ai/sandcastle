@@ -41,11 +41,6 @@ impl EnvFile {
     }
 }
 
-/// `word` as one single-quoted word of a POSIX shell.
-fn quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
-
 #[async_trait]
 impl Secrets for EnvFile {
     async fn reach(&self, name: &str) -> anyhow::Result<()> {
@@ -58,19 +53,6 @@ impl Secrets for EnvFile {
         let text = self.text(name)?;
         let value = Self::values(&text, name).next().map(str::to_owned);
         value.ok_or_else(|| self.absent(name))
-    }
-
-    /// `awk` printing the value of the file's last line of `name` (a name
-    /// of letters, digits, `_` and `-`, which no shell or `awk` treats
-    /// specially), and failing with [`EnvFile::read`]'s words when the
-    /// file has none or cannot be read.
-    fn shell(&self, name: &str) -> Option<String> {
-        let path = quote(&self.path.display().to_string());
-        let absent = quote(&self.absent(name).to_string());
-        Some(format!(
-            "awk -v n={name} -v m={absent} 'index($0, n \"=\") == 1 {{ v = substr($0, length(n) + 2); f = 1 }} \
-             END {{ if (!f) {{ print m > \"/dev/stderr\"; exit 1 }} printf \"%s\", v }}' {path}"
-        ))
     }
 }
 
@@ -92,37 +74,9 @@ mod tests {
         std::fs::write(&path, "a=3\n").unwrap();
         assert_eq!(file.read("a").await.unwrap(), "3");
         assert!(file.read("b").await.is_err());
-    }
-
-    /// What the shell command prints, its status and its error output.
-    fn run(shell: &str) -> (String, bool, String) {
-        let out = std::process::Command::new("sh")
-            .args(["-c", shell])
-            .output()
-            .unwrap();
-        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
-        (text(out.stdout), out.status.success(), text(out.stderr))
-    }
-
-    /// The import command's read: the value of the last line, read when it
-    /// runs; a name absent, or the file gone, fails naming the secret.
-    #[test]
-    fn its_shell_command_reads_now_and_fails_naming_the_secret() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("it's env");
-        std::fs::write(&path, "# a=0\na=1\nab=9\nb=x=y \na=2\n").unwrap();
-        let file = EnvFile { path: path.clone() };
-        assert_eq!(
-            run(&file.shell("a").unwrap()),
-            ("2".into(), true, String::new())
-        );
-        assert_eq!(run(&file.shell("b").unwrap()).0, "x=y ");
-        std::fs::write(&path, "b=1\n").unwrap();
-        let (out, ok, err) = run(&file.shell("a").unwrap());
-        assert!(out.is_empty() && !ok, "{out}");
-        assert!(err.contains("the secret a is not in"), "{err}");
+        // the file gone: the error names the secret
         std::fs::remove_file(&path).unwrap();
-        let (out, ok, _) = run(&file.shell("b").unwrap());
-        assert!(out.is_empty() && !ok, "{out}");
+        let gone = file.read("a").await.unwrap_err().to_string();
+        assert!(gone.contains("the secret a cannot be looked up"), "{gone}");
     }
 }

@@ -18,7 +18,7 @@ pub use github::{
     PullHead, Refused, RepoTokens,
 };
 pub use jobs::{Exit, JobRun, Jobs};
-pub use secrets::{EnvSecret, NoSecrets, Secrets};
+pub use secrets::{EnvSecret, NoSecrets, Secrets, read_env_secrets};
 
 mod github;
 mod jobs;

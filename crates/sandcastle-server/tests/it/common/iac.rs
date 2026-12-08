@@ -19,6 +19,9 @@ use sandcastle_core::{
 
 use super::{FakeDocker, Gates};
 
+/// The instance settings' path the import commands of the harness name.
+pub const SETTINGS_PATH: &str = "/srv/sandcastle/settings.yaml";
+
 /// What an apply or a destroy saw: the request, the root module it was
 /// given (`main.tf`) and every file of the module's directory (bytes and
 /// exec bit, by path).
@@ -189,6 +192,7 @@ impl IacRunner for IacAs {
             launcher: Arc::new(NoRuns),
             state_dir: self.iac.state_dir.clone(),
             plugin_cache: self.iac.state_dir.with_file_name("plugins"),
+            settings: SETTINGS_PATH.into(),
         };
         tofu.outside(request, labelled).await
     }

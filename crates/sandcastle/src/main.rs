@@ -11,7 +11,6 @@ use sandcastle::{
     local::Local,
 };
 use sandcastle_core::{
-    binaries::{self, Binaries},
     clock::SystemClock,
     config::{Settings, parse_duration},
     faults::Faults,
@@ -22,15 +21,11 @@ use sandcastle_gcp::{
     executor::{REPOS_VAR, TOKEN_VAR},
     storage::{GcsStore, STORAGE},
 };
-use sandcastle_iac::Tofu;
 
 /// The variable in which Cloud Run gives a job's execution its own name.
 const EXECUTION: &str = "CLOUD_RUN_EXECUTION";
 use sandcastle_local::{
-    adapters::{
-        Buildx, DockerJobs, DockerRemnants, HttpFetch, HttpProber, LocalExecutor, LocalState,
-        on_path,
-    },
+    adapters::{DockerJobs, DockerRemnants, HttpProber, LocalExecutor, LocalState},
     fake_github::{App, Installation, Repos, Stand, router_with_stand},
     process::identity,
     secrets::{app_key, secret},
@@ -91,12 +86,14 @@ enum Command {
         #[arg(long)]
         launch: String,
     },
-    /// Import a Cloud Run service outside a staging's state at the address
-    /// given, from the staging's recorded bundle (gcp; the `import` a seq
-    /// needing attention names): the bundle, its binary and its backend
-    /// written under `./sandcastle-import`, then `init` and `import` with its
-    /// inputs and environment. Google's APIs and `tofu` use the credentials
-    /// of the environment (`GOOGLE_OAUTH_ACCESS_TOKEN`).
+    /// Import a container (local) or Cloud Run service (gcp) outside a
+    /// staging's state at the address given, from the staging's recorded
+    /// bundle (the `import` a seq needing attention names): the bundle and
+    /// its assets written under `./sandcastle-import`, its binary taken,
+    /// each env secret read again, then `init` and `import` with its inputs
+    /// and environment, on the staging's state (gcp: its backend, Google's
+    /// APIs and `tofu` using the credentials of the environment,
+    /// `GOOGLE_OAUTH_ACCESS_TOKEN`).
     Import {
         #[arg(long)]
         settings: PathBuf,
@@ -108,7 +105,7 @@ enum Command {
         bundle: String,
         /// The stack's resource address of the service.
         address: String,
-        /// The service's full resource name.
+        /// The container's id, or the service's full resource name.
         id: String,
     },
     /// Run one staging's execution: build, apply, migrate, probe (started by
@@ -216,11 +213,15 @@ async fn main() -> anyhow::Result<()> {
             id,
         } => {
             let settings = std::path::absolute(settings)?;
-            let world = World::google(&settings)?;
             let dir = std::env::current_dir()?.join("sandcastle-import");
-            let settings = gcp::read(&settings)?;
-            let output = gcp::import(settings, &world, &name, &bundle, &address, &id, &dir);
-            let output = output.await?;
+            let output = if is_gcp(&settings) {
+                let world = World::google(&settings)?;
+                let settings = gcp::read(&settings)?;
+                gcp::import(settings, &world, &name, &bundle, &address, &id, &dir).await?
+            } else {
+                let import = Local::load(&settings)?.import(&settings)?;
+                import.run(&name, &bundle, &address, &id, &dir).await?
+            };
             print!("{output}");
             return Ok(());
         }
@@ -308,11 +309,11 @@ fn execution_id() -> anyhow::Result<String> {
 /// `converge`: the execution of the staging `name` at `seq`.
 async fn converge(settings: &Path, name: &str, seq: u64, launch: String) -> anyhow::Result<()> {
     let settings = std::path::absolute(settings)?;
-    let text = std::fs::read_to_string(&settings)?;
-    if Settings::from_yaml(&text).is_ok_and(|s| s.cloud.adapter == "gcp") {
+    if is_gcp(&settings) {
         return converge_gcp(&settings, name, seq, launch).await;
     }
     let local = Local::load(&settings)?;
+    let (builder, iac, binaries) = (local.buildx(), local.tofu(&settings), local.binaries()?);
     let executor = LocalExecutor {
         launcher: local.launcher.clone(),
         exe: std::env::current_exe().context("the path of this binary")?,
@@ -323,12 +324,7 @@ async fn converge(settings: &Path, name: &str, seq: u64, launch: String) -> anyh
     let converge = Converge {
         secrets: local.env_secrets(),
         registry: Arc::new(local.oci_registry()),
-        builder: Arc::new(Buildx {
-            launcher: local.launcher.clone(),
-            binary: "buildx".into(),
-            docker: "docker".into(),
-            instance: instance.clone(),
-        }),
+        builder: Arc::new(builder),
         jobs: Arc::new(DockerJobs {
             launcher: local.launcher.clone(),
             binary: "docker".into(),
@@ -339,20 +335,8 @@ async fn converge(settings: &Path, name: &str, seq: u64, launch: String) -> anyh
             binary: "docker".into(),
             instance,
         }),
-        iac: Arc::new(Tofu {
-            launcher: local.launcher.clone(),
-            state_dir: local.data.join("state"),
-            plugin_cache: local.data.join("plugins"),
-        }),
-        binaries: Arc::new(Binaries {
-            dir: local.data.join("iac"),
-            source: local.settings.iac_releases.clone(),
-            terraform_source: local.settings.terraform_releases.clone(),
-            platform: binaries::platform(),
-            shipped: on_path("tofu"),
-            fetch: Arc::new(HttpFetch::new()?),
-            clock: Arc::new(SystemClock),
-        }),
+        iac: Arc::new(iac),
+        binaries: Arc::new(binaries),
         prober: Arc::new(HttpProber::new()?),
         clock: Arc::new(SystemClock),
         work: local.data.join("work"),
@@ -372,6 +356,13 @@ async fn converge(settings: &Path, name: &str, seq: u64, launch: String) -> anyh
     let result = converge.run(name, seq).await?;
     eprintln!("{name} seq {seq}: {:?} {:?}", result.status, result.error);
     Ok(())
+}
+
+/// Whether the instance settings at `settings` are of the `gcp` adapter
+/// (unreadable ones are not: the local adapter's load names why).
+fn is_gcp(settings: &Path) -> bool {
+    let text = std::fs::read_to_string(settings).unwrap_or_default();
+    Settings::from_yaml(&text).is_ok_and(|s| s.cloud.adapter == "gcp")
 }
 
 /// `converge` as an execution of the converge job: its name and GitHub

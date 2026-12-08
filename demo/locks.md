@@ -142,10 +142,10 @@ ends the seq `needs_attention` with `attention.cause` `outside_state`,
 nothing applied ([PRD §10](../docs/PRD.md), *Resources outside the state*).
 Each entry of `attention.resources` has the container's `name`, its full
 `id` and `import`, a command for a POSIX shell on the instance's host: with
-`<address>` replaced by the stack's resource address of that container it
-initialises the apply's directory and imports the container into the
-staging's state file with the staging's own IaC binary, environment and
-inputs.
+`<address>` replaced by the stack's resource address of that container,
+`sandcastle import` materialises the seq's bundle under
+`./sandcastle-import` and imports the container into the staging's state
+file with the staging's own IaC binary, environment and inputs.
 
 The walk takes the notice container out of the state by hand (`state rm`,
 as a crash mid-apply would leave it: created, not in the state), imports it
@@ -186,8 +186,7 @@ mcp wait_staging '{"name": "demo", "seq": 2}'          # at once, the same
 mcp list_stagings '{}'                     # the same entry
 "$cli" logs demo --seq 2                   # …, needs_attention with the same resources, finished
 page demo web                              # still web from main: nothing was applied
-import 0                                   # env TF_IN_AUTOMATION=1 TF_PLUGIN_CACHE_DIR=… TF_VAR_…=… <tofu> '-chdir=<data>/work/demo/2/<attempt>/stack/stack' init -input=false && … import -input=false '-state=<data>/state/demo.tfstate' -var name=demo -var 'images={…}' … '<address>' <id>
-ls -d "$(import 0 | grep -o "chdir=[^' ]*" | head -1 | cut -d= -f2)"   # the directory it names is there
+import 0                                   # sandcastle import --settings <settings> --name demo --bundle <digest> '<address>' <id>
 
 # 3. a reconciler pass leaves it, and it keeps its slot of limits.stagings
 "$SANDCASTLE_RECONCILE" >/dev/null           # a reconciler pass
@@ -205,7 +204,7 @@ mcp create_staging '{"name": "demo"}'      # approver_required: … (a tool erro
 "$cli" status demo                         # unchanged: seq 2, needs_attention
 
 # 5. the import as printed, only <address> replaced; the approver's update converges
-sh -c "$(import 0 | sed 's/<address>/module.notice.docker_container.notice/')"   # … Import successful!
+PATH="$(dirname "$SANDCASTLE_BIN"):$PATH" sh -c "$(import 0 | sed 's/<address>/module.notice.docker_container.notice/')"   # … Import successful!
 "$acli" create demo web=feature && "$cli" wait demo   # seq 3: ready (exit 0)
 "$cli" wait demo --seq 2                   # status: superseded, superseded_by: 3 (exit 1)
 page demo web                              # web from feature

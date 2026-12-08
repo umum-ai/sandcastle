@@ -83,7 +83,7 @@ and run no IaC command.
 A fresh apply's bundle records the mapping of the config's `env_secrets` (the
 variable to the secret's name), never a value, and omits it from its JSON when
 it is empty. Every run of a bundle (the apply, a replay, a destroy, an expiry,
-and `sandcastle import` on `gcp`) reads each secret of the bundle's mapping
+and `sandcastle import`) reads each secret of the bundle's mapping
 again from the instance's `Secrets` (PRD §12): a destroy and a replay use the
 bundle's mapping, not the current config's, so a config that dropped or
 renamed a secret since does not change what the bundle runs with. The value
@@ -91,12 +91,19 @@ goes only to the environment of the IaC process of that run. A secret that
 cannot be read fails the run at its step (`apply`, or `destroy`) with `the env
 secret <secret> of <VAR> cannot be read: <why>` and runs no IaC command; no
 value is in a bundle, a Store record, an event, an attention, a reply or the
-result block. The local import command of a container outside the state
-holds none either: in a subshell it sets each variable to what the env file
-holds when the command runs (`Secrets::shell`, an `awk` that fails naming
-the secret when its line or the file is gone, stopping the command before
-`init`) and exports it, so the value reaches `tofu` through the environment
-alone, never as an argument.
+result block. The import command of a container outside the state holds
+none either, on both adapters: it is `sandcastle import --settings <path>
+--name <staging> --bundle <digest> '<address>' <id>`, which reads the
+bundle and each secret of its mapping when it runs (on the local adapter
+the instance's env file, on the host of the instance; `local/import.rs`),
+so a value changed since is the one imported with, and a secret it cannot
+read stops it, naming the secret, before any IaC command; the value
+reaches `tofu` through its environment alone, never as an argument. On the
+local adapter it takes exactly the bundle's binary (the host is the
+instance's), pulls the bundle's assets from the local registry into
+`./sandcastle-import/assets/<svc>`, materialises the bundle under
+`./sandcastle-import/stack` and imports into the staging's state file
+`<data>/state/<name>.tfstate`.
 
 ## The state lock
 

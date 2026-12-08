@@ -7,7 +7,9 @@ use crate::{
     bundles::{self, Bundle},
     events::What,
     faults::{during, fault},
-    providers::{ApplyRequest, EnvSecret, Labelled, StackInputs, StackOutput, StateLock, Took},
+    providers::{
+        ApplyRequest, Labelled, StackInputs, StackOutput, StateLock, Took, read_env_secrets,
+    },
     staging::{Lock, Outside, Pending},
     store::StoreError,
     sweep::{self, Held, Take},
@@ -131,7 +133,7 @@ impl Run<'_> {
     /// run's `stack` directory, the stack given `assets`, the directories
     /// [`Run::pull_assets`] made of the digests the bundle names; `binary`
     /// is the verified executable of the bundle's binary; each secret of
-    /// the bundle's `env_secrets` is read again now ([`Run::env_secrets`]).
+    /// the bundle's `env_secrets` is read again now ([`read_env_secrets`]).
     pub(super) async fn request(
         &self,
         bundle: &Bundle,
@@ -144,7 +146,7 @@ impl Run<'_> {
             *image = self.c.builder.reference(image);
         }
         inputs.assets.clone_from(assets);
-        let secrets = self.env_secrets(bundle).await?;
+        let secrets = read_env_secrets(&*self.c.secrets, &bundle.env_secrets).await?;
         Ok(ApplyRequest {
             binary: binary.display().to_string(),
             iac: bundle.iac.binary.clone(),
@@ -155,29 +157,6 @@ impl Run<'_> {
             secrets,
             bundle: bundle.digest(),
         })
-    }
-
-    /// Each secret of the bundle's `env_secrets` read now, by its variable:
-    /// one that cannot be read fails the run's step, naming the secret and
-    /// its variable, never a value.
-    async fn env_secrets(&self, bundle: &Bundle) -> anyhow::Result<BTreeMap<String, EnvSecret>> {
-        let mut secrets = BTreeMap::new();
-        for (var, secret) in &bundle.env_secrets {
-            let value = (self.c.secrets.read(secret).await).map_err(|e| {
-                anyhow::anyhow!("the env secret {secret} of {var} cannot be read: {e:#}")
-            })?;
-            let shell = self.c.secrets.shell(secret);
-            let secret = secret.clone();
-            secrets.insert(
-                var.clone(),
-                EnvSecret {
-                    secret,
-                    value,
-                    shell,
-                },
-            );
-        }
-        Ok(secrets)
     }
 
     /// The hold of a replay on each asset its pending `bundle` pins, bound

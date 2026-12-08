@@ -56,11 +56,11 @@ use async_trait::async_trait;
 use sandcastle_core::{
     process::{Cmd, ToolFailed},
     providers::{ApplyRequest, IacRunner, Labelled, Logged, StackOutput},
-    staging::{ADDRESS, Outside},
+    staging::Outside,
     store::Store,
 };
 
-use crate::{Tofu, held as held_of, line, parse_output, vars};
+use crate::{Tofu, held as held_of, import_command, line, parse_output, vars};
 
 /// The backend file written into the request's root module.
 pub const BACKEND_FILE: &str = "sandcastle_backend_override.tf.json";
@@ -70,7 +70,8 @@ pub const BACKEND_FILE: &str = "sandcastle_backend_override.tf.json";
 const KINDS: [&str; 2] = ["google_cloud_run_v2_service", "google_cloud_run_v2_job"];
 
 pub struct GcsTofu {
-    /// The launcher and the plugin cache; its `state_dir` is unused.
+    /// The launcher, the plugin cache and the settings' path; its
+    /// `state_dir` is unused.
     pub tofu: Tofu,
     /// The state bucket's name, as the backend names it.
     pub bucket: String,
@@ -78,8 +79,6 @@ pub struct GcsTofu {
     pub objects: Arc<dyn Store>,
     /// `<work>/state`: a directory per staging whose state is listed.
     pub scratch: PathBuf,
-    /// The instance settings' path, as the import commands name it.
-    pub settings: String,
 }
 
 /// The state object of the staging `name`.
@@ -161,24 +160,6 @@ impl GcsTofu {
     ) -> anyhow::Result<String> {
         let args = ["import", "-input=false", "-no-color", "-lock=false"];
         self.run(request, &args, &[address, id]).await
-    }
-
-    /// The command that imports the service `name` at `<address>` from the
-    /// bundle `request` runs, standing alone: `sandcastle import`, which
-    /// reads that bundle from the Store.
-    fn import_command(&self, request: &ApplyRequest, name: &str) -> String {
-        let import = Cmd::new("sandcastle").args([
-            "import",
-            "--settings",
-            &self.settings,
-            "--name",
-            &request.inputs.name,
-            "--bundle",
-            &request.bundle,
-            ADDRESS,
-            name,
-        ]);
-        line(&import)
     }
 }
 
@@ -264,7 +245,7 @@ impl IacRunner for GcsTofu {
             .map(|s| Outside {
                 name: s.name.clone(),
                 id: s.id.clone(),
-                import: self.import_command(request, &s.name),
+                import: import_command(&self.tofu.settings, request, &s.name),
                 delete: delete_command(&s.name),
             })
             .collect();

@@ -97,11 +97,11 @@ pub(super) fn runner(world: &World, gcp: &GcpCloud, work: &Path) -> GcsTofu {
             launcher: world.launcher.clone(),
             state_dir: work.join("state"),
             plugin_cache: work.join("plugins"),
+            settings: world.settings_path.clone(),
         },
         bucket: gcp.state_bucket.clone(),
         objects: world.bucket(&gcp.state_bucket),
         scratch: work.join("state"),
-        settings: world.settings_path.clone(),
     }
 }
 

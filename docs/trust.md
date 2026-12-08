@@ -313,9 +313,8 @@ does not parse (the schema's diagnostic: the file is still pending, under the
 id of its bytes); an `assets` build without a target; `repos` not listing the
 stack's or a service's repository; a module service's name not one path
 component; an `env_secrets` variable that is neither `TF_VAR_<name>` (the name a
-letter or `_`, then letters, digits and `_`: the whole a name a shell
-assigns, which the local import command sets in its environment) nor one
-of the closed list of provider credentials, a secret name that is not 1 to
+letter or `_`, then letters, digits, `_` and `-`, as a stack's variable is
+named) nor one of the closed list of provider credentials, a secret name that is not 1 to
 255 of letters, digits, `_` and `-`, a variable also in `env`. When the bytes
 have none of these, the pending config's problems also hold its reach: for
 each `env_secrets` entry the instance does not reach,

@@ -75,10 +75,10 @@ included), the execution lists the containers labelled with the staging
 (`Remnants`, with their ids) and asks the `IacRunner` which of them its
 state does not hold: `sandcastle-iac` reads the ids of the managed
 `docker_container` resources from the state file, running no command, and
-writes for each container outside it the import command an apply would run
-(PRD §10, *Resources outside the state*); on `gcp` the labelled Cloud Run
-services, each with a `sandcastle import` from the recorded bundle and a
-`gcloud` delete, standing alone ([gcp](gcp-recovery.md#remnants)). A
+writes for each container outside it a `sandcastle import` from the
+recorded bundle, standing alone (PRD §10, *Resources outside the state*;
+`local/import.rs`); on `gcp` the labelled Cloud Run services, each with a
+`sandcastle import` and a `gcloud` delete ([gcp](gcp-recovery.md#remnants)). A
 replay first removes those its dead start created (`Remnants` gives each
 one's creation time and whether the instance's identity made it: created
 since the lease's `first`, the seq's first start), each only while it is

@@ -76,7 +76,10 @@ async fn a_container_outside_the_state_is_found_with_no_command_run() {
             ("stray", stray.as_str())
         ]
     );
-    assert_eq!(outside[1].import, tofu.import_command(&request(), &stray));
+    assert_eq!(
+        outside[1].import,
+        crate::import_command(&tofu.settings, &request(), &stray)
+    );
     assert!(launcher.0.lock().unwrap().is_empty());
     assert!(tofu.plugin_cache.is_dir());
 }

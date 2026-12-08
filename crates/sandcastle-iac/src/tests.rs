@@ -108,6 +108,7 @@ fn tofu(launcher: Arc<Recorder>, data: &Path) -> Tofu {
         launcher,
         state_dir: data.join("state"),
         plugin_cache: data.join("plugins"),
+        settings: "/srv/sandcastle/settings.yaml".into(),
     }
 }
 
@@ -330,12 +331,13 @@ async fn a_terraform_runs_messages_name_terraform() {
     );
 }
 
-/// With a config whose `env` holds a variable the stack requires, the
-/// printed command, split as a POSIX shell splits it, sets the apply's
-/// environment and runs `init` and `import` of the apply's executable
-/// with its directory, state and inputs, the placeholder and the id.
+/// An import runs `init` and `import` as the apply ran them: its
+/// environment (the env secrets' values among it, a hyphenated variable of
+/// the stack too), directory, state and inputs, then the address and the
+/// id; the command an `attention` shows for it is `sandcastle import` of
+/// the bundle, holding no value.
 #[tokio::test]
-async fn the_import_command_splits_into_the_apply_s_environment_directory_state_and_inputs() {
+async fn an_import_runs_as_the_apply_and_its_command_names_the_bundle() {
     let launcher = Arc::new(Recorder::default());
     let data = tempfile::tempdir().unwrap();
     let tofu = tofu(launcher.clone(), data.path());
@@ -343,51 +345,47 @@ async fn the_import_command_splits_into_the_apply_s_environment_directory_state_
     request.dir = "/work/demo/2/a b/stack/it's".into();
     request
         .env
-        .insert("TF_VAR_greeting".into(), "hello $USER; `x` \"y\"".into());
-    // a variable `external-port` of the stack: no name a shell assigns
-    request
-        .env
         .insert("TF_VAR_external-port".into(), "8080".into());
-    tofu.apply(&request).await.unwrap();
-    let apply = launcher.0.lock().unwrap()[1].clone();
-    let id = "c".repeat(64);
-    let words = shlex::split(&tofu.import_command(&request, &id)).unwrap();
-    // in a subshell: `(` first, `)` last
-    assert_eq!([&words[0], &words[words.len() - 1]], ["(", ")"]);
-    let parts: Vec<&[String]> = words[1..words.len() - 1].split(|w| w == "&&").collect();
-    assert_eq!(parts.len(), 2, "{words:?}");
-    let split = |part: &[String]| {
-        assert_eq!(part[0], "env");
-        let part = &part[1..];
-        let at = part.iter().position(|w| !w.contains('=')).unwrap();
-        let env: BTreeMap<String, String> = part[..at]
-            .iter()
-            .map(|a| a.split_once('=').unwrap())
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
-            .collect();
-        (env, part[at].clone(), part[at + 1..].to_vec())
+    let read = sandcastle_core::providers::EnvSecret {
+        secret: "demo-key".into(),
+        value: "the-value".into(),
     };
-    let (env, program, init) = split(parts[0]);
-    assert_eq!(env, apply.env);
-    assert_eq!(program, request.binary);
-    assert_eq!(init[..2], [&apply.args[0], "init"]);
-    let (env, program, import) = split(parts[1]);
-    assert_eq!(env, apply.env);
-    assert_eq!(program, request.binary);
-    assert_eq!(import[..2], [&apply.args[0], "import"]);
-    let state = apply
-        .args
-        .iter()
-        .find(|a| a.starts_with("-state="))
+    request.secrets.insert("TF_VAR_api-key".into(), read);
+    tofu.apply(&request).await.unwrap();
+    let (apply, applied) = {
+        let ran = launcher.0.lock().unwrap();
+        (ran[1].clone(), ran.len())
+    };
+    assert_eq!(apply.env["TF_VAR_api-key"], "the-value");
+    let id = "c".repeat(64);
+    tofu.import(&request, "docker_container.web", &id)
+        .await
         .unwrap();
-    assert!(import.contains(state));
+    let ran = launcher.0.lock().unwrap()[applied..].to_vec();
+    let [init, import] = ran.as_slice() else {
+        panic!("{ran:?}")
+    };
+    assert_eq!((&init.env, &import.env), (&apply.env, &apply.env));
+    assert_eq!(init.args[..2], [&apply.args[0], "init"]);
+    assert_eq!(import.args[..2], [&apply.args[0], "import"]);
+    let state = apply.args.iter().find(|a| a.starts_with("-state="));
+    assert!(import.args.contains(state.unwrap()));
     let vars = |args: &[String]| -> Vec<String> {
         let at = args.iter().position(|a| a == "-var").unwrap();
         args[at..at + 8].to_vec()
     };
-    assert_eq!(vars(&import), vars(&apply.args));
-    assert_eq!(import[import.len() - 2..], [ADDRESS, id.as_str()]);
-    assert_eq!(words.iter().filter(|w| w.contains(ADDRESS)).count(), 1);
+    assert_eq!(vars(&import.args), vars(&apply.args));
+    let tail = &import.args[import.args.len() - 2..];
+    assert_eq!(tail, ["docker_container.web", id.as_str()]);
+
+    let command = crate::import_command(&tofu.settings, &request, &id);
+    assert_eq!(
+        command,
+        format!(
+            "sandcastle import --settings /srv/sandcastle/settings.yaml --name demo --bundle {} '{ADDRESS}' {id}",
+            request.bundle
+        )
+    );
 }
 
 /// A malformed field of a sensitive output: the error names the field
@@ -422,52 +420,4 @@ async fn a_malformed_sensitive_output_is_named_without_its_value() {
         assert!(!format!("{e:#}{e:?}").contains("SECRET"), "{e:#}");
         assert_eq!(failed.output, "tofu init ran\ntofu apply ran\n");
     }
-}
-
-/// An env secret's value goes to the `IaC` process's environment alone:
-/// the import command holds none and sets the variable to what the
-/// secret's shell command prints when it runs, so a value changed since
-/// the apply is the one the import gets; a read that fails stops it before
-/// any `IaC` run.
-#[tokio::test]
-async fn an_import_command_reads_an_env_secret_when_it_runs() {
-    use std::os::unix::fs::PermissionsExt;
-    let launcher = Arc::new(Recorder::default());
-    let data = tempfile::tempdir().unwrap();
-    let tofu = tofu(launcher.clone(), data.path());
-    let mut request = request();
-    // stands for the binary: prints the variable it was given
-    let binary = data.path().join("prints-key");
-    std::fs::write(&binary, "#!/bin/sh\nprintf '%s\\n' \"$TF_VAR_key\"\n").unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
-    request.binary = binary.display().to_string();
-    let read = sandcastle_core::providers::EnvSecret {
-        secret: "demo-key".into(),
-        value: "value-at-apply".into(),
-        shell: Some("printf %s value-now".into()),
-    };
-    request.secrets.insert("TF_VAR_key".into(), read);
-    tofu.apply(&request).await.unwrap();
-    let apply = launcher.0.lock().unwrap()[1].clone();
-    assert_eq!(apply.env["TF_VAR_key"], "value-at-apply");
-    let run = |import: &str| {
-        let ran = std::process::Command::new("sh")
-            .args(["-c", import])
-            .output()
-            .unwrap();
-        let text = |b: Vec<u8>| String::from_utf8(b).unwrap();
-        (text(ran.stdout), ran.status.success(), text(ran.stderr))
-    };
-    let import = tofu.import_command(&request, &"c".repeat(64));
-    assert!(!import.contains("value-at-apply"), "{import}");
-    let set = "( TF_VAR_key=$(printf %s value-now) && export TF_VAR_key && ";
-    assert!(import.starts_with(set), "{import}");
-    let (out, ok, _) = run(&import);
-    assert_eq!((out.as_str(), ok), ("value-now\nvalue-now\n", true));
-
-    let gone = "echo 'the secret demo-key is gone' >&2; exit 1";
-    request.secrets.get_mut("TF_VAR_key").unwrap().shell = Some(gone.into());
-    let (out, ok, err) = run(&tofu.import_command(&request, &"c".repeat(64)));
-    assert_eq!((out.as_str(), ok), ("", false));
-    assert!(err.contains("the secret demo-key is gone"), "{err}");
 }

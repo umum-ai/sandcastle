@@ -37,6 +37,7 @@ mod gcp_token;
 mod gcp_world;
 #[path = "stand/handler.rs"]
 mod handler;
+mod local_import;
 mod stack_lib;
 mod stand;
 mod stand_build;

@@ -13,7 +13,6 @@ async-trait.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-shlex.workspace = true
 tokio.workspace = true
 tempfile.workspace = true
 

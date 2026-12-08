@@ -559,13 +559,14 @@ running no command (none that prints sensitive values) and neither `init`
 nor `apply`. When one is not held, the seq ends in `needs_attention` with
 `attention.cause` `outside_state` (§6.6), nothing applied, and the lock
 taken for the apply released. Each container's `import` runs as printed on
-the instance's host in a POSIX shell once `<address>` is replaced: `env`
-with the environment the apply gets (the config's `env` and the provider
-cache setting) as quoted operands, so a name such as `TF_VAR_external-port`
-that no shell assigns is passed too, then the bundle's kept IaC executable runs
-`init` and then `import` with the apply's directory (which stays while the
-seq is the staging's latest), `-state` and `-var` inputs, the placeholder
-`<address>` and the container id as the import id, every word quoted.
+the instance's host in a POSIX shell once `<address>` is replaced: it
+stands alone, `sandcastle import` of the staging's recorded bundle (the
+instance settings' path, the staging, the bundle's digest, the placeholder
+`<address>` and the container id as the import id, every word quoted),
+which materialises the bundle in a clean directory, reads each of its
+`env_secrets` again and runs the bundle's kept IaC executable, `init` and
+then `import` with the apply's environment, `-state` and `-var` inputs: no
+secret's value is in the command.
 Sandcastle does not infer the address. A replay of the current seq's
 pending bundle first takes back what its dead start created: a container
 outside the state that the instance created since the seq's first start

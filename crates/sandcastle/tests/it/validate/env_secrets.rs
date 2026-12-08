@@ -14,9 +14,9 @@ fn with_mapping(yaml: &str, mapping: &str) -> String {
     )
 }
 
-/// Criterion 7, offline: a mapping to `PATH`, to a `TF_VAR_` key no shell
-/// assigns and one to no secret's name
-/// are problems naming the variable; one to a `TF_VAR_*` and to
+/// Criterion 7, offline: a mapping to `PATH`, to a `TF_VAR_` key that
+/// names no variable of a stack and one to no secret's name are problems
+/// naming the variable; one to a `TF_VAR_*` (a hyphenated one too) and to
 /// `CLOUDFLARE_API_TOKEN` pass, whatever secret the instance holds.
 #[tokio::test]
 async fn env_secrets_mapping_is_checked_offline_by_validate() {
@@ -42,7 +42,10 @@ async fn env_secrets_mapping_is_checked_offline_by_validate() {
         "{found:#?}"
     );
     let good = config_file(dir.path(), |y| {
-        with_mapping(&y, "TF_VAR_key: any-secret, CLOUDFLARE_API_TOKEN: cf_token")
+        with_mapping(
+            &y,
+            "TF_VAR_key: any-secret, TF_VAR_api-key: any-secret, CLOUDFLARE_API_TOKEN: cf_token",
+        )
     });
     validate_stand(&good, "main", "main").await.clean();
 }

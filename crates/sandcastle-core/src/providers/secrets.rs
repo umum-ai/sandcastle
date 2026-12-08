@@ -1,7 +1,7 @@
 //! The `Secrets` trait of PRD §8 (read a named secret), the reach of the
 //! instance's secrets, and the env secrets an `IaC` run is given.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use async_trait::async_trait;
 
@@ -19,15 +19,6 @@ pub trait Secrets: Send + Sync {
     /// The value of the secret `name`, read now: an error names it and
     /// never a value.
     async fn read(&self, name: &str) -> Result<String>;
-
-    /// A POSIX shell command that prints the value of `name` on the
-    /// instance's host and fails, naming it, when it cannot read it, which
-    /// an import command runs in its place; `None`
-    /// where the import command reads it itself (`sandcastle import`).
-    fn shell(&self, name: &str) -> Option<String> {
-        let _ = name;
-        None
-    }
 }
 
 /// The secrets of an instance that reaches none.
@@ -52,8 +43,6 @@ pub struct EnvSecret {
     /// The secret's name.
     pub secret: String,
     pub value: String,
-    /// [`Secrets::shell`] of the secret.
-    pub shell: Option<String>,
 }
 
 impl fmt::Debug for EnvSecret {
@@ -61,7 +50,28 @@ impl fmt::Debug for EnvSecret {
         f.debug_struct("EnvSecret")
             .field("secret", &self.secret)
             .field("value", &"<hidden>")
-            .field("shell", &self.shell)
             .finish()
     }
+}
+
+/// Each secret of the mapping `env_secrets` (variable to secret) read now
+/// from `secrets`, by its variable: one that cannot be read fails, naming
+/// the secret and its variable, never a value.
+///
+/// # Errors
+///
+/// When a secret cannot be read.
+pub async fn read_env_secrets(
+    secrets: &dyn Secrets,
+    env_secrets: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, EnvSecret>> {
+    let mut read = BTreeMap::new();
+    for (var, secret) in env_secrets {
+        let value = (secrets.read(secret).await).map_err(|e| {
+            anyhow::anyhow!("the env secret {secret} of {var} cannot be read: {e:#}")
+        })?;
+        let secret = secret.clone();
+        read.insert(var.clone(), EnvSecret { secret, value });
+    }
+    Ok(read)
 }

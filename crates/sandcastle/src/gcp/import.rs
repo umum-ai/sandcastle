@@ -18,14 +18,14 @@
 //! again from Secret Manager with the caller's own credential (it needs
 //! `secretAccessor` on them). No execution's directory is read.
 
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 use anyhow::Context;
 use sandcastle_core::{
     assets::pull_into,
     bundles,
     config::{Iac, Settings},
-    providers::{ApplyRequest, Builder, EnvSecret, Secrets},
+    providers::{ApplyRequest, Builder, read_env_secrets},
     staging::{Journal, journal_key},
 };
 
@@ -94,19 +94,7 @@ pub async fn import(
     }
     // each read again now, with the caller's own credential: a value
     // changed since the apply is the one imported with
-    let secrets = world.secrets(&gcp);
-    let mut env_secrets = BTreeMap::new();
-    for (var, secret) in &bundle.env_secrets {
-        let value = (secrets.read(secret).await)
-            .with_context(|| format!("the env secret {secret} of {var} cannot be read"))?;
-        let secret = secret.clone();
-        let read = EnvSecret {
-            secret,
-            value,
-            shell: None,
-        };
-        env_secrets.insert(var.clone(), read);
-    }
+    let secrets = read_env_secrets(&world.secrets(&gcp), &bundle.env_secrets).await?;
     let request = ApplyRequest {
         binary: resolved.path.display().to_string(),
         iac: bundle.iac.binary.clone(),
@@ -116,7 +104,7 @@ pub async fn import(
             .with_context(|| format!("writing the bundle into {}", dir.display()))?,
         inputs,
         env: bundle.env.clone(),
-        secrets: env_secrets,
+        secrets,
         bundle: digest.into(),
     };
     runner.import(&request, address, id).await

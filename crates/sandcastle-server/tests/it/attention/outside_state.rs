@@ -4,6 +4,7 @@
 //! `needs_attention`, nothing applied.
 
 use super::*;
+use crate::common::SETTINGS_PATH;
 
 /// web's container in the harness's stack.
 const WEB: &str = "sandcastle_test_demo_web";
@@ -32,14 +33,6 @@ async fn outside_update(h: &Harness) -> ResultBlock {
     result
 }
 
-/// What the directory `-chdir=` of an import command names.
-fn chdir(import: &str) -> std::path::PathBuf {
-    let word = import
-        .split(' ')
-        .find_map(|w| w.trim_matches('\'').strip_prefix("-chdir="));
-    word.expect("a -chdir").into()
-}
-
 #[tokio::test]
 async fn an_update_meeting_a_container_outside_the_state_needs_attention_on_every_surface_and_applies_nothing()
  {
@@ -50,19 +43,22 @@ async fn an_update_meeting_a_container_outside_the_state_needs_attention_on_ever
     let attention = result.attention.clone().unwrap();
     assert!(attention.message.unwrap().contains("<address>"));
     let import = &attention.resources[0].import;
-    assert!(import.contains(&format!(" '<address>' {id}")), "{import}");
-    assert!(
-        import.contains(&h.shipped().display().to_string()),
-        "{import}"
+    // it stands alone: `sandcastle import` of the bundle the update was to
+    // apply, which the Store holds
+    let bundle = import.split(' ').skip_while(|w| *w != "--bundle").nth(1);
+    let bundle = bundle.expect("a --bundle");
+    assert_eq!(
+        *import,
+        format!(
+            "sandcastle import --settings {SETTINGS_PATH} --name demo --bundle {bundle} '<address>' {id}"
+        )
     );
+    let key = format!("bundles/demo-1/{bundle}");
     assert!(
-        import.contains("-state=")
-            && import.contains("init")
-            && import.contains("TF_VAR_instance=test"),
-        "{import}"
+        sandcastle_core::store::Store::get(&*h.store, &key)
+            .unwrap()
+            .is_some()
     );
-    // the directory it names is there while the seq is the latest
-    assert!(chdir(import).join("main.tf").is_file(), "{import}");
     // nothing applied: the first apply only; the lock taken is released
     assert_eq!(h.iac.applies.lock().unwrap().len(), 1);
     assert_eq!(lock(&h, "demo"), None);

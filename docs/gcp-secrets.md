@@ -17,7 +17,6 @@ Secret Manager in the instance's project, and the settings'
   not exist or has no version; 403: denied). Google not answering is a
   problem too, never a reach taken for granted.
 - `read(name)` is `versions/latest:access` with the process's own token.
-- `shell(name)` is none: no import command holds a secret (below).
 
 `serve` and the reconcile job run as the service identity, which holds only
 `roles/secretmanager.viewer` on each listed secret (metadata: `versions.get`),

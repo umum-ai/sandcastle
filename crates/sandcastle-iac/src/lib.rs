@@ -41,6 +41,8 @@ pub struct Tofu {
     /// Everything else a run writes is the staging's own: its state file and
     /// its module directory under `work/<name>/<seq>`.
     pub plugin_cache: PathBuf,
+    /// The instance settings' path, as the import commands name it.
+    pub settings: String,
 }
 
 impl Tofu {
@@ -59,15 +61,6 @@ impl Tofu {
     /// `TF_PLUGIN_CACHE_DIR` of the host or of the config's `env`.
     #[must_use]
     pub fn cmd(&self, request: &ApplyRequest, args: &[&str]) -> Cmd {
-        let mut cmd = self.bare(request, args);
-        let secrets = request.secrets.iter();
-        cmd.env
-            .extend(secrets.map(|(var, s)| (var.clone(), s.value.clone())));
-        cmd
-    }
-
-    /// [`Tofu::cmd`] without the env secrets: what an import command shows.
-    fn bare(&self, request: &ApplyRequest, args: &[&str]) -> Cmd {
         let mut cmd = Cmd::new(&request.binary)
             .args([format!("-chdir={}", request.dir.display())])
             .args(args.iter().copied());
@@ -77,6 +70,9 @@ impl Tofu {
             "TF_PLUGIN_CACHE_DIR".into(),
             self.cache(request).display().to_string(),
         );
+        let secrets = request.secrets.iter();
+        cmd.env
+            .extend(secrets.map(|(var, s)| (var.clone(), s.value.clone())));
         cmd
     }
 
@@ -84,42 +80,32 @@ impl Tofu {
         self.state_dir.join(format!("{name}.tfstate"))
     }
 
-    /// The command that imports the container `id` at `<address>` into the
-    /// staging's state as the apply of `request` would run, for a POSIX
-    /// shell: in a subshell, each env secret's variable set and exported,
-    /// then `init`, then `import`, each run by `env` with the apply's
-    /// environment, every word quoted. An env secret is no value of it: its
-    /// variable is set to what the secret's shell command
-    /// ([`sandcastle_core::providers::Secrets::shell`]) prints when the
-    /// command runs, so a value changed since is the one imported with, and
-    /// one it cannot read stops the command before any `IaC` run. The value
-    /// is never an argument of a process: the variable (a name a shell
-    /// assigns, [`sandcastle_core::config::reaches_iac`]) goes through the
-    /// environment alone.
-    #[must_use]
-    pub fn import_command(&self, request: &ApplyRequest, id: &str) -> String {
-        let state = format!("-state={}", self.state_file(&request.inputs.name).display());
-        let init = self.bare(request, &["init", "-input=false"]);
-        let import = self
-            .bare(request, &["import", "-input=false", &state])
-            .args(vars(&request.inputs))
-            .args([ADDRESS, id]);
-        // shortcut: an adapter without a shell command leaves the variable
-        // for the human to set; the local adapter has one
-        let set = request.secrets.iter().map(|(var, s)| {
-            let set = s.shell.as_ref().map_or_else(
-                || format!(": \"${{{var}:?the value of the secret {}}}\"", s.secret),
-                |shell| format!("{var}=$({shell})"),
-            );
-            format!("{set} && export {var} && ")
-        });
-        let set: String = set.collect();
-        format!("( {set}{} && {} )", line(&init), line(&import))
+    /// Imports the container `id` at `address` into the staging's state, as
+    /// the apply of `request` would see it: `init`, then `import` with its
+    /// state, inputs and environment; returns the output of both.
+    ///
+    /// # Errors
+    ///
+    /// When a command fails or cannot run.
+    pub async fn import(
+        &self,
+        request: &ApplyRequest,
+        address: &str,
+        id: &str,
+    ) -> anyhow::Result<String> {
+        let (_, output) = self.run(request, &["import"], &[address, id]).await?;
+        Ok(output)
     }
 
-    /// `init`, then `verb` (apply or destroy) with the state and the inputs;
-    /// returns the state argument and the output of both.
-    async fn run(&self, request: &ApplyRequest, verb: &str) -> anyhow::Result<(String, String)> {
+    /// `init`, then `args` (`apply` or `destroy` and `-auto-approve`, or
+    /// `import`) with the state and the inputs, then `tail`; returns the
+    /// state argument and the output of both.
+    async fn run(
+        &self,
+        request: &ApplyRequest,
+        args: &[&str],
+        tail: &[&str],
+    ) -> anyhow::Result<(String, String)> {
         std::fs::create_dir_all(&self.state_dir)?;
         std::fs::create_dir_all(self.cache(request))?;
         let (iac, inputs) = (&request.iac, &request.inputs);
@@ -130,24 +116,44 @@ impl Tofu {
             .run(&init)
             .await?
             .check(&format!("{iac} init"))?;
-        let run = self
-            .cmd(
-                request,
-                &[verb, "-auto-approve", "-input=false", "-no-color", &state],
-            )
-            .args(vars(inputs));
+        let run = (self.cmd(request, args))
+            .args(["-input=false", "-no-color", &state])
+            .args(vars(inputs))
+            .args(tail.iter().copied());
         let init = init.combined();
         let ran = self.launcher.run(&run).await?;
         let output = format!("{init}{}", ran.combined());
         if !ran.success() {
             return Err(ToolFailed {
-                message: format!("{iac} {verb} failed"),
+                message: format!("{iac} {} failed", args[0]),
                 output,
             }
             .into());
         }
         Ok((state, output))
     }
+}
+
+/// The command that imports the resource `id` at `<address>` from the
+/// bundle `request` runs: `sandcastle import` on the instance settings
+/// `settings`.
+///
+/// It stands alone: it reads that bundle from the Store and each secret of
+/// its `env_secrets` when it runs, so no value is in it.
+#[must_use]
+pub fn import_command(settings: &str, request: &ApplyRequest, id: &str) -> String {
+    let import = Cmd::new("sandcastle").args([
+        "import",
+        "--settings",
+        settings,
+        "--name",
+        &request.inputs.name,
+        "--bundle",
+        &request.bundle,
+        ADDRESS,
+        id,
+    ]);
+    line(&import)
 }
 
 /// `cmd` as one line of a POSIX shell, run by `env` with its environment
@@ -232,7 +238,7 @@ fn json(map: &BTreeMap<String, String>) -> String {
 #[async_trait]
 impl IacRunner for Tofu {
     async fn apply(&self, request: &ApplyRequest) -> anyhow::Result<Logged<StackOutput>> {
-        let (state, output) = self.run(request, "apply").await?;
+        let (state, output) = self.run(request, &["apply", "-auto-approve"], &[]).await?;
         // `output -json` prints sensitive values: its output is read here
         // and never kept, a failure included.
         let read = self.cmd(request, &["output", "-json", "-no-color", &state]);
@@ -251,7 +257,9 @@ impl IacRunner for Tofu {
     }
 
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
-        self.run(request, "destroy").await.map(|(_, output)| output)
+        self.run(request, &["destroy", "-auto-approve"], &[])
+            .await
+            .map(|(_, output)| output)
     }
 
     /// Reads the state file Sandcastle keeps for the staging (none: nothing
@@ -276,7 +284,7 @@ impl IacRunner for Tofu {
             .map(|c| Outside {
                 name: c.name.clone(),
                 id: c.id.clone(),
-                import: self.import_command(request, &c.id),
+                import: import_command(&self.settings, request, &c.id),
                 delete: None,
             })
             .collect();

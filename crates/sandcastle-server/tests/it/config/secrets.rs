@@ -176,9 +176,9 @@ async fn a_secret_gone_while_an_approval_waits_refuses_it() {
 }
 
 /// Criterion 7: a mapping whose variable may not reach the `IaC` run
-/// (`PATH`, or a `TF_VAR_` key no shell assigns), or whose secret is no
-/// secret's name, is a problem of the pending config and refused; one of a
-/// `TF_VAR_*` and of
+/// (`PATH`, or a `TF_VAR_` key that names no variable of a stack), or whose
+/// secret is no secret's name, is a problem of the pending config and
+/// refused; one of a `TF_VAR_*` (a hyphenated one too) and of
 /// `CLOUDFLARE_API_TOKEN` is accepted.
 #[tokio::test]
 async fn env_secrets_mapping_is_checked() {
@@ -218,7 +218,10 @@ async fn env_secrets_mapping_is_checked() {
         .await
         .error(422, "config_problems");
 
-    let good = mapped(&text(CONFIG), "TF_VAR_key: tf, CLOUDFLARE_API_TOKEN: cf");
+    let good = mapped(
+        &text(CONFIG),
+        "TF_VAR_key: tf, TF_VAR_api-key: tf, CLOUDFLARE_API_TOKEN: cf",
+    );
     push_config(&h.github, &h.settings, &good);
     pass(&h.ops).await;
     assert_eq!(problems(&h).await, [] as [String; 0]);

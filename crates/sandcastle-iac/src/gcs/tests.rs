@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 use sandcastle_core::{
     process::{Launcher, Output},
     providers::StackInputs,
+    staging::ADDRESS,
     store::MemStore,
 };
 use serde_json::json;
@@ -70,11 +71,11 @@ fn world() -> World {
             launcher: launcher.clone(),
             state_dir: data.path().join("unused"),
             plugin_cache: data.path().join("plugins"),
+            settings: "/secrets/settings/settings.yaml".into(),
         },
         bucket: "epic-a-state".into(),
         objects: objects.clone(),
         scratch: data.path().join("work/state"),
-        settings: "/secrets/settings/settings.yaml".into(),
     };
     let request = ApplyRequest {
         binary: "/opt/tofu-a".into(),

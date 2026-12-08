@@ -5,6 +5,8 @@
 //! GitHub App, its id and private key read from the secret area (the local
 //! adapter's arrangement: one identity, one secret area for all three).
 
+pub mod import;
+
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -12,6 +14,7 @@ use std::{
 
 use anyhow::Context;
 use sandcastle_core::{
+    binaries::{self, Binaries},
     clock::SystemClock,
     config::Settings,
     ops::{Ops, Providers},
@@ -20,8 +23,9 @@ use sandcastle_core::{
     store::Store,
 };
 use sandcastle_github::{Bot, HttpGitHub};
+use sandcastle_iac::Tofu;
 use sandcastle_local::{
-    adapters::{Buildx, DockerImages, LocalExecutor, LocalState},
+    adapters::{Buildx, DockerImages, HttpFetch, LocalExecutor, LocalState, on_path},
     env_file::EnvFile,
     gate::RegistryGate,
     process::{SystemLauncher, identity},
@@ -124,12 +128,7 @@ impl Local {
             instance: self.instance(),
         };
         let registry = self.oci_registry();
-        let builder = Buildx {
-            launcher: self.launcher.clone(),
-            binary: "buildx".into(),
-            docker: "docker".into(),
-            instance: self.instance(),
-        };
+        let builder = self.buildx();
         let hooks = self.http.clone();
         let secrets = self.env_secrets();
         let ops = Ops::new(
@@ -149,6 +148,64 @@ impl Local {
             identity(std::process::id())?,
         );
         Ok(ops.with_hooks(hooks).with_secrets(secrets))
+    }
+
+    /// The builder of images and asset bundles.
+    #[must_use]
+    pub fn buildx(&self) -> Buildx {
+        Buildx {
+            launcher: self.launcher.clone(),
+            binary: "buildx".into(),
+            docker: "docker".into(),
+            instance: self.instance(),
+        }
+    }
+
+    /// The `IaC` binaries: kept under `<data>/iac`, the shipped one the
+    /// `tofu` on `PATH`.
+    ///
+    /// # Errors
+    ///
+    /// When the HTTP client cannot be built.
+    pub fn binaries(&self) -> anyhow::Result<Binaries> {
+        Ok(Binaries {
+            dir: self.data.join("iac"),
+            source: self.settings.iac_releases.clone(),
+            terraform_source: self.settings.terraform_releases.clone(),
+            platform: binaries::platform(),
+            shipped: on_path("tofu"),
+            fetch: Arc::new(HttpFetch::new()?),
+            clock: Arc::new(SystemClock),
+        })
+    }
+
+    /// The `IaC` runner of the state files under `<data>/state`, its import
+    /// commands naming the instance settings `settings`.
+    #[must_use]
+    pub fn tofu(&self, settings: &Path) -> Tofu {
+        Tofu {
+            launcher: self.launcher.clone(),
+            state_dir: self.data.join("state"),
+            plugin_cache: self.data.join("plugins"),
+            settings: settings.display().to_string(),
+        }
+    }
+
+    /// What `sandcastle import` runs with on the instance settings
+    /// `settings`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Local::binaries`].
+    pub fn import(&self, settings: &Path) -> anyhow::Result<import::Import> {
+        Ok(import::Import {
+            store: self.store.clone(),
+            secrets: self.env_secrets(),
+            registry: Arc::new(self.oci_registry()),
+            builder: Arc::new(self.buildx()),
+            binaries: self.binaries()?,
+            tofu: self.tofu(settings),
+        })
     }
 
     /// The instance's env secrets: its env file (`cloud.local.env_file`),
