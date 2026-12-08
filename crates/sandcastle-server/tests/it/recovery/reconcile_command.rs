@@ -177,3 +177,31 @@ async fn a_pass_whose_registry_refuses_exits_zero() {
         "{said:?}"
     );
 }
+
+/// The Store failing the list of replies leaves every owed reply unwritten:
+/// the pass fails, its lines kept, and its retry writes the reply.
+#[tokio::test]
+async fn a_pass_the_store_fails_listing_the_replies_exits_non_zero_and_its_retry_writes_them() {
+    let h = Harness::new();
+    h.create("demo", json!({})).await.unwrap();
+    let dead = h.crash_at("mid-build", "demo", 1).await;
+    *h.comments.refuse.lock().unwrap() = true;
+    let event = common::comment_event(601, "demo/hello", 1, "sandcastle list", h.now());
+    assert_eq!(common::deliver_to(h.router.clone(), &event).await, 202);
+    *h.comments.refuse.lock().unwrap() = false;
+    h.store.fail(|key| key == "replies/");
+    let failed = sandcastle_server::pass(&h.new_ops()).await.unwrap_err();
+    assert!(failed.error.starts_with("replies: "), "{failed:?}");
+    assert_eq!(
+        failed.lines,
+        [format!(
+            "demo seq 1: holder {dead} of start 1 is dead; launched start 2"
+        )]
+    );
+    assert!(h.comments.on("demo/hello", 1).is_empty());
+    h.store.heal();
+    let printed = sandcastle_server::pass(&h.new_ops()).await.unwrap();
+    assert_eq!(printed.len(), 1, "{printed:?}");
+    assert!(printed[0].starts_with("reply to comment 601: "), "{printed:?}");
+    assert_eq!(h.comments.on("demo/hello", 1).len(), 1);
+}

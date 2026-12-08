@@ -93,14 +93,16 @@ pub async fn pass(ops: &Ops) -> Result<Vec<String>, Failed> {
     let pass = ops.reconcile("sandcastle reconcile").await;
     let mut done = pass.done;
     // boxed: the pass and the publication in one future are too large
-    done.extend(Box::pin(ops.publish()).await);
-    if done.is_empty() && pass.said == 0 && pass.failed.is_none() {
+    let (published, unlisted) = Box::pin(ops.publish_checked()).await;
+    done.extend(published);
+    let failed = pass.failed.or(unlisted);
+    if done.is_empty() && pass.said == 0 && failed.is_none() {
         done.push(
             "nothing to do: no delivery to redeliver, no receipt to settle, no staging to recover or expire, nothing to sweep or reclaim, no reply to write"
                 .into(),
         );
     }
-    match pass.failed {
+    match failed {
         Some(error) => Err(Failed { lines: done, error }),
         None => Ok(done),
     }

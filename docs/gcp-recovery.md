@@ -72,8 +72,9 @@ the next one. Retrying a run that did start costs one more pass, which
 does nothing the first did not.
 
 `sandcastle reconcile` exits non-zero only when its pass could not do its
-work: the Store failed a part of it (on `gcp` the Store is Cloud Storage,
-so Google's credentials refused fail it so too), or the settings or the
+work: the Store failed a part of it, the list of owed replies included
+(on `gcp` the Store is Cloud Storage, so Google's credentials refused fail
+it so too), or the settings or the
 process's record could not be read or written before it began. Its lines
 are printed all the same. An error of one part that is no Store's (a
 staging's, GitHub's, the sweep's removals, the remover's launch, the

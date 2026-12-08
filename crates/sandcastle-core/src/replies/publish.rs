@@ -200,9 +200,16 @@ impl Ops {
     /// per reply posted or edited. A reply that still cannot be written
     /// stays owed.
     pub async fn publish(&self) -> Vec<String> {
+        self.publish_checked().await.0
+    }
+
+    /// [`Ops::publish`], and the Store's failure to list the replies, which
+    /// left every owed reply unwritten: `sandcastle reconcile` fails its pass
+    /// on it, as on any other part the Store kept from its work.
+    pub async fn publish_checked(&self) -> (Vec<String>, Option<String>) {
         let mut done = Vec::new();
         if self.comments.is_none() {
-            return done;
+            return (done, None);
         }
         // shortcut: reads every reply record on each pass; index the owed
         // ones once an instance keeps many thousands of them.
@@ -210,7 +217,8 @@ impl Ops {
             Ok(keys) => keys,
             Err(e) => {
                 eprintln!("replies: {e}");
-                return done;
+                let failed = matches!(e, StoreError::Io(_)).then(|| format!("replies: {e}"));
+                return (done, failed);
             }
         };
         for key in keys {
@@ -235,7 +243,7 @@ impl Ops {
                 Err(e) => eprintln!("the reply to comment {id}: {e:#}"),
             }
         }
-        done
+        (done, None)
     }
 }
 
