@@ -87,7 +87,13 @@ impl Write for Buffer {
 
 /// The CLI against `url` with the token directory `tokens` and `stdin`:
 /// its exit code, standard output and standard error.
-async fn cli(stand: &Stand, url: &str, tokens: &str, stdin: &str, args: &[&str]) -> [String; 3] {
+pub async fn cli(
+    stand: &Stand,
+    url: &str,
+    tokens: &str,
+    stdin: &str,
+    args: &[&str],
+) -> [String; 3] {
     let (stdout, stderr) = (Buffer::default(), Buffer::default());
     let cx = Context {
         vars: BTreeMap::from([

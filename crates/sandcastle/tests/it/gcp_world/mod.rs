@@ -71,6 +71,15 @@ services:
 limits: {ttl: 1h, stagings: 2}
 ";
 
+/// [`CONFIG`] with the asset service `site` too: the stand's two-service
+/// example, as `gcp_control` (`scripts/stack-lib/gcp.sh`) writes it.
+pub fn two_services() -> String {
+    let site = "  site: {repo: demo/site, build: {dockerfile: Dockerfile, target: assets, output: assets, args: {STAGING: \"{name}\"}}}\n";
+    CONFIG
+        .replace("demo/hello]", "demo/hello, demo/site]")
+        .replace("limits:", &format!("{site}limits:"))
+}
+
 /// The branch of the control repository whose config ([`two_installations`])
 /// a walk makes the default to pend it.
 pub const TWO_INSTALLATIONS: &str = "two-installations";
