@@ -30,7 +30,10 @@ use sandcastle_core::{
     ops::Ops,
 };
 use sandcastle_gcp::{
-    credentials::Credentials, double::Google, process::Process, storage::GcsStore,
+    credentials::Credentials,
+    double::{Google, run::Ran},
+    process::Process,
+    storage::GcsStore,
 };
 use sandcastle_local::secrets::{
     GITHUB_APP_ID, GITHUB_APP_KEY, GITHUB_APP_SECRET, GITHUB_WEBHOOK_SECRET,
@@ -40,7 +43,7 @@ use tokio::sync::mpsc;
 use tower::ServiceExt;
 
 use crate::common::APP_KEY;
-pub use executions::{Ended, Removed, Runs};
+pub use executions::{Ended, Migrations, Removed, Runs};
 use github::github;
 pub use github::{exchange, rest};
 use tofu::TofuDouble;
@@ -111,12 +114,16 @@ pub struct Stand {
     /// The points the executions stop at (armed by the test).
     pub faults: Faults,
     runs: Mutex<Runs>,
+    /// What the executions of a migration job do.
+    pub migrations: Mutex<Migrations>,
     /// Each execution's run, by its name: what a cancel stops.
     tasks: Arc<Mutex<BTreeMap<String, tokio::task::JoinHandle<()>>>>,
     ended: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ended>>,
     tell: mpsc::UnboundedSender<Ended>,
     removed: tokio::sync::Mutex<mpsc::UnboundedReceiver<Removed>>,
     removed_tell: mpsc::UnboundedSender<Removed>,
+    migrated: tokio::sync::Mutex<mpsc::UnboundedReceiver<Ran>>,
+    migrated_tell: mpsc::UnboundedSender<Ran>,
 }
 
 /// `serve` of one process: its Ops, router and process record.
@@ -146,13 +153,18 @@ impl Stand {
         let google = Arc::new(Google::default());
         google.accept(TOKEN);
         google.run.job(JOB);
+        google
+            .logging
+            .view(&sandcastle_gcp::jobs::view(PROJECT, INSTANCE));
         let base = google.clone().serve().await;
         let parent = format!("projects/{PROJECT}/locations/{REGION}");
         let clock = Arc::new(ManualClock::new(Duration::from_hours(500_000)));
+        google.logging.clock(clock.clone());
         let tofu = TofuDouble::new(google.clone(), &parent, INSTANCE, clock.clone());
         let tofu = Arc::new(tofu);
         let (tell, ended) = mpsc::unbounded_channel();
         let (removed_tell, removed) = mpsc::unbounded_channel();
+        let (migrated_tell, migrated) = mpsc::unbounded_channel();
         let stand = Arc::new(Self {
             settings: settings(&secrets, &url),
             dir,
@@ -165,11 +177,14 @@ impl Stand {
             tofu,
             faults: Faults::new(),
             runs: Mutex::new(Runs::Converge),
+            migrations: Mutex::new(Migrations::Succeed),
             tasks: Arc::default(),
             ended: tokio::sync::Mutex::new(ended),
             tell,
             removed: tokio::sync::Mutex::new(removed),
             removed_tell,
+            migrated: tokio::sync::Mutex::new(migrated),
+            migrated_tell,
         });
         ship(&stand.dir.path().join("world"));
         stand.approve_config(config);

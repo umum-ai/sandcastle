@@ -113,8 +113,9 @@ impl TofuDouble {
                 "Error: Resource already managed by OpenTofu: {address}\n"
             ));
         }
-        let services = self.google.services.services();
-        let uid = services
+        let mut known = self.google.services.services();
+        known.extend(self.google.run.jobs());
+        let uid = known
             .get(id)
             .ok_or_else(|| format!("Error: Cannot import non-existent remote object {id}\n"))?;
         let mut parts: Vec<&str> = address.rsplitn(3, '.').collect();
@@ -141,7 +142,7 @@ impl TofuDouble {
     }
 }
 
-/// The full names of the services a state holds.
+/// The full names of the services and jobs a state holds.
 pub(super) fn services(state: Option<&Value>) -> Vec<String> {
     let resources = state.and_then(|s| s["resources"].as_array().cloned());
     let instances = resources.into_iter().flatten().flat_map(|r| {
@@ -153,7 +154,7 @@ pub(super) fn services(state: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-/// The `uid`s of the services a state holds.
+/// The `uid`s of the services and jobs a state holds.
 pub(super) fn uids(state: Option<&Value>) -> Vec<String> {
     let resources = state.and_then(|s| s["resources"].as_array().cloned());
     let instances = resources.into_iter().flatten().flat_map(|r| {

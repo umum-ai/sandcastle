@@ -2,7 +2,12 @@
 
 use std::fmt::Write as _;
 
-use crate::{faults::during, logs, providers::Probe, staging::rfc3339};
+use crate::{
+    faults::during,
+    logs,
+    providers::{Exit, Probe},
+    staging::rfc3339,
+};
 
 use super::{
     POLL, PROBE_ATTEMPT,
@@ -19,10 +24,12 @@ impl Run<'_> {
         );
         let run = run.await?;
         let link = self.keep(&run.output)?;
-        let message = match run.code {
-            Some(0) => return Ok(()),
-            Some(code) => format!("migration job {job} exited with code {code}"),
-            None => format!("migration job {job} was ended by a signal"),
+        let message = match run.exit {
+            Exit::Code(0) => return Ok(()),
+            Exit::Code(code) => format!("migration job {job} exited with code {code}"),
+            Exit::Signal => format!("migration job {job} was ended by a signal"),
+            Exit::NoCode => format!("migration job {job} failed with no exit code"),
+            Exit::Cancelled => format!("migration job {job} was cancelled"),
         };
         Err(Kept {
             message,

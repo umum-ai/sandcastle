@@ -12,9 +12,9 @@
 //! ([`remove()`]) is another, the remover a pass launches when a removal is
 //! owed (a pass here only judges: the service identity may not remove
 //! images). [`import()`] is a human's: it imports a service outside a
-//! staging's state from the staging's recorded bundle. Images and asset bundles are on Artifact
-//! Registry; `Jobs` are not built yet and refuse by name
-//! (`sandcastle_gcp::missing::Missing`).
+//! staging's state from the staging's recorded bundle. Images and asset
+//! bundles are on Artifact Registry; migrations are executions of the
+//! stack's Cloud Run jobs, their output read from Cloud Logging.
 
 use std::{
     path::{Path, PathBuf},

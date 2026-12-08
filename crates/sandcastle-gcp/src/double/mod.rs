@@ -33,6 +33,7 @@ pub const TOKEN_SECONDS: u64 = 3599;
 
 pub mod artifacts;
 pub mod build;
+pub mod logging;
 pub mod run;
 pub mod services;
 mod storage;
@@ -43,6 +44,8 @@ pub struct Google {
     pub run: run::Runs,
     /// Cloud Run's services.
     pub services: services::Services,
+    /// Cloud Logging's entries.
+    pub logging: logging::Logging,
     /// Cloud Build's builds.
     pub build: build::Builds,
     /// Artifact Registry's images, where the builds push theirs.
@@ -56,6 +59,7 @@ impl Default for Google {
             state: Mutex::default(),
             run: run::Runs::default(),
             services: services::Services::default(),
+            logging: logging::Logging::default(),
             build: build::Builds::new(artifacts.clone()),
             artifacts,
         }
@@ -144,6 +148,7 @@ impl Google {
             .merge(storage::routes())
             .merge(run::routes())
             .merge(services::routes())
+            .merge(logging::routes())
             .merge(build::routes())
             .merge(artifacts::routes())
             .with_state(self)

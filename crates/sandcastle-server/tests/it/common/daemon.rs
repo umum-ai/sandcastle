@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use sandcastle_core::{
     clock::ManualClock,
     process::{Cmd, Launcher, Output},
-    providers::{Image, Images, JobRun, Jobs, ProbeResponse, Prober},
+    providers::{Exit, Image, Images, JobRun, Jobs, ProbeResponse, Prober},
     staging::rfc3339,
 };
 
@@ -55,7 +55,7 @@ impl Jobs for FakeJobs {
             .cloned()
             .unwrap_or_else(|| (0, format!("migrated {job}: 1 applied\n")));
         Ok(JobRun {
-            code: Some(code),
+            exit: Exit::Code(code),
             output,
         })
     }

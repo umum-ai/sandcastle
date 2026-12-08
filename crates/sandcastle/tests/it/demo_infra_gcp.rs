@@ -4,10 +4,12 @@
 //! service site, in the stack, serves the files of `assets.site` from a
 //! static server; each as the runtime identity, public with the invoker
 //! check off, named and labelled by the instance and the staging, removable
-//! by a destroy; their URLs are the stack contract's. `validate` passing on
-//! it is `stack_lib::gcp_seed`'s. The stand's example (its config, the fake
-//! GitHub's repositories, this stack) reaches `ready` on the Google Cloud
-//! doubles over every way in, and leaves nothing once destroyed.
+//! by a destroy; their URLs are the stack contract's; hello's migration is a
+//! Cloud Run job of its image given in the output's `migrate`. `validate`
+//! passing on it is `stack_lib::gcp_seed`'s. The stand's example (its
+//! config, the fake GitHub's repositories, this stack) reaches `ready` on
+//! the Google Cloud doubles over every way in, its migration run once per
+//! create, and leaves nothing once destroyed.
 
 use hcl::{Block, Body};
 use sandcastle_core::staging::Status;
@@ -15,8 +17,8 @@ use serde_json::{Value, json};
 
 use crate::bootstrap_gcp::{attr, blocks_of, nested, resource, resources};
 use crate::gcp_world::{
-    IMAGES, STATE,
-    walk::{destroyed, pass, ready},
+    IMAGES, JOB, STATE,
+    walk::{destroyed, events, pass, ready},
 };
 
 mod example;
@@ -142,10 +144,54 @@ fn site_is_public_labelled_runs_as_the_runtime_identity_and_both_urls_are_output
     }
 }
 
+/// hello's migration is a Cloud Run job of hello's image running `sh
+/// /migrate.sh`, named by the instance and the staging (the instance first,
+/// as the stand's teardown selects), labelled as site is, run as the
+/// runtime identity, without deletion protection and run once (no retry);
+/// the output's `migrate` gives its short name.
+#[test]
+fn the_stack_declares_hellos_migration_job() {
+    let stack = stack();
+    let jobs = resources(&stack, "google_cloud_run_v2_job");
+    let names: Vec<_> = jobs.iter().map(|(n, _)| *n).collect();
+    assert_eq!(names, ["hello_migrate"]);
+    let job = resource(&stack, "google_cloud_run_v2_job", "hello_migrate");
+    assert_eq!(
+        attr(job, "name"),
+        "\"${var.instance}-${var.name}-hello-migrate\""
+    );
+    assert_eq!(attr(job, "location"), "var.region");
+    assert_eq!(attr(job, "labels"), attr(site(&stack), "labels"));
+    let labels: String = attr(job, "labels").split_whitespace().collect();
+    assert_eq!(
+        labels,
+        "merge(var.labels,{sandcastle=var.name,\"sandcastle-instance\"=var.instance})"
+    );
+    assert_eq!(attr(job, "deletion_protection"), "false");
+    let task = nested(job, &["template", "template"]);
+    assert_eq!(attr(task, "service_account"), "var.service_account");
+    assert_eq!(attr(task, "max_retries"), "0");
+    let container = nested(task, &["containers"]);
+    assert_eq!(attr(container, "image"), "var.images.hello");
+    let command: String = attr(container, "command").split_whitespace().collect();
+    assert_eq!(command, "[\"sh\",\"/migrate.sh\"]");
+
+    let output = stack
+        .iter()
+        .find(|b| b.identifier.as_str() == "output" && b.labels[0].as_str() == "sandcastle")
+        .expect("output sandcastle");
+    let value: String = attr(&output.body, "value").split_whitespace().collect();
+    assert!(
+        value.contains("migrate=[google_cloud_run_v2_job.hello_migrate.name]"),
+        "{value}"
+    );
+}
+
 /// The stand's example is created on the Google Cloud doubles over REST,
 /// MCP, the CLI and by comment: each reaches `ready` with the URLs of hello
 /// and site, its apply given hello's image and site's assets, a directory
-/// holding the files the `assets` stage exported.
+/// holding the files the `assets` stage exported; each runs its migration
+/// job once, after the apply and before the probes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_two_service_example_reaches_ready() {
     let (stand, serve) = example::stand().await;
@@ -168,11 +214,30 @@ async fn the_two_service_example_reaches_ready() {
         assert!(image.starts_with(&built), "{image}");
         assert_eq!(applied.assets["site"], example::files(), "{applied:?}");
     }
+    let migrations: Vec<_> = (stand.google.run.executions().into_iter())
+        .filter(|r| r.job != JOB)
+        .map(|r| r.job)
+        .collect();
+    let names = ["rest", "mcp", "cli", "hello-1"];
+    let jobs =
+        names.map(|n| format!("projects/p/locations/europe-west1/jobs/sc-{n}-hello-migrate"));
+    assert_eq!(migrations, jobs);
+    for name in names {
+        let steps: Vec<_> = (events(&serve, name, 1).await.into_iter())
+            .filter(|e| e["event"] == "started")
+            .map(|e| e["step"].as_str().unwrap().to_owned())
+            .collect();
+        let at = |step: &str| steps.iter().position(|s| s == step).unwrap();
+        assert!(
+            at("apply") < at("migrate") && at("migrate") < at("probe"),
+            "{steps:?}"
+        );
+    }
 }
 
 /// The example destroyed leaves an empty state; the remover the next pass
-/// launches leaves nothing of it: no Cloud Run service, no image, no asset
-/// artifact.
+/// launches leaves nothing of it: no Cloud Run service or job, no image, no
+/// asset artifact.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_two_service_example_leaves_nothing() {
     const NONE: [String; 0] = [];
@@ -195,12 +260,22 @@ async fn the_two_service_example_leaves_nothing() {
     let empty = state.as_ref().is_none_or(|s| s["resources"] == json!([]));
     assert!(empty, "{state:?}");
     assert!(stand.google.services.services().is_empty());
+    assert!(
+        stand.google.run.jobs().keys().all(|j| j == JOB),
+        "{:?}",
+        stand.google.run.jobs()
+    );
 
     let lines = pass(&stand).await;
     let launched = "removal is owed: launched the remover";
     assert!(lines.iter().any(|l| l.starts_with(launched)), "{lines:#?}");
     let removed = stand.removed().await.lines.unwrap();
     assert!(stand.google.services.services().is_empty());
+    assert!(
+        stand.google.run.jobs().keys().all(|j| j == JOB),
+        "{:?}",
+        stand.google.run.jobs()
+    );
     assert_eq!(assets(), NONE, "{removed:#?}");
     assert_eq!(artifacts.versions(), NONE, "{removed:#?}");
     assert!(artifacts.tags().is_empty(), "{:?}", artifacts.tags());

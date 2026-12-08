@@ -7,10 +7,12 @@
 # config's env gives the instance (TF_VAR_instance: the stand's prefix, so
 # the name starts with it), the project and region, the runtime identity and
 # labels of its own (the stand's key label, by which gcp-down.sh finds what a
-# staging left). site is an asset bundle, no image: sandcastle pulls its files
-# into a local directory, assets.site, which the stack reads and passes into
-# a static web server's service on Cloud Run, public, labelled and run as
-# hello is (nothing is stored outside the service: no bucket, no other kind).
+# staging left). hello's migration is a Cloud Run job of its image, run by
+# Sandcastle after the apply (the output's migrate). site is an asset
+# bundle, no image: sandcastle pulls its files into a local directory,
+# assets.site, which the stack reads and passes into a static web server's
+# service on Cloud Run, public, labelled and run as hello is (nothing is
+# stored outside the services and the job: no bucket, no other kind).
 terraform {
   required_providers {
     google = {
@@ -132,11 +134,44 @@ resource "google_cloud_run_v2_service" "site" {
   }
 }
 
+# hello's migration: a Cloud Run job of hello's image running its
+# /migrate.sh, which Sandcastle runs after every apply and before the probes
+# (the output's migrate gives it by its short name, resolved in the
+# instance's project and region). Named and labelled by the instance and the
+# staging as the services are: Sandcastle runs a job only with both labels,
+# destroy removes it and its verification finds it if left. No deletion
+# protection, so that destroy can; max_retries = 0, so that a failing
+# migration runs once. It runs as the runtime identity.
+resource "google_cloud_run_v2_job" "hello_migrate" {
+  name                = "${var.instance}-${var.name}-hello-migrate"
+  location            = var.region
+  deletion_protection = false
+  labels              = merge(var.labels, { sandcastle = var.name, "sandcastle-instance" = var.instance })
+
+  template {
+    template {
+      service_account = var.service_account
+      max_retries     = 0
+
+      containers {
+        image   = var.images.hello
+        command = ["sh", "/migrate.sh"]
+
+        env {
+          name  = "SANDCASTLE_SHA"
+          value = var.refs.hello
+        }
+      }
+    }
+  }
+}
+
 # hello's probe requires its pinned SHA; site's, its page built for this
 # staging (its name).
 output "sandcastle" {
   value = {
-    urls = { hello = module.hello.uri, site = google_cloud_run_v2_service.site.uri }
+    urls    = { hello = module.hello.uri, site = google_cloud_run_v2_service.site.uri }
+    migrate = [google_cloud_run_v2_job.hello_migrate.name]
     probes = [
       {
         url      = "${module.hello.uri}/"

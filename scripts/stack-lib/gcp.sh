@@ -181,11 +181,11 @@ gcp_control_two_installations() { # runtime-account
 
 # Of `<name>\t<owner>` lines of one kind of GCP_KINDS (gcp_list: gcloud's
 # value(name, labels…) or, for the schedules, the tag keys and the
-# accounts, which take no labels, value(name, description); a name may be a full resource path, its
+# accounts, which take no labels, value(name, description) (the log views too); a name may be a full resource path, its
 # last segment is matched), the names of the prefix owned by this key (the
 # owner exactly EPIC_ID as a label value, exactly GCP_LABEL as a
 # description), and those of the prefix owned by any other or none.
-gcp_owner() { if [[ " schedules tags accounts " == *" $1 "* ]]; then echo "$GCP_LABEL"; else echo "$EPIC_ID"; fi; }
+gcp_owner() { if [[ " schedules tags views accounts " == *" $1 "* ]]; then echo "$GCP_LABEL"; else echo "$EPIC_ID"; fi; }
 gcp_owned() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") == o {print $1}'; } # kind
 gcp_foreign() { awk -F'\t' -v p="$GCP_PREFIX" -v o="$(gcp_owner "$1")" '{n = split($1, s, "/")} index(s[n], p) == 1 && ($2 "") != o {print $1}'; } # kind
 
@@ -347,7 +347,7 @@ export CLOUDSDK_CORE_DISABLE_PROMPTS=1
 # jobs before the accounts they run as and before the instance's tag key
 # (`tags`, bootstrap/gcp's tags.tf: its bindings go with them), the
 # accounts last.
-GCP_KINDS=(schedules jobs services tags buckets repositories secrets accounts)
+GCP_KINDS=(schedules jobs services tags buckets repositories secrets views accounts)
 
 # The project's enabled APIs (GCP_APIS, space-separated): a kind whose API
 # is off holds nothing, and listing it would fail.
@@ -368,6 +368,7 @@ gcp_list() { # kind
     repositories) api=artifactregistry cmd=(artifacts repositories list --location="$GCP_REGION" --format="value(name,labels.$key)") ;;
     secrets) api=secretmanager cmd=(secrets list --format="value(name,labels.$key)") ;;
     tags) api=cloudresourcemanager cmd=(resource-manager tags keys list --parent="projects/$GCP_PROJECT" --format='value(shortName,description)') ;;
+    views) api=logging cmd=(logging views list --bucket=_Default --location=global --format='value(name,description)') ;;
     accounts) api=iam cmd=(iam service-accounts list --format='value(email,description)') ;;
     *) return 2 ;;
   esac

@@ -1,39 +1,47 @@
 //! Cloud Run's jobs and their executions (Admin API v2), and the test side's
 //! hold on them.
 //!
-//! Three methods, as documented: `jobs.run` (`POST …/jobs/{job}:run`, a
-//! `RunJobRequest` whose `overrides.containerOverrides[0]` replaces the
-//! container's `args` and adds its `env`; it answers a long-running
-//! `Operation` whose `metadata` is the new `Execution`), `jobs.executions.get`
-//! (404 for an unknown one) and `jobs.executions.list` (in pages, by
-//! `nextPageToken`). An `Execution` answers `name`, `uid`, `job`,
-//! `createTime`, `taskCount`, `runningCount`, `succeededCount`,
-//! `failedCount`, `cancelledCount`, `completionTime` once ended, and
-//! `template.containers[0].{args, env}`; as the proto3 JSON mapping does, a
-//! count at 0 and an unset time are left out. An execution runs until the
-//! test [`Runs::end`]s it; one the test [`Runs::delete`]s is unknown since.
-//! Besides, for the contract suite's cleanup: `jobs.list` (`GET
-//! …/locations/{l}/jobs`, its jobs' `name`s, one page) and `jobs.delete`
-//! (the job and its executions; an `Operation` done at once, 404 for an
-//! unknown job).
+//! As documented: `jobs.get` (a `Job`: `name`, `uid`, `labels`, `creator`,
+//! `createTime`, `etag`, `template.taskCount`); `jobs.run` (`POST
+//! …/jobs/{job}:run`, a `RunJobRequest` whose `etag`, when given, must be the
+//! job's, else `409 ABORTED`, and whose `overrides.containerOverrides[0]`
+//! replaces the container's `args` and adds its `env`; it answers a
+//! long-running `Operation` whose `metadata` is the new `Execution`);
+//! `jobs.executions.get` (404 for an unknown one), `jobs.executions.list`
+//! (in pages, by `nextPageToken`), `jobs.executions.cancel` (`POST
+//! …/executions/{e}:cancel`: its running tasks end cancelled) and
+//! `jobs.executions.tasks.list` (each task's `index` and, once it ended,
+//! its `lastAttemptResult`: a `status` whose `code` is not 0 when it failed,
+//! `exitCode` when its container exited with one). An `Execution` answers
+//! `name`, `uid`, `job`, `createTime`, `taskCount`, `runningCount`,
+//! `succeededCount`, `failedCount`, `cancelledCount`, `completionTime` once
+//! every task ended, `logUri`, and `template.containers[0].{args, env}`; as
+//! the proto3 JSON mapping does, a count at 0 and an unset time are left
+//! out. A task runs until the test ends it ([`Runs::end`],
+//! [`Runs::end_task`]); an execution the test [`Runs::delete`]s is unknown
+//! since. Besides, for the contract suite's cleanup and the remnants:
+//! `jobs.list` (`GET …/locations/{l}/jobs`, its jobs in pages) and
+//! `jobs.delete` (the job and its executions; an `Operation` done at once,
+//! 404 for an unknown job, `409 ABORTED` for an `etag` not the job's).
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use sandcastle_core::{clock::Clock, clock::SystemClock, staging::rfc3339};
-use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::{Google, error};
 
 mod api;
+mod model;
 pub(super) use api::routes;
+use model::{Inner, Job};
 
 /// The double's jobs and executions.
 #[derive(Default)]
@@ -47,47 +55,28 @@ pub struct Runs {
 
 type Hook = Arc<dyn Fn(Ran) + Send + Sync>;
 
-#[derive(Default)]
-struct Inner {
-    /// The jobs' full names.
-    jobs: BTreeSet<String>,
-    /// In the order they were created.
-    executions: Vec<Execution>,
-    pause: Option<Pause>,
-    fail: Option<StatusCode>,
-    page: Option<usize>,
-    made: u64,
-}
-
-struct Execution {
-    /// The job's full name.
-    job: String,
-    ran: Ran,
-    uid: String,
-    created: String,
-    /// How it ended, and when.
-    ended: Option<(End, String)>,
-    /// Deleted ([`Runs::delete`]): unknown to the API.
-    deleted: bool,
-}
-
 /// An execution as the test sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ran {
     /// The execution's own name, the last segment of its resource name (what
     /// its container reads as `CLOUD_RUN_EXECUTION`).
     pub name: String,
+    /// Its job's full name.
+    pub job: String,
     /// Its container's arguments, the overrides'.
     pub args: Vec<String>,
     /// Its container's environment, the overrides'.
     pub env: BTreeMap<String, String>,
 }
 
-/// How an execution ends: its one task succeeded, failed or was cancelled.
+/// How a task ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum End {
     Succeeded,
+    /// Failed, its container giving no exit code (a timeout, a crash).
     Failed,
+    /// Failed, its container exiting with this code.
+    Exited(i32),
     Cancelled,
 }
 
@@ -100,13 +89,94 @@ pub enum Pause {
 }
 
 impl Runs {
-    /// Creates the job `name` (`projects/{p}/locations/{l}/jobs/{job}`).
+    /// Creates the job `name` (`projects/{p}/locations/{l}/jobs/{job}`) of
+    /// one task, with no label.
     ///
     /// # Panics
     ///
     /// When the lock on the double's state is poisoned.
     pub fn job(&self, name: &str) {
-        self.state.lock().unwrap().jobs.insert(name.into());
+        self.labelled_job(name, &[], "", Duration::ZERO, 1);
+    }
+
+    /// Makes the job `name` with `labels` and `tasks` tasks per execution,
+    /// as `creator` at `at` since the epoch, or replaces it (its executions
+    /// kept): its new `uid`.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn labelled_job(
+        &self,
+        name: &str,
+        labels: &[(&str, &str)],
+        creator: &str,
+        at: Duration,
+        tasks: usize,
+    ) -> String {
+        let labels = labels.iter().map(|(k, v)| ((*k).into(), (*v).into()));
+        let mut state = self.state.lock().unwrap();
+        let job = Job::new(&mut state.made, labels.collect(), creator, at, tasks);
+        let uid = job.uid.clone();
+        state.jobs.insert(name.into(), job);
+        uid
+    }
+
+    /// Gives the job `name` the labels `labels` in place of its own, as an
+    /// update of it does: its `uid` kept, a new `etag`.
+    ///
+    /// # Panics
+    ///
+    /// When there is no such job, or the lock is poisoned.
+    pub fn relabel(&self, name: &str, labels: &[(&str, &str)]) {
+        let mut state = self.state.lock().unwrap();
+        state.made += 1;
+        let etag = format!("\"j{}\"", state.made);
+        let job = state
+            .jobs
+            .get_mut(name)
+            .unwrap_or_else(|| panic!("no job {name}"));
+        job.labels = labels
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect();
+        job.etag = etag;
+        drop(state);
+    }
+
+    /// Deletes the job `name` and its executions, if it is there.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn drop_job(&self, name: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.jobs.remove(name);
+        state.executions.retain(|e| e.job != name);
+    }
+
+    /// Each job's full name and `uid`.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn jobs(&self) -> BTreeMap<String, String> {
+        let state = self.state.lock().unwrap();
+        let all = state.jobs.iter().map(|(n, j)| (n.clone(), j.uid.clone()));
+        let all = all.collect();
+        drop(state);
+        all
+    }
+
+    /// Makes the job `name` anew with its labels and tasks (a new `uid` and
+    /// `etag`), right after the next `GET` of it has answered: another
+    /// writer between a client's read and its run.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn replace_after_get(&self, name: &str) {
+        self.state.lock().unwrap().replace = Some(name.into());
     }
 
     /// Every execution, in the order they were created.
@@ -119,19 +189,35 @@ impl Runs {
         state.executions.iter().map(|e| e.ran.clone()).collect()
     }
 
-    /// Ends the execution `name` as `end`.
+    /// Ends every running task of the execution `name` as `end`.
     ///
     /// # Panics
     ///
     /// When there is no such execution, or the lock is poisoned.
     pub fn end(&self, name: &str, end: End) {
-        let at = rfc3339(SystemClock.now());
-        let mut state = self.state.lock().unwrap();
-        let execution = state.executions.iter_mut().find(|e| e.ran.name == name);
-        execution
-            .unwrap_or_else(|| panic!("no execution {name}"))
-            .ended = Some((end, at));
-        drop(state);
+        self.state.lock().unwrap().execution(name).end_running(end);
+    }
+
+    /// Ends the task `index` of the execution `name` as `end`.
+    ///
+    /// # Panics
+    ///
+    /// When there is no such execution or task, or the lock is poisoned.
+    pub fn end_task(&self, name: &str, index: usize, end: End) {
+        self.state
+            .lock()
+            .unwrap()
+            .execution(name)
+            .end_task(index, end);
+    }
+
+    /// Whether the execution `name` has a task still running.
+    ///
+    /// # Panics
+    ///
+    /// When there is no such execution, or the lock is poisoned.
+    pub fn running(&self, name: &str) -> bool {
+        self.state.lock().unwrap().execution(name).ended.is_none()
     }
 
     /// Deletes the execution `name`, as `jobs.executions.delete` does: a get
@@ -142,12 +228,7 @@ impl Runs {
     ///
     /// When there is no such execution, or the lock is poisoned.
     pub fn delete(&self, name: &str) {
-        let mut state = self.state.lock().unwrap();
-        let execution = state.executions.iter_mut().find(|e| e.ran.name == name);
-        execution
-            .unwrap_or_else(|| panic!("no execution {name}"))
-            .deleted = true;
-        drop(state);
+        self.state.lock().unwrap().execution(name).deleted = true;
     }
 
     /// Calls `hook` with each execution once it is created, before the run
@@ -168,7 +249,18 @@ impl Runs {
     ///
     /// When the lock on the double's state is poisoned.
     pub fn pause_runs(&self, pause: Pause) {
-        self.state.lock().unwrap().pause = Some(pause);
+        self.state.lock().unwrap().pause = Some((pause, None));
+        self.paused.send_replace(0);
+    }
+
+    /// Holds the next run request of the job `job` (its full name) at
+    /// `pause`, forever, as [`Runs::pause_runs`] does.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn pause_runs_of(&self, job: &str, pause: Pause) {
+        self.state.lock().unwrap().pause = Some((pause, Some(job.into())));
         self.paused.send_replace(0);
     }
 
@@ -189,7 +281,7 @@ impl Runs {
         self.state.lock().unwrap().fail = Some(status);
     }
 
-    /// Lists at most `n` executions per answer.
+    /// Lists at most `n` executions or jobs per answer.
     ///
     /// # Panics
     ///
@@ -207,91 +299,21 @@ impl Runs {
         if let Some(status) = state.fail.take() {
             return Some(error(status, "the double fails this request"));
         }
-        let known = state.jobs.contains(job);
+        let known = state.jobs.contains_key(job);
         drop(state);
         (!known).then(|| error(StatusCode::NOT_FOUND, &format!("Job {job} does not exist.")))
     }
 
-    /// Creates an execution of `job` with the overrides' `args` and `env`, then calls
-    /// the hook with it: the execution, and its resource.
-    fn create(&self, job: &str, args: Vec<String>, env: BTreeMap<String, String>) -> (Ran, Value) {
-        let mut state = self.state.lock().unwrap();
-        let ran = state.create(job, args, env);
-        let execution = state.executions.last().map(Execution::resource);
-        drop(state);
+    /// Calls the hook with `ran`.
+    fn ran(&self, ran: &Ran) {
         let hook = self.hook.lock().unwrap().clone();
         if let Some(hook) = hook {
             hook(ran.clone());
         }
-        (ran, execution.unwrap_or_default())
     }
 
     async fn hold(&self) {
         self.paused.send_modify(|n| *n += 1);
         std::future::pending::<()>().await;
-    }
-}
-
-impl Inner {
-    /// A new execution of `job`, named as Cloud Run names them: the job's
-    /// name, `-`, five lowercase letters or digits.
-    fn create(&mut self, job: &str, args: Vec<String>, env: BTreeMap<String, String>) -> Ran {
-        self.made += 1;
-        // An odd constant: a bijection, so no two executions share a suffix
-        // within 36^5 of them.
-        let mut n = self.made.wrapping_mul(0x9E37_79B9_7F4A_7C15) % 36u64.pow(5);
-        let mut suffix = String::new();
-        for _ in 0..5 {
-            suffix.push(char::from_digit(u32::try_from(n % 36).unwrap_or(0), 36).unwrap_or('0'));
-            n /= 36;
-        }
-        let short = job.rsplit('/').next().unwrap_or(job);
-        let ran = Ran {
-            name: format!("{short}-{suffix}"),
-            args,
-            env,
-        };
-        self.executions.push(Execution {
-            job: job.into(),
-            ran: ran.clone(),
-            uid: format!("{:08x}-0000-4000-8000-{:012x}", self.made, self.made),
-            created: rfc3339(SystemClock.now()),
-            ended: None,
-            deleted: false,
-        });
-        ran
-    }
-}
-
-impl Execution {
-    /// Its resource, in the proto3 JSON mapping (zero counts left out).
-    fn resource(&self) -> Value {
-        let short = self.job.rsplit('/').next().unwrap_or(&self.job);
-        let env: Vec<Value> = (self.ran.env.iter())
-            .map(|(name, value)| json!({"name": name, "value": value}))
-            .collect();
-        let mut container = json!({"args": self.ran.args});
-        if !env.is_empty() {
-            container["env"] = json!(env);
-        }
-        let mut body = json!({
-            "name": format!("{}/executions/{}", self.job, self.ran.name),
-            "uid": self.uid,
-            "job": short,
-            "createTime": self.created,
-            "taskCount": 1,
-            "template": {"containers": [container]},
-        });
-        let count = match &self.ended {
-            None => "runningCount",
-            Some((End::Succeeded, _)) => "succeededCount",
-            Some((End::Failed, _)) => "failedCount",
-            Some((End::Cancelled, _)) => "cancelledCount",
-        };
-        body[count] = json!(1);
-        if let Some((_, at)) = &self.ended {
-            body["completionTime"] = json!(at);
-        }
-        body
     }
 }

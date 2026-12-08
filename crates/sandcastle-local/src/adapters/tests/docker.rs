@@ -160,8 +160,8 @@ fn jobs(code: i32) -> (Arc<Scripted>, DockerJobs) {
 #[tokio::test]
 async fn a_job_is_its_labelled_container_started_and_awaited() {
     let (launcher, jobs) = jobs(0);
-    let JobRun { code, output } = jobs.run("demo", JOB).await.unwrap();
-    assert_eq!(code, Some(0));
+    let JobRun { exit, output } = jobs.run("demo", JOB).await.unwrap();
+    assert_eq!(exit, Exit::Code(0));
     assert!(output.starts_with("EARLY-STDOUT\n") && output.ends_with("step\nLATE-STDERR\n"));
     let cmds = launcher.0.lock().unwrap();
     assert_eq!(cmds.len(), 3);
@@ -185,8 +185,8 @@ async fn a_job_a_killed_execution_left_running_is_stopped_and_run_again_to_its_e
     let (launcher, jobs) = jobs(0);
     // The killed execution's run: its container started, never awaited.
     launcher.0.lock().unwrap().push(jobs.command(JOB));
-    let JobRun { code, output } = jobs.run("demo", JOB).await.unwrap();
-    assert_eq!(code, Some(0));
+    let JobRun { exit, output } = jobs.run("demo", JOB).await.unwrap();
+    assert_eq!(exit, Exit::Code(0));
     assert!(output.starts_with("EARLY-STDOUT\n"), "{output}");
     let cmds = launcher.0.lock().unwrap();
     let verbs: Vec<_> = cmds.iter().map(|c| c.args[0].as_str()).collect();
@@ -199,7 +199,7 @@ async fn a_job_that_exits_non_zero_returns_its_code_and_whole_output() {
     for code in [1, 42] {
         let (_, jobs) = jobs(code);
         let run = jobs.run("demo", JOB).await.unwrap();
-        assert_eq!(run.code, Some(code));
+        assert_eq!(run.exit, Exit::Code(code));
         assert!(run.output.starts_with("EARLY-STDOUT\n"));
         assert!(run.output.ends_with("step\nLATE-STDERR\n"));
         assert_eq!(run.output.matches("step").count(), 50);

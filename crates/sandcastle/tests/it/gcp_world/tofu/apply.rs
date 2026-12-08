@@ -53,8 +53,9 @@ impl TofuDouble {
                 }
             }
         } else {
-            for service in services(old.as_ref()) {
-                self.google.services.drop_service(&service);
+            for resource in services(old.as_ref()) {
+                self.google.services.drop_service(&resource);
+                self.google.run.drop_job(&resource);
             }
             json!({"version": 4, "terraform_version": VERSION, "resources": [], "outputs": {}})
         };
@@ -84,16 +85,45 @@ impl TofuDouble {
         services.service(full, &labels, DEPLOYER, self.clock.now())
     }
 
-    /// Creates the services of `-var images=…` and `-var assets=…` that are
-    /// not there, before the state holds them: their full names.
+    /// The short and full name of the staging `name`'s migration job of
+    /// hello, when the stack declares it ([`TofuDouble::migrate`]) and
+    /// serves hello.
+    fn migration(&self, name: &str, served: &BTreeSet<String>) -> Option<(String, String)> {
+        let declared = *self.migrate.lock().unwrap() > 0 && served.contains("hello");
+        let id = format!("{}-{name}-hello-migrate", self.instance);
+        declared.then(|| (id.clone(), format!("{}/jobs/{id}", self.parent)))
+    }
+
+    /// Creates the migration job `full` of the staging `name`, as the
+    /// deployer now: its `uid`.
+    fn create_job(&self, name: &str, full: &str) -> String {
+        let labels = [
+            ("sandcastle", name),
+            ("sandcastle-instance", &self.instance),
+        ];
+        let (at, tasks) = (self.clock.now(), *self.migrate.lock().unwrap());
+        self.google
+            .run
+            .labelled_job(full, &labels, DEPLOYER, at, tasks)
+    }
+
+    /// Creates the services of `-var images=…` and `-var assets=…`, and the
+    /// migration job, that are not there, before the state holds them:
+    /// their full names.
     pub(super) fn create_unrecorded(&self, args: &[String]) -> Vec<String> {
         let name = var(args, "name").unwrap_or_default();
         let served = Applied::of(args, None).served();
         let existing = self.google.services.services();
         let missing = served.iter().map(|svc| self.full(name, svc));
-        let missing: Vec<_> = missing.filter(|f| !existing.contains_key(f)).collect();
+        let mut missing: Vec<_> = missing.filter(|f| !existing.contains_key(f)).collect();
         for full in &missing {
             self.create(name, full);
+        }
+        if let Some((_, full)) = self.migration(name, &served)
+            && !self.google.run.jobs().contains_key(&full)
+        {
+            self.create_job(name, &full);
+            missing.push(full);
         }
         missing
     }
@@ -111,8 +141,11 @@ impl TofuDouble {
     ) -> Result<Value, String> {
         let held = uids(old);
         let existing = self.google.services.services();
-        for svc in served {
-            let full = self.full(name, svc);
+        let jobs = self.google.run.jobs();
+        let migration = self.migration(name, served);
+        let all = served.iter().map(|svc| (self.full(name, svc), &existing));
+        let all = all.chain(migration.iter().map(|(_, full)| (full.clone(), &jobs)));
+        for (full, existing) in all {
             if existing
                 .get(&full)
                 .is_some_and(|uid| !held.contains(uid) && !made.contains(&full))
@@ -138,7 +171,17 @@ impl TofuDouble {
             probes.push(json!({"url": format!("{url}/")}));
             urls[svc] = json!(url);
         }
-        let sandcastle = json!({"urls": urls, "probes": probes});
+        let mut sandcastle = json!({"urls": urls, "probes": probes});
+        if let Some((id, full)) = migration {
+            let uid = jobs.get(&full).cloned();
+            let uid = uid.unwrap_or_else(|| self.create_job(name, &full));
+            resources.push(json!({
+                "mode": "managed", "type": "google_cloud_run_v2_job", "name": "hello_migrate",
+                "provider": "provider[\"registry.opentofu.org/hashicorp/google\"]",
+                "instances": [{"schema_version": 0, "attributes": {"name": id, "uid": uid, "id": full}}],
+            }));
+            sandcastle["migrate"] = json!([id]);
+        }
         Ok(json!({
             "version": 4, "terraform_version": VERSION, "resources": resources,
             "outputs": {"sandcastle": {"value": sandcastle, "type": "dynamic"}},

@@ -4,7 +4,8 @@
 //! for the repositories of the seq it was launched for, given in its
 //! environment, and reads no secret file. Its state is in the state bucket
 //! (`GcsTofu`), its lock records there (`GcsState`), its builds on Cloud
-//! Build, its remnants the labelled Cloud Run services.
+//! Build, its remnants the labelled Cloud Run services and jobs, its
+//! migrations executions of Cloud Run jobs.
 
 use std::{path::Path, sync::Arc};
 
@@ -14,7 +15,7 @@ use sandcastle_core::{
     ops::Converge,
     staging::ResultBlock,
 };
-use sandcastle_gcp::{missing::Missing, remnants::CloudRunServices};
+use sandcastle_gcp::{jobs::CloudRunJobs, remnants::CloudRunServices};
 use sandcastle_github::HttpGitHub;
 use sandcastle_iac::{Tofu, gcs::GcsTofu};
 
@@ -54,7 +55,13 @@ pub async fn converge(
     let converge = Converge {
         registry: Arc::new(world.assets(&gcp)),
         builder: Arc::new(world.builder(&gcp)),
-        jobs: Arc::new(Missing),
+        jobs: Arc::new(CloudRunJobs::new(
+            &world.apis,
+            (&gcp.project, &gcp.region),
+            &gcp.instance,
+            world.credentials.clone(),
+            world.clock.clone(),
+        )),
         remnants: Arc::new(CloudRunServices::new(
             &world.apis.run,
             (&gcp.project, &gcp.region),

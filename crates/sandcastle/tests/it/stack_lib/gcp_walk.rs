@@ -91,6 +91,14 @@ fn made(shims: &Shims) {
             &label,
         ),
     );
+    shims.answer(
+        "views",
+        &lines(
+            &[&format!("{p}-jobs")],
+            &format!("{other}-jobs"),
+            &described,
+        ),
+    );
     let account = |x: &str| format!("{x}-deployer@fixmate-r0.iam.gserviceaccount.com");
     shims.answer(
         "accounts",
@@ -118,13 +126,13 @@ fn up_down_up_builds_once_and_each_teardown_leaves_an_empty_inventory() {
         assert_eq!(code, 0, "{round}: {err}");
         made(&shims);
         let (code, before) = count(&shims);
-        assert_eq!((code, before.as_str()), (0, "13"), "{round}");
+        assert_eq!((code, before.as_str()), (0, "14"), "{round}");
         let (code, _, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
         assert_eq!(code, 0, "{round}: {err}");
         assert_eq!(count(&shims), (0, "0".into()), "{round}");
         // C's are still listed
         let (_, theirs, _) = shims.run(A, Some("fixmate-r0"), &inventory("sc-0000000"));
-        assert_eq!(theirs, "8", "{round}");
+        assert_eq!(theirs, "9", "{round}");
     }
     assert_eq!(shims.log("git").matches("push ").count(), 1);
 }
@@ -143,7 +151,7 @@ fn the_inventory_counts_a_disabled_api_as_empty_and_fails_on_another_error() {
     assert!(!shims.log("gcloud").contains("run services list"));
 
     shims.answer("apis", APIS);
-    assert_eq!(count(&shims).1, "8");
+    assert_eq!(count(&shims).1, "9");
     shims.fail("run jobs list *");
     let (code, out) = count(&shims);
     assert_ne!(code, 0);

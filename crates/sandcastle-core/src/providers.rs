@@ -453,10 +453,23 @@ pub trait Jobs: Send + Sync {
 /// A migration job run to its end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobRun {
-    /// The exit code; `None` when a signal ended the job.
-    pub code: Option<i32>,
-    /// stdout, then stderr.
+    pub exit: Exit,
+    /// Its output: stdout, then stderr, on the local adapter; its log lines
+    /// on `gcp`.
     pub output: String,
+}
+
+/// How a migration job ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// Its exit code (0: it succeeded).
+    Code(i32),
+    /// A signal ended it (the local adapter's container).
+    Signal,
+    /// It failed, and its platform reports no exit code.
+    NoCode,
+    /// It was cancelled.
+    Cancelled,
 }
 
 pub struct ProbeResponse {

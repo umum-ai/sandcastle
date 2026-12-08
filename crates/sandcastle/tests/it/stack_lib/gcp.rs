@@ -26,7 +26,7 @@ fn two_keys_are_apart_in_one_project_even_on_one_prefix() {
     assert!(!a[2].contains("/stacks/"));
 
     // ownership is the exact owner of the kind: a label value the key, a
-    // description (schedules, accounts) exactly GCP_LABEL; a short name or a
+    // description (schedules, views, accounts) exactly GCP_LABEL; a short name or a
     // full path; the prefix alone owns nothing
     let select = |id: &str, f: &str, kind: &str, listed: &str| {
         let file = shims.dir.path().join("listed");
@@ -62,7 +62,7 @@ fn two_keys_are_apart_in_one_project_even_on_one_prefix() {
          {cs}/sc-e4edd498-tick-notes\tsandcastle-stand={A} notes\n\
          {cs}/sc-e4edd498-tick-b\tsandcastle-stand={B}\n"
     );
-    for kind in ["schedules", "accounts"] {
+    for kind in ["schedules", "views", "accounts"] {
         assert_eq!(
             select(A, "gcp_owned", kind, &described),
             format!("{cs}/sc-e4edd498-tick")

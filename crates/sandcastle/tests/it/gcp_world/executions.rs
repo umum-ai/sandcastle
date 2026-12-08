@@ -1,5 +1,6 @@
-//! What an execution of the converge job does on the stand, as the run
-//! double creates it: by its first argument, `converge` (the staging's
+//! What an execution does on the stand, as the run double creates it: one
+//! of a migration job what [`Migrations`] says; one of the converge job, by
+//! its first argument, `converge` (the staging's
 //! execution, told by [`Ended`]) or `remove` (the remover, told by
 //! [`Removed`]), each on settings whose secret area is empty and in the
 //! stand's world, stopping at the points `Stand::faults` arms. The test
@@ -9,13 +10,13 @@
 use std::sync::Weak;
 
 use sandcastle::gcp::Execution;
-use sandcastle_core::{ops::LEASE_LIVENESS, staging::ResultBlock};
+use sandcastle_core::{clock::Clock, ops::LEASE_LIVENESS, staging::ResultBlock};
 use sandcastle_gcp::{
     double::run::{End, Ran},
     executor::{REPOS_VAR, TOKEN_VAR},
 };
 
-use super::Stand;
+use super::{JOB, Stand};
 
 /// What an execution of the converge job does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,21 @@ pub enum Runs {
     /// Runs and never ends, doing nothing.
     Idle,
 }
+
+/// What an execution of a migration job (a job other than converge) does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Migrations {
+    /// Logs hello's migration's lines and succeeds at once.
+    Succeed,
+    /// Runs until the test ends it.
+    Hold,
+}
+
+/// The lines hello's migration logs ([`Migrations::Succeed`]).
+pub const MIGRATED: [&str; 2] = [
+    "hello migrate: applied 001_create_greetings",
+    "hello migrate: done, 1 migration applied",
+];
 
 /// An execution that ran `converge`: its name and what converge returned.
 pub struct Ended {
@@ -45,6 +61,17 @@ pub struct Removed {
 /// double as the execution is created.
 pub fn execution(stand: &Weak<Stand>, ran: Ran) {
     let Some(stand) = stand.upgrade() else { return };
+    if ran.job != JOB {
+        let _ = stand.migrated_tell.send(ran.clone());
+        if *stand.migrations.lock().unwrap() == Migrations::Succeed {
+            let job = ran.job.rsplit('/').next().unwrap();
+            for line in MIGRATED {
+                (stand.google.logging).line(job, &ran.name, line, stand.clock.now());
+            }
+            stand.google.run.end(&ran.name, End::Succeeded);
+        }
+        return;
+    }
     let runs = *stand.runs.lock().unwrap();
     match runs {
         Runs::Idle => {}
@@ -83,6 +110,11 @@ const fn ended(ok: bool) -> End {
 }
 
 impl Stand {
+    /// The next execution of a migration job, once created.
+    pub async fn migration(&self) -> Ran {
+        self.migrated.lock().await.recv().await.unwrap()
+    }
+
     /// Cancels the execution `name` (`executions.cancel`): its run stops
     /// where it is, and it ends cancelled.
     pub async fn cancel(&self, name: &str) {

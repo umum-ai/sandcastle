@@ -33,6 +33,7 @@ case "$*" in
   'artifacts repositories list '*) answer repositories ;;
   'secrets list '*) answer secrets ;;
   'iam service-accounts list '*) answer accounts ;;
+  'logging views list '*) answer views ;;
   'resource-manager tags keys list '*) answer tags ;;
   'resource-manager tags values list '*) echo own ;;
   'resource-manager tags keys delete '*) set -- $*; drop tags 1 "${5#*/}" ;;
@@ -44,6 +45,7 @@ case "$*" in
   'storage rm '*) set -- $*; drop buckets 1 "${5#gs://}" ;;
   'secrets delete '*) set -- $*; drop secrets 1 "$3" ;;
   'iam service-accounts delete '*) set -- $*; drop accounts 1 "$4" ;;
+  'logging views delete '*) set -- $*; drop views 1 "$4" ;;
   # an object of `objects/<bucket>/<path>`, else gcloud's refusal
   'storage cat gs://'*) set -- $*; cat "$D/objects/${3#gs://}" 2>/dev/null ||
     { echo "ERROR: (gcloud.storage.cat) The following URLs matched no objects or files: $3" >&2; exit 1; } ;;

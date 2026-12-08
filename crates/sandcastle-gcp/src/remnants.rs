@@ -1,21 +1,23 @@
 //! The `Remnants` on Cloud Run.
 //!
-//! They are the services labelled with a staging (`sandcastle=<name>`) and
-//! the instance (`sandcastle-instance=<instance>`, the module's
-//! `var.prefix`), which a stack may have left outside its state.
+//! They are the services and the jobs labelled with a staging
+//! (`sandcastle=<name>`) and the instance (`sandcastle-instance=<instance>`,
+//! the module's `var.prefix`), which a stack may have left outside its
+//! state: its services, and its migration jobs.
 //!
-//! Cloud Run's Admin API v2 lists a location's services in pages
-//! (`GET /v2/{parent}/services`, `nextPageToken`) and filters on nothing,
-//! so every page is read and the labels are matched here. A service being
-//! deleted (`deleteTime` set) is no remnant. Each is a `Labelled` of its
-//! full resource name and its `uid`, by which the state holds it, its
-//! `createTime`, and whether its `creator` is the instance's deployer.
+//! Cloud Run's Admin API v2 lists a location's services and jobs in pages
+//! (`GET /v2/{parent}/services`, `GET /v2/{parent}/jobs`,
+//! `nextPageToken`) and filters on nothing, so every page is read and the
+//! labels are matched here. One being deleted (`deleteTime` set) is no
+//! remnant. Each is a `Labelled` of its full resource name and its `uid`,
+//! by which the state holds it, its `createTime`, and whether its `creator`
+//! is the instance's deployer.
 //!
-//! A remnant is removed only while it is the service found: a `GET` of it
-//! must answer the `uid` found, and its `DELETE` carries the `etag` that
-//! `GET` answered, which Cloud Run refuses (`409 ABORTED`) once the service
-//! changed or another took its name; the long-running `Operation` the
-//! delete answers is read every [`POLL`] on the clock until it is done.
+//! A remnant is removed only while it is the one found: a `GET` of it must
+//! answer the `uid` found, and its `DELETE` carries the `etag` that `GET`
+//! answered, which Cloud Run refuses (`409 ABORTED`) once it changed or
+//! another took its name; the long-running `Operation` the delete answers
+//! is read every [`POLL`] on the clock until it is done.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -47,10 +49,12 @@ pub struct CloudRunServices {
 struct Listed {
     #[serde(default)]
     services: Vec<Service>,
+    #[serde(default)]
+    jobs: Vec<Service>,
     next_page_token: Option<String>,
 }
 
-/// The fields of a `Service` read here.
+/// The fields of a `Service` or a `Job` read here.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Service {
@@ -128,9 +132,9 @@ impl CloudRunServices {
         serde_json::from_slice(body).with_context(|| format!("{path}: the answer"))
     }
 
-    /// One page of the list.
-    async fn page(&self, token: Option<&str>) -> anyhow::Result<Listed> {
-        let url = format!("{}/v2/{}/services", self.base, self.parent);
+    /// One page of the list of `kind` (`services`, `jobs`).
+    async fn page(&self, kind: &str, token: Option<&str>) -> anyhow::Result<Listed> {
+        let url = format!("{}/v2/{}/{kind}", self.base, self.parent);
         let mut request = self.http.get(&url);
         if let Some(token) = token {
             request = request.query(&[("pageToken", token)]);
@@ -155,13 +159,13 @@ impl CloudRunServices {
 impl Remnants for CloudRunServices {
     async fn containers(&self, name: &str) -> anyhow::Result<Vec<Labelled>> {
         let mut found = Vec::new();
-        let mut token: Option<String> = None;
-        loop {
-            let page = self.page(token.as_deref()).await?;
-            found.extend(
-                page.services
-                    .into_iter()
-                    .filter(|s| {
+        for kind in ["services", "jobs"] {
+            let mut token: Option<String> = None;
+            loop {
+                let page = self.page(kind, token.as_deref()).await?;
+                let all = page.services.into_iter().chain(page.jobs);
+                found.extend(
+                    all.filter(|s| {
                         s.labels.get("sandcastle").map(String::as_str) == Some(name)
                             && s.labels.get("sandcastle-instance") == Some(&self.instance)
                             && s.delete_time.is_none()
@@ -173,13 +177,15 @@ impl Remnants for CloudRunServices {
                         name: s.name,
                         id: s.uid,
                     }),
-            );
-            // an empty token is the last page too, as proto3 JSON may give it
-            match page.next_page_token.filter(|t| !t.is_empty()) {
-                Some(next) => token = Some(next),
-                None => return Ok(found),
+                );
+                // an empty token is the last page too, as proto3 JSON may give it
+                match page.next_page_token.filter(|t| !t.is_empty()) {
+                    Some(next) => token = Some(next),
+                    None => break,
+                }
             }
         }
+        Ok(found)
     }
     async fn remove(&self, found: &Labelled) -> anyhow::Result<bool> {
         let (status, body) = self.send(Method::GET, &found.name, &[]).await?;

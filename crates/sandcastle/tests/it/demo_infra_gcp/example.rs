@@ -34,10 +34,12 @@ pub fn files() -> Files {
 }
 
 /// The stand on the example's config, with room for a staging per way in,
-/// its `assets` stage exporting [`FILES`]; and its `serve`.
+/// its stack declaring hello's migration job, its `assets` stage exporting
+/// [`FILES`]; and its `serve`.
 pub async fn stand() -> (Arc<Stand>, Serve) {
     let config = two_services().replace("stagings: 2", "stagings: 4");
     let stand = Stand::new(&config).await;
+    *stand.tofu.migrate.lock().unwrap() = 1;
     stand.google.build.export("assets", &FILES, &[]);
     let serve = stand.serve(Faults::default());
     (stand, serve)

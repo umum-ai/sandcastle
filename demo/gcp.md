@@ -189,7 +189,8 @@ the rest.
 label selects: the instance's Cloud Scheduler jobs (first, so no tick
 starts a job; their description is `sandcastle-stand=<key>`), Cloud Run
 jobs (so no execution makes a service after the services are listed) and services, the stagings' among them, the buckets with every object
-version, the Artifact Registry repositories, the secrets, the project
+version, the Artifact Registry repositories, the secrets, the instance's Cloud Logging
+view (`views`, of the `_Default` bucket; its description is the owner), the project
 bindings of its service accounts (their `deleted:` forms too), the accounts
 (the stand's grant goes with the converge identity); then the stand's
 directory. What the stagings made goes with them: their services by the
@@ -202,7 +203,7 @@ and that inventory decides: anything the key still owns, or a kind it could
 not list again, fails it (exit 1) and keeps its directory. It
 prints, `eval`-able, `SANDCASTLE_GCP_INVENTORY` (`<kind>=<count>` of what
 the key still owns: `schedules`, the Scheduler job, `jobs`, the converge
-and reconcile jobs, and `tags`, the instance's tag key, among them; each
+and reconcile jobs, `tags`, the instance's tag key, and `views`, its log view, among them; each
 one left is named on stderr),
 `SANDCASTLE_GCP_LEFT` (their sum, 0 only when every kind was listed and
 nothing of the stand remains; `unknown`, and that kind `<kind>=unknown`, when
@@ -336,7 +337,7 @@ After `gcp-down.sh`, nothing of the prefix is left: the inventory lists
 Cloud Run services and jobs in the stand's region, the scheduler's jobs,
 the project's tag keys, the buckets and the soft-deleted ones (Cloud Storage's JSON API: `gcloud
 storage buckets list` takes no `--soft-deleted`), the Artifact Registry
-repositories, the secrets, the service accounts and the project's IAM
+repositories, the secrets, the log views of the `_Default` bucket, the service accounts and the project's IAM
 members, and prints how many name the prefix. A kind whose API is not in
 the project's enabled list is empty; any other failed listing ends it
 nonzero with no count. Run it in bash (a pasted function in zsh would mask
@@ -371,6 +372,7 @@ bash -s fixmate-r0 europe-west1 sc-… <<'SH'   # the prefix gcp-up printed (SAN
     fi
     if on artifactregistry; then gcloud artifacts repositories list --project "$p" --location "$r" --format='value(name)'; fi
     if on secretmanager; then gcloud secrets list --project "$p" --format='value(name)'; fi
+    if on logging; then gcloud logging views list --project "$p" --bucket=_Default --location=global --format='value(name)'; fi
     if on iam; then gcloud iam service-accounts list --project "$p" --format='value(email)'; fi
     gcloud projects get-iam-policy "$p" --format=json | jq -r '.bindings[].members[]'
   } </dev/null >"$t"

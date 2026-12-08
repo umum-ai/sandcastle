@@ -1,0 +1,216 @@
+//! The double's jobs and executions as Cloud Run holds them, and their
+//! resources in the proto3 JSON mapping (a count at 0 and an unset time
+//! left out).
+
+use std::{collections::BTreeMap, time::Duration};
+
+use axum::http::StatusCode;
+use sandcastle_core::{clock::Clock, clock::SystemClock, staging::rfc3339};
+use serde_json::{Value, json};
+
+use super::{End, Pause, Ran};
+
+#[derive(Default)]
+pub(super) struct Inner {
+    /// Each job by its full name.
+    pub jobs: BTreeMap<String, Job>,
+    /// In the order they were created.
+    pub executions: Vec<Execution>,
+    /// The next run request to hold, of any job or of this one.
+    pub pause: Option<(Pause, Option<String>)>,
+    pub fail: Option<StatusCode>,
+    pub page: Option<usize>,
+    /// A job made anew right after a `GET` of it answers.
+    pub replace: Option<String>,
+    /// Counts what was made, so that no `uid`, `etag` or name repeats.
+    pub made: u64,
+}
+
+pub(super) struct Job {
+    pub uid: String,
+    pub labels: BTreeMap<String, String>,
+    pub creator: String,
+    pub created: String,
+    pub etag: String,
+    pub tasks: usize,
+}
+
+pub(super) struct Execution {
+    /// The job's full name.
+    pub job: String,
+    pub ran: Ran,
+    pub uid: String,
+    pub created: String,
+    /// Each task's end, `None` while it runs.
+    pub tasks: Vec<Option<End>>,
+    /// When the last task ended.
+    pub ended: Option<String>,
+    /// Deleted ([`super::Runs::delete`]): unknown to the API.
+    pub deleted: bool,
+}
+
+/// A `uid` as Cloud Run gives one: a UUID4.
+fn uid(n: u64) -> String {
+    format!("{n:08x}-0000-4000-8000-{n:012x}")
+}
+
+impl Job {
+    pub fn new(
+        made: &mut u64,
+        labels: BTreeMap<String, String>,
+        creator: &str,
+        at: Duration,
+        tasks: usize,
+    ) -> Self {
+        *made += 1;
+        Self {
+            uid: uid(*made),
+            labels,
+            creator: creator.into(),
+            created: rfc3339(at),
+            etag: format!("\"j{made}\""),
+            tasks,
+        }
+    }
+
+    pub fn resource(&self, name: &str) -> Value {
+        json!({"name": name, "uid": self.uid, "labels": self.labels, "creator": self.creator,
+            "createTime": self.created, "etag": self.etag,
+            "template": {"taskCount": self.tasks}})
+    }
+}
+
+impl Inner {
+    /// The execution `name`.
+    pub fn execution(&mut self, name: &str) -> &mut Execution {
+        let execution = self.executions.iter_mut().find(|e| e.ran.name == name);
+        execution.unwrap_or_else(|| panic!("no execution {name}"))
+    }
+
+    /// Makes the job `name` anew with its labels and tasks, as its creator
+    /// now.
+    pub fn replace(&mut self, name: &str) {
+        let Some(old) = self.jobs.get(name) else {
+            return;
+        };
+        let (labels, creator, tasks) = (old.labels.clone(), old.creator.clone(), old.tasks);
+        let job = Job::new(&mut self.made, labels, &creator, SystemClock.now(), tasks);
+        self.jobs.insert(name.into(), job);
+    }
+
+    /// A new execution of `job`, named as Cloud Run names them: the job's
+    /// name, `-`, five lowercase letters or digits.
+    pub fn create(&mut self, job: &str, args: Vec<String>, env: BTreeMap<String, String>) -> Ran {
+        self.made += 1;
+        // An odd constant: a bijection, so no two executions share a suffix
+        // within 36^5 of them.
+        let mut n = self.made.wrapping_mul(0x9E37_79B9_7F4A_7C15) % 36u64.pow(5);
+        let mut suffix = String::new();
+        for _ in 0..5 {
+            suffix.push(char::from_digit(u32::try_from(n % 36).unwrap_or(0), 36).unwrap_or('0'));
+            n /= 36;
+        }
+        let short = job.rsplit('/').next().unwrap_or(job);
+        let ran = Ran {
+            name: format!("{short}-{suffix}"),
+            job: job.into(),
+            args,
+            env,
+        };
+        let tasks = self.jobs.get(job).map_or(1, |j| j.tasks);
+        self.executions.push(Execution {
+            job: job.into(),
+            ran: ran.clone(),
+            uid: uid(self.made),
+            created: rfc3339(SystemClock.now()),
+            tasks: vec![None; tasks],
+            ended: None,
+            deleted: false,
+        });
+        ran
+    }
+}
+
+impl Execution {
+    pub fn end_task(&mut self, index: usize, end: End) {
+        let task = self.tasks.get_mut(index);
+        *task.unwrap_or_else(|| panic!("no task {index}")) = Some(end);
+        if self.ended.is_none() && self.tasks.iter().all(Option::is_some) {
+            self.ended = Some(rfc3339(SystemClock.now()));
+        }
+    }
+
+    pub fn end_running(&mut self, end: End) {
+        let running: Vec<_> = (0..self.tasks.len())
+            .filter(|i| self.tasks[*i].is_none())
+            .collect();
+        for index in running {
+            self.end_task(index, end);
+        }
+    }
+
+    /// Its resource.
+    pub fn resource(&self) -> Value {
+        let short = self.job.rsplit('/').next().unwrap_or(&self.job);
+        let env: Vec<Value> = (self.ran.env.iter())
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect();
+        let mut container = json!({"args": self.ran.args});
+        if !env.is_empty() {
+            container["env"] = json!(env);
+        }
+        let name = format!("{}/executions/{}", self.job, self.ran.name);
+        let mut body = json!({
+            "name": name,
+            "uid": self.uid,
+            "job": short,
+            "createTime": self.created,
+            "taskCount": self.tasks.len(),
+            "template": {"containers": [container]},
+            "logUri": format!("https://console.cloud.google.com/logs/viewer?execution={}", self.ran.name),
+        });
+        let mut counts = BTreeMap::<&str, usize>::new();
+        for task in &self.tasks {
+            let count = match task {
+                None => "runningCount",
+                Some(End::Succeeded) => "succeededCount",
+                Some(End::Failed | End::Exited(_)) => "failedCount",
+                Some(End::Cancelled) => "cancelledCount",
+            };
+            *counts.entry(count).or_default() += 1;
+        }
+        for (count, n) in counts {
+            body[count] = json!(n);
+        }
+        if let Some(at) = &self.ended {
+            body["completionTime"] = json!(at);
+        }
+        body
+    }
+
+    /// Its tasks' resources.
+    pub fn task_resources(&self) -> Vec<Value> {
+        let tasks = self.tasks.iter().enumerate().map(|(index, end)| {
+            let name = format!(
+                "{}/executions/{}/tasks/{}-{index}",
+                self.job, self.ran.name, self.ran.name
+            );
+            let mut task = json!({"name": name, "job": self.job, "execution": self.ran.name});
+            if index > 0 {
+                task["index"] = json!(index);
+            }
+            let result = match end {
+                None => return task,
+                Some(End::Succeeded) => json!({"status": {}}),
+                Some(End::Failed) => json!({"status": {"code": 4,
+                    "message": "The configured timeout was reached."}}),
+                Some(End::Exited(code)) => json!({"status": {"code": 2,
+                    "message": format!("Task failed with exit code {code}.")}, "exitCode": code}),
+                Some(End::Cancelled) => json!({"status": {"code": 1, "message": "Cancelled."}}),
+            };
+            task["lastAttemptResult"] = result;
+            task
+        });
+        tasks.collect()
+    }
+}

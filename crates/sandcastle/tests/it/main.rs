@@ -4,6 +4,7 @@
 mod app_credentials;
 mod asset_links;
 mod bootstrap_gcp;
+mod bootstrap_gcp_logs;
 mod bootstrap_gcp_tick;
 mod cli;
 #[path = "../../../sandcastle-server/tests/it/common/mod.rs"]
@@ -18,6 +19,7 @@ mod gcp_grace;
 mod gcp_import;
 mod gcp_installations;
 mod gcp_launch;
+mod gcp_migrations;
 mod gcp_module;
 mod gcp_recovery;
 mod gcp_recovery_late;

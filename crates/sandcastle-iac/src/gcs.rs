@@ -33,12 +33,15 @@
 //!   `<binary> -chdir=<scratch>/<name> init -input=false -no-color -lock=false`,
 //!   `<binary> -chdir=<scratch>/<name> state list -no-color`;
 //! - `outside` and `remove_state` run nothing: they read and delete the
-//!   state object through the Store of the state bucket. Each service
+//!   state object through the Store of the state bucket. A labelled
+//!   service or job is the staging's own when the state holds its `uid` (a
+//!   `google_cloud_run_v2_service` or `google_cloud_run_v2_job`). Each one
 //!   outside the state gets two commands, standing alone (no execution's
 //!   directory): its `import`,
-//!   `sandcastle import --settings <settings> --name <name> --bundle <digest> '<address>' <service>`,
+//!   `sandcastle import --settings <settings> --name <name> --bundle <digest> '<address>' <full name>`,
 //!   and its `delete`,
-//!   `gcloud run services delete <id> --region <region> --project <project>`;
+//!   `gcloud run services delete <id> --region <region> --project <project>`
+//!   for a service, `gcloud run jobs delete …` for a job;
 //! - `version`: `<binary> version -json`.
 //!
 //! No command has `-state=`: the backend holds the state. Each has
@@ -57,13 +60,14 @@ use sandcastle_core::{
     store::Store,
 };
 
-use crate::{Tofu, held, line, parse_output, vars};
+use crate::{Tofu, held as held_of, line, parse_output, vars};
 
 /// The backend file written into the request's root module.
 pub const BACKEND_FILE: &str = "sandcastle_backend_override.tf.json";
 
-/// The resource type whose `uid` a state holds for each labelled service.
-const SERVICE: &str = "google_cloud_run_v2_service";
+/// The resource types whose `uid` a state holds for each labelled service
+/// and job.
+const KINDS: [&str; 2] = ["google_cloud_run_v2_service", "google_cloud_run_v2_job"];
 
 pub struct GcsTofu {
     /// The launcher and the plugin cache; its `state_dir` is unused.
@@ -178,15 +182,23 @@ impl GcsTofu {
     }
 }
 
-/// The command that deletes the service `name`
-/// (`projects/<project>/locations/<region>/services/<id>`), when it has that
-/// shape.
+/// The command that deletes the service or job `name`
+/// (`projects/<project>/locations/<region>/{services,jobs}/<id>`), when it
+/// has that shape.
 fn delete_command(name: &str) -> Option<String> {
     let parts: Vec<&str> = name.split('/').collect();
-    let ["projects", project, "locations", region, "services", id] = parts[..] else {
+    let [
+        "projects",
+        project,
+        "locations",
+        region,
+        kind @ ("services" | "jobs"),
+        id,
+    ] = parts[..]
+    else {
         return None;
     };
-    let delete = Cmd::new("gcloud").args(["run", "services", "delete", id]);
+    let delete = Cmd::new("gcloud").args(["run", kind, "delete", id]);
     Some(line(&delete.args([
         "--region",
         region,
@@ -239,11 +251,13 @@ impl IacRunner for GcsTofu {
         labelled: &[Labelled],
     ) -> anyhow::Result<Vec<Outside>> {
         let name = &request.inputs.name;
-        let held = match self.state_text(name)? {
-            Some(text) => held(&text, SERVICE, "uid")
-                .with_context(|| format!("reading {}", state_key(name)))?,
-            None => BTreeSet::new(),
-        };
+        let mut held = BTreeSet::new();
+        if let Some(text) = self.state_text(name)? {
+            for kind in KINDS {
+                let uids = held_of(&text, kind, "uid");
+                held.extend(uids.with_context(|| format!("reading {}", state_key(name)))?);
+            }
+        }
         let outside: Vec<_> = labelled
             .iter()
             .filter(|s| !held.contains(&s.id))

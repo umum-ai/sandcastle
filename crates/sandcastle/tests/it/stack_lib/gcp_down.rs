@@ -60,6 +60,13 @@ fn gcp_down_removes_each_kind_of_its_key_alone() {
             "projects/1/secrets/sc-e4edd498-settings\t{A}\nprojects/1/secrets/sc-e4edd498-x\t{B}\n"
         ),
     );
+    // the instance's log view (its description the owner), and another key's
+    shims.answer(
+        "views",
+        &format!(
+            "sc-e4edd498-jobs\tsandcastle-stand={A}\nsc-e4edd498-jobs-b\tsandcastle-stand={B}\n"
+        ),
+    );
     shims.answer(
         "accounts",
         &format!(
@@ -105,6 +112,9 @@ fn gcp_down_removes_each_kind_of_its_key_alone() {
             ),
             format!("secrets delete sc-e4edd498-settings {P} --quiet"),
             format!(
+                "logging views delete sc-e4edd498-jobs {P} --bucket=_Default --location=global --quiet"
+            ),
+            format!(
                 "projects remove-iam-policy-binding fixmate-r0 --member=deleted:serviceAccount:{}?uid=id-old --role=roles/run.admin --all",
                 sa("builder")
             ),
@@ -115,6 +125,25 @@ fn gcp_down_removes_each_kind_of_its_key_alone() {
             format!("iam service-accounts delete {} {P} --quiet", sa("deployer")),
         ]
     );
+}
+
+/// gcp-up's collision check lists the log views: one of the prefix whose
+/// description names another key stops it before it changes anything.
+#[test]
+fn gcp_up_refuses_a_log_view_of_its_prefix_owned_by_another_key() {
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    shims.answer(
+        "views",
+        &format!("sc-e4edd498-jobs\tsandcastle-stand={B}\n"),
+    );
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("holds what") && err.contains("views: sc-e4edd498-jobs"),
+        "{err}"
+    );
+    assert!(shims.log("gcloud").contains("logging views list"));
 }
 
 #[test]

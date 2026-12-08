@@ -8,7 +8,7 @@ use std::{
 
 use sandcastle_core::{
     process::{Output, ToolFailed},
-    providers::{Attempt, BuildLog, BuildRequest, Builder, Images, JobRun, Jobs, Remnants},
+    providers::{Attempt, BuildLog, BuildRequest, Builder, Exit, Images, JobRun, Jobs, Remnants},
 };
 
 use super::*;

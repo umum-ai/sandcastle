@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sandcastle_core::{
     process::{Cmd, Launcher},
-    providers::{Image, Images, JobRun, Jobs, Labelled, Remnants},
+    providers::{Exit, Image, Images, JobRun, Jobs, Labelled, Remnants},
     staging::parse_rfc3339,
 };
 
@@ -256,7 +256,8 @@ impl Jobs for DockerJobs {
             .check("docker stop")?;
         let out = self.launcher.run(&self.command(job)).await?;
         Ok(JobRun {
-            code: out.code,
+            // no code: a signal ended the container
+            exit: out.code.map_or(Exit::Signal, Exit::Code),
             output: out.combined(),
         })
     }

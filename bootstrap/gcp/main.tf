@@ -15,6 +15,7 @@ resource "google_project_service" "api" {
     "cloudresourcemanager.googleapis.com",
     "cloudscheduler.googleapis.com",
     "iam.googleapis.com",
+    "logging.googleapis.com",
     "run.googleapis.com",
     "secretmanager.googleapis.com",
     "storage.googleapis.com",
@@ -32,6 +33,8 @@ locals {
   # that runs it every 5 minutes
   reconcile_job = "${var.prefix}-reconcile"
   scheduler_job = "${var.prefix}-tick"
+  # the instance's Cloud Logging view of the _Default bucket (logs.tf)
+  log_view = "${var.prefix}-jobs"
   # the instance's own Cloud Run resources, tagged (tags.tf) so that the
   # deployer's Cloud Run grant excludes them
   own_run = { serve = "services/${local.serve}", converge = "jobs/${local.converge_job}", reconcile = "jobs/${local.reconcile_job}" }

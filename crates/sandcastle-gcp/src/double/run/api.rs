@@ -7,29 +7,33 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Execution, Pause};
+use super::{Pause, model::Execution};
 use crate::double::{Google, Shared, error};
 
 pub(in crate::double) fn routes() -> Router<Arc<Google>> {
     const JOB: &str = "/v2/projects/{project}/locations/{location}/jobs/{job}";
+    const EXECUTION: &str =
+        "/v2/projects/{project}/locations/{location}/jobs/{job}/executions/{execution}";
     Router::new()
         .route(
             "/v2/projects/{project}/locations/{location}/jobs",
             get(jobs),
         )
-        .route(JOB, post(run).delete(delete_job))
+        .route(JOB, get(job).post(run).delete(delete_job))
         .route(&format!("{JOB}/executions"), get(list))
-        .route(&format!("{JOB}/executions/{{execution}}"), get(execution))
+        .route(EXECUTION, get(execution).post(cancel))
+        .route(&format!("{EXECUTION}/tasks"), get(tasks))
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct RunJobRequest {
+    etag: Option<String>,
     overrides: Overrides,
 }
 
@@ -58,8 +62,53 @@ struct Listing {
     page_token: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Deleting {
+    etag: Option<String>,
+}
+
 fn job_name(project: &str, location: &str, job: &str) -> String {
     format!("projects/{project}/locations/{location}/jobs/{job}")
+}
+
+/// A page of `all` from the offset `token`, at most `page` long: its items
+/// under `field`, and the offset of the next as its `nextPageToken`.
+fn paged(field: &str, all: Vec<Value>, token: Option<String>, page: Option<usize>) -> Response {
+    let from: usize = token.and_then(|t| t.parse().ok()).unwrap_or(0);
+    let page = page.unwrap_or(usize::MAX);
+    let next = (all.len() > from.saturating_add(page)).then(|| (from + page).to_string());
+    let items: Vec<Value> = all.into_iter().skip(from).take(page).collect();
+    let mut body = json!({});
+    if !items.is_empty() {
+        body[field] = json!(items);
+    }
+    if let Some(next) = next {
+        body["nextPageToken"] = json!(next);
+    }
+    Json(body).into_response()
+}
+
+/// `jobs.get`; a job set to be replaced ([`super::Runs::replace_after_get`])
+/// is made anew once this answer is read.
+async fn job(
+    State(google): Shared,
+    Path((project, location, job)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let job = job_name(&project, &location, &job);
+    if let Some(refused) = google.run.admit(&headers, &google, &job) {
+        return refused;
+    }
+    let mut state = google.run.state.lock().unwrap();
+    let found = state.jobs.get(&job).map(|j| j.resource(&job));
+    if state.replace.take_if(|n| *n == job).is_some() {
+        state.replace(&job);
+    }
+    drop(state);
+    found.map_or_else(
+        || error(StatusCode::NOT_FOUND, &format!("Job {job} does not exist.")),
+        |found| Json(found).into_response(),
+    )
 }
 
 /// `jobs.run`: the path's last segment is `{job}:run`.
@@ -76,14 +125,35 @@ async fn run(
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
     }
-    let pause = google.run.state.lock().unwrap().pause.take();
+    let pause = {
+        let mut state = google.run.state.lock().unwrap();
+        let current = state.jobs.get(&job).map(|j| j.etag.clone());
+        if request.etag.is_some_and(|e| current.is_none_or(|c| c != e)) {
+            return error(
+                StatusCode::CONFLICT,
+                "ABORTED: the etag is not the job's: it changed since it was read",
+            );
+        }
+        let pause = state
+            .pause
+            .take_if(|(_, of)| of.as_ref().is_none_or(|j| *j == job));
+        drop(state);
+        pause.map(|(pause, _)| pause)
+    };
     if pause == Some(Pause::Before) {
         google.run.hold().await;
     }
     let container = request.overrides.container_overrides.into_iter().next();
     let container = container.unwrap_or_default();
     let env = container.env.into_iter().map(|v| (v.name, v.value));
-    let (ran, mut metadata) = google.run.create(&job, container.args, env.collect());
+    let (ran, mut metadata) = {
+        let mut state = google.run.state.lock().unwrap();
+        let ran = state.create(&job, container.args, env.collect());
+        let metadata = state.executions.last().map(Execution::resource).unwrap();
+        drop(state);
+        (ran, metadata)
+    };
+    google.run.ran(&ran);
     if pause == Some(Pause::After) {
         google.run.hold().await;
     }
@@ -93,6 +163,29 @@ async fn run(
         ran.name
     );
     Json(json!({"name": operation, "metadata": metadata})).into_response()
+}
+
+/// The execution `name` of `job` the API knows, through `f`; else 404.
+fn known(
+    google: &Google,
+    job: &str,
+    name: &str,
+    f: impl FnOnce(&mut Execution) -> Value,
+) -> Response {
+    let mut state = google.run.state.lock().unwrap();
+    let found =
+        (state.executions.iter_mut()).find(|e| e.job == job && e.ran.name == name && !e.deleted);
+    let found = found.map(f);
+    drop(state);
+    found.map_or_else(
+        || {
+            error(
+                StatusCode::NOT_FOUND,
+                &format!("Execution {name} does not exist."),
+            )
+        },
+        |value| Json(value).into_response(),
+    )
 }
 
 /// `jobs.executions.get`.
@@ -105,19 +198,46 @@ async fn execution(
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
     }
-    let state = google.run.state.lock().unwrap();
-    let found =
-        (state.executions.iter()).find(|e| e.job == job && e.ran.name == name && !e.deleted);
-    let found = found.map(Execution::resource);
-    drop(state);
-    found.map_or_else(
-        || {
-            error(
-                StatusCode::NOT_FOUND,
-                &format!("Execution {name} does not exist."),
-            )
-        },
-        |execution| Json(execution).into_response(),
+    known(&google, &job, &name, |e| e.resource())
+}
+
+/// `jobs.executions.cancel`: the path's last segment is `{execution}:cancel`;
+/// its running tasks end cancelled, and it answers an `Operation` done at
+/// once.
+async fn cancel(
+    State(google): Shared,
+    Path((project, location, job, segment)): Path<(String, String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(name) = segment.strip_suffix(":cancel") else {
+        return error(StatusCode::NOT_FOUND, "no such method");
+    };
+    let job = job_name(&project, &location, &job);
+    if let Some(refused) = google.run.admit(&headers, &google, &job) {
+        return refused;
+    }
+    let operation = format!("projects/{project}/locations/{location}/operations/cancel-{name}");
+    known(&google, &job, name, |e| {
+        e.end_running(super::End::Cancelled);
+        json!({"name": operation, "done": true, "response": e.resource()})
+    })
+}
+
+/// `jobs.executions.tasks.list`, in one page.
+async fn tasks(
+    State(google): Shared,
+    Path((project, location, job, name)): Path<(String, String, String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let job = job_name(&project, &location, &job);
+    if let Some(refused) = google.run.admit(&headers, &google, &job) {
+        return refused;
+    }
+    known(
+        &google,
+        &job,
+        &name,
+        |e| json!({"tasks": e.task_resources()}),
     )
 }
 
@@ -133,31 +253,20 @@ async fn list(
     if let Some(refused) = google.run.admit(&headers, &google, &job) {
         return refused;
     }
-    let from: usize = q.page_token.and_then(|t| t.parse().ok()).unwrap_or(0);
     let state = google.run.state.lock().unwrap();
-    let page = state.page.unwrap_or(usize::MAX);
-    let all: Vec<&Execution> = (state.executions.iter())
+    let all = (state.executions.iter())
         .filter(|e| e.job == job && !e.deleted)
-        .collect();
-    let items: Vec<Value> = (all.iter().skip(from).take(page))
-        .map(|e| e.resource())
-        .collect();
-    let next = (all.len() > from.saturating_add(page)).then(|| (from + page).to_string());
+        .map(Execution::resource);
+    let (all, page) = (all.collect(), state.page);
     drop(state);
-    let mut body = json!({});
-    if !items.is_empty() {
-        body["executions"] = json!(items);
-    }
-    if let Some(next) = next {
-        body["nextPageToken"] = json!(next);
-    }
-    Json(body).into_response()
+    paged("executions", all, q.page_token, page)
 }
 
-/// `jobs.list`: every job of the location, in one page.
+/// `jobs.list`: the jobs of the location, in pages.
 async fn jobs(
     State(google): Shared,
     Path((project, location)): Path<(String, String)>,
+    Query(q): Query<Listing>,
     headers: HeaderMap,
 ) -> Response {
     if !google.authorized(&headers) {
@@ -165,18 +274,19 @@ async fn jobs(
     }
     let parent = format!("projects/{project}/locations/{location}/jobs/");
     let state = google.run.state.lock().unwrap();
-    let jobs: Vec<Value> = (state.jobs.iter())
-        .filter(|j| j.starts_with(&parent))
-        .map(|j| json!({ "name": j }))
-        .collect();
+    let all = (state.jobs.iter())
+        .filter(|(n, _)| n.starts_with(&parent))
+        .map(|(n, j)| j.resource(n));
+    let (all, page) = (all.collect(), state.page);
     drop(state);
-    Json(json!({ "jobs": jobs })).into_response()
+    paged("jobs", all, q.page_token, page)
 }
 
 /// `jobs.delete`: the job and its executions, an `Operation` done at once.
 async fn delete_job(
     State(google): Shared,
     Path((project, location, job)): Path<(String, String, String)>,
+    Query(q): Query<Deleting>,
     headers: HeaderMap,
 ) -> Response {
     if !google.authorized(&headers) {
@@ -184,9 +294,13 @@ async fn delete_job(
     }
     let job = job_name(&project, &location, &job);
     let mut state = google.run.state.lock().unwrap();
-    if !state.jobs.remove(&job) {
+    let Some(found) = state.jobs.get(&job) else {
         return error(StatusCode::NOT_FOUND, "Resource not found");
+    };
+    if q.etag.is_some_and(|etag| etag != found.etag) {
+        return error(StatusCode::CONFLICT, "ABORTED: etag mismatch");
     }
+    let gone = state.jobs.remove(&job).unwrap().resource(&job);
     state.executions.retain(|e| e.job != job);
     state.made += 1;
     let name = format!(
@@ -194,5 +308,5 @@ async fn delete_job(
         state.made
     );
     drop(state);
-    Json(json!({ "name": name, "done": true, "response": { "name": job } })).into_response()
+    Json(json!({ "name": name, "done": true, "response": gone })).into_response()
 }

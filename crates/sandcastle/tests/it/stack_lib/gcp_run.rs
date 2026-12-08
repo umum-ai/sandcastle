@@ -287,6 +287,10 @@ fn gcp_down_prints_the_inventory_and_the_spend_after_its_teardown() {
         "tags",
         &format!("sc-e4edd498-instance\tsandcastle-stand={A}\nsc-e4edd498-instance-b\tsandcastle-stand={B}\n"),
     );
+    shims.answer(
+        "views",
+        &format!("sc-e4edd498-jobs\tsandcastle-stand={A}\n"),
+    );
     shims.live();
     let (code, out, err) = shims.run(A, Some("fixmate-r0"), "scripts/gcp-down.sh");
     assert_eq!(code, 0, "{err}");
@@ -300,7 +304,7 @@ fn gcp_down_prints_the_inventory_and_the_spend_after_its_teardown() {
     let printed = env(&shims, &out);
     assert_eq!(
         printed["SANDCASTLE_GCP_INVENTORY"],
-        "schedules=0 jobs=0 services=0 tags=0 buckets=0 repositories=0 secrets=0 accounts=0"
+        "schedules=0 jobs=0 services=0 tags=0 buckets=0 repositories=0 secrets=0 views=0 accounts=0"
     );
     assert_eq!(printed["SANDCASTLE_GCP_LEFT"], "0");
     assert_spend(&printed, "10.00");

@@ -84,9 +84,10 @@ pub fn restarted(lines: &[String], name: &str, seq: u64, dead: &str, start: u32)
     lines.contains(&line)
 }
 
-/// The execution created last.
+/// The execution of the converge job created last.
 pub fn last_execution(stand: &Stand) -> String {
-    let runs = stand.google.run.executions();
+    let runs = stand.google.run.executions().into_iter();
+    let runs: Vec<_> = runs.filter(|r| r.job == super::JOB).collect();
     runs.last().unwrap().name.clone()
 }
 

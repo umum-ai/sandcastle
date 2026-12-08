@@ -18,8 +18,12 @@
 //!   [`Applied::assets`] keeps them) (its `uid`
 //!   the service's in the double, which the apply makes, labelled with the
 //!   staging and the instance, created by the deployer `DEPLOYER` at the
-//!   clock's time) and the `sandcastle` output; after a destroy, no
-//!   resource (the services dropped). As the provider does, an apply that
+//!   clock's time) and the `sandcastle` output; with [`TofuDouble::migrate`]
+//!   tasks and hello served, hello's migration job too, as the example's stack
+//!   declares it (`google_cloud_run_v2_job.hello_migrate`,
+//!   `<instance>-<name>-hello-migrate` in the run double, labelled and
+//!   created as the services are, its short name the output's `migrate`);
+//!   after a destroy, no resource (the services and the job dropped). As the provider does, an apply that
 //!   would create a service whose name exists outside its state fails
 //!   (`Error 409 … already exists`) before it changes anything. With
 //!   `unrecorded` the next apply creates its services, then yields before
@@ -27,8 +31,9 @@
 //!   them outside.
 //! - `import <address> <id>` gets the state manager and locks as `apply`
 //!   does; the `id` is a service's full name in the services double, put in
-//!   the state at `address` (`[module.<m>.]<type>.<name>`) with its `uid`;
-//!   an address already in the state, or an unknown service, fails.
+//!   the state at `address` (`[module.<m>.]<type>.<name>`) with its `uid`
+//!   (a job's full name in the run double, likewise); an address already
+//!   in the state, or an unknown service or job, fails.
 //! - `apply` and `destroy` yield once before they change anything: an
 //!   execution stopped then (`mid-apply`, `mid-destroy`) changed nothing.
 //! - `output -json` prints the state's outputs; `state list` the state's
@@ -90,6 +95,9 @@ pub struct TofuDouble {
     pub commands: Mutex<Vec<Cmd>>,
     clock: Arc<ManualClock>,
     pub unrecorded: Mutex<bool>,
+    /// The tasks of hello's migration job, which the stack declares as the
+    /// example's does; 0: it declares none.
+    pub migrate: Mutex<usize>,
 }
 
 fn exit(code: i32, stdout: &str, stderr: &str) -> Output {
@@ -120,6 +128,7 @@ impl TofuDouble {
             commands: Mutex::default(),
             clock,
             unrecorded: Mutex::default(),
+            migrate: Mutex::default(),
         }
     }
 }

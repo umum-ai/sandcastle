@@ -203,19 +203,21 @@ async fn removing_the_state_leaves_the_lock_record() {
 }
 
 /// A state of format version 4 holding the service `held` in a child
-/// module; a data source of the same type and a resource of another type
-/// carry `stray` as their `uid`.
+/// module and the job `uid-3`; a data source of the service's type and a
+/// resource of another type carry `stray` as their `uid`.
 fn state(held: &str, stray: &str) -> String {
     let provider = "provider[\"registry.opentofu.org/hashicorp/google\"]";
     json!({
         "version": 4, "terraform_version": "1.13.11", "serial": 3,
         "lineage": "0d9c3f0e-0000-4000-8000-000000000000", "outputs": {},
         "resources": [
-            {"module": "module.web", "mode": "managed", "type": SERVICE, "name": "hello", "provider": provider,
+            {"module": "module.web", "mode": "managed", "type": "google_cloud_run_v2_service", "name": "hello", "provider": provider,
              "instances": [{"schema_version": 0, "attributes": {"uid": held, "name": "demo-hello"}}]},
-            {"mode": "data", "type": SERVICE, "name": "seen", "provider": provider,
+            {"mode": "data", "type": "google_cloud_run_v2_service", "name": "seen", "provider": provider,
              "instances": [{"schema_version": 0, "attributes": {"uid": stray}}]},
             {"mode": "managed", "type": "google_cloud_run_v2_job", "name": "migrate", "provider": provider,
+             "instances": [{"schema_version": 0, "attributes": {"uid": "uid-3"}}]},
+            {"mode": "managed", "type": "google_storage_bucket", "name": "other", "provider": provider,
              "instances": [{"schema_version": 0, "attributes": {"uid": stray}}]}
         ]
     })
@@ -223,21 +225,32 @@ fn state(held: &str, stray: &str) -> String {
 }
 
 #[tokio::test]
-async fn a_labelled_service_is_outside_when_the_state_holds_no_managed_service_of_its_uid() {
+async fn a_labelled_service_or_job_is_outside_when_the_state_holds_none_managed_of_its_uid() {
     let w = world();
-    let service = |n: &str, id: &str| Labelled {
-        name: format!("projects/p/locations/europe-west1/services/{n}"),
+    let labelled_as = |kind: &str, n: &str, id: &str| Labelled {
+        name: format!("projects/p/locations/europe-west1/{kind}/{n}"),
         id: id.into(),
         created: None,
         by_instance: true,
     };
+    let service = |n: &str, id: &str| labelled_as("services", n, id);
     let labelled = [
         service("demo-hello", "uid-1"),
         service("demo-stray", "uid-2"),
+        labelled_as("jobs", "demo-hello-migrate", "uid-3"),
     ];
     // no state: every one is outside
     let outside = w.runner.outside(&w.request, &labelled).await.unwrap();
-    assert_eq!(outside.len(), 2);
+    assert_eq!(outside.len(), 3);
+    let job = &outside[2];
+    assert_eq!(
+        job.delete.as_deref(),
+        Some("gcloud run jobs delete demo-hello-migrate --region europe-west1 --project p")
+    );
+    assert!(
+        job.import
+            .ends_with(&format!("'{ADDRESS}' {}", labelled[2].name))
+    );
     w.objects
         .put(
             "demo/default.tfstate",

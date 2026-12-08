@@ -2,7 +2,8 @@
 //! endpoints through `reqwest` (PRD §13). Built so far: the credentials, the
 //! Store on Cloud Storage, the executions on Cloud Run, the builds on Cloud
 //! Build, the images and the asset bundles on Artifact Registry, the state
-//! locks and the remnants; `Jobs` are not ([`missing`]).
+//! locks, the remnants, and the migration jobs on Cloud Run with their
+//! output on Cloud Logging.
 
 pub mod assets;
 pub mod build;
@@ -11,7 +12,7 @@ pub mod credentials;
 pub mod double;
 pub mod executor;
 pub mod images;
-pub mod missing;
+pub mod jobs;
 pub mod process;
 pub mod remnants;
 pub mod state;
@@ -28,6 +29,8 @@ pub struct Endpoints {
     pub build: String,
     /// Artifact Registry's API v1.
     pub artifacts: String,
+    /// Cloud Logging's API v2.
+    pub logging: String,
     /// The OCI distribution API of a repository's host, `<host>` standing
     /// for the host (`<region>-docker.pkg.dev`).
     pub docker: String,
@@ -42,6 +45,7 @@ impl Endpoints {
             run: "https://run.googleapis.com".into(),
             build: "https://cloudbuild.googleapis.com".into(),
             artifacts: "https://artifactregistry.googleapis.com".into(),
+            logging: "https://logging.googleapis.com".into(),
             docker: "https://<host>".into(),
         }
     }
@@ -55,6 +59,7 @@ impl Endpoints {
             run: base.into(),
             build: base.into(),
             artifacts: base.into(),
+            logging: base.into(),
             docker: format!("{base}/<host>"),
         }
     }

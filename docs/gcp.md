@@ -397,6 +397,15 @@ narrowest resource that holds it (`bootstrap/gcp/identities.tf`):
 | builder | Cloud Build | push to the images repository (images, and asset bundles from the asset publishing step); read the build source bucket; write logs |
 | runtime | the stagings' services | nothing yet |
 
+The deployer also reads migration jobs' output from Cloud Logging, through one
+view and nothing else: the module makes the log view `<prefix>-jobs` of the
+project's `_Default` bucket (global; `bootstrap/gcp/logs.tf`), filtered to
+`resource.type="cloud_run_job"`, its description the module's labels (log
+views take none), and grants the deployer `roles/logging.viewAccessor` under
+the IAM condition `resource.name == "projects/<project>/locations/global/buckets/_Default/views/<prefix>-jobs"`.
+It holds no other `roles/logging.*` role; the adapter lists the entries with
+`entries:list` naming that view in `resourceNames`.
+
 The deployer is deliberately powerful (it runs only approved code): its
 limits are the trust area, the App key and the instance's own Cloud Run
 resources. Its `run.admin` holds under the condition that the resource
@@ -422,8 +431,9 @@ object paths `projects/_/buckets/<bucket>/objects/trust/` and `…/config/`.
 `bootstrap/gcp` (OpenTofu, `google` and `random` providers, their lock
 kept) makes an instance in a project, in two steps of its variable `image`:
 
-1. `image` null: the APIs it uses (enabled and left enabled on destroy), the
-   identities and their grants, the buckets, the Artifact Registry
+1. `image` null: the APIs it uses (enabled and left enabled on destroy,
+   `logging.googleapis.com` among them), the
+   identities and their grants, the log view `<prefix>-jobs`, the buckets, the Artifact Registry
    repositories (`<prefix>-images` for the stagings' images and asset
    bundles, `<prefix>-instance` for
    Sandcastle's own image), the secrets and the settings. The image is then
