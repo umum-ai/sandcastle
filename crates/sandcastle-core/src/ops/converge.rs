@@ -30,6 +30,7 @@ use super::{
     journal::log_wait,
     lease::crash,
     run::Run,
+    trusted::show_again,
 };
 
 /// What `wait` answers for the seq `seq` of `name` that a newer command
@@ -283,6 +284,8 @@ impl Converge {
                             journal = resumed;
                             continue;
                         }
+                        // so too an approval of other content: shown against it
+                        show_again(store, &self.settings.github, name)?;
                     }
                     return Ok(done.result);
                 }

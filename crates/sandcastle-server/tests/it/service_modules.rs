@@ -122,6 +122,9 @@ fn trusted(h: &Harness) -> Vec<(String, Trust)> {
     records
         .filter_map(|(k, v)| {
             let digest = k.strip_prefix(trust::TRUST)?.to_owned();
+            if k.starts_with(trust::DIRS) {
+                return None;
+            }
             Some((digest, serde_json::from_slice(&v.value).unwrap()))
         })
         .collect()

@@ -21,6 +21,7 @@ use super::{
     errors::{err, no_config},
     journal::put,
     read,
+    trusted::show_again,
 };
 
 impl Ops {
@@ -211,12 +212,21 @@ impl Ops {
                 at: at.clone(),
             };
             trust::record(store, &u.digest, &trust)?;
+            // the whole closure, not only what the approval listed, before
+            // any staging goes on
+            for dir in u.directories.iter().chain(&u.remote_modules) {
+                trust::record_dir(store, dir, id, actor, &at)?;
+            }
         }
         let by = format!("approval {id} by {actor}");
         let mut restarted = Vec::new();
         for key in store.list(JOURNALS)? {
             let name = &key[JOURNALS.len()..];
-            if let Some(seq) = go_on_trusted(store, &*self.clock, name)? {
+            let seq = go_on_trusted(store, &*self.clock, name)?;
+            if seq.is_none() {
+                show_again(store, &self.settings.github, name)?;
+            }
+            if let Some(seq) = seq {
                 if let Err(e) = self.ensure(name, &by).await {
                     eprintln!("{name}: {e}");
                 }

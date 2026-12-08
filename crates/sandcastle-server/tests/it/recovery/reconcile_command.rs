@@ -202,6 +202,9 @@ async fn a_pass_the_store_fails_listing_the_replies_exits_non_zero_and_its_retry
     h.store.heal();
     let printed = sandcastle_server::pass(&h.new_ops()).await.unwrap();
     assert_eq!(printed.len(), 1, "{printed:?}");
-    assert!(printed[0].starts_with("reply to comment 601: "), "{printed:?}");
+    assert!(
+        printed[0].starts_with("reply to comment 601: "),
+        "{printed:?}"
+    );
     assert_eq!(h.comments.on("demo/hello", 1).len(), 1);
 }

@@ -16,6 +16,12 @@ use crate::{
     store::{Store, StoreError},
 };
 
+mod dirs;
+
+pub use dirs::{
+    Approved as DirApproved, DIRS, Dir, dir_key, last, of as dirs_of, record as record_dir, shown,
+};
+
 pub const TRUST: &str = "trust/";
 
 /// The role of the stack's entry directory.

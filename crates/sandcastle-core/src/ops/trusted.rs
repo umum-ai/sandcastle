@@ -58,6 +58,7 @@ impl Run<'_> {
                 sha: stack.sha.clone(),
                 path: stack.path.clone(),
                 directories: closure.directories.clone(),
+                files: closure.files.clone(),
                 remotes: closure.remotes.clone(),
             },
             trust::digest(trust::STACK, &closure),
@@ -94,6 +95,7 @@ impl Run<'_> {
                 sha: sha.clone(),
                 path: entry.clone(),
                 directories: closure.directories.clone(),
+                files: closure.files.clone(),
                 remotes: closure.remotes.clone(),
             };
             components.push((trust::SERVICE, component, digest));
@@ -117,9 +119,11 @@ impl Run<'_> {
         }))
     }
 
-    /// The untrusted ones of `components`, and each as its approval shows
-    /// it. Only an untrusted component is shown: the default branches of
-    /// its repositories, each read once, are the bases of its compare links.
+    /// The untrusted ones of `components`, each with every directory of
+    /// its closure, and each as its approval shows it against the latest
+    /// approvals of those directories ([`trust::shown`]). Only an untrusted
+    /// component is shown: the default branches of its repositories, each
+    /// read once, are the bases of the links of directories never approved.
     async fn untrusted(
         &self,
         components: Vec<(&'static str, Shown, String)>,
@@ -127,15 +131,11 @@ impl Run<'_> {
         let fail = |e: anyhow::Error| Stop::Failed(self.failure("trust", &e));
         let (mut untrusted, mut shown) = (Vec::new(), Vec::new());
         let mut defaults = BTreeMap::new();
-        let github = &self.c.settings.github;
+        let store = &*self.c.store;
         for (role, component, digest) in components {
-            if trust::trusted(&*self.c.store, &digest).map_err(Stop::Store)? {
+            if trust::trusted(store, &digest).map_err(Stop::Store)? {
                 continue;
             }
-            untrusted.push(Untrusted {
-                digest,
-                role: role.into(),
-            });
             let repos =
                 std::iter::once(&component.repo).chain(component.remotes.iter().map(|r| &r.repo));
             for repo in repos {
@@ -151,13 +151,69 @@ impl Run<'_> {
                 sha,
                 path,
                 directories,
+                files,
                 remotes,
             } = component;
-            let at = Component::at(github, &repo, &sha, &defaults[&repo], &path, &directories);
-            shown.push(at.with_remotes(github, &remotes, &defaults));
+            let directories = trust::dirs_of(&repo, &sha, &defaults[&repo], &directories, &files);
+            let remote_modules = remotes
+                .iter()
+                .flat_map(|r| {
+                    let default = &defaults[&r.repo];
+                    trust::dirs_of(&r.repo, &r.sha, default, &r.directories, &r.files)
+                })
+                .collect();
+            let component = Untrusted {
+                digest,
+                role: role.into(),
+                repo,
+                path: path.trim_matches('/').to_owned(),
+                directories,
+                remote_modules,
+            };
+            let github = &self.c.settings.github;
+            shown.push(trust::shown(store, github, &component).map_err(Stop::Store)?);
+            untrusted.push(component);
         }
         Ok((untrusted, shown))
     }
+}
+
+/// Shows the approval the staging `name` waits on against the latest
+/// approvals of its directories ([`trust::shown`]), written when it shows
+/// something else: an approval of other content meanwhile narrows its list
+/// and moves its bases, on every surface that reads the journal. A write
+/// that meets another is left to it (that writer read the records later).
+///
+/// # Errors
+///
+/// When the Store fails.
+pub(super) fn show_again(
+    store: &dyn crate::store::Store,
+    github: &crate::config::GitHub,
+    name: &str,
+) -> Result<(), crate::store::StoreError> {
+    let Some((generation, mut journal)) = super::read(store, name)? else {
+        return Ok(());
+    };
+    let Some(approval) = journal
+        .result
+        .approval
+        .as_mut()
+        .filter(|_| journal.result.status == crate::staging::Status::AwaitingApproval)
+    else {
+        return Ok(());
+    };
+    let shown = journal
+        .untrusted
+        .iter()
+        .map(|u| trust::shown(store, github, u))
+        .collect::<Result<Vec<_>, _>>()?;
+    if approval.components == shown {
+        return Ok(());
+    }
+    approval.components = shown;
+    super::journal::put(store, name, &journal, generation)?;
+    Ok(())
 }
 
 /// A component as an approval would show it, before its links are made.
@@ -166,5 +222,6 @@ struct Shown {
     sha: String,
     path: String,
     directories: Vec<String>,
+    files: Vec<crate::bundles::File>,
     remotes: Vec<closure::Remote>,
 }

@@ -108,6 +108,13 @@ fn remote(repo: &str, commit: &str, dir: &str) -> Value {
     json!({"repo": repo, "commit": commit, "path": dir, "diff_url": diff_url})
 }
 
+/// A remote module's directory at `commit`, linked from `base`, the
+/// commit it was last approved at.
+fn compared(repo: &str, base: &str, commit: &str, dir: &str) -> Value {
+    let diff_url = format!("http://127.0.0.1:1/{repo}/compare/{base}...{commit}");
+    json!({"repo": repo, "commit": commit, "path": dir, "diff_url": diff_url})
+}
+
 fn approval(result: &ResultBlock) -> Approval {
     assert_eq!(result.status, Status::AwaitingApproval, "{result:?}");
     result.approval.clone().expect("an approval")
@@ -150,13 +157,13 @@ async fn another_pin_is_a_new_approval(h: &Harness, infra: &str, m1: &str) {
         .set_commit("demo/infra", "main", &sha("infra-pin-two"), tree);
     let waiting = run(h, "third", json!({})).await;
     let components = serde_json::to_value(approval(&waiting).components).unwrap();
+    // the pin approved before is not listed again; the new one, whose
+    // content changed, from the approved pin's commit
     assert_eq!(
         components[0]["remote_modules"],
         json!([
-            remote("demo/modules", m1, "notice"),
-            remote("demo/modules", m1, "shared"),
-            remote("demo/modules", &m2, "notice"),
-            remote("demo/modules", &m2, "shared")
+            compared("demo/modules", m1, &m2, "notice"),
+            compared("demo/modules", m1, &m2, "shared")
         ])
     );
 }
@@ -390,16 +397,10 @@ async fn an_override_files_source_is_the_effective_one_and_the_bundle_follows_it
     let m1 = modules(&h, "modules-one", "one");
     let pinned = format!("github.com/demo/modules//notice?ref={m1}");
     let copy = format!("../sandcastle-remote/demo/modules/{m1}/notice");
-    let ready = async |name: &str| {
+    let ready = async |name: &str, listed: Value| {
         let waiting = run(&h, name, json!({})).await;
         let components = serde_json::to_value(approval(&waiting).components).unwrap();
-        assert_eq!(
-            components[0]["remote_modules"],
-            json!([
-                remote("demo/modules", &m1, "notice"),
-                remote("demo/modules", &m1, "shared")
-            ])
-        );
+        assert_eq!(components[0]["remote_modules"], listed);
         let ready = approved_seq(&h, waiting).await;
         assert_eq!(ready.status, Status::Ready, "{:?}", ready.error);
         let applies = h.iac.applies.lock().unwrap().clone();
@@ -419,7 +420,11 @@ async fn an_override_files_source_is_the_effective_one_and_the_bundle_follows_it
             (&format!("stack/{occupied}"), "a directory's file"),
         ],
     );
-    let applied = ready("over").await;
+    let pin = json!([
+        remote("demo/modules", &m1, "notice"),
+        remote("demo/modules", &m1, "shared")
+    ]);
+    let applied = ready("over", pin).await;
     assert_eq!(applied.files["z_override.tf"].0, adopters.as_bytes());
     // the directory stays the adopter's, its file approved and bundled
     let (dir, _) = occupied.split_once('/').unwrap();
@@ -451,7 +456,8 @@ async fn an_override_files_source_is_the_effective_one_and_the_bundle_follows_it
             ("stack/x_override.tf", &local),
         ],
     );
-    let applied = ready("under").await;
+    // the pin's directories approved with "over": not listed again
+    let applied = ready("under", Value::Null).await;
     assert_eq!(applied.files["x_override.tf"].0, local.as_bytes());
     assert!(
         !applied.modules.contains_key(&copy),
