@@ -98,3 +98,18 @@ a retired number is not reused, and its line names what replaced it.
    fire, and the repository keeps no script of a walk by hand. This replaces
    48's choices of a Google Cloud stand's TTL (45, then 20 minutes) and of a
    walk on a 50-minute timeline.
+22. 2026-12-08: a change that replaces or changes what the code does removes,
+   in the same change, everything it made unneeded: the old path, its helpers,
+   types, settings, documents and tests, and every mention of them. Cleaning
+   out what is no longer needed matters more than writing the new code, and a
+   feature is done when nothing of what it replaced is left. Less code doing
+   the same work is reached by removing: code nothing calls, a test that
+   checks what another test already checks, a test of the standard library
+   or of a crate's own behaviour, a document about what no longer exists.
+   What is still of use stays (the owner: «при изменении кода или изменении
+   функционала, убирать то, что уже объективно не нужно, даже важнее, чем
+   писать новый код», «когда ты заменяешь функционал, и, вычистить старое -
+   это ключ к хорошей фиче», «это не значит что надо удалять то, что
+   полезно, но вот вырезать то, что уже не актуально, или удалить тест, что
+   тестирует одно и тоже дважды, или тестирует функционал stdlib или
+   подобную муть - благо»).

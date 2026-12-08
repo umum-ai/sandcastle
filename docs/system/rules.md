@@ -77,3 +77,14 @@ session needs.
 - Nothing is released before the first `v*` tag: no data, record format,
   interface or binary of an earlier state of the build is a contract. Change
   them freely; write no migration or compatibility code for them.
+
+## What is no longer needed goes
+
+- A change that replaces or changes what the code does removes, in the same
+  change, all it made unneeded: the old path, its helpers, types, settings,
+  documents and tests, and every mention of them (decision 22). A feature is
+  done when nothing of what it replaced is left.
+- Less code doing the same work is reached by removing: code nothing calls,
+  a test that checks what another test already checks, a test of the
+  standard library or of a crate's own behaviour, a document about what no
+  longer exists. What is still of use stays.
