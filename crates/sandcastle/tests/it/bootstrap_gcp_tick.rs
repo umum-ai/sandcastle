@@ -230,30 +230,14 @@ fn only_the_deployer_deletes_and_only_on_the_images_repository() {
 }
 
 /// The instance's image builds on GitHub Actions for `linux/amd64` alone,
-/// tagged by its inputs, and a push builds it when it touches any of them:
-/// the workflow's paths are `scripts/image-tag.sh`'s inputs and the script.
+/// tagged by its inputs, and only a stand's branch builds it: no push of a
+/// work branch does, whatever it touches.
 #[test]
-fn the_image_builds_for_amd64_on_a_push_of_its_inputs() {
+fn the_image_builds_for_amd64_only_when_a_stand_asks() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let workflow = std::fs::read_to_string(format!("{root}/.github/workflows/image.yml")).unwrap();
     assert!(workflow.contains("platforms: linux/amd64\n"), "{workflow}");
     assert!(workflow.contains("$(scripts/image-tag.sh)"), "{workflow}");
-    let script = std::fs::read_to_string(format!("{root}/scripts/image-tag.sh")).unwrap();
-    let inputs = script
-        .lines()
-        .find_map(|l| l.strip_prefix("inputs=(")?.strip_suffix(')'))
-        .expect("inputs=(...)");
-    let mut expected: Vec<_> = inputs.split(' ').chain(["scripts/image-tag.sh"]).collect();
-    let paths = workflow
-        .split_once("    paths:\n")
-        .expect("paths")
-        .1
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .map_while(|l| l.strip_prefix("      - "))
-        .map(|p| p.trim_matches('\'').trim_end_matches("/**"));
-    let mut paths: Vec<_> = paths.collect();
-    expected.sort_unstable();
-    paths.sort_unstable();
-    assert_eq!(paths, expected);
+    let on = "on:\n  push:\n    branches: ['stand/**']\n  workflow_dispatch:\npermissions:";
+    assert!(workflow.contains(on), "{workflow}");
 }

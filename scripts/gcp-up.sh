@@ -126,9 +126,8 @@ done
 # 4. The image of the committed inputs (its tag, image-tag.sh), the same for
 # every stand: GitHub Actions builds it (.github/workflows/image.yml) to
 # GHCR, and it is copied from there by its digest into the instance's
-# repository, which Cloud Run pulls from. A tag GHCR lacks is built by
-# pushing HEAD to the branch stand/<tag> of origin, never forced: the name
-# is its inputs', so a branch of that name holds them already.
+# repository, which Cloud Run pulls from. A tag GHCR lacks is asked for
+# (gcp_image_ask), unless stack-build.sh asked for it ahead, and waited for.
 digest() { gcloud artifacts docker images describe "$repo/sandcastle:$tag" "${P[@]}" --format='value(image_summary.digest)' 2>/dev/null; }
 # crane speaks to Artifact Registry with the host's token, minted at each
 # call (a copy may follow the wait for GitHub Actions), its config the
@@ -164,8 +163,7 @@ if ! d="$(digest)" || [[ -z "$d" ]]; then
   ((code != 2)) || die "could not read $GHCR:$tag"
   if ((code == 1)); then
     say "building $GHCR:$tag on GitHub Actions: HEAD goes to stand/$tag of origin"
-    git ls-remote --exit-code origin "refs/heads/stand/$tag" >/dev/null ||
-      git push origin "HEAD:refs/heads/stand/$tag" >&2 || die "could not push HEAD to stand/$tag of origin"
+    gcp_image_ask "$tag" || die "could not push HEAD to stand/$tag of origin"
     build_id="" start=$SECONDS
     gcp_retry "$GHCR_WAIT" ghcr_built ||
       die "$GHCR:$tag did not appear within $((GHCR_WAIT / 6)) minutes; its build: ${build_id:-not found (gh run list -R $GHCR_REPO --workflow image.yml --branch stand/$tag)}"

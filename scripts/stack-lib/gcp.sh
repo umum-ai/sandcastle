@@ -53,6 +53,13 @@ GHCR_REPO=umum-ai/sandcastle
 GHCR="ghcr.io/$GHCR_REPO"
 GHCR_SETTINGS="https://github.com/orgs/${GHCR_REPO%/*}/packages/container/${GHCR_REPO#*/}/settings"
 GHCR_WAIT=120
+# Asks GitHub Actions for the image <tag>: HEAD goes to the branch
+# stand/<tag> of origin, whose push builds it. Never forced: the name is its
+# inputs', so a branch of that name holds them already.
+gcp_image_ask() {
+  git ls-remote --exit-code origin "refs/heads/stand/$1" >/dev/null ||
+    git push origin "HEAD:refs/heads/stand/$1" >&2
+}
 # The stand's TTL and number of live stagings (its config's limits.ttl and
 # limits.stagings): SANDCASTLE_GCP_TTL and SANDCASTLE_GCP_STAGINGS when set
 # (the stack-up entry of t3.json sets 90m and 10, the start of
