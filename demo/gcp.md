@@ -76,8 +76,8 @@ build history, or of Monitoring or an answer of it in part
 spend that cannot be measured. The stand's TTL and number of live
 stagings (its config's `limits.ttl` and `limits.stagings`) are
 `SANDCASTLE_GCP_TTL` and `SANDCASTLE_GCP_STAGINGS` when set, else
-`SANDCASTLE_TTL` (20 minutes unset: 48's walk, its expiry included, within
-an hour; 45 minutes did not fit) and `SANDCASTLE_STAGINGS`; a malformed one
+the local stand's (`SANDCASTLE_TTL`, 72h unset, and `SANDCASTLE_STAGINGS`):
+QA waits for no expiry (decision 21); a malformed one
 is refused, exit 2. The `stack-up` entry of `t3.json` sets 90m and 10, the
 start of [49's walk](gcp-walk-49.md), whose stagings live through it and
 converge side by side; the local stand keeps its own. `gcp.env` prints
@@ -292,13 +292,8 @@ gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # noth
 gcloud run services list --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT" --filter='metadata.labels.sandcastle=walk' --format='value(metadata.name)'   # nothing
 ```
 
-The epic's criteria, by line: 1 the create, its approval and `ready` with
-the URL that answers; 2 the executions and `gcloud builds describe` (the
-service's image is `<images>/build@<digest>`: `gcloud run services
-describe`); 3 the lock object during the apply, the state alone after;
-4 the build link in the result and in `logs`; 5 the destroy, the empty
-prefix and no labelled service; 6 `/_stand/tokens`; 7 the inventory below.
-A destroy mints no token: `/_stand/tokens` shows none for its execution.
+The service's image is `<images>/build@<digest>` (`gcloud run services
+describe`). A destroy mints no token: `/_stand/tokens` shows none for its execution.
 A process's identity (`process.<hex>`) and its record are in the Store
 (`gcloud storage ls "gs://$SANDCASTLE_GCP_STORE_BUCKET/processes/"`), each
 launch's record at `launches/<key>`, naming its execution.
@@ -356,11 +351,6 @@ count when a listing failed.
 they are written here, on the shims of `gcloud` and `curl`: up, down, up,
 down with one build and a count of `0` after each teardown, a disabled API
 counted as empty, a failed listing ending it with no count.
-
-## Milestone 48's walk
-
-The walk of milestone 48's criteria from one start, on a timeline that
-fits an hour: [gcp-walk.md](gcp-walk.md).
 
 ## Milestone 49's walk
 

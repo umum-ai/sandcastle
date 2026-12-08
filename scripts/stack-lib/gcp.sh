@@ -57,11 +57,11 @@ GHCR_WAIT=120
 # limits.stagings): SANDCASTLE_GCP_TTL and SANDCASTLE_GCP_STAGINGS when set
 # (the stack-up entry of t3.json sets 90m and 10, the start of
 # demo/gcp-walk-49.md, whose stagings live through the walk and converge side
-# by side), else SANDCASTLE_TTL, 20 minutes when unset (48's walk:
-# demo/gcp-walk.md), and SANDCASTLE_STAGINGS; gcp_check checks them. gcp.env
+# by side), else the local stand's TTL and STAGINGS (stack-lib.sh); gcp_check
+# checks them. gcp.env
 # prints both under those names, so a second gcp-up.sh run where gcp.env is
 # sourced starts the same config.
-TTL="${SANDCASTLE_GCP_TTL-${SANDCASTLE_TTL-20m}}"
+TTL="${SANDCASTLE_GCP_TTL-$TTL}"
 STAGINGS="${SANDCASTLE_GCP_STAGINGS-$STAGINGS}"
 
 # The sizes the stand deploys, each SANDCASTLE_GCP_<SIZE> of GCP_SIZES when

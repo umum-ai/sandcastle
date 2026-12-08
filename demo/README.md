@@ -18,7 +18,6 @@ The walks, each in its own document:
 - [basis.md](basis.md): [A basis over the CLI, REST and MCP](basis.md#a-basis-over-the-cli-rest-and-mcp)
 - [app.md](app.md): [The GitHub App on the stand](app.md#the-github-app-on-the-stand)
 - [gcp.md](gcp.md): [The Google Cloud stand](gcp.md#the-google-cloud-stand), its counterpart in a Google Cloud project (`gcp-up.sh`, `gcp-down.sh`; run by `stack-up` and `stack-down` when `SANDCASTLE_GCP_TEST_PROJECT` is set)
-- [gcp-walk.md](gcp-walk.md): [Milestone 48's walk](gcp-walk.md#milestone-48s-walk-on-the-google-cloud-stand) on that stand, from one start, on its timeline
 - [gcp-walk-49.md](gcp-walk-49.md): [Milestone 49's walk](gcp-walk-49.md#milestone-49s-walk-on-the-google-cloud-stand) on that stand, from the start of `t3.json`'s entry, its cancellations by `scripts/gcp-cancel.sh`, ending with the teardown
 
 ## The stand: `stack-up` and `stack-down`

@@ -71,7 +71,7 @@ fn gcp_up_prints_the_spend_the_jobs_the_build_and_the_sizes() {
     let dir = shims.stand("fixmate-r0", A);
     let image = read(dir.join("image"));
     let expected = [
-        ("SANDCASTLE_GCP_TTL", "20m"),
+        ("SANDCASTLE_GCP_TTL", "72h"),
         ("SANDCASTLE_GCP_STAGINGS", "6"),
         ("SANDCASTLE_GCP_RECONCILE_JOB", output("reconcile_job")),
         ("SANDCASTLE_GCP_SCHEDULER_JOB", output("scheduler_job")),
@@ -217,7 +217,7 @@ fn the_spend_refuses_at_the_limit_and_when_it_cannot_be_measured() {
 /// `SANDCASTLE_TTL`; the number of stagings `SANDCASTLE_GCP_STAGINGS` before
 /// `SANDCASTLE_STAGINGS`; a malformed one is refused before anything starts.
 #[test]
-fn the_stands_ttl_is_20_minutes_unless_set() {
+fn the_stands_ttl_is_the_local_stands() {
     let shims = Shims::new("ya29.t");
     let limits = |set: &str| {
         let script = format!(
@@ -229,7 +229,7 @@ fn the_stands_ttl_is_20_minutes_unless_set() {
         out
     };
     let ttl = |set: &str| limits(set).split(',').next().unwrap().to_owned();
-    assert_eq!(ttl("unset SANDCASTLE_TTL;"), r#"ttl: "20m""#);
+    assert_eq!(ttl("unset SANDCASTLE_TTL;"), r#"ttl: "72h""#);
     assert_eq!(ttl("export SANDCASTLE_TTL=2m;"), r#"ttl: "2m""#);
     // the start of t3.json's entry (demo/gcp-walk-49.md)
     let entry = "export SANDCASTLE_TTL=2m SANDCASTLE_STAGINGS=3 SANDCASTLE_GCP_TTL=90m \

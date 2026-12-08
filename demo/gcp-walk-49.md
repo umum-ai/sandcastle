@@ -4,9 +4,8 @@ The walk of milestone 49's criteria (its first epic: a destroy dead midway,
 the token's refusals and the fake's revocation, two installations refused at
 approval, recovery with no manual action, the remnant's commands, the image
 reuse and the fake's replacement) on [the Google Cloud stand](gcp.md), from
-one start, ending with its teardown. The numbers are the epic's criteria.
-[Milestone 48's walk](gcp-walk.md) is the model, and its teardown's
-inventory is reused here.
+one start, ending with its teardown, whose inventory is [the stand's](gcp.md).
+The numbers are the epic's criteria.
 
 ## From one start
 
