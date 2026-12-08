@@ -64,6 +64,8 @@ struct Inner {
     blobs: BTreeMap<String, Vec<u8>>,
     /// The registry tokens the hosts' token service issued.
     tokens: BTreeSet<String>,
+    /// The Google tokens it issued them for, in order.
+    presented: Vec<String>,
 }
 
 /// The image prefix of the repository `projects/{p}/locations/{l}/repositories/{r}`.
@@ -172,6 +174,16 @@ impl Artifacts {
     /// When the lock on the double's state is poisoned.
     pub fn forced(&self) -> bool {
         self.state.lock().unwrap().forced
+    }
+
+    /// The Google tokens the hosts' token service gave a registry token
+    /// for, in order.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn presented(&self) -> Vec<String> {
+        self.state.lock().unwrap().presented.clone()
     }
 
     /// Lists at most `n` tags per answer.

@@ -81,7 +81,7 @@ struct TokenQuery {
 }
 
 /// A registry token for `oauth2accesstoken` and a Google token the double
-/// takes.
+/// takes, that Google token recorded (`Artifacts::presented`).
 async fn token(
     State(google): Shared,
     Path(host): Path<String>,
@@ -96,19 +96,21 @@ async fn token(
     let decoded = decoded
         .and_then(|d| String::from_utf8(d).ok())
         .unwrap_or_default();
-    let valid = decoded
+    let presented = decoded
         .strip_prefix("oauth2accesstoken:")
-        .is_some_and(|t| google.takes(t));
-    if !valid || q.service.as_deref().is_some_and(|s| s != host) {
+        .filter(|t| google.takes(t));
+    let service_ok = q.service.as_deref().is_none_or(|s| s == host);
+    let Some(presented) = presented.filter(|_| service_ok) else {
         return oci_error(
             StatusCode::UNAUTHORIZED,
             "UNAUTHORIZED",
             "invalid credentials",
         );
-    }
+    };
     let mut state = google.artifacts.state.lock().unwrap();
     let token = format!("registry-{}", state.tokens.len() + 1);
     state.tokens.insert(token.clone());
+    state.presented.push(presented.to_owned());
     drop(state);
     Json(json!({"token": token, "access_token": token, "expires_in": 3600})).into_response()
 }

@@ -4,18 +4,23 @@
 //!
 //! It stands alone: it reads the staging's recorded bundle from the Store
 //! (the stack and its modules as applied, the inputs, the `IaC`
-//! environment, the binary), materialises it under `<dir>/stack`, takes the
+//! environment, the binary), pulls each recorded asset bundle by its digest
+//! from Artifact Registry with the caller's own Google credential into a
+//! fresh `<dir>/assets/<svc>` (before any binary runs: one that cannot be
+//! unpacked stops the import there), materialises it under `<dir>/stack`, takes the
 //! bundle's binary at its version for this host (the `tofu` on `PATH` when it
 //! reports that version, else one kept or downloaded under `<dir>/iac`: the
 //! bundle's checksum is of the converge job's platform), writes the `gcs` backend (the state
 //! bucket, prefix the staging's name) into the root module and runs `init`,
 //! then `import` of the service at the address the human gave, with the
-//! bundle's inputs and environment. No execution's directory is read.
+//! bundle's inputs (its images by reference, its assets as those
+//! directories) and environment. No execution's directory is read.
 
 use std::path::Path;
 
 use anyhow::Context;
 use sandcastle_core::{
+    assets::pull_into,
     bundles,
     config::{Iac, Settings},
     providers::{ApplyRequest, Builder},
@@ -34,8 +39,9 @@ use super::{
 /// # Errors
 ///
 /// When the settings have no `cloud.gcp`, the staging or its bundle is not
-/// in the Store, the bundle's binary cannot be verified, the tree cannot be
-/// written, or `init` or `import` fails.
+/// in the Store, an asset bundle cannot be pulled or unpacked, the bundle's
+/// binary cannot be verified, the tree cannot be written, or `init` or
+/// `import` fails.
 pub async fn import(
     settings: Settings,
     world: &World,
@@ -51,7 +57,23 @@ pub async fn import(
     let record = record.with_context(|| format!("no staging {name} in the Store"))?;
     let journal: Journal =
         serde_json::from_slice(&record.value).with_context(|| format!("the journal of {name}"))?;
-    let bundle = bundles::read(&*store, &journal.incarnation(), digest)?;
+    let inc = journal.incarnation();
+    let bundle = bundles::read(&*store, &inc, digest)?;
+    let mut inputs = bundle.inputs.clone();
+    // pulled before any binary runs: an asset that cannot be unpacked stops
+    // the import before anything is launched
+    let registry = world.assets(&gcp);
+    for (svc, asset) in &mut inputs.assets {
+        let dest = dir.join("assets").join(svc.as_str());
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest)?;
+        }
+        std::fs::create_dir_all(&dest)?;
+        pull_into(&registry, &inc, asset, &dest)
+            .await
+            .with_context(|| format!("pulling the asset bundle of {svc}"))?;
+        *asset = dest.display().to_string();
+    }
     // the bundle's binary at its version, built for this host: the bundle's
     // checksum is of the converge job's platform (amd64), which a host of
     // another (an aarch64 workstation) cannot run
@@ -64,8 +86,7 @@ pub async fn import(
         .configured(Some(&iac), &runner)
         .await?;
     let builder = world.builder(&gcp);
-    let mut inputs = bundle.inputs.clone();
-    // as the apply got them: by reference (gcp builds no asset bundle)
+    // as the apply got them: by reference
     for image in inputs.images.values_mut() {
         *image = builder.reference(image);
     }
