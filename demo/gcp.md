@@ -173,11 +173,11 @@ start that cannot have it ends before its first change to the project
 credential it needs (one whose push of `stand/**` to `umum-ai/sandcastle`
 triggers GitHub Actions: a user's token with write access, not a
 workflow's `GITHUB_TOKEN`); a branch `stand/<tag>` already there whose last
-build of the workflow is not queued or running (or that `gh` does not
-find) with no image on ghcr names a rerun of that build or a dispatch of
+build of the workflow ended with no image on ghcr names a rerun of that build or a dispatch of
 the workflow at that ref (`gh workflow run image.yml -R umum-ai/sandcastle
 --ref stand/<tag>`), or the image's publication. A branch whose build still
-runs (asked ahead by `stack-build.sh`) is waited for. Up, down, up with the same inputs builds
+runs (asked ahead by `stack-build.sh`), or whose build `gh` does not find (a
+start without a credential for it), is waited for, up to the same 20 minutes. Up, down, up with the same inputs builds
 once: the teardown removes the instance's repository, ghcr keeps the
 image. `scripts/stack-build.sh` (the `stack-build` of `t3.json`) asks for
 the same build ahead of a start and returns at once, so that the image

@@ -88,8 +88,9 @@ token_of() { awk -v l="$1" '$1 == l {print $2}' "$S/github-tokens"; }
 # builds it (.github/workflows/image.yml) to GHCR, from where step 5 copies
 # it by its digest. A tag GHCR lacks is asked for (HEAD pushed to
 # stand/<tag>), unless stack-build.sh asked for it ahead and its build still
-# runs, and waited for. A push refused, or a branch stand/<tag> whose build
-# ended with no image, stops the start here, nothing changed in the project.
+# runs (or gh does not see it), and waited for. A push refused, or a branch
+# stand/<tag> whose build ended with no image, stops the start here, nothing
+# changed in the project.
 j() { json_string "$1"; }
 repo="$GCP_REGION-docker.pkg.dev/$GCP_PROJECT/$GCP_PREFIX-instance" # bootstrap/gcp's instance_repository
 stop() { say "$*; nothing was changed in $GCP_PROJECT"; exit 1; }
@@ -119,12 +120,15 @@ image_run() {
 # Asks GitHub Actions for the image: HEAD goes to stand/<tag> of origin, never
 # forced (the name is its inputs', so a branch of that name holds them). A
 # branch already there is the ask of an earlier start or of stack-build.sh:
-# waited for while its build is queued or runs, else it is stale.
+# waited for while its build is queued or runs, or while gh finds no run (a
+# stand's start may have no credential for gh: GHCR_WAIT bounds the wait),
+# else it is stale.
 ask_image() {
   if git ls-remote --exit-code origin "refs/heads/stand/$tag" >/dev/null; then
     local run
     run="$(image_run)"
     case "${run%% *}" in
+      "") say "stand/$tag of origin is there, its build not found: $GHCR:$tag is waited for" && return ;;
       queued | in_progress | waiting | pending | requested) build_id="${run#* }" && say "its build: $build_id" && return ;;
     esac
     stop "the branch stand/$tag of origin exists, but $GHCR:$tag is not published (the last build of the image workflow there: ${run:-none found}): rerun that build (gh run rerun) or dispatch the image workflow at that ref (gh workflow run image.yml -R $GHCR_REPO --ref stand/$tag), or publish $GHCR:$tag"

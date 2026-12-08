@@ -358,7 +358,8 @@ fn changed_the_project(shims: &Shims) -> bool {
 /// `gcp-up.sh` resolves its image before its first change to the project:
 /// an image ghcr holds is copied, never asked for; a push GitHub refuses,
 /// or a branch `stand/<tag>` whose build ended with no image, stops it with
-/// nothing changed, each naming what to do.
+/// nothing changed, each naming what to do; a branch whose build `gh` does
+/// not see is waited for.
 #[test]
 fn image_resolved_before_bootstrap() {
     // a refused push names the credential it needs
@@ -396,6 +397,16 @@ fn image_resolved_before_bootstrap() {
     }
     assert!(!shims.log("git").contains("push "), "{}", shims.log("git"));
     assert!(!changed_the_project(&shims), "{}", shims.log("gcloud"));
+
+    // a branch stack-build.sh pushed, whose build gh cannot see: waited for
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", APIS);
+    shims.stand_branch();
+    shims.gh_blind();
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_eq!(code, 0, "{err}");
+    assert!(err.contains(&format!("stand/{tag} of origin is there, its build not found")), "{err}");
+    assert!(!shims.log("git").contains("push "), "{}", shims.log("git"));
 
     // an image ghcr holds: copied by its digest, asked of nobody
     let shims = Shims::new("ya29.t");

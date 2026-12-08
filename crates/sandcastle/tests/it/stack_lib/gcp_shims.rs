@@ -169,10 +169,15 @@ exit 127
 
 /// `gh run list` (its `--jq` applied) gives the status and URL of the
 /// Actions run of the image's build: `answers/gh-run` (empty: none), else
-/// one in progress.
+/// one in progress; while `gh-blind` exists it fails, as without a
+/// credential, and GitHub Actions builds ghcr's `<tag>` of its `--branch`.
 const GH: &str = r#"
 echo "$*" >>"$D/gh.log"
 [[ "$1 $2" == 'run list' ]] || exit 2
+if [[ -f "$D/gh-blind" ]]; then
+  a="$*" && tag="${a##*--branch stand/}" && tag="${tag%% *}"
+  mkdir -p "$D/ghcr" && echo "sha256:$(printf %s "$tag" | sha256sum | cut -c1-64)" >"$D/ghcr/$tag"; exit 4
+fi
 cat "$D/answers/gh-run" 2>/dev/null || echo in_progress https://github.com/umum-ai/sandcastle/actions/runs/1
 "#;
 
@@ -313,6 +318,12 @@ impl Shims {
     /// The branch `stand/<tag>` is on origin (`git ls-remote` finds it).
     pub(super) fn stand_branch(&self) {
         std::fs::write(self.dir.path().join("stand-branch"), "").unwrap();
+    }
+
+    /// `gh` finds no run, as with no credential for GitHub, while GitHub
+    /// Actions builds the image it is asked about.
+    pub(super) fn gh_blind(&self) {
+        std::fs::write(self.dir.path().join("gh-blind"), "").unwrap();
     }
 
     /// `git push` is refused, as with no credential for GitHub.
