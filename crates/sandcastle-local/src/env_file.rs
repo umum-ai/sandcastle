@@ -22,7 +22,9 @@ impl EnvFile {
     fn value(&self, name: &str) -> anyhow::Result<Option<String>> {
         let path = self.path.display();
         let text = std::fs::read_to_string(&self.path)
-            .with_context(|| format!("the instance's env file {path} cannot be read"))?;
+            .with_context(|| {
+                format!("the secret {name} cannot be looked up: the instance's env file {path} cannot be read")
+            })?;
         let lines = text.lines().rev().filter(|l| !l.starts_with('#'));
         let mut found = lines.filter_map(|l| l.split_once('='));
         Ok(found.find(|(n, _)| *n == name).map(|(_, v)| v.to_owned()))

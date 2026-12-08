@@ -139,3 +139,52 @@ async fn approve_config_of_the_current_id_answers_that_it_is_already_current() {
         .refused(&again);
     assert_eq!(s.cli(&["config"]).await.yaml(), before);
 }
+
+/// Criterion 6 over the CLI: `config` shows a pending config's problem of a
+/// secret the instance does not reach, naming it, as REST does, and
+/// `approve-config` refuses it with `config_problems`.
+#[tokio::test]
+async fn unreachable_secret_is_a_config_problem_over_the_cli() {
+    use sandcastle_core::config::config_id;
+    let s = Stand::new().await;
+    s.login().await;
+    let text = CONFIG.replace("{instance}", "test");
+    let mapped = text.replacen(
+        "\nrepos: [",
+        "\nenv_secrets: {TF_VAR_key: gone}\nrepos: [",
+        1,
+    );
+    assert_ne!(mapped, text);
+    common::push_config(&s.h.github, &s.h.settings, &mapped);
+    sandcastle_server::reconcile(&s.h.new_ops()).await;
+    let configs = s.cli(&["config"]).await.yaml();
+    assert_eq!(configs, s.get("/config").await);
+    let problems = configs["pending"]["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let problem = problems[0].as_str().unwrap();
+    assert!(
+        problem.starts_with(
+            "env_secrets.TF_VAR_key: the secret gone cannot be looked up: the instance's env file"
+        ),
+        "{problem}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let as_approver = [(TOKEN_DIR, dir.path().to_str().unwrap())];
+    let login = ["login", "--github-token"];
+    let out = s
+        .cli_with(&as_approver, &format!("{APPROVER}\n"), &login)
+        .await;
+    assert_eq!(out.code, 0, "{out:?}");
+    let id = config_id(mapped.as_bytes());
+    let token = s.token_of(APPROVER).await;
+    let refused = s
+        .rest(Some(&token), "POST", &format!("/config/{id}"), None, None)
+        .await;
+    assert_eq!(
+        (refused.0, &refused.1["code"]),
+        (422, &json!("config_problems"))
+    );
+    s.cli_with(&as_approver, "", &["approve-config", &id])
+        .await
+        .refused(&refused);
+}

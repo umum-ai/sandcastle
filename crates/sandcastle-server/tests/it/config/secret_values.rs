@@ -67,7 +67,7 @@ async fn env_secret_value_kept_nowhere() {
         bundles.iter().all(|k| k.starts_with("bundles/")),
         "{bundles:?}"
     );
-    assert!(!bundles.is_empty());
+    assert_ne!(bundles.len(), 0);
     let mcp = h.get("demo").await.unwrap();
     let (status, rest) = rest_get(&h, "/v1/stagings/demo").await;
     assert_eq!(status, 200);

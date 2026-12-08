@@ -29,6 +29,8 @@ mod gcp_recovery_migrate;
 mod gcp_recovery_remnant;
 mod gcp_remnants;
 mod gcp_removal;
+mod gcp_secrets;
+mod gcp_secrets_reach;
 mod gcp_serve;
 mod gcp_staging;
 mod gcp_token;
