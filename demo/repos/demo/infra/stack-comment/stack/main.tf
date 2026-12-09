@@ -226,8 +226,9 @@ module "web_module" {
 
 # One probe per service, each requiring that service's own pinned SHA; the
 # site's page, built for this staging, its name; the notice page, its module's
-# text; the web module's page, its module's text; the site's shared.html,
-# the shared state's greeting. hello gets 60s: its
+# text; the web module's page, its module's text. The site's shared.html has
+# none: a probe keeps the text it found, and the shared state's greeting
+# stays out of what Sandcastle records. hello gets 60s: its
 # slow-probe ref listens only after about 30s.
 output "sandcastle" {
   value = {
@@ -256,12 +257,6 @@ output "sandcastle" {
         url      = "${local.site_url}/proof.html"
         status   = [200]
         contains = local.demo_proof
-        timeout  = "30s"
-      },
-      {
-        url      = "${local.site_url}/shared.html"
-        status   = [200]
-        contains = local.shared_greeting
         timeout  = "30s"
       },
       {

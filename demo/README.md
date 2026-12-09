@@ -79,7 +79,8 @@ no run could write it. `settings.yaml` lists it as
 `cloud.local.read_state`, the config as `read_state`; the demo stack takes
 the run-local copy of its outputs in its variable `read_state`, reads it
 with `terraform_remote_state` (backend `local`) and shows its `greeting`
-on the site's page `shared.html` (and probes it). `stack-down` gives its
+on the site's page `shared.html` (not probed: a probe keeps the text it
+found). `stack-down` gives its
 directory its write bit back and removes it, and no other shared state.
 Beside the env secret, `pkg-token=<value>` is the build secret's source
 (`build_secrets: {pkg_token: pkg-token}`): the password of the stand's

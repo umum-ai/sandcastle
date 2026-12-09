@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use hcl::{Block, Body};
-use sandcastle_core::staging::Status;
+use sandcastle_core::{staging::Status, store::Store};
 use serde_json::{Value, json};
 
 use super::{REPO, example};
@@ -42,9 +42,10 @@ fn attr_of(body: &Body, key: &str) -> Option<String> {
 
 /// The stack's declarations: the variable `read_state`, a list of strings
 /// empty by default; the remote state of its first file, backend `local`,
-/// only when it lists one; the local deriving the greeting from it. The
-/// probe of the page.
-fn declared(blocks: &[Block], url: &str) {
+/// only when it lists one; the local deriving the greeting from it. No
+/// probe of the page: a probe's text is kept, and the greeting is not
+/// Sandcastle's to record.
+fn declared(blocks: &[Block]) {
     let variable = blocks
         .iter()
         .find(|b| b.identifier.as_str() == "variable" && b.labels[0].as_str() == "read_state")
@@ -77,8 +78,7 @@ fn declared(blocks: &[Block], url: &str) {
         .find(|b| b.identifier.as_str() == "output" && b.labels[0].as_str() == "sandcastle")
         .expect("output sandcastle");
     let value: String = attr(&output.body, "value").split_whitespace().collect();
-    let probe = format!("url=\"{url}\"status=[200]contains=local.shared_greeting");
-    assert!(value.contains(&probe), "{probe} in {value}");
+    assert!(!value.contains("shared"), "{value}");
 }
 
 /// The local example's page: the site container's `upload` of
@@ -137,6 +137,11 @@ async fn local(page: &str, greeting: &str) -> String {
     assert_eq!(status, 200, "{body}");
     let result = h.run("walk", waiting.seq).await;
     assert_eq!(result.status, Status::Ready, "{result:?}");
+    for key in h.store.list("").unwrap() {
+        let record = h.store.get(&key).unwrap().unwrap();
+        let text = format!("{key} {}", String::from_utf8_lossy(&record.value));
+        assert!(!text.contains(greeting), "{key}");
+    }
     let given = {
         let applies = h.iac.applies.lock().unwrap();
         applies.last().unwrap().request.read_state.clone()
@@ -163,6 +168,7 @@ async fn gcp(page: &str, greeting: &str) -> String {
     stand.google.build.export("assets", &example::FILES, &[]);
     let serve = stand.serve(sandcastle_core::faults::Faults::default());
     ready(&stand, &serve, "shared", json!({})).await;
+    assert_eq!(stand.holding(greeting), [] as [String; 0]);
     let commands = stand.tofu.commands.lock().unwrap().clone();
     let apply = commands
         .iter()
@@ -178,15 +184,12 @@ async fn gcp(page: &str, greeting: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn example_read_state() {
     let local_blocks = blocks_of(LOCAL);
-    declared(&local_blocks, "${local.site_url}/shared.html");
+    declared(&local_blocks);
     let local_template = local_page(&local_blocks);
     let newlines = |t: &str| t.replace("\\n", "\n");
     assert_eq!(newlines(&local_template), newlines(&format!("\"{PAGE}\"")));
     let gcp_blocks = blocks_of(&format!("{REPO}/stack"));
-    declared(
-        &gcp_blocks,
-        "${google_cloud_run_v2_service.site.uri}/shared.html",
-    );
+    declared(&gcp_blocks);
     let gcp_template = gcp_page(&gcp_blocks);
 
     for (template, example) in [(&local_template, "local"), (&gcp_template, "gcp")] {

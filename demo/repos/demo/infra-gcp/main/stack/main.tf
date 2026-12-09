@@ -208,7 +208,9 @@ resource "google_cloud_run_v2_job" "hello_migrate" {
 }
 
 # hello's probe requires its pinned SHA; site's, its page built for this
-# staging (its name), its proof.html and its shared.html.
+# staging (its name) and its proof.html. Its shared.html has none: a probe
+# keeps the text it found, and the shared state's greeting stays out of what
+# Sandcastle records.
 output "sandcastle" {
   value = {
     urls    = { hello = module.hello.uri, site = google_cloud_run_v2_service.site.uri }
@@ -230,12 +232,6 @@ output "sandcastle" {
         url      = "${google_cloud_run_v2_service.site.uri}/proof.html"
         status   = [200]
         contains = local.demo_proof
-        timeout  = "60s"
-      },
-      {
-        url      = "${google_cloud_run_v2_service.site.uri}/shared.html"
-        status   = [200]
-        contains = local.shared_greeting
         timeout  = "60s"
       },
     ]
