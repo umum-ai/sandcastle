@@ -1,0 +1,4 @@
+GET http://127.0.0.1:24241/v1/roots/demo/platform/2
+Authorization: Bearer ***
+HTTP 200
+{"basis":"demo/platform#2","head":"57fdc0b9453d58dae757072479fc5bab420f539d","base":"main","base_sha":"8ccf7a255841a5b27c0068ecaedd78066163d2cc","approval":"b2a8d39fda8dcd50","approved":true,"approved_by":"demo-approver","roots":[{"root":"network","state":"planned","set":"991a91b92dcff48f","merge_commit":"598dc10dc2a4da0232827c6ce478eb1376aa972f"},{"root":"app","state":"waiting_for_upstream","set":null,"merge_commit":null}],"sets":[{"id":"991a91b92dcff48f","state":"to_apply","roots":["network"]}],"merge_commit":"598dc10dc2a4da0232827c6ce478eb1376aa972f","merged":false,"github":{"merged":false,"base_tip":"8ccf7a255841a5b27c0068ecaedd78066163d2cc"}}

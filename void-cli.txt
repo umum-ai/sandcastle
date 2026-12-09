@@ -1,0 +1,2 @@
+$ approver-cli apply 991a91b92dcff48f
+void_plan_set: the plan set 991a91b92dcff48f is void: a newer plan set of demo/platform#2 was published; apply a set its reply shows under its current approval

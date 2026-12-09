@@ -1,0 +1,4 @@
+GET http://127.0.0.1:42535/repos/demo/platform/pulls/2
+Authorization: Bearer ***
+HTTP 200
+{"additions":2,"base":{"label":"demo:main","ref":"main","repo":{"full_name":"demo/platform","id":309755772,"name":"platform","owner":{"login":"demo"}},"sha":"6c8e8eb853d793fad1c81a18d0830c7346d8cc20"},"body":"","changed_files":2,"commits":1,"deletions":2,"head":{"label":"demo:network-app-change","ref":"network-app-change","repo":{"full_name":"demo/platform","id":309755772,"name":"platform","owner":{"login":"demo"}},"sha":"57fdc0b9453d58dae757072479fc5bab420f539d"},"html_url":"http://127.0.0.1:42535/demo/platform/pull/2","merge_commit_sha":null,"mergeable":null,"mergeable_state":"unknown","merged":true,"number":2,"state":"closed","title":"network-app-change","url":"http://127.0.0.1:42535/repos/demo/platform/pulls/2"}
