@@ -365,7 +365,7 @@ gcp_block() { # stack.env gcp.env
       SANDCASTLE_STACK_ENV "$1" \
       SANDCASTLE_GCP_ENV "$2"
   )
-  grep '^SANDCASTLE_ROOTS_' "$1" || true # the roots example's lines (stack-lib/roots.sh)
+  grep -E '^(# )?SANDCASTLE_ROOTS_' "$1" || true # the roots example's lines (stack-lib/roots.sh)
   grep -v '^SANDCASTLE_GCP_ATTEMPT_' "$2"
 }
 

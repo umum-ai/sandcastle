@@ -329,6 +329,13 @@ deliveries to `serve`, waits for each one's roots reply and prints, per PR
 (`NETWORK` for `#1`, `BOTH` for `#2`): `SANDCASTLE_ROOTS_<PR>_PAGE`, its
 page; `SANDCASTLE_ROOTS_<PR>_APPROVE`, the approver's command approving the
 id its reply shows now (read again at every start);
+`SANDCASTLE_ROOTS_<PR>_APPLY` and `SANDCASTLE_ROOTS_<PR>_APPLY_COMMENT`, the
+approver's CLI command and the comment that apply the plan set its reply
+offers (the id of its `sandcastle apply <id>` line, read again at every
+start; no plan set exists before the PR is approved and planned, so then both
+carry the placeholder `<plan-set-id>` beside a note in `stack.env`: take the
+id from the reply once its plan is shown, and put it in place of the
+placeholder, as a comment on the PR or in the CLI's command);
 `SANDCASTLE_ROOTS_<PR>_PUSH`, the request that pushes
 a commit to it, which voids its id. With `SANDCASTLE_UNAPPROVED=1` the
 start opens no PR and prints none of these lines: serve selects nothing
@@ -344,6 +351,8 @@ selects both, and its approval plans `network` while `app` waits for
 eval "$SANDCASTLE_ROOTS_BOTH_APPROVE"      # or the page's form: demo-approver, `sandcastle approve <id>`
 "$SANDCASTLE_RECONCILE"                     # serve's pass runs at once too: the merge commit, the root run
 open "$SANDCASTLE_ROOTS_BOTH_PAGE"          # the one reply: network's plan, its link, app waiting
+# the reply offers the plan set: `sandcastle apply <id>` by comment ($SANDCASTLE_ROOTS_BOTH_APPLY_COMMENT) or the CLI
+# ($SANDCASTLE_ROOTS_BOTH_APPLY), with the id from the reply (the next start prints them with it)
 eval "$SANDCASTLE_ROOTS_NETWORK_PUSH"       # a new head: #1's id is void, its reply shows the new one
 ```
 

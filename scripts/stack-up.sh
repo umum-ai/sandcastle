@@ -192,8 +192,15 @@
 #   stack-lib/roots.sh, demo/README.md), SANDCASTLE_ROOTS_NETWORK_APPROVE,
 #   SANDCASTLE_ROOTS_BOTH_APPROVE (the approver's command approving each
 #   one's roots: SANDCASTLE_APPROVER_CLI's path, then approve <id>, the id
-#   its roots reply shows, read again at every start; none of these lines
-#   with SANDCASTLE_UNAPPROVED=1, which opens no PR and waits for no reply:
+#   its roots reply shows, read again at every start),
+#   SANDCASTLE_ROOTS_NETWORK_APPLY, SANDCASTLE_ROOTS_BOTH_APPLY (the same
+#   CLI's apply <plan-set-id>) and SANDCASTLE_ROOTS_NETWORK_APPLY_COMMENT,
+#   SANDCASTLE_ROOTS_BOTH_APPLY_COMMENT (the comment sandcastle apply
+#   <plan-set-id>): the plan set is the one the PR's reply offers, read again
+#   at every start; before the PR is approved and planned none exists, and
+#   both print the literal <plan-set-id> beside a note, a comment line, that
+#   the id is taken from the reply once its plan is shown; none of these
+#   lines with SANDCASTLE_UNAPPROVED=1, which opens no PR and waits for no reply:
 #   the first start after the config's approval opens them, and pushes to
 #   one an earlier start opened before it, whose delivery selected nothing),
 #   SANDCASTLE_ROOTS_NETWORK_PUSH, SANDCASTLE_ROOTS_BOTH_PUSH (a curl that

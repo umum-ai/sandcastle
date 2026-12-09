@@ -19,16 +19,18 @@ use super::*;
 /// The fake GitHub's double: `demo/hello` (the stand's readiness), the
 /// example's PRs, opened by `POST /repos/demo/platform/pulls` numbered from
 /// 1, and each one's comments: the roots reply showing `ids[n - 1]`, or none
-/// while `ids` is empty. Every request is a line of `seen`.
+/// while `ids` is empty, offering the plan set `sets[n - 1]` to apply when
+/// there is one. Every request is a line of `seen`.
 #[derive(Default)]
-struct Github {
-    ids: Mutex<Vec<String>>,
-    opened: Mutex<Vec<String>>,
+pub(super) struct Github {
+    pub(super) ids: Mutex<Vec<String>>,
+    pub(super) sets: Mutex<Vec<String>>,
+    pub(super) opened: Mutex<Vec<String>>,
     seen: Mutex<Vec<String>>,
 }
 
 impl Github {
-    fn serve(self: &Arc<Self>) -> u16 {
+    pub(super) fn serve(self: &Arc<Self>) -> u16 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let me = self.clone();
@@ -98,8 +100,12 @@ impl Github {
             let Some(id) = self.ids.lock().unwrap().get(n - 1).cloned() else {
                 return ("200 OK", "[]".into());
             };
+            let set = self.sets.lock().unwrap().get(n - 1).cloned();
+            let offer = set.map_or_else(String::new, |set| {
+                format!("The plans are saved under the plan set `{set}`: an approver applies them with `sandcastle apply {set}`.\\n")
+            });
             let reply = format!(
-                "Selected roots:\\n\\nVoid: ~~`{VOID}`~~.\\n\\nWaiting for an approver's approval under the id `{id}`.\\n<!-- sandcastle-reply: roots-demo.{n}.platform -->"
+                "Selected roots:\\n\\nVoid: ~~`{VOID}`~~.\\n\\nWaiting for an approver's approval under the id `{id}`.\\n{offer}<!-- sandcastle-reply: roots-demo.{n}.platform -->"
             );
             let answer = format!(
                 r#"[{{"id":1,"body":"sandcastle approve {VOID}","user":{{"login":"demo-agent"}}}},{{"id":2,"body":"{reply}","user":{{"login":"sandcastle-stand[bot]"}}}}]"#
@@ -109,7 +115,7 @@ impl Github {
         ("404 Not Found", r#"{"message":"Not Found"}"#.into())
     }
 
-    fn seen(&self, prefix: &str) -> usize {
+    pub(super) fn seen(&self, prefix: &str) -> usize {
         let seen = self.seen.lock().unwrap();
         seen.iter().filter(|r| r.starts_with(prefix)).count()
     }
@@ -117,10 +123,10 @@ impl Github {
 
 /// An id a push made void, shown struck through before the current one.
 const VOID: &str = "0000000000000000";
-const IDS: [&str; 2] = ["1111111111111111", "2222222222222222"];
+pub(super) const IDS: [&str; 2] = ["1111111111111111", "2222222222222222"];
 
 /// The value of `key` as `eval` gives it from the file `file` of the stand.
-fn value_in(s: &Stand, file: &str, key: &str) -> String {
+pub(super) fn value_in(s: &Stand, file: &str, key: &str) -> String {
     let (code, value, err) = s.lib(&format!(r#"source "{file}"; printf %s "${key}""#));
     assert_eq!(code, 0, "{err}");
     value

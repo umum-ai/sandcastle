@@ -15,7 +15,8 @@ ROOTS_STATE_DIR="$STACK_DIR/roots-state"
 # The example's pull requests, in the order the start opens them (so the
 # k-th is the repository's PR #k on the fake), each `<head branch>:<stem>`:
 # the first changes network alone, the second network and app. stack-up
-# prints SANDCASTLE_ROOTS_<stem>_PAGE, _APPROVE and _PUSH of each.
+# prints SANDCASTLE_ROOTS_<stem>_PAGE, _APPROVE, _APPLY, _APPLY_COMMENT and
+# _PUSH of each.
 ROOTS_PULLS=(network-change:NETWORK network-app-change:BOTH)
 
 # The config's roots (stack_control prints them).
@@ -79,12 +80,15 @@ platform_repo() {
 # waits (until the deadline) for each one's roots reply, the bot's comment
 # ending with the marker of roots-<owner>.<number>.<repo>, to show its
 # current approval id. Prints, per PR (stdout, eval-able): its page on the
-# fake, the approver's command that approves that id, and the request that
+# fake, the approver's command that approves that id, the approver's command
+# and the comment that apply the plan set its reply offers (the placeholder
+# <plan-set-id> and a note, a comment line, while it offers none: no plan
+# set exists before the PR is approved and planned), and the request that
 # pushes to it. With SANDCASTLE_UNAPPROVED=1 no config is approved: it opens
 # nothing, prints nothing and waits for nothing (a later start, once the
 # approver approved the config, opens them).
 roots_example() { # github-url
-  local SANDCASTLE_GITHUB_URL="$1" k pull branch out code json id numbers=() opened=()
+  local SANDCASTLE_GITHUB_URL="$1" k pull branch out code json id plan_set numbers=() opened=()
   if [[ "$UNAPPROVED" == 1 ]]; then
     echo "roots-example: SANDCASTLE_UNAPPROVED=1: the PRs of $PLATFORM_REPO are opened by a start once a config is approved" >&2
     return 0
@@ -127,19 +131,27 @@ roots_example() { # github-url
       }
       pause
     done
+    plan_set="$(roots_id "${numbers[k]}" 'applies them with `sandcastle apply ([0-9a-f]{16})`')" || {
+      plan_set="<plan-set-id>"
+      echo "# SANDCASTLE_ROOTS_${pull}_APPLY: no plan set yet, <plan-set-id> is taken from the PR's reply once its plan is shown"
+    }
     printf 'SANDCASTLE_ROOTS_%s_PAGE=%q\n' "$pull" "$1/$PLATFORM_REPO/pull/${numbers[k]}"
     printf "SANDCASTLE_ROOTS_%s_APPROVE='%s approve %s'\n" "$pull" "$(script_path approver-cli)" "$id"
+    printf "SANDCASTLE_ROOTS_%s_APPLY='%s apply %s'\n" "$pull" "$(script_path approver-cli)" "$plan_set"
+    printf "SANDCASTLE_ROOTS_%s_APPLY_COMMENT='sandcastle apply %s'\n" "$pull" "$plan_set"
     printf "SANDCASTLE_ROOTS_%s_PUSH='curl -sS -X POST %s/_stand/repos/%s/pulls/%s/push'\n" \
       "$pull" "$1" "$PLATFORM_REPO" "${numbers[k]}"
   done
 }
 
-# The approval id the roots reply on PR <number> of PLATFORM_REPO shows now
-# (the first `under the id` of its body: a void id is struck through, never
-# that), read from the fake GitHub at SANDCASTLE_GITHUB_URL; fails while
-# there is none.
-roots_id() { # number
-  local out json re='under the id `([0-9a-f]{16})`'
+# The id the roots reply on PR <number> of PLATFORM_REPO shows now: by default
+# the approval id (the first `under the id` of its body: a void id is struck
+# through, never that), else the first match of the regex <re>'s group (the
+# plan set it offers), read from the fake GitHub at SANDCASTLE_GITHUB_URL;
+# fails while there is none.
+roots_id() { # number [re]
+  local out json re="$2"
+  [[ -n "$re" ]] || re='under the id `([0-9a-f]{16})`'
   local marker="<!-- sandcastle-reply: roots-${PLATFORM_REPO%%/*}.$1.${PLATFORM_REPO#*/} -->\""
   out="$(github_api GET "/repos/$PLATFORM_REPO/issues/$1/comments?per_page=100")" || return 1
   json="${out#*$'\n'}"
@@ -157,5 +169,5 @@ roots_env() { # github-url
   local lines tmp env="$STACK_DIR/stack.env"
   lines="$(roots_example "$1")" || return 1
   tmp="$(mktemp "$env.XXXXXX")" || return 1
-  { grep -v '^SANDCASTLE_ROOTS_' "$env"; [[ -z "$lines" ]] || echo "$lines"; } >"$tmp" && mv -f "$tmp" "$env"
+  { grep -Ev '^(# )?SANDCASTLE_ROOTS_' "$env"; [[ -z "$lines" ]] || echo "$lines"; } >"$tmp" && mv -f "$tmp" "$env"
 }
