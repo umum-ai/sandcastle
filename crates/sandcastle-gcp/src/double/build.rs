@@ -15,6 +15,9 @@
 //! failing step `FAILURE` (the step whose `id` the test fails with
 //! [`Builds::fail_step`], which ends the build `FAILURE` at its next get,
 //! else its last step), those before it `SUCCESS`, those after it none.
+//! A get answers `503 UNAVAILABLE` while the test makes the service so
+//! ([`Builds::unavailable`]), as Google answers any call it cannot serve
+//! for now; the build goes on meanwhile.
 //!
 //! Not Google's documented behaviour but the test's: a build holding the
 //! asset publishing step (its `id` is `build::PUBLISH`, its last arg the
@@ -61,6 +64,8 @@ struct Inner {
     pushed: BTreeMap<String, String>,
     /// The ids of the steps that fail ([`Builds::fail_step`]).
     failing: BTreeSet<String>,
+    /// How many gets from now on answer 503 ([`Builds::unavailable`]).
+    unavailable: usize,
     /// What a stage exports, by its name: its files and its symbolic links
     /// (path, target).
     exports: BTreeMap<String, Export>,
@@ -218,6 +223,15 @@ impl Builds {
         self.state.lock().unwrap().failing.insert(id.into());
     }
 
+    /// The next `gets` gets of a build answer `503 UNAVAILABLE`.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn unavailable(&self, gets: usize) {
+        self.state.lock().unwrap().unavailable = gets;
+    }
+
     /// Ends the build `id` with `status` (`SUCCESS`, `FAILURE`, …).
     ///
     /// # Panics
@@ -346,6 +360,13 @@ async fn read(
     }
     let name = format!("projects/{project}/locations/{location}/builds/{id}");
     let mut state = google.build.state.lock().unwrap();
+    if state.unavailable > 0 {
+        state.unavailable -= 1;
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The service is currently unavailable.",
+        );
+    }
     let Some(at) = state.builds.iter().position(|(b, _, _)| b["name"] == name) else {
         return error(StatusCode::NOT_FOUND, "Requested entity was not found.");
     };

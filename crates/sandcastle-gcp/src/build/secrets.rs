@@ -40,6 +40,15 @@ pub(super) fn failed_fetch(build: &Build) -> Option<&str> {
     failed.find_map(|s| s.id.strip_prefix(FETCH))
 }
 
+/// The token secret's version the `builder-access-token` fetch step of
+/// `build` reads, if it has one.
+pub(super) fn token_version(build: &Build) -> Option<&str> {
+    let id = format!("{FETCH}{BUILDER_ACCESS_TOKEN}");
+    let step = build.steps.iter().find(|s| s.id == id)?;
+    // `secrets versions access <version>`
+    step.args.get(3).map(String::as_str)
+}
+
 impl CloudBuild {
     /// Judges each source of `request`'s build secrets but
     /// `builder-access-token` from its metadata: one refused or missing

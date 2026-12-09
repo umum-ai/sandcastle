@@ -31,6 +31,11 @@ pub struct Stand {
 }
 
 pub async fn stand() -> Stand {
+    stand_with(None).await
+}
+
+/// A stand whose builder names `token_secret` as the token secret.
+pub async fn stand_with(token_secret: Option<&str>) -> Stand {
     let google = Arc::new(Google::default());
     let base = google.clone().serve().await;
     let clock = Arc::new(ManualClock::new(Duration::from_hours(1)));
@@ -58,7 +63,7 @@ pub async fn stand() -> Stand {
             credentials: credentials.clone(),
         }),
         iam: base.clone(),
-        token_secret: None,
+        token_secret: token_secret.map(Into::into),
         credentials,
         clock: clock.clone(),
     });
@@ -98,7 +103,7 @@ impl Stand {
     }
 
     /// The id of the build tagged `attempt`.
-    fn id(&self, attempt: &str) -> String {
+    pub fn id(&self, attempt: &str) -> String {
         let builds = self.google.build.builds();
         let build = builds.iter().find(|b| b["tags"] == json!([attempt]));
         build.unwrap()["id"].as_str().unwrap().into()

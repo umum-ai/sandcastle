@@ -22,7 +22,9 @@ scope or a lifetime above an hour, 403 while the test refuses; each mint
 recorded with its caller, the identity `Google::accept_as` gave its bearer
 token, its target, scope and lifetime; a token is `ya29.minted-<n>`); a
 build that ends sets each step's `status`, a failed one's failing step
-(the one the test fails by its `id`, else the last) `FAILURE`; scripted from the APIs' documentation, handing out
+(the one the test fails by its `id`, else the last) `FAILURE`, and a
+build's get answers `503 UNAVAILABLE` as often as the test makes it
+(`Builds::unavailable`), the build going on meanwhile; scripted from the APIs' documentation, handing out
 nonsequential generations and lists in pages. `sandcastle`'s acceptance
 tests run `serve` and `converge` on them, with a double of `tofu` on the
 `gcs` backend whose native lock is the storage double's object. No test

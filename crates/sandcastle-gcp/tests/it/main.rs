@@ -4,6 +4,7 @@
 mod assets;
 mod build;
 mod build_assets;
+mod build_token;
 mod contract;
 mod credentials;
 mod executor;

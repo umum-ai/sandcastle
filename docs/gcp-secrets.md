@@ -39,8 +39,9 @@ version of them. It grants the deployer `secretAccessor` on each alone
 (beside its grant on the settings secret) and the service identity `viewer` on
 each alone; no other identity gets anything on them. The plan fails (a
 `precondition` of the deployer's grant, `deployer_env_secrets`) for a name that
-is one of the instance's own secrets, `<prefix>-<file>` of every key of
-`local.secret_files`, the settings and the App key among them. The settings
+is one of the instance's own secrets (`local.own_secrets`): `<prefix>-<file>`
+of every key of `local.secret_files`, the settings and the App key among them,
+and the token secret `<prefix>-build-token`. The settings
 list them as `cloud.gcp.env_secrets`, an output too.
 
 ## Build secrets
@@ -82,8 +83,12 @@ the build.
   extends it). It adds the token as a version of the token secret
   (`cloud.gcp.build_token_secret`, `secretVersionManager` on it alone) with
   `addVersion`, and the fetch step reads that version by its number, never
-  `latest`. When the build ends (success, failure, or an error after its
-  create) the execution destroys that version. Each mint first lists the
+  `latest`. When the build ends (success or failure, as its poll reads it)
+  the execution destroys that version. An error that leaves the build's end
+  unknown (a create whose answer was lost, a poll that failed) keeps it, as
+  the build may still be queued and need it: the `find` that later sees the
+  build ended (an execution that takes the claim over, or a pass) destroys
+  the version its fetch step names, else the next mint an hour on. Each mint first lists the
   secret's `ENABLED` versions (`filter=state:ENABLED`, every page before the
   first destroy) and destroys those created more than 3600 s ago by the
   clock: a version a dead execution left dies with the next build. A

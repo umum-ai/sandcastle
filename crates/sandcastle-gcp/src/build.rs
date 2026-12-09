@@ -119,6 +119,8 @@ struct Step {
     id: String,
     #[serde(default)]
     status: String,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -207,25 +209,30 @@ impl CloudBuild {
     }
 
     /// Creates the build and polls it, every [`POLL`] on the clock, to its
-    /// end: what it made. `token` is the token secret's version holding its
-    /// `builder-access-token`, if it has one.
+    /// end. `token` is the token secret's version holding its
+    /// `builder-access-token`, if it has one. An error leaves the build's
+    /// end unknown: a create whose answer was lost, a poll that failed.
     async fn run(
         &self,
         request: &BuildRequest,
         generation: u64,
         token: Option<&str>,
-    ) -> Result<(String, BuildLog)> {
+    ) -> Result<Build> {
         let body = self.create_body(request, generation, token);
         let path = format!("{}/builds", self.parent);
         let created: Operation = self.call(Method::POST, &path, Some(&body)).await?;
         let path = format!("{path}/{}", created.metadata.build.id);
-        let build = loop {
+        loop {
             let build: Build = self.call(Method::GET, &path, None).await?;
             if !RUNNING.contains(&build.status.as_str()) {
-                break build;
+                return Ok(build);
             }
             self.clock.sleep(POLL).await;
-        };
+        }
+    }
+
+    /// What the ended `build` of `request` made.
+    async fn ended(&self, request: &BuildRequest, build: Build) -> Result<(String, BuildLog)> {
         if build.status != "SUCCESS" {
             let mut message = format!("Cloud Build build {} ended {}", build.id, build.status);
             if let Some(source) = secrets::failed_fetch(&build) {
@@ -292,14 +299,18 @@ impl Builder for CloudBuild {
         let key = context_key(&request.attempt);
         let generation = self.source.put(&key, &bytes, 0)?;
         let built = match self.mint(request).await {
-            Ok(token) => {
-                let built = self.run(request, generation, token.as_deref()).await;
-                if let Some(version) = token {
-                    // one left behind dies with the next mint ([`token`])
-                    let _ = self.destroy(&version).await;
+            Ok(token) => match self.run(request, generation, token.as_deref()).await {
+                Ok(build) => {
+                    if let Some(version) = token {
+                        // one left behind dies with the next mint ([`token`])
+                        let _ = self.destroy(&version).await;
+                    }
+                    self.ended(request, build).await
                 }
-                built
-            }
+                // the build may still be queued and need its version: the
+                // `find` that sees it end destroys it, else the next mint
+                Err(e) => Err(e),
+            },
             Err(e) => Err(e),
         };
         // a context left behind costs only storage: the build's end decides
@@ -323,6 +334,12 @@ impl Builder for CloudBuild {
         let Some(build) = listed.builds.first() else {
             return Ok(Attempt::Absent);
         };
+        if !RUNNING.contains(&build.status.as_str())
+            && let Some(version) = secrets::token_version(build)
+        {
+            // its version, kept by an execution that lost the build's end
+            let _ = self.destroy(version).await;
+        }
         Ok(match build.status.as_str() {
             s if RUNNING.contains(&s) => Attempt::Running,
             "SUCCESS" => {
