@@ -12,7 +12,7 @@ use holding::{NET, last_plan};
 use planning::{NET_DNS, starts};
 
 /// Seconds go by, below the interval: no pass.
-async fn no_pass(f: &Flow) {
+pub async fn no_pass(f: &Flow) {
     let passes = f.passes();
     assert!(passes > 0, "each pass reads the control repository");
     f.seconds(90).await;
