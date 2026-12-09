@@ -80,7 +80,8 @@ impl Ops {
             return Ok(Done::Nothing);
         }
         if revision.base != pr.base || base_sha != pr.base_sha {
-            self.select(config, basis, &pr.head, true).await?;
+            self.select(config, basis, &pr.head, Some(generation))
+                .await?;
             return Ok(Done::Line(format!(
                 "{shown}: its base {} moved to {base_sha}: nothing is made under approval {id}, its roots \
                  are selected again",
@@ -88,9 +89,18 @@ impl Ops {
             )));
         }
         if revision.merged {
-            // its base branch holds the head already (merged on GitHub by
-            // someone else's move): no test merge is read and no commit
-            // made, the roots are planned on the base's commit itself
+            // merged on GitHub by someone else's move: once, so the base's
+            // commit now is compared
+            let what = format!("the base {} of {shown} against its head", pr.base);
+            let holds = self.github.contains(&basis.repo, &base_sha, &pr.head);
+            let holds = self.bounded(&what, holds);
+            if !holds.await.map_err(|e| unavailable(format!("{e:#}")))? {
+                // moved off the head since: GitHub makes no test merge of
+                // a merged PR, so nothing is made
+                return Ok(Done::Nothing);
+            }
+            // its base branch holds the head: no test merge is read and no
+            // commit made, the roots are planned on the base's commit itself
             pr.approved.as_mut().expect("pending").merge = Some(base_sha.clone());
             let line = format!(
                 "{shown}: its base {} holds its head at {base_sha}: the roots of approval {id} are planned there",

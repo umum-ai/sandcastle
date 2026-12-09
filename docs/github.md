@@ -448,8 +448,10 @@ so the App's wider grant widens none of them:
   read): the repository, a branch, a commit, a tarball of a commit, a pull
   request (with its `mergeable`, `merge_commit_sha` and head and base), its
   changed files, the open pull requests, an issue, an issue's or PR's
-  comments, a collaborator's permission, and a commit of the Git database
-  (`GET …/git/commits/{sha}`: its tree and parents);
+  comments, a collaborator's permission, a commit of the Git database
+  (`GET …/git/commits/{sha}`: its tree and parents), and the compare of
+  two commits (`GET …/compare/{base}...{head}`: its `status`, whether a
+  merged PR's base still holds its head);
 - the bot's replies, with the reply token (`issues: write`): posting a
   comment on an issue or PR and editing its own;
 - the merge commit of a PR's approved roots, with the write token

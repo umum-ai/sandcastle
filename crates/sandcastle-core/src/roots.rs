@@ -169,6 +169,9 @@ pub struct RootApproval {
     /// Sandcastle, or holding it already). It stays when later commits
     /// advance the base.
     pub merged: bool,
+    /// The process whose pass is advancing the base, while one is: the
+    /// others leave the write to it while it lives.
+    pub advancer: Option<String>,
 }
 
 /// The approval id of `basis` at `head` onto the base commit `base_sha`.

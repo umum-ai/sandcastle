@@ -37,9 +37,13 @@ branch's commit:
   paths read again although its head is the recorded one, so the roots
   selected follow those paths; the old id goes void, and a new id is made
   only when roots remain selected. The reply shows that selection;
-- a PR GitHub reads `merged` (its base branch contains its head) makes no
-  commit: its merge commit is the base's commit itself
-  ([below](#the-base-advanced-and-the-pr-merged));
+- a PR GitHub reads `merged` makes no commit while its base branch's
+  commit contains its head (GitHub's compare of the head to that commit
+  reads `ahead` or `identical`): its merge commit is the base's commit
+  itself ([below](#the-base-advanced-and-the-pr-merged)). GitHub's
+  `merged` is historical, so a base moved off the head since (force-moved
+  to another line) makes nothing and waits: GitHub makes no test merge of
+  a merged PR;
 - a mergeability GitHub has not computed yet (`mergeable` null), a test
   merge without its commit, or a test merge commit whose parents are not
   the recorded base commit and head (GitHub lags behind a move) is waited
@@ -196,14 +200,25 @@ revision](root-applies.md#the-live-revision) reads it):
   fault point `after-base-advance`), is never made twice, never reads
   `applied_unmerged` and asks for no approval or apply;
 - the base branch at the base commit the plans were made on: the pass
-  mints the write token, reads the PR's record again (a record written
-  meanwhile leaves the PR to the next pass) and moves the branch with
+  claims the write, naming its process on the approval (`advancer`) by a
+  write of the record conditional on the generation read. A pass that
+  finds the claim of a live process (its own process's too: another task
+  of it) leaves the write to it, so passes that overlap submit one
+  `updateRefs`; the claim is released when its pass ends, and a dead
+  holder's is taken over. The pass then mints the write token, reads the
+  PR's record again (a record written meanwhile leaves the PR to the next
+  pass) and moves the branch with
   GitHub's GraphQL `updateRefs`: one ref, `refs/heads/<base>`,
   `beforeOid` the planned base commit, `afterOid` the merge commit, `force:
   false`, the repository named by the `node_id` of its ordinary read, the
   write token alone (a token GitHub refuses, 401, is dropped). Answered,
-  the PR is recorded merged. Refused as the ref moved, the branch is left
-  where it is and the PR's base taken as moved (below). Refused as no
+  the PR is recorded merged. Refused as the ref moved, the pass reads the
+  branch again and judges by the tip it finds: at the merge commit, the
+  move was Sandcastle's own (an earlier write whose answer was lost, of a
+  holder judged dead) and the PR is recorded merged; elsewhere, the branch
+  is left where it is and the PR's base taken as moved (below). The
+  selection is taken again only from the record the pass read: one written
+  since (a merge recorded meanwhile) is left as it is. Refused as no
   fast-forward or as forbidden, nothing is recorded and the error is told;
   a later pass takes the PR up again. A write with no answer records
   nothing: the next pass finds the branch at the merge commit, or where it
@@ -220,8 +235,9 @@ revision](root-applies.md#the-live-revision) reads it):
   later approval reads its new state.
 
 A PR whose base branch holds its head already (GitHub reads it `merged`:
-someone pushed its head to the base, or merged it on GitHub) keeps its
-roots flow. Its approval reads no test merge and makes no commit: the
+someone pushed its head to the base, or merged it on GitHub, and the
+base's commit contains the head, the head itself or a later commit) keeps
+its roots flow. Its approval reads no test merge and makes no commit: the
 merge commit recorded is the base's commit itself, and its roots are
 planned there. Once every root is applied with the base still there, the
 pass finds the branch at that commit and records the PR merged, with no

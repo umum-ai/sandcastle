@@ -137,6 +137,7 @@ impl Ops {
                 at: rfc3339(self.clock.now()),
                 merge: None,
                 unmergeable: false,
+                advancer: None,
                 sets: Vec::new(),
                 merged: false,
             });

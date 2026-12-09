@@ -245,6 +245,7 @@ mod tests {
                 at: String::new(),
                 merge: Some("m".into()),
                 unmergeable: false,
+                advancer: None,
                 sets: vec![set.clone()],
                 merged: false,
             }),

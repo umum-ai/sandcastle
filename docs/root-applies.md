@@ -62,9 +62,11 @@ missed:
 
 - a head other than the recorded one starts nothing: its delivery voids
   the id;
-- a base branch at the approval's merge commit is no moved base: the
-  advance records the merge once every root is applied ([root
-  runs](root-runs.md#the-base-advanced-and-the-pr-merged));
+- a base branch at the approval's merge commit with every selected root
+  applied is no moved base: the advance records the merge ([root
+  runs](root-runs.md#the-base-advanced-and-the-pr-merged)); with a root
+  outstanding, someone else moved it there, and it is a moved base like
+  any other (below), so the outstanding roots are planned again on it;
 - a moved base takes the selection again on the new base, as before the
   merge commit: the old id and all its sets go void (the PR's record keeps
   their ids as `void_sets`), and the reply shows the new id and the void

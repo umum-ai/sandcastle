@@ -32,6 +32,7 @@ mod merge_advance;
 mod merges;
 mod moved_base;
 mod moves;
+mod overlaps;
 mod plan;
 mod planning;
 mod pushes;

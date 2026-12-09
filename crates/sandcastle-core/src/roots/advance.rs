@@ -29,7 +29,7 @@ use super::{
     ApplyState, RootPr,
     event::unavailable,
     merge::{Done, writable},
-    read,
+    put, read,
 };
 
 impl Ops {
@@ -60,12 +60,16 @@ impl Ops {
             pr.base
         );
         if revision.base == pr.base && base_sha == merge {
-            pr.approved.as_mut().expect("due").merged = true;
-            return lines(self.record(basis, &pr, generation, line).await);
+            return self.merged(basis, pr, generation, line).await;
         }
         if revision.base != pr.base || base_sha != pr.base_sha {
-            return self.unmerged(basis, &pr, &base_sha).await;
+            return self.unmerged(basis, &pr, generation, &base_sha).await;
         }
+        // one pass at a time submits the write: the others leave it to it
+        let Some((_claim, generation)) = self.claim_advance(basis, &mut pr, generation).await?
+        else {
+            return Ok(Vec::new());
+        };
         let what = format!("the write token of {shown}");
         let writable = writable(&config);
         let token = self.bounded(&what, self.github.write_token(&basis.repo, &writable));
@@ -84,14 +88,18 @@ impl Ops {
         match advance.await.map_err(|e| unavailable(format!("{e:#}")))? {
             Advance::Advanced => {
                 fault!(self.faults, "after-base-advance");
-                pr.approved.as_mut().expect("due").merged = true;
-                lines(self.record(basis, &pr, generation, line).await)
+                self.merged(basis, pr, generation, line).await
             }
             Advance::Moved => {
-                let Some((_, base_sha)) = self.snapshot(basis).await? else {
+                // judged by the tip it moved to: at the merge commit, it is
+                // a write of Sandcastle's whose answer was lost
+                let Some((revision, base_sha)) = self.snapshot(basis).await? else {
                     return Ok(Vec::new());
                 };
-                self.unmerged(basis, &pr, &base_sha).await
+                if (&revision.head, &revision.base, &base_sha) == (&pr.head, &pr.base, &merge) {
+                    return self.merged(basis, pr, generation, line).await;
+                }
+                self.unmerged(basis, &pr, generation, &base_sha).await
             }
             refused @ (Advance::NotFastForward | Advance::Forbidden) => Err(unavailable(format!(
                 "{what} from {} to {merge}: refused ({refused:?})",
@@ -100,25 +108,105 @@ impl Ops {
         }
     }
 
+    /// Records `pr`, read at `generation`, merged, its claim released.
+    async fn merged(
+        &self,
+        basis: &Basis,
+        mut pr: RootPr,
+        generation: u64,
+        line: String,
+    ) -> Result<Vec<String>, OpError> {
+        let approved = pr.approved.as_mut().expect("due");
+        (approved.merged, approved.advancer) = (true, None);
+        lines(self.record(basis, &pr, generation, line).await)
+    }
+
+    /// Claims the advance of `pr`, read at `generation`, for this process:
+    /// the claim and the generation of the record it wrote; none when a
+    /// live pass holds it (this process's own, another task's), or the
+    /// record was written since. The claim is released when dropped.
+    async fn claim_advance(
+        &self,
+        basis: &Basis,
+        pr: &mut RootPr,
+        generation: u64,
+    ) -> Result<Option<(Advancing<'_>, u64)>, OpError> {
+        let approved = pr.approved.as_mut().expect("due");
+        if let Some(holder) = &approved.advancer
+            && (*holder == self.me || !matches!(self.executor.alive(holder).await, Ok(false)))
+        {
+            return Ok(None);
+        }
+        approved.advancer = Some(self.me.clone());
+        if !put(&*self.store, basis, pr, generation)? {
+            return Ok(None);
+        }
+        let claim = Advancing {
+            ops: self,
+            basis: basis.clone(),
+        };
+        let mine =
+            |pr: &RootPr| pr.approved.as_ref().and_then(|a| a.advancer.as_ref()) == Some(&self.me);
+        let now = read(&*self.store, basis)?.filter(|(_, pr)| mine(pr));
+        Ok(now.map(|(generation, _)| (claim, generation)))
+    }
+
     /// `pr`'s base moved to `base_sha` before Sandcastle's merge: the branch
     /// is left there, and the selection taken again on it, the roots
-    /// applied before reading `applied_unmerged`.
+    /// applied before reading `applied_unmerged`, if the record is still at
+    /// `generation`.
     async fn unmerged(
         &self,
         basis: &Basis,
         pr: &RootPr,
+        generation: u64,
         base_sha: &str,
     ) -> Result<Vec<String>, OpError> {
         let Some(config) = self.current()? else {
             return Ok(Vec::new());
         };
-        self.select(&config, basis, &pr.head, true).await?;
+        if !self
+            .select(&config, basis, &pr.head, Some(generation))
+            .await?
+        {
+            return Ok(Vec::new());
+        }
         let id = pr.approval.as_deref().unwrap_or_default();
         Ok(vec![format!(
             "{}: its base {} moved to {base_sha} before Sandcastle's merge: the roots applied under \
              approval {id} read applied_unmerged, and are selected again",
             pr.basis, pr.base
         )])
+    }
+}
+
+/// A pass's claim of a PR's advance ([`Ops::claim_advance`]): released when
+/// dropped, if the record still names this process (a merge recorded, a
+/// new selection, names none).
+struct Advancing<'a> {
+    ops: &'a Ops,
+    basis: Basis,
+}
+
+impl Drop for Advancing<'_> {
+    fn drop(&mut self) {
+        let store = &*self.ops.store;
+        let released = read(store, &self.basis).and_then(|record| match record {
+            Some((generation, mut pr))
+                if (pr.approved.as_ref()).and_then(|a| a.advancer.as_ref())
+                    == Some(&self.ops.me) =>
+            {
+                pr.approved.as_mut().expect("claimed").advancer = None;
+                put(store, &self.basis, &pr, generation).map(drop)
+            }
+            _ => Ok(()),
+        });
+        if let Err(e) = released {
+            eprintln!(
+                "the advance of {}#{}: its release: {e}",
+                self.basis.repo, self.basis.number
+            );
+        }
     }
 }
 
@@ -131,7 +219,7 @@ fn lines(done: Result<Done, OpError>) -> Result<Vec<String>, OpError> {
 
 /// The current approval of `pr` and its merge commit when every selected
 /// root is applied by its sets and Sandcastle has not recorded it merged.
-fn due(pr: &RootPr) -> Option<(String, String)> {
+pub(super) fn due(pr: &RootPr) -> Option<(String, String)> {
     let approved = pr.approved.as_ref()?;
     if pr.approval.as_deref() != Some(approved.id.as_str()) || approved.merged {
         return None;

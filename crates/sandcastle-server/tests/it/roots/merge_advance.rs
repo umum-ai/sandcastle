@@ -61,7 +61,7 @@ pub async fn applied_both(
 /// PR `n` is merged on Sandcastle's record, its base at the merge commit
 /// on the fake, after `calls` `updateRefs`: the PR's page, its REST answer,
 /// its reply and its status say so, its approval unchanged.
-async fn merged(w: &RootsWorld, n: u64, id: &str, calls: u64) -> String {
+pub async fn merged(w: &RootsWorld, n: u64, id: &str, calls: u64) -> String {
     let merge = w.record(n).approved.unwrap().merge.unwrap();
     assert_eq!(w.main().await, merge);
     assert_eq!(update_refs(w).await, calls);

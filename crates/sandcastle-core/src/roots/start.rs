@@ -25,6 +25,7 @@ use crate::{
 
 use super::{
     PlanSet, ROOT_PRS, RootPr,
+    advance::due as every_root_applied,
     apply::{ApplyRecord, apply_put, apply_read},
     event::unavailable,
     read,
@@ -196,15 +197,20 @@ impl Ops {
         }
         if revision.base != pr.base || base_sha != pr.base_sha {
             let merge = pr.approved.as_ref().and_then(|a| a.merge.as_deref());
-            if revision.base == pr.base && Some(base_sha.as_str()) == merge {
-                // the base at the merge commit is no moved base: the
-                // advance records the merge once every root is applied
+            if revision.base == pr.base
+                && Some(base_sha.as_str()) == merge
+                && every_root_applied(pr).is_some()
+            {
+                // every root applied, the base at the merge commit is no
+                // moved base: the advance records the merge; with a root
+                // outstanding, someone else's move is one like any other
                 return Ok(Some(Vec::new()));
             }
             let Some(config) = self.current()? else {
                 return Ok(Some(Vec::new()));
             };
-            self.select(&config, basis, &pr.head, true).await?;
+            self.select(&config, basis, &pr.head, Some(generation))
+                .await?;
             let id = pr.approval.as_deref().unwrap_or_default();
             return Ok(Some(vec![format!(
                 "{}: its base {} moved to {base_sha}: approval {id} and its plan sets are void, its roots \

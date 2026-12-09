@@ -85,20 +85,22 @@ impl Ops {
             repo: event.repository.full_name.clone(),
             number: event.number,
         };
-        self.select(&config, &basis, &event.pull_request.head.sha, false)
+        self.select(&config, &basis, &event.pull_request.head.sha, None)
             .await
     }
 
     /// Selects the PR's roots at the head `delivered`, taken again while
     /// another write of its record comes first ([`Self::select_roots`]).
     /// `again`: the head is the recorded one, whose base moved, and its
-    /// files are read again all the same.
+    /// files are read again all the same, the record taken again only
+    /// while it is at this generation (a pass's read of it: a write since,
+    /// a merge recorded or another pass's selection, leaves it be).
     pub(super) async fn select(
         &self,
         config: &Config,
         basis: &Basis,
         delivered: &str,
-        again: bool,
+        again: Option<u64>,
     ) -> Result<bool, OpError> {
         for _ in 0..ATTEMPTS {
             if let Some(taken) = self.select_roots(config, basis, delivered, again).await? {
@@ -124,15 +126,18 @@ impl Ops {
         config: &Config,
         basis: &Basis,
         delivered: &str,
-        again: bool,
+        again: Option<u64>,
     ) -> Result<Option<bool>, OpError> {
         let (generation, old) =
             read(&*self.store, basis)?.map_or((0, None), |(g, pr)| (g, Some(pr)));
+        if again.is_some_and(|g| g != generation) {
+            return Ok(Some(false));
+        }
         let ours = config.roots.all().iter().any(|r| r.repo == basis.repo);
         if !ours && old.is_none() {
             return Ok(Some(false));
         }
-        let recorded = old.as_ref().map(|pr| pr.head.as_str()).filter(|_| !again);
+        let recorded = (old.as_ref().map(|pr| pr.head.as_str())).filter(|_| again.is_none());
         let reading = self.files(basis, delivered, recorded);
         let Some(((revision, base_sha), files)) = reading.await? else {
             return Ok(Some(false));
