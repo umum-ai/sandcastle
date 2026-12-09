@@ -38,7 +38,7 @@ fn version(digest: &str) -> String {
 }
 
 /// The execution a pass's `lines` say it launched as the remover.
-fn launched(lines: &[String]) -> String {
+pub fn launched(lines: &[String]) -> String {
     let prefix = "removal is owed: launched the remover as execution ";
     let id = lines.iter().find_map(|l| l.strip_prefix(prefix));
     id.unwrap_or_else(|| panic!("no remover launched: {lines:#?}"))
@@ -46,12 +46,12 @@ fn launched(lines: &[String]) -> String {
 }
 
 /// Whether `lines` launched a remover.
-fn launches(lines: &[String]) -> bool {
+pub fn launches(lines: &[String]) -> bool {
     lines.iter().any(|l| l.starts_with("removal is owed"))
 }
 
 /// The Store's keys of what the sweep removes.
-fn left(stand: &Stand) -> Vec<String> {
+pub fn left(stand: &Stand) -> Vec<String> {
     let names = stand.google.names("store");
     let swept = ["sweep/", "builds/", "bundles/"];
     (names.into_iter())

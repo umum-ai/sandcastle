@@ -41,7 +41,7 @@ pub struct Built {
 /// execution: an attempt whose caller is gone mid-build is absent. With
 /// `remote` it runs on in the builder until the test [`FakeBuilder::finish`]es
 /// it, as Cloud Build does. An `assets` build makes no image: it exports
-/// the context's `public/` into [`BuildRequest::exported`], each `@<ARG>@`
+/// the context's `public/` (read as it starts) into [`BuildRequest::exported`], each `@<ARG>@`
 /// replaced by that build arg's value (as the demo's asset stage templates
 /// its page), and gives that directory; without `public/` it fails, as the
 /// stage's `COPY public/ /` does. With `publishes` it publishes those files
@@ -146,6 +146,10 @@ impl Builder for FakeBuilder {
         let hash = sandcastle_core::builds::key(request, &label)?;
         let greeting =
             std::fs::read_to_string(request.context.join("greeting.txt")).unwrap_or_default();
+        // the context is read as the build starts: a build held later goes
+        // on with it, its directory removed meanwhile
+        let public = request.context.join("public");
+        let public = public.is_dir().then(|| files(&public)).transpose()?;
         let ids = self.ids.lock().unwrap().get(&greeting).cloned();
         let built = Built {
             request: request.clone(),
@@ -178,7 +182,7 @@ impl Builder for FakeBuilder {
         }
         if request.output == Output::Assets {
             self.attempts.lock().unwrap().remove(&attempt);
-            if !request.context.join("public").is_dir() {
+            let Some(public) = public else {
                 return Err(ToolFailed {
                     message: "buildx build failed".into(),
                     output: format!(
@@ -187,9 +191,9 @@ impl Builder for FakeBuilder {
                     ),
                 }
                 .into());
-            }
+            };
             let dest = request.exported();
-            export(&request.context.join("public"), &dest, &request.args)?;
+            export(public, &dest, &request.args)?;
             for (path, target) in self.links.lock().unwrap().iter() {
                 std::os::unix::fs::symlink(target, dest.join(path))?;
             }
@@ -270,9 +274,14 @@ impl FakeBuilder {
     }
 }
 
-/// Copies the files under `from` to `to`, each `@<ARG>@` replaced by `args`.
-fn export(from: &Path, to: &Path, args: &BTreeMap<String, String>) -> anyhow::Result<()> {
-    for (path, bytes) in files(from)? {
+/// Writes the files `from` (by path) under `to`, each `@<ARG>@` replaced by
+/// `args`.
+fn export(
+    from: BTreeMap<String, Vec<u8>>,
+    to: &Path,
+    args: &BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    for (path, bytes) in from {
         let mut text = String::from_utf8(bytes)?;
         for (arg, value) in args {
             text = text.replace(&format!("@{arg}@"), value);

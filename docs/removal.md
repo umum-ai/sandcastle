@@ -146,8 +146,12 @@ that incarnation's build is removed: the image tags issued for its builds
 (indexed or not: a claim's attempt tag too, kept on its entry until the
 attempt's outcome and removal are settled, since a push or build can land
 before its hold: an attempt the `Builder` reports running keeps its entry
-until a later pass sees it end and removes its tag; a local build ends with
-its execution), its asset artifacts (manifest, tags and blobs in its
+until a later pass sees it end and removes its tag, and so does a claim whose
+execution lives, since a local build runs until its execution ends and the
+local builder cannot tell a running attempt from an absent one; a failed
+attempt's tag too, as a claim's, since a local build can fail after it
+loaded and tagged its image, its ID not written once a destroy removed the
+run's directory), its asset artifacts (manifest, tags and blobs in its
 repository), its `builds/` entries in every state, its sweep records and its
 `bundles/`, without the sweeper's wait. It runs in the reconciler passes (the
 first one after the destroy at the latest), with the same marks, conditional

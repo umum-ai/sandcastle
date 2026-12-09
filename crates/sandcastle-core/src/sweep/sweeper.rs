@@ -63,8 +63,9 @@ impl Sweeper<'_> {
     /// What is left of a destroyed incarnation once its records went: a
     /// bundle with no record, its `builds/` entries in every state (a
     /// claim's attempt tag, or the artifact its attempt pushed, removed
-    /// first; a claim whose attempt the builder reports running stays until
-    /// a later pass sees it end), then, once no manifest of it can be left
+    /// first; a claim whose attempt the builder reports running, or whose
+    /// execution lives, stays until a later pass sees it end; a failed
+    /// attempt's tag goes as a claim's), then, once no manifest of it can be left
     /// in its repository, every blob it pushed, by digest, and its blob
     /// record last. Each delete of a key is conditional on the generation
     /// read: of passes that overlap, the one that wins writes the line.
@@ -136,10 +137,38 @@ impl Sweeper<'_> {
             };
             let what = match entry {
                 Entry::Built { digest, .. } => format!("{key} ({digest})"),
-                Entry::Failed { attempt, .. } => format!("{key} (failed attempt {attempt})"),
+                Entry::Failed { attempt, .. } => {
+                    // a local build can fail once it loaded and tagged its
+                    // image (its ID not written): that tag goes as a claim's
+                    let made = if self.builder.publishes() {
+                        None
+                    } else {
+                        self.made(of.inc, &attempt, Output::Image).await?
+                    };
+                    if let Some((gone @ Some(_), image)) = made {
+                        let output = Output::Image;
+                        let removing = Entry::Removing {
+                            attempt,
+                            output,
+                            gone,
+                            image,
+                        };
+                        builds::write(self.store, key, &removing, generation)?;
+                        continue;
+                    }
+                    format!("{key} (failed attempt {attempt})")
+                }
                 Entry::Claimed {
-                    attempt, output, ..
+                    execution,
+                    attempt,
+                    output,
+                    ..
                 } => {
+                    // a local build runs while its execution lives, though
+                    // its builder cannot tell it from an absent one
+                    if self.executor.alive(&execution).await? {
+                        return Ok(());
+                    }
                     let Some((gone, image)) = self.made(of.inc, &attempt, output).await? else {
                         return Ok(());
                     };

@@ -24,6 +24,7 @@ use sandcastle_core::{
 use serde_json::json;
 
 mod assets;
+mod late;
 mod overlapping;
 
 /// The asset stage's build args: the same for every staging, so that two
