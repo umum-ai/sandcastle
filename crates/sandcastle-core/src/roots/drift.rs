@@ -39,11 +39,23 @@ pub struct Drift {
     /// it.
     pub issue: Option<u64>,
     pub pinned: bool,
-    /// The body GitHub shows, as last written there.
-    pub shown: String,
+    /// The bodies GitHub may show: the one last known there, and each sent
+    /// since whose answer did not come (the write may have landed). Some and
+    /// no `issue`: one may have been opened.
+    pub bodies: Vec<String>,
     /// The process writing to GitHub, while one is: the others leave it to
     /// it while it lives.
     pub publisher: Option<String>,
+}
+
+impl Drift {
+    /// Whether a body GitHub may show links the drift plan's output under
+    /// `key`.
+    pub(super) fn may_link(&self, key: &str) -> bool {
+        // as a body holds it, less the instance's URL
+        let link = format!("/v1/{key})");
+        self.bodies.iter().any(|body| body.contains(&link))
+    }
 }
 
 /// A PR merged by someone other than Sandcastle while a root it selects was

@@ -143,12 +143,6 @@ pub(super) fn output_key(run: &str, root: &str) -> String {
     format!("{DRIFT_PLANS}{run}/{root}")
 }
 
-/// The link of the output under `key` as a body of the drift issue holds
-/// it, less the instance's URL.
-fn output_link(key: &str) -> String {
-    format!("/v1/{key})")
-}
-
 fn output_read(
     store: &dyn Store,
     run: &str,
@@ -434,10 +428,10 @@ impl Ops {
         Ok(output)
     }
 
-    /// Removes the outputs neither a repository's drift nor the body its
-    /// issue last showed links any more, the last run's aside. While a body
-    /// is being written, which may link any of them, none goes: a later pass
-    /// removes them.
+    /// Removes the outputs neither a repository's drift nor a body its issue
+    /// may show links any more, the last run's aside. While a body is being
+    /// written, which may link any of them, none goes: a later pass removes
+    /// them.
     async fn prune_outputs(&self) -> Result<(), StoreError> {
         // listed first: what a run started since writes is not among them
         let outputs = self.store.list(DRIFT_PLANS)?;
@@ -452,8 +446,7 @@ impl Ops {
                 return Ok(());
             }
             linked.extend(drift.plans.iter().map(|(root, f)| output_key(&f.run, root)));
-            let shown = |key: &&String| drift.shown.contains(&output_link(key));
-            linked.extend(outputs.iter().filter(shown).cloned());
+            linked.extend(outputs.iter().filter(|key| drift.may_link(key)).cloned());
         }
         for key in outputs {
             if linked.contains(&key) || key.starts_with(&output_key(&last.id, "")) {

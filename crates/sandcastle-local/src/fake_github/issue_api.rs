@@ -14,8 +14,8 @@
 //!   `open`; paged) → the repository's issues and PRs (these with their
 //!   `pull_request`) in that state, newest first; 422 for another `state`
 //! - `POST /_stand/issues/drop-next` (no body) → `{drop_next: true}`: the
-//!   next issue opened is, then is answered 502, as an answer lost on its
-//!   way
+//!   next issue opened or edited is, then is answered 502, as an answer lost
+//!   on its way
 //!
 //! The App delivers no event of these: it takes no `issues` event.
 
@@ -40,6 +40,12 @@ use super::{
 /// GitHub's 422 for the field `field` of an issue.
 fn refused(field: &str, code: &str) -> Response {
     invalid(&json!({"resource": "Issue", "code": code, "field": field}))
+}
+
+/// The answer of a write done whose own was lost on its way.
+fn lost_answer() -> Response {
+    let lost = json!({"message": "Bad Gateway"});
+    (StatusCode::BAD_GATEWAY, Json(lost)).into_response()
 }
 
 /// The text of the field `name` of `asked`, if it is there: a `null` is an
@@ -78,8 +84,7 @@ pub(super) async fn create(
     };
     let (issue, lost) = (comments.states).open_issue(&repo, (&title, &body), &login);
     if lost {
-        let lost = json!({"message": "Bad Gateway"});
-        return (StatusCode::BAD_GATEWAY, Json(lost)).into_response();
+        return lost_answer();
     }
     let shown = issue_json(&comments.states, &base(&headers), &repo, issue.number);
     (StatusCode::CREATED, Json(shown)).into_response()
@@ -125,9 +130,12 @@ pub(super) async fn edit(
     };
     issue.title = title.unwrap_or(issue.title);
     issue.body = body.unwrap_or(issue.body);
-    states.edit_issue(issue);
+    let lost = states.edit_issue(issue);
     if let Some(open) = open {
         states.change(&repo, number, |s| Ok(Status { open, ..s }));
+    }
+    if lost {
+        return lost_answer();
     }
     Json(issue_json(states, &base(&headers), &repo, number)).into_response()
 }

@@ -46,12 +46,16 @@ clear), then edited in place: the PRs not applied, the last 20 resolved, and eac
 root's state by the last drift plans. Its body opens with a mark of its own, a
 comment Markdown does not show: when GitHub's answer to the creation was lost, the
 next pass finds the issue by that mark among those the App opened, and opens no
-other. An issue someone closed is opened again by the next edit; one deleted is
-replaced.
+other, also when nothing is left to report by then (a creation that never landed is
+then not made again). An issue someone closed is opened again by the next edit; one
+GitHub answers is gone is looked for by its mark too, and replaced when not found.
 
 One process writes at a time, by a claim on the record (`publisher`) that a dead
-process's successor takes over. A pass edits only when the body it renders is not
-the one GitHub shows. The issue is pinned by GraphQL `pinIssue`; GitHub pins three
+process's successor takes over. The record keeps the bodies GitHub may show
+(`bodies`): the one last known there, and each one sent since, written before it is
+sent, so a write whose answer was lost is known to have maybe landed. A pass edits
+unless the body it renders is the only one of them; an edit that is answered leaves
+that one alone. The issue is pinned by GraphQL `pinIssue`; GitHub pins three
 issues of a repository at most, and a refused pin leaves the issue unpinned and is
 asked again by each pass until it is taken.
 
@@ -85,8 +89,9 @@ not plan read failed until the next run.
 ## The output of a drift plan
 
 Each output is kept under `drift-plans/<run>/<root>` while a repository's drift, or
-the body its issue last showed, links it: a pass removes it only once GitHub took an
-edit without that link, and while no edit is under way. The issue, which anyone who reads the repository reads, links
-`<public_url>/v1/drift-plans/<run>/<root>`: a REST read behind Sandcastle's access
-tokens, `allow` checked on the call ([auth](auth.md)), never a capability link.
+a body its issue may show, links it: a pass removes it only once GitHub answered an
+edit without that link, and while no edit is under way. The issue, which anyone who
+reads the repository reads, links `<public_url>/v1/drift-plans/<run>/<root>`: a REST
+read behind Sandcastle's access tokens, `allow` checked on the call
+([auth](auth.md)), never a capability link.
 `sandcastle drift-plan <run> <root>` reads the same.

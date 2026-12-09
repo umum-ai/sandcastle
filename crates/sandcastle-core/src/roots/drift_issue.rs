@@ -4,10 +4,11 @@
 //!
 //! One process writes at a time (a claim on the record, taken over from a
 //! dead one), and the body is rendered from the record, so a body GitHub
-//! shows never loses an entry. The issue carries a mark of its own: when
-//! GitHub's answer to its creation was lost, the next pass finds it by that
-//! mark among the issues the App opened. A pin GitHub refuses is asked again
-//! by each later pass.
+//! shows never loses an entry. A body is recorded before it is sent, so a
+//! write whose answer was lost is settled by a later pass whatever was found
+//! meanwhile. The issue carries a mark of its own: when the answer lost was
+//! its creation's, that pass finds it by the mark among the issues the App
+//! opened. A pin GitHub refuses is asked again by each later pass.
 
 use std::fmt::Write as _;
 
@@ -91,7 +92,7 @@ impl Ops {
     /// Whether GitHub does not show `drift` yet.
     fn owes(&self, drift: &Drift) -> bool {
         let issue = reported(drift)
-            && (drift.issue.is_none() || !drift.pinned || drift.shown != self.drift_body(drift));
+            && (drift.issue.is_none() || !drift.pinned || drift.bodies != [self.drift_body(drift)]);
         let status =
             |(pr, m): (&String, &HandMerge)| m.status != Some(shown(&self.status(drift, pr, m)));
         issue || drift.merges.iter().any(status)
@@ -104,7 +105,13 @@ impl Ops {
             return Ok(());
         }
         let body = self.drift_body(&drift);
-        let mut shown = drift.shown.clone();
+        let mut bodies = drift.bodies.clone();
+        // recorded before it is sent: GitHub may show it from then on
+        let sent = |d: &mut Drift| {
+            if !d.bodies.contains(&body) {
+                d.bodies.push(body.clone());
+            }
+        };
         let number = if let Some(number) = drift.issue {
             number
         } else {
@@ -117,31 +124,38 @@ impl Ops {
                 .filter(|i| i.body.starts_with(DRIFT_MARK) && bot.is_none_or(|b| b == i.login))
                 .min_by_key(|i| i.number);
             let number = if let Some(found) = found {
-                shown = found.body;
+                bodies = vec![found.body];
                 found.number
+            } else if !found_drift(&drift) {
+                // the creation never landed, and nothing is left to report
+                update(&*self.store, repo, |d| d.bodies.clear())?;
+                return Ok(());
             } else {
+                update(&*self.store, repo, sent)?;
                 let what = format!("the drift issue of {repo}");
                 let opened = self.bounded(&what, self.github.open_issue(repo, TITLE, &body));
                 let opened = opened.await.map_err(|e| unavailable(format!("{e:#}")))?;
-                shown.clone_from(&body);
+                bodies = vec![body.clone()];
                 done.push(format!("{repo}: opened its drift issue #{opened}"));
                 opened
             };
             update(&*self.store, repo, |d| {
                 (d.issue, d.pinned) = (Some(number), false);
-                d.shown.clone_from(&shown);
+                d.bodies.clone_from(&bodies);
             })?;
             number
         };
-        if shown != body {
+        if bodies != [body.as_str()] {
+            update(&*self.store, repo, sent)?;
             let what = format!("the drift issue {repo}#{number}");
             let edited = self.bounded(&what, self.github.edit_issue(repo, number, &body));
             if !edited.await.map_err(|e| unavailable(format!("{e:#}")))? {
-                // deleted: a later pass opens another
+                // deleted, or hidden from the App for now: a later pass looks
+                // for it by its mark, then opens another
                 update(&*self.store, repo, |d| (d.issue, d.pinned) = (None, false))?;
                 return Err(unavailable(format!("{what}: it is gone")));
             }
-            update(&*self.store, repo, |d| d.shown.clone_from(&body))?;
+            update(&*self.store, repo, |d| d.bodies = vec![body.clone()])?;
             done.push(format!("{repo}: edited its drift issue #{number}"));
         }
         let (_, drift) = drift_read(&*self.store, repo)?;
@@ -294,9 +308,14 @@ impl Ops {
 }
 
 /// Whether there is something to report: an issue is opened only then.
-fn reported(drift: &Drift) -> bool {
+fn found_drift(drift: &Drift) -> bool {
     let found = |f: &super::drift::Found| f.state != DriftState::Clear;
-    drift.issue.is_some() || !drift.merges.is_empty() || drift.plans.values().any(found)
+    !drift.merges.is_empty() || drift.plans.values().any(found)
+}
+
+/// Whether the issue is there, may be, or is to be opened.
+fn reported(drift: &Drift) -> bool {
+    drift.issue.is_some() || !drift.bodies.is_empty() || found_drift(drift)
 }
 
 /// A status as its hand merge records it set.

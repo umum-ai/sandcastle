@@ -229,6 +229,16 @@ async fn opened_issues(router: &Router, token: &str) {
         assert_eq!(got, code);
         assert_eq!(numbers("").await[0], number);
     }
+    stand(router, "issues/drop-next", "").await;
+    let edit = ("PATCH", &*format!("{path}/15"));
+    for (code, body) in [(StatusCode::BAD_GATEWAY, "a"), (StatusCode::OK, "b")] {
+        let (got, _) = send(router, edit, token, json!({"body": body})).await;
+        assert_eq!(got, code);
+        assert_eq!(
+            read(router, &format!("{REPO}/issues/15")).await["body"],
+            body
+        );
+    }
 }
 
 /// `pinIssue` or `unpinIssue` of `id`: the answer.

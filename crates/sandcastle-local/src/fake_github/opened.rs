@@ -27,7 +27,8 @@ pub(super) struct Opened {
     issues: Vec<Issue>,
     /// The repository and number of each issue pinned, oldest pin first.
     pinned: Vec<(String, u64)>,
-    /// The next issue opened is answered 502 (`/_stand/issues/drop-next`).
+    /// The next issue opened or edited is answered 502
+    /// (`/_stand/issues/drop-next`).
     drop_next: bool,
 }
 
@@ -88,11 +89,13 @@ impl States {
         (issue, lost)
     }
 
-    /// Puts `issue` in place of the one of its number.
-    pub(super) fn edit_issue(&self, issue: Issue) {
+    /// Puts `issue` in place of the one of its number; whether the answer is
+    /// lost.
+    pub(super) fn edit_issue(&self, issue: Issue) -> bool {
         let mut opened = self.2.lock().unwrap();
         (opened.issues).retain(|i| (&i.repo, i.number) != (&issue.repo, issue.number));
         opened.issues.push(issue);
+        std::mem::take(&mut opened.drop_next)
     }
 
     pub(super) fn drop_next_issue(&self) {
