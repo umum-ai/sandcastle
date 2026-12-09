@@ -45,6 +45,9 @@ wait "$build" 2>/dev/null || built=$?
 # redirection of this `wait`, and keeps quiet about TERM
 kill -TERM -- "-$watch" 2>/dev/null || true
 wait "$watch" 2>/dev/null || true
+# bash defers a TERM to a safe point and may have started the `sleep` by then: that one, missed by
+# the TERM, would hold the run's stdout open for the whole budget
+kill -KILL -- "-$watch" 2>/dev/null || true
 trap - INT TERM HUP
 deadline=$(cat "$mark")
 rm -f "$mark"
