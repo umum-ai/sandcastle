@@ -345,7 +345,9 @@ records the command that made it: `comment-<comment id>` by comment,
 `api-<key>` or `cli-<key>` over REST, the key the request's
 `Idempotency-Key` (made by the server without one). That command, retried
 by the same account, answers the same admission again, whatever happened
-since (its run started, ended, the set made void); a comment whose reply
+since (its run started, ended, the set made void), also when it lost the
+admission's write to its own retry (its request and account are read again
+after a write refused); a comment whose reply
 was never written (`serve` stopped after the admission's write, the test
 fault point `after-apply-admission`) gets that answer from the record when
 a pass recovers its reply, not "it may not have run". Another command

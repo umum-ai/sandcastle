@@ -278,23 +278,40 @@ impl Ops {
         };
         // the one write that admits it, the only authority for it
         if !apply_put(&*self.store, &admission, 0)? {
-            let Some((_, admitted)) = apply_read(&*self.store, id)? else {
-                return Err(unknown());
-            };
-            if admitted.launcher.is_some() {
-                return Err(refused(
-                    "plan_set_applied",
-                    format!(
-                        "the plan set {id} of {shown} was applied already by {}: its reply shows its outcome",
-                        admitted.by
-                    ),
-                ));
-            }
-            // admitted by another command and not started: the same apply
-            return Ok(admitted.answer());
+            return lost(&*self.store, id, request, actor, &shown);
         }
         fault!(self.faults, "after-apply-admission");
         self.merge_due.notify_one();
         Ok(admission.answer())
     }
+}
+
+/// The answer of the command `request` of `actor` whose admission of the set
+/// `id` of `shown` found one written: its own (a retry wrote it first),
+/// another not started yet, else `plan_set_applied`.
+fn lost(
+    store: &dyn Store,
+    id: &str,
+    request: &str,
+    actor: &str,
+    shown: &str,
+) -> Result<PlanSetApplied, OpError> {
+    let Some((_, admitted)) = apply_read(store, id)? else {
+        return Err(refused(
+            "unknown_plan_set",
+            format!("no pull request shows a plan set {id}"),
+        ));
+    };
+    // its own, retried while the write was under way, whatever became of it
+    // since; another's while no pass claimed its run
+    if (admitted.request == request && admitted.by == actor) || admitted.launcher.is_none() {
+        return Ok(admitted.answer());
+    }
+    Err(refused(
+        "plan_set_applied",
+        format!(
+            "the plan set {id} of {shown} was applied already by {}: its reply shows its outcome",
+            admitted.by
+        ),
+    ))
 }

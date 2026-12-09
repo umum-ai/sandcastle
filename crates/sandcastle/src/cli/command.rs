@@ -115,6 +115,10 @@ pub enum Command {
         #[command(flatten)]
         instance: Instance,
         id: String,
+        /// The command's request id (sent as Idempotency-Key): the same
+        /// command sent again answers its own admission again.
+        #[arg(long)]
+        request_id: Option<String>,
     },
     /// Release the lock on a staging's `IaC` state that its seq waits on
     /// (approvers only), by its id as the result block's `attention.lock.id`
@@ -225,9 +229,14 @@ impl Command {
             Self::Approve { instance, id } => {
                 rest(cx, &instance, Call::new(Method::POST, &["approvals", &id])).await?
             }
-            Self::Apply { instance, id } => {
+            Self::Apply {
+                instance,
+                id,
+                request_id,
+            } => {
                 let path = ["plan-sets", id.as_str(), "apply"];
-                rest(cx, &instance, Call::new(Method::POST, &path)).await?
+                let call = Call::new(Method::POST, &path).key(request_id);
+                rest(cx, &instance, call).await?
             }
             Self::Unlock {
                 instance,

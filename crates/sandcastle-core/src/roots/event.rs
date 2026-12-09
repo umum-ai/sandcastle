@@ -213,18 +213,39 @@ impl Ops {
     }
 
     /// The PR's revision as GitHub shows it now, and its base branch's
-    /// commit; `None` when it has no such PR.
+    /// commit; `None` when it has no such PR. The PR is read again after its
+    /// branch: a head pushed or a base changed while the branch was read is
+    /// never paired with the revision before it.
     pub(crate) async fn snapshot(&self, basis: &Basis) -> Result<Option<Snapshot>, OpError> {
-        let what = format!("pull request {}#{}", basis.repo, basis.number);
-        let read = self.bounded(&what, self.github.pull_revision(&basis.repo, basis.number));
-        let Some(revision) = read.await.map_err(|e| unavailable(format!("{e:#}")))? else {
+        let Some(mut revision) = self.revision(basis).await? else {
             return Ok(None);
         };
-        let what = format!("the branch {} of {}", revision.base, basis.repo);
-        let base_sha = self.bounded(&what, self.github.branch(&basis.repo, &revision.base));
-        let base_sha = base_sha.await.map_err(|e| unavailable(format!("{e:#}")))?;
-        let base_sha = base_sha.ok_or_else(|| unavailable(format!("{what}: no such branch")))?;
-        Ok(Some((revision, base_sha)))
+        for _ in 0..READS {
+            let what = format!("the branch {} of {}", revision.base, basis.repo);
+            let base_sha = self.bounded(&what, self.github.branch(&basis.repo, &revision.base));
+            let base_sha = base_sha.await.map_err(|e| unavailable(format!("{e:#}")))?;
+            let base_sha =
+                base_sha.ok_or_else(|| unavailable(format!("{what}: no such branch")))?;
+            let Some(again) = self.revision(basis).await? else {
+                return Ok(None);
+            };
+            if (&again.head, &again.base) == (&revision.head, &revision.base) {
+                return Ok(Some((again, base_sha)));
+            }
+            revision = again;
+        }
+        Err(unavailable(format!(
+            "the head or the base of {}#{} moved on each of {READS} reads of its base branch",
+            basis.repo, basis.number
+        )))
+    }
+
+    /// The PR's revision as GitHub shows it now; `None` when it has no such
+    /// PR.
+    async fn revision(&self, basis: &Basis) -> Result<Option<PullRevision>, OpError> {
+        let what = format!("pull request {}#{}", basis.repo, basis.number);
+        let read = self.bounded(&what, self.github.pull_revision(&basis.repo, basis.number));
+        read.await.map_err(|e| unavailable(format!("{e:#}")))
     }
 
     /// Makes the PR's reply owe what `pr` shows ([`owe_reply`]) and writes

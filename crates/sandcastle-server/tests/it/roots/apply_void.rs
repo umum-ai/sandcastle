@@ -3,7 +3,10 @@
 //! such a set is refused, and one admitted before the PR moved is started
 //! by no pass, which reads the PR's live head and base first.
 
-use crate::common::{root_plans::FakePlans, roots_world::RootsWorld};
+use crate::common::{
+    root_plans::FakePlans,
+    roots_world::{PLATFORM, RootsWorld},
+};
 
 use super::*;
 
@@ -137,6 +140,16 @@ async fn admitted_apply_of_moved_pr_applies_nothing() {
         "{body}"
     );
 
+    // a push while the pass reads the base branch, after the token: the
+    // head read again after it, nothing starts
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
+    apply_by_comment(&mut w, APPROVER, n, &set).await;
+    pushed_during_branch_read(&w, NET_DNS.name, "roots/dns/more.tf").await;
+    w.pass().await;
+    assert!(applies(&w).is_empty());
+    assert!(plans.applies().is_empty());
+
     // a moved base: the set shown void with the new id
     let mut w = RootsWorld::new(&[NET_DNS], false).await;
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
@@ -155,4 +168,25 @@ async fn admitted_apply_of_moved_pr_applies_nothing() {
         body.contains(&format!("approval under the id `{new}`")),
         "{body}"
     );
+}
+
+/// Runs a pass held at its read of the base branch after it minted the
+/// run's token, pushes `file` to the PR's `branch` (delivering nothing)
+/// while held, and lets it go: it started nothing.
+pub async fn pushed_during_branch_read(w: &RootsWorld, branch: &str, file: &str) {
+    // the PR's installation is the fake's first
+    w.gate.arm("POST", "/app/installations/1/access_tokens");
+    let pass = {
+        let ops = w.f.ops.clone();
+        tokio::spawn(async move { sandcastle_server::reconcile(&ops).await })
+    };
+    w.gate.reached.notified().await;
+    w.gate
+        .arm("GET", &format!("/repos/{PLATFORM}/branches/main"));
+    w.gate.release.notify_one();
+    w.gate.reached.notified().await;
+    w.push(branch, &[(file, "# more\n")]).await;
+    w.gate.release.notify_one();
+    let done = pass.await.unwrap();
+    assert!(!done.iter().any(|l| l.contains("started")), "{done:#?}");
 }

@@ -127,6 +127,17 @@ async fn dependent_plan_of_moved_pr_not_started() {
     }
     assert_eq!(starts(&w).len(), 1);
 
+    // a push while the pass reads the base branch, after the token
+    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let (n, set) = planned(&mut w, NET_APP.name, &plans).await;
+    apply_by_comment(&mut w, APPROVER, n, &set).await;
+    w.pass().await;
+    assert!(run_apply(&w, &apply_start(&w, &set), &plans).await);
+    let file = "roots/app/more.tf";
+    super::apply_void::pushed_during_branch_read(&w, NET_APP.name, file).await;
+    w.pass().await;
+    assert_eq!(starts(&w).len(), 1);
+
     // a moved base
     let mut w = RootsWorld::new(&[NET_APP], false).await;
     let (n, set) = planned(&mut w, NET_APP.name, &plans).await;

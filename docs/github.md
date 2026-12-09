@@ -424,7 +424,9 @@ between the claim and the recorded answer (the points `after-reply-record`,
 `serve`'s pass never runs it again, and posts a reply saying that the
 command may not have run, that its effect should be checked (`sandcastle
 config`, `get` or `sandcastle status <name>`) and that it can be repeated
-by a new comment.
+by a new comment. An `apply` is the exception: its admission records the
+comment, so the pass answers it from that record
+([roots](roots.md#apply)).
 
 `sandcastle apply <plan-set-id>` applies a plan set of a PR's roots
 ([roots](roots.md#apply)) and is taken only on that PR: on an issue or

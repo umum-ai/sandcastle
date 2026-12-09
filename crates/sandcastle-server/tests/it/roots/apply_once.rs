@@ -2,10 +2,14 @@
 //! whatever stops or competes: a command stopped after its admission's
 //! write answers that admission when retried (REST) or recovered (by
 //! comment), also once a pass started its run, while a new command is
-//! refused; passes competing start one run; the run takes its lease also
+//! refused; a command that loses its admission's write to its own retry
+//! answers that admission too; passes competing start one run; the run
+//! takes its lease also
 //! when the pass recording its start writes first.
 
 use std::sync::Arc;
+
+use axum::{body::Body, extract::Request};
 
 use crate::common::{
     app::ops_on,
@@ -23,6 +27,7 @@ use planning::{APPROVER, NET_DNS, published};
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn apply_admitted_once_runs_once() {
     stopped_over_rest().await;
+    raced_over_rest().await;
     stopped_by_comment().await;
     competing().await;
     lease_after_the_start_recorded().await;
@@ -92,6 +97,46 @@ async fn stopped_over_rest() {
     let (status, again) = rest_apply_keyed(&w, APPROVER, &set, Some("apply-once")).await;
     assert_eq!(status, 200, "{again}");
     assert_eq!(again["id"], json!(set));
+}
+
+async fn raced_over_rest() {
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let plans = FakePlans::new();
+    let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
+    // the first request held right before its admission's write
+    let held = hold_apply_write(&w, &set, "\"request\":\"api-apply-race\"");
+    let request = Request::post(format!("/v1/plan-sets/{set}/apply"))
+        .header("authorization", format!("Bearer {}", w.token(APPROVER)))
+        .header("idempotency-key", "apply-race")
+        .body(Body::empty())
+        .unwrap();
+    let first = tokio::spawn(send(w.f.router.clone(), request));
+    w.h.store.entered.notified().await;
+    // its retry admits the set, and a pass claims and starts its run
+    let (status, again) = rest_apply_keyed(&w, APPROVER, &set, Some("apply-race")).await;
+    assert_eq!(status, 200, "{again}");
+    let started = w.pass().await;
+    assert!(
+        started.iter().any(|l| l.contains("started the apply run")),
+        "{started:#?}"
+    );
+    // the first loses its write and answers the same admission; a new
+    // command is refused
+    held.send(()).unwrap();
+    let (status, body) = first.await.unwrap();
+    assert_eq!(
+        (status, serde_json::from_str::<Value>(&body).unwrap()),
+        (200, again)
+    );
+    let (status, refused) = rest_apply_keyed(&w, APPROVER, &set, Some("apply-new")).await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("plan_set_applied"))
+    );
+    let other = w.f.ops.clone();
+    assert_eq!(compete(&w, &other).await, 0);
+    assert!(run_apply(&w, &apply_start(&w, &set), &plans).await);
+    both_applied(&w, n, &plans).await;
 }
 
 async fn stopped_by_comment() {

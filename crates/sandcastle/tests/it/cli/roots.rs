@@ -224,7 +224,8 @@ async fn roots_apply_with_cli() {
     w.pass().await;
     assert!(w.h.executor.applies.lock().unwrap().is_empty());
 
-    let applied = cli(&w.h, as_user(2), "", &["apply", &set]).await.yaml();
+    let args = ["apply", &set, "--request-id", "cli-apply-1"];
+    let applied = cli(&w.h, as_user(2), "", &args).await.yaml();
     assert_eq!(
         applied,
         json!({
@@ -233,6 +234,7 @@ async fn roots_apply_with_cli() {
         })
     );
     w.pass().await;
+    retried_apply(&w, as_user(2), &set, &applied).await;
     let start = w.h.executor.applies.lock().unwrap()[0].clone();
     let run = w.f.root_run(&w.h, &start, PLATFORM, &plans);
     assert!(run.apply(&start.run).await.unwrap());
@@ -258,4 +260,24 @@ async fn roots_apply_with_cli() {
             "{body}"
         );
     }
+}
+
+/// After a pass claimed the apply run of `set` that `apply --request-id
+/// cli-apply-1` admitted: the same command (a response lost, sent again)
+/// prints its own admission again; another request id is refused
+/// `plan_set_applied`, as REST refuses it; one apply run, started once.
+async fn retried_apply(
+    w: &common::roots_world::RootsWorld,
+    env: BTreeMap<String, String>,
+    set: &str,
+    applied: &Value,
+) {
+    let again = ["apply", set, "--request-id", "cli-apply-1"];
+    assert_eq!(&cli(&w.h, env.clone(), "", &again).await.yaml(), applied);
+    let other = ["apply", set, "--request-id", "cli-apply-2"];
+    let out = cli(&w.h, env, "", &other).await;
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(out.stderr.starts_with("plan_set_applied: "), "{out:?}");
+    w.pass().await;
+    assert_eq!(w.h.executor.applies.lock().unwrap().len(), 1);
 }
