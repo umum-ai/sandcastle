@@ -15,11 +15,12 @@ use crate::common::{
 use super::applying::{apply_by_comment, offered};
 use super::planning::{APPROVER, approve, published, run, starts};
 
-/// A branch changing `network` alone.
+/// A branch changing `network` alone, by a file the other branches leave
+/// (so that one merges onto the other without a conflict).
 pub const NET: Branch = Branch {
     name: "change-network",
     base: "main",
-    files: &[("roots/network/main.tf", "# network, by another change\n")],
+    files: &[("roots/network/peering.tf", "# network, another change\n")],
 };
 
 /// A branch changing `dns`, `network` and `app`, which follows `network`.
