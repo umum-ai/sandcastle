@@ -8,6 +8,7 @@ use hcl::Block;
 use super::bootstrap_gcp::{
     attr, blocks, grants, local, nested, object, resource, resources, value,
 };
+use super::bootstrap_gcp_env_secrets::refuses_own_names;
 
 const SECRET_IAM: &str = "google_secret_manager_secret_iam_member";
 const ACCOUNT_IAM: &str = "google_service_account_iam_member";
@@ -160,25 +161,9 @@ fn bootstrap_gcp_build_secrets_token_secret_variable_settings_and_outputs() {
     let condition = attr(nested(&variable.body, &["validation"]), "condition");
     assert!(condition.contains("[A-Za-z0-9_-]{1,255}"), "{condition}");
 
-    // the instance's own names are refused by a precondition of the deployer's grant
-    let grants = resources(&blocks, SECRET_IAM);
-    let (_, grant) = grants
-        .iter()
-        .find(|(n, _)| *n == "deployer_build_secrets")
-        .unwrap();
-    let precondition = nested(grant, &["lifecycle", "precondition"]);
-    for part in [
-        "contains(",
-        "keys(local.secret_files)",
-        "var.prefix",
-        "each.value",
-    ] {
-        assert!(attr(precondition, "condition").contains(part), "{part}");
-    }
-    assert!(
-        attr(precondition, "error_message")
-            .starts_with("\"build_secrets: ${each.value} is one of the instance's own secrets")
-    );
+    // the instance's own names, the token secret among them, are refused by
+    // a precondition of the deployer's grant
+    refuses_own_names(&blocks, "deployer_build_secrets", "build_secrets");
 
     // the settings list them and name the token secret; each is an output
     let gcp = local(&blocks, "gcp");

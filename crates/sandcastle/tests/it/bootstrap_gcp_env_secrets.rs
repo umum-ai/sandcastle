@@ -119,28 +119,54 @@ fn bootstrap_grants_exactly_the_env_secrets() {
 /// A precondition of the deployer's grant refuses `<prefix>-<key>` of each
 /// key of `local.secret_files`, the settings and the App key among them.
 fn refuses_the_instances_own_names(blocks: &[Block]) {
-    // the instance's own secrets are refused: <prefix>-<key> of each
-    // local.secret_files key, by a precondition of the deployer's grant
-    let deployer_grants = resources(blocks, SECRET_IAM);
-    let (_, grant) = deployer_grants
+    refuses_own_names(blocks, "deployer_env_secrets", "env_secrets");
+}
+
+/// The precondition of the grant `grant` refuses every name of
+/// `local.own_secrets`: `<prefix>-<key>` of each key of `local.secret_files`
+/// (the settings and the App key among them) and the token secret
+/// `<prefix>-build-token`; its message names `list`.
+pub fn refuses_own_names(blocks: &[Block], grant: &str, list: &str) {
+    let grants = resources(blocks, SECRET_IAM);
+    let (_, body) = grants
         .iter()
-        .find(|(n, _)| *n == "deployer_env_secrets")
-        .expect("deployer_env_secrets");
-    let precondition = attr(nested(grant, &["lifecycle", "precondition"]), "condition");
+        .find(|(n, _)| *n == grant)
+        .unwrap_or_else(|| panic!("{grant}"));
+    let precondition = nested(body, &["lifecycle", "precondition"]);
+    assert_eq!(
+        attr(precondition, "condition"),
+        "!contains(local.own_secrets, each.value)"
+    );
+    assert!(attr(precondition, "error_message").starts_with(&format!(
+        "\"{list}: ${{each.value}} is one of the instance's own secrets"
+    )));
+    let own = local(blocks, "own_secrets").to_string();
     for part in [
-        "contains(",
         "keys(local.secret_files)",
-        "var.prefix",
-        "each.value",
+        "\"${var.prefix}-${k}\"",
+        "\"${var.prefix}-build-token\"",
     ] {
-        assert!(precondition.contains(part), "{part}: {precondition}");
+        assert!(own.contains(part), "{part}: {own}");
     }
-    let own: Vec<String> = match local(blocks, "secret_files") {
+    // the token secret's own name, so neither list can name it
+    let token = attr(
+        resources(blocks, "google_secret_manager_secret")
+            .iter()
+            .find(|(n, _)| *n == "build_token")
+            .expect("build_token")
+            .1,
+        "secret_id",
+    );
+    assert_eq!(token, "\"${var.prefix}-build-token\"");
+    let files: Vec<String> = match local(blocks, "secret_files") {
         hcl::Expression::Object(o) => o.keys().map(ToString::to_string).collect(),
         other => panic!("secret_files: {other}"),
     };
     for key in ["settings", "github-app-key"] {
-        assert!(own.iter().any(|k| k.trim_matches('"') == key), "{own:?}");
+        assert!(
+            files.iter().any(|k| k.trim_matches('"') == key),
+            "{files:?}"
+        );
     }
 }
 

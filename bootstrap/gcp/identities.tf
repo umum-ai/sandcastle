@@ -148,8 +148,8 @@ resource "google_secret_manager_secret_iam_member" "deployer_env_secrets" {
   member    = google_service_account.deployer.member
   lifecycle {
     precondition {
-      condition     = !contains([for k in keys(local.secret_files) : "${var.prefix}-${k}"], each.value)
-      error_message = "env_secrets: ${each.value} is one of the instance's own secrets (<prefix>-<file>), which no staging may name."
+      condition     = !contains(local.own_secrets, each.value)
+      error_message = "env_secrets: ${each.value} is one of the instance's own secrets (<prefix>-<file> or <prefix>-build-token), which no staging may name."
     }
   }
 }
@@ -165,8 +165,8 @@ resource "google_secret_manager_secret_iam_member" "deployer_build_secrets" {
   member    = google_service_account.deployer.member
   lifecycle {
     precondition {
-      condition     = !contains([for k in keys(local.secret_files) : "${var.prefix}-${k}"], each.value)
-      error_message = "build_secrets: ${each.value} is one of the instance's own secrets (<prefix>-<file>), which no staging may name."
+      condition     = !contains(local.own_secrets, each.value)
+      error_message = "build_secrets: ${each.value} is one of the instance's own secrets (<prefix>-<file> or <prefix>-build-token), which no staging may name."
     }
   }
 }

@@ -49,6 +49,12 @@ locals {
     "github-webhook-secret"    = base64encode(var.github_webhook_secret)
     settings                   = base64encode(yamlencode(local.settings))
   }
+  # the names of the instance's own secrets, the token secret among them,
+  # which neither env_secrets nor build_secrets may name
+  own_secrets = concat(
+    [for k in keys(local.secret_files) : "${var.prefix}-${k}"],
+    ["${var.prefix}-build-token"],
+  )
   # the file of each secret's one item in its mount
   secret_files = {
     "signing-key"              = "signing-key"
