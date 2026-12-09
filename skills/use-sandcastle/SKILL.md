@@ -93,7 +93,9 @@ each step with duration and links, for any seq from 1 to the latest.
   builder's output: fix the Dockerfile or code of that service, push, create
   again (an `#N` ref picks up the PR's new head).
 - `iac`: the IaC binary named by the config could not be resolved. Not yours to
-  fix: report it to a human.
+  fix: report it to a human. A message `the listed state <source> cannot be read: <why>` is a
+  shared state of the config's `read_state` that is missing, refused or out of
+  the instance's reach: not yours to fix; report it to a human.
 - `apply`: the IaC apply failed. Read the excerpt; a stack or module change is
   approved by a human before it runs (below), so a fix to it waits for approval.
   The next command applies its own bundle; a failed apply does not wedge the name.

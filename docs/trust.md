@@ -325,7 +325,19 @@ source, `build_secrets.<id>: <why, naming the source>` (on Google Cloud a
 secret of `cloud.gcp.build_secrets`, `builder-access-token` always reached),
 which `Secrets::reach` and `Secrets::reach_build` judge
 without a value, so no pass reads a secret ([gcp secrets](gcp-secrets.md),
-the local env file). The bytes' problems are judged once; the reach is judged
+the local env file). So are the config's `read_state` sources (each
+`gs://<bucket>/<prefix>` or an absolute path, unique; that form alone is
+`validate`'s), `read_state: <why, naming the source>`, which
+`SharedStates::reach` judges without reading a state: a source the
+settings' `cloud.<adapter>.read_state` does not list; one that aliases the
+stagings' own state (on the local adapter a path that resolves, through
+`..` or a symbolic link, into the state directory; on `gcp` any path in the
+state bucket); one a staging's run could write (on the local adapter a path
+inside `cloud.local.data`, or a file, its directory or an existing
+`.<file>.lock.info` whose mode bits let the instance's account write; on
+`gcp` one in the store or source bucket, by the settings alone); one that
+does not exist, whether a stack reads it or not; and one that cannot be
+judged. The bytes' problems are judged once; the reach is judged
 again by every pass, also when the pending config's id is unchanged, since a
 secret removed or restored changes its problems while its bytes and id stay
 (a pass whose judgement changed them prints `the pending config <id> has now

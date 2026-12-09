@@ -109,6 +109,20 @@ never approve anything yourself, and never ask for more than is listed.
    config show a problem `env_secrets.<VAR>: <why>`, and it is not approved
    while it stands: ask the human for the secret and its listing.
 
+   A stack that reads the outputs of a long-lived state (a foundation's
+   network, say) lists it in `read_state: [<source>]`, a
+   `gs://<bucket>/<prefix>` on Google Cloud or an absolute path on the local
+   adapter, which the instance's settings must list too. The stack never names
+   the source: it declares `variable "read_state" { type = list(string),
+   default = [] }`, and each run gives it there the paths of local copies,
+   outputs only, in the config's order; it reads one with `data
+   "terraform_remote_state" "<x>" { backend = "local", config = { path =
+   var.read_state[<i>] } }` and `data.terraform_remote_state.<x>.outputs.<o>`.
+   Nothing a staging runs can change a listed state or its lock. A source the
+   instance does not list, one inside the stagings' own state or writable by
+   a run, or one that does not exist makes the pending config show a problem
+   `read_state: <why>`.
+
    A secret a service's build needs (a package registry's token) goes in
    `build_secrets: {<id>: <source>}` and the service's `build: {secrets:
    [<id>]}`; its Dockerfile mounts it (`RUN --mount=type=secret,id=<id>`),
@@ -146,6 +160,10 @@ never approve anything yourself, and never ask for more than is listed.
   `cloud.local.env_file`); on `gcp` a Secret Manager secret in the instance's
   project, listed in the variable `env_secrets` (or, for a build,
   `build_secrets`) of `bootstrap/gcp`, which grants it and creates none. Nobody gives you a value and you ask for none.
+- Listing the shared states a config may read: on the local adapter the
+  settings' `cloud.local.read_state`, the state files made read-only by mode
+  for the instance's account; on `gcp` the variable `read_state` of
+  `bootstrap/gcp`, which grants read on those objects alone.
 - Applying the bootstrap module of the adapter (`bootstrap/gcp`): it deploys the
   Sandcastle instance into their cloud. Sandcastle never manages its own
   infrastructure.
@@ -169,7 +187,8 @@ back. Each step's answer is the input of the next.
    confirmation that billing is on. You need them for the config's `cloud`.
 2. **Apply the bootstrap**: ask them to apply `bootstrap/gcp` (or the adapter's)
    with the project (and the ids of the secrets the stacks need, as its
-   variable `env_secrets`, and those the builds need, as `build_secrets`), then give you the instance URL (`public_url`).
+   variable `env_secrets`, those the builds need, as `build_secrets`, and the
+   shared states the stacks read, as `read_state`), then give you the instance URL (`public_url`).
 3. **Create and install the GitHub App**: ask them to create it through the
    manifest flow and install it on every repository in `repos`.
 4. **Choose approvers**: ask them to choose the GitHub accounts that approve

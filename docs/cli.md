@@ -29,7 +29,7 @@ Cloud Run, answers one with none `411` before the instance sees it.
 | `list` | `GET /v1/stagings` | the live stagings, each with its composition and `basis` (or null) |
 | `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted |
 | `unlock <name> <lock>` | `POST /v1/stagings/{name}/unlock/{lock}` | `{name, seq, lock: {id, holder}}`: the seq that goes on and the lock released (approvers only) |
-| `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none; `problems`: `validate`'s and, when none, the reach problems `env_secrets.<VAR>: <why>` and `build_secrets.<id>: <why>`, judged again by every pass) |
+| `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none; `problems`: `validate`'s and, when none, the reach problems `env_secrets.<VAR>: <why>`, `build_secrets.<id>: <why>` and `read_state: <why, naming the source>`, judged again by every pass) |
 | `approve-config <id>` | `POST /v1/config/{id}` | the config made current, `{id, commit}` (approvers only) |
 
 - `--request-id` is sent as `Idempotency-Key`: the same command sent again
@@ -67,6 +67,9 @@ Cloud Run, answers one with none `411` before the instance sees it.
 - `status`, `wait` and `list` print `attention` as REST answers it, of
   either cause: `lock`, or `outside_state` with its `resources` (`name`,
   `id`, `import`, on gcp also `delete`) and `message`; `wait` ends at once on `needs_attention`.
+  The `import` given reads the bundle's shared states (`read_state`) with
+  the operator's credentials before it runs the IaC, and stops naming a
+  source it cannot read ([bundles](bundles.md#the-shared-states)).
 - `unlock <name> <lock>` takes the lock id as the result block's
   `attention.lock.id` shows it, and works for approvers, `allow`
   or not. A refusal prints its code and message on standard error and exits
@@ -183,9 +186,10 @@ file not at all), else OpenTofu's:
   `_` then letters, digits, `_` and `-`, or a provider credential of the closed
   list) and secret name, a variable also in `env`; each `build_secrets` id
   and source, and each service's `build.secrets` id one `build_secrets`
-  maps);
-  whether the instance reaches a secret is no check of `validate`, which is
-  offline;
+  maps; each `read_state` source's form, `gs://<bucket>/<prefix>` or an
+  absolute path, and no source listed twice);
+  whether the instance reaches a secret or a shared state is no check of
+  `validate`, which is offline;
 - the trust rules, with the code a create runs at `trust`, on the stack's
   entry directory with its closure and on each service's module directory
   with its closure; a remote module's source is checked (its form, host,

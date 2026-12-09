@@ -107,6 +107,36 @@ instance's), pulls the bundle's assets from the local registry into
 `./sandcastle-import/stack` and imports into the staging's state file
 `<data>/state/<name>.tfstate`.
 
+### The shared states
+
+A fresh apply's bundle records the config's `read_state` (PRD §12), the
+sources' names in the config's order, never a value, and omits it from its
+JSON when it is empty. A create or an update reads the sources of the config
+current when its execution starts; every later run of the bundle (a replay,
+a destroy at each bundle it visits, an expiry, `sandcastle import`) reads
+that bundle's sources again, within the instance's reach at that time, so an
+output changed since is the one it runs with. Each source is read through
+the adapter's `SharedStates` (`providers/read_state.rs`) and written into
+the run's directory as `read_state/<i>.tfstate`: a version-4 state file of
+the local backend holding the source's outputs alone (each with its type,
+value and `sensitive` as the source has it), no resource. The IaC process
+gets the paths in the variable `read_state` (`TF_VAR_read_state`, a JSON
+list in the config's order, set only when the bundle lists a source); no
+backend, argument or variable names a source, and the backend and lock it
+composes are the staging's own. A source that cannot be read fails the
+step `iac` naming it, before any IaC command (a destroy reads in a step
+`iac` of its own for each bundle that lists one); no output's value is in a
+Store record, an event, a reply or an error. On the local adapter each read
+first judges the resolved source, its directory and an existing lock again
+(alias, overlap, [trust](trust.md#config-approval)) and refuses, naming it,
+before any change; on `gcp` a run of the instance's identity first asks
+Cloud Storage for its own write permissions on the source's bucket and
+fails on any or on no answer ([gcp secrets](gcp-secrets.md#shared-states-in-bootstrapgcp)).
+`sandcastle import` reads the bundle's sources with the operator's
+credentials into `./sandcastle-import/read_state/` before it runs the IaC,
+and stops naming the source when one cannot be read; on `gcp` it makes no
+check of permissions.
+
 ## The state lock
 
 An execution holds the staging's state lock around the apply of a bundle and

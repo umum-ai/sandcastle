@@ -17,7 +17,7 @@ One repository, one Cargo workspace, one binary `sandcastle` (`serve`,
 | `crates/sandcastle-server` | the ways in: `/v1/health`, [REST](rest.md) under `/v1`, the MCP server at `/mcp`, the token endpoint, the browser flow and the discovery documents of [authentication](auth.md), the links to full output, GitHub's webhook and the commands by comment ([github](github.md)) |
 | `crates/sandcastle-github` | the GitHub client: repository contents (default branch, ref to SHA, the tree at a SHA), the account a GitHub token names, the GitHub App's user authorization, a branch by name (`branches/{name}`), a pull request's head (its SHA, branch and fork), the GitHub App authenticating as itself (its JWT, each repository's installation, the installation tokens renewed before they expire and minted anew on a 401: `installations`), the bot's issue comments and collaborator permissions (`Bot`, with the installation's token), the App's webhook delivery log and its redeliveries, and the fetcher of clients' metadata documents |
 | `crates/sandcastle-iac` | running the stack with the bundle's binary, `tofu` or `terraform` (PRD §9.2), on the local backend or, on Google Cloud, the `gcs` backend with native locking off (`gcs.rs`, [gcp](gcp.md#builds-state-and-remnants)), and the plugin cache of each run ([bundles](bundles.md#the-provider-plugin-cache)) |
-| `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the instance's env file (`env_file`, the local `Secrets`), the fake GitHub (and its stand mode on Cloud Run) |
+| `crates/sandcastle-local` | the local adapter: a filesystem Store, child processes as executions, `buildx` on the local Docker, HTTP probes, the stand's OCI registry and its gate, the secret area, the instance's env file (`env_file`, the local `Secrets`), the shared states a config reads (`read_state.rs`, the local `SharedStates`), the fake GitHub (and its stand mode on Cloud Run) |
 | `crates/sandcastle-gcp` | the [Google Cloud adapter](gcp.md), on the APIs' REST endpoints: the credentials, the Store on Cloud Storage, the processes' identities and records (`process`), the executions on Cloud Run jobs (`executor`), the builds on Cloud Build (`build`, its asset publishing step `publish.sh`), the images on Artifact Registry (`images`), the asset bundles there (`assets`), the state locks on the state bucket (`state`), the migrations on the stack's Cloud Run jobs, their output from Cloud Logging (`jobs`), the labelled Cloud Run services and jobs (`remnants`), the adopter's secrets on Secret Manager (`secrets`, [gcp secrets](gcp-secrets.md)), and the in-process doubles of the APIs (`double`, feature `double`, tests only) |
 | `bootstrap/gcp` | the OpenTofu module that makes an instance in a Google Cloud project: its identities, buckets, repositories, secrets, settings, `serve` and the converge job, and the image ([gcp](gcp.md#the-bootstrap-module)) |
 | `xtask` | the runner of the gate (`xtask ci`) and of the test tasks (`xtask test`), and their time budgets |
@@ -212,7 +212,9 @@ record, `config/current`, holds it:
   when it has none) and every id once pending, so every process, a
   restarted one too, tells a stale id from an unknown one. Its problems are
   those of its bytes, judged once, and, when those are none, its reach
-  problems (a secret of `env_secrets` the instance cannot reach), judged
+  problems (a secret of `env_secrets` or `build_secrets` the instance
+  cannot reach, a `read_state` source unlisted, aliasing the stagings'
+  state, writable by a run or missing: `SharedStates::reach`), judged
   again by every pass, also while its id stays, and at `approve-config`.
 
 A pass reads the file at the head of the control repository's default
@@ -228,7 +230,7 @@ promotes it in one write, conditional on the generation it read.
 A seq's journal records the config current at its admission, against
 which its pins were resolved: every execution of the seq takes its sources
 (the stack, `repos`, the services) from it. Its runtime settings (`env`,
-`env_secrets`, `iac`) are those of the config current when the execution starts, read
+`env_secrets`, `read_state`, `iac`) are those of the config current when the execution starts, read
 once before any step and kept across its handoffs to newer seqs; it
 finishes on them, and a later execution reads the config current then. An apply replayed and a destroy
 run from their recorded bundles.
