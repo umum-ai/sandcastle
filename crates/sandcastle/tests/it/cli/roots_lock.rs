@@ -116,3 +116,47 @@ async fn an_apply_of_a_held_root_is_refused() {
     w.pass().await;
     assert_eq!(w.h.executor.applies.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn an_approver_releases_a_root() {
+    let mut w = RootsWorld::new(&[NET], false).await;
+    let plans = FakePlans::new();
+    let (n, set) = planned(&mut w, NET.name, &plans).await;
+    let answer = w
+        .comment(APPROVER, PLATFORM, n, &format!("sandcastle apply {set}"))
+        .await;
+    assert!(answer.contains(&set), "{answer}");
+    w.pass().await;
+    // applied, then closed unmerged: it holds network with no apply under way
+    let start = w.h.executor.applies.lock().unwrap().last().unwrap().clone();
+    let run = w.f.root_run(&w.h, &start, PLATFORM, &plans);
+    assert!(run.apply(&start.run).await.unwrap());
+    let close = format!("/_stand/repos/{PLATFORM}/issues/{n}/close");
+    let (code, closed) = w.post(0, &close, &json!({})).await;
+    assert_eq!(code, 200, "{closed}");
+    w.pass().await;
+    let dir = tempfile::tempdir().unwrap();
+    let args = [
+        "unlock-root",
+        PLATFORM,
+        "network",
+        "--request-id",
+        "unlock-1",
+    ];
+    // anyone but an approver is refused, nothing released
+    let out = cli(&w.h, as_user(&w, &dir, 0), "", &args).await;
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(out.stderr.starts_with("not_approver: "), "{out:?}");
+    let first = cli(&w.h, as_user(&w, &dir, APPROVER), "", &args).await;
+    assert_eq!(first.code, 0, "{first:?}");
+    let printed = first.yaml();
+    assert_eq!(printed["pr"], json!(format!("{PLATFORM}#{n}")), "{printed}");
+    assert_eq!(printed["root"], json!("network"), "{printed}");
+    // the same command again answers the same
+    let again = cli(&w.h, as_user(&w, &dir, APPROVER), "", &args).await;
+    assert_eq!(again.yaml(), printed);
+    // a fresh one: no PR holds it now
+    let fresh = ["unlock-root", PLATFORM, "network"];
+    let out = cli(&w.h, as_user(&w, &dir, APPROVER), "", &fresh).await;
+    assert!(out.stderr.starts_with("root_not_held: "), "{out:?}");
+}

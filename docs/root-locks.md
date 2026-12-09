@@ -3,18 +3,19 @@
 A long-lived root ([roots](roots.md)) is held by one pull request at a time,
 from the admission of an apply of a plan set holding it ([root
 applies](root-applies.md#apply)) to that PR's recorded merge ([root
-runs](root-runs.md#the-base-advanced-and-the-pr-merged)). This document holds
-the holds, what a PR selecting a held root sees and gets, and the approval a
-hold's end carries over a moved base. An approver's release of a hold
-(`unlock` of a root) is a later step of milestone 56 ([roadmap](roadmap.md)).
+runs](root-runs.md#the-base-advanced-and-the-pr-merged)) or an approver's
+`unlock` of it. This document holds the holds, what a PR selecting a held
+root sees and gets, the approval a hold's end carries over a moved base,
+and the unlock.
 
 ## The holds
 
 The holds of a repository's roots are one record of the Store,
 `root-locks/<owner>.<repo>` (`roots/lock.rs`): for each root it has held,
-the number of admissions that ever took it (`taken`) and its hold, if any:
-the PR (`owner/repo#N`), the plan set whose admission took it, and that
-admission itself (its command, approver and time). A PR's roots are all of
+the number of admissions that ever took it and of unlocks that released it
+(`taken`), its hold, if any: the PR (`owner/repo#N`), the plan set whose
+admission took it, and that admission itself (its command, approver and
+time); and the last [unlock](#unlock) that released it. A PR's roots are all of
 its own repository, so the roots of one set are one record.
 
 An apply's admission (`roots/admission.rs`) takes every root of its set in
@@ -37,14 +38,16 @@ Refused, holding nothing:
   was planned (`taken` is not the count its root run recorded): its plan is
   stale and never applied, and a pass plans that root again.
 
-A hold is released only when its PR's merge is recorded: Sandcastle's
+A hold is released only by an approver's [unlock](#unlock), or when its
+PR's merge is recorded: Sandcastle's
 advance of the base, or a base found at the PR's head once every root is
 applied (the hand merge [root
 runs](root-runs.md#the-base-advanced-and-the-pr-merged) records). Each pass
 releases the holds of a PR whose current approval reads merged, so a pass
 stopped between the merge's record and the release leaves it to the next.
 Nothing else releases a hold: a PR closed without merging, a PR whose apply
-was interrupted and a PR left `applied_unmerged` keep theirs, and their
+was interrupted and a PR left `applied_unmerged` keep theirs until an
+approver unlocks them, and their
 replies say so ("Held by this pull request …").
 
 A PR's base is never advanced while a live revision reads the PR closed
@@ -96,3 +99,57 @@ while the holder's hold was still being released), checked against the
 same head and roots.
 This departs from the binding of an approval to the base's commit ([PRD
 §14](PRD.md#14-long-lived-infrastructure-roots-replaces-digger)).
+
+## Unlock
+
+An approver releases a root's hold by naming its repository and name:
+`sandcastle unlock-root <owner/repo> <root>` by comment on a pull request
+of that repository ([github](github.md#approvals-and-unlock-by-comment)),
+`POST /v1/root-locks/{owner}/{repo}/{root}/unlock` ([rest](rest.md)) or
+`sandcastle unlock-root <owner/repo> <root>` ([cli](cli.md)); never over MCP
+(`roots/unlock.rs`). The release is one write of the repository's holds,
+conditional on the generation read: the hold removed, `taken` counted up
+(so no set planned before it ever gets the id of a set planned after), the
+release recorded on the root (`released`) and its answer under the command
+(`unlocks`, by `<surface>-<request id>`, a comment's `comment-<id>`). The
+same command again (a comment taken again, a REST or CLI request retried
+with its key) answers that first answer and changes nothing, even after
+another PR took the root since.
+
+Refused, changing nothing: `not_approver` from anyone but an approver (as
+an approval is); `root_not_held` for a root no PR holds; `root_applying`
+while the apply whose admission took it has a root with no outcome yet
+(admitted and not started, or running, a root of a multi-root apply still
+pending among them), so no admitted apply of a former holder ever runs on a
+root released; `wrong_basis` for a comment on a PR of another repository.
+
+The answer, `{repo, root, pr, set, by, at, replanned, approval}`, says what
+was released: the PR that held it and its set, the approver and when,
+whether the root is planned again for that PR, and that PR's approval id
+then. The holding PR's reply shows each root an unlock released from it, by
+whom and when.
+
+When the holding PR is open and its apply of the root was interrupted, or
+it reads `applied_unmerged`, the unlock plans that root again for that PR
+(`replanned`), with no other command, the unlock being the approver's
+authority:
+
+- an interrupted root of the PR's current approval is planned again on its
+  current merge commit: a pass plans it in a new set, with every root of
+  the PR's last set if that set was not applied yet (a root unlocked before,
+  a wave waiting for its apply), which the new set voids; a root already
+  applied is not planned again. The set's id differs from the interrupted
+  set's, whose roots, approval and merge commit it may share, since the
+  unlock counted `taken` up;
+- when the base moved since the PR's last approval (`applied_unmerged`, or
+  an interrupted apply followed by a moved base), the approval of the
+  earlier selection is carried to the current id by the unlock if the head
+  is still the approved one and the selection holds no root it did not
+  (`unlocked` on the approval, by the unlocking approver); after a push the
+  PR needs an approval as any. The merge commit is then made and the roots
+  planned as after any approval.
+
+A root left `apply interrupted` without its unlock keeps the PR from
+merging, and the reply says so. A PR waiting for the released root is
+planned once the hold ends ([above](#a-pr-waiting-for-a-hold)): a set of
+its not applied yet is planned again with it.

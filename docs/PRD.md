@@ -931,7 +931,8 @@ content is not fetched), and the stack contract (§9.1).
   Dependent roots are planned after their upstream apply and approved separately.
 - A manual merge of an unapplied change turns the commit red and is recorded in a
   pinned drift issue; a nightly plan reports drift. Root locks are never released
-  automatically.
+  automatically: only the holding PR's recorded merge or an approver's
+  `unlock` of the root releases one.
 
 ## 15. Documentation and skills
 

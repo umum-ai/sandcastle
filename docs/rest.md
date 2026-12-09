@@ -12,7 +12,8 @@ without a valid token any path, method or body under `/v1`, known or not, gets
 `/mcp` and the error `unauthorized`. A valid token is a live one of this
 instance for an account in the current config's `allow`, read at each call;
 on `GET /v1/config`, `POST /v1/config/{id}`, `POST /v1/approvals/{id}`,
-`POST /v1/plan-sets/{id}/apply` and
+`POST /v1/plan-sets/{id}/apply`,
+`POST /v1/root-locks/{owner}/{repo}/{root}/unlock` and
 `POST /v1/stagings/{name}/unlock/{lock}` an approver's passes too, in `allow`
 or not, and while nothing is approved.
 Being an approver grants no staging operation: those routes still need
@@ -39,6 +40,7 @@ MCP's (`sandcastle-server`'s `links.rs`).
 | `POST /v1/stagings/{name}/unlock/{lock}` (no body; approvers only) | none: never over MCP | `{name, seq, lock: {id, holder}}`: the staging and the seq that goes on, converging again, and the lock it waited on (`attention.lock`) |
 | `POST /v1/plan-sets/{id}/apply` (no body; approvers only) | none: never over MCP | `{id, basis, roots, by}`: the plan set, its PR (`owner/repo#N`), the roots it applies in `depends_on` order and the approver; the admission is written and a pass starts the apply run ([root applies](root-applies.md#apply)) |
 | `GET /v1/roots/{owner}/{repo}/{number}` (approvers and accounts of `allow`) | none: never over MCP | `{basis, head, base, base_sha, approval, approved, approved_by, roots: [{root, state, set, merge_commit, holder, holder_url, waits_for, waits_for_url}], sets: [{id, state, roots}], merge_commit, merged, github: {merged, base_tip} \| null}`: a PR's roots, each selected root's state in `depends_on` order, its plan sets, Sandcastle's merge record and GitHub's view of the PR as read ([roots](roots.md#the-roots-status)) |
+| `POST /v1/root-locks/{owner}/{repo}/{root}/unlock` (no body; approvers only; `Idempotency-Key` its request id) | none: never over MCP | `{repo, root, pr, set, by, at, replanned, approval}`: the root released, the PR that held it and the set whose admission took it, the approver and when, whether the root is planned again for that PR, and that PR's approval id then ([root locks](root-locks.md#unlock)); the same request again answers the same |
 
 Who may approve, and what an approval does: [trust](trust.md#approvals); a
 config's approval: [trust](trust.md#config-approval). What `unlock` checks and
@@ -130,6 +132,8 @@ Over MCP the same `OpError` codes stay the text `<code>: <message>`.
 | `void_plan_set` | 409 | `apply` of a plan set of an approval a push, or a base moved under it, made void, or one a newer plan set of the same PR voided ([root runs](root-runs.md#dependent-sets)), or one another admission took a root of since it was planned ([root locks](root-locks.md#the-holds)); nothing changes, and the command that applied it, retried, still answers its admission |
 | `nothing_to_apply` | 409 | `apply` of a plan set with a failed plan; nothing changes |
 | `root_held` | 409 | `apply` of a plan set holding a root another pull request holds ([root locks](root-locks.md#the-holds)); the message names that PR; nothing is admitted or held |
+| `root_not_held` | 409 | `unlock` of a root no pull request holds ([root locks](root-locks.md#unlock)); nothing changes |
+| `root_applying` | 409 | `unlock` of a root whose holding apply has a root with no outcome yet (admitted, queued or running) ([root locks](root-locks.md#unlock)); nothing changes |
 | `plan_set_applied` | 409 | `apply` of a plan set whose apply run was claimed (applying, applied, failed or interrupted); nothing changes |
 | `wrong_lock` | 409 | `unlock` with a lock id other than the one the waiting seq names; nothing changes |
 | `stale_lock` | 409 | `unlock` while the record now on the state is gone, or has another id or generation (a replacement with the same id included; the backend is read at each call); nothing changes |

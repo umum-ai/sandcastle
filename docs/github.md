@@ -4,8 +4,8 @@ Commands by comment (PRD §6.5, §11.2 for comments, §7.5 for publishing
 replies): a person with write access to a repository runs `sandcastle create
 [name] [svc=ref …]`, `sandcastle destroy [name]`, `sandcastle status [name]`
 or `sandcastle list`, and an approver `sandcastle approve <id>`, `sandcastle
-approve-config <id>`, `sandcastle apply <plan-set-id>` or `sandcastle unlock
-<name> <lock-id>`, from a comment
+approve-config <id>`, `sandcastle apply <plan-set-id>`, `sandcastle unlock
+<name> <lock-id>` or `sandcastle unlock-root <owner/repo> <root>`, from a comment
 on one of its issues or pull requests,
 and Sandcastle answers with one reply comment in that issue or pull
 request; the reply of a `create` or `destroy` is edited in place until it
@@ -147,7 +147,7 @@ the body's first line counts; its words after `sandcastle`:
   pull request basis's head branch, else the default branch.
 - `destroy [name]`: the core's destroy, the name as for `create`.
 - `approve <id>`, `approve-config <id>`, `apply <plan-set-id>`,
-  `unlock <name> <lock-id>`: the core's operations of those names, with REST's rules and answers
+  `unlock <name> <lock-id>`, `unlock-root <owner/repo> <root>`: the core's operations of those names, with REST's rules and answers
   ([below](#approvals-and-unlock-by-comment)); another number of words is
   answered with what is wrong (`sandcastle approve` takes one id, not 2),
   nothing run.
@@ -437,6 +437,19 @@ holding a root another PR holds `root_held` naming that PR ([root
 locks](root-locks.md#the-holds)), each in the
 command's reply, changing nothing. The reply shows the answer `{id, basis,
 roots, by}`; the PR's roots reply shows the apply as a pass publishes it.
+
+`sandcastle unlock-root <owner/repo> <root>` releases the hold of a
+long-lived root ([root locks](root-locks.md#unlock)), kept apart from a
+staging's `unlock <name> <lock-id>`. It is taken only on a pull request
+(on an issue it is answered so, nothing run), a fork's answered `fork_pr` as
+any command; on a PR of another repository than the root's it is refused
+`wrong_basis`, of a root no PR holds `root_not_held`, while the holding
+apply has a root with no outcome `root_applying`, from anyone but an
+approver `not_approver`, each changing nothing. The reply shows the answer
+`{repo, root, pr, set, by, at, replanned, approval}`; the holding PR's roots
+reply shows the release. Like an `apply`, its release records the comment:
+a reply whose command ran and whose answer was lost is answered from that
+record, and the comment taken again answers the same.
 
 On the stand: [demo/comments.md](../demo/comments.md#approvals-by-comment-on-the-stand).
 

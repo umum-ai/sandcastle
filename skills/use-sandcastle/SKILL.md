@@ -136,7 +136,10 @@ every staging using that content.
 Long-lived roots are not operated over MCP: no MCP tool approves, plans or
 applies them. A human approver approves a PR's roots by comment on the PR
 (`sandcastle approve <id>`), over REST or with the CLI, and applies a plan
-set the reply shows the same way (`sandcastle apply <plan-set-id>`). Read the
+set the reply shows the same way (`sandcastle apply <plan-set-id>`); a root
+another PR holds waits for it (the reply and the status name the holder),
+and only an approver releases a hold early (`sandcastle unlock-root
+<owner/repo> <root>`). Read the
 PR's roots reply for the ids and the state, or read them without it: `GET
 /v1/roots/{owner}/{repo}/{number}`, `sandcastle roots <owner/repo#N>` (each
 root's state, the plan set to apply, whether Sandcastle merged the PR); then

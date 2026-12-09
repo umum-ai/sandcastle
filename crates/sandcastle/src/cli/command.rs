@@ -139,6 +139,21 @@ pub enum Command {
         name: String,
         lock: String,
     },
+    /// Release the hold of a long-lived root (approvers only), naming its
+    /// repository and name: the pull request that held it, and whether the
+    /// root is planned again for that PR.
+    UnlockRoot {
+        #[command(flatten)]
+        instance: Instance,
+        /// The root's repository, owner/repo.
+        repo: String,
+        /// The root's name in the config.
+        root: String,
+        /// The command's request id (sent as Idempotency-Key): the same
+        /// command sent again answers its first answer.
+        #[arg(long)]
+        request_id: Option<String>,
+    },
     /// The instance's configs: the current one (its id and the control
     /// repository's commit it came from; null while nothing is approved)
     /// and the pending one (its id, commit, the link to its content and its
@@ -238,8 +253,7 @@ impl Command {
                 id,
                 request_id,
             } => {
-                let path = ["plan-sets", id.as_str(), "apply"];
-                let call = Call::new(Method::POST, &path).key(request_id);
+                let call = Call::new(Method::POST, &["plan-sets", &id, "apply"]).key(request_id);
                 rest(cx, &instance, call).await?
             }
             Self::Roots { instance, pr } => roots(cx, &instance, &pr).await?,
@@ -251,6 +265,12 @@ impl Command {
                 let path = ["stagings", name.as_str(), "unlock", lock.as_str()];
                 rest(cx, &instance, Call::new(Method::POST, &path)).await?
             }
+            Self::UnlockRoot {
+                instance,
+                repo,
+                root,
+                request_id,
+            } => unlock_root(cx, &instance, &repo, &root, request_id).await?,
             Self::Config { instance } => {
                 rest(cx, &instance, Call::new(Method::GET, &["config"])).await?
             }
@@ -293,6 +313,21 @@ async fn roots(cx: &Context, instance: &Instance, pr: &str) -> Res<serde_yaml::V
     let number = basis.number.to_string();
     let path = ["roots", owner, repo, number.as_str()];
     rest(cx, instance, Call::new(Method::GET, &path)).await
+}
+
+/// `unlock-root`: the release of the hold of `root` of `repo`, `owner/repo`.
+async fn unlock_root(
+    cx: &Context,
+    instance: &Instance,
+    repo: &str,
+    root: &str,
+    request_id: Option<String>,
+) -> Res<serde_yaml::Value> {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return Err(said(format!("{repo:?} is no repository owner/repo")));
+    };
+    let path = ["root-locks", owner, name, root, "unlock"];
+    rest(cx, instance, Call::new(Method::POST, &path).key(request_id)).await
 }
 
 /// `login`: the browser flow, or the exchange of a GitHub token.

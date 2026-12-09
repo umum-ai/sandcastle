@@ -56,6 +56,7 @@ mod reply;
 mod run;
 mod start;
 mod status;
+mod unlock;
 mod waiting;
 
 pub use apply::{
@@ -63,7 +64,7 @@ pub use apply::{
     apply_read,
 };
 pub use approve::RootsApproved;
-pub use lock::{Hold, ROOT_LOCKS, RootLock, RootLocks, locks_read, waits};
+pub use lock::{Hold, ROOT_LOCKS, RootLock, RootLocks, RootUnlocked, locks_read, reopened, waits};
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
 pub use run::{LOCKS, PLAN_SETS, PLANS, PlanSet, ROOT_RUNS, RootPlan, RunRecord, run_read, set_id};
@@ -130,10 +131,10 @@ pub struct RootPr {
     /// `applied_unmerged` until an apply of the current approval, and is
     /// selected again with every later selection.
     pub unmerged: Vec<Unmerged>,
-    /// An approval of an earlier selection whose roots waited for another
-    /// PR's hold when the base moved: it is carried to the current id once
-    /// that hold ends, if the head is still its head and the selection
-    /// holds no root it did not ([`Carry`]).
+    /// The approval of an earlier selection when the base moved: carried
+    /// to the current id once the hold its roots waited for ends, or by an
+    /// approver's unlock of a root this PR held, if the head is still its
+    /// head and the selection holds no root it did not ([`Carry`]).
     pub carry: Option<Carry>,
     /// When a live revision read the PR closed without merging, while it
     /// is: its base is never advanced, and its holds stay.
@@ -149,8 +150,10 @@ pub struct Carry {
     pub by: String,
     pub head: String,
     pub roots: Vec<String>,
-    /// The PR whose hold its roots waited for, `owner/repo#N`.
-    pub holder: String,
+    /// The PR whose hold its roots waited for, `owner/repo#N`: the end of
+    /// that hold carries it. None: only an approver's unlock of a root
+    /// this PR held carries it.
+    pub holder: Option<String>,
 }
 
 /// A root applied on a merge commit the base branch never reached.
@@ -204,6 +207,10 @@ pub struct RootApproval {
     /// The PR whose hold's end carried this approval from an earlier id,
     /// when it was carried.
     pub carried: Option<String>,
+    /// The approver's unlock of a root that carried this approval from an
+    /// earlier id (the root), when it was carried so.
+    #[serde(default)]
+    pub unlocked: Option<String>,
 }
 
 /// The approval id of `basis` at `head` onto the base commit `base_sha`.

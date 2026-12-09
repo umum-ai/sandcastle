@@ -152,6 +152,11 @@ pub enum Privileged {
     Apply {
         id: String,
     },
+    /// An unlock of a root ([`crate::ops::Ops::unlock_root`]).
+    UnlockRoot {
+        repo: String,
+        root: String,
+    },
 }
 
 /// The answer of a privileged command whose record was written and whose

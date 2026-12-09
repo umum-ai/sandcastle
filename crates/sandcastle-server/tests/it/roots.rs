@@ -42,6 +42,7 @@ mod refusals;
 mod stale;
 mod status;
 mod tokens;
+mod unlock;
 mod void_sets;
 
 const REPO: &str = "demo/infra";

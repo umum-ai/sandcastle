@@ -75,7 +75,7 @@ fn interrupted(body: &str, root: &str) -> bool {
     shows(
         body,
         root,
-        "**apply interrupted**: it waits for an approver",
+        "**apply interrupted**: held, it keeps this pull request from merging",
     )
 }
 

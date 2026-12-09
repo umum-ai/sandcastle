@@ -24,16 +24,47 @@ pub const ROOT_LOCKS: &str = "root-locks/";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootLocks {
     pub roots: BTreeMap<String, RootLock>,
+    /// The answer of each approver's `unlock` of a root here, by its
+    /// command (`<surface>-<request id>`): written with the release, so the
+    /// command replayed answers it again and changes nothing.
+    #[serde(default)]
+    pub unlocks: BTreeMap<String, RootUnlocked>,
 }
 
 /// One root's lock.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootLock {
-    /// How many admissions took it: a plan records the count it was made
-    /// at, and one made before a later admission is stale.
+    /// How many admissions took it and unlocks released it: a plan records
+    /// the count it was made at, and one made before a later admission or
+    /// unlock is stale (its set id never comes again).
     pub taken: u64,
     /// The PR holding it, if one does.
     pub hold: Option<Hold>,
+    /// The last approver's `unlock` of it, if any.
+    #[serde(default)]
+    pub released: Option<RootUnlocked>,
+}
+
+/// What an approver's `unlock` of a root released, its answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RootUnlocked {
+    /// The root's repository and name.
+    pub repo: String,
+    pub root: String,
+    /// The PR that held it (`owner/repo#N`) and the plan set whose
+    /// admission took it.
+    pub pr: String,
+    pub set: String,
+    /// The approver, and when.
+    pub by: String,
+    pub at: String,
+    /// The PR is open and its apply of the root was interrupted, or it
+    /// reads `applied_unmerged`: the root is planned again for it, the
+    /// unlock being the approver's authority.
+    pub replanned: bool,
+    /// The PR's approval id when it was released: an approval of an
+    /// earlier id is carried to it when only the base moved.
+    pub approval: Option<String>,
 }
 
 /// A PR's hold of a root, taken by the admission of an apply of `set`.
@@ -126,6 +157,32 @@ pub(super) fn release(store: &dyn Store, repo: &str, pr: &str) -> Result<bool, S
             return Ok(released);
         }
     }
+}
+
+/// The selected roots of `pr` an approver's unlock released from it to be
+/// planned again: its last apply of each was interrupted (the latest set
+/// with an apply holding it reads so) and the unlock came after.
+#[must_use]
+pub fn reopened(pr: &RootPr, locks: &RootLocks) -> Vec<String> {
+    let sets = pr.approved.iter().flat_map(|a| &a.sets);
+    let last_apply = |name: &str| {
+        (sets.clone().filter_map(|s| s.apply.as_ref()))
+            .filter_map(|v| v.roots.iter().find(|r| r.root == name))
+            .next_back()
+            .map(|r| r.state)
+    };
+    (pr.roots.iter())
+        .filter(|r| {
+            let lock = locks.roots.get(*r);
+            let released = lock.and_then(|l| l.released.as_ref());
+            released.is_some_and(|u| u.pr == pr.basis && u.replanned)
+                && lock
+                    .and_then(|l| l.hold.as_ref())
+                    .is_none_or(|h| h.pr != pr.basis)
+                && last_apply(r) == Some(ApplyState::Interrupted)
+        })
+        .cloned()
+        .collect()
 }
 
 /// The selected roots of `pr` that wait for another PR's hold, each with

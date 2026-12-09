@@ -63,15 +63,20 @@ impl Ops {
         };
         if let Some(run) = reply.run.as_ref().filter(|_| !reply.ended) {
             // claimed, never answered: never run again; an apply it admitted
-            // answers its admission
-            let admitted = match run {
+            // answers its admission, an unlock it made its release
+            let request = format!("{COMMENT}-{}", reply.request_id);
+            let answer = match run {
                 Privileged::Apply { id } => {
-                    let request = format!("{COMMENT}-{}", reply.request_id);
-                    crate::roots::admitted(store, id, &request, &reply.actor)?
+                    crate::roots::admitted(store, id, &request, &reply.actor)?.map(|a| yaml(Ok(a)))
+                }
+                Privileged::UnlockRoot { repo, .. } => {
+                    let (_, locks) = crate::roots::locks_read(store, repo)?;
+                    let first = locks.unlocks.get(&request).filter(|u| u.by == reply.actor);
+                    first.map(|u| yaml(Ok(u.clone())))
                 }
                 _ => None,
             };
-            let answer = admitted.map_or_else(|| MAY_NOT_HAVE_RUN.to_owned(), |a| yaml(Ok(a)));
+            let answer = answer.unwrap_or_else(|| MAY_NOT_HAVE_RUN.to_owned());
             reply.body = format!("> {}\n\n{answer}", shown(&reply.command));
             reply.ended = true;
             generation = put(store, &reply, generation)?
@@ -238,6 +243,9 @@ impl Ops {
             Privileged::ApproveConfig { id } => yaml(self.approve_config(actor, &id).await),
             Privileged::Unlock { name, lock } => yaml(self.unlock(actor, &name, &lock).await),
             Privileged::Apply { id } => yaml(self.apply_set(actor, &id, on, request).await),
+            Privileged::UnlockRoot { repo, root } => {
+                yaml(self.unlock_root(actor, &repo, &root, on, request).await)
+            }
         }
     }
 

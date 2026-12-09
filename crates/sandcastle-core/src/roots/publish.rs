@@ -26,7 +26,7 @@ use super::{
     lock::locks_read,
     put, read,
     run::{run_read, saved_set},
-    start::{due, stale},
+    start::{due, open, stale},
 };
 
 impl Ops {
@@ -43,7 +43,8 @@ impl Ops {
         let mut new = Vec::new();
         let (_, locks) = locks_read(&*self.store, &basis.repo)?;
         let stale = stale(&*self.store, &pr, &locks)?;
-        if let Some((id, ..)) = due(&pr, &approval, &merge, &locks, stale)
+        let open = open(&*self.store, &pr)?;
+        if let Some((id, ..)) = due(&pr, &approval, &merge, &locks, stale, open)
             && !held.contains(&id)
             && let Some((_, run)) = run_read(&*self.store, &id)?
             && run.set.is_some()

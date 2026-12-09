@@ -124,7 +124,8 @@ fn set_text(text: &mut String, set: &PlanSet, cap: usize, void: bool) {
             (true, Some(ApplyState::Applied)) => "applied",
             (true, Some(ApplyState::Failed)) => "**apply failed**",
             (true, Some(ApplyState::Interrupted)) => {
-                "**apply interrupted**: it waits for an approver"
+                "**apply interrupted**: held, it keeps this pull request from merging until an approver's \
+                 `unlock-root` plans it again"
             }
         };
         let apply_link = applied
@@ -162,7 +163,8 @@ fn set_text(text: &mut String, set: &PlanSet, cap: usize, void: bool) {
             writeln!(
                 text,
                 "Applied by `{by}`: its apply run was interrupted, and its roots without an outcome wait \
-                 for an approver; nothing is applied again by itself."
+                 for an approver; nothing is applied again by itself, and this pull request is not merged \
+                 until an approver's `sandcastle unlock-root <owner/repo> <root>` of each plans it again."
             )
         } else {
             writeln!(text, "Applied by `{by}`.")

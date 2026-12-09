@@ -108,7 +108,7 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize, waits: &Waits) {
     let Some(id) = &pr.approval else { return };
     let base = format!("`{}` at `{}`", pr.base, pr.base_sha);
     let _ = match &pr.approved {
-        None if pr.carry.is_some() => {
+        None if pr.carry.as_ref().is_some_and(|c| c.holder.is_some()) => {
             holds::carried(text, pr, id);
             Ok(())
         }
@@ -259,6 +259,7 @@ mod tests {
             approved: Some(RootApproval {
                 waited: None,
                 carried: None,
+                unlocked: None,
                 id: "a".into(),
                 by: "x".into(),
                 at: String::new(),

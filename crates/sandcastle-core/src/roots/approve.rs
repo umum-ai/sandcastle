@@ -142,7 +142,10 @@ impl Ops {
                 merged: false,
                 waited: None,
                 carried: None,
+                unlocked: None,
             });
+            // an approval of the current id: none of an earlier one carried
+            pr.carry = None;
             if put(&*self.store, &basis, &pr, generation)? {
                 self.roots_reply(&basis, &pr).await?;
                 self.merge_due.notify_one();

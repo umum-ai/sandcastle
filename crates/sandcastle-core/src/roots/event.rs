@@ -339,19 +339,23 @@ impl Ops {
 }
 
 /// The approval a new selection of `old` carries ([`super::Carry`]): its
-/// current approval, when a root of it waited for another PR's hold or it
-/// was carried by a hold's end and made nothing yet; or the one it carried
-/// already, not recorded yet.
+/// current approval, with the holder when a root of it waited for another
+/// PR's hold or it was carried by a hold's end and made nothing yet (else
+/// only an unlock carries it); or the one it carried already, not recorded
+/// yet.
 fn carry_of(old: &RootPr, locks: &RootLocks) -> Option<super::Carry> {
     let Some(a) = &old.approved else {
         return old.carry.clone();
     };
     let current = old.approval.as_deref() == Some(a.id.as_str()) && !a.merged;
+    if !current {
+        return None;
+    }
     let waiting = || waits(old, locks).into_values().next();
     // an approval carried already and acted on in nothing yet (no merge
     // commit) is carried again by a base moved before its merge commit
     let carried = || a.carried.clone().filter(|_| a.merge.is_none());
-    let holder = (a.waited.clone().or_else(waiting).or_else(carried)).filter(|_| current)?;
+    let holder = a.waited.clone().or_else(waiting).or_else(carried);
     Some(super::Carry {
         approval: a.id.clone(),
         by: a.by.clone(),

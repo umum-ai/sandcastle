@@ -119,7 +119,7 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
     // an approver needs no `allow` for an approver's command, as over REST
     let approvers = matches!(
         words.first(),
-        Some(&("approve" | "approve-config" | "unlock" | "apply"))
+        Some(&("approve" | "approve-config" | "unlock" | "apply" | "unlock-root"))
     );
     let ignored = event.action != "created"
         || event.sender.login != *author
@@ -187,7 +187,8 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, pull: bool) -> Ask
     const COMMANDS: &str = "commands by comment are `sandcastle create [name] [svc=ref …]`, \
          `sandcastle destroy [name]`, `sandcastle status [name]`, `sandcastle list`, \
          and for approvers `sandcastle approve <id>`, `sandcastle approve-config <id>`, \
-         `sandcastle unlock <name> <lock-id>` and `sandcastle apply <plan-set-id>`";
+         `sandcastle unlock <name> <lock-id>`, `sandcastle apply <plan-set-id>` and \
+         `sandcastle unlock-root <owner/repo> <root>`";
     let this = if pull {
         "This pull request"
     } else {
@@ -269,6 +270,7 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, pull: bool) -> Ask
             name: (*name).into(),
             lock: (*lock).into(),
         }),
+        ["unlock-root", args @ ..] => unlock_root(args, pull),
         [verb @ ("approve" | "approve-config" | "apply"), ..] => Asked::Answer(format!(
             "`sandcastle {verb}` takes one id, not {}: `sandcastle {verb} <id>`.",
             words.len() - 1
@@ -278,6 +280,26 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, pull: bool) -> Ask
             words.len() - 1
         )),
         [verb, ..] => Asked::Answer(format!("`{}` is not a command: {COMMANDS}.", shown(verb))),
+    }
+}
+
+/// What `sandcastle unlock-root <args>` asks, on a pull request (`pull`)
+/// or an issue.
+fn unlock_root(args: &[&str], pull: bool) -> Asked {
+    match args {
+        _ if !pull => Asked::Answer(
+            "`sandcastle unlock-root` is taken on a pull request of the root's repository, not on an issue."
+                .into(),
+        ),
+        [repo, root] => Asked::Run(Privileged::UnlockRoot {
+            repo: (*repo).into(),
+            root: (*root).into(),
+        }),
+        _ => Asked::Answer(format!(
+            "`sandcastle unlock-root` takes a repository and a root, not {} words: \
+             `sandcastle unlock-root <owner/repo> <root>`.",
+            args.len()
+        )),
     }
 }
 

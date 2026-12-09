@@ -218,10 +218,12 @@ then each plan set, with its id and merge commit (an older one struck
 through: "void: a newer plan set was published", its roots' states kept)
 and, for each root of it, its directory and its
 state: `planned`, `plan failed`, `applying`, `applied`, `apply failed` or
-`apply interrupted: it waits for an approver`; then each root waiting for
-another PR's hold, naming that PR, the roots this PR holds itself, that it
-was closed without merging, and an approval carried by a hold's end ([root
-locks](root-locks.md)). A line of each root holds the
+`apply interrupted: held, it keeps this pull request from merging until an
+approver's unlock-root plans it again`; then each root waiting for
+another PR's hold, naming that PR, the roots this PR holds itself, each
+root an approver's unlock released from it (by whom, when, and whether it is
+planned again), that it was closed without merging, and an approval carried
+by a hold's end or an unlock ([root locks](root-locks.md)). A line of each root holds the
 link `[full output](...)` of its plan and, once its apply ran, `[apply
 output](...)` of its apply; the end of the plan's output follows in a
 fenced code block at the top level (its fence longer than any run of

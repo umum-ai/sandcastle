@@ -18,6 +18,8 @@
 //! - `GET /v1/roots/{owner}/{repo}/{number}` → a PR's roots: its approval,
 //!   each root's state, its plan sets, Sandcastle's merge record and
 //!   GitHub's view (approvers and `allow`; never over MCP)
+//! - `POST /v1/root-locks/{owner}/{repo}/{root}/unlock` → what the unlock
+//!   of a root released (approvers only; never over MCP)
 //! - `POST /v1/stagings/{name}/unlock/{lock}` → the staging, the seq that
 //!   goes on and the lock released (approvers only; never over MCP)
 //! - `GET /v1/config` → `{"current": {id, commit} | null, "pending": {id,
@@ -25,7 +27,8 @@
 //! - `POST /v1/config/{id}` → the config made current, `{id, commit}`
 //!   (approvers only; never over MCP)
 //!
-//! `Idempotency-Key` on create, destroy and a plan set's apply is the
+//! `Idempotency-Key` on create, destroy, a plan set's apply and a root's
+//! unlock is the
 //! command's request id; a command marked by the CLI (`Sandcastle-Surface:
 //! cli`) records the surface `cli`, any other `api`.
 
@@ -79,6 +82,8 @@ pub fn status(code: &str) -> StatusCode {
         | "nothing_to_apply"
         | "plan_set_applied"
         | "root_held"
+        | "root_not_held"
+        | "root_applying"
         | "wrong_basis"
         | "already_current"
         | "no_config"
@@ -149,6 +154,10 @@ pub fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
         .route("/approvals/{id}", axum::routing::post(approve))
         .route("/plan-sets/{id}/apply", axum::routing::post(apply))
         .route("/roots/{owner}/{repo}/{number}", get(roots::status))
+        .route(
+            "/root-locks/{owner}/{repo}/{root}/unlock",
+            axum::routing::post(roots::unlock),
+        )
         .route(
             "/stagings/{name}/unlock/{lock}",
             axum::routing::post(unlock),

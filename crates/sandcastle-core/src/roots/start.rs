@@ -30,7 +30,7 @@ use super::{
     advance::due as every_root_applied,
     apply::{ApplyRecord, apply_put, apply_read},
     event::unavailable,
-    lock::{RootLocks, locks_read, waits},
+    lock::{RootLocks, locks_read, reopened, waits},
     read,
     run::{RunRecord, run_put, run_read, set_id, upstream_applied},
 };
@@ -43,27 +43,43 @@ use super::{
 /// voids one still waiting for its apply; never a root that waits for
 /// another PR's hold, nor one following it ([`waits`]). A set stands
 /// unless a newer one voided it before its apply, or it is the last and
-/// `stale` (another admission took a root of it since its plan): its roots
-/// are planned again.
+/// `stale` (another admission took a root of it since its plan), or it is
+/// the last, `open` (no apply of it admitted) and a root it does not hold
+/// is ready now (a hold ended, or an unlock released a root of the PR's
+/// interrupted apply to be planned again, [`reopened`]): its roots are
+/// planned again, with those.
 pub(super) fn due(
     pr: &RootPr,
     approval: &str,
     merge: &str,
     locks: &RootLocks,
     stale: bool,
+    open: bool,
 ) -> Option<(String, Vec<Root>, Vec<u64>, bool)> {
     let sets: Vec<&PlanSet> = pr.approved.iter().flat_map(|a| &a.sets).collect();
     let last = sets.len().saturating_sub(1);
-    let standing: Vec<&PlanSet> = (sets.iter().enumerate())
-        .filter(|(i, s)| {
-            if *i == last {
-                !stale
-            } else {
-                s.apply.is_some() || !s.applicable()
-            }
-        })
-        .map(|(_, s)| *s)
+    let reopened = reopened(pr, locks);
+    let waiting = waits(pr, locks);
+    let holds = |s: &PlanSet, name: &str| s.roots.iter().any(|r| r.root == name);
+    // a reopened root counts as planned only by a set not applied yet
+    let planned_by = |sets: &[&PlanSet], root: &Root| {
+        (sets.iter())
+            .any(|s| holds(s, &root.name) && (s.apply.is_none() || !reopened.contains(&root.name)))
+    };
+    let earlier: Vec<&PlanSet> = (sets.iter().take(last))
+        .filter(|s| s.apply.is_some() || !s.applicable())
+        .copied()
         .collect();
+    let ready = |r: &Root| {
+        upstream_applied(pr, r) && !waiting.contains_key(&r.name) && !planned_by(&earlier, r)
+    };
+    let mut standing = earlier.clone();
+    if let Some(s) = sets.last()
+        && !stale
+        && !(open && (pr.defined.iter()).any(|r| ready(r) && !holds(s, &r.name)))
+    {
+        standing.push(s);
+    }
     let unsettled = |s: &&PlanSet| {
         let view = s.apply.iter().flat_map(|v| &v.roots);
         s.applicable() && (s.apply.is_none() || view.clone().any(|r| r.state.unsettled()))
@@ -71,11 +87,8 @@ pub(super) fn due(
     if standing.iter().any(unsettled) {
         return None;
     }
-    let planned =
-        |root: &Root| (standing.iter()).any(|s| s.roots.iter().any(|r| r.root == root.name));
-    let waiting = waits(pr, locks);
     let roots: Vec<Root> = (pr.defined.iter())
-        .filter(|r| !planned(r) && upstream_applied(pr, r) && !waiting.contains_key(&r.name))
+        .filter(|r| ready(r) && !planned_by(&standing, r))
         .cloned()
         .collect();
     if roots.is_empty() {
@@ -85,6 +98,15 @@ pub(super) fn due(
     let taken: Vec<u64> = names.iter().map(|n| locks.taken(n)).collect();
     let id = set_id(approval, merge, &names, &taken);
     Some((id, roots, taken, !sets.is_empty()))
+}
+
+/// Whether the last plan set of `pr`'s approval is open: no apply of it
+/// admitted (none published, and no admission recorded).
+pub(super) fn open(store: &dyn Store, pr: &RootPr) -> Result<bool, StoreError> {
+    let Some(last) = pr.approved.iter().find_map(|a| a.sets.last()) else {
+        return Ok(false);
+    };
+    Ok(last.apply.is_none() && admission_of(store, &last.id)?.is_none())
 }
 
 /// Whether the last plan set of `pr`'s approval is stale: not admitted,
@@ -153,8 +175,10 @@ impl Ops {
         // the plan due, a dependent wave's guarded by the live revision
         let (_, locks) = locks_read(&*self.store, &basis.repo)?;
         let stale = stale(&*self.store, &pr, &locks)?;
+        let open = open(&*self.store, &pr)?;
         let mut plans = Vec::new();
-        if let Some((id, roots, taken, dependent)) = due(&pr, &approval, &merge, &locks, stale)
+        if let Some((id, roots, taken, dependent)) =
+            due(&pr, &approval, &merge, &locks, stale, open)
             && run_read(&*self.store, &id)?.is_none()
         {
             plans.push((id, roots, taken, dependent));
