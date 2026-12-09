@@ -66,6 +66,10 @@ session needs.
 - `ci` (`./scripts/ci.sh`) is clean: `cargo fmt --check`, clippy with
   `-D warnings`, the tests. Its own result is the gate, not raw `cargo test`
   or `cargo clippy`: a change is checked by running the script itself.
+  Its evidence is `./scripts/ci.sh` run on the committed state after the
+  last change, with its exit status and its log kept beside the commit it
+  ran on; a run of raw Cargo, or of the script on a tree with uncommitted
+  changes, is no evidence.
 - A warning of a linter is fixed in the code, never silenced: an `allow`
   stays only where no code could satisfy the lint, with its reason
   (decision 14).
