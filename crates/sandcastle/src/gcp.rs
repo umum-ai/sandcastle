@@ -194,6 +194,7 @@ impl World {
             base: self.apis.secrets.clone(),
             project: gcp.project.clone(),
             granted: gcp.env_secrets.clone(),
+            build_granted: gcp.build_secrets.clone(),
             credentials: self.credentials.clone(),
         }
     }

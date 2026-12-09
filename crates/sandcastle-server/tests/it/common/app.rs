@@ -74,7 +74,7 @@ pub fn ops_on(h: &Harness, settings: Arc<Settings>, github: &Arc<HttpGitHub>) ->
             github: github.clone(),
             executor: h.executor.clone(),
             images: h.images.clone(),
-            builder: h.builder.clone(),
+            builder: h.build_with.clone(),
             registry: h.registry.clone(),
             state: h.iac.clone(),
             clock: h.clock.clone(),

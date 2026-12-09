@@ -166,6 +166,7 @@ impl Local {
             binary: "buildx".into(),
             docker: "docker".into(),
             instance: self.instance(),
+            secrets: self.env_secrets(),
         }
     }
 

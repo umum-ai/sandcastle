@@ -14,7 +14,7 @@
 //! config file's path in it), `iac_releases` and `terraform_releases`
 //! (where `OpenTofu`'s and Terraform's binaries are downloaded from). The approvers stay in `SANDCASTLE_APPROVERS`.
 //! The config holds `allow`, `limits`, `repos`, `env`, `env_secrets`,
-//! `iac`, `stack` and `services`.
+//! `build_secrets`, `iac`, `stack` and `services`.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -22,7 +22,7 @@ use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer};
 
 pub use head::{Configs, CurrentConfig, Head, PendingConfig, config_id, file_link, head};
-pub use secrets::{PROVIDER_CREDENTIALS, reaches_iac, secret_name};
+pub use secrets::{BUILDER_ACCESS_TOKEN, PROVIDER_CREDENTIALS, reaches_iac, secret_name};
 pub use settings::{Control, GcpCloud, Settings};
 
 mod head;
@@ -47,6 +47,12 @@ pub struct Config {
     /// kept.
     #[serde(default)]
     pub env_secrets: BTreeMap<String, String>,
+    /// The build secrets a service's `build.secrets` may name, each id
+    /// mapped to its source (PRD §12): a secret the instance reaches, or
+    /// `builder-access-token`. A build gets each as a `BuildKit` secret;
+    /// no value is kept, and none is part of a build key.
+    #[serde(default)]
+    pub build_secrets: BTreeMap<String, String>,
     pub stack: Stack,
     pub services: BTreeMap<String, Service>,
     #[serde(default)]
@@ -271,6 +277,10 @@ pub struct Build {
     pub args: BTreeMap<String, String>,
     #[serde(default)]
     pub output: Output,
+    /// The ids of the config's `build_secrets` the build gets as `BuildKit`
+    /// secrets (`RUN --mount=type=secret,id=<id>`).
+    #[serde(default)]
+    pub secrets: Vec<String>,
 }
 
 /// What a build produces (PRD §9.3).

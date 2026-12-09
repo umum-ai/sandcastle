@@ -143,7 +143,7 @@ pub fn attempt_id() -> Result<String, StoreError> {
 /// It is a SHA-256 over the context's tree (each file's path, contents and
 /// exec bit; a link's target), the Dockerfile, the target, the build
 /// arguments, the output kind and the builder's version. The attempt is not an
-/// input.
+/// input, nor are the build secrets: neither their ids, sources nor values.
 ///
 /// # Errors
 ///
@@ -235,8 +235,14 @@ mod tests {
     }
 
     fn key_of(context: PathBuf) -> String {
-        let request = BuildRequest {
-            context: context.clone(),
+        let key = key(&request_of(context.clone()), "v1").unwrap();
+        std::fs::remove_dir_all(context).unwrap();
+        key
+    }
+
+    fn request_of(context: PathBuf) -> BuildRequest {
+        BuildRequest {
+            context,
             dockerfile: "Dockerfile".into(),
             target: None,
             args: std::collections::BTreeMap::default(),
@@ -244,10 +250,31 @@ mod tests {
             attempt: "a".into(),
             inc: String::new(),
             destination: None,
+            secrets: std::collections::BTreeMap::default(),
+        }
+    }
+
+    /// The same inputs give the same key whether build secrets are bound
+    /// or not, and whatever their ids and sources (PRD §9.3).
+    #[test]
+    fn build_secrets_are_no_part_of_the_key() {
+        let context = context_with(b"Dockerfile");
+        let absent = request_of(context.clone());
+        let bound = |pairs: &[(&str, &str)]| BuildRequest {
+            secrets: (pairs.iter())
+                .map(|(id, source)| ((*id).to_owned(), (*source).to_owned()))
+                .collect(),
+            ..absent.clone()
         };
-        let key = key(&request, "v1").unwrap();
+        let added = bound(&[("pkg_token", "builder-access-token")]);
+        let renamed = bound(&[("npm_token", "pkg-token-2")]);
+        let keys: Vec<_> = [absent.clone(), added, renamed]
+            .iter()
+            .map(|r| key(r, "v1").unwrap())
+            .collect();
         std::fs::remove_dir_all(context).unwrap();
-        key
+        assert_eq!(keys[0], keys[1]);
+        assert_eq!(keys[0], keys[2]);
     }
 
     #[test]

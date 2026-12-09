@@ -1,5 +1,9 @@
 //! The `Secrets` on Secret Manager (REST v1): the adopter's secrets of the
-//! instance's project that `bootstrap/gcp` granted (`cloud.gcp.env_secrets`).
+//! instance's project that `bootstrap/gcp` granted.
+//!
+//! Those are `cloud.gcp.env_secrets`, and as build secrets
+//! `cloud.gcp.build_secrets`, which only the builder reads: Sandcastle
+//! judges their reach and never reads one.
 //!
 //! The reach of a secret is judged from its metadata alone: it is granted,
 //! and `versions.get` of its `latest` version answers that version
@@ -15,7 +19,10 @@ use anyhow::{Context, bail};
 use async_trait::async_trait;
 use base64::Engine as _;
 use reqwest::{Method, StatusCode};
-use sandcastle_core::providers::{Result, Secrets};
+use sandcastle_core::{
+    config::BUILDER_ACCESS_TOKEN,
+    providers::{Result, Secrets},
+};
 use serde::Deserialize;
 
 use crate::credentials::Credentials;
@@ -26,6 +33,8 @@ pub struct SecretManager {
     pub project: String,
     /// The secrets `bootstrap/gcp` granted: no other is reached.
     pub granted: Vec<String>,
+    /// The build secrets `bootstrap/gcp` granted the builder.
+    pub build_granted: Vec<String>,
     pub credentials: Arc<Credentials>,
 }
 
@@ -58,6 +67,12 @@ impl SecretManager {
                 "the secret {name} is not among the Secret Manager secrets bootstrap/gcp granted this instance"
             );
         }
+        self.get(name, suffix).await
+    }
+
+    /// `GET` of `latest` of `name` (`suffix` as [`SecretManager::latest`]),
+    /// whichever list granted it.
+    async fn get(&self, name: &str, suffix: &str) -> Result<(StatusCode, String)> {
         anyhow::ensure!(
             sandcastle_core::config::secret_name(name),
             "{name:?} is not a secret's name"
@@ -74,6 +89,23 @@ impl SecretManager {
             .with_context(|| format!("asking Secret Manager for the secret {name}"))?;
         let status = answer.status();
         Ok((status, answer.text().await?))
+    }
+
+    /// The answer of `versions.get` of `latest` of `name` judged: its
+    /// version is `ENABLED`.
+    fn enabled(&self, name: &str, (status, body): (StatusCode, String)) -> Result<()> {
+        if !status.is_success() {
+            return Err(self.refused(name, status, &body));
+        }
+        let version: Version = serde_json::from_str(&body)
+            .with_context(|| format!("the latest version of the secret {name}: {body}"))?;
+        if version.state != "ENABLED" {
+            bail!(
+                "the latest version of the secret {name} is {}, not enabled",
+                version.state
+            );
+        }
+        Ok(())
     }
 
     /// What a refusal of Secret Manager means for `name`, its answer kept
@@ -99,19 +131,21 @@ impl SecretManager {
 #[async_trait]
 impl Secrets for SecretManager {
     async fn reach(&self, name: &str) -> Result<()> {
-        let (status, body) = self.latest(name, "").await?;
-        if !status.is_success() {
-            return Err(self.refused(name, status, &body));
+        let answer = self.latest(name, "").await?;
+        self.enabled(name, answer)
+    }
+
+    async fn reach_build(&self, source: &str) -> Result<()> {
+        if source == BUILDER_ACCESS_TOKEN {
+            return Ok(());
         }
-        let version: Version = serde_json::from_str(&body)
-            .with_context(|| format!("the latest version of the secret {name}: {body}"))?;
-        if version.state != "ENABLED" {
+        if !self.build_granted.iter().any(|g| g == source) {
             bail!(
-                "the latest version of the secret {name} is {}, not enabled",
-                version.state
+                "the secret {source} is not among the build secrets bootstrap/gcp granted this instance's builder"
             );
         }
-        Ok(())
+        let answer = self.get(source, "").await?;
+        self.enabled(source, answer)
     }
 
     async fn read(&self, name: &str) -> Result<String> {

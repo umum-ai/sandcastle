@@ -5,8 +5,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sandcastle_core::{
     config::Output,
-    process::{Cmd, Launcher},
-    providers::{Attempt, BuildLog, BuildRequest, Builder},
+    process::{self, Cmd, Launcher},
+    providers::{Attempt, BuildLog, BuildRequest, Builder, EnvSecret, Secrets},
 };
 
 /// Builds with standalone `buildx` against the local Docker daemon.
@@ -19,6 +19,9 @@ use sandcastle_core::{
 /// An `assets` build exports its target stage's files into a directory instead.
 /// A local build runs as a tool of its execution and dies with it (PRD §10):
 /// an attempt is found only finished (its image under its tag) or absent.
+/// Each build secret is read from the instance's env file when the build
+/// runs and given to `buildx` in its environment alone (`--secret
+/// id=<id>,env=<var>`); every value read is replaced in the output kept.
 pub struct Buildx {
     pub launcher: Arc<dyn Launcher>,
     pub binary: String,
@@ -26,6 +29,26 @@ pub struct Buildx {
     pub docker: String,
     /// The instance key (`EPIC_ID`).
     pub instance: String,
+    /// The instance's env file, where each build secret's source is a name.
+    pub secrets: Arc<dyn Secrets>,
+}
+
+/// What stands in the kept output for a build secret's value.
+pub const REPLACED: &str = "[build secret]";
+
+/// The environment variable of `buildx` that carries the `n`th build
+/// secret.
+fn secret_var(n: usize) -> String {
+    format!("SANDCASTLE_BUILD_SECRET_{n}")
+}
+
+/// `text` with each value of `secrets` replaced by [`REPLACED`]: these
+/// literal values alone.
+fn replaced(mut text: String, secrets: &[EnvSecret]) -> String {
+    for secret in secrets.iter().filter(|s| !s.value.is_empty()) {
+        text = text.replace(&secret.value, REPLACED);
+    }
+    text
 }
 
 impl Buildx {
@@ -37,11 +60,33 @@ impl Buildx {
         dir.join(format!("{}.iid", request.attempt))
     }
 
+    /// Each build secret of `request` read now from the env file, by id:
+    /// one that cannot be read fails, naming its source, never a value.
+    ///
+    /// # Errors
+    ///
+    /// When a source cannot be read.
+    pub async fn read_secrets(&self, request: &BuildRequest) -> anyhow::Result<Vec<EnvSecret>> {
+        let mut read = Vec::new();
+        for (id, source) in &request.secrets {
+            let value = (self.secrets.read(source).await).map_err(|e| {
+                anyhow::anyhow!("the build secret {id} cannot be read from {source}: {e:#}")
+            })?;
+            read.push(EnvSecret {
+                secret: source.clone(),
+                value,
+            });
+        }
+        Ok(read)
+    }
+
     /// An image is loaded into Docker under the attempt's tag; an asset
     /// bundle's files are exported into [`BuildRequest::exported`] with
-    /// `--output type=local`, and no image is made.
+    /// `--output type=local`, and no image is made. Each build secret, in
+    /// `request`'s order with its value in `secrets`, is mounted from a
+    /// variable of the command's environment.
     #[must_use]
-    pub fn command(&self, request: &BuildRequest) -> Cmd {
+    pub fn command(&self, request: &BuildRequest, secrets: &[EnvSecret]) -> Cmd {
         let output = match request.output {
             Output::Image => vec![
                 "--load".into(),
@@ -71,6 +116,11 @@ impl Buildx {
         for (key, value) in &request.args {
             cmd = cmd.args(["--build-arg".into(), format!("{key}={value}")]);
         }
+        for (n, (id, secret)) in request.secrets.keys().zip(secrets).enumerate() {
+            let var = secret_var(n);
+            cmd = cmd.args(["--secret".into(), format!("id={id},env={var}")]);
+            cmd.env.insert(var, secret.value.clone());
+        }
         cmd.args([request.context.display().to_string()])
     }
 
@@ -96,11 +146,14 @@ impl Buildx {
 impl Builder for Buildx {
     async fn build(&self, request: &BuildRequest) -> anyhow::Result<(String, BuildLog)> {
         let iidfile = Self::iidfile(request);
-        let out = self
-            .launcher
-            .run(&self.command(request))
-            .await?
-            .check("buildx build")?;
+        let secrets = self.read_secrets(request).await?;
+        let out = self.launcher.run(&self.command(request, &secrets)).await?;
+        let out = process::Output {
+            stdout: replaced(out.stdout, &secrets),
+            stderr: replaced(out.stderr, &secrets),
+            ..out
+        };
+        let out = out.check("buildx build")?;
         if request.output == Output::Assets {
             let dir = request.exported().display().to_string();
             return Ok((dir, BuildLog::Output(out.combined())));

@@ -8,6 +8,7 @@ mod assets;
 mod attention;
 mod auth;
 mod authorize;
+mod build_secrets;
 mod builds;
 mod bundles;
 mod closed_basis;

@@ -354,8 +354,7 @@ the names it creates (its outputs repeat them):
 | `project`, `region` | where the instance runs |
 | `secrets` | the directory of the secret files, `/var/lib/sandcastle/secrets` in the image: each a link to the file Cloud Run mounts |
 | `env_secrets` | the ids of the adopter's Secret Manager secrets the instance reaches ([gcp secrets](gcp-secrets.md)); none when absent |
-| `build_secrets` | the ids of the adopter's Secret Manager secrets a config's `build_secrets` may name; none when absent |
-| `build_token_secret` | the token secret `<prefix>-build-token`, made with no version: a build that names `builder-access-token` reads a token of the builder minted for it from a version the deployer adds there and destroys after the build; none when absent |
+| `build_secrets`, `build_token_secret` | the ids of the adopter's secrets a config's `build_secrets` may name, none when absent; the token secret `<prefix>-build-token` ([gcp secrets](gcp-secrets.md)) |
 | `store_bucket` | the Store's bucket |
 | `state_bucket` | the stagings' IaC states |
 | `images_repository` | the Artifact Registry repository of the stagings' images, `<region>-docker.pkg.dev/<project>/<repository>` |
@@ -403,25 +402,24 @@ the IAM condition `resource.name == "projects/<project>/locations/global/buckets
 It holds no other `roles/logging.*` role; the adapter lists the entries with
 `entries:list` naming that view in `resourceNames`.
 
-The deployer is deliberately powerful (it runs only approved code): its
-limits are the trust area, the App key and the instance's own Cloud Run
-resources. Its `run.admin` holds under the condition that the resource
-does not carry the instance's tag (`!resource.matchTagId(<key>, <value>)`):
-the module makes the project's tag key `<prefix>-instance` with the value
-`own` and binds it to `<prefix>-serve`, `<prefix>-converge` and
-`<prefix>-reconcile` in their region (`bootstrap/gcp/tags.tf`,
-`local.own_run`). IAM conditions tell Cloud Run's services and jobs apart
-by their tags, which both take; `resource.name` lists no Cloud Run type. So
-it cannot update them, delete them, run them with overrides (the reconcile
-job runs with the App key, PRD §11.3) or change their IAM, nor take the
-binding off (that needs the tagged resource's permissions and `tagUser`
-on the value), while its project-wide `run.viewer` keeps it reading them
-and their executions, and the stagings' services, which carry no tag, stay
-its own. Whoever applies the module makes the tag key and its bindings:
-`roles/resourcemanager.tagAdmin` and `tagUser` on the project, which an
-owner holds. The Store bucket has uniform
-bucket-level access, which IAM conditions need; the condition names the
-object paths `projects/_/buckets/<bucket>/objects/trust/` and `…/config/`.
+The deployer is deliberately powerful (it runs only approved code): its limits
+are the trust area, the App key and the instance's own Cloud Run resources.
+Its `run.admin` holds under the condition that the resource does not carry the
+instance's tag (`!resource.matchTagId(<key>, <value>)`): the module makes the
+project's tag key `<prefix>-instance` with the value `own` and binds it to
+`<prefix>-serve`, `<prefix>-converge` and `<prefix>-reconcile` in their region
+(`bootstrap/gcp/tags.tf`, `local.own_run`). IAM conditions tell Cloud Run's
+services and jobs apart by their tags, which both take; `resource.name` lists
+no Cloud Run type. So it cannot update them, delete them, run them with
+overrides (the reconcile job runs with the App key, PRD §11.3) or change their
+IAM, nor take the binding off (that needs the tagged resource's permissions
+and `tagUser` on the value), while its project-wide `run.viewer` keeps it
+reading them and their executions, and the stagings' services, which carry no
+tag, stay its own. Whoever applies the module makes the tag key and its
+bindings: `roles/resourcemanager.tagAdmin` and `tagUser` on the project, which
+an owner holds. The Store bucket has uniform bucket-level access, which IAM
+conditions need; the condition names the object paths
+`projects/_/buckets/<bucket>/objects/trust/` and `…/config/`.
 
 ## The bootstrap module
 
@@ -429,11 +427,11 @@ object paths `projects/_/buckets/<bucket>/objects/trust/` and `…/config/`.
 kept) makes an instance in a project, in two steps of its variable `image`:
 
 1. `image` null: the APIs it uses (enabled and left enabled on destroy,
-   `logging.googleapis.com` and `iamcredentials.googleapis.com` among them), the
-   identities and their grants, the log view `<prefix>-jobs`, the buckets, the Artifact Registry
-   repositories (`<prefix>-images` for the stagings' images and asset
-   bundles, `<prefix>-instance` for
-   Sandcastle's own image), the secrets and the settings. The image is then
+   `logging.googleapis.com` and `iamcredentials.googleapis.com` among them),
+   the identities and their grants, the log view `<prefix>-jobs`, the buckets,
+   the Artifact Registry repositories (`<prefix>-images` for the stagings'
+   images and asset bundles, `<prefix>-instance` for Sandcastle's own image),
+   the secrets and the settings. The image is then
    copied by its digest into `<prefix>-instance` from
    `ghcr.io/umum-ai/sandcastle`, which Cloud Run cannot pull from. GitHub
    Actions builds it there (`.github/workflows/image.yml`, decision 20)
@@ -465,28 +463,25 @@ service account's description holds them), the image, the settings' GitHub
 part and the control repository, the approvers (`serve`'s
 `SANDCASTLE_APPROVERS`) and the App's secrets.
 
-The variable `env_secrets` (secret ids of the adopter's secrets that a
-staging's config may name) grants the deployer and the service identity what
-[gcp secrets](gcp-secrets.md#in-bootstrapgcp) says. `build_secrets` (the same,
-for a config's `build_secrets`) grants the builder their values and the
-deployer and the service identity their metadata; the module makes the token
-secret `<prefix>-build-token`.
+The variables `env_secrets` and `build_secrets` (secret ids of the adopter's
+secrets that a config may name) grant the identities what
+[gcp secrets](gcp-secrets.md#in-bootstrapgcp) says.
 
-The sizes are variables too, each with the default of milestone 48 (a CPU
-as Cloud Run takes it, `1` or `1000m`, a memory `512Mi` or `1Gi`):
-`serve_cpu` / `serve_memory` (1 / 512Mi), `reconcile_cpu` /
-`reconcile_memory` (1 / 512Mi) and `converge_cpu` / `converge_memory`
-(1 / 1Gi); each is an output of the same name, beside `reconcile_job` (`<prefix>-reconcile`, the Cloud Run job of
+The sizes are variables too, each with the default of milestone 48 (a CPU as
+Cloud Run takes it, `1` or `1000m`, a memory `512Mi` or `1Gi`): `serve_cpu` /
+`serve_memory` (1 / 512Mi), `reconcile_cpu` / `reconcile_memory` (1 / 512Mi)
+and `converge_cpu` / `converge_memory` (1 / 1Gi); each is an output of the
+same name, beside `reconcile_job` (`<prefix>-reconcile`, the Cloud Run job of
 `sandcastle reconcile`) and `scheduler_job` (`<prefix>-tick`, the Cloud
-Scheduler job that runs it every 5 minutes). The stand overrides a size
-from `SANDCASTLE_GCP_<SIZE>` and prints what it deployed
-([the stand](../demo/gcp.md#what-it-prints)).
+Scheduler job that runs it every 5 minutes). The stand overrides a size from
+`SANDCASTLE_GCP_<SIZE>` and prints what it deployed ([the
+stand](../demo/gcp.md#what-it-prints)).
 
 The stand's fake GitHub is no part of the module: `gcp-up.sh` deploys it
 beside it, one instance with CPU always allocated. Cloud Run replaces an
 instance at will (48's first walk saw it twice in ten minutes) and a
-replacement starts empty, possibly while the old instance still serves. So
-the fake keeps what it records (the PRs' and issues' states and comments, the
+replacement starts empty, possibly while the old instance still serves. So the
+fake keeps what it records (the PRs' and issues' states and comments, the
 default branches the stand moved, the installation tokens with their reads,
 writes and refusals, the App's delivery log) in one record of a Store: a
 directory's on the local stand (`fake-github --state-dir`), here an object of

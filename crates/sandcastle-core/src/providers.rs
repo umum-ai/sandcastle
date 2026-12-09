@@ -136,6 +136,10 @@ pub struct BuildRequest {
     /// incarnation's repository ([`Registry::destination`]); `None` for an
     /// image.
     pub destination: Option<String>,
+    /// The build secrets the build gets as `BuildKit` secrets, each id
+    /// with its source (the config's `build_secrets`): names only, read by
+    /// the builder when the build runs; never part of the key.
+    pub secrets: BTreeMap<String, String>,
 }
 
 impl BuildRequest {

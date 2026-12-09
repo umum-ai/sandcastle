@@ -11,6 +11,7 @@ pub mod app;
 pub mod browser;
 
 pub mod builder;
+pub mod buildx;
 pub mod closures;
 pub mod comments;
 pub mod consts;
@@ -32,6 +33,7 @@ pub mod router;
 
 pub use app::*;
 pub use builder::*;
+pub use buildx::*;
 pub use closures::*;
 pub use comments::*;
 pub use consts::*;
@@ -59,6 +61,7 @@ use sandcastle_core::{
     config::{Config, Settings},
     faults::Faults,
     ops::{Ops, Providers},
+    providers::Builder,
 };
 use serde_json::{Value, json};
 
@@ -74,6 +77,15 @@ pub struct Harness {
     pub github: Arc<FakeGitHub>,
     pub executor: Arc<FakeExecutor>,
     pub builder: Arc<FakeBuilder>,
+    /// The Builder every Ops and execution here builds with: the builder
+    /// double itself, or the local `Buildx` over [`Harness::buildx`].
+    pub build_with: Arc<dyn Builder>,
+    /// The launcher of the local `Buildx`, on the builder double.
+    #[allow(
+        dead_code,
+        reason = "only the server's tests read it; the CLI's, which include this file, do not"
+    )]
+    pub buildx: Arc<BuildxCli>,
     pub registry: Arc<FakeRegistry>,
     pub iac: Arc<FakeIac>,
     pub releases: Arc<FakeReleases>,
@@ -129,6 +141,27 @@ impl Harness {
         settings: &str,
         config: &str,
     ) -> Self {
+        Self::assemble(instance, docker, settings, config, false)
+    }
+
+    /// The same as [`Harness::with_config`], building with the local
+    /// `Buildx`, whose commands [`Harness::buildx`] runs on the builder
+    /// double.
+    #[allow(
+        dead_code,
+        reason = "only the server's tests build with Buildx; the CLI's, which include this file, do not"
+    )]
+    pub fn with_buildx(instance: &str, config: &str) -> Self {
+        Self::assemble(instance, Arc::default(), SETTINGS, config, true)
+    }
+
+    fn assemble(
+        instance: &str,
+        docker: Arc<FakeDocker>,
+        settings: &str,
+        config: &str,
+        buildx: bool,
+    ) -> Self {
         let clock = Arc::new(ManualClock::new(Duration::from_hours(500_000)));
         *docker.clock.lock().unwrap() = Some(clock.clone());
         let gates = Arc::new(Gates::default());
@@ -157,6 +190,8 @@ impl Harness {
         std::fs::write(data.path().join("bin/tofu"), exe("1.13.11", "shipped")).unwrap();
         let builder = demo_builder(instance, &clock, &gates, &docker, data.path());
         let iac = demo_iac(&clock, &gates, &docker, data.path());
+        let secrets = processes::env_secrets(data.path());
+        let (cli, build_with) = build_with(&builder, instance, secrets, buildx);
         let ops = Ops::new(
             Providers {
                 settings: settings.clone(),
@@ -164,7 +199,7 @@ impl Harness {
                 github: github.clone(),
                 executor: executor.clone(),
                 images: images.clone(),
-                builder: builder.clone(),
+                builder: build_with.clone(),
                 registry: registry.clone(),
                 state: iac.clone(),
                 clock: clock.clone(),
@@ -195,6 +230,8 @@ impl Harness {
             router: sandcastle_server::router(ops.clone(), KEY, None, Some(WEBHOOK_SECRET)),
             ops,
             builder,
+            build_with,
+            buildx: cli,
             registry,
             jobs: Arc::new(FakeJobs {
                 clock: clock.clone(),

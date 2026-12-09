@@ -93,14 +93,22 @@ impl Pending {
     }
 }
 
-/// The problems of `config`'s reach: each secret of its `env_secrets` the
-/// instance does not reach in `secrets`, named with its variable and why,
+/// The problems of `config`'s reach.
+///
+/// Each secret of its `env_secrets` and each source of its `build_secrets`
+/// the instance does not reach in `secrets`, named with its variable or id
+/// and why,
 /// judged from what `secrets` tells without a value (PRD §12).
 pub async fn reach(secrets: &dyn Secrets, config: &Config) -> Vec<String> {
     let mut problems = Vec::new();
     for (var, secret) in &config.env_secrets {
         if let Err(e) = secrets.reach(secret).await {
             problems.push(format!("env_secrets.{var}: {e:#}"));
+        }
+    }
+    for (id, source) in &config.build_secrets {
+        if let Err(e) = secrets.reach_build(source).await {
+            problems.push(format!("build_secrets.{id}: {e:#}"));
         }
     }
     problems

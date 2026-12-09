@@ -22,6 +22,7 @@ async fn a_failed_build_returns_its_whole_output_stdout_then_stderr() {
             binary: "buildx".into(),
             docker: "docker".into(),
             instance: "epic-a".into(),
+            secrets: Arc::new(sandcastle_core::providers::NoSecrets),
         };
         std::fs::write(Buildx::iidfile(&request), format!("{IMAGE}\n")).unwrap();
         let output = match buildx.build(&request).await {
@@ -94,6 +95,7 @@ async fn buildx_builds_by_attempt_tag_with_the_configured_inputs_and_nothing_of_
         binary: "/tools/buildx".into(),
         docker: "/tools/docker".into(),
         instance: "epic-a".into(),
+        secrets: Arc::new(sandcastle_core::providers::NoSecrets),
     };
     // An execution of staging `demo` at seq 7 fetched the context into
     // its run's directory: the command names no staging all the same.
@@ -207,6 +209,7 @@ async fn an_asset_build_exports_its_target_stage_into_a_directory_and_makes_no_i
         binary: "/tools/buildx".into(),
         docker: "/tools/docker".into(),
         instance: "epic-a".into(),
+        secrets: Arc::new(sandcastle_core::providers::NoSecrets),
     };
     let dir = tempfile::tempdir().unwrap();
     let run = dir.path().join("work/demo/7/run");
@@ -249,6 +252,7 @@ async fn a_find_fails_when_docker_does_not_answer() {
         binary: "buildx".into(),
         docker: "docker".into(),
         instance: "epic-a".into(),
+        secrets: Arc::new(sandcastle_core::providers::NoSecrets),
     };
     let e = buildx.find("ab12").await.unwrap_err();
     assert!(e.to_string().contains("docker image inspect failed"), "{e}");

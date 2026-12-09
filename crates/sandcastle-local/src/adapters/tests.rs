@@ -51,6 +51,7 @@ fn request(dir: &std::path::Path) -> BuildRequest {
         attempt: "0123456789abcdef0123456789abcdef".into(),
         inc: String::new(),
         destination: None,
+        secrets: BTreeMap::new(),
     }
 }
 
@@ -170,6 +171,7 @@ async fn buildx_and_docker_run_as_tools_that_die_with_the_execution_and_converge
         binary: "buildx".into(),
         docker: "docker".into(),
         instance: "epic-a".into(),
+        secrets: Arc::new(sandcastle_core::providers::NoSecrets),
     };
     let dir = tempfile::tempdir().unwrap();
     buildx.build(&request(dir.path())).await.unwrap();

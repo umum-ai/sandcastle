@@ -16,6 +16,14 @@ pub trait Secrets: Send + Sync {
     /// it and never a value.
     async fn reach(&self, name: &str) -> Result<()>;
 
+    /// Whether the instance reaches `source` as a build secret's, judged
+    /// as [`Secrets::reach`]: on the local adapter the same names; on
+    /// Google Cloud the secrets granted the builder, and
+    /// `builder-access-token`, which is always reached.
+    async fn reach_build(&self, source: &str) -> Result<()> {
+        self.reach(source).await
+    }
+
     /// The value of the secret `name`, read now: an error names it and
     /// never a value.
     async fn read(&self, name: &str) -> Result<String>;

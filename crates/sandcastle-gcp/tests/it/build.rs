@@ -76,6 +76,7 @@ impl Stand {
             attempt: attempt.into(),
             inc: String::new(),
             destination: None,
+            secrets: BTreeMap::new(),
         }
     }
 
