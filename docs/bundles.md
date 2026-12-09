@@ -102,10 +102,12 @@ so a value changed since is the one imported with, and a secret it cannot
 read stops it, naming the secret, before any IaC command; the value
 reaches `tofu` through its environment alone, never as an argument. On the
 local adapter it takes exactly the bundle's binary (the host is the
-instance's), pulls the bundle's assets from the local registry into
-`./sandcastle-import/assets/<svc>`, materialises the bundle under
-`./sandcastle-import/stack` and imports into the staging's state file
-`<data>/state/<name>.tfstate`.
+instance's), works in a directory of `./sandcastle-import` made new for
+that import (`import`, else `import-<n>`), pulls the bundle's assets from
+the local registry into its `assets/<svc>`, materialises the bundle under
+its `stack` and imports into the staging's state file
+`<data>/state/<name>.tfstate`; it removes and writes over nothing that
+exists under `./sandcastle-import`.
 
 ### The shared states
 
@@ -136,10 +138,11 @@ Cloud Storage for its own write permissions on the source's bucket and
 fails on any or on no answer (an error, or none within 30 s on the injected
 clock) ([gcp secrets](gcp-secrets.md#shared-states-in-bootstrapgcp)).
 `sandcastle import` reads the bundle's sources with the operator's
-credentials into a new directory of `./sandcastle-import`, first of all,
-before it removes or pulls anything there and before it runs the IaC, and
-stops naming the source when one cannot be read or is refused; it never
-clears a directory a listed state could be in. On `gcp` it makes no check of
+credentials into a new directory of its workspace (on the local adapter a
+workspace made new for the import), first of all, before it pulls anything
+and before it runs the IaC, and stops naming the source when one cannot be
+read or is refused; on the local adapter it clears no directory, so a listed
+state under `./sandcastle-import`, or behind a link there, stays as it is. On `gcp` it makes no check of
 permissions.
 
 ## The state lock

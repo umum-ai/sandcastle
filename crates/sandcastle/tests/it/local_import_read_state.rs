@@ -78,11 +78,11 @@ fn overlap(error: &anyhow::Error, source: &str) {
 }
 
 /// A listed state `b.tfstate` and its lock, read-only, in the read-only
-/// `read_state` of `import_dir`, where an earlier import wrote its copies:
-/// the directory, the state and the lock.
+/// `import/read_state` of `import_dir`, where an earlier import wrote its
+/// copies: the directory, the state and the lock.
 fn under_import(import_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let under = import_dir.join("read_state");
-    std::fs::create_dir(&under).unwrap();
+    let under = import_dir.join("import").join("read_state");
+    std::fs::create_dir_all(&under).unwrap();
     let (inner, lock) = (under.join("b.tfstate"), under.join(".b.tfstate.lock.info"));
     std::fs::write(&inner, state("inner")).unwrap();
     std::fs::write(&lock, b"{}").unwrap();
@@ -91,6 +91,46 @@ fn under_import(import_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     }
     chmod(&under, 0o555);
     (under, inner, lock)
+}
+
+/// A listed state `c.tfstate` and its lock, read-only, in the read-only
+/// `linked`, reached through the link `import/stack` of `import_dir`, where
+/// an earlier import materialised its bundle: the listed path.
+fn behind_link(import_dir: &Path, linked: &Path) -> PathBuf {
+    std::fs::create_dir(linked).unwrap();
+    let (file, lock) = (
+        linked.join("c.tfstate"),
+        linked.join(".c.tfstate.lock.info"),
+    );
+    std::fs::write(&file, state("linked")).unwrap();
+    std::fs::write(&lock, b"{}").unwrap();
+    for f in [&file, &lock] {
+        chmod(f, 0o444);
+    }
+    chmod(linked, 0o555);
+    let link = import_dir.join("import").join("stack");
+    std::os::unix::fs::symlink(linked, &link).unwrap();
+    link.join("c.tfstate")
+}
+
+/// Asserts the earlier import's `stack` of `import_dir`, a link to the
+/// directory `linked` of `root` holding the listed state `listed`, is
+/// neither cleared nor written through.
+fn unchanged_behind_link(import_dir: &Path, root: &Path, listed: &Path) {
+    let linked = root.join("linked");
+    let link = import_dir.join("import").join("stack");
+    assert_eq!(std::fs::read_link(link).unwrap(), linked);
+    assert_eq!(std::fs::read(listed).unwrap(), state("linked"));
+    let mut names: Vec<_> = std::fs::read_dir(&linked)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, [".c.tfstate.lock.info", "c.tfstate"]);
+    assert_eq!(
+        std::fs::read(linked.join(".c.tfstate.lock.info")).unwrap(),
+        b"{}"
+    );
 }
 
 #[tokio::test]
@@ -106,11 +146,13 @@ async fn read_state_import_local() {
     let clean = tempfile::tempdir().unwrap();
     let (under, inner, lock) = under_import(clean.path());
     let second = inner.display().to_string();
+    let listed = behind_link(clean.path(), &root.path().join("linked"));
+    let third = listed.display().to_string();
     let mut h = Harness::new();
-    h.list_states(&[&source, &second]);
+    h.list_states(&[&source, &second, &third]);
     let config = CONFIG.replace("{instance}", "test").replacen(
         "\nrepos: [",
-        &format!("\nread_state: [{source:?}, {second:?}]\nrepos: ["),
+        &format!("\nread_state: [{source:?}, {second:?}, {third:?}]\nrepos: ["),
         1,
     );
     serve_config(&h.github, &*h.store, &h.settings, &config);
@@ -123,7 +165,9 @@ async fn read_state_import_local() {
     let outside = &result.attention.as_ref().unwrap().resources[0];
     let command = &outside.import;
     assert!(
-        !command.contains(&source) && !command.contains(&second),
+        [&source, &second, &third]
+            .iter()
+            .all(|s| !command.contains(s.as_str())),
         "{command}"
     );
 
@@ -147,14 +191,18 @@ async fn read_state_import_local() {
     for cmd in &ran {
         let words = format!("{:?} {:?}", cmd.args, cmd.env);
         assert!(
-            !words.contains(&source) && !words.contains(&second),
+            [&source, &second, &third]
+                .iter()
+                .all(|s| !words.contains(s.as_str())),
             "{words}"
         );
         let paths: Vec<String> = serde_json::from_str(&cmd.env["TF_VAR_read_state"]).unwrap();
-        assert_eq!(paths.len(), 2, "{paths:?}");
-        for (path, value) in paths.iter().zip(["two", "inner"]) {
-            // a new directory beside the one holding the listed state
-            assert!(Path::new(path).starts_with(clean.path().join("read_state-1")));
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        for (path, value) in paths.iter().zip(["two", "inner", "linked"]) {
+            // a new workspace beside the earlier import's, which holds two
+            // of the listed states
+            let fresh = clean.path().join("import-1").join("read_state");
+            assert!(Path::new(path).starts_with(fresh), "{path}");
             let read: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(read["outputs"]["greeting"]["value"], value);
             assert_eq!(read["resources"], json!([]));
@@ -164,6 +212,7 @@ async fn read_state_import_local() {
         std::fs::read(&inner).unwrap(),
         std::fs::read(&lock).unwrap(),
     );
+    unchanged_behind_link(clean.path(), root.path(), &listed);
 
     // the import's own directory made writable since: refused, naming the
     // state in it, before anything under it is removed or any command runs
@@ -189,4 +238,5 @@ async fn read_state_import_local() {
     assert_eq!(entries.collect::<Vec<_>>(), ["a.tfstate"]);
     chmod(&dir, 0o755);
     chmod(&under, 0o755);
+    chmod(&root.path().join("linked"), 0o755);
 }

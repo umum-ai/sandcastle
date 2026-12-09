@@ -128,10 +128,10 @@ async fn the_local_import_reads_the_bundles_secrets_again() {
             "{cmd:?}"
         );
     }
-    // the bundle materialised in the operator's directory
+    // the bundle materialised in a new workspace of the operator's directory
     let root = init.args[0].strip_prefix("-chdir=").unwrap();
     assert!(
-        Path::new(root).starts_with(clean.path().join("stack")),
+        Path::new(root).starts_with(clean.path().join("import").join("stack")),
         "{root}"
     );
     assert!(Path::new(root).join("main.tf").is_file(), "{root}");

@@ -143,7 +143,7 @@ nothing applied ([PRD §10](../docs/PRD.md), *Resources outside the state*).
 Each entry of `attention.resources` has the container's `name`, its full
 `id` and `import`, a command for a POSIX shell on the instance's host: with
 `<address>` replaced by the stack's resource address of that container,
-`sandcastle import` materialises the seq's bundle under
+`sandcastle import` materialises the seq's bundle in a new directory of
 `./sandcastle-import` and imports the container into the staging's state
 file with the staging's own IaC binary, environment and inputs.
 

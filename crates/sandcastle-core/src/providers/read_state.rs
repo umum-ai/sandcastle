@@ -113,8 +113,7 @@ pub async fn write_outputs(
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    std::fs::create_dir_all(parent)?;
-    let dir = fresh_dir(parent)?;
+    let dir = fresh_dir(parent, "read_state")?;
     let mut paths = Vec::new();
     for (i, file) in files.into_iter().enumerate() {
         let path = dir.join(format!("{i}.tfstate"));
@@ -124,13 +123,19 @@ pub async fn write_outputs(
     Ok(paths)
 }
 
-/// A directory of `parent` that did not exist, made now.
-fn fresh_dir(parent: &Path) -> Result<PathBuf> {
+/// A directory of `parent` (made if missing) that did not exist, made
+/// now: `<name>`, else `<name>-<n>`. Nothing that exists is reused.
+///
+/// # Errors
+///
+/// When `parent` cannot be written.
+pub fn fresh_dir(parent: &Path, name: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(parent)?;
     for n in 0.. {
         let name = if n == 0 {
-            "read_state".to_owned()
+            name.to_owned()
         } else {
-            format!("read_state-{n}")
+            format!("{name}-{n}")
         };
         let dir = parent.join(name);
         match std::fs::create_dir(&dir) {

@@ -5,16 +5,18 @@
 //! once the execution has ended, from a directory of their own.
 //!
 //! It stands alone, as on `gcp` ([`crate::gcp::import`]): it reads the
-//! staging's recorded bundle from the Store, pulls each asset bundle by its
-//! digest from the local registry into a fresh `<dir>/assets/<svc>`,
-//! materialises the bundle under `<dir>/stack`, takes exactly the bundle's
+//! staging's recorded bundle from the Store and works in a directory of
+//! `<dir>` made new for it, `<dir>/import` (else `import-<n>`): it pulls
+//! each asset bundle by its digest from the local registry into its
+//! `assets/<svc>`, materialises the bundle under its `stack`, takes exactly the bundle's
 //! binary, reads each secret of its `env_secrets` again from the
 //! instance's env file, then runs `init` and `import` on the staging's own
 //! state file with the bundle's inputs and environment. A secret's value
 //! goes to the `IaC` process's environment alone; one that cannot be read
 //! stops the import, naming it, before any binary runs. So does a state of
-//! its `read_state`, each judged again and read, outputs only, into
-//! `<dir>/read_state`.
+//! its `read_state`, each judged again and read, outputs only, into its
+//! `read_state`. Nothing under `<dir>` that exists is removed or written
+//! over, so a listed state there, or behind a link there, stays as it is.
 
 use std::{path::Path, sync::Arc};
 
@@ -24,7 +26,8 @@ use sandcastle_core::{
     binaries::Binaries,
     bundles,
     providers::{
-        ApplyRequest, Builder, Registry, Secrets, SharedStates, read_env_secrets, write_outputs,
+        ApplyRequest, Builder, Registry, Secrets, SharedStates, fresh_dir, read_env_secrets,
+        write_outputs,
     },
     staging::{Journal, journal_key},
     store::Store,
@@ -69,17 +72,15 @@ impl Import {
             .with_context(|| format!("the journal of {name}"))?;
         let inc = journal.incarnation();
         let bundle = bundles::read(&*self.store, &inc, digest)?;
-        // each judged and read again now, before anything under `dir` is
-        // removed and before any binary runs: one that cannot be read, or is
-        // refused, stops the import, naming it; the copies go to a new
-        // directory, so a listed state under `dir` is never cleared
+        // a new workspace: what an earlier import (or anything else) left
+        // under `dir` is never cleared, a listed state there included
+        let dir = &fresh_dir(dir, "import")?;
+        // each judged and read again now, before any binary runs: one that
+        // cannot be read, or is refused, stops the import, naming it
         let read = write_outputs(&*self.states, &bundle.read_state, dir).await?;
         let mut inputs = bundle.inputs.clone();
         for (svc, asset) in &mut inputs.assets {
             let dest = dir.join("assets").join(svc.as_str());
-            if dest.exists() {
-                std::fs::remove_dir_all(&dest)?;
-            }
             std::fs::create_dir_all(&dest)?;
             pull_into(&*self.registry, &inc, asset, &dest)
                 .await
@@ -97,7 +98,7 @@ impl Import {
         let request = ApplyRequest {
             binary: resolved.path.display().to_string(),
             iac: bundle.iac.binary.clone(),
-            work: dir.to_path_buf(),
+            work: dir.clone(),
             dir: bundle
                 .materialise(&dir.join("stack"))
                 .with_context(|| format!("writing the bundle into {}", dir.display()))?,
