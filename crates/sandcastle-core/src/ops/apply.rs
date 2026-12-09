@@ -133,15 +133,14 @@ impl Run<'_> {
     }
 
     /// Each shared state of `sources` read now and written, outputs only,
-    /// into this run's `read_state` directory ([`write_outputs`]): the
+    /// into a new directory of this run's ([`write_outputs`]): the
     /// files, in order. Run within the step `iac`, which a source that
     /// cannot be read fails, naming it.
     pub(super) async fn read_shared(
         &self,
         sources: &[String],
     ) -> anyhow::Result<Vec<std::path::PathBuf>> {
-        let dir = self.work.join("read_state");
-        write_outputs(&*self.c.states, sources, &dir).await
+        write_outputs(&*self.c.states, sources, &self.work).await
     }
 
     /// The request that runs `bundle`, its files materialised into this

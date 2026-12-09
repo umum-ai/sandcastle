@@ -69,6 +69,11 @@ impl Import {
             .with_context(|| format!("the journal of {name}"))?;
         let inc = journal.incarnation();
         let bundle = bundles::read(&*self.store, &inc, digest)?;
+        // each judged and read again now, before anything under `dir` is
+        // removed and before any binary runs: one that cannot be read, or is
+        // refused, stops the import, naming it; the copies go to a new
+        // directory, so a listed state under `dir` is never cleared
+        let read = write_outputs(&*self.states, &bundle.read_state, dir).await?;
         let mut inputs = bundle.inputs.clone();
         for (svc, asset) in &mut inputs.assets {
             let dest = dir.join("assets").join(svc.as_str());
@@ -85,10 +90,6 @@ impl Import {
         for image in inputs.images.values_mut() {
             *image = self.builder.reference(image);
         }
-        // each judged and read again now, before any binary runs: one that
-        // cannot be read, or is refused, stops the import, naming it
-        let read =
-            write_outputs(&*self.states, &bundle.read_state, &dir.join("read_state")).await?;
         let resolved = self.binaries.exact(digest, &bundle.iac).await?;
         // read again now: a value changed since the apply is the one
         // imported with

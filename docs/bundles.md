@@ -117,7 +117,9 @@ a destroy at each bundle it visits, an expiry, `sandcastle import`) reads
 that bundle's sources again, within the instance's reach at that time, so an
 output changed since is the one it runs with. Each source is read through
 the adapter's `SharedStates` (`providers/read_state.rs`) and written into
-the run's directory as `read_state/<i>.tfstate`: a version-4 state file of
+a directory of the run's made new for them (`read_state/<i>.tfstate`, the
+next `read_state-<n>/` when that exists), only once every source was read:
+a version-4 state file of
 the local backend holding the source's outputs alone (each with its type,
 value and `sensitive` as the source has it), no resource. The IaC process
 gets the paths in the variable `read_state` (`TF_VAR_read_state`, a JSON
@@ -133,9 +135,11 @@ before any change; on `gcp` a run of the instance's identity first asks
 Cloud Storage for its own write permissions on the source's bucket and
 fails on any or on no answer ([gcp secrets](gcp-secrets.md#shared-states-in-bootstrapgcp)).
 `sandcastle import` reads the bundle's sources with the operator's
-credentials into `./sandcastle-import/read_state/` before it runs the IaC,
-and stops naming the source when one cannot be read; on `gcp` it makes no
-check of permissions.
+credentials into a new directory of `./sandcastle-import`, first of all,
+before it removes or pulls anything there and before it runs the IaC, and
+stops naming the source when one cannot be read or is refused; it never
+clears a directory a listed state could be in. On `gcp` it makes no check of
+permissions.
 
 ## The state lock
 

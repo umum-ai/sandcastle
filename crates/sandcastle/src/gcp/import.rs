@@ -64,6 +64,13 @@ pub async fn import(
         serde_json::from_slice(&record.value).with_context(|| format!("the journal of {name}"))?;
     let inc = journal.incarnation();
     let bundle = bundles::read(&*store, &inc, digest)?;
+    // each shared state of the bundle read again with the caller's own
+    // credential (no check of its permissions: they are a human's), before
+    // anything under `dir` is removed and before any binary runs: one that
+    // cannot be read stops the import, naming it; the copies go to a new
+    // directory of `dir`
+    let states = world.states(&gcp, false);
+    let read = write_outputs(&states, &bundle.read_state, dir).await?;
     let mut inputs = bundle.inputs.clone();
     // pulled before any binary runs: an asset that cannot be unpacked stops
     // the import before anything is launched
@@ -79,11 +86,6 @@ pub async fn import(
             .with_context(|| format!("pulling the asset bundle of {svc}"))?;
         *asset = dest.display().to_string();
     }
-    // each shared state of the bundle read again with the caller's own
-    // credential (no check of its permissions: they are a human's), before
-    // any binary runs: one that cannot be read stops the import, naming it
-    let states = world.states(&gcp, false);
-    let read = write_outputs(&states, &bundle.read_state, &dir.join("read_state")).await?;
     // the bundle's binary at its version, built for this host: the bundle's
     // checksum is of the converge job's platform (amd64), which a host of
     // another (an aarch64 workstation) cannot run

@@ -47,11 +47,24 @@ async fn read_state_import_local() {
     chmod(&file, 0o444);
     chmod(&dir, 0o555);
     let source = file.display().to_string();
+    // a second, with its lock, under the import's own directory, where an
+    // earlier import wrote its copies: read-only when approved
+    let clean = tempfile::tempdir().unwrap();
+    let under = clean.path().join("read_state");
+    std::fs::create_dir(&under).unwrap();
+    let (inner, lock) = (under.join("b.tfstate"), under.join(".b.tfstate.lock.info"));
+    std::fs::write(&inner, state("inner")).unwrap();
+    std::fs::write(&lock, b"{}").unwrap();
+    for f in [&inner, &lock] {
+        chmod(f, 0o444);
+    }
+    chmod(&under, 0o555);
+    let second = inner.display().to_string();
     let mut h = Harness::new();
-    h.list_states(&[&source]);
+    h.list_states(&[&source, &second]);
     let config = CONFIG.replace("{instance}", "test").replacen(
         "\nrepos: [",
-        &format!("\nread_state: [{source:?}]\nrepos: ["),
+        &format!("\nread_state: [{source:?}, {second:?}]\nrepos: ["),
         1,
     );
     serve_config(&h.github, &*h.store, &h.settings, &config);
@@ -64,6 +77,7 @@ async fn read_state_import_local() {
     let outside = &result.attention.as_ref().unwrap().resources[0];
     let command = &outside.import;
     assert!(!command.contains(&source), "{command}");
+    assert!(!command.contains(&second), "{command}");
 
     rewrite(&dir, &file, "two");
     let before = std::fs::read(&file).unwrap();
@@ -91,7 +105,6 @@ async fn read_state_import_local() {
         },
     };
     let (name, bundle) = (flag(command, "name"), flag(command, "bundle"));
-    let clean = tempfile::tempdir().unwrap();
     import
         .run(
             &name,
@@ -106,16 +119,44 @@ async fn read_state_import_local() {
     assert_eq!(ran.len(), 2);
     for cmd in &ran {
         let words = format!("{:?} {:?}", cmd.args, cmd.env);
-        assert!(!words.contains(&source), "{words}");
+        assert!(
+            !words.contains(&source) && !words.contains(&second),
+            "{words}"
+        );
         let paths: Vec<String> = serde_json::from_str(&cmd.env["TF_VAR_read_state"]).unwrap();
-        let [path] = paths.as_slice() else {
-            panic!("{paths:?}")
-        };
-        assert!(Path::new(path).starts_with(clean.path()), "{path}");
-        let read: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        assert_eq!(read["outputs"]["greeting"]["value"], "two");
-        assert_eq!(read["resources"], json!([]));
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        for (path, value) in paths.iter().zip(["two", "inner"]) {
+            // a new directory beside the one holding the listed state
+            assert!(Path::new(path).starts_with(clean.path().join("read_state-1")));
+            let read: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(read["outputs"]["greeting"]["value"], value);
+            assert_eq!(read["resources"], json!([]));
+        }
     }
+    let (inner_before, lock_before) = (
+        std::fs::read(&inner).unwrap(),
+        std::fs::read(&lock).unwrap(),
+    );
+
+    // the import's own directory made writable since: refused, naming the
+    // state in it, before anything under it is removed or any command runs
+    chmod(&under, 0o755);
+    let refused = import.run(
+        &name,
+        &bundle,
+        "docker_container.stray",
+        &outside.id,
+        clean.path(),
+    );
+    let refused = format!("{:#}", refused.await.unwrap_err());
+    let named = format!(
+        "the listed state {second} cannot be read: refused: {second} overlaps what a run could write"
+    );
+    assert!(refused.starts_with(&named), "{refused}");
+    assert_eq!(launcher.0.lock().unwrap().len(), 2);
+    assert_eq!(std::fs::read(&inner).unwrap(), inner_before);
+    assert_eq!(std::fs::read(&lock).unwrap(), lock_before);
+    chmod(&under, 0o555);
 
     // made writable since: refused, naming it, before any command
     chmod(&file, 0o644);
@@ -139,4 +180,5 @@ async fn read_state_import_local() {
         .map(|e| e.unwrap().file_name());
     assert_eq!(entries.collect::<Vec<_>>(), ["a.tfstate"]);
     chmod(&dir, 0o755);
+    chmod(&under, 0o755);
 }

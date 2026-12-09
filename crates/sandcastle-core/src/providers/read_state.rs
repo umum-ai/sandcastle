@@ -86,31 +86,57 @@ pub fn outputs_only(bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Each source of `sources` read now from `states` and written, outputs
-/// only, into `dir` (emptied first) as `<i>.tfstate`: the paths, in
-/// `sources`' order. A source that cannot be read fails, naming it.
+/// only, as `<i>.tfstate` into a directory of `parent` made new for them
+/// (`read_state`, else `read_state-<n>`): the paths, in `sources`' order.
+/// Every source is read (and, on the local adapter, judged) before
+/// anything is written, and nothing that exists is removed or written
+/// over: a listed state under `parent` stays as it is. A source that
+/// cannot be read fails, naming it.
 ///
 /// # Errors
 ///
 /// When a source cannot be read or holds no state of format version 4, or
-/// `dir` cannot be written.
+/// `parent` cannot be written.
 pub async fn write_outputs(
     states: &dyn SharedStates,
     sources: &[String],
-    dir: &Path,
+    parent: &Path,
 ) -> Result<Vec<PathBuf>> {
-    if dir.exists() {
-        std::fs::remove_dir_all(dir)?;
-    }
-    let mut paths = Vec::new();
-    for (i, source) in sources.iter().enumerate() {
+    let mut files = Vec::new();
+    for source in sources {
         let failed =
             |e: anyhow::Error| anyhow::anyhow!("the listed state {source} cannot be read: {e:#}");
         let bytes = states.read(source).await.map_err(failed)?;
-        let file = outputs_only(&bytes).map_err(failed)?;
-        std::fs::create_dir_all(dir)?;
+        files.push(outputs_only(&bytes).map_err(failed)?);
+    }
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    std::fs::create_dir_all(parent)?;
+    let dir = fresh_dir(parent)?;
+    let mut paths = Vec::new();
+    for (i, file) in files.into_iter().enumerate() {
         let path = dir.join(format!("{i}.tfstate"));
-        std::fs::write(&path, file)?;
+        std::io::Write::write_all(&mut std::fs::File::create_new(&path)?, &file)?;
         paths.push(path);
     }
     Ok(paths)
+}
+
+/// A directory of `parent` that did not exist, made now.
+fn fresh_dir(parent: &Path) -> Result<PathBuf> {
+    for n in 0.. {
+        let name = if n == 0 {
+            "read_state".to_owned()
+        } else {
+            format!("read_state-{n}")
+        };
+        let dir = parent.join(name);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    unreachable!("a directory is made before the names run out")
 }
