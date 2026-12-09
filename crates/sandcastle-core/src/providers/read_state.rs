@@ -88,6 +88,7 @@ pub fn outputs_only(bytes: &[u8]) -> Result<Vec<u8>> {
 /// Each source of `sources` read now from `states` and written, outputs
 /// only, as `<i>.tfstate` into a directory of `parent` made new for them
 /// (`read_state`, else `read_state-<n>`): the paths, in `sources`' order.
+///
 /// Every source is read (and, on the local adapter, judged) before
 /// anything is written, and nothing that exists is removed or written
 /// over: a listed state under `parent` stays as it is. A source that
