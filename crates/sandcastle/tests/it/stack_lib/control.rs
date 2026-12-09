@@ -21,7 +21,7 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
     let script = "source scripts/stack-lib.sh && check_limits && control_repo host http://host:4250/package.txt";
     let limits = "SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s";
     let (code, _, err) = s.lib(&format!(
-        "env -u SANDCASTLE_STAGINGS {limits} bash -c '{script}'"
+        "env -u SANDCASTLE_STAGINGS {limits} bash -c 'set -euo pipefail; {script}'"
     ));
     assert_eq!(code, 0, "{err}");
     let repos = Repos::load(&s.dir().join("control")).unwrap();
@@ -103,7 +103,7 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
 
     // one staging: low-stagings is the stand's config, and is refused
     let (code, _, err) =
-        s.lib("SANDCASTLE_STAGINGS=1 bash -c 'source scripts/stack-lib.sh && control_repo host http://host:4250/package.txt'");
+        s.lib("SANDCASTLE_STAGINGS=1 bash -c 'set -euo pipefail; source scripts/stack-lib.sh && control_repo host http://host:4250/package.txt'");
     assert_eq!(code, 0, "{err}");
     let out = Command::new("sh")
         .args(["-c", &format!("{command} low-stagings")])

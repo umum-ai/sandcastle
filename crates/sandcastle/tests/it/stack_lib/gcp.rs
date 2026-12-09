@@ -144,7 +144,7 @@ fn it_prints_the_stand_and_the_attempts_as_the_converge_identity() {
         "epic-a",
         &format!(
             r#"source {file:?}; printf '%s\n' "$SANDCASTLE_GCP_MCP_URL" "$SANDCASTLE_GCP_GITHUB_TOKEN" "$SANDCASTLE_GCP_APPROVER"
-            for a in TRUST CONFIG APP_KEY STORE; do v="SANDCASTLE_GCP_ATTEMPT_$a"; eval "${{!v}}"; done"#
+            for a in TRUST CONFIG APP_KEY STORE; do v="SANDCASTLE_GCP_ATTEMPT_$a"; eval "${{!v}}" || true; done"#
         ),
     );
     assert_eq!(values, "https://serve.run.app/mcp\ngh agent\ndemo-approver");

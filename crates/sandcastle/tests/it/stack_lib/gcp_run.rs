@@ -204,8 +204,9 @@ fn the_stands_ttl_is_the_local_stands() {
 fn the_two_installations_config_reads_the_second_installations_repository_too() {
     let shims = Shims::new("ya29.t");
     let config = |function: &str| {
-        let script =
-            format!("source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; {function} r");
+        let script = format!(
+            "source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; {function} r s gs://shared/stand"
+        );
         let (code, out, err) = shims.run(A, Some("fixmate-r0"), &script);
         assert_eq!(code, 0, "{err}");
         out

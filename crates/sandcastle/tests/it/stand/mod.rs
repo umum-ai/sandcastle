@@ -39,7 +39,7 @@ pub fn lib_in(state: &Path, script: &str) -> String {
     let out = Command::new("bash")
         .arg("-c")
         .arg(format!(
-            "source scripts/stack-lib.sh; check_limits && {script}"
+            "set -euo pipefail; source scripts/stack-lib.sh; check_limits && {script}"
         ))
         .current_dir(ROOT)
         .env("XDG_STATE_HOME", state)

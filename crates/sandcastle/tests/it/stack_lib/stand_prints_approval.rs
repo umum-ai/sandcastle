@@ -110,8 +110,22 @@ fn stand_prints_approval_gcp() {
 
     // the block of both stands carries both steps
     let local = shims.dir.path().join("stack.env");
-    let local_step = "/stand/bin/approver-cli approve <id>";
-    std::fs::write(&local, format!("SANDCASTLE_APPROVE='{local_step}'\n")).unwrap();
+    let lines = shims.lib(
+        A,
+        "check_limits && stack_env 8080 http://127.0.0.1:9 tok reg:5000",
+    );
+    std::fs::write(&local, lines).unwrap();
+    let local_step = shims.lib(
+        A,
+        &format!(
+            "source {}; printf %s \"$SANDCASTLE_APPROVE\"",
+            local.display()
+        ),
+    );
+    assert!(
+        local_step.ends_with("approver-cli approve <id>"),
+        "{local_step}"
+    );
     let block = shims.dir.path().join("block");
     let script = format!(
         "gcp_block {} {} >{}",

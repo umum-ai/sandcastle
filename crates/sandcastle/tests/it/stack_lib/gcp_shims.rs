@@ -379,7 +379,7 @@ impl Shims {
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         let mut bash = Command::new("bash");
         bash.arg("-c")
-            .arg(script)
+            .arg(format!("set -euo pipefail; {script}"))
             .current_dir(ROOT)
             .env("PATH", path)
             .env("XDG_STATE_HOME", self.dir.path())
