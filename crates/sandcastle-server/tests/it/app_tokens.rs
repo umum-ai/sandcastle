@@ -228,10 +228,8 @@ async fn a_token_the_fake_forgot_or_that_expired_is_refused_and_the_product_retr
     let late = send(&served.fake(), "GET", "/repos/demo/hello", token).await;
     assert_eq!(late, StatusCode::UNAUTHORIZED);
     let page = served.tokens().await;
-    assert_eq!(
-        requests(&page["tokens"][1]["refused"]),
-        ["GET /repos/demo/hello"]
-    );
+    let last = page["tokens"].as_array().unwrap().last().unwrap();
+    assert_eq!(requests(&last["refused"]), ["GET /repos/demo/hello"]);
 }
 
 /// A create by comment end to end, its execution, the reply's edit and a
@@ -338,8 +336,9 @@ async fn a_repository_the_app_is_not_installed_on_fails_the_operation_that_neede
 }
 
 /// Cloud Run's front end answers 411 to a POST that does not say its length
-/// (RFC 9110 §8.6): the App's POSTs without a body (minting, redelivery)
-/// send `Content-Length: 0`.
+/// (RFC 9110 §8.6): the App's POSTs say it, `Content-Length: 0` for one
+/// without a body (a redelivery); a mint's body asks for the permissions of
+/// the token's use (the reads').
 #[tokio::test]
 async fn the_apps_posts_without_a_body_say_their_length() {
     let h = Harness::new();
@@ -377,7 +376,7 @@ async fn the_apps_posts_without_a_body_say_their_length() {
     assert_eq!(
         posts,
         [
-            r#"POST /app/installations/1/access_tokens Some("0")"#,
+            r#"POST /app/installations/1/access_tokens Some("74")"#,
             r#"POST /app/hook/deliveries/1/attempts Some("0")"#,
         ]
     );

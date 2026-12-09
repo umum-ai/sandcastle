@@ -320,6 +320,9 @@ impl Stand {
     }
 
     /// The fake GitHub's `/_stand/tokens`, as JSON.
+    ///
+    /// An execution's token there is the one limited to repositories whose
+    /// permissions are `contents: read` alone ([`execution`]).
     pub async fn tokens(&self) -> Value {
         let request = axum::http::Request::get("/_stand/tokens")
             .header("accept", "application/json")
@@ -351,4 +354,12 @@ impl Stand {
             .unwrap();
         serde_json::from_slice(&bytes).unwrap()
     }
+}
+
+/// Whether `token`, as `/_stand/tokens` shows it, is an execution's: limited
+/// to repositories, its permissions `contents: read` alone. Every token
+/// Sandcastle mints has a scope; the others ask for other permissions.
+pub fn execution(token: &Value) -> bool {
+    token["scope"]["repositories"].is_array()
+        && token["scope"]["permissions"] == serde_json::json!({"contents": "read"})
 }

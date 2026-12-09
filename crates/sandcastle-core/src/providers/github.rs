@@ -52,6 +52,37 @@ pub struct PullFile {
     pub previous_filename: Option<String>,
 }
 
+/// A pull request's test merge, as [`GitHub::test_merge`] reads it: what
+/// GitHub made of merging its head onto its base branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestMerge {
+    /// Its head commit (`head.sha`) as GitHub shows it now.
+    pub head: String,
+    /// `mergeable`: `None` while GitHub computes it, `Some(false)` on a
+    /// conflict.
+    pub mergeable: Option<bool>,
+    /// `merge_commit_sha`: the test merge commit while it is mergeable; it
+    /// may lag behind a base or head that moved.
+    pub commit: Option<String>,
+}
+
+/// A commit of the Git database, as [`GitHub::git_commit`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitCommit {
+    /// Its tree's SHA.
+    pub tree: String,
+    /// Its parents' SHAs, in order.
+    pub parents: Vec<String>,
+}
+
+/// A commit to create, as [`GitHub::create_commit`] takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCommit<'a> {
+    pub message: &'a str,
+    pub tree: &'a str,
+    pub parents: &'a [String],
+}
+
 /// An issue or pull request, as [`GitHub::issue`] reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Issue {
@@ -122,6 +153,32 @@ pub trait GitHub: Send + Sync {
     /// token.
     async fn exchange_code(&self, code: &str, verifier: &str, redirect_uri: &str)
     -> Result<String>;
+    /// The test merge of pull request `number` of `repo` (GitHub's `GET
+    /// /repos/{repo}/pulls/{number}`): its head, `mergeable` and
+    /// `merge_commit_sha`; `None` when `repo` has no such PR.
+    async fn test_merge(&self, _repo: &str, _number: u64) -> Result<Option<TestMerge>> {
+        anyhow::bail!("this GitHub reads no test merge")
+    }
+    /// The commit `sha` of `repo` (GitHub's `GET
+    /// /repos/{repo}/git/commits/{sha}`): its tree and parents; `None` when
+    /// GitHub has no such commit there.
+    async fn git_commit(&self, _repo: &str, _sha: &str) -> Result<Option<GitCommit>> {
+        anyhow::bail!("this GitHub reads no commit of the Git database")
+    }
+    /// Creates `commit` in `repo` (GitHub's `POST /repos/{repo}/git/commits`),
+    /// which moves no ref: its SHA. It is sent with the write token: an
+    /// installation token of `repo`'s installation with `contents: write`
+    /// alone, limited to those of `writable` (`owner/name`) on that
+    /// installation. Only a client acting as the App mints one: an
+    /// execution's never does.
+    async fn create_commit(
+        &self,
+        _repo: &str,
+        _commit: &NewCommit<'_>,
+        _writable: &[String],
+    ) -> Result<String> {
+        anyhow::bail!("this GitHub creates no commit")
+    }
     /// Whether this client may read every one of `repos`. A client acting as
     /// the App may; one holding a token minted for some repositories, only
     /// those.

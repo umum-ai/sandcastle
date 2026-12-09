@@ -2,8 +2,9 @@
 //!
 //! Its JWT, each repository's installation, found when a request first needs
 //! that repository, and the installation tokens, minted with the JWT and
-//! renewed before they expire; and the tokens scoped to some repositories
-//! for an execution that may not act as the App, minted anew each time.
+//! renewed before they expire, each asking only for the permissions of its
+//! use ([`Grant`]); and the tokens scoped to some repositories for an
+//! execution that may not act as the App, minted anew each time.
 
 use std::{
     collections::HashMap,
@@ -23,6 +24,23 @@ use crate::API_VERSION;
 /// request that finds less left mints a new one first.
 pub const RENEWAL_MARGIN: Duration = Duration::from_mins(5);
 
+/// What a token the App mints is for, and so the permissions it asks: the
+/// App's own grant is wider than any one use, and widens none of them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Grant<'a> {
+    /// The reads: contents, issues and pull requests, read.
+    Read,
+    /// The bot's comments: `issues: write` (GitHub takes it for a PR's
+    /// comments too).
+    Reply,
+    /// The write token: `contents: write` alone, limited to those of these
+    /// repositories (`owner/name`) on the installation of the request's.
+    Write(&'a [String]),
+}
+
+/// The permissions of the reads, an execution's aside.
+const READ: &str = r#"{"contents": "read", "issues": "read", "pull_requests": "read"}"#;
+
 /// The App's id and key, and what they found and minted, in memory.
 pub(crate) struct Installations {
     app_id: String,
@@ -30,8 +48,9 @@ pub(crate) struct Installations {
     clock: Arc<dyn Clock>,
     /// Each repository's installation id, by its lowercase `owner/repo`.
     found: Mutex<HashMap<String, u64>>,
-    /// Each installation's token and its `expires_at`.
-    tokens: Mutex<HashMap<u64, (String, Duration)>>,
+    /// The tokens held, by installation and the body they were minted with
+    /// (what they may do), each with its `expires_at`.
+    tokens: Mutex<HashMap<(u64, String), (String, Duration)>>,
 }
 
 impl Installations {
@@ -56,25 +75,44 @@ impl Installations {
             .map_err(|e| anyhow::anyhow!("signing the GitHub App's JWT: {e}"))
     }
 
-    /// The installation token for `repo`: the one held while more than
-    /// [`RENEWAL_MARGIN`] is left of it on the clock, else a new one.
+    /// The installation token for `repo` of the use `grant`: the one held
+    /// for that installation and grant while more than [`RENEWAL_MARGIN`] is
+    /// left of it on the clock, else a new one. A token of one grant never
+    /// serves another.
     pub(crate) async fn token(
         &self,
         client: &reqwest::Client,
         base: &str,
         repo: &str,
+        grant: Grant<'_>,
     ) -> anyhow::Result<String> {
         let id = self.installation(client, base, repo).await?;
+        let body = match grant {
+            Grant::Read => json!({"permissions": serde_json::from_str::<Value>(READ)?}),
+            Grant::Reply => json!({"permissions": {"issues": "write"}}),
+            Grant::Write(repos) => {
+                let mut names = Vec::new();
+                for other in repos {
+                    if self.installation(client, base, other).await? == id {
+                        names.push(other.split_once('/').map_or(other.as_str(), |(_, n)| n));
+                    }
+                }
+                names.sort_unstable();
+                names.dedup();
+                json!({"repositories": names, "permissions": {"contents": "write"}})
+            }
+        };
+        let key = (id, body.to_string());
         let now = self.clock.now();
-        let held = self.tokens.lock().unwrap().get(&id).cloned();
+        let held = self.tokens.lock().unwrap().get(&key).cloned();
         if let Some((token, expires_at)) = held
             && now + RENEWAL_MARGIN < expires_at
         {
             return Ok(token);
         }
-        let (token, expires_at) = self.mint(client, base, id, None).await?;
+        let (token, expires_at) = self.mint(client, base, id, Some(&body)).await?;
         let minted = (token.clone(), expires_at);
-        self.tokens.lock().unwrap().insert(id, minted);
+        self.tokens.lock().unwrap().insert(key, minted);
         Ok(token)
     }
 

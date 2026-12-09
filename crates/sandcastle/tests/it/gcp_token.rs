@@ -6,7 +6,11 @@
 use sandcastle_core::{faults::Faults, staging::Status};
 use serde_json::{Value, json};
 
-use crate::gcp_world::{AGENT, APPROVER, CONFIG, Stand, exchange, rest};
+use sandcastle_core::providers::GitHub;
+use sandcastle_github::HttpGitHub;
+
+use crate::common::APP_KEY;
+use crate::gcp_world::{AGENT, APPROVER, CONFIG, Stand, exchange, execution, rest};
 
 /// How GitHub refuses the token of the execution an approval launches.
 enum Refusal {
@@ -35,6 +39,11 @@ async fn refused_then_ready(refusal: Refusal) -> (Value, String) {
         Refusal::Revoked => {
             let armed = stand.on_fake("/_stand/tokens/revoke-next", "").await;
             assert_eq!(armed, json!({"revoke_next": true}));
+            // an ordinary token minted meanwhile neither takes nor spends it
+            let clock = std::sync::Arc::new(sandcastle_core::clock::SystemClock);
+            let app = HttpGitHub::new(&stand.settings.github.url).with_app_key("4242", &APP_KEY.0, clock);
+            app.unwrap().default_branch("demo/hello").await.unwrap();
+            assert_eq!(stand.tokens().await["revoke_next"], true);
         }
         Refusal::Forbidden => stand.fetch_forbidden.store(true, SEQ_CST),
     }
@@ -71,10 +80,10 @@ async fn refused_then_ready(refusal: Refusal) -> (Value, String) {
     let ready = stand.finished().await.result.unwrap();
     assert_eq!(ready.status, Status::Ready, "{ready:?}");
 
-    // three scoped tokens: the waiting run's, the refused one, the restart's
+    // three executions' tokens: the waiting run's, the refused one, the restart's
     let tokens = stand.tokens().await;
     let scoped: Vec<&Value> = (tokens["tokens"].as_array().unwrap().iter())
-        .filter(|t| !t["scope"].is_null())
+        .filter(|t| execution(t))
         .collect();
     assert_eq!(scoped.len(), 3, "{tokens:#}");
     assert_eq!(scoped[2]["refused"], json!([]), "{tokens:#}");

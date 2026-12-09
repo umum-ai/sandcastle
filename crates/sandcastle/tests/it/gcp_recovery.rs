@@ -10,18 +10,17 @@ use sandcastle_core::{faults::Faults, ops::POLL, staging::Status};
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
-    AGENT, APPROVER, CONFIG, Runs, Serve, Stand, exchange, rest,
+    AGENT, APPROVER, CONFIG, Runs, Serve, Stand, exchange, execution, rest,
     walk::{create, events, get, last_execution, pass, ready, restarted},
 };
 
 const NAME: &str = "first";
 
-/// How many tokens the fake minted with a scope: an execution's (the App's
-/// own, a pass's, have none).
+/// How many executions' tokens the fake minted ([`execution`]).
 async fn scoped(stand: &Stand) -> usize {
     let tokens = stand.tokens().await;
     let all = tokens["tokens"].as_array().unwrap().iter();
-    all.filter(|t| !t["scope"].is_null()).count()
+    all.filter(|t| execution(t)).count()
 }
 
 /// The approval `id` over REST, its execution not awaited.

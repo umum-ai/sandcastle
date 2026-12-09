@@ -7,10 +7,12 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::StatusCode;
-use sandcastle_core::providers::{GitHub, Issue, OpenPull, PullFile, PullHead, PullRevision};
+use sandcastle_core::providers::{
+    GitCommit, GitHub, Issue, NewCommit, OpenPull, PullFile, PullHead, PullRevision, TestMerge,
+};
 use serde_json::Value;
 
-use crate::{HttpGitHub, unpack};
+use crate::{HttpGitHub, installations::Grant, unpack};
 
 #[async_trait]
 impl GitHub for HttpGitHub {
@@ -100,7 +102,7 @@ impl GitHub for HttpGitHub {
                 .append_pair("per_page", "100")
                 .append_pair("page", &page.to_string());
             let response = self
-                .send(repo, || {
+                .send(repo, Grant::Read, || {
                     self.client
                         .get(url.clone())
                         .header("accept", "application/vnd.github+json")
@@ -142,7 +144,7 @@ impl GitHub for HttpGitHub {
                 .append_pair("per_page", "100")
                 .append_pair("page", &page.to_string());
             let response = self
-                .send(repo, || {
+                .send(repo, Grant::Read, || {
                     self.client
                         .get(url.clone())
                         .header("accept", "application/vnd.github+json")
@@ -211,7 +213,7 @@ impl GitHub for HttpGitHub {
         let mut url = self.repo_url(repo, &parts)?;
         url.query_pairs_mut().append_pair("ref", sha);
         let response = self
-            .send(repo, || {
+            .send(repo, Grant::Read, || {
                 self.client
                     .get(url.clone())
                     .header("accept", "application/vnd.github.raw+json")
@@ -283,6 +285,23 @@ impl GitHub for HttpGitHub {
 
     /// All of them, unless this client holds an execution's token
     /// ([`HttpGitHub::with_token`]): then only those it was minted for.
+    async fn test_merge(&self, repo: &str, number: u64) -> anyhow::Result<Option<TestMerge>> {
+        self.read_test_merge(repo, number).await
+    }
+
+    async fn git_commit(&self, repo: &str, sha: &str) -> anyhow::Result<Option<GitCommit>> {
+        self.read_git_commit(repo, sha).await
+    }
+
+    async fn create_commit(
+        &self,
+        repo: &str,
+        commit: &NewCommit<'_>,
+        writable: &[String],
+    ) -> anyhow::Result<String> {
+        self.post_commit(repo, commit, writable).await
+    }
+
     fn covers(&self, repos: &[String]) -> bool {
         self.scope
             .as_ref()

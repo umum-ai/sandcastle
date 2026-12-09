@@ -5,9 +5,11 @@
 //! issue's comments, a new comment, a collaborator's permission).
 //!
 //! With the App's key ([`HttpGitHub::with_app_key`]) every request under
-//! `/repos/{owner}/{repo}/` carries the installation token of that
-//! repository, found and minted as the App ([`installations`]); without
-//! it they go without a token. `user` sends the caller's token, and
+//! `/repos/{owner}/{repo}/` carries an installation token of that
+//! repository, found and minted as the App ([`installations`]), asking only
+//! for the permissions of its use: the reads one, the bot's comments
+//! another, the commits it creates the write token; without it they go
+//! without a token. `user` sends the caller's token, and
 //! `exchange_code` the App's client secret. With the App's key it also
 //! reads and redelivers the App's webhook delivery log as the App
 //! ([`sandcastle_core::providers::HookDeliveries`]), and mints the tokens
@@ -22,6 +24,7 @@ mod comments;
 mod documents;
 mod hooks;
 pub mod installations;
+mod merges;
 mod provider;
 
 use std::{
@@ -36,7 +39,7 @@ use sandcastle_core::{clock::Clock, providers::RepoTokens};
 
 pub use comments::Bot;
 pub use documents::HttpDocuments;
-use installations::Installations;
+use installations::{Grant, Installations};
 
 /// The REST API version whose request and error contract the writes rely on,
 /// sent as `X-GitHub-Api-Version`.
@@ -148,12 +151,13 @@ impl HttpGitHub {
     /// Sends the request `build` makes for `repo`. With an execution's token,
     /// that token when it covers `repo`, else nothing is sent; a 401 or 403
     /// to it is remembered ([`refused`](sandcastle_core::providers::GitHub::refused)). With the App's
-    /// key, the installation token of `repo`; a 401 to it drops that token,
-    /// and the request is sent once more with a new one (GitHub revoked it,
-    /// or forgot it).
+    /// key, the installation token of `repo` for the use `grant`; a 401 to
+    /// it drops that token, and the request is sent once more with a new one
+    /// (GitHub revoked it, or forgot it).
     async fn send(
         &self,
         repo: &str,
+        grant: Grant<'_>,
         build: impl Fn() -> reqwest::RequestBuilder + Send,
     ) -> anyhow::Result<reqwest::Response> {
         if let Some(scope) = &self.scope {
@@ -171,13 +175,15 @@ impl HttpGitHub {
         let Some(installations) = &self.installations else {
             return Ok(build().send().await?);
         };
-        let token = installations.token(&self.client, &self.base, repo).await?;
+        let token = installations.token(&self.client, &self.base, repo, grant);
+        let token = token.await?;
         let response = build().bearer_auth(&token).send().await?;
         if response.status() != StatusCode::UNAUTHORIZED {
             return Ok(response);
         }
         installations.forget(&token);
-        let token = installations.token(&self.client, &self.base, repo).await?;
+        let token = installations.token(&self.client, &self.base, repo, grant);
+        let token = token.await?;
         Ok(build().bearer_auth(&token).send().await?)
     }
 
@@ -197,7 +203,7 @@ impl HttpGitHub {
     /// GETs `/repos/{repo}/{rest...}` (see [`Self::repo_url`]).
     async fn get(&self, repo: &str, rest: &[&str]) -> anyhow::Result<reqwest::Response> {
         let url = self.repo_url(repo, rest)?;
-        self.send(repo, || {
+        self.send(repo, Grant::Read, || {
             self.client
                 .get(url.clone())
                 .header("accept", "application/vnd.github+json")

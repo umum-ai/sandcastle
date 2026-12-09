@@ -13,7 +13,8 @@ use sandcastle_gcp::executor::REPOS_VAR;
 use serde_json::{Value, json};
 
 use crate::gcp_world::{
-    AGENT, APPROVER, CONFIG, IMAGES, SOURCE, STATE, Stand, exchange, rest, tofu::Applied,
+    AGENT, APPROVER, CONFIG, IMAGES, SOURCE, STATE, Stand, exchange, execution, rest,
+    tofu::Applied,
 };
 
 const NAME: &str = "first";
@@ -29,12 +30,12 @@ fn wider() -> String {
     )
 }
 
-/// The tokens the fake minted for some repositories: each one's scope's
-/// repositories (sorted) and the repositories it read.
+/// The executions' tokens the fake minted ([`execution`]): each one's
+/// scope's repositories (sorted) and the repositories it read.
 async fn scoped(stand: &Stand) -> Vec<(Vec<String>, Value, Value)> {
     let tokens = stand.tokens().await;
     let all = tokens["tokens"].as_array().unwrap().iter();
-    all.filter(|t| !t["scope"].is_null())
+    all.filter(|t| execution(t))
         .map(|t| {
             let mut repos: Vec<String> = (t["scope"]["repositories"].as_array().unwrap().iter())
                 .map(|r| r.as_str().unwrap().to_owned())

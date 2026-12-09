@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use sandcastle_core::providers::{IssueComment, IssueComments, Refused};
 use serde_json::Value;
 
-use crate::{API_VERSION, HttpGitHub};
+use crate::{API_VERSION, HttpGitHub, installations::Grant};
 
 impl HttpGitHub {
     /// Posts the issue comment `body` on `repo`'s issue `number`; returns the
@@ -23,7 +23,7 @@ impl HttpGitHub {
     pub async fn comment(&self, repo: &str, number: u64, body: &str) -> anyhow::Result<u64> {
         let url = format!("{}/repos/{repo}/issues/{number}/comments", self.base);
         let response = self
-            .send(repo, || with_body(self.client.post(&url), body))
+            .send(repo, Grant::Reply, || with_body(self.client.post(&url), body))
             .await
             .with_context(|| format!("POST {url}"))?;
         let status = response.status();
@@ -47,7 +47,7 @@ impl HttpGitHub {
     pub async fn edit_comment(&self, repo: &str, id: u64, body: &str) -> anyhow::Result<()> {
         let url = format!("{}/repos/{repo}/issues/comments/{id}", self.base);
         let response = self
-            .send(repo, || with_body(self.client.patch(&url), body))
+            .send(repo, Grant::Reply, || with_body(self.client.patch(&url), body))
             .await
             .with_context(|| format!("PATCH {url}"))?;
         let status = response.status();
@@ -106,7 +106,7 @@ impl HttpGitHub {
 
     /// GETs `/repos/{repo}/{rest...}?{query}` as JSON. The errors name the
     /// URL and the status, never the token.
-    async fn read(
+    pub(crate) async fn read(
         &self,
         repo: &str,
         rest: &[&str],
@@ -117,7 +117,7 @@ impl HttpGitHub {
             url.query_pairs_mut().extend_pairs(query);
         }
         let response = self
-            .send(repo, || {
+            .send(repo, Grant::Read, || {
                 self.client
                     .get(url.clone())
                     .header("accept", "application/vnd.github+json")
