@@ -146,20 +146,34 @@ pub(super) fn served_head(repos: &Repos, pull: &Pull) -> Option<(&'static str, B
     }
 }
 
-/// The changes of the PR `pull` now, as GitHub compares a PR: from the
-/// merge base of its base branch and its head ([`Repos::merge_base`]; the
-/// base branch now when they share none) to its head, so that what only
-/// the base changed is not the PR's. shortcut: a fork's PR whose fork the
-/// fake does not serve lists none, its head being no commit here. `None`
-/// when a branch it names is missing.
+impl Repos {
+    /// The commit the PR `pull` compares its changes from, as GitHub does:
+    /// the one kept at the move that merged it, else the merge base of its
+    /// base branch and its head ([`Repos::merge_base`]; the base branch now
+    /// when they share none), so that what only the base changed is not the
+    /// PR's. `None` when a branch it names is missing.
+    pub(super) fn compare_base(&self, pull: &Pull) -> Option<Branch> {
+        let key = (pull.repo.to_owned(), pull.number);
+        if let Some(from) = self.refs.lock().unwrap().merged_from.get(&key) {
+            return Some(from.clone());
+        }
+        let base_ref = self.pull_base(pull);
+        let tip = self.branch(pull.repo, &base_ref)?;
+        let head_repo = pull.fork.unwrap_or(pull.repo);
+        Some((self.merge_base(pull.repo, &base_ref, head_repo, pull.head)).unwrap_or(tip))
+    }
+}
+
+/// The changes of the PR `pull` now, as GitHub compares a PR: from
+/// [`Repos::compare_base`] to its head. shortcut: a fork's PR whose fork
+/// the fake does not serve lists none, its head being no commit here.
+/// `None` when a branch it names is missing.
 pub(super) fn pull_changes(repos: &Repos, pull: &Pull) -> Option<Vec<Change>> {
-    let base_ref = repos.pull_base(pull);
-    let tip = repos.branch(pull.repo, &base_ref)?;
-    let Some((head_repo, head)) = served_head(repos, pull) else {
+    let base = repos.compare_base(pull)?;
+    let Some((_, head)) = served_head(repos, pull) else {
         return pull.fork.map(|_| Vec::new());
     };
-    let base = repos.merge_base(pull.repo, &base_ref, head_repo, pull.head);
-    Some(changes(&base.unwrap_or(tip), &head))
+    Some(changes(&base, &head))
 }
 
 /// `GET /repos/{owner}/{repo}/pulls/{number}/files`: a page of the PR's

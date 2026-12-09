@@ -64,7 +64,7 @@ use axum::{
 use serde_json::{Map, Value, json};
 
 use super::{
-    Repos,
+    Pull, Repos,
     comments::bad_credentials,
     git::unprocessable,
     pulls::repo_id,
@@ -91,6 +91,10 @@ pub(super) struct Refs {
     /// The head of each PR a move merged, as it was then: what the PR
     /// shows from then on, whatever its head branch does after.
     pub(super) merged: BTreeMap<(String, u64), Branch>,
+    /// The commit each PR a move merged had its changes compared from just
+    /// before that move: its files stay those of the merge, whatever its
+    /// base branch does after (a fast-forward to its head branch included).
+    pub(super) merged_from: BTreeMap<(String, u64), Branch>,
 }
 
 /// The global id of the repository `full_name`.
@@ -147,6 +151,7 @@ impl Repos {
     /// Moves `branch` of `full_name` to `tip`, then marks every open PR onto
     /// it whose head it contains merged: the new SHA.
     fn set_tip(&self, full_name: &str, branch: &str, tip: Branch) -> String {
+        let from = self.compare_bases(full_name, branch);
         let sha = tip.sha.clone();
         let key = (full_name.to_owned(), branch.to_owned());
         self.pushes
@@ -155,26 +160,53 @@ impl Repos {
             .entry(key)
             .or_default()
             .push(tip);
-        self.merge_contained(full_name, branch);
+        self.merge_contained(full_name, branch, &from);
         sha
     }
 
+    /// The open same-repository PRs onto `branch` of `full_name`.
+    fn open_onto(&self, full_name: &str, branch: &str) -> Vec<&'static Pull> {
+        let mut pulls = self.states.pulls();
+        pulls.retain(|pull| {
+            pull.repo == full_name
+                && pull.fork.is_none()
+                && self.pull_base(pull) == branch
+                && (self.states.current(full_name, pull.number)).is_some_and(|s| s.open)
+        });
+        pulls
+    }
+
+    /// The commit each open PR onto `branch` of `full_name` compares its
+    /// changes from now, by number: taken before a move of that branch,
+    /// which may change it.
+    pub(super) fn compare_bases(&self, full_name: &str, branch: &str) -> BTreeMap<u64, Branch> {
+        (self.open_onto(full_name, branch).into_iter())
+            .filter_map(|pull| Some((pull.number, self.compare_base(pull)?)))
+            .collect()
+    }
+
     /// Marks every open same-repository PR onto `branch` of `full_name`
-    /// whose head that branch contains closed and merged.
-    pub(super) fn merge_contained(&self, full_name: &str, branch: &str) {
+    /// whose head that branch contains closed and merged, its head and the
+    /// commit it compared from before the move (`from`) kept.
+    pub(super) fn merge_contained(
+        &self,
+        full_name: &str,
+        branch: &str,
+        from: &BTreeMap<u64, Branch>,
+    ) {
         let Some(tip) = self.branch(full_name, branch) else {
             return;
         };
-        for pull in self.states.pulls() {
-            let onto = pull.repo == full_name && pull.fork.is_none();
-            if !onto || self.pull_base(pull) != branch {
-                continue;
-            }
-            let open = (self.states.current(full_name, pull.number)).is_some_and(|s| s.open);
-            let head = self.pull_head(pull).filter(|_| open);
+        for pull in self.open_onto(full_name, branch) {
+            let head = self.pull_head(pull);
             if let Some(head) = head.filter(|h| self.contains(full_name, &tip.sha, &h.sha)) {
                 let key = (full_name.to_owned(), pull.number);
-                self.refs.lock().unwrap().merged.insert(key, head);
+                let mut refs = self.refs.lock().unwrap();
+                if let Some(from) = from.get(&pull.number) {
+                    refs.merged_from.insert(key.clone(), from.clone());
+                }
+                refs.merged.insert(key, head);
+                drop(refs);
                 self.states.merged(full_name, pull.number);
             }
         }
@@ -208,11 +240,12 @@ pub(super) async fn push_files(
     let full_name = format!("{owner}/{repo}");
     let moving = repos.moving.lock().unwrap();
     if let Some(to) = body["to"].as_str() {
+        let from = repos.compare_bases(&full_name, &branch);
         let forwarded = repos.fast_forward(&full_name, &branch, to);
         drop(moving);
         return match forwarded {
             Ok(sha) => {
-                repos.merge_contained(&full_name, &branch);
+                repos.merge_contained(&full_name, &branch, &from);
                 Json(json!({"ref": branch, "sha": sha})).into_response()
             }
             Err(e) if e.starts_with("Branch") => not_found(e),

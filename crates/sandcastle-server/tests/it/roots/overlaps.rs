@@ -95,11 +95,14 @@ async fn roots_merged_pr_on_a_base_moved_off_its_head_is_not_planned() {
     assert_eq!((w.created().await.len(), starts(&w).len()), (made, before));
 }
 
-#[tokio::test]
-async fn roots_merged_pr_on_a_base_after_its_head_is_planned_there() {
+/// PR `n` merged by moving main to its head (`by`, given `n`) then a later
+/// commit: its selection holds, a fresh id is given, and its roots are
+/// planned on main's tip itself, no commit created.
+async fn merged_pr_planned_on_a_later_base(by: fn(u64) -> Value) {
     let mut w = RootsWorld::new(&[NET_APP], false).await;
     let n = w.open(NET_APP.name).await;
-    move_main(&w, &json!({ "head_of": n })).await;
+    move_main(&w, &by(n)).await;
+    assert_eq!(w.pull(n).await["changed_files"], NET_APP.files.len());
     let later = w.push("main", &[("README.md", "a later commit\n")]).await;
     reselected(&mut w, n).await;
     let (made, before) = (w.created().await.len(), starts(&w).len());
@@ -111,6 +114,17 @@ async fn roots_merged_pr_on_a_base_after_its_head_is_planned_there() {
     let network = starts(&w)[before].clone();
     let run = sandcastle_core::roots::run_read(&*w.h.store, &network.run);
     assert_eq!(run.unwrap().unwrap().1.merge, later);
+}
+
+#[tokio::test]
+async fn roots_merged_pr_on_a_base_after_its_head_is_planned_there() {
+    merged_pr_planned_on_a_later_base(|n| json!({ "head_of": n })).await;
+}
+
+/// The same, main fast-forwarded to the PR's head branch by name.
+#[tokio::test]
+async fn roots_pr_merged_by_a_fast_forward_is_planned_on_the_later_base() {
+    merged_pr_planned_on_a_later_base(|_| json!({ "to": NET_APP.name })).await;
 }
 
 #[tokio::test]

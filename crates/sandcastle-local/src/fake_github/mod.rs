@@ -63,7 +63,9 @@
 //!   from the PR's merge base to the tree of its head now, as GitHub
 //!   compares a PR: the merge base the nearest branch the base and the head
 //!   both derive from (a branch directory's `.base`, followed), as loaded,
-//!   or the base branch now when they share none:
+//!   or the base branch now when they share none; a PR a move merged keeps
+//!   the one it had just before that move (`refs`), whatever its base does
+//!   after (a fast-forward to its head branch included):
 //!   `added`, `removed`, `modified` (other bytes or exec bit; `additions` and
 //!   `deletions` by a line diff), and a removed path whose exact bytes and
 //!   exec bit an added path has `renamed` to it (each removed and added file

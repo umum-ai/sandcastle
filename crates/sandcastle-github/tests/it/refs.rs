@@ -250,20 +250,23 @@ async fn update_refs_from_one_tip_move_the_branch_once() {
     assert_eq!(fake.main().await, advanced[0]);
 }
 
-/// A PR merged by a move while its test merge is frozen shows no test
-/// merge, and a push to its old head branch after changes neither its head
-/// nor its files.
-#[tokio::test]
-async fn a_merged_pr_keeps_its_head_and_files_after_a_push() {
+/// A PR merged by a move of its base to its head (`by`) while its test
+/// merge is frozen shows no test merge, and a push to its old head branch
+/// after changes neither its head nor its files, which stay those it had.
+async fn merged_pr_keeps_its_head_and_files(by: Value) {
     let fake = Fake::new().await;
     let client = reqwest::Client::new();
     let url = |path: &str| format!("{}/_stand/repos/{REPO}/pulls/3/{path}", fake.base);
     let frozen = client.post(url("test-merge")).form(&[("hold", "frozen")]);
     assert!(frozen.send().await.unwrap().status().is_success());
     let files = fake.github.pull_files(REPO, 3).await.unwrap();
+    assert_eq!(files.len(), 1, "{files:?}");
     let before = fake.get(&format!("/repos/{REPO}/pulls/3")).await;
     let path = format!("/_stand/repos/{REPO}/branches/main/push");
-    fake.post(&path, &json!({"head_of": 3})).await;
+    fake.post(&path, &by).await;
+    let merged = fake.get(&format!("/repos/{REPO}/pulls/3")).await;
+    assert_eq!(merged["changed_files"], before["changed_files"], "{merged}");
+    assert_eq!(fake.github.pull_files(REPO, 3).await.unwrap(), files);
     let pushed = client.post(url("push")).send().await.unwrap();
     assert!(pushed.status().is_success(), "{}", pushed.status());
     let pull = fake.get(&format!("/repos/{REPO}/pulls/3")).await;
@@ -279,6 +282,17 @@ async fn a_merged_pr_keeps_its_head_and_files_after_a_push() {
     assert_eq!(pull["head"]["sha"], before["head"]["sha"]);
     assert_eq!(pull["changed_files"], before["changed_files"]);
     assert_eq!(fake.github.pull_files(REPO, 3).await.unwrap(), files);
+}
+
+#[tokio::test]
+async fn a_merged_pr_keeps_its_head_and_files_after_a_push() {
+    merged_pr_keeps_its_head_and_files(json!({"head_of": 3})).await;
+}
+
+/// The same, the base fast-forwarded to the PR's head branch by name.
+#[tokio::test]
+async fn a_pr_merged_by_a_fast_forward_keeps_its_files() {
+    merged_pr_keeps_its_head_and_files(json!({"to": "pr-greeting"})).await;
 }
 
 /// GitHub's compare tells whether a commit contains another: the base
