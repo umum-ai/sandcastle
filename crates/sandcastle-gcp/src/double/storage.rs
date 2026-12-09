@@ -1,7 +1,10 @@
 //! Cloud Storage's JSON API on objects, and the test side's reads and
-//! writes of them; for the contract suite's cleanup, `buckets.list` (by
-//! `project` and `prefix`, one page) and `buckets.delete` (409 while the
-//! bucket holds an object).
+//! writes of them.
+//!
+//! For the contract suite's cleanup, `buckets.list` (by `project` and
+//! `prefix`, one page) and `buckets.delete` (409 while the bucket holds an
+//! object); for the shared states, `buckets.testIamPermissions`, answered
+//! for its caller alone, and the log of every call of the objects.
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -124,10 +127,11 @@ impl Google {
     ///
     /// When the lock on the double's state is poisoned.
     pub fn grant_bucket(&self, bucket: &str, caller: &str, permissions: &[&str]) {
-        let mut state = self.state.lock().unwrap();
-        let held = state.grants.entry((bucket.into(), caller.into()));
-        held.or_default()
-            .extend(permissions.iter().map(|p| (*p).to_owned()));
+        let permissions = permissions.iter().map(|p| (*p).to_owned());
+        (self.state.lock().unwrap().grants)
+            .entry((bucket.into(), caller.into()))
+            .or_default()
+            .extend(permissions);
     }
 
     /// Makes `buckets.testIamPermissions` on `bucket` answer 503 (no answer).

@@ -77,12 +77,8 @@ impl Tofu {
         if !request.read_state.is_empty() {
             // the run-local files only: no listed state's address reaches
             // the run, over any value of the config's `env`
-            let paths: Vec<_> = request
-                .read_state
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect();
-            let list = serde_json::to_string(&paths).expect("a list of strings serializes");
+            let paths = request.read_state.iter().map(|p| p.display().to_string());
+            let list = serde_json::Value::from(paths.collect::<Vec<_>>()).to_string();
             cmd.env
                 .insert(format!("TF_VAR_{}", read_state::VARIABLE), list);
         }

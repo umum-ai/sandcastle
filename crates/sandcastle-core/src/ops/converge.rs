@@ -116,6 +116,14 @@ pub struct Converge {
     pub faults: Faults,
 }
 
+/// `config` with the runtime settings of `now`, the config current when
+/// the execution started: `env`, `iac`, `env_secrets` and `read_state`.
+fn runtime_of(config: &mut Config, now: &Config) {
+    (config.env, config.iac) = (now.env.clone(), now.iac.clone());
+    config.env_secrets.clone_from(&now.env_secrets);
+    config.read_state.clone_from(&now.read_state);
+}
+
 /// The failure of a step run within another (`iac` within `destroy`): it
 /// stands as the failure of the run.
 #[derive(Debug, thiserror::Error)]
@@ -255,9 +263,7 @@ impl Converge {
             }
             let mut config = journal.config.config()?;
             if let Some(now) = &runtime {
-                (config.env, config.iac) = (now.env.clone(), now.iac.clone());
-                config.env_secrets.clone_from(&now.env_secrets);
-                config.read_state.clone_from(&now.read_state);
+                runtime_of(&mut config, now);
             }
             if !self.enter(name, seq)? {
                 return Err(lost());

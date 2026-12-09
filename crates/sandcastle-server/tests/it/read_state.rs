@@ -100,10 +100,10 @@ impl Shared {
             .map(|e| {
                 let path = e.unwrap().path();
                 let meta = std::fs::symlink_metadata(&path).unwrap();
-                let bytes = match std::fs::read_link(&path) {
-                    Ok(target) => target.display().to_string().into_bytes(),
-                    Err(_) => std::fs::read(&path).unwrap(),
-                };
+                let bytes = std::fs::read_link(&path).map_or_else(
+                    |_| std::fs::read(&path).unwrap(),
+                    |target| target.display().to_string().into_bytes(),
+                );
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
                 (name, meta.permissions().mode(), bytes)
             })

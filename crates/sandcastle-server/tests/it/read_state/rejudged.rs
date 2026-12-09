@@ -34,7 +34,7 @@ async fn read_state_rejudged() {
     shared.write("a.tfstate", &state(&[("greeting", json!("hi"))], false));
     let link = shared.path("link.tfstate");
     shared.changing(|dir| {
-        std::os::unix::fs::symlink(dir.join("a.tfstate"), dir.join("link.tfstate")).unwrap()
+        std::os::unix::fs::symlink(dir.join("a.tfstate"), dir.join("link.tfstate")).unwrap();
     });
     let h = reading_harness(&[&link]);
     h.ready("demo", json!({})).await;

@@ -43,7 +43,10 @@ async fn read_state_unlisted() {
     let id = pending(&h, &reading(&[&a])).await;
     let unlisted = format!("{a} is not listed in the instance settings' cloud.local.read_state");
     judged(&h, &id, std::slice::from_ref(&unlisted)).await;
-    assert!(control::problems(reading(&[&a]).as_bytes()).is_empty());
+    assert_eq!(
+        control::problems(reading(&[&a]).as_bytes()),
+        [] as [String; 0]
+    );
 
     h.list_states(&[&a]);
     pass(&h.ops).await;

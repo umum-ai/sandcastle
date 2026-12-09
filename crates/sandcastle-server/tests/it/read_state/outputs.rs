@@ -52,7 +52,7 @@ pub async fn composed_names_only_own_state(h: &Harness, request: &ApplyRequest, 
     tofu.apply(request).await.ok();
     tofu.destroy(request).await.ok();
     let cmds = launcher.cmds.lock().unwrap().clone();
-    assert!(!cmds.is_empty());
+    assert_ne!(cmds.len(), 0);
     let own = h
         .iac
         .state_dir

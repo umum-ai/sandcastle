@@ -82,7 +82,7 @@ pub fn outputs_only(bytes: &[u8]) -> Result<Vec<u8>> {
         "resources": [],
         "check_results": null,
     });
-    Ok(serde_json::to_vec_pretty(&file).expect("a state serializes"))
+    Ok(serde_json::to_vec_pretty(&file)?)
 }
 
 /// Each source of `sources` read now from `states` and written, outputs

@@ -5,8 +5,9 @@
 
 use super::Config;
 
-/// Whether `source` is of a `read_state` entry's form: `gs://<bucket>/<prefix>`
-/// (a bucket's name as Cloud Storage takes one: 3 to 63 lowercase letters,
+/// Whether `source` is of a `read_state` entry's form.
+///
+/// That is `gs://<bucket>/<prefix>` (a bucket's name as Cloud Storage takes one: 3 to 63 lowercase letters,
 /// digits, `-`, `_` and `.`, beginning and ending with a letter or digit;
 /// a prefix of `/`-separated segments, none empty, `.` or `..`), or an
 /// absolute path.
