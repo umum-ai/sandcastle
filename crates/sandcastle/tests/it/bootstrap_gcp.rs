@@ -123,8 +123,8 @@ fn settings_cloud_gcp_is_gcp_cloud_and_each_key_an_output() {
     let keys: Vec<String> = object(&gcp).keys().map(ToString::to_string).collect();
     // GcpCloud denies unknown fields and requires every one of its own
     let fields = keys.iter().fold(String::new(), |s, k| {
-        // env_secrets is the one list
-        let v = if k == "env_secrets" { "[]" } else { "x" };
+        // env_secrets and build_secrets are the lists
+        let v = if k.ends_with("_secrets") { "[]" } else { "x" };
         s + "    " + k + ": " + v + "\n"
     });
     let yaml = format!(
@@ -175,7 +175,9 @@ fn the_converge_identity_never_reads_the_app_key() {
         ids,
         [
             "google_secret_manager_secret.secret[\"settings\"].id",
-            "each.value"
+            "each.value",
+            "each.value",
+            "google_secret_manager_secret.build_token.id"
         ]
     );
     for (_, kind, body) in &deployer {

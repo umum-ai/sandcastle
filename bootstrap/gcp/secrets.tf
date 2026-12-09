@@ -23,20 +23,22 @@ locals {
   }
   # cloud.gcp: the fields of sandcastle-core's GcpCloud, each an output too
   gcp = {
-    project           = var.project
-    region            = var.region
-    secrets           = "/var/lib/sandcastle/secrets"
-    store_bucket      = google_storage_bucket.bucket["store"].name
-    state_bucket      = google_storage_bucket.bucket["state"].name
-    images_repository = "${local.registry}/${google_artifact_registry_repository.images.repository_id}"
-    source_bucket     = google_storage_bucket.bucket["source"].name
-    instance          = var.prefix
-    converge_job      = local.converge_job
-    service_account   = google_service_account.service.email
-    deployer_account  = google_service_account.deployer.email
-    builder_account   = google_service_account.builder.email
-    runtime_account   = google_service_account.runtime.email
-    env_secrets       = var.env_secrets
+    project            = var.project
+    region             = var.region
+    secrets            = "/var/lib/sandcastle/secrets"
+    store_bucket       = google_storage_bucket.bucket["store"].name
+    state_bucket       = google_storage_bucket.bucket["state"].name
+    images_repository  = "${local.registry}/${google_artifact_registry_repository.images.repository_id}"
+    source_bucket      = google_storage_bucket.bucket["source"].name
+    instance           = var.prefix
+    converge_job       = local.converge_job
+    service_account    = google_service_account.service.email
+    deployer_account   = google_service_account.deployer.email
+    builder_account    = google_service_account.builder.email
+    runtime_account    = google_service_account.runtime.email
+    env_secrets        = var.env_secrets
+    build_secrets      = var.build_secrets
+    build_token_secret = google_secret_manager_secret.build_token.secret_id
   }
   # each secret's data, base64: the signing key is 32 raw bytes
   secret_data = {
@@ -72,4 +74,14 @@ resource "google_secret_manager_secret_version" "secret" {
   secret                = google_secret_manager_secret.secret[each.key].id
   secret_data           = local.secret_data[each.key]
   is_secret_data_base64 = true
+}
+
+# The token secret of the builds that name builder-access-token: made with no
+# version, each build's token is a version the deployer adds and destroys.
+resource "google_secret_manager_secret" "build_token" {
+  secret_id = "${var.prefix}-build-token"
+  replication {
+    auto {}
+  }
+  depends_on = [google_project_service.api]
 }

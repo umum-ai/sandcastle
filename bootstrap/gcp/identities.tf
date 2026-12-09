@@ -71,10 +71,11 @@ resource "google_secret_manager_secret_iam_member" "service_reads" {
   member    = google_service_account.service.member
 }
 
-# The adopter's secrets var.env_secrets name: their metadata (the state of
-# the latest version) and never a value, each secret alone.
+# The adopter's secrets var.env_secrets and var.build_secrets name: their
+# metadata (the state of the latest version) and never a value, each secret
+# alone, one grant for a name in both lists.
 resource "google_secret_manager_secret_iam_member" "service_env_secrets" {
-  for_each  = toset(var.env_secrets)
+  for_each  = toset(concat(var.env_secrets, var.build_secrets))
   project   = var.project
   secret_id = each.value
   role      = "roles/secretmanager.viewer"
@@ -153,6 +154,39 @@ resource "google_secret_manager_secret_iam_member" "deployer_env_secrets" {
   }
 }
 
+# Looks up the metadata of the adopter's secrets var.build_secrets name, each
+# secret alone (the check of a build secret before a build). Never an
+# instance secret: the plan fails if one is named.
+resource "google_secret_manager_secret_iam_member" "deployer_build_secrets" {
+  for_each  = toset(var.build_secrets)
+  project   = var.project
+  secret_id = each.value
+  role      = "roles/secretmanager.viewer"
+  member    = google_service_account.deployer.member
+  lifecycle {
+    precondition {
+      condition     = !contains([for k in keys(local.secret_files) : "${var.prefix}-${k}"], each.value)
+      error_message = "build_secrets: ${each.value} is one of the instance's own secrets (<prefix>-<file>), which no staging may name."
+    }
+  }
+}
+
+# Adds and destroys the versions of the token secret, which carry a build's
+# minted builder token, on that secret alone.
+resource "google_secret_manager_secret_iam_member" "deployer_build_token" {
+  secret_id = google_secret_manager_secret.build_token.id
+  role      = "roles/secretmanager.secretVersionManager"
+  member    = google_service_account.deployer.member
+}
+
+# Mints access tokens of the builder (iamcredentials generateAccessToken),
+# on that account alone.
+resource "google_service_account_iam_member" "deployer_mints_builder_token" {
+  service_account_id = google_service_account.builder.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = google_service_account.deployer.member
+}
+
 # Submits the stagings' builds (Cloud Build), finds them again by tag (the
 # sweeper's find of a builds/ claim).
 resource "google_project_iam_member" "deployer" {
@@ -226,4 +260,21 @@ resource "google_project_iam_member" "builder_logs" {
   project = var.project
   role    = "roles/logging.logWriter"
   member  = google_service_account.builder.member
+}
+
+# Reads the values of the adopter's secrets var.build_secrets name, each
+# secret alone (the build's fetch step runs as builder).
+resource "google_secret_manager_secret_iam_member" "builder_build_secrets" {
+  for_each  = toset(var.build_secrets)
+  project   = var.project
+  secret_id = each.value
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.builder.member
+}
+
+# Reads the version of the token secret the deployer adds for a build.
+resource "google_secret_manager_secret_iam_member" "builder_build_token" {
+  secret_id = google_secret_manager_secret.build_token.id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = google_service_account.builder.member
 }

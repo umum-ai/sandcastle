@@ -28,6 +28,14 @@ output "env_secrets" {
   value = local.gcp.env_secrets
 }
 
+output "build_secrets" {
+  value = local.gcp.build_secrets
+}
+
+output "build_token_secret" {
+  value = local.gcp.build_token_secret
+}
+
 # The value of the label sandcastle-instance on what the instance makes.
 output "instance" {
   value = local.gcp.instance

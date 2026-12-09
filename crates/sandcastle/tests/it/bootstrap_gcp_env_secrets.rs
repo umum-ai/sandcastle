@@ -8,6 +8,8 @@ use super::bootstrap_gcp::{attr, blocks, grants, local, nested, object, resource
 
 const SECRET_IAM: &str = "google_secret_manager_secret_iam_member";
 const FOR_EACH_NAMED: &str = "toset(var.env_secrets)";
+/// The service identity's one viewer grant, over both lists.
+const FOR_EACH_UNION: &str = "toset(concat(var.env_secrets, var.build_secrets))";
 
 /// The deployer gets `secretAccessor` on the settings secret and on each
 /// secret of `var.env_secrets` alone; the service identity only `viewer` on
@@ -35,14 +37,11 @@ fn bootstrap_grants_exactly_the_env_secrets() {
             )
         })
         .collect();
-    let named = |identity: &str, role: &str| -> Vec<_> {
+    let named = |identity: &str, role: &str, for_each: &str| -> Vec<_> {
         on_secrets
             .iter()
             .filter(|(i, id, r, f)| {
-                *i == identity
-                    && id == "each.value"
-                    && r == role
-                    && f.as_deref() == Some(FOR_EACH_NAMED)
+                *i == identity && id == "each.value" && r == role && f.as_deref() == Some(for_each)
             })
             .collect()
     };
@@ -54,8 +53,9 @@ fn bootstrap_grants_exactly_the_env_secrets() {
         .iter()
         .filter(|(i, ..)| *i == "deployer")
         .collect();
-    assert_eq!(deployer.len(), 2, "{deployer:?}");
-    assert_eq!(named("deployer", accessor).len(), 1);
+    // (the build secrets' grants: bootstrap_gcp_build_secrets.rs)
+    assert_eq!(deployer.len(), 4, "{deployer:?}");
+    assert_eq!(named("deployer", accessor, FOR_EACH_NAMED).len(), 1);
     assert!(deployer.iter().any(|(_, id, role, f)| {
         id == "google_secret_manager_secret.secret[\"settings\"].id"
             && role == accessor
@@ -68,7 +68,7 @@ fn bootstrap_grants_exactly_the_env_secrets() {
         .filter(|(i, ..)| *i == "service")
         .collect();
     assert_eq!(service.len(), 2, "{service:?}");
-    assert_eq!(named("service", viewer).len(), 1);
+    assert_eq!(named("service", viewer, FOR_EACH_UNION).len(), 1);
     assert!(service.iter().any(|(_, id, role, f)| {
         id == "each.value.id"
             && role == accessor
@@ -76,7 +76,10 @@ fn bootstrap_grants_exactly_the_env_secrets() {
     }));
     // nobody else holds a secret grant, and no project role gives Secret Manager
     for (identity, ..) in &on_secrets {
-        assert!(["deployer", "service"].contains(identity), "{identity}");
+        assert!(
+            ["deployer", "service", "builder"].contains(identity),
+            "{identity}"
+        );
     }
     for block in blocks.iter().filter(|b| {
         b.identifier.as_str() == "resource"
@@ -149,6 +152,9 @@ fn makes_no_secret_of_them(blocks: &[Block]) {
         "google_secret_manager_secret_version",
     ] {
         for (name, body) in resources(blocks, kind) {
+            if name == "build_token" {
+                continue; // the build token secret: bootstrap_gcp_build_secrets.rs
+            }
             assert_eq!(attr(body, "for_each"), "local.secret_files", "{name}");
             assert!(
                 !hcl::format::to_string(body)

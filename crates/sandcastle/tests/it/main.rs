@@ -4,6 +4,7 @@
 mod app_credentials;
 mod asset_links;
 mod bootstrap_gcp;
+mod bootstrap_gcp_build_secrets;
 mod bootstrap_gcp_env_secrets;
 mod bootstrap_gcp_logs;
 mod bootstrap_gcp_tick;
