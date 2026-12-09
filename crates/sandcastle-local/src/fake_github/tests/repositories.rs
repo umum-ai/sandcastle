@@ -100,19 +100,20 @@ async fn comments_are_found_by_repository_and_number() {
     assert_eq!(edit.0, StatusCode::NOT_FOUND);
 }
 
-/// A `[text](url)` of an `http(s)` URL is a link on the page; any other
-/// URL, and any markup, stays escaped text.
+/// A `[text](url)` of an `http(s)` URL is a link on the page, but in a
+/// fenced code block; any other URL, and any markup, stays escaped text.
 #[tokio::test]
 async fn reply_link_is_rendered() {
     let router = with_web_pull();
     let bodies = [
         "[full output](http://127.0.0.1:1/logs/x/1/abc)",
         "[bad](javascript:alert(1)) <b>x</b> [\"q](https://a.b/?q=\"&x)",
+        "````text\n[code](https://in.code/x)\n```\n````\n[after](https://after.code/x)",
     ];
     for body in bodies {
         let form = format!(
             "login=demo-agent&body={}",
-            body.replace('&', "%26").replace(' ', "+")
+            (body.replace('&', "%26").replace(' ', "+")).replace('\n', "%0A")
         );
         assert_eq!(
             call(&router, post("/demo/hello/issues/1"), &form).await.0,
@@ -131,6 +132,11 @@ async fn reply_link_is_rendered() {
     );
     assert!(
         page.contains("<a href=\"https://a.b/?q=&quot;&amp;x\">&quot;q</a>"),
+        "{page}"
+    );
+    assert!(page.contains("[code](https://in.code/x)"), "{page}");
+    assert!(
+        page.contains("<a href=\"https://after.code/x\">after</a>"),
         "{page}"
     );
 }

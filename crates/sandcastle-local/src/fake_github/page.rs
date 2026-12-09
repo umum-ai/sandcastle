@@ -24,10 +24,33 @@ pub fn escape(text: &str) -> String {
     out
 }
 
-/// `[text](url)` of `url` an `http://` or `https://` one, as a link; the
-/// rest of `text`, and any other `[…](…)`, escaped text. shortcut: no other
-/// Markdown, no `)` in a URL.
+/// `[text](url)` of `url` an `http://` or `https://` one, as a link, but
+/// in a fenced code block (a line opening with three or more backticks,
+/// closed by a line of as many or more); the rest of `text`, and any other
+/// `[…](…)`, escaped text. shortcut: no other Markdown (a fence in a list
+/// item is read as one at the top level), no `)` in a URL.
 pub(super) fn with_links(text: &str) -> String {
+    let mut out = String::new();
+    let mut open = None;
+    for line in text.split_inclusive('\n') {
+        let run = line.len() - line.trim_start_matches('`').len();
+        let only = line.trim_start_matches('`').trim().is_empty();
+        match open {
+            None if run >= 3 => open = Some(run),
+            Some(n) if run >= n && only => open = None,
+            Some(_) => {}
+            None => {
+                out.push_str(&links(line));
+                continue;
+            }
+        }
+        out.push_str(&escape(line));
+    }
+    out
+}
+
+/// [`with_links`] of text outside a fenced block.
+fn links(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(open) = rest.find('[') {

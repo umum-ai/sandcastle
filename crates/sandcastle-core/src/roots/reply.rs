@@ -26,7 +26,16 @@ pub fn body(pr: &RootPr, repo: &str) -> String {
         return full;
     }
     let fixed = render(pr, repo, 0).len();
-    render(pr, repo, COMMENT_LIMIT.saturating_sub(fixed) / plans)
+    let mut cap = COMMENT_LIMIT.saturating_sub(fixed) / plans;
+    // a cut may lengthen a fence: the rendered body is measured, and the
+    // excerpts cut again by what it is over
+    loop {
+        let body = render(pr, repo, cap);
+        if body.len() <= COMMENT_LIMIT || cap == 0 {
+            return body;
+        }
+        cap = cap.saturating_sub((body.len() - COMMENT_LIMIT).div_ceil(plans));
+    }
 }
 
 /// The most of a reply's body: GitHub takes a comment of at most 65,536
@@ -137,20 +146,25 @@ fn plan_text(text: &mut String, set: &PlanSet, cap: usize) {
         } else {
             "**plan failed**"
         };
+        // a paragraph, then a fenced block at the top level: in a list item
+        // an unindented line of the excerpt would end the item and leave the
+        // fence open over the next roots
+        let excerpt = shorten(&root.excerpt, cap);
+        let fence = fence(&excerpt);
         let _ = writeln!(
             text,
-            "- `{}` (`{}`): {status}; [full output]({})\n\n  ```text\n{}\n  ```\n",
+            "`{}` (`{}`): {status}; [full output]({})\n\n{fence}text\n{}\n{fence}\n",
             root.root,
             root.path,
             root.link,
-            shorten(&root.excerpt, cap)
+            excerpt.trim_end_matches('\n')
         );
     }
     for waiting in &set.waiting {
         let upstream: Vec<String> = waiting.upstream.iter().map(|u| format!("`{u}`")).collect();
         let _ = writeln!(
             text,
-            "- `{}`: waits for the apply of {}; it is planned once they are applied.",
+            "`{}`: waits for the apply of {}; it is planned once they are applied.\n",
             waiting.root,
             upstream.join(", ")
         );
@@ -175,6 +189,13 @@ fn plan_text(text: &mut String, set: &PlanSet, cap: usize) {
     };
 }
 
+/// A fence of backticks longer than any run of them in `text`, so that no
+/// line of it closes the block (CommonMark's fenced code blocks).
+fn fence(text: &str) -> String {
+    let longest = (text.split(|c| c != '`')).map(str::len).max().unwrap_or(0);
+    "`".repeat(longest.max(2) + 1)
+}
+
 /// The last `cap` bytes of `excerpt` (at a character's boundary), marked
 /// when cut.
 fn shorten(excerpt: &str, cap: usize) -> String {
@@ -185,4 +206,96 @@ fn shorten(excerpt: &str, cap: usize) -> String {
     let keep = cap.saturating_sub(CUT.len());
     let start = excerpt.ceil_char_boundary(excerpt.len() - keep);
     format!("{CUT}{}", &excerpt[start..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::roots::{RootApproval, RootPlan};
+
+    fn plan(root: &str, excerpt: &str) -> RootPlan {
+        RootPlan {
+            root: root.into(),
+            path: format!("roots/{root}"),
+            ok: true,
+            excerpt: excerpt.into(),
+            link: format!("https://sc.example/logs/roots-a/1/{root}"),
+        }
+    }
+
+    /// Each fenced block of `body`, as CommonMark reads one at the top
+    /// level (an opening run of backticks, closed by a line of as many or
+    /// more): the lines outside and those inside.
+    fn blocks(body: &str) -> (Vec<&str>, Vec<&str>) {
+        let (mut outside, mut inside, mut open) = (Vec::new(), Vec::new(), None);
+        for line in body.lines() {
+            let run = line.len() - line.trim_start_matches('`').len();
+            match open {
+                None if run >= 3 => open = Some(run),
+                None => outside.push(line),
+                Some(n) if run >= n && line.trim_start_matches('`').trim().is_empty() => {
+                    open = None;
+                }
+                Some(_) => inside.push(line),
+            }
+        }
+        assert_eq!(open, None, "a fence left open: {body}");
+        (outside, inside)
+    }
+
+    #[test]
+    fn plan_output_stays_in_its_block_and_every_link_outside() {
+        let set = PlanSet {
+            id: "s".into(),
+            approval: "a".into(),
+            merge: "m".into(),
+            roots: vec![
+                plan("dns", "# dns\nPlan: 1 to add, 0 to change, 0 to destroy.\n"),
+                plan(
+                    "net",
+                    "```\nnot a fence's end ````\n``` \nPlan: 2 to add.\n",
+                ),
+            ],
+            waiting: Vec::new(),
+        };
+        let pr = RootPr {
+            basis: "o/r#1".into(),
+            head: "h".repeat(40),
+            base: "main".into(),
+            base_sha: "b".repeat(40),
+            selection: 1,
+            roots: vec!["dns".into(), "net".into()],
+            defined: Vec::new(),
+            cut: false,
+            fork: false,
+            approval: Some("a".into()),
+            void: Vec::new(),
+            replied: true,
+            approved: Some(RootApproval {
+                id: "a".into(),
+                by: "x".into(),
+                at: String::new(),
+                merge: Some("m".into()),
+                unmergeable: false,
+                plan: Some(set.clone()),
+            }),
+        };
+        let body = body(&pr, "o/r");
+        let (outside, inside) = blocks(&body);
+        for root in &set.roots {
+            let line = format!(
+                "`{}` (`{}`): planned; [full output]({})",
+                root.root, root.path, root.link
+            );
+            assert!(outside.contains(&line.as_str()), "{body}");
+            for excerpt in root.excerpt.lines() {
+                assert!(inside.contains(&excerpt), "{excerpt}: {body}");
+            }
+        }
+        assert!(
+            outside
+                .iter()
+                .any(|l| l.contains("saved under the plan set"))
+        );
+    }
 }

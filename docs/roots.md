@@ -319,13 +319,16 @@ approver and that Sandcastle makes the merge commit of the head onto the
 base; then the merge commit's SHA, that the base branch is not moved, and
 that the roots wait for their plan by a root run; then the plan set: its
 id and merge commit, each root planned with its directory, `planned` or
-`plan failed`, the end of its output and a link to the whole, each root
+`plan failed` and a link to the whole on a line of its own, then the end of
+its output in a fenced code block at the top level (its fence longer than
+any run of backticks in the output, so no line of a plan ends it), each root
 waiting for the apply of its upstream roots, and that the plans are saved
 under the set's id, or that it has nothing to apply and which plan failed;
 or, for an unmergeable PR, that it cannot be merged onto its base and
 nothing is planned. The excerpts are budgeted over the whole comment: past
 60,000 characters (GitHub takes 65,536), each is cut alike to its end,
-marked `[…]`, so every root keeps its status and its link. A mergeability not computed yet is never shown as a conflict.
+marked `[…]`, so every root keeps its status and its link; the body is
+measured as rendered, fences included, and cut again while it is over. A mergeability not computed yet is never shown as a conflict.
 The ids a push or a moved base made void are shown struck through. A PR left selecting no root is told that no root is
 selected any more, with no id. A fork's PR that selects a root shows the
 refusal `fork_pr`. A PR that never selected a root gets no comment.

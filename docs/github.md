@@ -24,8 +24,9 @@ accounts' collaborator permissions (`demo/hello`'s, on each) for every
 repository it serves, not `demo/hello` alone: a comment is kept and found by
 its repository and its number, and a delivery names that repository. A
 `[text](url)` of an `http://` or `https://` URL in a comment's body, such as
-a reply's link to full output, is a link on the page; any other URL stays
-escaped text.
+a reply's link to full output, is a link on the page, but inside a fenced
+code block (read at the top level, as a reply writes them); any other URL
+stays escaped text.
 The App's side of it, the webhook that delivers the comments and the
 replies it publishes: [the App](app.md).
 
