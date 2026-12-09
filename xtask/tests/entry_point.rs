@@ -297,8 +297,7 @@ fn xtask_ci(root: &Path, tracked: &[&str], cargo: &str) -> (Output, String) {
     (out, fs::read_to_string(&log).unwrap())
 }
 
-const CLIPPY_FIX: &str =
-    "clippy --fix --allow-dirty --allow-staged --quiet --workspace --all-targets --locked";
+const CLIPPY: &str = "clippy --quiet --workspace --all-targets --locked";
 
 #[test]
 fn the_runner_refuses_every_tracked_file_over_500_lines_before_any_check() {
@@ -339,30 +338,36 @@ fn the_runner_passes_500_lines_the_exceptions_and_untracked_files_on_to_the_hook
     let (out, log) = xtask_ci(root, &["a/src/lib.rs", "Cargo.lock", "docs/PRD.md"], "");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stdout.contains("over the limit"), "{stdout}");
-    // the run got past the length check to the hooks, and stopped at clippy's fixes, which fail
+    // the run got past the length check to the hooks and clippy, whose check and fixes fail
     assert_eq!(
         log,
         format!(
-            "cargo metadata --format-version 1 --no-deps --locked\nprek run --all-files\ncargo {CLIPPY_FIX}\n"
+            "cargo metadata --format-version 1 --no-deps --locked\nprek run --all-files\n\
+             cargo {CLIPPY} -- -D warnings\ncargo {CLIPPY} --fix --allow-dirty --allow-staged\n"
         )
     );
 }
 
 #[test]
-fn the_runner_fails_when_clippy_fixed_files_by_itself() {
+fn clippy_fixes_what_it_can_by_itself_and_the_run_fails_with_its_findings() {
     let dir = tempfile::tempdir().unwrap();
-    let fix = "[ \"$2\" = --fix ] && echo 'Fixed a/src/lib.rs (1 fix)' >&2 && echo '+fix' >> \"$DIFF\" && exit 0";
-    let (out, log) = xtask_ci(dir.path(), &[], fix);
+    let clippy = "[ \"$1\" = clippy ] && case \"$*\" in *--fix*) echo '+fix' >> \"$DIFF\"; exit 0 ;; \
+                  *) echo 'warning: a finding'; exit 101 ;; esac";
+    let (out, log) = xtask_ci(dir.path(), &[], clippy);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert_eq!(
         stdout,
         format!(
-            "Fixed a/src/lib.rs (1 fix)\nci: clippy fixed files by itself; its fixes are to be committed\nci: commit {SHA}, exit 1\n"
+            "warning: a finding\nci: clippy fixed what it could by itself; its fixes are to be committed\n\
+             ci: clippy found the warnings above\nci: commit {SHA}, exit 1\n"
         )
     );
-    // no check ran after the fixes
-    assert!(log.ends_with(&format!("cargo {CLIPPY_FIX}\n")), "{log}");
+    // no test ran after clippy
+    assert!(
+        log.ends_with("--fix --allow-dirty --allow-staged\n"),
+        "{log}"
+    );
 }
 
 /// The test task `task` of `mise.toml` with `args`, run as mise runs it (its arguments after its

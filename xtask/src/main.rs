@@ -223,43 +223,38 @@ fn ci(clock: &RealClock, test_b: Duration, ci_deadline: Duration) -> io::Result<
         ci_deadline,
         clock
     );
-    // Clippy's own fixes first, for the review loop to commit; what is left fails the check below.
-    let before = check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock);
-    let fixed = check!(
-        cargo(&[
-            "clippy",
-            "--fix",
-            "--allow-dirty",
-            "--allow-staged",
-            "--quiet",
-            "--workspace",
-            "--all-targets",
-            "--locked"
-        ]),
+    let clippy = [
+        "clippy",
+        "--quiet",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+    ];
+    // Clippy's findings are the list for the next round; what it fixes by itself it fixes here, only
+    // when it found something (a fix checks every crate again), for the review loop to commit.
+    match stage(
+        cargo(&clippy).args(["--", "-D", "warnings"]),
         Capture::Both,
         ci_deadline,
-        clock
-    );
-    if check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock) != before {
-        print!("{fixed}");
-        println!("ci: clippy fixed files by itself; its fixes are to be committed");
-        return Ok(false);
+        clock,
+    )? {
+        Ok(_) => {}
+        Err(true) => return Ok(stopped(ci_deadline)),
+        Err(false) => {
+            let before = check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock);
+            check!(
+                cargo(&clippy).args(["--fix", "--allow-dirty", "--allow-staged"]),
+                Capture::Both,
+                ci_deadline,
+                clock
+            );
+            if check!(git(&["diff"]), Capture::Stdout, ci_deadline, clock) != before {
+                println!("ci: clippy fixed what it could by itself; its fixes are to be committed");
+            }
+            println!("ci: clippy found the warnings above");
+            return Ok(false);
+        }
     }
-    check!(
-        cargo(&[
-            "clippy",
-            "--quiet",
-            "--workspace",
-            "--all-targets",
-            "--locked",
-            "--",
-            "-D",
-            "warnings"
-        ]),
-        Capture::None,
-        ci_deadline,
-        clock
-    );
     suite(clock, test_b, ci_deadline, &[], None)
 }
 

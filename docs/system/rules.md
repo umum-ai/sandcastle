@@ -64,8 +64,9 @@ session needs.
 - Rust edition 2024, `rust-version = "1.92"`; tools pinned in `mise.toml`.
   Docker and those tools are all a machine needs.
 - `ci` (`./scripts/ci.sh`) is clean: the commit hooks over every file,
-  clippy's own fixes (a run that made one fails, and the review loop
-  commits them), clippy with `-D warnings`, the tests. Its own result is
+  clippy with `-D warnings`, the tests. On a finding of clippy it applies
+  the fixes clippy makes by itself, for the review loop to commit, and
+  fails with the findings. Its own result is
   the gate, not raw `cargo test` or `cargo clippy`. Its evidence is the
   script run on the committed state after the last change, with its exit
   status and its log beside the commit it ran on; in the review loop that
