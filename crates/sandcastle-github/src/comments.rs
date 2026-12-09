@@ -193,7 +193,7 @@ impl IssueComments for Bot {
 /// Whether an error `status` of a write says it was not made: a client error
 /// but a timeout (408), or 503. A timeout (408, 504), a gateway's error
 /// (502) or another server error may come after the write was made.
-fn definite(status: reqwest::StatusCode) -> bool {
+pub fn definite(status: reqwest::StatusCode) -> bool {
     use reqwest::StatusCode as S;
     (status.is_client_error() && status != S::REQUEST_TIMEOUT) || status == S::SERVICE_UNAVAILABLE
 }

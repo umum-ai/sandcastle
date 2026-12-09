@@ -3,10 +3,14 @@
 
 use anyhow::{Context, bail, ensure};
 use reqwest::{Method, Response, StatusCode, Url};
-use sandcastle_core::providers::{CombinedStatus, CommitStatus, ListedIssue};
+use sandcastle_core::providers::{CombinedStatus, CommitStatus, ListedIssue, Refused};
 use serde_json::{Value, json};
 
-use crate::{HttpGitHub, comments::with_json, installations::Grant};
+use crate::{
+    HttpGitHub,
+    comments::{definite, with_json},
+    installations::Grant,
+};
 
 const PIN_ISSUE: &str =
     "mutation($input: PinIssueInput!) { pinIssue(input: $input) { issue { number } } }";
@@ -30,7 +34,8 @@ impl HttpGitHub {
         sent.with_context(|| format!("{method} {url}"))
     }
 
-    /// Creates `status` on the commit `sha` of `repo`.
+    /// Creates `status` on the commit `sha` of `repo`. [`Refused`] when
+    /// GitHub's answer says none was made.
     pub(crate) async fn post_status(
         &self,
         repo: &str,
@@ -47,6 +52,9 @@ impl HttpGitHub {
         let to = (Method::POST, &url);
         let response = self.write(repo, Grant::Status, to, &body).await?;
         let code = response.status();
+        if definite(code) {
+            bail!(Refused(format!("POST {url}: {code}")));
+        }
         ensure!(code == StatusCode::CREATED, "POST {url}: {code}");
         Ok(())
     }
@@ -87,7 +95,8 @@ impl HttpGitHub {
         Ok(combined)
     }
 
-    /// Opens an issue of `repo`: its number.
+    /// Opens an issue of `repo`: its number. [`Refused`] when GitHub's status
+    /// says none was made.
     pub(crate) async fn post_issue(
         &self,
         repo: &str,
@@ -99,6 +108,9 @@ impl HttpGitHub {
         let to = (Method::POST, &url);
         let response = self.write(repo, Grant::Reply, to, &body).await?;
         let status = response.status();
+        if definite(status) {
+            bail!(Refused(format!("POST {url}: {status}")));
+        }
         ensure!(status == StatusCode::CREATED, "POST {url}: {status}");
         let issue: Value = serde_json::from_slice(&response.bytes().await?)?;
         let number = issue["number"].as_u64();
@@ -106,7 +118,7 @@ impl HttpGitHub {
     }
 
     /// Replaces the body of `repo`'s issue `number` and opens it: `false`
-    /// when it is gone.
+    /// when it is gone. [`Refused`] when GitHub's status says the body stays.
     pub(crate) async fn patch_issue(
         &self,
         repo: &str,
@@ -120,6 +132,7 @@ impl HttpGitHub {
         match response.status() {
             StatusCode::NOT_FOUND | StatusCode::GONE => Ok(false),
             status if status.is_success() => Ok(true),
+            status if definite(status) => bail!(Refused(format!("PATCH {url}: {status}"))),
             status => bail!("PATCH {url}: {status}"),
         }
     }

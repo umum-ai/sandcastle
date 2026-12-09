@@ -6,15 +6,18 @@
 //! dead one), and the body is rendered from the record, so a body GitHub
 //! shows never loses an entry. A body is recorded before it is sent, so a
 //! write whose answer was lost is settled by a later pass whatever was found
-//! meanwhile. The issue carries a mark of its own: when the answer lost was
-//! its creation's, that pass finds it by the mark among the issues the App
-//! opened. A pin GitHub refuses is asked again by each later pass.
+//! meanwhile. Such a write may land late: no other is sent before
+//! [`POST_GRACE`] has passed since it began, as for a reply. The issue
+//! carries a mark of its own: when the answer lost was its creation's, each
+//! pass looks for it by the mark among the issues the App opened. A pin
+//! GitHub refuses is asked again by each later pass.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, time::Duration};
 
 use crate::{
     ops::{OpError, Ops},
-    providers::CommitStatus,
+    providers::{CommitStatus, Refused},
+    replies::POST_GRACE,
 };
 
 use super::{
@@ -105,57 +108,32 @@ impl Ops {
             return Ok(());
         }
         let body = self.drift_body(&drift);
-        let mut bodies = drift.bodies.clone();
-        // recorded before it is sent: GitHub may show it from then on
-        let sent = |d: &mut Drift| {
-            if !d.bodies.contains(&body) {
-                d.bodies.push(body.clone());
-            }
+        let number = match drift.issue {
+            Some(number) => number,
+            None => match self.find_or_open(repo, &drift, &body, done).await? {
+                Some(number) => number,
+                None => return Ok(()),
+            },
         };
-        let number = if let Some(number) = drift.issue {
-            number
-        } else {
-            let what = format!("the issues of {repo}");
-            let listed = self.bounded(&what, self.github.issues(repo)).await;
-            let listed = listed.map_err(|e| unavailable(format!("{e:#}")))?;
-            let bot = self.comments.as_ref().map(|c| c.login());
-            // one opened whose answer was lost: the App's own, by its mark
-            let found = (listed.into_iter())
-                .filter(|i| i.body.starts_with(DRIFT_MARK) && bot.is_none_or(|b| b == i.login))
-                .min_by_key(|i| i.number);
-            let number = if let Some(found) = found {
-                bodies = vec![found.body];
-                found.number
-            } else if !found_drift(&drift) {
-                // the creation never landed, and nothing is left to report
-                update(&*self.store, repo, |d| d.bodies.clear())?;
-                return Ok(());
-            } else {
-                update(&*self.store, repo, sent)?;
-                let what = format!("the drift issue of {repo}");
-                let opened = self.bounded(&what, self.github.open_issue(repo, TITLE, &body));
-                let opened = opened.await.map_err(|e| unavailable(format!("{e:#}")))?;
-                bodies = vec![body.clone()];
-                done.push(format!("{repo}: opened its drift issue #{opened}"));
-                opened
-            };
-            update(&*self.store, repo, |d| {
-                (d.issue, d.pinned) = (Some(number), false);
-                d.bodies.clone_from(&bodies);
-            })?;
-            number
-        };
-        if bodies != [body.as_str()] {
-            update(&*self.store, repo, sent)?;
+        let (_, drift) = drift_read(&*self.store, repo)?;
+        if drift.bodies != [body.as_str()] && !self.may_land(drift.writing) {
+            self.sending(repo, &body)?;
             let what = format!("the drift issue {repo}#{number}");
             let edited = self.bounded(&what, self.github.edit_issue(repo, number, &body));
-            if !edited.await.map_err(|e| unavailable(format!("{e:#}")))? {
+            if !edited
+                .await
+                .map_err(|e| self.unsent(repo, &e, |d| d.writing = None))?
+            {
                 // deleted, or hidden from the App for now: a later pass looks
                 // for it by its mark, then opens another
-                update(&*self.store, repo, |d| (d.issue, d.pinned) = (None, false))?;
+                update(&*self.store, repo, |d| {
+                    (d.issue, d.pinned, d.writing) = (None, false, None);
+                })?;
                 return Err(unavailable(format!("{what}: it is gone")));
             }
-            update(&*self.store, repo, |d| d.bodies = vec![body.clone()])?;
+            update(&*self.store, repo, |d| {
+                (d.bodies, d.writing) = (vec![body.clone()], None);
+            })?;
             done.push(format!("{repo}: edited its drift issue #{number}"));
         }
         let (_, drift) = drift_read(&*self.store, repo)?;
@@ -168,6 +146,79 @@ impl Ops {
             }
         }
         Ok(())
+    }
+
+    /// The number of the issue, none recorded: the one a creation whose
+    /// answer was lost opened, else one opened now with `body`. None while
+    /// such a creation may still land, and when it did not and nothing is
+    /// left to report.
+    async fn find_or_open(
+        &self,
+        repo: &str,
+        drift: &Drift,
+        body: &str,
+        done: &mut Vec<String>,
+    ) -> Result<Option<u64>, OpError> {
+        let what = format!("the issues of {repo}");
+        let listed = self.bounded(&what, self.github.issues(repo)).await;
+        let listed = listed.map_err(|e| unavailable(format!("{e:#}")))?;
+        let bot = self.comments.as_ref().map(|c| c.login());
+        let found = (listed.into_iter())
+            .filter(|i| i.body.starts_with(DRIFT_MARK) && bot.is_none_or(|b| b == i.login))
+            .min_by_key(|i| i.number);
+        let (number, shown) = if let Some(found) = found {
+            (found.number, found.body)
+        } else if self.may_land(drift.writing) {
+            return Ok(None);
+        } else if !found_drift(drift) {
+            update(&*self.store, repo, |d| {
+                (d.bodies, d.writing) = (Vec::new(), None);
+            })?;
+            return Ok(None);
+        } else {
+            self.sending(repo, body)?;
+            let what = format!("the drift issue of {repo}");
+            let opened = self.bounded(&what, self.github.open_issue(repo, TITLE, body));
+            let opened = opened.await;
+            let opened = opened.map_err(|e| self.unsent(repo, &e, |d| d.writing = None))?;
+            done.push(format!("{repo}: opened its drift issue #{opened}"));
+            (opened, body.to_owned())
+        };
+        update(&*self.store, repo, |d| {
+            (d.issue, d.pinned) = (Some(number), false);
+            (d.bodies, d.writing) = (vec![shown.clone()], None);
+        })?;
+        Ok(Some(number))
+    }
+
+    /// Whether a write that began at `writing`, its answer lost, may still
+    /// land.
+    fn may_land(&self, writing: Option<Duration>) -> bool {
+        writing.is_some_and(|began| self.clock.now() < began + POST_GRACE)
+    }
+
+    /// Records `body` before it is sent: GitHub may show it from then on.
+    fn sending(&self, repo: &str, body: &str) -> Result<(), OpError> {
+        let now = self.clock.now();
+        update(&*self.store, repo, |d| {
+            d.writing = Some(now);
+            if !d.bodies.iter().any(|b| b == body) {
+                d.bodies.push(body.to_owned());
+            }
+        })?;
+        Ok(())
+    }
+
+    /// The error of a write GitHub did not answer as made: a refusal says
+    /// nothing was, so `settle` forgets that one began and the next pass
+    /// may write at once.
+    fn unsent(&self, repo: &str, e: &anyhow::Error, settle: impl Fn(&mut Drift)) -> OpError {
+        if e.downcast_ref::<Refused>().is_some()
+            && let Err(e) = update(&*self.store, repo, settle)
+        {
+            return e.into();
+        }
+        unavailable(format!("{e:#}"))
     }
 
     /// Sets the status of each hand merge's commit that GitHub does not
@@ -184,14 +235,25 @@ impl Ops {
             let set = set.await.map_err(|e| unavailable(format!("{e:#}")))?;
             // an earlier write whose answer was lost is not made again
             if !set.statuses.contains(&status) {
+                if self.may_land(merge.writing) {
+                    // it would hide one set now
+                    continue;
+                }
+                let writing = |d: &mut Drift, at: Option<Duration>| {
+                    if let Some(m) = d.merges.get_mut(pr) {
+                        m.writing = at;
+                    }
+                };
+                let now = self.clock.now();
+                update(&*self.store, repo, |d| writing(d, Some(now)))?;
                 let set = self.github.set_status(repo, &merge.commit, &status);
                 let set = self.bounded(&what, set).await;
-                set.map_err(|e| unavailable(format!("{e:#}")))?;
+                set.map_err(|e| self.unsent(repo, &e, |d| writing(d, None)))?;
                 done.push(format!("{pr}: {what}: {}", status.state));
             }
             update(&*self.store, repo, |d| {
                 if let Some(m) = d.merges.get_mut(pr) {
-                    m.status = Some(shown(&status));
+                    (m.status, m.writing) = (Some(shown(&status)), None);
                 }
             })?;
         }

@@ -28,6 +28,7 @@ mod approvals;
 mod config;
 mod dependents;
 mod drift;
+mod drift_lost;
 mod drift_plan;
 mod fake;
 mod holding;

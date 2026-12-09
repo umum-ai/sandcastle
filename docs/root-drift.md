@@ -33,7 +33,8 @@ flow goes on ([root runs](root-runs.md#the-merge-commit)): an approver approves
 and applies on the PR as before. Each of those roots the PR's current approval
 applies is marked applied; once all are, the status turns `success` and the entry
 reads resolved. The status is read before it is set, so one whose answer was lost
-is not set twice.
+is not set twice; while that one may still land (the grace [below](#the-drift-issue)),
+no other is set, which it would hide.
 
 A base moved by a direct push, not through a PR, is no hand merge: the drift plan
 finds what it changes.
@@ -44,10 +45,9 @@ One issue per repository holding roots (`roots/drift_issue.rs`), opened by the A
 with the first thing to report (a hand merge, or a root a drift plan found not
 clear), then edited in place: the PRs not applied, the last 20 resolved, and each
 root's state by the last drift plans. Its body opens with a mark of its own, a
-comment Markdown does not show: when GitHub's answer to the creation was lost, the
-next pass finds the issue by that mark among those the App opened, and opens no
-other, also when nothing is left to report by then (a creation that never landed is
-then not made again). An issue someone closed is opened again by the next edit; one
+comment Markdown does not show: when GitHub's answer to the creation was lost, each
+later pass looks for the issue by that mark among those the App opened and adopts it,
+also when nothing is left to report by then. An issue someone closed is opened again by the next edit; one
 GitHub answers is gone is looked for by its mark too, and replaced when not found.
 
 One process writes at a time, by a claim on the record (`publisher`) that a dead
@@ -55,7 +55,18 @@ process's successor takes over. The record keeps the bodies GitHub may show
 (`bodies`): the one last known there, and each one sent since, written before it is
 sent, so a write whose answer was lost is known to have maybe landed. A pass edits
 unless the body it renders is the only one of them; an edit that is answered leaves
-that one alone. The issue is pinned by GraphQL `pinIssue`; GitHub pins three
+that one alone.
+
+A creation or an edit whose answer was lost (none within 10 s, a process dead during
+it, a timeout or a gateway's error) may still land: the record notes when it began
+(`writing`), and nothing else is written to the issue until the grace of a reply's
+POST has passed since, 2 minutes ([app](app.md#replies-and-how-they-are-published)), unless the mark
+shows the issue created. So no second issue is opened beside a late one, no late edit
+undoes a later one, and every output a late body links stays. After the grace a
+creation still not found is taken as never landed: another is made, or none when
+nothing is left to report. A write GitHub refused is made again by the next pass.
+
+The issue is pinned by GraphQL `pinIssue`; GitHub pins three
 issues of a repository at most, and a refused pin leaves the issue unpinned and is
 asked again by each pass until it is taken.
 

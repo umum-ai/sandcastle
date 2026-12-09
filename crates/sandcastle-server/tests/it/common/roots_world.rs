@@ -20,6 +20,7 @@ use axum::{
     extract::Request,
     http::StatusCode,
     middleware::{Next, from_fn},
+    response::IntoResponse,
 };
 use http_body_util::BodyExt;
 use sandcastle_core::{
@@ -73,11 +74,19 @@ pub struct Branch<'a> {
     pub files: &'a [(&'a str, &'a str)],
 }
 
+/// What the gateway does with the request armed.
+enum Held {
+    UntilReleased,
+    Answered(StatusCode),
+}
+
 /// A request of `serve` the gateway holds once: the first whose method and
-/// path are those armed, told when reached and let go when released.
+/// path are those armed, told when reached and let go when released; or
+/// answers at once with a status of its own, keeping the request.
 #[derive(Default)]
 pub struct Gate {
-    armed: Mutex<Option<(String, String)>>,
+    armed: Mutex<Option<(String, String, Held)>>,
+    kept: Mutex<Option<Request>>,
     pub reached: tokio::sync::Notify,
     pub release: tokio::sync::Notify,
 }
@@ -85,19 +94,29 @@ pub struct Gate {
 impl Gate {
     /// Holds the next request `method path`.
     pub fn arm(&self, method: &str, path: &str) {
-        *self.armed.lock().unwrap() = Some((method.into(), path.into()));
+        *self.armed.lock().unwrap() = Some((method.into(), path.into(), Held::UntilReleased));
     }
 
-    /// Whether `method path` is the request armed, disarming it.
-    fn take(&self, method: &str, path: &str) -> bool {
-        let mut armed = self.armed.lock().unwrap();
-        let hit = armed
-            .as_ref()
-            .is_some_and(|(m, p)| m == method && p == path);
-        if hit {
-            *armed = None;
-        }
-        hit
+    /// Answers the next request `method path` with `status`: it has not
+    /// reached the fake ([`RootsWorld::land`] makes it).
+    pub fn answer(&self, method: &str, path: &str, status: StatusCode) {
+        *self.armed.lock().unwrap() = Some((method.into(), path.into(), Held::Answered(status)));
+    }
+
+    /// What to do with `method path`, when it is the request armed,
+    /// disarming it.
+    fn take(&self, method: &str, path: &str) -> Option<Held> {
+        let hit = (self.armed.lock().unwrap()).take_if(|(m, p, _)| m == method && p == path);
+        hit.map(|(_, _, held)| held)
+    }
+
+    /// Keeps `request`, sent again as a new one.
+    async fn keep(&self, request: Request) {
+        let (mut parts, body) = request.into_parts();
+        // the route's matched path, which a new routing would see twice
+        parts.extensions.clear();
+        let body = body.collect().await.unwrap().to_bytes();
+        *self.kept.lock().unwrap() = Some(Request::from_parts(parts, body.into()));
     }
 }
 
@@ -199,9 +218,16 @@ impl RootsWorld {
                             token,
                         });
                         async move {
-                            if gate.take(r.method().as_str(), r.uri().path()) {
-                                gate.reached.notify_one();
-                                gate.release.notified().await;
+                            match gate.take(r.method().as_str(), r.uri().path()) {
+                                Some(Held::Answered(status)) => {
+                                    gate.keep(r).await;
+                                    return status.into_response();
+                                }
+                                Some(Held::UntilReleased) => {
+                                    gate.reached.notify_one();
+                                    gate.release.notified().await;
+                                }
+                                None => {}
                             }
                             next.run(r).await
                         }
@@ -237,6 +263,14 @@ impl RootsWorld {
             .unwrap();
         let (status, body) = super::send(self.f.router.clone(), request).await;
         (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    }
+
+    /// The request the gate answered itself ([`Gate::answer`]) reaches the
+    /// fake now.
+    pub async fn land(&self) {
+        let late = self.gate.kept.lock().unwrap().take().expect("one kept");
+        let (status, answer) = self.fake(late).await;
+        assert!(status.is_success(), "{status}: {answer}");
     }
 
     /// `request` to the fake: its status and JSON (`null` when none).

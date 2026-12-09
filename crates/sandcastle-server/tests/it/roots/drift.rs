@@ -271,3 +271,25 @@ async fn a_squash_merge_is_resolved() {
     assert!(issue(&w).await.unwrap().1.contains("**resolved**"));
     assert!(w.record(n).approved.unwrap().merged);
 }
+
+/// A gateway's 504 to the failing status, which reaches GitHub only after
+/// the roots were applied: the successful one is set after it, so it stands.
+#[tokio::test]
+async fn a_late_red_status_hides_no_green_one() {
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let plans = FakePlans::new();
+    let n = w.open(NET_DNS.name).await;
+    let merged = merge_by_hand(&mut w, n).await;
+    let path = format!("/repos/{PLATFORM}/statuses/{merged}");
+    let late = axum::http::StatusCode::GATEWAY_TIMEOUT;
+    w.gate.answer("POST", &path, late);
+    w.pass().await;
+    apply_all(&mut w, n, &plans).await;
+    assert!(issue(&w).await.unwrap().1.contains("**resolved**"));
+    assert_eq!(status(&w, &merged).await, None, "the red one may land");
+    w.land().await;
+    assert_eq!(status(&w, &merged).await.unwrap().0, "failure");
+    w.h.clock.advance(sandcastle_core::replies::POST_GRACE);
+    w.pass().await;
+    assert_eq!(status(&w, &merged).await.unwrap().0, "success");
+}

@@ -23,7 +23,7 @@ use drift::{issue, issue_writes};
 use holding::{NET, close, hold, passes, plan_pr, pr};
 use planning::APPROVER;
 
-const DAY: Duration = Duration::from_hours(24);
+pub const DAY: Duration = Duration::from_hours(24);
 
 /// The demo account outside `allow` and no approver.
 const OUTSIDER: usize = 1;
@@ -34,7 +34,7 @@ fn drifts(w: &RootsWorld) -> Vec<DriftStart> {
 }
 
 /// Runs the last drift run started, no pass after it.
-async fn run_last(w: &RootsWorld, plans: &Arc<FakePlans>) -> DriftStart {
+pub async fn run_last(w: &RootsWorld, plans: &Arc<FakePlans>) -> DriftStart {
     let start = drifts(w).last().unwrap().clone();
     let run = w.f.drift_run(&w.h, &start, plans);
     assert!(run.run(&start.run).await.unwrap());
@@ -42,51 +42,22 @@ async fn run_last(w: &RootsWorld, plans: &Arc<FakePlans>) -> DriftStart {
 }
 
 /// Runs the last drift run started, then the pass that records it.
-async fn ran(w: &RootsWorld, plans: &Arc<FakePlans>) -> DriftStart {
+pub async fn ran(w: &RootsWorld, plans: &Arc<FakePlans>) -> DriftStart {
     let start = run_last(w, plans).await;
     w.pass().await;
     start
 }
 
 /// An operator's drift plan, run and not recorded yet.
-async fn plan_now(w: &RootsWorld, plans: &Arc<FakePlans>) -> DriftStart {
+pub async fn plan_now(w: &RootsWorld, plans: &Arc<FakePlans>) -> DriftStart {
     let (code, now) = rest(w, "POST", Some(AGENT), "").await;
     assert_eq!((code, &now["running"]), (200, &json!(false)), "{now}");
     run_last(w, plans).await
 }
 
-/// A pass whose request `method` of [`PLATFORM`]'s `issues{rest}` never
-/// reaches GitHub, which does not answer it in time.
-async fn unanswered_pass(w: &RootsWorld, method: &str, rest: &str) {
-    let path = format!("/repos/{PLATFORM}/issues{rest}");
-    w.gate.arm(method, &path);
-    let ops = w.f.ops.clone();
-    let pass = tokio::spawn(async move { sandcastle_server::reconcile(&ops).await });
-    w.gate.reached.notified().await;
-    w.h.clock.advance(Duration::from_mins(5));
-    pass.await.unwrap();
-}
-
-/// Loses GitHub's answer to the next write of an issue, which lands.
-async fn lose_answer(w: &RootsWorld) {
-    let (code, _) = w.post(0, "/_stand/issues/drop-next", &json!({})).await;
-    assert_eq!(code, 200);
-}
-
-/// Whether the drift issue links the output of `network` in `run`, which
-/// then opens for an account of `allow`.
-async fn links(w: &RootsWorld, run: &DriftStart) -> bool {
-    let path = format!("/{}/network", run.run);
-    let (_, body) = issue(w).await.unwrap();
-    let linked = body.contains(&format!("/v1/drift-plans{path})"));
-    let (code, _) = rest(w, "GET", Some(AGENT), &path).await;
-    assert_eq!(code, if linked { 200 } else { 404 }, "{body}");
-    linked
-}
-
 /// `method /v1/drift-plans{path}` as the demo account `user`, or with no
 /// token.
-async fn rest(w: &RootsWorld, method: &str, user: Option<usize>, path: &str) -> (u16, Value) {
+pub async fn rest(w: &RootsWorld, method: &str, user: Option<usize>, path: &str) -> (u16, Value) {
     let mut request = Request::builder()
         .method(method)
         .uri(format!("/v1/drift-plans{path}"));
@@ -292,118 +263,6 @@ async fn the_output_link_checks_allow() {
     assert!(!body.contains("/logs/"), "no capability link: {body}");
     let (code, missing) = rest(&w, "GET", Some(AGENT), "/2000-01-01.9/network").await;
     assert_eq!((code, &missing["code"]), (404, &json!("not_found")));
-}
-
-/// The issue links the last drift's output until GitHub shows the body that
-/// no longer does: it opens all that while, and goes after.
-#[tokio::test]
-async fn an_output_stays_while_the_issue_links_it() {
-    let w = RootsWorld::new(&[], false).await;
-    let plans = FakePlans::new();
-    plans.drifted.lock().unwrap().push("roots/network".into());
-    w.pass().await;
-    let first = ran(&w, &plans).await;
-    let (number, _) = issue(&w).await.unwrap();
-    let path = format!("/{}/network", first.run);
-    plans.drifted.lock().unwrap().clear();
-    w.h.clock.advance(DAY);
-    w.pass().await;
-    run_last(&w, &plans).await;
-    w.gate
-        .arm("PATCH", &format!("/repos/{PLATFORM}/issues/{number}"));
-    let ops = w.f.ops.clone();
-    let pass = tokio::spawn(async move { sandcastle_server::reconcile(&ops).await });
-    w.gate.reached.notified().await;
-    // recorded clear, its edit under way: another pass removes nothing
-    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
-    assert_eq!(drift.plans["network"].state, DriftState::Clear);
-    w.pass().await;
-    let (_, body) = issue(&w).await.unwrap();
-    assert!(body.contains(&format!("/v1/drift-plans{path})")), "{body}");
-    assert_eq!(rest(&w, "GET", Some(AGENT), &path).await.0, 200);
-    // the edit is not answered in time: nor does its own pass
-    w.h.clock.advance(Duration::from_mins(5));
-    pass.await.unwrap();
-    assert!(issue(&w).await.unwrap().1.contains(&path));
-    assert_eq!(rest(&w, "GET", Some(AGENT), &path).await.0, 200);
-    w.pass().await;
-    let (_, body) = issue(&w).await.unwrap();
-    assert!(!body.contains(&path), "{body}");
-    assert_eq!(rest(&w, "GET", Some(AGENT), &path).await.0, 404);
-}
-
-/// The answer to the issue's creation is lost and the drift is gone by the
-/// next publication: the same issue is found, pinned and marked clear, its
-/// old link open as long as GitHub shows it.
-#[tokio::test]
-async fn an_issue_of_a_lost_answer_is_found_once_clear() {
-    let w = RootsWorld::new(&[], false).await;
-    let plans = FakePlans::new();
-    plans.drifted.lock().unwrap().push("roots/network".into());
-    w.pass().await;
-    lose_answer(&w).await;
-    let first = ran(&w, &plans).await;
-    let (number, _) = issue(&w).await.expect("opened");
-    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
-    assert_eq!(drift.issue, None, "its answer lost");
-    assert!(links(&w, &first).await);
-
-    plans.drifted.lock().unwrap().clear();
-    plan_now(&w, &plans).await;
-    unanswered_pass(&w, "PATCH", &format!("/{number}")).await;
-    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
-    assert_eq!(drift.plans["network"].state, DriftState::Clear);
-    assert!(links(&w, &first).await, "GitHub shows the first body still");
-
-    w.pass().await;
-    let (same, body) = issue(&w).await.unwrap();
-    assert_eq!(same, number);
-    assert!(body.contains("`network`: clear since"), "{body}");
-    assert!(!links(&w, &first).await);
-    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
-    assert_eq!((drift.issue, drift.pinned), (Some(number), true));
-}
-
-/// A creation that never landed leaves nothing to find once the drift is
-/// gone: no issue is opened, and the search ends.
-#[tokio::test]
-async fn an_issue_never_opened_is_not_opened_once_clear() {
-    let w = RootsWorld::new(&[], false).await;
-    let plans = FakePlans::new();
-    plans.drifted.lock().unwrap().push("roots/network".into());
-    w.pass().await;
-    run_last(&w, &plans).await;
-    unanswered_pass(&w, "POST", "").await;
-    plans.drifted.lock().unwrap().clear();
-    plan_now(&w, &plans).await;
-    w.pass().await;
-    assert_eq!(issue(&w).await, None);
-    let (_, drift) = drift_read(&*w.h.store, PLATFORM).unwrap();
-    assert_eq!((drift.issue, drift.bodies), (None, Vec::new()));
-}
-
-/// The answer to an edit is lost, the edit landed: its links open too until
-/// a later body is shown.
-#[tokio::test]
-async fn an_edit_of_a_lost_answer_keeps_its_output() {
-    let w = RootsWorld::new(&[], false).await;
-    let plans = FakePlans::new();
-    plans.drifted.lock().unwrap().push("roots/network".into());
-    w.pass().await;
-    ran(&w, &plans).await;
-    let (number, _) = issue(&w).await.unwrap();
-    plans.fails.lock().unwrap().push("roots/network".into());
-    let second = plan_now(&w, &plans).await;
-    lose_answer(&w).await;
-    w.pass().await;
-    assert!(links(&w, &second).await, "the edit landed");
-    plans.fails.lock().unwrap().clear();
-    plans.drifted.lock().unwrap().clear();
-    plan_now(&w, &plans).await;
-    unanswered_pass(&w, "PATCH", &format!("/{number}")).await;
-    assert!(links(&w, &second).await, "GitHub shows that edit still");
-    w.pass().await;
-    assert!(!links(&w, &second).await);
 }
 
 #[tokio::test]

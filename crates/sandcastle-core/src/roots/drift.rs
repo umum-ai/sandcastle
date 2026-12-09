@@ -9,7 +9,10 @@
 //! commits' statuses from it. Nothing is recorded on Google Cloud, where no
 //! root runs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +46,10 @@ pub struct Drift {
     /// since whose answer did not come (the write may have landed). Some and
     /// no `issue`: one may have been opened.
     pub bodies: Vec<String>,
+    /// When the issue's creation or edit began, on the injected clock, while
+    /// its outcome is unknown: it may land until
+    /// [`crate::replies::POST_GRACE`] after.
+    pub writing: Option<Duration>,
     /// The process writing to GitHub, while one is: the others leave it to
     /// it while it lives.
     pub publisher: Option<String>,
@@ -70,6 +77,9 @@ pub struct HandMerge {
     /// The status last set on the commit, as rendered
     /// ([`super::drift_issue`]); none before the first.
     pub status: Option<String>,
+    /// When a write of the status began, while its outcome is unknown, as
+    /// [`Drift::writing`].
+    pub writing: Option<Duration>,
 }
 
 impl HandMerge {
@@ -204,6 +214,7 @@ impl Ops {
                 .map(|r| (r.clone(), false))
                 .collect(),
             status: None,
+            writing: None,
         };
         let pr = format!("{}#{}", basis.repo, basis.number);
         update(&*self.store, &basis.repo, |drift| {
