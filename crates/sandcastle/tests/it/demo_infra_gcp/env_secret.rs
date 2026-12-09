@@ -225,7 +225,7 @@ async fn validated() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
     let gcp = std::process::Command::new("bash")
         .arg("-c")
-        .arg("source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; check_limits && gcp_control runtime@p.iam.gserviceaccount.com")
+        .arg("source scripts/stack-lib.sh; source scripts/stack-lib/gcp.sh; check_limits && gcp_control runtime@p.iam.gserviceaccount.com sc-source-1")
         .current_dir(root)
         .env("XDG_STATE_HOME", "/state")
         .env("EPIC_ID", "epic-a")

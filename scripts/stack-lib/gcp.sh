@@ -157,12 +157,24 @@ gcp_github_args() { # serve-url state-bucket
 # a page.
 GCP_ENV_SECRET="$GCP_PREFIX-env-demo-secret"
 
+# The stand's private package, which the example's hello fetches at its
+# build with the build secret pkg_token (builder-access-token: an access
+# token of the builder, which reads the source bucket): the object
+# GCP_PACKAGE of the source bucket, which gcp-up.sh places (its content
+# random, made once in GCP_DIR) and which goes with the bucket
+# (gcp-down.sh); its URL on Cloud Storage's JSON API, the object's name
+# encoded as one path segment.
+GCP_PACKAGE=stand/package.txt
+gcp_package_url() { echo "https://storage.googleapis.com/storage/v1/b/$1/o/${GCP_PACKAGE//\//%2F}?alt=media"; } # source-bucket
+
 # The stand's config (stdout), the control repository's branch main:
 # the service hello of demo/hello built and the asset service site of
 # demo/site (its asset bundle, templated with the staging's name), deployed by
 # Google Cloud's example stack (demo/infra-gcp's stack/) as the runtime
-# identity, with the stand's accounts and limits.
-gcp_control() { # runtime-account
+# identity, with the stand's accounts and limits; hello built with the build
+# secret pkg_token, the builder's access token, and the stand's package's
+# URL (gcp_package_url) as PKG_URL.
+gcp_control() { # runtime-account source-bucket
   cat <<YAML
 version: 1
 iac: {binary: tofu, version: 1.13.11}
@@ -175,9 +187,10 @@ env:
   TF_VAR_service_account: $(q "$1")
   TF_VAR_labels: $(q "{\"${GCP_LABEL%%=*}\" = \"$EPIC_ID\"}")
 env_secrets: {TF_VAR_demo_secret: $GCP_ENV_SECRET}
+build_secrets: {pkg_token: builder-access-token}
 stack: {repo: demo/infra-gcp, path: stack}
 services:
-  hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
+  hello: {repo: demo/hello, build: {dockerfile: Dockerfile, args: {PKG_URL: $(q "$(gcp_package_url "$2")")}, secrets: [pkg_token]}}
   site: {repo: demo/site, build: {dockerfile: Dockerfile, target: assets, output: assets, args: {STAGING: "{name}"}}}
 limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $STAGINGS}
 YAML
@@ -187,8 +200,8 @@ YAML
 # App's second installation (stdout): the control repository's branch
 # two-installations, which approve-config refuses (its repositories span two
 # installations) once a walk made it the default branch.
-gcp_control_two_installations() { # runtime-account
-  gcp_control "$1" | sed 's|^repos: \[demo/infra-gcp, demo/hello, demo/site\]$|repos: [demo/infra-gcp, demo/hello, demo/site, demo-second/hello]|'
+gcp_control_two_installations() { # runtime-account source-bucket
+  gcp_control "$1" "$2" | sed 's|^repos: \[demo/infra-gcp, demo/hello, demo/site\]$|repos: [demo/infra-gcp, demo/hello, demo/site, demo-second/hello]|'
 }
 
 # Of `<name>\t<owner>` lines of one kind of GCP_KINDS (gcp_list: gcloud's

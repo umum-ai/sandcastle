@@ -48,7 +48,11 @@ fn lib_in(state: &Path, script: &str) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-static YAML: LazyLock<String> = LazyLock::new(|| lib("stack_control host"));
+/// The stand's package's URL, as `package_up` makes it for the publish
+/// host `host`.
+pub const PACKAGE_URL: &str = "http://host:4250/package.txt";
+
+static YAML: LazyLock<String> = LazyLock::new(|| lib(&format!("stack_control host {PACKAGE_URL}")));
 
 static SETTINGS: LazyLock<String> = LazyLock::new(|| lib("stack_settings 4242 http://gh reg:5000"));
 
@@ -77,7 +81,7 @@ pub fn yaml() -> String {
 /// that branch in the control repository `control_repo` writes for a stand.
 pub fn variant(variant: &str) -> String {
     let state = tempfile::tempdir().unwrap();
-    lib_in(state.path(), "control_repo host");
+    lib_in(state.path(), &format!("control_repo host {PACKAGE_URL}"));
     let branch = state
         .path()
         .join("sandcastle/stacks/epic-a/control/demo/control");

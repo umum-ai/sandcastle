@@ -273,7 +273,9 @@
 #   grep -rF -f "$SANDCASTLE_DATA_DIR/data/link-password" "$SANDCASTLE_DATA_DIR/logs/serve.log" "$SANDCASTLE_DATA_DIR/settings.yaml" "$SANDCASTLE_DATA_DIR/data/store"
 #   tr '\0' '\n' </proc/"$(cut -d' ' -f1 "$SANDCASTLE_DATA_DIR/serve.id")"/environ | grep -F -f "$SANDCASTLE_DATA_DIR/data/link-password"
 # SANDCASTLE_PUBLISH_HOST overrides the host name in staging URLs (not the
-# registry's: that is where its loopback-published port answers here);
+# registry's: that is where its loopback-published port answers here), and
+# where web's build fetches the stand's package (stack-lib/package.sh;
+# docker's bridge gateway when it names this machine's loopback);
 # SANDCASTLE_TTL and SANDCASTLE_EXPIRY_INTERVAL set limits.ttl and
 # limits.expiry_interval (durations such as 2m, 30s; unset: 72h and 5m);
 # SANDCASTLE_STAGINGS sets limits.stagings (a positive number; unset: 6).
@@ -375,7 +377,8 @@ TEARDOWN=1 # a failed start removes what it started
 app_secret || fail "could not make the GitHub App's client secret"
 app_key || fail "could not make the GitHub App's key"
 demo_secret || fail "could not make the stand's env secret"
-control_repo "$PUBLISH_HOST" || fail "could not write the control repository of $EPIC_ID"
+PACKAGE_URL="$(package_up "$PUBLISH_HOST")" || fail "the package server of $EPIC_ID did not start"
+control_repo "$PUBLISH_HOST" "$PACKAGE_URL" || fail "could not write the control repository of $EPIC_ID"
 # serve's port first: the fake GitHub delivers webhooks to it
 SERVE_PORT="$(free_port)" || fail "found no free port for serve"
 GITHUB_PORT="$(github_launch 127.0.0.1:0 "$SERVE_PORT")"

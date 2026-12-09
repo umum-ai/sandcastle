@@ -5,7 +5,7 @@ use super::*;
 
 /// The config `stack_control` writes, parsed as `serve` parses it.
 fn config(env: &[(&str, &str)]) -> sandcastle_core::config::Config {
-    let text = lib_out("stack_control host", env);
+    let text = lib_out("stack_control host http://host:4250/package.txt", env);
     sandcastle_core::config::Config::from_yaml(&text).unwrap()
 }
 
@@ -179,7 +179,10 @@ fn the_t3_entry_starts_both_stands_with_the_products_timers() {
     let product = sandcastle_core::config::Limits::default();
     let up = entry("stack-up");
     assert_eq!(
-        limits(&in_env(&up, "stack_control host")),
+        limits(&in_env(
+            &up,
+            "stack_control host http://host:4250/package.txt"
+        )),
         (product.ttl, product.expiry_interval, 3)
     );
     let gcp = "source scripts/stack-lib/gcp.sh; gcp_control r";

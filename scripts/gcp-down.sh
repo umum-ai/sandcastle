@@ -7,6 +7,7 @@
 # Creator grant on the converge identity, the instance's schedules (Cloud
 # Scheduler's jobs), tag key and Cloud Logging view (by their description), and what the stagings made (their
 # Cloud Run services by the key's label, their states, locks, build sources
+# (the stand's package, GCP_PACKAGE of the source bucket, among them)
 # and images with the key's buckets and repositories). Then it lists each
 # kind again and prints (stdout, shell-quoted KEY=value lines, `eval`-able)
 # the inventory of what the key still owns (SANDCASTLE_GCP_INVENTORY:

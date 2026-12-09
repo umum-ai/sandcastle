@@ -157,15 +157,18 @@ app_secret() {
 # its data directory, which settings.yaml names as cloud.local.env_file. The
 # demo stack's variable demo_secret takes it; only a digest of it reaches a
 # page. demo_secret makes the file once per stand (random, readable only by
-# its owner); a later call keeps it. Nothing prints it.
+# its owner); a later call keeps it. Nothing prints it. env_secret <name>
+# adds the line of <name> the same way, and env_value prints its value.
 DEMO_SECRET=demo-secret
 ENV_SECRETS_FILE="$STACK_DIR/data/env-secrets"
-demo_secret() {
-  [[ -s "$ENV_SECRETS_FILE" ]] && return 0
+demo_secret() { env_secret "$DEMO_SECRET"; }
+env_secret() { # name
+  grep -q "^$1=" "$ENV_SECRETS_FILE" 2>/dev/null && return 0
   mkdir -p "${ENV_SECRETS_FILE%/*}"
-  (umask 077 && printf '%s=%s\n' "$DEMO_SECRET" "$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')" >"$ENV_SECRETS_FILE.partial") &&
+  (umask 077 && { cat "$ENV_SECRETS_FILE" 2>/dev/null; printf '%s=%s\n' "$1" "$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"; } >"$ENV_SECRETS_FILE.partial") &&
     mv "$ENV_SECRETS_FILE.partial" "$ENV_SECRETS_FILE"
 }
+env_value() { sed -n "s/^$1=//p" "$ENV_SECRETS_FILE"; } # name
 
 # Makes the App's key pair once per stand with the stand's binary (BIN
 # app-key: an RSA key of aws-lc-rs, no host openssl): the private key in the
@@ -194,4 +197,5 @@ source "$ROOT/scripts/stack-lib/tools.sh"
 source "$ROOT/scripts/stack-lib/stand.sh"
 source "$ROOT/scripts/stack-lib/http.sh"
 source "$ROOT/scripts/stack-lib/registry.sh"
+source "$ROOT/scripts/stack-lib/package.sh"
 source "$ROOT/scripts/stack-lib/processes.sh"

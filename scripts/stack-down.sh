@@ -3,7 +3,7 @@
 # created: its process groups (serve and the fake GitHub with every child, such
 # as converge, tofu and buildx), the containers, images, volumes and networks
 # labelled sandcastle-instance=$EPIC_ID (the stand's registry container and
-# its volume, a reclamation's collector and the registry gate among them), on the daemon the stand saved (stand_docker), not the
+# its volume, the package server (stack-lib/package.sh), a reclamation's collector and the registry gate among them), on the daemon the stand saved (stand_docker), not the
 # caller's, and its data directory. Nothing of
 # another EPIC_ID is touched. Exits nonzero, keeping the data directory so that
 # it can run again, when a process does not end or Docker cannot be cleaned.

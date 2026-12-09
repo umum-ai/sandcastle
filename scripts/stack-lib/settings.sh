@@ -97,11 +97,12 @@ IAC_TERRAFORM_TAMPERED=1.17.2
 # <variant> (default main): the demo project (hello and web images, the
 # site's asset bundle, templated with the staging's name) served by the
 # fake GitHub, the instance and the host its stagings publish on, with the
-# limits above.
-stack_control() { # publish-host [variant]
+# limits above; web built with the build secret pkg_token (the env file's
+# PKG_TOKEN) and the stand's package's URL (package_up) as PKG_URL.
+stack_control() { # publish-host package-url [variant]
   local allow="demo-agent, $APPROVER, $READER" repos="demo/infra, demo/hello, demo/web, demo/site, demo/modules" stagings="$STAGINGS"
   local iac="{binary: tofu, version: 1.13.11}"
-  case "${2:-main}" in
+  case "${3:-main}" in
     main) ;;
     no-agent) allow="$APPROVER, $READER" ;;
     no-approver) allow="demo-agent, $READER" ;;
@@ -115,7 +116,7 @@ stack_control() { # publish-host [variant]
     terraform-tampered) iac="{binary: terraform, version: $IAC_TERRAFORM_TAMPERED}" ;;
     kubectl) iac="{binary: kubectl, version: 1.31.0}" ;;
     latest) iac="{binary: tofu, version: latest}" ;;
-    *) echo "no config ${2}: one of ${CONFIGS[*]}" >&2; return 2 ;;
+    *) echo "no config ${3}: one of ${CONFIGS[*]}" >&2; return 2 ;;
   esac
   cat <<YAML
 version: 1
@@ -124,10 +125,11 @@ allow: [$allow]
 repos: [$repos]
 env: {TF_VAR_instance: $(q "$EPIC_ID"), TF_VAR_host: $(q "$1")}
 env_secrets: {TF_VAR_demo_secret: $DEMO_SECRET}
+build_secrets: {pkg_token: $PKG_TOKEN}
 stack: {repo: demo/infra, path: stack}
 services:
   hello: {repo: demo/hello, build: {dockerfile: Dockerfile}}
-  web: {repo: demo/web, build: {dockerfile: Dockerfile}, module: deploy}
+  web: {repo: demo/web, build: {dockerfile: Dockerfile, args: {PKG_URL: $(q "$2")}, secrets: [pkg_token]}, module: deploy}
   site: {repo: demo/site, build: {dockerfile: Dockerfile, target: assets, output: assets, args: {STAGING: "{name}"}}}
 limits: {ttl: $(q "$TTL"), expiry_interval: $(q "$EXPIRY_INTERVAL"), stagings: $stagings}
 YAML
@@ -135,11 +137,11 @@ YAML
 
 # Writes the control repository under CONTROL_DIR anew: one branch per
 # config of CONFIGS, each directory holding only its file.
-control_repo() { # publish-host
+control_repo() { # publish-host package-url
   local v dir
   rm -rf "$CONTROL_DIR"
   for v in "${CONFIGS[@]}"; do
     dir="$CONTROL_DIR/$CONTROL_REPO/$v"
-    mkdir -p "$dir" && stack_control "$1" "$v" >"$dir/$CONTROL_PATH" || return 1
+    mkdir -p "$dir" && stack_control "$1" "$2" "$v" >"$dir/$CONTROL_PATH" || return 1
   done
 }

@@ -263,7 +263,8 @@ fn built_and_granted(shims: &Shims, dir: &std::path::Path) {
         ("control", "gcp_control"),
         ("control-two-installations", "gcp_control_two_installations"),
     ] {
-        let expected = shims.lib(A, &format!("{config} {}", output("runtime_account")));
+        let (runtime, source) = (output("runtime_account"), output("source_bucket"));
+        let expected = shims.lib(A, &format!("{config} {runtime} {source}"));
         let uploaded = read(dir.join("secrets").join(secret));
         assert_eq!(uploaded.trim(), expected, "{secret}");
     }

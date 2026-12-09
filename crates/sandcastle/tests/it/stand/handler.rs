@@ -88,13 +88,20 @@ pub fn stand_harness(yaml: &str) -> Harness {
 /// The value of the stand's env secret in the harness's env file.
 pub const DEMO_SECRET_VALUE: &str = "the-demo-secret-0123456789abcdef";
 
+/// The value of the stand's package token in the harness's env file.
+pub const PKG_TOKEN_VALUE: &str = "the-pkg-token-0123456789abcdef";
+
 /// The instance's env file for the config `yaml`: a line for each secret
-/// its `env_secrets` names, as `stack-up` makes the stand's.
+/// its `env_secrets` and `build_secrets` name, as `stack-up` makes the
+/// stand's.
 fn env_file(yaml: &str) -> String {
     let config = sandcastle_core::config::Config::from_yaml(yaml).unwrap();
     let mut text = String::new();
     for secret in config.env_secrets.values() {
         writeln!(text, "{secret}={DEMO_SECRET_VALUE}").unwrap();
+    }
+    for secret in config.build_secrets.values() {
+        writeln!(text, "{secret}={PKG_TOKEN_VALUE}").unwrap();
     }
     text
 }

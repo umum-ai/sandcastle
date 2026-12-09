@@ -17,7 +17,8 @@
 # Scheduler job, the image and the GitHub Actions run that built it for
 # this start (or that it was reused), the deployed sizes. The seeded config
 # (gcp_control, the fake GitHub's control repository) stages demo/hello with
-# Google Cloud's example stack. Everything it creates is named from
+# Google Cloud's example stack, hello's build fetching the package it places
+# in the source bucket (GCP_PACKAGE). Everything it creates is named from
 # GCP_PREFIX, carries GCP_LABEL from its creation (stack-lib/gcp.sh:
 # ownership, the stagings, buckets, how Cloud Run starts the containers) and
 # is removed by gcp-down.sh, also after a partial start. It refuses to start while gcp_foreign names a resource
@@ -217,7 +218,12 @@ serve_url="$(out public_url)" && [[ "$(out instance_repository)" == "$repo" ]] &
   deployer="$(out deployer_account)" && store="$(out store_bucket)" &&
   app_key_secret="$(out app_key_secret)" && runtime="$(out runtime_account)" && state="$(out state_bucket)" &&
   images="$(out images_repository)" && job="$(out converge_job)" && reconcile_job="$(out reconcile_job)" &&
-  scheduler_job="$(out scheduler_job)" || die "could not read the bootstrap's outputs"
+  scheduler_job="$(out scheduler_job)" && source_bucket="$(out source_bucket)" || die "could not read the bootstrap's outputs"
+# The stand's package (gcp.sh: GCP_PACKAGE), placed in the source bucket the
+# bootstrap made, which the builder reads; it goes with the bucket.
+[[ -s "$S/package" ]] || random >"$S/package"
+gcloud storage cp "$S/package" "gs://$source_bucket/$GCP_PACKAGE" "${P[@]}" >&2 ||
+  die "could not place the package in $source_bucket"
 # the module's sizes (GCP_<SIZE>, gcp_run_env), the fake GitHub's the stand's
 for size in "${GCP_SIZES[@]:0:6}"; do
   value="$(out "${size,,}")" || die "could not read the bootstrap's output ${size,,}"
@@ -250,7 +256,8 @@ gcloud iam service-accounts describe "$account" "${P[@]}" >/dev/null 2>&1 ||
 # The control repository's configs, each stand's own, are its secrets
 # control (branch main) and control-two-installations (the image links the
 # fake's /stand/control to them).
-gcp_control "$runtime" >"$S/control" && gcp_control_two_installations "$runtime" >"$S/control-two-installations" ||
+gcp_control "$runtime" "$source_bucket" >"$S/control" &&
+  gcp_control_two_installations "$runtime" "$source_bucket" >"$S/control-two-installations" ||
   die "could not write the control repository's configs"
 SECRETS=(stand-credential github-tokens github-app-public-key control control-two-installations github-app-client-secret github-webhook-secret)
 for f in "${SECRETS[@]:0:5}"; do

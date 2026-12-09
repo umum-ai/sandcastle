@@ -46,7 +46,10 @@ case "$*" in
   'projects remove-iam-policy-binding '*) for a; do [[ "$a" != --member=* ]] || drop policy 2 "${a#--member=}"; done ;;
   'run services delete '* | 'run jobs delete '*) set -- $*; drop "$2" 1 "$4" ;;
   'scheduler jobs delete '*) set -- $*; drop schedules 1 "$4" ;;
-  'storage rm '*) set -- $*; drop buckets 1 "${5#gs://}" ;;
+  # a bucket's removal takes its objects (`objects/<bucket>/<path>`) with it
+  'storage rm '*) set -- $*; b="${5#gs://}"; [[ -z "$b" ]] || rm -rf "$D/objects/$b"; drop buckets 1 "$b" ;;
+  # a file copied to `objects/<bucket>/<path>` (stdin's, `-`, is not kept)
+  'storage cp '*) set -- $*; [[ "$3" == - ]] || { mkdir -p "$(dirname "$D/objects/${4#gs://}")" && cp "$3" "$D/objects/${4#gs://}"; } ;;
   'secrets delete '*) set -- $*; drop secrets 1 "$3" ;;
   'iam service-accounts delete '*) set -- $*; drop accounts 1 "$4" ;;
   'logging views delete '*) set -- $*; drop views 1 "$4" ;;

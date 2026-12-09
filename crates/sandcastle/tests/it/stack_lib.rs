@@ -22,6 +22,7 @@ mod gcp_stand;
 mod gcp_walk;
 mod id;
 mod login;
+mod package;
 mod registry;
 mod restart;
 mod stack;

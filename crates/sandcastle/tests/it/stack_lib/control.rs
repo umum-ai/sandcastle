@@ -18,7 +18,7 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
     use std::time::Duration;
 
     let s = Stand::new();
-    let script = "source scripts/stack-lib.sh && check_limits && control_repo host";
+    let script = "source scripts/stack-lib.sh && check_limits && control_repo host http://host:4250/package.txt";
     let limits = "SANDCASTLE_TTL=2m SANDCASTLE_EXPIRY_INTERVAL=30s";
     let (code, _, err) = s.lib(&format!(
         "env -u SANDCASTLE_STAGINGS {limits} bash -c '{script}'"
@@ -103,7 +103,7 @@ async fn the_printed_config_change_switches_the_control_repositorys_config() {
 
     // one staging: low-stagings is the stand's config, and is refused
     let (code, _, err) =
-        s.lib("SANDCASTLE_STAGINGS=1 bash -c 'source scripts/stack-lib.sh && control_repo host'");
+        s.lib("SANDCASTLE_STAGINGS=1 bash -c 'source scripts/stack-lib.sh && control_repo host http://host:4250/package.txt'");
     assert_eq!(code, 0, "{err}");
     let out = Command::new("sh")
         .args(["-c", &format!("{command} low-stagings")])
@@ -162,7 +162,10 @@ fn the_iac_configs_name_their_versions_or_their_problems() {
         ("kubectl", None, Some("iac.binary: \"kubectl\"")),
         ("latest", None, Some("iac.version: \"latest\"")),
     ] {
-        let text = lib_out(&format!("stack_control host {variant}"), &[]);
+        let text = lib_out(
+            &format!("stack_control host http://host:4250/package.txt {variant}"),
+            &[],
+        );
         let (config, problems) = sandcastle_core::config::Config::parse(&text).unwrap();
         match problem {
             None => assert_eq!(problems, Vec::<String>::new(), "{variant}"),

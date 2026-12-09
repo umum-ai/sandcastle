@@ -111,7 +111,10 @@ image null) from a copy of it there, its state there too, with that secret
 as the module's `env_secrets`, so that the converge identity reads its value
 and `serve` its metadata (it is an adopter's secret to the module, outside
 its state, and its `env-` is in no name of the instance's own secrets,
-`<prefix>-settings` and the rest of `secrets.tf`'s `secret_files`); copies the image into the instance's
+`<prefix>-settings` and the rest of `secrets.tf`'s `secret_files`); places
+the stand's private package (random, made once in the stand's directory)
+as the object `stand/package.txt` of the source bucket the module made,
+which the builder reads; copies the image into the instance's
 repository by its digest from ghcr (skipped when the repository
 holds the image of the same inputs); deploys the fake
 GitHub on Cloud Run (`<prefix>-github`, its own account and secrets, the
@@ -136,7 +139,12 @@ services with Google Cloud's example stack, `stack/` of `demo/infra-gcp`
 (its `env_secrets` maps the stack's variable `demo_secret`, by
 `TF_VAR_demo_secret`, to that secret, and the site service also serves a
 page `proof.html` with the first 12 hex of its SHA-256, never the secret):
-the built service `hello` of `demo/hello`, a Cloud Run service
+the built service `hello` of `demo/hello` (its build given the build secret
+`pkg_token`, `builder-access-token`, and the package's media URL,
+`https://storage.googleapis.com/storage/v1/b/<source bucket>/o/stand%2Fpackage.txt?alt=media`,
+as the build arg `PKG_URL`: it fetches the package with `RUN
+--mount=type=secret,id=pkg_token` and the token as a bearer token, and its
+page shows `package: <content>`, never the token), a Cloud Run service
 `<prefix>-<staging>-hello` running the built image by digest, its URL in
 `urls.hello` and its probe on the commit SHA; and the asset service `site`
 of `demo/site` (as on the local stand: its `assets` stage, templated with
@@ -213,7 +221,7 @@ bindings of its service accounts (their `deleted:` forms too), the accounts
 directory. The env secret goes with the secrets (the key's label selects it)
 and is counted in the inventory's `secrets`. What the stagings made goes with them: their services by the
 key's label, their IaC states and locks with the state bucket, their build
-sources with the source bucket, their images with the images repository.
+sources (and the stand's package) with the source bucket, their images with the images repository.
 It works after a partial start, leaves the project's APIs enabled, the
 image on ghcr and anything of another key alone; it exits 1 and
 keeps its directory when something stays. Then it lists each kind again,
@@ -331,7 +339,7 @@ curl -sS -X POST --data-binary '' "$SANDCASTLE_GCP_REST_URL/approvals/$id" -H "A
 # while its events show the apply started: Sandcastle's record, beside the native lock's object
 gcloud storage cat "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/sandcastle.lock"   # {"ID":…,"Who":"<execution>",…,"Operation":"sandcastle",…}
 wait1 1 | jq -c '{status, urls, link: .builds.hello.link}'               # ready, the service's URL, Cloud Build's logUrl as it is
-curl -sS "$(api /stagings/walk | jq -r .urls.hello)"                       # the service answers
+curl -sS "$(api /stagings/walk | jq -r .urls.hello)"                       # the service answers, with `package: <stand/package.txt's content>`
 gcloud storage ls "gs://$SANDCASTLE_GCP_STATE_BUCKET/walk/"               # default.tfstate alone: the lock released
 api '/stagings/walk/logs?seq=1' | jq -c '.events[] | select(.links or .image)'   # the image event's link is the logUrl as above, unprefixed; the apply's opens its output
 gcloud run jobs executions list --job "$SANDCASTLE_GCP_CONVERGE_JOB" --region "$SANDCASTLE_GCP_REGION" --project "$SANDCASTLE_GCP_PROJECT"   # one per start, each completed

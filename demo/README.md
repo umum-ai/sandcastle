@@ -70,7 +70,18 @@ in the instance's env file, `$SANDCASTLE_DATA_DIR/data/env-secrets` (mode
 variable `demo_secret`; the stack shows the first 12 hex of its SHA-256 on
 the site's page `proof.html` (and probes it), never the secret; nothing
 prints it either, and `stack-down` removes it with the stand's data
-directory. The instance
+directory. Beside it, `pkg-token=<value>` is the build secret's source
+(`build_secrets: {pkg_token: pkg-token}`): the password of the stand's
+private package, which a container labelled with the instance
+(`sandcastle-package-$EPIC_ID`, busybox's `httpd` from `mirror.gcr.io`)
+serves at `/package.txt` with basic auth, user `pkg`, its content random
+(`$SANDCASTLE_DATA_DIR/package.txt`). The config gives web its URL as the
+build arg `PKG_URL`, at the publish host and the container's port (docker's
+bridge gateway where the publish host is this machine's loopback, which no
+build reaches); web's build fetches it with `RUN
+--mount=type=secret,id=pkg_token`, and web's page (`urls.web`) shows
+`package: <content>`, never the token. `stack-down` removes the container
+with the instance's other labelled ones. The instance
 settings (`settings.yaml`) pre-register a second client, `demo-other-client`,
 with the same redirect URI, to check that a code is bound to its client. The
 config is the control repository's (`demo/control`, its file
@@ -166,7 +177,7 @@ They are walked in [app.md](app.md).
 Whether the stand is alive or `serve` is back up is judged without the printed
 token (it expires, and its account may be out of `allow`): a refused token
 never makes `stack-up` tear the stand down. `stack-down` removes the registry,
-any collector and the gate. When the stand exists and only `serve` died,
+the package's server, any collector and the gate. When the stand exists and only `serve` died,
 `stack-up` starts `serve` again on the same address with the same settings and
 signing key, keeping the data (the approved config with it: a restart
 approves nothing), the registry's content, the running stagings

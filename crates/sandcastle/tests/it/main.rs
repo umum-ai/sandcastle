@@ -12,6 +12,7 @@ mod cli;
 #[path = "../../../sandcastle-server/tests/it/common/mod.rs"]
 mod common;
 mod demo_infra;
+mod demo_infra_build_secret;
 mod demo_infra_gcp;
 mod demo_modules;
 mod gcp;
