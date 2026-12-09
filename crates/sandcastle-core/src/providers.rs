@@ -364,8 +364,11 @@ pub struct PlanRequest {
     pub binary: String,
     /// Which binary that is (`tofu`, `terraform`).
     pub iac: String,
-    /// The root's directory in the checkout: planned as it is, nothing
-    /// written into it by Sandcastle.
+    /// The checkout of the merge commit: never written to. The tool runs in
+    /// a copy of it under `work`, so a root's relative modules resolve as
+    /// they do in the checkout.
+    pub tree: PathBuf,
+    /// The root's directory, inside `tree`.
     pub dir: PathBuf,
     /// Where the plan is saved, outside `dir`.
     pub out: PathBuf,

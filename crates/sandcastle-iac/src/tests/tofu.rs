@@ -2,13 +2,19 @@
 
 use super::*;
 
-/// A temp dir holding the root `main.tf` and the plan's own work place.
+/// A checkout holding the root `roots/a`, which calls the module
+/// `modules/net` by a relative path and commits no lock file, and the
+/// plan's own work place outside it.
 fn root(data: &Path) -> PlanRequest {
-    let dir = data.join("root");
+    let tree = data.join("checkout");
+    let dir = tree.join("roots/a");
     std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(tree.join("modules/net")).unwrap();
+    std::fs::write(tree.join("modules/net/main.tf"), "# a module\n").unwrap();
     std::fs::write(
         dir.join("main.tf"),
-        "terraform {\n  backend \"local\" {\n    path = \"/srv/roots/state.tfstate\"\n  }\n}\n",
+        "terraform {\n  backend \"local\" {\n    path = \"/srv/roots/state.tfstate\"\n  }\n}\n\
+         module \"net\" {\n  source = \"../../modules/net\"\n}\n",
     )
     .unwrap();
     PlanRequest {
@@ -16,30 +22,75 @@ fn root(data: &Path) -> PlanRequest {
         iac: "tofu".into(),
         out: data.join("run/plan.out"),
         work: data.join("run/work"),
+        tree,
         dir,
     }
 }
 
-fn listing(dir: &Path) -> Vec<String> {
-    let mut names: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
+/// Every file under `dir`, relative to it, with its content.
+fn files(dir: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(next) = todo.pop() {
+        for entry in std::fs::read_dir(next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                let relative = path.strip_prefix(dir).unwrap().display().to_string();
+                found.push((relative, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The [`Recorder`], and after each command it ran: the checkout's files
+/// as the command left them, and whether the module the root calls is
+/// where its relative path points from the command's working directory.
+struct Watched {
+    inner: Recorder,
+    tree: PathBuf,
+    seen: Mutex<Vec<(Vec<(String, String)>, bool)>>,
+}
+
+#[async_trait]
+impl Launcher for Watched {
+    async fn run(&self, cmd: &Cmd) -> anyhow::Result<Output> {
+        let output = self.inner.run(cmd).await;
+        let chdir = Path::new(cmd.args[0].strip_prefix("-chdir=").unwrap());
+        let module = chdir.join("../../modules/net/main.tf").exists();
+        self.seen.lock().unwrap().push((files(&self.tree), module));
+        output
+    }
+
+    async fn spawn(&self, _: &Cmd, _: &Path) -> anyhow::Result<String> {
+        unreachable!("tofu runs to its end")
+    }
 }
 
 #[tokio::test]
 async fn root_plan_overrides_nothing() {
-    let launcher = Arc::new(Recorder::default());
     let data = tempfile::tempdir().unwrap();
     let request = root(data.path());
-    let tofu = tofu(launcher.clone(), data.path());
+    let checked_out = files(&request.tree);
+    let launcher = Arc::new(Watched {
+        inner: Recorder::default(),
+        tree: request.tree.clone(),
+        seen: Mutex::default(),
+    });
+    let tofu = Tofu {
+        launcher: launcher.clone(),
+        ..tofu(Arc::default(), data.path())
+    };
+    // init writes the lock file in its working directory, plan reads it there
     let logged = tofu.plan(&request).await.unwrap();
     assert_eq!(logged.output, "tofu init ran\ntofu plan ran\n");
 
-    let cmds = launcher.0.lock().unwrap().clone();
-    let chdir = format!("-chdir={}", request.dir.display());
+    let cmds = launcher.inner.0.lock().unwrap().clone();
+    let copy = request.work.join("tree/roots/a");
+    let chdir = format!("-chdir={}", copy.display());
     let out = format!("-out={}", request.out.display());
     let args: Vec<_> = cmds.iter().map(|c| c.args.clone()).collect();
     assert_eq!(
@@ -68,20 +119,31 @@ async fn root_plan_overrides_nothing() {
     for cmd in &cmds {
         let data_dir = Path::new(&cmd.env["TF_DATA_DIR"]);
         assert_eq!(data_dir, request.work.join("data"));
-        assert!(!data_dir.starts_with(&request.dir));
+        assert!(!data_dir.starts_with(&request.tree));
         assert_eq!(cmd.env["TF_IN_AUTOMATION"], "1");
         assert!(!cmd.env.keys().any(|k| k.starts_with("TF_VAR_")));
     }
-    // the lock file init wrote there, moved out of it
-    assert_eq!(listing(&request.dir), ["main.tf"]);
-    assert!(request.work.join(".terraform.lock.hcl").exists());
+    // the checkout as checked out while each command ran, the module
+    // reachable from the copy by the root's own relative path
+    let seen = launcher.seen.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        [(checked_out.clone(), true), (checked_out.clone(), true)]
+    );
+    // the root's own code, backend included, is what the tool read
+    let read = std::fs::read_to_string(copy.join("main.tf")).unwrap();
+    assert_eq!(read, checked_out[1].1);
+    assert!(copy.join(".terraform.lock.hcl").exists());
 
-    // a root that commits its lock file keeps it as checked out
+    // a root that commits its lock file: the checkout keeps it as it is,
+    // and a second plan starts from a fresh copy
     let lock = request.dir.join(".terraform.lock.hcl");
     std::fs::write(&lock, "# committed\n").unwrap();
+    let checked_out = files(&request.tree);
     tofu.plan(&request).await.unwrap();
-    assert_eq!(std::fs::read_to_string(&lock).unwrap(), "# committed\n");
-    assert_eq!(listing(&request.dir), [".terraform.lock.hcl", "main.tf"]);
+    assert_eq!(files(&request.tree), checked_out);
+    let seen = launcher.seen.lock().unwrap().clone();
+    assert!(seen[2..].iter().all(|s| *s == (checked_out.clone(), true)));
 }
 
 #[tokio::test]

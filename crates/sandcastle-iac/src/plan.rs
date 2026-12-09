@@ -1,5 +1,5 @@
 //! The plan of a long-lived root: its own directory, the backend its own
-//! code declares, nothing overriding it and nothing left written into it.
+//! code declares, nothing overriding it and nothing written into it.
 
 use std::path::Path;
 
@@ -11,31 +11,29 @@ use sandcastle_core::{
 use super::Tofu;
 
 impl Tofu {
-    /// `init`, then `plan -out`, in the root's directory. No backend
-    /// configuration, state path, lock flag or variable of a staging is
-    /// given; the tool's data directory and plugins are under `work`, and
-    /// the plan file is `out`. Returns the output of both.
+    /// `init`, then `plan -out`, in the root's directory of a copy of the
+    /// checkout under `work`. No backend configuration, state path, lock
+    /// flag or variable of a staging is given; the tool's data directory
+    /// and plugins are under `work`, and the plan file is `out`. Returns
+    /// the output of both.
     ///
-    /// `init` writes the dependency lock file into the root's directory
-    /// and nowhere else (`tofu` and `terraform` alike), and `plan` needs it
-    /// there: once both ran, it is moved to `work`, and the directory is
-    /// left as it was checked out (the plan file carries the locks).
+    /// `init` writes the dependency lock file into its working directory
+    /// (`tofu` and `terraform` alike), and `plan` reads it there: both run
+    /// in the copy, so the checkout is never written to, not even while
+    /// they run. The copy keeps the tree's layout, so a root's relative
+    /// modules resolve as in the checkout; the backend is the root's own
+    /// code, copied as it is.
     pub(crate) async fn plan_root(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
-        let lock = request.dir.join(LOCK_FILE);
-        let checked_out = std::fs::read(&lock).ok();
-        let planned = self.init_and_plan(request).await;
-        if lock.exists() {
-            std::fs::create_dir_all(&request.work)?;
-            std::fs::copy(&lock, request.work.join(LOCK_FILE))?;
-            std::fs::remove_file(&lock)?;
+        let relative = request.dir.strip_prefix(&request.tree)?;
+        let copy = request.work.join("tree");
+        if copy.exists() {
+            std::fs::remove_dir_all(&copy)?;
         }
-        if let Some(bytes) = checked_out {
-            std::fs::write(&lock, bytes)?;
-        }
-        planned
+        copy_tree(&request.tree, &copy)?;
+        self.init_and_plan(request, &copy.join(relative)).await
     }
 
-    async fn init_and_plan(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
+    async fn init_and_plan(&self, request: &PlanRequest, dir: &Path) -> anyhow::Result<Logged<()>> {
         let iac = &request.iac;
         let data = request.work.join("data");
         std::fs::create_dir_all(&data)?;
@@ -46,7 +44,7 @@ impl Tofu {
         }
         let cmd = |args: &[&str]| {
             let mut cmd = Cmd::new(&request.binary)
-                .args([format!("-chdir={}", request.dir.display())])
+                .args([format!("-chdir={}", dir.display())])
                 .args(args.iter().copied());
             cmd.env.insert("TF_IN_AUTOMATION".into(), "1".into());
             cmd.env.insert("TF_PLUGIN_CACHE_DIR".into(), path(&cache));
@@ -72,8 +70,23 @@ impl Tofu {
     }
 }
 
-/// The dependency lock file `init` writes in the working directory.
-const LOCK_FILE: &str = ".terraform.lock.hcl";
+/// Copies the tree `from` to `to`, its symbolic links as links.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let (source, target) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&source, &target)?;
+        } else if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
+        } else {
+            std::fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
 
 fn path(p: &Path) -> String {
     p.display().to_string()

@@ -98,6 +98,7 @@ impl RootRun {
                     let request = PlanRequest {
                         binary: binary.clone(),
                         iac: iac.clone(),
+                        tree: checkout.clone(),
                         dir: checkout.join(&root.path),
                         out: self.dir(run).join("plans").join(&root.name),
                         work: self.dir(run).join("roots").join(&root.name),

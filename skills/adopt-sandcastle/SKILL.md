@@ -178,7 +178,9 @@ the root's directory on Sandcastle's merge commit with the config's binary
 (OpenTofu or Terraform) and the backend the root's own code declares; nothing
 overrides it. So the backend's place and credentials (a state file's
 directory, a bucket and its credentials) must be reachable from the instance's
-host and that environment: nothing else is given to it. A root whose upstream
+host and that environment: nothing else is given to it. The root is planned
+in a fresh copy of the commit, so a `local` backend names its state file by
+an absolute path, never a relative one. A root whose upstream
 roots are selected waits for their apply. Roots do not run on Google Cloud yet.
 
 ## 2. What only a human can do

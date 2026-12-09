@@ -122,11 +122,13 @@ the local adapter `sandcastle root-run`, a process without `serve`'s own
 variables that never opens the secret area (`RootRun` of the core,
 `local/root_run.rs`). The run checks the merge commit out with that token,
 plans each root with `IacRunner::plan` (`sandcastle-iac`'s `plan.rs`:
-`init` and `plan -out` in the root's own directory, its own backend), keeps
+`init` and `plan -out` in the root's directory of a copy of the checkout,
+its own backend), keeps
 the outputs behind links and the plans in the Store, saves the plan set and
 names it on its record. A pass puts the set on the PR's record while its
 approval, merge commit and live head are current (`roots/publish.rs`) and
-publishes the reply.
+publishes the reply, the live head read again before each post or edit of a
+reply showing a plan set (`replies/publish.rs`).
 
 ## The skills of the MCP server
 

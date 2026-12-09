@@ -260,18 +260,20 @@ reads the config in effect for its binary (as a staging's apply resolves
 it: the shipped `tofu`, a kept or a downloaded binary), checks the merge
 commit out with its token as a run checks out any commit (GitHub resolves
 the SHA to itself, then its tarball is unpacked under
-`<data>/work/roots-<approval id>/checkout`), and plans each root in that
-root's directory of the checkout ([`IacRunner::plan`](architecture.md)):
-`init`, then `plan -out=<file>` with the backend the root's own code
-declares, nothing overriding it: no override file, no `-backend-config`,
-`-state=`, `-lock=false` or `force-unlock`, no variable of a staging; the
-tool's data directory and plugins go under the run's own directory, and
-the plan file outside the root's directory. The dependency lock file is the
-one file the tool writes in the root's directory (neither binary puts it
-anywhere else, and `plan` reads it there): once the plan ran it is moved to
-the run's own directory and a lock file the commit holds is put back, so the
-directory is left as the merge commit has it, and a root adding a provider
-still plans. So a second run of the same
+`<data>/work/roots-<approval id>/checkout`), and plans each root
+([`IacRunner::plan`](architecture.md)) in that root's directory of a fresh
+copy of the checkout under the root's own work directory, the checkout
+itself never written to: `init`, then `plan -out=<file>` with the backend
+the root's own code declares, nothing overriding it: no override file, no
+`-backend-config`, `-state=`, `-lock=false` or `force-unlock`, no variable
+of a staging; the tool's data directory and plugins go under the run's own
+directory, and the plan file outside the root's directory. The copy keeps
+the tree's layout, so a root's relative modules resolve as in the commit;
+the dependency lock file `init` writes in its working directory (neither
+binary puts it anywhere else, and `plan` reads it there) is written in the
+copy, so a root adding a provider still plans and the checkout stays as
+the merge commit has it. A backend's relative path would point into the
+copy: a root's state file is named by an absolute path. So a second run of the same
 root reaches the same state; the place and the credentials of that
 backend must be reachable from the instance's host and that environment
 (the skill `adopt-sandcastle` tells an adopter). A checkout or a binary
@@ -297,7 +299,12 @@ head read live from GitHub on the App's side just before the write (a write
 conditional on the generation read). A push voids the id and empties the
 approval once delivered; a push whose delivery has not come yet keeps the
 live head off the run's head, so nothing is published meanwhile. Either way
-the set stays in the Store and is no PR's plan.
+the set stays in the Store and is no PR's plan. A reply that shows a plan
+set is checked against the live head again each time it is posted or
+edited: an edit GitHub refused after the set was put on the record is
+written by a later pass only while the PR's head is still the record's, so
+a push between the two passes, its delivery not come yet, shows no plan
+of the old head.
 
 ## The reply on the PR
 
