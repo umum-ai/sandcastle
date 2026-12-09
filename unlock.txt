@@ -1,0 +1,9 @@
+$ approver-cli unlock-root demo/platform network
+repo: demo/platform
+root: network
+pr: demo/platform#2
+set: ff72134b1bb93813
+by: demo-approver
+at: 2026-12-09T22:50:38.914977565Z
+replanned: false
+approval: ea7d7e5d83091aae

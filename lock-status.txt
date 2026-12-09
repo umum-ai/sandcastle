@@ -1,0 +1,61 @@
+$ approver-cli roots demo/platform#1
+basis: demo/platform#1
+head: 11bc6cabe3e70d4d88431a5672c9469a5710350d
+base: main
+base_sha: 3f320c9a9222a237814ab3109e43b6c2d9c86548
+approval: 18bbd7ac690f9485
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: waiting_for_holder
+  holder: demo/platform#2
+  holder_url: http://127.0.0.1:46541/demo/platform/pull/2
+  waits_for: demo/platform#2
+  waits_for_url: http://127.0.0.1:46541/demo/platform/pull/2
+  cause: null
+  set: null
+  merge_commit: null
+sets: []
+merge_commit: 7087e410c9ea3f3067cffdb48f7e124616a89a91
+merged: false
+github:
+  merged: false
+  base_tip: 3f320c9a9222a237814ab3109e43b6c2d9c86548
+$ approver-cli roots demo/platform#2
+basis: demo/platform#2
+head: 7f7100f5274d24293afd38cb5276896082cbc8eb
+base: main
+base_sha: 3f320c9a9222a237814ab3109e43b6c2d9c86548
+approval: 5504a31450b8beef
+approved: true
+approved_by: demo-approver
+roots:
+- root: network
+  state: applying
+  holder: demo/platform#2
+  holder_url: http://127.0.0.1:46541/demo/platform/pull/2
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: ff72134b1bb93813
+  merge_commit: b1c9703746fc0d306059f7e3a90edd8642b95a8c
+- root: app
+  state: waiting_for_upstream
+  holder: null
+  holder_url: null
+  waits_for: null
+  waits_for_url: null
+  cause: null
+  set: null
+  merge_commit: null
+sets:
+- id: ff72134b1bb93813
+  state: applying
+  roots:
+  - network
+merge_commit: b1c9703746fc0d306059f7e3a90edd8642b95a8c
+merged: false
+github:
+  merged: false
+  base_tip: 3f320c9a9222a237814ab3109e43b6c2d9c86548
