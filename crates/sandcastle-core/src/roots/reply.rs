@@ -130,10 +130,16 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize) {
                 planned(text, pr, a, cap)
             }
             Some(merge) => {
+                // once the advance is recorded, the merged sentence of the sets says where the base is
+                let moved = if a.merged {
+                    ""
+                } else {
+                    "; the base branch is not moved"
+                };
                 let _ = writeln!(
                     text,
                     "\nApproved by `{}` under the id `{id}`. Merge commit `{merge}` of the head `{}` onto \
-                     {base}; the base branch is not moved.",
+                     {base}{moved}.",
                     a.by, pr.head
                 );
                 planned(text, pr, a, cap)
@@ -210,23 +216,10 @@ mod tests {
         (outside, inside)
     }
 
-    #[test]
-    fn plan_output_stays_in_its_block_and_every_link_outside() {
-        let set = PlanSet {
-            id: "s".into(),
-            approval: "a".into(),
-            merge: "m".into(),
-            roots: vec![
-                plan("dns", "# dns\nPlan: 1 to add, 0 to change, 0 to destroy.\n"),
-                plan(
-                    "net",
-                    "```\nnot a fence's end ````\n``` \nPlan: 2 to add.\n",
-                ),
-            ],
-            binary: None,
-            apply: None,
-        };
-        let pr = RootPr {
+    /// A PR of two roots, `set` planned on the merge commit `m`, its
+    /// advance recorded when `merged`.
+    fn fixture(set: &PlanSet, merged: bool) -> RootPr {
+        RootPr {
             basis: "o/r#1".into(),
             head: "h".repeat(40),
             base: "main".into(),
@@ -247,11 +240,38 @@ mod tests {
                 unmergeable: false,
                 advancer: None,
                 sets: vec![set.clone()],
-                merged: false,
+                merged,
             }),
             void_sets: Vec::new(),
             unmerged: Vec::new(),
+        }
+    }
+
+    /// The approval paragraph of `outside`: its line naming the approver.
+    fn approval<'a>(outside: &[&'a str]) -> &'a str {
+        let line = outside.iter().find(|l| l.starts_with("Approved by "));
+        line.expect("an approval paragraph")
+    }
+
+    const NOT_MOVED: &str = "the base branch is not moved";
+
+    #[test]
+    fn plan_output_stays_in_its_block_and_every_link_outside() {
+        let set = PlanSet {
+            id: "s".into(),
+            approval: "a".into(),
+            merge: "m".into(),
+            roots: vec![
+                plan("dns", "# dns\nPlan: 1 to add, 0 to change, 0 to destroy.\n"),
+                plan(
+                    "net",
+                    "```\nnot a fence's end ````\n``` \nPlan: 2 to add.\n",
+                ),
+            ],
+            binary: None,
+            apply: None,
         };
+        let pr = fixture(&set, false);
         let body = body(&pr, "o/r");
         let (outside, inside) = blocks(&body);
         for root in &set.roots {
@@ -268,6 +288,31 @@ mod tests {
             outside
                 .iter()
                 .any(|l| l.contains("saved under the plan set"))
+        );
+        assert!(approval(&outside).contains(NOT_MOVED), "{body}");
+    }
+
+    #[test]
+    fn a_recorded_merge_drops_the_not_moved_clause() {
+        let set = PlanSet {
+            id: "s".into(),
+            approval: "a".into(),
+            merge: "m".into(),
+            roots: vec![plan("dns", "# the base branch is not moved\n")],
+            binary: None,
+            apply: None,
+        };
+        let body = body(&fixture(&set, true), "o/r");
+        let (outside, _) = blocks(&body);
+        let approval = approval(&outside);
+        assert!(approval.contains("Merge commit `m`"), "{body}");
+        assert!(!approval.contains(NOT_MOVED), "{body}");
+        assert!(
+            outside.contains(
+                &"Every selected root is applied, and the pull request is merged: the base branch \
+                  `main` is at the merge commit `m`."
+            ),
+            "{body}"
         );
     }
 }

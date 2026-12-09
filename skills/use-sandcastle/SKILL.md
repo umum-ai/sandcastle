@@ -143,7 +143,8 @@ root's state, the plan set to apply, whether Sandcastle merged the PR); then
 ask a human; never approve or apply yourself. Only the newest plan set
 applies: an older one is `void_plan_set`. Once every root is applied
 Sandcastle moves the PR's base branch to its merge commit, and the PR reads
-merged. When the base moved first, the applied roots read
+merged: the reply says every root is applied and the base branch is at the
+merge commit (before that move it says the base branch is not moved). When the base moved first, the applied roots read
 `applied_unmerged` and a new approval id waits: ask a human to approve it,
 and the roots are planned again on the new base.
 

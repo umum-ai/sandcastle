@@ -372,7 +372,8 @@ What an approver sees on `#2` ([roots](../docs/roots.md#what-an-approver-sees)):
 `network`'s through (an apply of it is refused `void_plan_set`); `app`
 applied, Sandcastle moves `main` to its merge commit: the PR's page on the
 fake GitHub reads merged, the reply says the roots are applied and the PR
-merged with the merge commit, and the status command shows `merged: true`
+merged with the merge commit (its approval paragraph no longer says the
+base branch is not moved), and the status command shows `merged: true`
 beside GitHub's `merged` and `main`'s tip. With the base move armed before
 `app`'s apply (`eval "$SANDCASTLE_ROOTS_BOTH_MOVE_BASE"`), the write is
 refused and `main` stays where someone moved it: both roots read

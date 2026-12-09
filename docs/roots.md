@@ -204,7 +204,9 @@ commit and its `[apply output](...)`), while the current approval has not
 applied them again; and that they wait for an approver's approval under
 the id. Once the id is approved it shows the approver and that Sandcastle
 makes the merge commit of the head onto the base; then the merge commit's
-SHA, that the base branch is not moved, and that the roots wait for their
+SHA, that the base branch is not moved (said only until Sandcastle
+records the base's advance; then the paragraph names the merge commit
+alone), and that the roots wait for their
 plan by a root run (for a base that held the head already: that the roots
 are planned on the base's commit itself and no merge commit is made);
 then each plan set, with its id and merge commit (an older one struck

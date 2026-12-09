@@ -58,6 +58,26 @@ pub async fn applied_both(
     (n, [first, app], base)
 }
 
+/// The approval paragraph of a roots reply: its line naming the approver,
+/// outside every fenced block (a plan's output is not Sandcastle's prose).
+pub fn approval_paragraph(body: &str) -> &str {
+    let mut open = None;
+    for line in body.lines() {
+        let run = line.len() - line.trim_start_matches('`').len();
+        match open {
+            None if run >= 3 => open = Some(run),
+            None if line.starts_with("Approved by ") => return line,
+            Some(n) if run >= n && line.trim_start_matches('`').trim().is_empty() => open = None,
+            _ => {}
+        }
+    }
+    panic!("no approval paragraph: {body}")
+}
+
+/// What the approval paragraph says while the base's advance is not
+/// recorded.
+pub const NOT_MOVED: &str = "the base branch is not moved";
+
 /// PR `n` is merged on Sandcastle's record, its base at the merge commit
 /// on the fake, after `calls` `updateRefs`: the PR's page, its REST answer,
 /// its reply and its status say so, its approval unchanged.
@@ -85,6 +105,7 @@ pub async fn merged(w: &RootsWorld, n: u64, id: &str, calls: u64) -> String {
         )),
         "{body}"
     );
+    assert!(!approval_paragraph(&body).contains(NOT_MOVED), "{body}");
     let (_, read) = status(w, APPROVER, n).await;
     let applied = [("network", "applied"), ("app", "applied")];
     let applied: Vec<(String, String)> = applied
@@ -106,6 +127,8 @@ async fn roots_base_advances_and_pr_reads_merged() {
     let plans = FakePlans::new();
     let (n, _, _) = applied_both(&mut w, &plans).await;
     let id = w.id(n);
+    let body = w.reply(n).await;
+    assert!(approval_paragraph(&body).contains(NOT_MOVED), "{body}");
     w.pass().await;
     merged(&w, n, &id, 1).await;
     // with the write token, the one that made the merge commit
