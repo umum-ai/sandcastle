@@ -25,6 +25,33 @@ pub struct OpenPull {
     pub body: String,
 }
 
+/// A pull request's revision, as [`GitHub::pull_revision`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRevision {
+    /// Its head commit (`head.sha`).
+    pub head: String,
+    /// The head lives in a fork, as [`PullHead::fork`].
+    pub fork: bool,
+    /// The name of its base branch (`base.ref`).
+    pub base: String,
+    /// How many files it changes (`changed_files`), which the list of its
+    /// files may fall short of ([`PULL_FILES_LIMIT`]).
+    pub changed_files: u64,
+}
+
+/// The most files GitHub lists of a pull request (`GET
+/// /repos/{repo}/pulls/{number}/files`): a PR changing more is listed cut.
+pub const PULL_FILES_LIMIT: u64 = 3000;
+
+/// A file a pull request changes, as GitHub lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullFile {
+    /// Its path at the head (`filename`).
+    pub filename: String,
+    /// Its path before, for a file renamed (`previous_filename`).
+    pub previous_filename: Option<String>,
+}
+
 /// An issue or pull request, as [`GitHub::issue`] reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Issue {
@@ -50,6 +77,15 @@ pub trait GitHub: Send + Sync {
     /// and whether that head lives in another repository (a fork); `None`
     /// when `repo` has no such PR (an issue's number answers 404 there).
     async fn pull_request(&self, repo: &str, number: u64) -> Result<Option<PullHead>>;
+    /// The revision of pull request `number` of `repo` as GitHub shows it
+    /// now (GitHub's `GET /repos/{repo}/pulls/{number}`): its head, base
+    /// branch and count of changed files; `None` when `repo` has no such PR.
+    async fn pull_revision(&self, repo: &str, number: u64) -> Result<Option<PullRevision>>;
+    /// The files pull request `number` of `repo` changes at its current head
+    /// (GitHub's `GET /repos/{repo}/pulls/{number}/files`, every page): at
+    /// most [`PULL_FILES_LIMIT`]. An error when GitHub fails or has no
+    /// such PR.
+    async fn pull_files(&self, repo: &str, number: u64) -> Result<Vec<PullFile>>;
     /// Every open pull request of `repo` (GitHub's `GET
     /// /repos/{repo}/pulls?state=open`, every page): its number, head and
     /// body. An error when GitHub fails.

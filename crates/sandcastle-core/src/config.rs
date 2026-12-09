@@ -14,7 +14,7 @@
 //! config file's path in it), `iac_releases` and `terraform_releases`
 //! (where `OpenTofu`'s and Terraform's binaries are downloaded from). The approvers stay in `SANDCASTLE_APPROVERS`.
 //! The config holds `allow`, `limits`, `repos`, `env`, `env_secrets`,
-//! `build_secrets`, `iac`, `stack` and `services`.
+//! `build_secrets`, `read_state`, `iac`, `stack`, `services` and `roots`.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -23,11 +23,13 @@ use serde::{Deserialize, Deserializer};
 
 pub use head::{Configs, CurrentConfig, Head, PendingConfig, config_id, file_link, head};
 pub use read_state::state_source;
+pub use roots::{Root, Roots};
 pub use secrets::{BUILDER_ACCESS_TOKEN, PROVIDER_CREDENTIALS, reaches_iac, secret_name};
 pub use settings::{Control, GcpCloud, Settings};
 
 mod head;
 mod read_state;
+pub mod roots;
 mod secrets;
 mod settings;
 
@@ -64,6 +66,9 @@ pub struct Config {
     pub services: BTreeMap<String, Service>,
     #[serde(default)]
     pub limits: Limits,
+    /// The long-lived infrastructure roots (PRD §14), in the config's order.
+    #[serde(default)]
+    pub roots: Roots,
 }
 
 /// PRD §12 `limits`; durations are written as `72h`, `2m`, `30s`.
@@ -421,6 +426,7 @@ impl Config {
         }
         problems.extend(secrets::problems(&config));
         problems.extend(read_state::problems(&config));
+        problems.extend(roots::problems(&config.roots, &config.repos));
         // repos is everything Sandcastle may fetch (PRD §12): the stack's
         // and the services' own repositories too
         let stack = std::iter::once((config.stack.repo.as_str(), "the stack's".to_owned()));

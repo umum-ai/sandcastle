@@ -16,7 +16,7 @@ use crate::{config::Output, staging::Outside};
 pub use documents::{DOCUMENT_LIMIT, Documents, NoDocuments};
 pub use github::{
     GitHub, HookDeliveries, HookDelivery, HookPage, Issue, IssueComment, IssueComments, OpenPull,
-    PullHead, Refused, RepoTokens,
+    PULL_FILES_LIMIT, PullFile, PullHead, PullRevision, Refused, RepoTokens,
 };
 pub use jobs::{Exit, JobRun, Jobs};
 pub use read_state::{NoSharedStates, SharedStates, fresh_dir, outputs_only, write_outputs};

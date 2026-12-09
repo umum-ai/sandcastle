@@ -1,9 +1,9 @@
 //! The double's issues and pull requests as a basis sees them: their
 //! states, the bodies of PRs and the list of a repository's open PRs.
 
-use sandcastle_core::providers::{OpenPull, PullHead};
+use sandcastle_core::providers::{OpenPull, PULL_FILES_LIMIT, PullFile, PullHead, PullRevision};
 
-use super::FakeGitHub;
+use super::{FakeGitHub, Tree};
 
 impl FakeGitHub {
     /// Opens pull request `number` of `repo` from its branch `branch` (at
@@ -64,5 +64,75 @@ impl FakeGitHub {
                 }
             })
             .collect()
+    }
+}
+
+impl FakeGitHub {
+    /// A PR's revision of head `head`: its base the repository's default
+    /// branch, its changed files counted as GitHub counts them.
+    pub(super) fn revision(&self, repo: &str, head: &PullHead) -> PullRevision {
+        PullRevision {
+            head: head.sha.clone(),
+            fork: head.fork,
+            base: self.default_of(repo),
+            changed_files: self.changes(repo, &head.sha).len() as u64,
+        }
+    }
+
+    /// The files of PR `number` at `head`, as GitHub lists them: at most
+    /// [`PULL_FILES_LIMIT`]; then the PR moves to its next head of
+    /// [`FakeGitHub::moves`], if one is set.
+    pub(super) fn files(&self, repo: &str, number: u64, head: &PullHead) -> Vec<PullFile> {
+        let mut files = self.changes(repo, &head.sha);
+        files.truncate(PULL_FILES_LIMIT as usize);
+        let mut moves = self.moves.lock().unwrap();
+        let at = moves.iter().position(|(r, n, _)| r == repo && *n == number);
+        if let Some((_, _, sha)) = at.map(|at| moves.remove(at)) {
+            drop(moves);
+            let mut pulls = self.pulls.lock().unwrap();
+            let pull = pulls.get_mut(&(repo.to_owned(), number)).unwrap();
+            let branch = pull.3.clone();
+            pull.0.clone_from(&sha);
+            drop(pulls);
+            let mut branches = self.branches.lock().unwrap();
+            branches.entry(repo.into()).or_default().insert(branch, sha);
+        }
+        files
+    }
+
+    /// What the commit `sha` changes from the head of `repo`'s default
+    /// branch, by path: added, modified, removed, and a removed file whose
+    /// contents an added one has, renamed (`previous_filename`).
+    fn changes(&self, repo: &str, sha: &str) -> Vec<PullFile> {
+        let base = self.branch(repo, &self.default_of(repo));
+        let trees = self.trees.lock().unwrap();
+        let empty = Tree::new();
+        let (base, head) = (
+            trees.get(&base).unwrap_or(&empty),
+            trees.get(sha).unwrap_or(&empty),
+        );
+        let mut removed: Vec<&String> = base.keys().filter(|p| !head.contains_key(*p)).collect();
+        let mut files = Vec::new();
+        for (path, file) in head {
+            let previous_filename = if base.contains_key(path) {
+                if base[path] == *file {
+                    continue;
+                }
+                None
+            } else {
+                let renamed = removed.iter().position(|p| base[*p] == *file);
+                renamed.map(|at| removed.remove(at).clone())
+            };
+            files.push(PullFile {
+                filename: path.clone(),
+                previous_filename,
+            });
+        }
+        files.extend(removed.into_iter().map(|p| PullFile {
+            filename: p.clone(),
+            previous_filename: None,
+        }));
+        drop(trees);
+        files
     }
 }

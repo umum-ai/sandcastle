@@ -7,7 +7,7 @@ use std::path::Path;
 use anyhow::{Context, bail};
 use async_trait::async_trait;
 use reqwest::StatusCode;
-use sandcastle_core::providers::{GitHub, Issue, OpenPull, PullHead};
+use sandcastle_core::providers::{GitHub, Issue, OpenPull, PullFile, PullHead, PullRevision};
 use serde_json::Value;
 
 use crate::{HttpGitHub, unpack};
@@ -66,6 +66,70 @@ impl GitHub for HttpGitHub {
         head_of(&value)
             .map(Some)
             .with_context(|| format!("GET {path}"))
+    }
+
+    async fn pull_revision(&self, repo: &str, number: u64) -> anyhow::Result<Option<PullRevision>> {
+        let number = number.to_string();
+        let path = format!("{repo} pulls/{number}");
+        let response = self.get(repo, &["pulls", &number]).await?;
+        let value: Value = match response.status() {
+            StatusCode::NOT_FOUND => return Ok(None),
+            status if status.is_success() => serde_json::from_slice(&response.bytes().await?)?,
+            status => bail!("GET {path}: {status}"),
+        };
+        let head = head_of(&value).with_context(|| format!("GET {path}"))?;
+        let base = value["base"]["ref"].as_str();
+        Ok(Some(PullRevision {
+            head: head.sha,
+            fork: head.fork,
+            base: base
+                .with_context(|| format!("GET {path}: a PR without base.ref"))?
+                .into(),
+            changed_files: value["changed_files"]
+                .as_u64()
+                .with_context(|| format!("GET {path}: a PR without changed_files"))?,
+        }))
+    }
+
+    async fn pull_files(&self, repo: &str, number: u64) -> anyhow::Result<Vec<PullFile>> {
+        // every page of 100, as GitHub lists them; a short page is the last
+        let mut all = Vec::new();
+        for page in 1.. {
+            let mut url = self.repo_url(repo, &["pulls", &number.to_string(), "files"])?;
+            url.query_pairs_mut()
+                .append_pair("per_page", "100")
+                .append_pair("page", &page.to_string());
+            let response = self
+                .send(repo, || {
+                    self.client
+                        .get(url.clone())
+                        .header("accept", "application/vnd.github+json")
+                        .header("user-agent", "sandcastle")
+                })
+                .await
+                .with_context(|| format!("GET {url}"))?;
+            let status = response.status();
+            if !status.is_success() {
+                bail!("GET {url}: {status}");
+            }
+            let value: Value = serde_json::from_slice(&response.bytes().await?)?;
+            let listed = value
+                .as_array()
+                .with_context(|| format!("GET {url}: files that are no list"))?;
+            for file in listed {
+                let filename = file["filename"].as_str();
+                all.push(PullFile {
+                    filename: filename
+                        .with_context(|| format!("GET {url}: a file without filename"))?
+                        .into(),
+                    previous_filename: file["previous_filename"].as_str().map(str::to_owned),
+                });
+            }
+            if listed.len() < 100 {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     async fn open_pulls(&self, repo: &str) -> anyhow::Result<Vec<OpenPull>> {

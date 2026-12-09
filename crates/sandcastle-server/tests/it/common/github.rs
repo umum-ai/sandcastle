@@ -8,7 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use sandcastle_core::providers::{GitHub, Issue, OpenPull, PullHead};
+use sandcastle_core::providers::{GitHub, Issue, OpenPull, PullFile, PullHead, PullRevision};
 
 use super::{CONTROL_REPO, Gates};
 
@@ -67,6 +67,9 @@ pub struct FakeGitHub {
     /// The repositories it may read, as a client holding a token minted for
     /// them; none: every one, as the App.
     pub covered: Mutex<Option<Vec<String>>>,
+    /// Heads a PR moves to while its files are read, one per read: the
+    /// repository, the PR and the new head's SHA (a push meanwhile).
+    pub moves: Mutex<Vec<(String, u64, String)>>,
 }
 
 /// GitHub's web base the double answers as, and its App's client id and
@@ -266,6 +269,17 @@ impl GitHub for FakeGitHub {
         drop(pulls);
         drop(branches);
         Ok(head)
+    }
+
+    async fn pull_revision(&self, repo: &str, n: u64) -> anyhow::Result<Option<PullRevision>> {
+        let head = self.pull_request(repo, n).await?;
+        Ok(head.map(|head| self.revision(repo, &head)))
+    }
+
+    async fn pull_files(&self, repo: &str, number: u64) -> anyhow::Result<Vec<PullFile>> {
+        let head = self.pull_request(repo, number).await?;
+        let head = head.ok_or_else(|| anyhow::anyhow!("404 {repo} pulls/{number}"))?;
+        Ok(self.files(repo, number, &head))
     }
 
     /// An issue set, or a PR's number (a PR is an issue too), as GitHub's
