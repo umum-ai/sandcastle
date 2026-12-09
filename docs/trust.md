@@ -185,8 +185,8 @@ from a create's check in three ways:
 
 Beside the trust rules it checks the config as [its
 approval](#config-approval) does (the stack's and every service's repository
-listed in `repos`, the `env_secrets` mapping among the rest, never whether
-the instance reaches a secret) and the stack contract (PRD §9.1), which a
+listed in `repos`, the `env_secrets` and `build_secrets` mappings among the
+rest, never whether the instance reaches a secret) and the stack contract (PRD §9.1), which a
 create does not check.
 
 ## Trust records
@@ -315,10 +315,15 @@ stack's or a service's repository; a module service's name not one path
 component; an `env_secrets` variable that is neither `TF_VAR_<name>` (the name a
 letter or `_`, then letters, digits, `_` and `-`, as a stack's variable is
 named) nor one of the closed list of provider credentials, a secret name that is not 1 to
-255 of letters, digits, `_` and `-`, a variable also in `env`. When the bytes
+255 of letters, digits, `_` and `-`, a variable also in `env`; a
+`build_secrets` id or source that is not such a name, a service's
+`build.secrets` id that `build_secrets` lacks. When the bytes
 have none of these, the pending config's problems also hold its reach: for
 each `env_secrets` entry the instance does not reach,
-`env_secrets.<VAR>: <why, naming the secret>`, which `Secrets::reach` judges
+`env_secrets.<VAR>: <why, naming the secret>`, and for each `build_secrets`
+source, `build_secrets.<id>: <why, naming the source>` (on Google Cloud a
+secret of `cloud.gcp.build_secrets`, `builder-access-token` always reached),
+which `Secrets::reach` and `Secrets::reach_build` judge
 without a value, so no pass reads a secret ([gcp secrets](gcp-secrets.md),
 the local env file). The bytes' problems are judged once; the reach is judged
 again by every pass, also when the pending config's id is unchanged, since a

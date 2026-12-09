@@ -37,6 +37,26 @@ and linked under the `public_url`, or the builder's own absolute link
 (Cloud Build's `logUrl`), linked as it is in the result block and the
 events ([gcp](gcp.md#builds-state-and-remnants)).
 
+## Build secrets
+
+A service's `build.secrets` names ids of the config's `build_secrets`, each
+mapped to a source (PRD §12); the build gets each as a BuildKit secret, which
+its Dockerfile mounts (`RUN --mount=type=secret,id=<id>`). The build request
+carries the ids and their sources, never a value, and the key stays PRD
+§9.3's: no id, source or value is hashed, so two builds that differ only in a
+secret's binding or value hit the same key, and a value changed alone reuses
+the build. On the local adapter `Buildx` reads each source from the
+instance's env file when the build runs (a name it lost fails `build`,
+naming it) and gives `buildx` `--secret id=<id>,env=<var>`, the value in that
+process's environment alone; before the output is kept (a success's log behind
+its link, a failure's log and excerpt), each supplied value is replaced by
+`[build secret]`: these literal values only, no general masking. On Google
+Cloud the build fetches each secret itself ([gcp secrets](gcp-secrets.md)).
+A source the instance does not reach is a problem of the config on every pass
+and at approval ([trust](trust.md#config-approval)). What Sandcastle cannot
+control: service code that copies what it read into the image or prints it
+in a form other than the literal value, and Google's own build log.
+
 ## Asset bundles
 
 A service whose build has `output: assets` (and a `target`) is built into an

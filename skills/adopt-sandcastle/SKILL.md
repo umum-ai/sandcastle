@@ -109,6 +109,14 @@ never approve anything yourself, and never ask for more than is listed.
    config show a problem `env_secrets.<VAR>: <why>`, and it is not approved
    while it stands: ask the human for the secret and its listing.
 
+   A secret a service's build needs (a package registry's token) goes in
+   `build_secrets: {<id>: <source>}` and the service's `build: {secrets:
+   [<id>]}`; its Dockerfile mounts it (`RUN --mount=type=secret,id=<id>`),
+   never as a build argument. The source is a secret's name, as above; on
+   `gcp`, `builder-access-token` is a read-only token of the builder minted
+   for each build and needs no secret. A source the instance does not reach
+   is a problem `build_secrets.<id>: <why>`.
+
 5. **Validate offline**, with local checkouts of the stack's repository and of
    each service repository that has a `module`:
    ```sh
@@ -136,8 +144,8 @@ never approve anything yourself, and never ask for more than is listed.
 - Creating each secret and its value, never through you: on the local
   adapter a line `NAME=value` in the instance's env file (its settings'
   `cloud.local.env_file`); on `gcp` a Secret Manager secret in the instance's
-  project, listed in the variable `env_secrets` of `bootstrap/gcp`, which
-  grants it and creates none. Nobody gives you a value and you ask for none.
+  project, listed in the variable `env_secrets` (or, for a build,
+  `build_secrets`) of `bootstrap/gcp`, which grants it and creates none. Nobody gives you a value and you ask for none.
 - Applying the bootstrap module of the adapter (`bootstrap/gcp`): it deploys the
   Sandcastle instance into their cloud. Sandcastle never manages its own
   infrastructure.
@@ -161,7 +169,7 @@ back. Each step's answer is the input of the next.
    confirmation that billing is on. You need them for the config's `cloud`.
 2. **Apply the bootstrap**: ask them to apply `bootstrap/gcp` (or the adapter's)
    with the project (and the ids of the secrets the stacks need, as its
-   variable `env_secrets`), then give you the instance URL (`public_url`).
+   variable `env_secrets`, and those the builds need, as `build_secrets`), then give you the instance URL (`public_url`).
 3. **Create and install the GitHub App**: ask them to create it through the
    manifest flow and install it on every repository in `repos`.
 4. **Choose approvers**: ask them to choose the GitHub accounts that approve

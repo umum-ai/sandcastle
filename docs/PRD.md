@@ -697,8 +697,8 @@ with authentication (roadmap milestone 7).
 | Identity | Can | Cannot |
 |---|---|---|
 | service | start executions, read the App key, write the app-only area and records | touch staging resources |
-| deployer (executor) | everything the stack needs in the project, staging state and bundles, submit builds, act as builder and runtime, read listed secrets | write the trust area (IAM condition), read the App key; no workload-identity bindings, so no workflow can impersonate it |
-| builder | read uploaded sources, push artifacts and cache, read package registries | anything else |
+| deployer (executor) | everything the stack needs in the project, staging state and bundles, submit builds, act as builder and runtime, read listed secrets; mint the builder's access tokens (`generateAccessToken` on the builder alone) and add and destroy the versions of the instance's token secret, which carry them to a build | write the trust area (IAM condition), read the App key; no workload-identity bindings, so no workflow can impersonate it |
+| builder | read uploaded sources, push artifacts and cache, read package registries; read its builds' secrets (the listed build secrets and the token secret's versions) | anything else |
 | runtime | what the application needs; runs migrations | deploy |
 
 The deployer is deliberately powerful; that is why it is a separate identity that
@@ -754,9 +754,11 @@ say what a staging gets, so an approval covers them. The settings say what
 the instance can reach, never a value: on the local adapter `cloud.local`
 names its env file of secrets (`NAME=value` lines, the instance's own, like
 its secret area; a relative path is read beside the settings file); on `gcp`, `cloud.gcp` lists the adopter's Secret Manager
-secrets that `bootstrap/gcp` granted, from the module's variables (the
-deployer reads the env secrets, the builder the build secrets; never one of
-the instance's own secrets). A config naming a secret outside that reach,
+secrets that `bootstrap/gcp` granted, from the module's variables
+(`cloud.gcp.env_secrets`, which the deployer reads, and
+`cloud.gcp.build_secrets`, which the builder reads, with
+`cloud.gcp.build_token_secret`, the secret whose versions carry the
+builder's minted tokens; never one of the instance's own secrets). A config naming a secret outside that reach,
 or one that does not exist there, has a problem naming it, judged again on
 every pass and at its approval. How the instance reaches a `read_state`
 and keeps it read only is settled with the epic that builds it; `roots`
@@ -956,7 +958,7 @@ Checked before the build (2026-12-04) against crate sources and official docs.
 | `google-cloud-build-v1`: `tags`, `service_account`, `results.images[].digest`, `log_url`, list `filter` | verified in source; tag filter documented in the console docs | claims use an attempt tag; the exact `filter` string (`tags="<tag>"`) is covered by the adapter's contract test |
 | Cloud Build: build visible to list immediately after create | not documented | after a lost submit response, wait one polling interval before re-claiming (§9.3) |
 | Cloud Build: `buildx` with `--cache-to type=registry` | no official sample; official Dataflow sample runs `buildx create --driver docker-container` in a build step | the GCP builder uses that pattern; if the cache export fails, build without cache export and rely on the build index |
-| `google-cloud-iam-credentials-v1::generate_access_token` | verified in source | builder package tokens minted per build |
+| `google-cloud-iam-credentials-v1::generate_access_token` | verified in source; built on REST (`projects/-/serviceAccounts/{builder}:generateAccessToken`) | the deployer mints a read-only token of the builder right before each build that names `builder-access-token`, its lifetime at most the build's timeout (capped at an hour), and adds it as a version of the token secret, which the build's fetch step reads and the deployer destroys when the build ends ([gcp secrets](gcp-secrets.md)) |
 | `google-cloud-storage`: `if_generation_match` on write, update, delete (0 = create-only) | verified in source | the `Store` trait maps 1:1 |
 | `octocrab` installation tokens accept `repositories`/`repository_ids` but not `permissions` | verified in source | scoped installation tokens via a direct `POST /app/installations/{id}/access_tokens` (the API accepts `repositories`, `repository_ids`, `permissions`; one-hour lifetime) |
 | `oci-client` push with a custom config media type and `artifact_type` | verified in source | asset bundles pushed as OCI artifacts with `oci-client` |

@@ -29,7 +29,7 @@ Cloud Run, answers one with none `411` before the instance sees it.
 | `list` | `GET /v1/stagings` | the live stagings, each with its composition and `basis` (or null) |
 | `approve <id>` | `POST /v1/approvals/{id}` | what was approved and restarted |
 | `unlock <name> <lock>` | `POST /v1/stagings/{name}/unlock/{lock}` | `{name, seq, lock: {id, holder}}`: the seq that goes on and the lock released (approvers only) |
-| `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none; `problems`: `validate`'s and, when none, the reach problems `env_secrets.<VAR>: <why>`, judged again by every pass) |
+| `config` | `GET /v1/config` | `{current, pending}`: the current config's `{id, commit}` (null while nothing is approved), the pending one's `{id, commit, link, problems}` (null when there is none; `problems`: `validate`'s and, when none, the reach problems `env_secrets.<VAR>: <why>` and `build_secrets.<id>: <why>`, judged again by every pass) |
 | `approve-config <id>` | `POST /v1/config/{id}` | the config made current, `{id, commit}` (approvers only) |
 
 - `--request-id` is sent as `Idempotency-Key`: the same command sent again
@@ -181,7 +181,9 @@ file not at all), else OpenTofu's:
   (the stack's and every service's repository listed in `repos`, an asset
   build's target, each `env_secrets` variable (`TF_VAR_<name>`, the name a letter or
   `_` then letters, digits, `_` and `-`, or a provider credential of the closed
-  list) and secret name, a variable also in `env`);
+  list) and secret name, a variable also in `env`; each `build_secrets` id
+  and source, and each service's `build.secrets` id one `build_secrets`
+  maps);
   whether the instance reaches a secret is no check of `validate`, which is
   offline;
 - the trust rules, with the code a create runs at `trust`, on the stack's
