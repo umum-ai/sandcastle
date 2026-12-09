@@ -760,9 +760,22 @@ secrets that `bootstrap/gcp` granted, from the module's variables
 `cloud.gcp.build_token_secret`, the secret whose versions carry the
 builder's minted tokens; never one of the instance's own secrets). A config naming a secret outside that reach,
 or one that does not exist there, has a problem naming it, judged again on
-every pass and at its approval. How the instance reaches a `read_state`
-and keeps it read only is settled with the epic that builds it; `roots`
-(§14) takes its side with its milestone.
+every pass and at its approval. A `read_state` source is one the settings
+list (`cloud.local.read_state`: absolute paths of state files; on `gcp`
+`cloud.gcp.read_state`: `gs://<bucket>/<prefix>`, the `gcs` backend's
+`<prefix>/default.tfstate`, from `bootstrap/gcp`'s variable, which grants
+the identities that judge and run read on exactly those objects and nothing
+more). The IaC process never gets a listed state's address: before the step
+`iac` of every run the adapter reads each listed state and hands the run a
+file of its outputs only, in the run's own directory, which the stack reads
+with `terraform_remote_state` and backend `local`, its path given through
+one variable; so no run (create, update, destroy, expiry, replay, import)
+can create, lock or write a listed state. A listed state that cannot be
+read at run time fails the step `iac` naming it. A config has a problem
+naming the source for a source the settings do not list, a path aliasing
+into the stagings' own state, a listed state a staging's run could write
+(an overlap), and a listed state that does not exist, read by a stack or
+not (52's architect). `roots` (§14) takes its side with its milestone.
 
 Only an approved config is in effect: `config/current` holds its id (the
 first 16 hex of SHA-256 over the file's bytes), the control repository's
