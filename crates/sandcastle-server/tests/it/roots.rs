@@ -277,7 +277,8 @@ async fn roots_pr_no_roots() {
     );
     assert_eq!(deliver(&h, &event("opened", 6, &head)).await, 204);
     assert_eq!(h.comments.on(REPO, 6), []);
-    assert_eq!(record(&h, 6), None);
+    let pr = record(&h, 6).unwrap();
+    assert_eq!((pr.roots.len(), pr.approval, pr.replied), (0, None, false));
     let pass = sandcastle_server::reconcile(&h.ops).await;
     assert_eq!(h.comments.on(REPO, 6), [], "{pass:?}");
 }

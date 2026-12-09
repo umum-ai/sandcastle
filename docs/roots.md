@@ -59,7 +59,8 @@ action `opened` or `synchronize` selects the PR's roots
 only a pending config lists selects nothing until an approver makes that
 config current; then the PR's next delivery (a push) selects it. Without
 a config approved, or for a repository with no root and a PR with no
-record, nothing happens (204).
+record, nothing happens (204); a head that selects no root of a PR that
+never selected one is recorded, with no reply (204).
 
 1. The PR's current head, base branch and count of changed files are read
    from GitHub (`GET /repos/{repo}/pulls/{number}`), never from the
@@ -104,10 +105,13 @@ App](app.md#failed-deliveries-and-their-redelivery)).
 selection: its basis (`owner/repo#N`), the head it is of, the base branch
 and that branch's commit, the number of the selection (1 for the first,
 one more for each later one), the roots in `depends_on` order, whether
-the list was cut, whether the head is a fork's, the approval id and the
-ids made void. It is written once a PR first selects a root, and then for
-each new head, conditionally on the generation read; a PR that never
-selected a root has none.
+the list was cut, whether the head is a fork's, the approval id, the
+ids made void, and whether a selection of it ever selected a root. It is
+written for each new head of a PR of a repository with roots,
+conditionally on the generation read, also for a head that selects no
+root: a newer head's write, whatever it selects, makes an older head's
+delivery read before it lose its write. A PR that never selected a root
+has a record that says so and no reply.
 
 The approval id is the first 16 hex of SHA-256 over the basis, the head,
 the base's commit and the selection's number: it is bound to the head and

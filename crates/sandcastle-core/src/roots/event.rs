@@ -34,7 +34,9 @@ type Snapshot = (PullRevision, String);
 impl Ops {
     /// Takes a `pull_request` delivery (`opened`, `synchronize`; any other
     /// action is ignored) on the config in effect: `true` when it recorded
-    /// a new selection of the PR's roots. A delivery whose head is not the
+    /// a new selection of the PR's roots that its reply shows (a head that
+    /// selects no root of a PR that never selected one is recorded with
+    /// no reply: `false`). A delivery whose head is not the
     /// PR's current one, or whose head is recorded already, changes
     /// nothing; nor does one with no config approved, or of a repository
     /// with no root and a PR with no record. When another write of the
@@ -106,15 +108,15 @@ impl Ops {
             )
             .collect();
         let roots = config.roots.select(&basis.repo, &paths, cut);
-        if old.is_none() && roots.is_empty() {
-            return Ok(Some(false));
-        }
         let shown = format!("{}#{}", basis.repo, basis.number);
         // a number of its own, so that a head the PR returns to gets an id
         // none of its void ones is
         let selection = old.as_ref().map_or(1, |pr| pr.selection + 1);
         let approval = (!roots.is_empty() && !revision.fork)
             .then(|| approval_id(&shown, &revision.head, &base_sha, selection));
+        // a head that selects nothing is recorded too, with no reply, so
+        // that an older head's delivery read before it loses its write
+        let replied = !roots.is_empty() || old.as_ref().is_some_and(|pr| pr.replied);
         let void = old.map(|pr| pr.void.into_iter().chain(pr.approval).collect());
         let pr = RootPr {
             basis: shown,
@@ -127,12 +129,16 @@ impl Ops {
             fork: revision.fork,
             approval,
             void: void.unwrap_or_default(),
+            replied,
         };
         fault!(self.faults, "before-root-pr-record");
         if !put(&*self.store, basis, &pr, generation)? {
             return Ok(None);
         }
         fault!(self.faults, "after-root-pr-record");
+        if !pr.replied {
+            return Ok(Some(false));
+        }
         self.roots_reply(basis, &pr).await?;
         Ok(Some(true))
     }

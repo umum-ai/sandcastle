@@ -78,6 +78,10 @@ pub struct RootPr {
     pub approval: Option<String>,
     /// The ids a push made void, oldest first.
     pub void: Vec<String>,
+    /// A selection of the PR selected a root: it has a reply. A PR that
+    /// never did has a record (so that an older head's delivery loses its
+    /// write to a newer head's) and no reply.
+    pub replied: bool,
 }
 
 /// The approval id of `basis` at `head` onto the base commit `base_sha`.
@@ -120,8 +124,8 @@ fn put(store: &dyn Store, basis: &Basis, pr: &RootPr, generation: u64) -> Result
 
 /// Makes the PR's reply owe what `pr` shows: its record is made (unclaimed,
 /// not shown) when it has none, else given the body of `pr` and marked not
-/// shown when it shows another; a publisher then posts or edits it. Every
-/// PR's record selected a root once, so every one has a reply.
+/// shown when it shows another; a publisher then posts or edits it. Only a
+/// record that selected a root once ([`RootPr::replied`]) is given one.
 ///
 /// # Errors
 ///
@@ -190,6 +194,9 @@ pub(crate) fn owe_replies(store: &dyn Store, now: &str) -> Result<(), StoreError
             let Some(record) = record else { return Ok(()) };
             let pr: RootPr = serde_json::from_slice(&record.value)
                 .map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
+            if !pr.replied {
+                return Ok(());
+            }
             let basis = Basis::parse(&pr.basis)
                 .map_err(|e| StoreError::Io(format!("{key}: {}", e.message)))?;
             owe_reply(store, &basis, &pr, now)
