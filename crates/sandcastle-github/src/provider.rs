@@ -81,11 +81,15 @@ impl GitHub for HttpGitHub {
         };
         let head = head_of(&value).with_context(|| format!("GET {path}"))?;
         let base = value["base"]["ref"].as_str();
+        let base_sha = value["base"]["sha"].as_str();
         Ok(Some(PullRevision {
             head: head.sha,
             fork: head.fork,
             base: base
                 .with_context(|| format!("GET {path}: a PR without base.ref"))?
+                .into(),
+            base_sha: base_sha
+                .with_context(|| format!("GET {path}: a PR without base.sha"))?
                 .into(),
             changed_files: value["changed_files"]
                 .as_u64()

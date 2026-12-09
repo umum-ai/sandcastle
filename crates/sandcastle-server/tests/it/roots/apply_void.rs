@@ -10,6 +10,8 @@ use crate::common::{
 
 use super::*;
 
+use tokio::task::JoinHandle;
+
 use applying::{applied, applies, apply_by_comment, nothing_applied, planned, rest_apply};
 use planning::{APPROVER, NET_DNS};
 
@@ -168,12 +170,56 @@ async fn admitted_apply_of_moved_pr_applies_nothing() {
         body.contains(&format!("approval under the id `{new}`")),
         "{body}"
     );
+
+    // a base moved while the pass reads the PR after its base branch: the
+    // PR's base commit is not the branch's read, nothing starts
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
+    let old = w.id(n);
+    apply_by_comment(&mut w, APPROVER, n, &set).await;
+    base_moved_during_pr_read(&w, n).await;
+    w.pass().await;
+    assert!(applies(&w).is_empty());
+    assert!(plans.applies().is_empty());
+    voided_by_new_id(&w, n, &set, &old).await;
+}
+
+/// PR `n`'s approval is no longer `old`, its set `set` shown void with the
+/// new id.
+pub async fn voided_by_new_id(w: &RootsWorld, n: u64, set: &str, old: &str) {
+    let new = w.id(n);
+    assert_ne!(new, old);
+    assert_eq!(w.record(n).void_sets, [set.to_owned()]);
+    let body = w.reply(n).await;
+    assert!(body.contains(&format!("~~`{set}`~~")), "{body}");
+    assert!(
+        body.contains(&format!("approval under the id `{new}`")),
+        "{body}"
+    );
 }
 
 /// Runs a pass held at its read of the base branch after it minted the
 /// run's token, pushes `file` to the PR's `branch` (delivering nothing)
 /// while held, and lets it go: it started nothing.
 pub async fn pushed_during_branch_read(w: &RootsWorld, branch: &str, file: &str) {
+    let pass = held_pass(w, None).await;
+    w.push(branch, &[(file, "# more\n")]).await;
+    started_nothing(w, pass).await;
+}
+
+/// Runs a pass held at its read of PR `n` after the base branch, after it
+/// minted the run's token, moves `main` on (delivering nothing) while held,
+/// so that the PR's `base.sha` answers the new commit the branch read
+/// missed, and lets it go: it started nothing.
+pub async fn base_moved_during_pr_read(w: &RootsWorld, n: u64) {
+    let pass = held_pass(w, Some(n)).await;
+    move_base(w).await;
+    started_nothing(w, pass).await;
+}
+
+/// A pass held at its read of the base branch after it minted the run's
+/// token, or with `pr` at its read of that PR after the branch.
+async fn held_pass(w: &RootsWorld, pr: Option<u64>) -> JoinHandle<Vec<String>> {
     // the PR's installation is the fake's first
     w.gate.arm("POST", "/app/installations/1/access_tokens");
     let pass = {
@@ -181,11 +227,17 @@ pub async fn pushed_during_branch_read(w: &RootsWorld, branch: &str, file: &str)
         tokio::spawn(async move { sandcastle_server::reconcile(&ops).await })
     };
     w.gate.reached.notified().await;
-    w.gate
-        .arm("GET", &format!("/repos/{PLATFORM}/branches/main"));
-    w.gate.release.notify_one();
-    w.gate.reached.notified().await;
-    w.push(branch, &[(file, "# more\n")]).await;
+    let then = std::iter::once(format!("/repos/{PLATFORM}/branches/main"));
+    for path in then.chain(pr.map(|n| format!("/repos/{PLATFORM}/pulls/{n}"))) {
+        w.gate.arm("GET", &path);
+        w.gate.release.notify_one();
+        w.gate.reached.notified().await;
+    }
+    pass
+}
+
+/// Lets the held `pass` go: it started nothing.
+async fn started_nothing(w: &RootsWorld, pass: JoinHandle<Vec<String>>) {
     w.gate.release.notify_one();
     let done = pass.await.unwrap();
     assert!(!done.iter().any(|l| l.contains("started")), "{done:#?}");

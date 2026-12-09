@@ -214,8 +214,10 @@ impl Ops {
 
     /// The PR's revision as GitHub shows it now, and its base branch's
     /// commit; `None` when it has no such PR. The PR is read again after its
-    /// branch: a head pushed or a base changed while the branch was read is
-    /// never paired with the revision before it.
+    /// branch: a head pushed, a base changed or its branch moved while the
+    /// branch was read is never paired with the revision before it. A
+    /// `base.sha` that lags the branch reads as moved: nothing is paired
+    /// until both agree.
     pub(crate) async fn snapshot(&self, basis: &Basis) -> Result<Option<Snapshot>, OpError> {
         let Some(mut revision) = self.revision(basis).await? else {
             return Ok(None);
@@ -229,7 +231,8 @@ impl Ops {
             let Some(again) = self.revision(basis).await? else {
                 return Ok(None);
             };
-            if (&again.head, &again.base) == (&revision.head, &revision.base) {
+            let same = (&again.head, &again.base) == (&revision.head, &revision.base);
+            if same && again.base_sha == base_sha {
                 return Ok(Some((again, base_sha)));
             }
             revision = again;

@@ -138,6 +138,18 @@ async fn dependent_plan_of_moved_pr_not_started() {
     w.pass().await;
     assert_eq!(starts(&w).len(), 1);
 
+    // a base moved while the pass reads the PR after its base branch
+    let mut w = RootsWorld::new(&[NET_APP], false).await;
+    let (n, set) = planned(&mut w, NET_APP.name, &plans).await;
+    let old = w.id(n);
+    apply_by_comment(&mut w, APPROVER, n, &set).await;
+    w.pass().await;
+    assert!(run_apply(&w, &apply_start(&w, &set), &plans).await);
+    super::apply_void::base_moved_during_pr_read(&w, n).await;
+    w.pass().await;
+    assert_eq!(starts(&w).len(), 1);
+    super::apply_void::voided_by_new_id(&w, n, &set, &old).await;
+
     // a moved base
     let mut w = RootsWorld::new(&[NET_APP], false).await;
     let (n, set) = planned(&mut w, NET_APP.name, &plans).await;

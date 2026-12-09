@@ -364,7 +364,11 @@ Right before a pass claims each apply run and starts each plan of a
 dependent root, after every wait before it (the run token minted, the start
 before it), and on every pass once the PR has sets, every selected root
 applied too, it reads the PR's live head, base branch and base commit
-(`roots/start.rs`):
+(`roots/start.rs`): the PR, its base branch, then the PR again, paired only
+when the second read shows the same head and base branch and a `base.sha`
+equal to the branch's commit; otherwise read once more, at most five times
+(`roots/event.rs`), so a base moved while the PR was read again is not
+missed:
 
 - a head other than the recorded one starts nothing: its delivery voids
   the id;
