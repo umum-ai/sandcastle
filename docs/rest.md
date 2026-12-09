@@ -70,7 +70,10 @@ nothing was applied or destroyed) and `unlocked` (`lock`,
 
 A success is 200. The body of a create is JSON whatever its `Content-Type`; an
 unknown field in it or in a query is refused. HEAD on a GET route answers the
-GET's status and headers without a body. `Idempotency-Key` on a create or a
+GET's status and headers without a body. `Idempotency-Key` on a plan set's
+apply is its request id under the same rules: the same key from the same
+account answers that apply's admission again, whatever happened since
+([roots](roots.md#apply)). `Idempotency-Key` on a create or a
 destroy is the command's request id with MCP's rules, in one namespace with
 MCP's `request_id`: `[A-Za-z0-9][A-Za-z0-9._-]{0,127}` (any other value,
 non-UTF-8 or sent twice: `invalid_request_id`); the same key with the same

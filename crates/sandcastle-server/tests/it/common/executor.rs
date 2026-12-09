@@ -55,6 +55,10 @@ pub struct FakeExecutor {
     pub roots: Mutex<Vec<RootStart>>,
     /// Each apply run started, as [`FakeExecutor::roots`] (`apply-<n>`).
     pub applies: Mutex<Vec<RootStart>>,
+    /// Holds the next root run's start once recorded, signalling
+    /// `root_held`, until the test sends.
+    pub root_hold: Mutex<Option<oneshot::Receiver<()>>>,
+    pub root_held: Notify,
 }
 
 impl FakeExecutor {
@@ -154,16 +158,23 @@ impl Executor for FakeExecutor {
     }
 
     async fn start_root(&self, run: &str, key: &str, token: &str) -> anyhow::Result<String> {
-        let mut roots = self.roots.lock().unwrap();
-        let id = format!("root-{}", roots.len() + 1);
-        roots.push(RootStart {
-            run: run.into(),
-            key: key.into(),
-            token: token.into(),
-            id: id.clone(),
-        });
-        drop(roots);
+        let id = {
+            let mut roots = self.roots.lock().unwrap();
+            let id = format!("root-{}", roots.len() + 1);
+            roots.push(RootStart {
+                run: run.into(),
+                key: key.into(),
+                token: token.into(),
+                id: id.clone(),
+            });
+            id
+        };
         self.alive.lock().unwrap().insert(id.clone());
+        let held = self.root_hold.lock().unwrap().take();
+        if let Some(wait) = held {
+            self.root_held.notify_one();
+            let _ = wait.await;
+        }
         Ok(id)
     }
 

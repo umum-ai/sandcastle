@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     basis::Basis,
+    faults::fault,
     ops::{OpError, Ops},
     staging::rfc3339,
     store::{Store, StoreError},
@@ -30,6 +31,9 @@ pub struct ApplyRecord {
     /// The approver who applied it, and when.
     pub by: String,
     pub at: String,
+    /// The command that admitted it (`<surface>-<request id>`, a comment's
+    /// `comment-<id>`): its retry answers this admission again.
+    pub request: String,
     /// The process that claimed its run and the key of its one start; none
     /// while admitted and not claimed.
     pub launcher: Option<String>,
@@ -85,6 +89,36 @@ impl ApplyRecord {
             roots: self.roots.clone(),
         }
     }
+
+    /// The answer of its admission, as its command got it.
+    #[must_use]
+    pub fn answer(&self) -> PlanSetApplied {
+        PlanSetApplied {
+            id: self.set.clone(),
+            basis: self.basis.clone(),
+            roots: self.roots.iter().map(|r| r.root.clone()).collect(),
+            by: self.by.clone(),
+        }
+    }
+}
+
+/// The answer of the apply of `set` that the command `request` of `actor`
+/// admitted, whatever happened since; none when another command admitted
+/// it or none did.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
+pub fn admitted(
+    store: &dyn Store,
+    set: &str,
+    request: &str,
+    actor: &str,
+) -> Result<Option<PlanSetApplied>, StoreError> {
+    let apply = apply_read(store, set)?.map(|(_, a)| a);
+    Ok(apply
+        .filter(|a| a.request == request && a.by == actor)
+        .map(|a| a.answer()))
 }
 
 /// What an apply of a plan set answers: the set, its PR and its roots.
@@ -139,8 +173,11 @@ fn refused(code: &str, message: String) -> OpError {
 }
 
 impl Ops {
-    /// Applies the plan set `id` as the approver `actor`; `on` is the issue
-    /// or PR a comment gave it on, none over REST and the CLI. Refused,
+    /// Applies the plan set `id` as the approver `actor` by the command
+    /// `request` (`<surface>-<request id>`); `on` is the issue or PR a
+    /// comment gave it on, none over REST and the CLI. The command that
+    /// admitted it, retried, answers that admission again, whatever
+    /// happened since. Refused,
     /// changing nothing: `not_approver`; `unknown_plan_set` for an id no PR
     /// shows (so every id on Google Cloud, where no set exists);
     /// `void_plan_set` for a set a push or a moved base made void;
@@ -154,17 +191,21 @@ impl Ops {
     /// # Errors
     ///
     /// As above, or the Store's failure.
-    pub fn apply_set(
+    pub async fn apply_set(
         &self,
         actor: &str,
         id: &str,
         on: Option<&Basis>,
+        request: &str,
     ) -> Result<PlanSetApplied, OpError> {
         if !self.approver(actor) {
             return Err(refused(
                 "not_approver",
                 format!("{actor} is not an approver of this instance"),
             ));
+        }
+        if let Some(answer) = admitted(&*self.store, id, request, actor)? {
+            return Ok(answer);
         }
         let unknown = || {
             refused(
@@ -214,20 +255,20 @@ impl Ops {
                 format!("the plan set {id} of {shown} has nothing to apply: a plan of it failed"),
             ));
         }
-        let roots: Vec<String> = set.roots.iter().map(|r| r.root.clone()).collect();
         let admission = ApplyRecord {
             set: id.into(),
             basis: shown.clone(),
             approval: set.approval.clone(),
             by: actor.into(),
             at: rfc3339(self.clock.now()),
+            request: request.into(),
             launcher: None,
             key: None,
             started: None,
             execution: None,
-            roots: (roots.iter())
-                .map(|root| RootApply {
-                    root: root.clone(),
+            roots: (set.roots.iter())
+                .map(|r| RootApply {
+                    root: r.root.clone(),
                     state: ApplyState::Pending,
                     excerpt: String::new(),
                     link: String::new(),
@@ -235,13 +276,7 @@ impl Ops {
                 .collect(),
             ended: false,
         };
-        let answer = |by: &str| PlanSetApplied {
-            id: id.into(),
-            basis: shown.clone(),
-            roots: roots.clone(),
-            by: by.into(),
-        };
-        // the one write that admits it; a retry finds it and answers it again
+        // the one write that admits it, the only authority for it
         if !apply_put(&*self.store, &admission, 0)? {
             let Some((_, admitted)) = apply_read(&*self.store, id)? else {
                 return Err(unknown());
@@ -255,9 +290,11 @@ impl Ops {
                     ),
                 ));
             }
-            return Ok(answer(&admitted.by));
+            // admitted by another command and not started: the same apply
+            return Ok(admitted.answer());
         }
+        fault!(self.faults, "after-apply-admission");
         self.merge_due.notify_one();
-        Ok(answer(actor))
+        Ok(admission.answer())
     }
 }

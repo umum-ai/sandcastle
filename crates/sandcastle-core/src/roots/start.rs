@@ -7,9 +7,10 @@
 //! the root run of a set of its own; and the apply run of each set an
 //! approver applied. Each claim is a write of the run's record conditional
 //! on the generation read, so a second pass, concurrent or later, claims
-//! none and starts none. Before it claims an apply run or the plan of a
-//! dependent root, and on each pass while the PR's sets wait for their
-//! apply, the pass reads the PR's live head, base branch and base commit:
+//! none and starts none. Right before it claims each apply run and each
+//! plan of a dependent root (after every wait before it: the token, the
+//! start before), and on each pass once the PR has sets, the pass reads the
+//! PR's live head, base branch and base commit:
 //! a head other than the recorded one starts nothing (its delivery voids
 //! the id); a moved base takes the selection again on the new base, the old
 //! id and its sets void. Each run gets the token of a root run: it reads
@@ -23,7 +24,7 @@ use crate::{
 };
 
 use super::{
-    ApplyState, ROOT_PRS, RootPr,
+    ROOT_PRS, RootPr,
     apply::{ApplyRecord, apply_put, apply_read},
     event::unavailable,
     read,
@@ -49,17 +50,6 @@ pub(super) fn sets_of(pr: &RootPr, approval: &str, merge: &str) -> Vec<(String, 
         sets.push((id, vec![root.clone()], upstream_applied(pr, root)));
     }
     sets
-}
-
-/// Whether every selected root of `pr` is applied.
-fn all_applied(pr: &RootPr) -> bool {
-    let sets = pr.approved.iter().flat_map(|a| &a.sets);
-    let applied: Vec<&str> = (sets.filter_map(|s| s.apply.as_ref()))
-        .flat_map(|v| &v.roots)
-        .filter(|r| r.state == ApplyState::Applied)
-        .map(|r| r.root.as_str())
-        .collect();
-    pr.roots.iter().all(|r| applied.contains(&r.as_str()))
 }
 
 impl Ops {
@@ -104,12 +94,12 @@ impl Ops {
         else {
             return Ok(Vec::new());
         };
+        // the plans due, a dependent root's (not of the first set) guarded
+        // by the live revision
         let mut plans = Vec::new();
-        let mut live = false;
         for (i, (id, roots, ready)) in sets_of(&pr, &approval, &merge).into_iter().enumerate() {
             if ready && run_read(&*self.store, &id)?.is_none() {
-                live |= i > 0;
-                plans.push((id, roots));
+                plans.push((id, roots, i > 0));
             }
         }
         let mut applies = Vec::new();
@@ -121,16 +111,13 @@ impl Ops {
                 applies.push((g, apply));
             }
         }
-        // while its sets wait for their apply, a moved base is found
-        let watch = approved.is_some_and(|a| !a.sets.is_empty()) && !all_applied(&pr);
-        live |= watch || !applies.is_empty();
-        if plans.is_empty() && applies.is_empty() && !watch {
-            return Ok(Vec::new());
-        }
-        if live && let Some(lines) = self.moved(basis, &pr, generation).await? {
-            return Ok(lines);
-        }
+        // once it has sets, a moved base is found, also with every root
+        // applied
+        let watch = approved.is_some_and(|a| !a.sets.is_empty());
         if plans.is_empty() && applies.is_empty() {
+            if watch && let Some(lines) = self.moved(basis, &pr, generation).await? {
+                return Ok(lines);
+            }
             return Ok(Vec::new());
         }
         // the token first, so that a claim always has one to give
@@ -138,14 +125,35 @@ impl Ops {
         let token = self.bounded(&what, self.github.run_token(&basis.repo));
         let token = token.await.map_err(|e| unavailable(format!("{e:#}")))?;
         let mut done = Vec::new();
-        for (id, roots) in plans {
+        let mut checked = false;
+        // the live revision read again right before each start it guards,
+        // after every wait (the token, the start before it)
+        for (id, roots, live) in plans {
+            if live {
+                if let Some(lines) = self.moved(basis, &pr, generation).await? {
+                    done.extend(lines);
+                    return Ok(done);
+                }
+                checked = true;
+            }
             done.extend(
                 self.start_plan(&pr, &approval, &merge, id, roots, &token)
                     .await?,
             );
         }
         for (g, apply) in applies {
+            if let Some(lines) = self.moved(basis, &pr, generation).await? {
+                done.extend(lines);
+                return Ok(done);
+            }
+            checked = true;
             done.extend(self.start_apply(apply, g, &token).await?);
+        }
+        if watch
+            && !checked
+            && let Some(lines) = self.moved(basis, &pr, generation).await?
+        {
+            done.extend(lines);
         }
         Ok(done)
     }
@@ -236,11 +244,8 @@ impl Ops {
         }
         let start = self.executor.start_apply(&apply.set, &key, token);
         let started = start.await.map_err(|e| unavailable(format!("{e:#}")))?;
-        // the run may write its lease meanwhile: read again
-        for _ in 0..3 {
-            let Some((g, mut now)) = apply_read(&*self.store, &apply.set)? else {
-                break;
-            };
+        // the run may write its lease and its roots meanwhile: read again
+        while let Some((g, mut now)) = apply_read(&*self.store, &apply.set)? {
             now.started = Some(started.clone());
             if apply_put(&*self.store, &now, g)? {
                 break;

@@ -1,8 +1,7 @@
 //! A failed apply and an interrupted one (PRD §14, docs/roots.md): a root
 //! whose apply failed shows its failure, and its set applies no more; an
 //! apply run the `Executor` reports dead is started again by no pass, its
-//! roots without an outcome waiting for an approver; an apply admitted once
-//! starts one run.
+//! roots without an outcome waiting for an approver.
 
 use crate::common::{
     root_plans::FakePlans,
@@ -169,37 +168,4 @@ async fn interrupted_apply_waits_for_approver() {
     }
     assert_eq!(applies(&w).len(), 1);
     assert_eq!(plans.applies().len(), 1);
-}
-
-#[tokio::test]
-async fn apply_admitted_once_runs_once() {
-    let mut w = RootsWorld::new(&[NET_DNS], false).await;
-    let plans = FakePlans::new();
-    let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
-    // admitted, its answer lost: the command retried answers the same
-    let (status, first) = rest_apply(&w, APPROVER, &set).await;
-    assert_eq!(status, 200, "{first}");
-    let (status, again) = rest_apply(&w, APPROVER, &set).await;
-    assert_eq!((status, &again), (200, &first));
-    let answer = apply_by_comment(&mut w, APPROVER, n, &set).await;
-    assert!(answer.contains(&set) && !answer.contains("(`"), "{answer}");
-    // passes competing, of this process and of another
-    let other = w.f.ops.clone();
-    let (a, b) = tokio::join!(w.pass(), sandcastle_server::reconcile(&other));
-    let started = (a.iter().chain(&b)).filter(|l| l.contains("started the apply run"));
-    assert_eq!(started.count(), 1, "{a:#?} {b:#?}");
-    assert_eq!(applies(&w).len(), 1);
-    assert!(run_apply(&w, &apply_start(&w, &set), &plans).await);
-    let body = published(&w, n).await;
-    assert!(
-        shows(&body, "dns", "applied") && shows(&body, "network", "applied"),
-        "{body}"
-    );
-    for _ in 0..2 {
-        w.pass().await;
-    }
-    assert_eq!(applies(&w).len(), 1);
-    assert_eq!(plans.applies().len(), 2);
-    let answer = apply_by_comment(&mut w, APPROVER, n, &set).await;
-    assert!(answer.contains("(`plan_set_applied`)"), "{answer}");
 }

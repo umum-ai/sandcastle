@@ -54,7 +54,8 @@ mod run;
 mod start;
 
 pub use apply::{
-    ApplyRecord, ApplyState, ApplyView, PlanSetApplied, ROOT_APPLIES, RootApply, apply_read,
+    ApplyRecord, ApplyState, ApplyView, PlanSetApplied, ROOT_APPLIES, RootApply, admitted,
+    apply_read,
 };
 pub use approve::RootsApproved;
 pub use plan::RootRun;

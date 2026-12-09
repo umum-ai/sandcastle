@@ -81,10 +81,11 @@ pub fn ops_on(h: &Harness, settings: Arc<Settings>, github: &Arc<HttpGitHub>) ->
         },
         h.executor.process(),
     );
-    ops.with_comments(Arc::new(Bot {
-        github: github.clone(),
-        login: BOT_LOGIN.into(),
-    }))
+    ops.with_faults(h.faults.clone())
+        .with_comments(Arc::new(Bot {
+            github: github.clone(),
+            login: BOT_LOGIN.into(),
+        }))
 }
 
 /// The greeting of the last head of PR #11 of `demo/hello` on the fake.

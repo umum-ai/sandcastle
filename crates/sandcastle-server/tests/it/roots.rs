@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 mod apply;
 mod apply_faults;
+mod apply_once;
 mod apply_void;
 mod applying;
 mod approvals;

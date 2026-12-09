@@ -21,7 +21,7 @@ use crate::{
 
 use guards::{Admitting, Launching};
 
-pub(crate) use commands::request_id;
+pub use commands::request_id;
 pub use configs::Approval;
 pub use converge::{Converge, superseded};
 pub use errors::OpError;

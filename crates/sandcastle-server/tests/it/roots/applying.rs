@@ -54,10 +54,23 @@ pub async fn apply_by_comment(w: &mut RootsWorld, user: usize, n: u64, set: &str
 
 /// `POST /v1/plan-sets/{set}/apply` as `user`: its status and JSON.
 pub async fn rest_apply(w: &RootsWorld, user: usize, set: &str) -> (u16, Value) {
+    rest_apply_keyed(w, user, set, None).await
+}
+
+/// [`rest_apply`] with the `Idempotency-Key` `key`, if any.
+pub async fn rest_apply_keyed(
+    w: &RootsWorld,
+    user: usize,
+    set: &str,
+    key: Option<&str>,
+) -> (u16, Value) {
     let request = Request::post(format!("/v1/plan-sets/{set}/apply"))
-        .header("authorization", format!("Bearer {}", w.token(user)))
-        .body(Body::empty())
-        .unwrap();
+        .header("authorization", format!("Bearer {}", w.token(user)));
+    let request = match key {
+        Some(key) => request.header("idempotency-key", key),
+        None => request,
+    };
+    let request = request.body(Body::empty()).unwrap();
     let (status, body) = send(w.f.router.clone(), request).await;
     (status, serde_json::from_str(&body).unwrap_or(Value::Null))
 }

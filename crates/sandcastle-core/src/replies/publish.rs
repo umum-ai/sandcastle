@@ -36,7 +36,8 @@ impl Ops {
         fault!(self.faults, "after-reply-record");
         if let Some(run) = reply.run.clone().filter(|_| !reply.ended) {
             let on = reply.issue().ok();
-            let answer = self.privileged(&reply.actor, run, on.as_ref()).await;
+            let request = format!("{COMMENT}-{}", reply.request_id);
+            let answer = (self.privileged(&reply.actor, run, on.as_ref(), &request)).await;
             let Some((generation, mut reply)) = read(&*self.store, &id)? else {
                 return Ok(true);
             };
@@ -60,9 +61,18 @@ impl Ops {
         let Some((mut generation, mut reply)) = read(store, id)? else {
             return Ok(None);
         };
-        if reply.run.is_some() && !reply.ended {
-            // claimed, never answered: never run again
-            reply.body = format!("> {}\n\n{MAY_NOT_HAVE_RUN}", shown(&reply.command));
+        if let Some(run) = reply.run.as_ref().filter(|_| !reply.ended) {
+            // claimed, never answered: never run again; an apply it admitted
+            // answers its admission
+            let admitted = match run {
+                Privileged::Apply { id } => {
+                    let request = format!("{COMMENT}-{}", reply.request_id);
+                    crate::roots::admitted(store, id, &request, &reply.actor)?
+                }
+                _ => None,
+            };
+            let answer = admitted.map_or_else(|| MAY_NOT_HAVE_RUN.to_owned(), |a| yaml(Ok(a)));
+            reply.body = format!("> {}\n\n{answer}", shown(&reply.command));
             reply.ended = true;
             generation = put(store, &reply, generation)?
                 .ok_or_else(|| anyhow::anyhow!("its record changed meanwhile"))?;
@@ -213,19 +223,21 @@ impl Ops {
         Ok(Some(line))
     }
 
-    /// Runs the privileged command `run` as `actor`, as REST and the CLI do:
+    /// Runs the privileged command `run` as `actor`, by the command
+    /// `request` (an apply's admission names it), as REST and the CLI do:
     /// its answer as the reply shows it, a YAML block or the refusal.
     async fn privileged(
         &self,
         actor: &str,
         run: Privileged,
         on: Option<&crate::basis::Basis>,
+        request: &str,
     ) -> String {
         match run {
             Privileged::Approve { id } => yaml(self.approve_on(actor, &id, on).await),
             Privileged::ApproveConfig { id } => yaml(self.approve_config(actor, &id).await),
             Privileged::Unlock { name, lock } => yaml(self.unlock(actor, &name, &lock).await),
-            Privileged::Apply { id } => yaml(self.apply_set(actor, &id, on)),
+            Privileged::Apply { id } => yaml(self.apply_set(actor, &id, on, request).await),
         }
     }
 

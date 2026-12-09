@@ -22,9 +22,9 @@
 //! - `POST /v1/config/{id}` → the config made current, `{id, commit}`
 //!   (approvers only; never over MCP)
 //!
-//! `Idempotency-Key` on create and destroy is the command's request id; a
-//! command marked by the CLI (`Sandcastle-Surface: cli`) records the surface
-//! `cli`, any other `api`.
+//! `Idempotency-Key` on create, destroy and a plan set's apply is the
+//! command's request id; a command marked by the CLI (`Sandcastle-Surface:
+//! cli`) records the surface `cli`, any other `api`.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -44,7 +44,7 @@ use axum::{
 use sandcastle_core::{
     config::{Configs, CurrentConfig},
     events::StagingLogs,
-    ops::{OpError, Ops, Sender},
+    ops::{OpError, Ops, Sender, request_id},
     staging::{DestroyHandle, Handle, MAX_WAIT_SECONDS, ResultBlock, Unlock},
     store::valid_key,
 };
@@ -381,18 +381,19 @@ async fn approve(
     Ok(Json(rest.ops.approve(&actor, &id).await?))
 }
 
-/// Applies a PR's plan set as the account of the request (approvers only):
-/// the set, its PR and its roots.
+/// Applies a PR's plan set as the account of the request (approvers only),
+/// the `Idempotency-Key` its request id: the set, its PR and its roots.
 async fn apply(
     State(rest): State<Rest>,
     account: Option<Extension<Account>>,
+    headers: HeaderMap,
     path: Result<Path<String>, PathRejection>,
 ) -> Answer<sandcastle_core::roots::PlanSetApplied> {
-    let Some(Extension(Account(actor))) = account else {
-        return Err(refusal("internal", "the request has no account"));
-    };
+    let sender = sender(account.as_ref(), &headers, None)?;
     let Path(id) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
-    Ok(Json(rest.ops.apply_set(&actor, &id, None)?))
+    let request = format!("{}-{}", sender.surface, request_id(&sender)?);
+    let applied = rest.ops.apply_set(sender.actor, &id, None, &request);
+    Ok(Json(applied.await?))
 }
 
 /// Releases the lock a staging waits on as the account of the request; its

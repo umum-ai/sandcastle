@@ -7,7 +7,7 @@ use crate::common::{root_plans::FakePlans, roots_world::RootsWorld};
 
 use super::*;
 
-use applying::{applies, apply_by_comment, nothing_applied, planned, rest_apply};
+use applying::{applied, applies, apply_by_comment, nothing_applied, planned, rest_apply};
 use planning::{APPROVER, NET_DNS};
 
 /// An apply of `set` on PR `n` by comment and over REST is refused
@@ -62,6 +62,32 @@ async fn apply_of_set_voided_by_moved_base_refused() {
     }
     assert!(!body.contains("Plan set `"), "{body}");
     refused_void(&mut w, n, &set, &plans).await;
+
+    // moved once every root is applied: found all the same
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
+    let old = w.id(n);
+    let body = applied(&mut w, n, &set, &plans).await;
+    assert!(body.contains("Every selected root is applied"), "{body}");
+    move_base(&w).await;
+    w.pass().await;
+    let new = w.id(n);
+    assert_ne!(new, old);
+    assert_eq!(w.record(n).void_sets, std::slice::from_ref(&set));
+    let body = w.reply(n).await;
+    assert!(body.contains(&format!("~~`{set}`~~")), "{body}");
+    assert!(
+        body.contains(&format!("approval under the id `{new}`")),
+        "{body}"
+    );
+    let done = plans.applies().len();
+    let answer = apply_by_comment(&mut w, APPROVER, n, &set).await;
+    assert!(answer.contains("(`void_plan_set`)"), "{answer}");
+    let (status, refused) = rest_apply(&w, APPROVER, &set).await;
+    assert_eq!((status, &refused["code"]), (409, &json!("void_plan_set")));
+    w.pass().await;
+    assert_eq!(applies(&w).len(), 1);
+    assert_eq!(plans.applies().len(), done);
 }
 
 #[tokio::test]
@@ -82,6 +108,34 @@ async fn admitted_apply_of_moved_pr_applies_nothing() {
     assert!(applies(&w).is_empty());
     assert!(plans.applies().is_empty());
     assert_eq!(w.reply(n).await, before);
+
+    // a push while the pass mints the run's token: nothing starts
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
+    apply_by_comment(&mut w, APPROVER, n, &set).await;
+    // the PR's installation is the fake's first
+    w.gate.arm("POST", "/app/installations/1/access_tokens");
+    let pass = {
+        let ops = w.f.ops.clone();
+        tokio::spawn(async move { sandcastle_server::reconcile(&ops).await })
+    };
+    w.gate.reached.notified().await;
+    let pushed = w
+        .push(NET_DNS.name, &[("roots/dns/more.tf", "# more\n")])
+        .await;
+    w.gate.release.notify_one();
+    pass.await.unwrap();
+    let minted = super::tokens::minted(&w).await;
+    let last = &minted.last().unwrap()["permissions"];
+    assert_eq!(last, &json!({"contents": "read"}), "{minted:?}");
+    w.pass().await;
+    assert!(applies(&w).is_empty());
+    assert!(plans.applies().is_empty());
+    let body = w.reply(n).await;
+    assert!(
+        !body.contains("applied") && !body.contains(&pushed[..12]),
+        "{body}"
+    );
 
     // a moved base: the set shown void with the new id
     let mut w = RootsWorld::new(&[NET_DNS], false).await;

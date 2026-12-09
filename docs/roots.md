@@ -340,9 +340,17 @@ Refused, changing nothing (the code of each in REST's table):
 - `fork_pr`: a comment on a fork's PR, as every command there.
 
 Otherwise the admission is one write of `root-applies/<set id>`
-(`roots/apply.rs`), only when absent: the only authority for the apply. A
-retry before a pass claimed its run answers the same admission again. The
-admission writes nothing of the PR: its record and its reply are derived
+(`roots/apply.rs`), only when absent: the only authority for the apply. It
+records the command that made it: `comment-<comment id>` by comment,
+`api-<key>` or `cli-<key>` over REST, the key the request's
+`Idempotency-Key` (made by the server without one). That command, retried
+by the same account, answers the same admission again, whatever happened
+since (its run started, ended, the set made void); a comment whose reply
+was never written (`serve` stopped after the admission's write, the test
+fault point `after-apply-admission`) gets that answer from the record when
+a pass recovers its reply, not "it may not have run". Another command
+answers the same admission while no pass claimed its run, and is refused
+`plan_set_applied` once one did. The admission writes nothing of the PR: its record and its reply are derived
 from the apply's record by a pass, which publishes it like a plan set. The
 answer is `{id, basis, roots, by}`: the set, the PR, the roots in
 `depends_on` order and the approver. `serve`'s background loop runs a pass
@@ -350,10 +358,11 @@ at once after an admission.
 
 ## The live revision
 
-Before a pass claims an apply run, before it starts the plan of a
-dependent root, and on every pass while the PR's sets wait for their apply
-(some selected root is not applied), it reads the PR's live head, base
-branch and base commit (`roots/start.rs`):
+Right before a pass claims each apply run and starts each plan of a
+dependent root, after every wait before it (the run token minted, the start
+before it), and on every pass once the PR has sets, every selected root
+applied too, it reads the PR's live head, base branch and base commit
+(`roots/start.rs`):
 
 - a head other than the recorded one starts nothing: its delivery voids
   the id;
@@ -379,7 +388,8 @@ launched as a root run is (the same filtered environment, its token in
 `<data>/logs/roots-apply-<set id>.log`.
 
 The run takes its lease only while the record names its launch key and no
-execution holds it. It finds exactly the binary of the plans
+execution holds it, and takes it again after a write that came first (the
+pass recording the execution it started) while that still holds. It finds exactly the binary of the plans
 (`Binaries::exact`: the shipped one if its checksum matches, else a kept
 one, else a download, verified), checks the merge commit out with its
 token into a fresh `<data>/work/roots-apply-<set id>/checkout`, and

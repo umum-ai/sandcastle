@@ -41,17 +41,21 @@ impl RootRun {
     /// When the Store fails, or the set's records are missing.
     pub async fn apply(&self, set: &str) -> Result<bool, StoreError> {
         let missing = |what: &str| StoreError::Io(format!("no {what} of the plan set {set}"));
-        let (generation, mut apply) =
-            apply_read(&*self.store, set)?.ok_or_else(|| missing("apply"))?;
-        if apply.key.as_deref() != Some(self.launch.as_str())
-            || apply.execution.is_some()
-            || apply.ended
-        {
-            return Ok(false);
-        }
-        apply.execution = Some(self.execution.clone());
-        if !apply_put(&*self.store, &apply, generation)? {
-            return Ok(false);
+        // the lease, taken again after a write that came first (the pass
+        // recording this start) while it is still this start's to take
+        loop {
+            let (generation, mut apply) =
+                apply_read(&*self.store, set)?.ok_or_else(|| missing("apply"))?;
+            if apply.key.as_deref() != Some(self.launch.as_str())
+                || apply.execution.is_some()
+                || apply.ended
+            {
+                return Ok(false);
+            }
+            apply.execution = Some(self.execution.clone());
+            if apply_put(&*self.store, &apply, generation)? {
+                break;
+            }
         }
         let (_, run) = run_read(&*self.store, set)?.ok_or_else(|| missing("root run"))?;
         let saved = saved_set(&*self.store, set)?.ok_or_else(|| missing("saved plans"))?;

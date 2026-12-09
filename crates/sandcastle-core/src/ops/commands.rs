@@ -398,8 +398,11 @@ impl Ops {
     }
 }
 
-/// The request id of `sender`'s command: the one given, else a new one; a
-/// malformed one is refused `invalid_request_id`.
+/// The request id of `sender`'s command: the one given, else a new one.
+///
+/// # Errors
+///
+/// `invalid_request_id` for a malformed one, or the failure to make one.
 pub fn request_id(sender: &Sender<'_>) -> Result<String, OpError> {
     match sender.request_id {
         Some(id) if !valid_request_id(id) => Err(err(

@@ -147,6 +147,29 @@ async fn dependent_plan_of_moved_pr_not_started() {
         body.contains(&format!("approval under the id `{new}`")),
         "{body}"
     );
+
+    // a base moved while the pass starts the first of two dependent roots:
+    // the second is not started under the old approval
+    let mut w = RootsWorld::new_with(&[NET_APP_CACHE], false, MORE).await;
+    let (n, set) = planned(&mut w, NET_APP_CACHE.name, &plans).await;
+    let old = w.id(n);
+    apply_by_comment(&mut w, APPROVER, n, &set).await;
+    w.pass().await;
+    assert!(run_apply(&w, &apply_start(&w, &set), &plans).await);
+    let (release, held) = tokio::sync::oneshot::channel();
+    *w.h.executor.root_hold.lock().unwrap() = Some(held);
+    let pass = {
+        let ops = w.f.ops.clone();
+        tokio::spawn(async move { sandcastle_server::reconcile(&ops).await })
+    };
+    w.h.executor.root_held.notified().await;
+    w.push("main", &[("README.md", "the base moved on\n")])
+        .await;
+    release.send(()).unwrap();
+    pass.await.unwrap();
+    w.pass().await;
+    assert_eq!(starts(&w).len(), 2);
+    assert_ne!(w.id(n), old);
 }
 
 #[tokio::test]
