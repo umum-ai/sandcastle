@@ -6,8 +6,12 @@ use std::fmt::Write as _;
 
 use crate::{ops::OpError, providers::PULL_FILES_LIMIT, replies::yaml};
 
-use super::{RootApproval, RootPr};
+use super::{
+    RootApproval, RootPr,
+    lock::{RootLocks, waits},
+};
 
+mod holds;
 mod sets;
 
 /// The reply's body for the PR's record: the roots in `depends_on` order
@@ -17,18 +21,18 @@ mod sets;
 /// The excerpts of its plans are shortened, all alike, so that the whole
 /// fits [`COMMENT_LIMIT`]: each root keeps its status and its link.
 #[must_use]
-pub fn body(pr: &RootPr, repo: &str) -> String {
-    let full = render(pr, repo, usize::MAX);
+pub fn body(pr: &RootPr, repo: &str, locks: &RootLocks) -> String {
+    let full = render(pr, repo, locks, usize::MAX);
     let plans = sets::excerpts(pr);
     if full.len() <= COMMENT_LIMIT || plans == 0 {
         return full;
     }
-    let fixed = render(pr, repo, 0).len();
+    let fixed = render(pr, repo, locks, 0).len();
     let mut cap = COMMENT_LIMIT.saturating_sub(fixed) / plans;
     // a cut may lengthen a fence: the rendered body is measured, and the
     // excerpts cut again by what it is over
     loop {
-        let body = render(pr, repo, cap);
+        let body = render(pr, repo, locks, cap);
         if body.len() <= COMMENT_LIMIT || cap == 0 {
             return body;
         }
@@ -41,7 +45,7 @@ pub fn body(pr: &RootPr, repo: &str) -> String {
 pub const COMMENT_LIMIT: usize = 60_000;
 
 /// [`body`], each plan's excerpt cut to at most `cap` bytes.
-fn render(pr: &RootPr, repo: &str, cap: usize) -> String {
+fn render(pr: &RootPr, repo: &str, locks: &RootLocks, cap: usize) -> String {
     let short = |sha: &str| sha.chars().take(12).collect::<String>();
     let mut text = String::from("**Sandcastle: long-lived roots**\n\n");
     if pr.fork && !pr.roots.is_empty() {
@@ -70,7 +74,9 @@ fn render(pr: &RootPr, repo: &str, cap: usize) -> String {
             let _ = writeln!(text, "{}. `{root}`", i + 1);
         }
         sets::unmerged(&mut text, pr);
-        approval_text(&mut text, pr, cap);
+        let waits = waits(pr, locks);
+        approval_text(&mut text, pr, cap, &waits);
+        holds::text(&mut text, pr, locks, &waits);
     }
     if !pr.void.is_empty() {
         let void: Vec<String> = pr.void.iter().map(|id| format!("~~`{id}`~~")).collect();
@@ -98,10 +104,14 @@ fn render(pr: &RootPr, repo: &str, cap: usize) -> String {
 /// The part of the reply that says where the PR's approval id stands:
 /// waiting for an approver; approved, its merge commit to be made; made,
 /// the roots waiting for their plan; or the PR unmergeable.
-fn approval_text(text: &mut String, pr: &RootPr, cap: usize) {
+fn approval_text(text: &mut String, pr: &RootPr, cap: usize, waits: &Waits) {
     let Some(id) = &pr.approval else { return };
     let base = format!("`{}` at `{}`", pr.base, pr.base_sha);
     let _ = match &pr.approved {
+        None if pr.carry.is_some() => {
+            holds::carried(text, pr, id);
+            Ok(())
+        }
         None => writeln!(
             text,
             "\nWaiting for an approver's approval under the id `{id}`."
@@ -127,7 +137,7 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize) {
                      commit is made.",
                     a.by, pr.head
                 );
-                planned(text, pr, a, cap)
+                planned(text, pr, a, cap, waits)
             }
             Some(merge) => {
                 // once the advance is recorded, the merged sentence of the sets says where the base is
@@ -142,7 +152,7 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize) {
                      {base}{moved}.",
                     a.by, pr.head
                 );
-                planned(text, pr, a, cap)
+                planned(text, pr, a, cap, waits)
             }
         },
     };
@@ -150,17 +160,29 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize) {
 
 /// The plan sets of the approval `a`, or that its roots wait for their
 /// plan.
-fn planned(text: &mut String, pr: &RootPr, a: &RootApproval, cap: usize) -> std::fmt::Result {
-    if a.sets.is_empty() {
+fn planned(
+    text: &mut String,
+    pr: &RootPr,
+    a: &RootApproval,
+    cap: usize,
+    waits: &Waits,
+) -> std::fmt::Result {
+    if a.sets.is_empty() && pr.roots.iter().all(|r| waits.contains_key(r)) {
+        // what they wait for follows
+        Ok(())
+    } else if a.sets.is_empty() {
         writeln!(
             text,
             "\nThe roots wait for their plan: a root run plans them on the merge commit."
         )
     } else {
-        sets::text(text, pr, a, cap);
+        sets::text(text, pr, a, cap, waits);
         Ok(())
     }
 }
+
+/// The roots waiting for another PR's hold, each with that PR.
+type Waits = std::collections::BTreeMap<String, String>;
 
 /// A fence of backticks longer than any run of them in `text`, so that no
 /// line of it closes the block (the fenced code blocks of the Markdown spec).
@@ -232,7 +254,11 @@ mod tests {
             approval: Some("a".into()),
             void: Vec::new(),
             replied: true,
+            carry: None,
+            closed: None,
             approved: Some(RootApproval {
+                waited: None,
+                carried: None,
                 id: "a".into(),
                 by: "x".into(),
                 at: String::new(),
@@ -272,7 +298,7 @@ mod tests {
             apply: None,
         };
         let pr = fixture(&set, false);
-        let body = body(&pr, "o/r");
+        let body = body(&pr, "o/r", &RootLocks::default());
         let (outside, inside) = blocks(&body);
         for root in &set.roots {
             let line = format!(
@@ -302,7 +328,7 @@ mod tests {
             binary: None,
             apply: None,
         };
-        let body = body(&fixture(&set, true), "o/r");
+        let body = body(&fixture(&set, true), "o/r", &RootLocks::default());
         let (outside, _) = blocks(&body);
         let approval = approval(&outside);
         assert!(approval.contains("Merge commit `m`"), "{body}");

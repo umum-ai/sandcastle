@@ -21,53 +21,86 @@ use crate::{
     basis::Basis,
     config::Root,
     ops::{OpError, Ops},
+    store::{Store, StoreError},
 };
 
 use super::{
     PlanSet, ROOT_PRS, RootPr,
+    admission::admission_of,
     advance::due as every_root_applied,
     apply::{ApplyRecord, apply_put, apply_read},
     event::unavailable,
+    lock::{RootLocks, locks_read, waits},
     read,
     run::{RunRecord, run_put, run_read, set_id, upstream_applied},
 };
 
-/// The plan set of `pr`'s approval on `merge` due now, its id and roots,
-/// and whether it is a set of dependents: the first, of every selected root
-/// with no selected upstream root, while the approval has no set; then,
-/// once every set with something to apply has an outcome for each root, the
-/// roots in no set yet whose upstream roots are all applied, together (a
-/// wave), so that no newer set voids one still waiting for its apply.
-pub(super) fn due(pr: &RootPr, approval: &str, merge: &str) -> Option<(String, Vec<Root>, bool)> {
-    let sets = pr.approved.iter().flat_map(|a| &a.sets);
-    let unsettled = |s: &PlanSet| {
+/// The plan set of `pr`'s approval on `merge` due now: its id, its roots,
+/// how many admissions had taken each ([`RootLocks::taken`]), and whether
+/// sets came before it. Due: once every standing set with something to
+/// apply has an outcome for each root, the roots in no standing set whose
+/// upstream roots are all applied, together (a wave), so that no newer set
+/// voids one still waiting for its apply; never a root that waits for
+/// another PR's hold, nor one following it ([`waits`]). A set stands
+/// unless a newer one voided it before its apply, or it is the last and
+/// `stale` (another admission took a root of it since its plan): its roots
+/// are planned again.
+pub(super) fn due(
+    pr: &RootPr,
+    approval: &str,
+    merge: &str,
+    locks: &RootLocks,
+    stale: bool,
+) -> Option<(String, Vec<Root>, Vec<u64>, bool)> {
+    let sets: Vec<&PlanSet> = pr.approved.iter().flat_map(|a| &a.sets).collect();
+    let last = sets.len().saturating_sub(1);
+    let standing: Vec<&PlanSet> = (sets.iter().enumerate())
+        .filter(|(i, s)| {
+            if *i == last {
+                !stale
+            } else {
+                s.apply.is_some() || !s.applicable()
+            }
+        })
+        .map(|(_, s)| *s)
+        .collect();
+    let unsettled = |s: &&PlanSet| {
         let view = s.apply.iter().flat_map(|v| &v.roots);
         s.applicable() && (s.apply.is_none() || view.clone().any(|r| r.state.unsettled()))
     };
-    if sets.clone().any(unsettled) {
+    if standing.iter().any(unsettled) {
         return None;
     }
-    let first = sets.clone().next().is_none();
-    let planned = |root: &Root| {
-        sets.clone()
-            .any(|s| s.roots.iter().any(|r| r.root == root.name))
-    };
-    let followed = |root: &Root| root.depends_on.iter().any(|u| pr.roots.contains(u));
+    let planned =
+        |root: &Root| (standing.iter()).any(|s| s.roots.iter().any(|r| r.root == root.name));
+    let waiting = waits(pr, locks);
     let roots: Vec<Root> = (pr.defined.iter())
-        .filter(|r| {
-            if first {
-                !followed(r)
-            } else {
-                !planned(r) && upstream_applied(pr, r)
-            }
-        })
+        .filter(|r| !planned(r) && upstream_applied(pr, r) && !waiting.contains_key(&r.name))
         .cloned()
         .collect();
     if roots.is_empty() {
         return None;
     }
     let names: Vec<String> = roots.iter().map(|r| r.name.clone()).collect();
-    Some((set_id(approval, merge, &names), roots, !first))
+    let taken: Vec<u64> = names.iter().map(|n| locks.taken(n)).collect();
+    let id = set_id(approval, merge, &names, &taken);
+    Some((id, roots, taken, !sets.is_empty()))
+}
+
+/// Whether the last plan set of `pr`'s approval is stale: not admitted,
+/// and a root of it taken by another admission since it was planned.
+pub(super) fn stale(store: &dyn Store, pr: &RootPr, locks: &RootLocks) -> Result<bool, StoreError> {
+    let Some(last) = pr.approved.iter().find_map(|a| a.sets.last()) else {
+        return Ok(false);
+    };
+    if last.apply.is_some() || admission_of(store, &last.id)?.is_some() {
+        return Ok(false);
+    }
+    let Some((_, run)) = run_read(store, &last.id)? else {
+        return Ok(false);
+    };
+    let at = |i: usize| run.taken.get(i).copied().unwrap_or(0);
+    Ok((run.plan.iter().enumerate()).any(|(i, r)| locks.taken(&r.name) != at(i)))
 }
 
 impl Ops {
@@ -86,9 +119,11 @@ impl Ops {
                 .and_then(|pr| Basis::parse(&pr.basis).ok());
             let Some(basis) = basis else { continue };
             let steps = [
+                self.release_merged(&basis),
                 self.publish_plans(&basis).await,
                 self.publish_applies(&basis).await,
                 self.advance_base(&basis).await,
+                self.hold_waits(&basis).await,
                 self.start_runs(&basis).await,
             ];
             for step in steps {
@@ -116,24 +151,26 @@ impl Ops {
             return Ok(Vec::new());
         };
         // the plan due, a dependent wave's guarded by the live revision
+        let (_, locks) = locks_read(&*self.store, &basis.repo)?;
+        let stale = stale(&*self.store, &pr, &locks)?;
         let mut plans = Vec::new();
-        if let Some((id, roots, dependent)) = due(&pr, &approval, &merge)
+        if let Some((id, roots, taken, dependent)) = due(&pr, &approval, &merge, &locks, stale)
             && run_read(&*self.store, &id)?.is_none()
         {
-            plans.push((id, roots, dependent));
+            plans.push((id, roots, taken, dependent));
         }
         let mut applies = Vec::new();
         for set in approved.iter().flat_map(|a| &a.sets) {
-            if let Some((g, apply)) = apply_read(&*self.store, &set.id)?
+            if let Some((g, apply)) = admission_of(&*self.store, &set.id)?
                 && apply.launcher.is_none()
                 && apply.approval == approval
             {
                 applies.push((g, apply));
             }
         }
-        // once it has sets, a moved base is found, also with every root
-        // applied
-        let watch = approved.is_some_and(|a| !a.sets.is_empty());
+        // once it has sets, or roots waiting for a hold, a moved base is
+        // found, also with every root applied
+        let watch = approved.is_some_and(|a| !a.sets.is_empty()) || !waits(&pr, &locks).is_empty();
         if plans.is_empty() && applies.is_empty() {
             if watch && let Some(lines) = self.moved(basis, &pr, generation).await? {
                 return Ok(lines);
@@ -148,7 +185,7 @@ impl Ops {
         let mut checked = false;
         // the live revision read again right before each start it guards,
         // after every wait (the token, the start before it)
-        for (id, roots, live) in plans {
+        for (id, roots, taken, live) in plans {
             if live {
                 if let Some(lines) = self.moved(basis, &pr, generation).await? {
                     done.extend(lines);
@@ -157,7 +194,7 @@ impl Ops {
                 checked = true;
             }
             done.extend(
-                self.start_plan(&pr, &approval, &merge, id, roots, &token)
+                self.start_plan(&pr, &approval, &merge, (id, roots, taken), &token)
                     .await?,
             );
         }
@@ -182,7 +219,7 @@ impl Ops {
     /// when it is the recorded one and the record was not written since;
     /// else what was done (nothing: a head pushed, the record written; a
     /// moved base's selection taken again).
-    async fn moved(
+    pub(super) async fn moved(
         &self,
         basis: &Basis,
         pr: &RootPr,
@@ -228,8 +265,7 @@ impl Ops {
         pr: &RootPr,
         approval: &str,
         merge: &str,
-        id: String,
-        roots: Vec<Root>,
+        (id, roots, counts): (String, Vec<Root>, Vec<u64>),
         token: &str,
     ) -> Result<Option<String>, OpError> {
         let run = RunRecord {
@@ -241,6 +277,7 @@ impl Ops {
             base_sha: pr.base_sha.clone(),
             merge: merge.into(),
             plan: roots,
+            taken: counts,
             launcher: self.me.clone(),
             key: crate::receipts::new_request_id()?,
             execution: None,

@@ -37,7 +37,10 @@
 //! `pull_request` delivery, `before-root-pr-record` (the PR's revision and
 //! files read, its record not written) and `after-root-pr-record` (its
 //! record written, its reply not). In an apply of a plan set,
-//! `after-apply-admission` (its admission written, its answer not). In a
+//! `before-root-hold` (judged, its roots' holds not taken: its commit point
+//! not reached), `after-root-hold` (the holds taken, its record not
+//! written) and `after-apply-admission` (its admission written, its answer
+//! not). In a
 //! pass, `after-base-advance` (a PR's base branch moved to its merge
 //! commit, the merge not recorded). In an apply run,
 //! `between-root-applies` (a

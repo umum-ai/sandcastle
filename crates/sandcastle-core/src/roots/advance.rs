@@ -23,11 +23,13 @@ use crate::{
     faults::fault,
     ops::{OpError, Ops},
     providers::Advance,
+    staging::rfc3339,
 };
 
 use super::{
     ApplyState, RootPr,
     event::unavailable,
+    lock::release,
     merge::{Done, writable},
     put, read,
 };
@@ -52,6 +54,21 @@ impl Ops {
         };
         if revision.head != pr.head {
             // a push whose delivery has not come: it voids the id
+            return Ok(Vec::new());
+        }
+        if revision.closed != pr.closed.is_some() {
+            // closed without merging: its base is never advanced, its holds
+            // stay; reopened, it goes on
+            pr.closed = revision.closed.then(|| rfc3339(self.clock.now()));
+            let state = if revision.closed {
+                "closed without merging: its base is not advanced"
+            } else {
+                "reopened"
+            };
+            let line = format!("{shown}: {state}");
+            return lines(self.record(basis, &pr, generation, line).await);
+        }
+        if pr.closed.is_some() {
             return Ok(Vec::new());
         }
         let line = format!(
@@ -106,6 +123,25 @@ impl Ops {
                 pr.base_sha
             ))),
         }
+    }
+
+    /// Releases the holds of `basis` once its merge is recorded (by
+    /// Sandcastle's advance, or found at the base's tip): a line when one
+    /// was released. Each pass does it, so a pass stopped between the
+    /// merge's record and the release leaves it to the next.
+    pub(super) fn release_merged(&self, basis: &Basis) -> Result<Vec<String>, OpError> {
+        let Some((_, pr)) = read(&*self.store, basis)? else {
+            return Ok(Vec::new());
+        };
+        let current = (pr.approved.as_ref())
+            .filter(|a| a.merged && pr.approval.as_deref() == Some(a.id.as_str()));
+        if current.is_none() || !release(&*self.store, &basis.repo, &pr.basis)? {
+            return Ok(Vec::new());
+        }
+        Ok(vec![format!(
+            "{}: its merge is recorded: the holds of its roots are released",
+            pr.basis
+        )])
     }
 
     /// Records `pr`, read at `generation`, merged, its claim released.

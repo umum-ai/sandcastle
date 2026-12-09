@@ -42,11 +42,13 @@ use crate::{
     store::{Store, StoreError},
 };
 
+mod admission;
 mod advance;
 mod apply;
 mod applying;
 mod approve;
 mod event;
+mod lock;
 mod merge;
 mod plan;
 mod publish;
@@ -54,12 +56,14 @@ mod reply;
 mod run;
 mod start;
 mod status;
+mod waiting;
 
 pub use apply::{
     ApplyRecord, ApplyState, ApplyView, PlanSetApplied, ROOT_APPLIES, RootApply, admitted,
     apply_read,
 };
 pub use approve::RootsApproved;
+pub use lock::{Hold, ROOT_LOCKS, RootLock, RootLocks, locks_read, waits};
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
 pub use run::{LOCKS, PLAN_SETS, PLANS, PlanSet, ROOT_RUNS, RootPlan, RunRecord, run_read, set_id};
@@ -126,6 +130,27 @@ pub struct RootPr {
     /// `applied_unmerged` until an apply of the current approval, and is
     /// selected again with every later selection.
     pub unmerged: Vec<Unmerged>,
+    /// An approval of an earlier selection whose roots waited for another
+    /// PR's hold when the base moved: it is carried to the current id once
+    /// that hold ends, if the head is still its head and the selection
+    /// holds no root it did not ([`Carry`]).
+    pub carry: Option<Carry>,
+    /// When a live revision read the PR closed without merging, while it
+    /// is: its base is never advanced, and its holds stay.
+    pub closed: Option<String>,
+}
+
+/// An approval waiting to be carried by the end of a hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carry {
+    /// The approval id approved, its approver, the head and the roots it
+    /// approved.
+    pub approval: String,
+    pub by: String,
+    pub head: String,
+    pub roots: Vec<String>,
+    /// The PR whose hold its roots waited for, `owner/repo#N`.
+    pub holder: String,
 }
 
 /// A root applied on a merge commit the base branch never reached.
@@ -172,6 +197,13 @@ pub struct RootApproval {
     /// The process whose pass is advancing the base, while one is: the
     /// others leave the write to it while it lives.
     pub advancer: Option<String>,
+    /// The PR whose hold a root of this approval waits for, while one does
+    /// (a pass records it): a moved base then carries the approval
+    /// ([`Carry`]).
+    pub waited: Option<String>,
+    /// The PR whose hold's end carried this approval from an earlier id,
+    /// when it was carried.
+    pub carried: Option<String>,
 }
 
 /// The approval id of `basis` at `head` onto the base commit `base_sha`.
@@ -233,7 +265,7 @@ pub(crate) fn owe_reply(
     now: &str,
 ) -> Result<(), StoreError> {
     let id = reply_id(basis);
-    let body = body(pr, &basis.repo);
+    let body = reply_body(store, pr, &basis.repo)?;
     // a write that lost to another is left to the publisher, which
     // computes the body again from the PR's record
     for _ in 0..3 {
@@ -250,6 +282,17 @@ pub(crate) fn owe_reply(
         }
     }
     Ok(())
+}
+
+/// The body of `pr`'s reply ([`body`]), with the holds of its repository's
+/// roots as the Store holds them now.
+///
+/// # Errors
+///
+/// When the Store fails.
+pub fn reply_body(store: &dyn Store, pr: &RootPr, repo: &str) -> Result<String, StoreError> {
+    let (_, locks) = locks_read(store, repo)?;
+    Ok(body(pr, repo, &locks))
 }
 
 /// A PR's roots reply, not posted yet. Its actor is none: no one command

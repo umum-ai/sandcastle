@@ -43,6 +43,8 @@ pub struct PullRevision {
     /// GitHub's `merged`: its base branch contains its head (merged on
     /// GitHub, by whoever moved the base).
     pub merged: bool,
+    /// Closed without merging (`state` closed, `merged` false).
+    pub closed: bool,
 }
 
 /// The most files GitHub lists of a pull request (`GET

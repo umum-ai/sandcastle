@@ -11,7 +11,11 @@ use crate::{
     webhook::PullRequest,
 };
 
-use super::{ApplyState, RootPr, Unmerged, approval_id, owe_reply, put, read, reply_id};
+use super::{
+    ApplyState, RootPr, Unmerged, approval_id,
+    lock::{RootLocks, locks_read, waits},
+    owe_reply, put, read, reply_id,
+};
 
 /// How many times a PR's files are read while its head or base moves.
 const READS: usize = 5;
@@ -56,7 +60,8 @@ fn carried(old: &RootPr) -> Vec<Unmerged> {
 pub(super) type Snapshot = (PullRevision, String);
 
 impl Ops {
-    /// Takes a `pull_request` delivery (`opened`, `synchronize`; any other
+    /// Takes a `pull_request` delivery (`opened`, `synchronize`; `closed`
+    /// and `reopened` record whether it is closed unmerged; any other
     /// action is ignored) on the config in effect: `true` when it recorded
     /// a new selection of the PR's roots that its reply shows (a head that
     /// selects no root of a PR that never selected one is recorded with
@@ -75,18 +80,42 @@ impl Ops {
     /// Store's failure: the delivery fails, and its redelivery takes it
     /// again.
     pub async fn pull_request_delivered(&self, event: &PullRequest) -> Result<bool, OpError> {
+        let basis = Basis {
+            repo: event.repository.full_name.clone(),
+            number: event.number,
+        };
+        if matches!(event.action.as_str(), "closed" | "reopened") {
+            return self.closed(&basis).await;
+        }
         if !matches!(event.action.as_str(), "opened" | "synchronize") {
             return Ok(false);
         }
         let Some(config) = self.current()? else {
             return Ok(false);
         };
-        let basis = Basis {
-            repo: event.repository.full_name.clone(),
-            number: event.number,
-        };
         self.select(&config, &basis, &event.pull_request.head.sha, None)
             .await
+    }
+
+    /// Records whether the PR, as GitHub reads it now, is closed without
+    /// merging (a `closed` or `reopened` delivery): its reply says so, its
+    /// base is never advanced, and its holds stay. Always `false`: no new
+    /// selection.
+    async fn closed(&self, basis: &Basis) -> Result<bool, OpError> {
+        let Some((generation, mut pr)) = read(&*self.store, basis)? else {
+            return Ok(false);
+        };
+        let Some((revision, _)) = self.snapshot(basis).await? else {
+            return Ok(false);
+        };
+        if !pr.replied || revision.closed == pr.closed.is_some() {
+            return Ok(false);
+        }
+        pr.closed = revision.closed.then(|| rfc3339(self.clock.now()));
+        if put(&*self.store, basis, &pr, generation)? {
+            self.roots_reply(basis, &pr).await?;
+        }
+        Ok(false)
     }
 
     /// Selects the PR's roots at the head `delivered`, taken again while
@@ -180,6 +209,8 @@ impl Ops {
                 .flat_map(|a| a.sets.iter().map(|s| s.id.clone()));
             pr.void_sets.iter().cloned().chain(sets).collect()
         });
+        let (_, locks) = locks_read(&*self.store, &basis.repo)?;
+        let carry = old.as_ref().and_then(|old| carry_of(old, &locks));
         let void = old.map(|pr| pr.void.into_iter().chain(pr.approval).collect());
         let pr = RootPr {
             basis: shown,
@@ -197,6 +228,8 @@ impl Ops {
             approved: None,
             void_sets: void_sets.unwrap_or_default(),
             unmerged,
+            carry,
+            closed: revision.closed.then(|| rfc3339(self.clock.now())),
         };
         fault!(self.faults, "before-root-pr-record");
         if !put(&*self.store, basis, &pr, generation)? {
@@ -303,4 +336,23 @@ impl Ops {
         }
         Ok(())
     }
+}
+
+/// The approval a new selection of `old` carries ([`super::Carry`]): its
+/// current approval, when a root of it waited for another PR's hold; or the
+/// one it carried already, not recorded yet.
+fn carry_of(old: &RootPr, locks: &RootLocks) -> Option<super::Carry> {
+    let Some(a) = &old.approved else {
+        return old.carry.clone();
+    };
+    let current = old.approval.as_deref() == Some(a.id.as_str()) && !a.merged;
+    let waiting = || waits(old, locks).into_values().next();
+    let holder = a.waited.clone().or_else(waiting).filter(|_| current)?;
+    Some(super::Carry {
+        approval: a.id.clone(),
+        by: a.by.clone(),
+        head: old.head.clone(),
+        roots: old.roots.clone(),
+        holder,
+    })
 }

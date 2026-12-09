@@ -10,8 +10,10 @@ the approved PR with its write token, the root runs that plan the approved
 roots on it and save their plans as plan sets, and the advance of the
 PR's base branch to that commit once every root is applied: [root
 runs](root-runs.md); an approver's apply of a plan set by an apply run:
-[root applies](root-applies.md). What follows a failed or an interrupted
-apply is a later milestone's ([roadmap](roadmap.md)).
+[root applies](root-applies.md); the hold of a root by the PR whose apply
+of it was admitted, and a PR waiting for it: [root locks](root-locks.md).
+What follows a failed or an interrupted apply is a later milestone's
+([roadmap](roadmap.md)).
 
 ## The config's roots
 
@@ -116,7 +118,10 @@ gave them at that selection (`name`, `repo`, `path`, `include`,
 says), whether the head is a fork's, the approval id, the
 ids made void, the plan sets a new selection made void (`void_sets`), the
 roots applied on a merge commit the base never reached (`unmerged`, [root
-runs](root-runs.md#the-base-advanced-and-the-pr-merged)), and whether a
+runs](root-runs.md#the-base-advanced-and-the-pr-merged)), an approval to
+be carried by the end of a hold (`carry`, [root
+locks](root-locks.md#the-approval-carried)), whether a live revision read
+it closed without merging (`closed`), and whether a
 selection of it ever selected a root. It is
 written for each new head of a PR of a repository with roots,
 conditionally on the generation read, also for a head that selects no
@@ -213,7 +218,10 @@ then each plan set, with its id and merge commit (an older one struck
 through: "void: a newer plan set was published", its roots' states kept)
 and, for each root of it, its directory and its
 state: `planned`, `plan failed`, `applying`, `applied`, `apply failed` or
-`apply interrupted: it waits for an approver`. A line of each root holds the
+`apply interrupted: it waits for an approver`; then each root waiting for
+another PR's hold, naming that PR, the roots this PR holds itself, that it
+was closed without merging, and an approval carried by a hold's end ([root
+locks](root-locks.md)). A line of each root holds the
 link `[full output](...)` of its plan and, once its apply ran, `[apply
 output](...)` of its apply; the end of the plan's output follows in a
 fenced code block at the top level (its fence longer than any run of
@@ -259,10 +267,14 @@ it. The answer:
 - `roots`, each selected root in `depends_on` order with its `state`, and
   the `set` and `merge_commit` it is of: `waiting_for_approval`,
   `waiting_for_plan` (approved, its plan not published yet),
-  `waiting_for_upstream`, `planned`, `applying`, `applied`, `failed` (its
+  `waiting_for_upstream`, `waiting_for_holder` (it, or a root it follows,
+  held by another PR), `planned`, `applying`, `applied`, `failed` (its
   plan or its apply), `apply_interrupted`, or `applied_unmerged` (applied
   under an earlier approval on a merge commit the base never reached, and
   in no set of the current one yet: its void set and that merge commit);
+  each with its `holder` (the PR holding it, this one or another, if any)
+  and `waits_for` (the PR whose hold it waits for, if it does: [root
+  locks](root-locks.md#a-pr-waiting-for-a-hold));
 - `sets`: the plan sets of the current approval in the order published,
   each `{id, state, roots}`, its state `to_apply` (the one an approver
   applies now), `applying`, `applied`, `nothing_to_apply` or `void` (a

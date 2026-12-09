@@ -34,6 +34,7 @@ mod length;
 mod login;
 mod pulls;
 mod roots;
+mod roots_lock;
 mod roots_status;
 
 const ALLOWED: &str = "gho_demo_agent_secret";

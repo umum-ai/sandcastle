@@ -23,9 +23,10 @@ use crate::{
 use super::{
     ApplyState, RootPr,
     apply::{ApplyRecord, apply_put, apply_read},
+    lock::locks_read,
     put, read,
     run::{run_read, saved_set},
-    start::due,
+    start::{due, stale},
 };
 
 impl Ops {
@@ -40,7 +41,9 @@ impl Ops {
             return Ok(Vec::new());
         };
         let mut new = Vec::new();
-        if let Some((id, _, _)) = due(&pr, &approval, &merge)
+        let (_, locks) = locks_read(&*self.store, &basis.repo)?;
+        let stale = stale(&*self.store, &pr, &locks)?;
+        if let Some((id, ..)) = due(&pr, &approval, &merge, &locks, stale)
             && !held.contains(&id)
             && let Some((_, run)) = run_read(&*self.store, &id)?
             && run.set.is_some()

@@ -432,7 +432,9 @@ comment, so the pass answers it from that record
 ([root applies](root-applies.md#apply)) and is taken only on that PR: on an issue or
 another PR it is refused `wrong_basis`, of an id no PR shows
 `unknown_plan_set`, of a void set `void_plan_set`, of one with a failed plan
-`nothing_to_apply`, of one already started `plan_set_applied`, each in the
+`nothing_to_apply`, of one already started `plan_set_applied`, of one
+holding a root another PR holds `root_held` naming that PR ([root
+locks](root-locks.md#the-holds)), each in the
 command's reply, changing nothing. The reply shows the answer `{id, basis,
 roots, by}`; the PR's roots reply shows the apply as a pass publishes it.
 

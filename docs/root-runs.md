@@ -80,12 +80,16 @@ the merge commit usually claims the first at once). The record is the run's
 journal and lease: the PR, the approval, the head, the base and its commit,
 the merge commit, the roots it plans, the claimer's process and the launch
 key of its one start, then the execution that took it, then the plan set it
-saved. A root run that dies is not replaced: its record stays claimed (a
-later milestone plans again).
+saved, and how many admissions had taken each of its roots then (`taken`,
+[root locks](root-locks.md#the-holds)). A root run that dies is not
+replaced: its record stays claimed (a later milestone plans again).
 
 A plan set is the plans of some of the selected roots on the one merge
 commit, and has its own id: the first 16 hex of SHA-256 over `plan-set`, the
-approval id, the merge commit and the set's root names. The first set of an
+approval id, the merge commit, the set's root names and the `taken` count of
+each, so a root planned again once another PR's hold of it ended gets a new
+id. No set holds a root waiting for another PR's hold, nor one following it
+([root locks](root-locks.md#a-pr-waiting-for-a-hold)). The first set of an
 approval holds every selected root that follows no other selected root
 (`depends_on`); the roots that follow one are planned in later sets once
 their upstream roots are applied, those ready together in one set
@@ -164,11 +168,14 @@ PR's record by the same rule.
 
 ## Dependent sets
 
-Once every set of the PR's approval that has something to apply has an
-outcome for each of its roots (applied, failed or interrupted: no apply
+Once every standing set of the PR's approval that has something to apply
+has an outcome for each of its roots (a set stands unless a newer one voided
+it before its apply, or it is the last and stale: [root
+locks](root-locks.md#a-pr-waiting-for-a-hold)) (applied, failed or interrupted: no apply
 is waited for, admitted or running), a pass plans together, in one set by
 a new root run ([above](#the-root-run)), on the same merge commit, every
-selected root in no set yet whose selected upstream roots are all applied
+selected root in no standing set, waiting for no hold, whose selected
+upstream roots are all applied
 (read from the applies the sets of the PR's record show): the roots that
 become ready together, a wave. With `app` and `cache` following `network`,
 `network`'s apply makes one set of both. Before it starts that run it
@@ -243,7 +250,9 @@ planned there. Once every root is applied with the base still there, the
 pass finds the branch at that commit and records the PR merged, with no
 `updateRefs`; a base moved again meanwhile reads `applied_unmerged` again.
 
-A recorded merge stays: later commits on the base branch change nothing
-of it, and no pass starts a run for its roots or takes its selection
+A PR read closed without merging is never advanced ([root
+locks](root-locks.md#the-holds)). A recorded merge releases the PR's holds
+of its roots ([root locks](root-locks.md#the-holds)), and stays: later
+commits on the base branch change nothing of it, and no pass starts a run for its roots or takes its selection
 again. The reply then says that every selected root is applied and the PR
 is merged, with the merge commit.

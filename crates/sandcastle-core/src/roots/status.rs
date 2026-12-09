@@ -10,7 +10,12 @@ use crate::{
     ops::{OpError, Ops},
 };
 
-use super::{ApplyState, PlanSet, RootPr, read, run::upstream_applied};
+use super::{
+    ApplyState, PlanSet, RootPr,
+    lock::{locks_read, waits},
+    read,
+    run::upstream_applied,
+};
 
 /// A PR's roots as Sandcastle holds them, and GitHub's view of the PR.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -45,9 +50,14 @@ pub struct RootsStatus {
 pub struct RootState {
     pub root: String,
     /// `waiting_for_approval`, `waiting_for_plan`, `planned`,
-    /// `waiting_for_upstream`, `applying`, `applied`, `failed`,
-    /// `apply_interrupted` or `applied_unmerged`.
+    /// `waiting_for_upstream`, `waiting_for_holder`, `applying`, `applied`,
+    /// `failed`, `apply_interrupted` or `applied_unmerged`.
     pub state: &'static str,
+    /// The PR holding it (`owner/repo#N`), this one or another, if any.
+    pub holder: Option<String>,
+    /// The PR whose hold it waits for (`waiting_for_holder`): the holder
+    /// of it, or of a root it follows.
+    pub waits_for: Option<String>,
     /// The plan set it is of, and the merge commit that set was planned
     /// on (for `applied_unmerged`, the void set it was applied from).
     pub set: Option<String>,
@@ -81,6 +91,7 @@ impl Ops {
     /// failure.
     pub async fn roots_status(&self, basis: &Basis) -> Result<RootsStatus, OpError> {
         let shown = format!("{}#{}", basis.repo, basis.number);
+        let (_, locks) = locks_read(&*self.store, &basis.repo)?;
         let Some((_, pr)) = read(&*self.store, basis)? else {
             return Err(OpError {
                 code: "not_found".into(),
@@ -99,6 +110,7 @@ impl Ops {
             (pr.approved.as_ref()).filter(|a| pr.approval.as_deref() == Some(a.id.as_str()));
         let sets: &[PlanSet] = current.map_or(&[], |a| &a.sets);
         let last = sets.len().saturating_sub(1);
+        let waiting = waits(&pr, &locks);
         let mut shown_sets: Vec<SetState> = (sets.iter().enumerate())
             .map(|(i, s)| SetState {
                 id: s.id.clone(),
@@ -112,7 +124,17 @@ impl Ops {
             roots: Vec::new(),
         }));
         Ok(RootsStatus {
-            roots: pr.roots.iter().map(|r| root_state(&pr, r, sets)).collect(),
+            roots: (pr.roots.iter())
+                .map(|r| {
+                    let mut state = root_state(&pr, r, sets);
+                    state.holder = locks.hold(r).map(|h| h.pr.clone());
+                    state.waits_for = waiting.get(r).cloned();
+                    if state.waits_for.is_some() && !matches!(state.state, "applied" | "applying") {
+                        state.state = "waiting_for_holder";
+                    }
+                    state
+                })
+                .collect(),
             basis: pr.basis.clone(),
             head: pr.head.clone(),
             base: pr.base.clone(),
@@ -151,6 +173,8 @@ fn root_state(pr: &RootPr, name: &str, sets: &[PlanSet]) -> RootState {
         state,
         set: set.map(str::to_owned),
         merge_commit: merge.map(str::to_owned),
+        holder: None,
+        waits_for: None,
     };
     if let Some(set) = sets
         .iter()

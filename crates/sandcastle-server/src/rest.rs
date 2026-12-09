@@ -78,6 +78,7 @@ pub fn status(code: &str) -> StatusCode {
         | "void_plan_set"
         | "nothing_to_apply"
         | "plan_set_applied"
+        | "root_held"
         | "wrong_basis"
         | "already_current"
         | "no_config"

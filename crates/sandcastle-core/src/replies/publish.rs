@@ -86,7 +86,7 @@ impl Ops {
                 if pr.approved.as_ref().is_some_and(|a| !a.sets.is_empty()) {
                     planned = Some((basis.clone(), pr.head.clone()));
                 }
-                let body = crate::roots::body(&pr, &basis.repo);
+                let body = crate::roots::reply_body(store, &pr, &basis.repo)?;
                 if body != reply.body {
                     (reply.body, reply.shown) = (body, false);
                     generation = put(store, &reply, generation)?

@@ -41,6 +41,10 @@ pub struct RunRecord {
     /// The roots it plans, as the approval selected them, in `depends_on`
     /// order.
     pub plan: Vec<Root>,
+    /// How many admissions had taken each root of [`RunRecord::plan`] when
+    /// it was claimed ([`super::lock::RootLock::taken`]): a set whose root
+    /// another admission took since is stale, never applied.
+    pub taken: Vec<u64>,
     /// The process that claimed it and the key of its one start.
     pub launcher: String,
     pub key: String,
@@ -133,12 +137,20 @@ pub(super) fn saved_set(store: &dyn Store, id: &str) -> Result<Option<PlanSet>, 
     Ok(Some(set))
 }
 
-/// The id of the plan set of `roots` under `approval` on `merge`: the first
-/// 16 hex of SHA-256 over the three, so each set of an approval has its
-/// own.
+/// The id of the plan set of `roots` under `approval` on `merge`.
+///
+/// Each root was taken by `taken` admissions when planned: the id is the
+/// first 16 hex of SHA-256 over the four, so each set of an approval has
+/// its own, and a root planned again after another PR's hold of it ended
+/// gets a new one.
 #[must_use]
-pub fn set_id(approval: &str, merge: &str, roots: &[String]) -> String {
-    let text = format!("plan-set\n{approval}\n{merge}\n{}\n", roots.join(","));
+pub fn set_id(approval: &str, merge: &str, roots: &[String], taken: &[u64]) -> String {
+    let taken: Vec<String> = taken.iter().map(u64::to_string).collect();
+    let text = format!(
+        "plan-set\n{approval}\n{merge}\n{}\n{}\n",
+        roots.join(","),
+        taken.join(",")
+    );
     super::hex16(&text)
 }
 

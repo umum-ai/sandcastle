@@ -918,7 +918,11 @@ content is not fetched), and the stack contract (§9.1).
 - Roots are selected by changed paths and include patterns, ordered by
   `depends_on`.
 - Any plan of changed infrastructure code needs approval bound to the PR's head
-  and base; a push invalidates it.
+  and base; a push invalidates it. One exception: an approved PR whose roots
+  wait for another PR's lock keeps its approval when its base moves meanwhile;
+  once that lock ends, the approval is carried to its current id if its head
+  is the one approved and its selection holds no root the approval did not
+  ([root locks](root-locks.md#the-approval-carried)).
 - The service creates the merge commit itself, plans it, shows head, base and the
   plan-set id; `apply <plan-set-id>` applies exactly that plan, then advances the
   base branch to the merge commit with a fast-forward-only update (a separate

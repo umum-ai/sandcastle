@@ -9,13 +9,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     basis::Basis,
-    faults::fault,
     ops::{OpError, Ops},
     staging::rfc3339,
     store::{Store, StoreError},
 };
 
-use super::{approve::holder, read, run::saved_set};
+use super::{admission::admission_of, approve::holder, read, run::saved_set};
 
 pub const ROOT_APPLIES: &str = "root-applies/";
 
@@ -123,7 +122,7 @@ pub fn admitted(
     request: &str,
     actor: &str,
 ) -> Result<Option<PlanSetApplied>, StoreError> {
-    let apply = apply_read(store, set)?.map(|(_, a)| a);
+    let apply = admission_of(store, set)?.map(|(_, a)| a);
     Ok(apply
         .filter(|a| a.request == request && a.by == actor)
         .map(|a| a.answer()))
@@ -173,7 +172,7 @@ pub(super) fn apply_put(
     }
 }
 
-fn refused(code: &str, message: String) -> OpError {
+pub(super) fn refused(code: &str, message: String) -> OpError {
     OpError {
         code: code.into(),
         message,
@@ -295,20 +294,14 @@ impl Ops {
                 .collect(),
             ended: false,
         };
-        // the one write that admits it, the only authority for it
-        if !apply_put(&*self.store, &admission, 0)? {
-            return lost(&*self.store, id, request, actor, &shown);
-        }
-        fault!(self.faults, "after-apply-admission");
-        self.merge_due.notify_one();
-        Ok(admission.answer())
+        self.admit(&basis, admission, &shown).await
     }
 }
 
 /// The answer of the command `request` of `actor` whose admission of the set
 /// `id` of `shown` found one written: its own (a retry wrote it first),
 /// another not started yet, else `plan_set_applied`.
-fn lost(
+pub(super) fn lost(
     store: &dyn Store,
     id: &str,
     request: &str,

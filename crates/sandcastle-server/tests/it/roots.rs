@@ -28,6 +28,8 @@ mod approvals;
 mod config;
 mod dependents;
 mod fake;
+mod holding;
+mod lock;
 mod merge_advance;
 mod merges;
 mod moved_base;

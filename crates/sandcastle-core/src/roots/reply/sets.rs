@@ -20,12 +20,22 @@ pub(super) fn excerpts(pr: &RootPr) -> usize {
 /// The sets of the approval `approved`, each excerpt cut to at most `cap`
 /// bytes; the roots waiting; and, once every selected root is applied,
 /// that the base branch is not moved yet.
-pub(super) fn text(text: &mut String, pr: &RootPr, approved: &RootApproval, cap: usize) {
+pub(super) fn text(
+    text: &mut String,
+    pr: &RootPr,
+    approved: &RootApproval,
+    cap: usize,
+    waits: &super::Waits,
+) {
     let last = approved.sets.len().saturating_sub(1);
     for (i, set) in approved.sets.iter().enumerate() {
         set_text(text, set, cap, i < last);
     }
-    for (root, upstream) in waiting(pr) {
+    // a root waiting for another PR's hold is told so apart
+    for (root, upstream) in waiting(pr)
+        .into_iter()
+        .filter(|(r, _)| !waits.contains_key(r))
+    {
         let upstream: Vec<String> = upstream.iter().map(|u| format!("`{u}`")).collect();
         let _ = writeln!(
             text,

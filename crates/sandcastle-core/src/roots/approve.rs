@@ -140,6 +140,8 @@ impl Ops {
                 advancer: None,
                 sets: Vec::new(),
                 merged: false,
+                waited: None,
+                carried: None,
             });
             if put(&*self.store, &basis, &pr, generation)? {
                 self.roots_reply(&basis, &pr).await?;

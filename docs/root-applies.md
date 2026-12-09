@@ -27,10 +27,17 @@ Refused, changing nothing (the code of each in REST's table):
 - `nothing_to_apply`: a set with a failed plan;
 - `plan_set_applied`: a set whose apply run was claimed: applying, applied,
   failed or interrupted;
+- `root_held`: a root of the set held by another PR, which the answer names
+  ([root locks](root-locks.md#the-holds));
+- `void_plan_set` too for a set another admission took a root of since it
+  was planned (stale: a pass plans that root again);
 - `fork_pr`: a comment on a fork's PR, as every command there.
 
-Otherwise the admission is one write of `root-applies/<set id>`
-(`roots/apply.rs`), only when absent: the only authority for the apply. It
+Otherwise the admission takes the holds of every root of the set in one
+write, its commit point ([root locks](root-locks.md#the-holds)), then writes
+`root-applies/<set id>` (`roots/apply.rs`), only when absent, from them: the
+only authority for the apply; a pass, or the same command retried, writes it
+from the holds when the admitter stopped between the two. It
 records the command that made it: `comment-<comment id>` by comment,
 `api-<key>` or `cli-<key>` over REST, the key the request's
 `Idempotency-Key` (made by the server without one). That command, retried
