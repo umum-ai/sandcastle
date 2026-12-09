@@ -72,27 +72,37 @@ platform_repo() {
 # (POST /repos/{owner}/{repo}/pulls, whose pull_request opened the fake
 # delivers to serve), unless the repository's PR of its number is open there
 # already from that head (a later start of a stand that is up: nothing is
-# opened twice); then waits (until the deadline) for each one's roots reply,
-# the bot's comment ending with the marker of roots-<owner>.<number>.<repo>,
-# to show its current approval id. Prints, per PR (stdout, eval-able): its
-# page on the fake, the approver's command that approves that id, and the
-# request that pushes to it. With SANDCASTLE_UNAPPROVED=1 (no config
-# approved: serve selects nothing yet) it waits for no reply, and the command
-# says <id>.
+# opened twice). A PR open already whose roots reply shows no approval id got
+# its opened delivery while no config was approved, so serve selected
+# nothing: the step pushes to it (POST /_stand/.../push, a synchronize
+# delivery) for serve to select its roots on the config approved now. Then it
+# waits (until the deadline) for each one's roots reply, the bot's comment
+# ending with the marker of roots-<owner>.<number>.<repo>, to show its
+# current approval id. Prints, per PR (stdout, eval-able): its page on the
+# fake, the approver's command that approves that id, and the request that
+# pushes to it. With SANDCASTLE_UNAPPROVED=1 no config is approved: it opens
+# nothing, prints nothing and waits for nothing (a later start, once the
+# approver approved the config, opens them).
 roots_example() { # github-url
-  local SANDCASTLE_GITHUB_URL="$1" k pull branch out code json id numbers=()
+  local SANDCASTLE_GITHUB_URL="$1" k pull branch out code json id numbers=() opened=()
+  if [[ "$UNAPPROVED" == 1 ]]; then
+    echo "roots-example: SANDCASTLE_UNAPPROVED=1: the PRs of $PLATFORM_REPO are opened by a start once a config is approved" >&2
+    return 0
+  fi
   for ((k = 1; k <= ${#ROOTS_PULLS[@]}; k++)); do
     branch="${ROOTS_PULLS[k - 1]%%:*}"
     out="$(github_api GET "/repos/$PLATFORM_REPO/pulls/$k")" || {
       echo "roots-example: $1 does not answer" >&2
       return 1
     }
+    opened+=(0)
     if [[ "${out%%$'\n'*}" == 404 ]]; then
       out="$(github_api POST "/repos/$PLATFORM_REPO/pulls" "$GITHUB_TOKEN_ALLOWED" \
         "{\"title\":\"$branch\",\"head\":\"$branch\",\"base\":\"main\"}")" || {
         echo "roots-example: $1 does not answer" >&2
         return 1
       }
+      opened[k - 1]=1
     fi
     code="${out%%$'\n'*}" json="${out#*$'\n'}"
     if [[ ! "$code" =~ ^20[01]$ || "$json" != *"\"ref\":\"$branch\""* || ! "$json" =~ \"number\":([0-9]+) ]]; then
@@ -102,16 +112,21 @@ roots_example() { # github-url
     numbers+=("${BASH_REMATCH[1]}")
   done
   for ((k = 0; k < ${#ROOTS_PULLS[@]}; k++)); do
-    pull="${ROOTS_PULLS[k]#*:}" id='<id>'
-    if [[ "$UNAPPROVED" != 1 ]]; then
-      until id="$(roots_id "${numbers[k]}")"; do
-        ((SECONDS < deadline)) || {
-          echo "roots-example: no roots reply with an approval id on $PLATFORM_REPO#${numbers[k]}" >&2
-          return 1
-        }
-        pause
-      done
+    pull="${ROOTS_PULLS[k]#*:}"
+    if ((!opened[k])) && ! roots_id "${numbers[k]}" >/dev/null; then
+      out="$(github_api POST "/_stand/repos/$PLATFORM_REPO/pulls/${numbers[k]}/push" "" '{}')"
+      [[ "${out%%$'\n'*}" == 200 ]] || {
+        echo "roots-example: the push to $PLATFORM_REPO#${numbers[k]} failed: ${out:-no answer}" >&2
+        return 1
+      }
     fi
+    until id="$(roots_id "${numbers[k]}")"; do
+      ((SECONDS < deadline)) || {
+        echo "roots-example: no roots reply with an approval id on $PLATFORM_REPO#${numbers[k]} (is a config approved?)" >&2
+        return 1
+      }
+      pause
+    done
     printf 'SANDCASTLE_ROOTS_%s_PAGE=%q\n' "$pull" "$1/$PLATFORM_REPO/pull/${numbers[k]}"
     printf "SANDCASTLE_ROOTS_%s_APPROVE='%s approve %s'\n" "$pull" "$(script_path approver-cli)" "$id"
     printf "SANDCASTLE_ROOTS_%s_PUSH='curl -sS -X POST %s/_stand/repos/%s/pulls/%s/push'\n" \
@@ -142,5 +157,5 @@ roots_env() { # github-url
   local lines tmp env="$STACK_DIR/stack.env"
   lines="$(roots_example "$1")" || return 1
   tmp="$(mktemp "$env.XXXXXX")" || return 1
-  { grep -v '^SANDCASTLE_ROOTS_' "$env"; echo "$lines"; } >"$tmp" && mv -f "$tmp" "$env"
+  { grep -v '^SANDCASTLE_ROOTS_' "$env"; [[ -z "$lines" ]] || echo "$lines"; } >"$tmp" && mv -f "$tmp" "$env"
 }

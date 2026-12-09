@@ -192,8 +192,10 @@
 #   stack-lib/roots.sh, demo/README.md), SANDCASTLE_ROOTS_NETWORK_APPROVE,
 #   SANDCASTLE_ROOTS_BOTH_APPROVE (the approver's command approving each
 #   one's roots: SANDCASTLE_APPROVER_CLI's path, then approve <id>, the id
-#   its roots reply shows, read again at every start; the literal <id> with
-#   SANDCASTLE_UNAPPROVED=1, which waits for no reply),
+#   its roots reply shows, read again at every start; none of these lines
+#   with SANDCASTLE_UNAPPROVED=1, which opens no PR and waits for no reply:
+#   the first start after the config's approval opens them, and pushes to
+#   one an earlier start opened before it, whose delivery selected nothing),
 #   SANDCASTLE_ROOTS_NETWORK_PUSH, SANDCASTLE_ROOTS_BOTH_PUSH (a curl that
 #   pushes a commit to that PR: a new head voids its id; the next start
 #   prints the new one). Each root's state file is in

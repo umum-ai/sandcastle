@@ -78,8 +78,14 @@ async fn stand_plans_the_roots_example_after_approval() {
         "{reply}"
     );
     assert!(
-        reply.contains("- `app`: waits for the apply of `network`"),
+        reply.contains("\n`app`: waits for the apply of `network`"),
         "{reply}"
+    );
+    // the PR's page renders the link a user follows
+    let (_, html) = send(e.f.fake.clone(), get(&page)).await;
+    assert!(
+        html.contains(&format!("<a href=\"{}\">full output</a>", network.link)),
+        "{html}"
     );
     let path = (network.link)
         .strip_prefix(e.url.trim_end_matches('/'))

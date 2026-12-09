@@ -6,14 +6,16 @@
 //! criterion 11 approves from.
 
 use super::*;
-use crate::common::{Extra, Harness, OnFake, roots_world::settings};
+use crate::common::{Extra, Harness, OnFake, roots_world::settings, send};
 use axum::{body::Body, extract::Request, http::StatusCode};
 use sandcastle_core::{
     basis::Basis,
+    control::CURRENT,
     replies::marker,
     roots::{RootPr, reply_id},
+    store::Store as _,
 };
-use sandcastle_local::fake_github::BOT_LOGIN;
+use sandcastle_local::fake_github::{BOT_LOGIN, USERS};
 use serde_json::Value;
 
 /// The example's repository.
@@ -34,6 +36,13 @@ impl Example {
     /// (current, as once approved) and the fake GitHub serving the demo
     /// repositories and the example's; then the start's step.
     pub(super) async fn started() -> Self {
+        let mut e = Self::serving().await;
+        e.out = e.step("").await;
+        e
+    }
+
+    /// [`Self::started`] before its step.
+    async fn serving() -> Self {
         let s = Stand::new();
         let (code, _, err) =
             s.lib("platform_repo && control_repo host http://host:4250/package.txt");
@@ -50,23 +59,23 @@ impl Example {
             ..Extra::default()
         };
         let f = OnFake::serve_with(&h, settings(&h, &url, false), listener, extra).await;
-        let mut e = Self {
+        Self {
             s,
             h,
             f,
             url,
             out: String::new(),
-        };
-        e.out = e.step().await;
-        e
+        }
     }
 
-    /// `roots_example` of the fake GitHub, as the start runs it: its output.
-    async fn step(&mut self) -> String {
+    /// `roots_example` of the fake GitHub, as the start runs it, after the
+    /// shell's assignments `vars`: its output.
+    async fn step(&mut self, vars: &str) -> String {
         let s = std::mem::replace(&mut self.s, Stand::new());
         let base = self.f.base.clone();
+        let vars = vars.to_owned();
         let (s, (code, out, err)) = tokio::task::spawn_blocking(move || {
-            let ran = s.up(&format!("roots_example {base}"));
+            let ran = s.up(&format!("{vars} roots_example {base}"));
             (s, ran)
         })
         .await
@@ -161,11 +170,58 @@ async fn stand_opens_the_roots_example() {
 
     // a later start: nothing opened twice, the same ids read again
     let first = e.out.clone();
-    e.out = e.step().await;
+    e.out = e.step("").await;
     assert_eq!(e.out, first);
     let (status, open) = e.f.read(&format!("/repos/{REPO}/pulls?state=all")).await;
     assert_eq!(status, StatusCode::OK, "{open}");
     assert_eq!(open.as_array().unwrap().len(), 2, "{open:#}");
+}
+
+/// The start's step with no config approved (`SANDCASTLE_UNAPPROVED=1`)
+/// opens nothing and prints nothing. A PR open since a start that ran while
+/// no config was approved (its opened delivery selected nothing) is pushed
+/// to by the first start after the approval, which opens the other: each
+/// then carries its roots reply with a current approval id, and the step
+/// prints it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stand_opens_the_roots_example_once_the_config_is_approved() {
+    let mut e = Example::serving().await;
+    let current = e.h.store.get(CURRENT).unwrap().unwrap();
+    e.h.store.delete(CURRENT, current.generation).unwrap();
+    assert_eq!(e.step("UNAPPROVED=1").await, "");
+    let pulls = format!("/repos/{REPO}/pulls?state=all");
+    assert_eq!(e.f.read(&pulls).await.1, serde_json::json!([]));
+
+    // #1 opened while no config is approved: serve selects nothing
+    let open = Request::post(format!("/repos/{REPO}/pulls"))
+        .header("authorization", format!("Bearer {}", USERS[0].1))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"title":"network-change","head":"network-change","base":"main"}"#,
+        ))
+        .unwrap();
+    assert_eq!(send(e.f.fake.clone(), open).await.0, 201);
+    assert_eq!(e.f.answers.recv().await, Some(StatusCode::NO_CONTENT));
+    assert!(
+        sandcastle_core::roots::read(&*e.h.store, &basis(1))
+            .unwrap()
+            .is_none()
+    );
+
+    // the approver approves the config; the next start
+    let value = current.value;
+    e.h.store.put(CURRENT, &value, 0).unwrap();
+    e.out = e.step("").await;
+    for (n, roots) in [(1, &["network"][..]), (2, &["network", "app"][..])] {
+        let pr = e.record(n);
+        assert_eq!(pr.roots, roots, "{pr:?}");
+        let id = pr.approval.expect("an approval id");
+        assert!(e.reply(n).await.contains(&id));
+        let stem = if n == 1 { "NETWORK" } else { "BOTH" };
+        let printed = e.printed(&format!("SANDCASTLE_ROOTS_{stem}_APPROVE"));
+        assert!(printed.ends_with(&format!(" approve {id}")), "{printed}");
+    }
+    assert_eq!(e.f.read(&pulls).await.1.as_array().unwrap().len(), 2);
 }
 
 /// A GET of `path`.

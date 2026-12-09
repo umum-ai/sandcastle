@@ -3,7 +3,8 @@
 //! the fake GitHub, the approver's command approving the id its roots reply
 //! shows, and the request that pushes to it; a later start of a stand that
 //! is up prints the id read again from the current reply; with
-//! `SANDCASTLE_UNAPPROVED=1` it prints no id and waits for none. On the
+//! `SANDCASTLE_UNAPPROVED=1` it prints no id and waits for none: it opens
+//! no PR, the config not approved. On the
 //! canned stand double (`serve`) and a double of the fake GitHub's routes
 //! the step uses.
 
@@ -204,17 +205,9 @@ fn stand_prints_the_roots_example() {
         r#"SANDCASTLE_UNAPPROVED=1 source scripts/stack-lib.sh; pause() {{ :; }}; check_limits && fresh_env {port} {gh} reg:5000 >"$STACK_DIR/stack.env" && roots_env {gh}"#
     ));
     assert_eq!(code, 0, "{err}");
-    let cli = evaluated(&s, "SANDCASTLE_APPROVER_CLI");
-    for (n, stem) in [(1, "NETWORK"), (2, "BOTH")] {
-        assert_eq!(
-            evaluated(&s, &format!("SANDCASTLE_ROOTS_{stem}_APPROVE")),
-            format!("{cli} approve <id>")
-        );
-        assert_eq!(
-            evaluated(&s, &format!("SANDCASTLE_ROOTS_{stem}_PAGE")),
-            format!("{gh}/demo/platform/pull/{n}")
-        );
-    }
-    assert_eq!(github.seen("GET /repos/demo/platform/issues/"), 0);
-    assert_eq!(github.seen("POST /repos/demo/platform/pulls"), 2);
+    let env_text = std::fs::read_to_string(s.dir().join("stack.env")).unwrap();
+    assert!(!env_text.contains("SANDCASTLE_ROOTS_"), "{env_text}");
+    let example =
+        github.seen("GET /repos/demo/platform/") + github.seen("POST /repos/demo/platform/");
+    assert_eq!(example, 0);
 }

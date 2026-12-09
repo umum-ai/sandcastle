@@ -328,10 +328,14 @@ The stand's config lists `demo/platform` among `repos` and both roots as
 deliveries to `serve`, waits for each one's roots reply and prints, per PR
 (`NETWORK` for `#1`, `BOTH` for `#2`): `SANDCASTLE_ROOTS_<PR>_PAGE`, its
 page; `SANDCASTLE_ROOTS_<PR>_APPROVE`, the approver's command approving the
-id its reply shows now (read again at every start; `<id>` with
-`SANDCASTLE_UNAPPROVED=1`, where serve selects nothing until a config is
-approved and a push); `SANDCASTLE_ROOTS_<PR>_PUSH`, the request that pushes
-a commit to it, which voids its id. `#1` selects `network` alone; `#2`
+id its reply shows now (read again at every start);
+`SANDCASTLE_ROOTS_<PR>_PUSH`, the request that pushes
+a commit to it, which voids its id. With `SANDCASTLE_UNAPPROVED=1` the
+start opens no PR and prints none of these lines: serve selects nothing
+until a config is approved, and the first start after the approval opens
+them (a PR open already whose reply shows no id, opened while no config was
+approved, gets a push from that start, so serve selects its roots). `#1`
+selects `network` alone; `#2`
 selects both, and its approval plans `network` while `app` waits for
 `network`'s apply.
 
