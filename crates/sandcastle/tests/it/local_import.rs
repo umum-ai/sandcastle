@@ -30,7 +30,7 @@ const AT: &str = "docker_container.stray";
 
 /// A launcher that records each command and succeeds.
 #[derive(Default)]
-struct Recorder(Mutex<Vec<Cmd>>);
+pub struct Recorder(pub Mutex<Vec<Cmd>>);
 
 #[async_trait]
 impl Launcher for Recorder {
@@ -49,7 +49,7 @@ impl Launcher for Recorder {
 }
 
 /// The value of `--<flag>` in the command line `line`.
-fn flag(line: &str, flag: &str) -> String {
+pub fn flag(line: &str, flag: &str) -> String {
     let words: Vec<&str> = line.split_whitespace().collect();
     let at = words.iter().position(|w| *w == format!("--{flag}"));
     words[at.unwrap() + 1].to_owned()

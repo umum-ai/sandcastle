@@ -6,7 +6,6 @@
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use crate::common::{CONFIG, Harness};
@@ -134,18 +133,6 @@ pub fn reading(sources: &[&str]) -> String {
         .join(", ");
     let config = CONFIG.replace("{instance}", "test");
     config.replacen(line, &format!("\nread_state: [{list}]{line}"), 1)
-}
-
-impl Harness {
-    /// This instance with `sources` as its settings' `cloud.local.read_state`:
-    /// `serve` and every execution started from now on.
-    pub fn list_states(&mut self, sources: &[&str]) {
-        let mut settings = (*self.settings).clone();
-        let local = settings.cloud.local.as_mut().unwrap();
-        local.read_state = sources.iter().map(|s| (*s).to_owned()).collect();
-        self.settings = Arc::new(settings);
-        self.restart();
-    }
 }
 
 /// The instance `test` listing `sources`, on the config reading `sources`,

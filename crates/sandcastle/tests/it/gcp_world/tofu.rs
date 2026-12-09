@@ -65,6 +65,9 @@ pub const VERSION: &str = "1.13.11";
 /// The settings' `deployer_account`, the identity applies run as.
 pub const DEPLOYER: &str = "d@p.iam.gserviceaccount.com";
 
+/// A file as a command read it, or why not.
+pub type Read = Result<Vec<u8>, String>;
+
 /// The files of a directory by their paths in it, each read or why not.
 pub type Files = BTreeMap<String, Result<Vec<u8>, String>>;
 
@@ -96,7 +99,7 @@ pub struct TofuDouble {
     /// The files of `TF_VAR_read_state` of each command given it, as it
     /// read them (or why not), by its verb: what the stack's
     /// `terraform_remote_state` reads.
-    pub read_state: Mutex<Vec<(String, Vec<Result<Vec<u8>, String>>)>>,
+    pub read_state: Mutex<Vec<(String, Vec<Read>)>>,
     clock: Arc<ManualClock>,
     pub unrecorded: Mutex<bool>,
     /// The tasks of hello's migration job, which the stack declares as the

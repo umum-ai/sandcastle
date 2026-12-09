@@ -28,6 +28,16 @@ impl Harness {
         std::fs::write(self.env_file(), lines).unwrap();
     }
 
+    /// This instance with `sources` as its settings' `cloud.local.read_state`:
+    /// `serve` and every execution started from now on.
+    pub fn list_states(&mut self, sources: &[&str]) {
+        let mut settings = (*self.settings).clone();
+        let local = settings.cloud.local.as_mut().unwrap();
+        local.read_state = sources.iter().map(|s| (*s).to_owned()).collect();
+        self.settings = Arc::new(settings);
+        self.restart();
+    }
+
     /// The execution `id` the Executor double started, run in the test's
     /// process.
     pub fn converge_as(&self, id: &str) -> Converge {
