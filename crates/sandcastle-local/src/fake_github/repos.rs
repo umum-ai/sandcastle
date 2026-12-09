@@ -51,6 +51,8 @@ pub struct Repos {
     /// Where the fake keeps what it records across a restart, if anywhere
     /// ([`Repos::with_state`]).
     pub(super) state: Option<std::sync::Arc<dyn sandcastle_core::store::Store>>,
+    /// The test merges, the commits created and the holds (`git`).
+    pub(super) git: Mutex<super::git::Git>,
 }
 
 impl std::fmt::Debug for Repos {
@@ -153,6 +155,7 @@ impl Repos {
             pushes: Mutex::default(),
             states: std::sync::Arc::default(),
             state: None,
+            git: Mutex::default(),
         })
     }
 

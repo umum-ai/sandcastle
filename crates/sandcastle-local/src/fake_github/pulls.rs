@@ -277,6 +277,7 @@ pub(super) fn pull_json(repos: &Repos, base: &str, pull: &Pull) -> Option<serde_
         )
     };
     let status = repos.states.current(pull.repo, n)?;
+    let (mergeable, mergeable_state, merge_commit) = repos.mergeability(pull, status.open);
     let key = (pull.repo.to_owned(), pull.head.to_owned());
     let pushes = repos.pushes.lock().unwrap().get(&key).map_or(0, Vec::len);
     Some(json!({
@@ -291,6 +292,9 @@ pub(super) fn pull_json(repos: &Repos, base: &str, pull: &Pull) -> Option<serde_
         "additions": changes.iter().map(|c| c.additions).sum::<usize>(),
         "deletions": changes.iter().map(|c| c.deletions).sum::<usize>(),
         "changed_files": changes.len(),
+        "mergeable": mergeable,
+        "mergeable_state": mergeable_state,
+        "merge_commit_sha": merge_commit,
         "head": {
             "label": label(head_repo, pull.head),
             "ref": pull.head,

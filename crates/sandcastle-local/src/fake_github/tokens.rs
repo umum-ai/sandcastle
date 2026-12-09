@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 use super::{
     Installation, Repos,
+    app::permissions as installation_permissions,
     comments::{bad_credentials, unavailable},
     escape,
     oauth::Oauth,
@@ -95,26 +96,29 @@ pub(super) struct Scope {
 impl Scope {
     /// GitHub's refusal of a request past this scope: 404 `Not Found` for a
     /// repository outside it (GitHub hides what a token cannot see), 403
-    /// `Resource not accessible by integration` for a write.
-    ///
-    /// shortcut: the fake maps no route to its permission: a write is refused
-    /// unless some permission is `write`, a read in scope is served; map them
-    /// once a scoped token is minted with more than `contents: read`.
-    fn refusal(&self, repo: &str, write: bool) -> Option<Response> {
+    /// `Resource not accessible by integration` for a write its permissions
+    /// do not cover ([`grants`](super::grants)). A read they do not cover
+    /// is served, as GitHub serves a public repository's to anyone, and
+    /// recorded as not covered.
+    fn refusal(&self, repo: &str, write: bool, covered: bool) -> Option<Response> {
         let outside = self
             .repositories
             .as_ref()
             .is_some_and(|repos| !repos.iter().any(|r| r.eq_ignore_ascii_case(repo)));
-        let permissions = self.permissions.as_object();
-        let writes = permissions.is_some_and(|p| p.values().any(|level| level == "write"));
         if outside {
             Some(not_found("Not Found"))
-        } else if write && !writes {
+        } else if write && !covered {
             let message = "Resource not accessible by integration";
             Some((StatusCode::FORBIDDEN, Json(json!({"message": message}))).into_response())
         } else {
             None
         }
+    }
+
+    /// Whether this token is an execution's: limited to repositories, its
+    /// permissions `contents: read` alone.
+    fn execution(&self) -> bool {
+        self.repositories.is_some() && self.permissions == json!({"contents": "read"})
     }
 
     fn json(&self) -> Value {
@@ -163,8 +167,9 @@ impl Tokens {
     }
 
     /// A new installation token of `installation`, restricted to `scope` if
-    /// any: its value and its `expires_at`. A scoped one is revoked as it is
-    /// issued while the record is armed to, which this disarms.
+    /// any: its value and its `expires_at`. An execution's (limited to
+    /// repositories, its permissions `contents: read` alone) is revoked as
+    /// it is issued while the record is armed to, which this disarms.
     pub(super) fn issue(
         &self,
         installation: u64,
@@ -175,7 +180,8 @@ impl Tokens {
         let issued_at = Duration::from_secs(self.clock.now().as_secs());
         let expires_at = issued_at + lifetime;
         let mut record = self.record.lock().unwrap();
-        let revoked = scope.is_some() && std::mem::take(&mut record.revoke_next);
+        let revoked =
+            scope.as_ref().is_some_and(Scope::execution) && std::mem::take(&mut record.revoke_next);
         record.issued.push(Issued {
             token: token.clone(),
             installation,
@@ -220,20 +226,48 @@ impl Tokens {
         }
     }
 
-    /// The refusal of the request to `repo` by the scope of the token
-    /// `presented`, if it has one and the request is past it.
-    fn past_scope(&self, presented: &Presented, repo: &str, write: bool) -> Option<Response> {
+    /// Whether the token `presented` may do `method` on `path` (of `repo`):
+    /// its permissions cover it (an unrestricted token's are the
+    /// installation's), and the refusal of a request past its scope.
+    fn judge(
+        &self,
+        presented: &Presented,
+        repo: &str,
+        method: &Method,
+        path: &str,
+    ) -> (bool, Option<Response>) {
         let Presented::Valid(i) = *presented else {
-            return None;
+            return (true, None);
         };
+        let write = ![Method::GET, Method::HEAD].contains(method);
         let record = self.record.lock().unwrap();
-        record.issued[i].scope.as_ref()?.refusal(repo, write)
+        let scope = record.issued[i].scope.as_ref();
+        let permissions = scope.map_or_else(installation_permissions, |s| s.permissions.clone());
+        let covered = super::grants::covers(&permissions, method, path);
+        let refusal = scope.and_then(|s| s.refusal(repo, write, covered));
+        (covered, refusal)
+    }
+
+    /// The index of the installation token `token` among those issued
+    /// (`/_stand/tokens` numbers it one more), whether it lives or not.
+    pub(super) fn index_of(&self, token: &str) -> Option<usize> {
+        let record = self.record.lock().unwrap();
+        record.issued.iter().position(|t| t.token == token)
     }
 
     /// Records the request `line` (to `repo`) answered `status` where
-    /// `presented` puts it (a user token's are not recorded).
-    fn note(&self, presented: &Presented, write: bool, line: &str, repo: &str, status: u16) {
-        let entry = json!({"at": rfc3339(self.clock.now()), "request": line, "status": status});
+    /// `presented` puts it (a user token's are not recorded), and whether
+    /// the token's permissions cover it.
+    fn note(
+        &self,
+        presented: &Presented,
+        (write, covered): (bool, bool),
+        line: &str,
+        repo: &str,
+        status: u16,
+    ) {
+        let at = rfc3339(self.clock.now());
+        let entry = json!({"at": at, "request": line, "status": status, "covered": covered});
         let mut record = self.record.lock().unwrap();
         match *presented {
             Presented::User => {}
@@ -308,7 +342,7 @@ pub(super) async fn guard(
         .take(2)
         .collect::<Vec<_>>()
         .join("/");
-    let past_scope = tokens.past_scope(&presented, &repo, write);
+    let (covered, past_scope) = tokens.judge(&presented, &repo, request.method(), path);
     if let (Presented::Valid(i), Some(_)) = (&presented, &past_scope) {
         presented = Presented::Denied(*i);
     }
@@ -319,7 +353,7 @@ pub(super) async fn guard(
         _ => next.run(request).await,
     };
     let status = response.status().as_u16();
-    tokens.note(&presented, write, &line, &repo, status);
+    tokens.note(&presented, (write, covered), &line, &repo, status);
     response
 }
 
@@ -347,6 +381,7 @@ pub(super) async fn tokens_page(
                 "issued_at": rfc3339(t.minted),
                 "expires_at": rfc3339(t.expires),
                 "scope": t.scope.as_ref().map(Scope::json),
+                "permissions": t.scope.as_ref().map_or_else(installation_permissions, |s| s.permissions.clone()),
                 "repos_read": t.repos_read,
                 "reads": t.reads,
                 "writes": t.writes,

@@ -251,26 +251,34 @@
 //!   that the fake does not know → 401 `Bad credentials`, refused; a live
 //!   one, a demo account's or bot's token, or none → served (the
 //!   repositories are public, as GitHub's); but a restricted token's request
-//!   to a repository outside it → 404 `Not Found`, and its write → 403
-//!   `Resource not accessible by integration` (unless a permission is
-//!   `write`), both refused
+//!   to a repository outside it → 404 `Not Found`, and its write its
+//!   permissions do not cover → 403 `Resource not accessible by
+//!   integration`, both refused: each route's permission is the one
+//!   GitHub's documentation names (`grants`), `metadata: read` every
+//!   token's; a read they do not cover is served, as to anyone, and
+//!   recorded so. An unrestricted token has the installation's
+//!   permissions (`contents`, `issues` and `pull_requests` write)
 //! - `GET /_stand/tokens` → a page, or with `Accept: application/json`
-//!   `{tokens: [{id, issued_at, expires_at, scope, repos_read, reads,
-//!   writes, refused}], unknown, anonymous}`: each installation token issued
-//!   (its id a number from 1, never the token; `scope` `null`, or
-//!   `{repositories, permissions}` of a restricted one; `repos_read` the
-//!   distinct `owner/repo` it was served reads of), the `/repos/…` requests made
-//!   with it and those it was refused, the requests refused for a token the
-//!   fake does not know, and those that came with no token; each request
-//!   `{at, request, status}`
+//!   `{tokens: [{id, issued_at, expires_at, scope, permissions,
+//!   repos_read, reads, writes, refused}], unknown, anonymous}`: each
+//!   installation token issued (its id a number from 1, never the token;
+//!   `scope` `null`, or `{repositories, permissions}` of a restricted one;
+//!   `permissions` the map it was minted with, the installation's when
+//!   unrestricted; `repos_read` the distinct `owner/repo` it was served
+//!   reads of), the `/repos/…` requests made with it and those it was
+//!   refused, the requests refused for a token the fake does not know, and
+//!   those that came with no token; each request `{at, request, status,
+//!   covered}`, `covered` whether the token's permissions cover it
 //! - `POST /_stand/tokens/{id}/revoke` revokes the installation token of that
 //!   id (as `/_stand/tokens` numbers it) → `{id, revoked: true}`, 404 for no
 //!   such id; `POST /_stand/tokens/revoke-next` arms the revocation of the
-//!   next token minted with a scope (an execution's: the App's own tokens,
-//!   minted without one, neither take nor disarm it), revoked as it is
-//!   issued → `{revoke_next: true}`. A revoked token is refused 401 `Bad
-//!   credentials`, as an expired one; `/_stand/tokens` shows each token's
-//!   `installation` and `revoked`, and whether it is armed (`revoke_next`)
+//!   next execution's token (limited to repositories, its permissions
+//!   `contents: read` alone: any other token minted meanwhile neither takes
+//!   nor disarms it), revoked as it is issued → `{revoke_next: true}`. A
+//!   revoked token is refused 401 `Bad credentials`, as an expired one;
+//!   `/_stand/tokens` shows each token's `installation` and `revoked`, and
+//!   whether it is armed (`revoke_next`)
+//! - a PR's test merge and the Git database's commits: see `git`
 //!
 //! - with a [`Stand`] (the Google Cloud stand's mode, [`router_with_stand`]):
 //!   the demo accounts' and bots' tokens are the stand's in place of the
@@ -324,6 +332,8 @@ mod compare;
 mod contents;
 mod deliveries;
 mod documents;
+mod git;
+mod grants;
 mod hook_log;
 mod hooks;
 mod issue_page;

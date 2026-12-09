@@ -1,0 +1,154 @@
+//! A PR's test merge, its holds, the Git database's commits read and
+//! created, and a push of files to a branch.
+
+use serde_json::{Value, json};
+
+use super::scopes::{app_router, mint_on};
+use super::*;
+
+/// `method path` with `token` (none: anonymous) and `body`: status and JSON.
+async fn json_call(
+    router: &Router,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: &str,
+) -> (StatusCode, Value) {
+    let request = match token {
+        Some(token) => api(method, path, token),
+        None => axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json"),
+    };
+    let (status, _, answer) = call(router, request, body).await;
+    (status, serde_json::from_str(&answer).unwrap_or(Value::Null))
+}
+
+async fn read(router: &Router, path: &str) -> Value {
+    let (status, value) = json_call(router, "GET", path, None, "").await;
+    assert_eq!(status, StatusCode::OK, "{path}: {value}");
+    value
+}
+
+async fn hold(router: &Router, how: &str) -> StatusCode {
+    let path = "/_stand/repos/demo/hello/pulls/3/test-merge";
+    call(router, post(path), &format!("hold={how}")).await.0
+}
+
+async fn push_main(router: &Router, greeting: &str) -> String {
+    let body = json!({"files": {"greeting.txt": greeting}}).to_string();
+    let path = "/_stand/repos/demo/hello/branches/main/push";
+    let (status, pushed) = json_call(router, "POST", path, None, &body).await;
+    assert_eq!(status, StatusCode::OK, "{pushed}");
+    pushed["sha"].as_str().unwrap().to_owned()
+}
+
+/// An open PR's test merge has its base branch's commit and its head as
+/// parents, and the merge of both as its tree; a hold shows it pending, or
+/// frozen while the base moves on; a base changing what the head changed
+/// makes it unmergeable.
+#[tokio::test]
+async fn a_pulls_test_merge_follows_its_base_and_head_unless_held() {
+    let router = app_router();
+    let pull = read(&router, "/repos/demo/hello/pulls/3").await;
+    let (head, main) = (&pull["head"]["sha"], &pull["base"]["sha"]);
+    assert_eq!(
+        (&pull["mergeable"], &pull["mergeable_state"]),
+        (&json!(true), &json!("clean"))
+    );
+    let merge = pull["merge_commit_sha"].as_str().unwrap().to_owned();
+    let commit = read(&router, &format!("/repos/demo/hello/git/commits/{merge}")).await;
+    let parents: Vec<&Value> = (commit["parents"].as_array().unwrap().iter())
+        .map(|p| &p["sha"])
+        .collect();
+    assert_eq!(parents, [main, head]);
+    let tip = read(&router, &format!("/repos/demo/hello/git/commits/{}", head.as_str().unwrap())).await;
+    assert_eq!(commit["tree"]["sha"], tip["tree"]["sha"], "the head's tree");
+    let branch = read(&router, "/repos/demo/hello/branches/main").await;
+    assert_eq!(&branch["commit"]["sha"], main, "on no branch");
+
+    assert_eq!(hold(&router, "pending").await, StatusCode::OK);
+    let pull = read(&router, "/repos/demo/hello/pulls/3").await;
+    assert_eq!(
+        (&pull["mergeable"], &pull["merge_commit_sha"]),
+        (&Value::Null, &Value::Null)
+    );
+    assert_eq!(hold(&router, "frozen").await, StatusCode::OK);
+    let moved = push_main(&router, "hello from a moved main\n").await;
+    let pull = read(&router, "/repos/demo/hello/pulls/3").await;
+    assert_eq!(pull["base"]["sha"], moved);
+    assert_eq!(pull["merge_commit_sha"], merge.as_str(), "stale");
+    assert_eq!(hold(&router, "none").await, StatusCode::OK);
+    let pull = read(&router, "/repos/demo/hello/pulls/3").await;
+    assert_eq!(
+        (&pull["mergeable"], &pull["mergeable_state"]),
+        (&json!(false), &json!("dirty")),
+        "both changed greeting.txt"
+    );
+    assert_eq!(pull["merge_commit_sha"], Value::Null);
+    assert_eq!(
+        hold(&router, "later").await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}
+
+/// A commit is created only with a token whose permissions have `contents:
+/// write`, of a tree and parents the fake shows; it moves no branch, and
+/// the fake records the token that created it.
+#[tokio::test]
+async fn a_commit_is_created_with_contents_write_alone_and_moves_no_branch() {
+    let router = app_router();
+    let pull = read(&router, "/repos/demo/hello/pulls/3").await;
+    let merge = pull["merge_commit_sha"].as_str().unwrap();
+    let test = read(&router, &format!("/repos/demo/hello/git/commits/{merge}")).await;
+    let (head, main) = (&pull["head"]["sha"], &pull["base"]["sha"]);
+    let body = json!({"message": "m", "tree": test["tree"]["sha"], "parents": [main, head]});
+    let body = body.to_string();
+    let reply = mint_on(&router, 1, r#"{"permissions": {"issues": "write"}}"#).await;
+    let write = mint_on(&router, 1, r#"{"permissions": {"contents": "write"}}"#).await;
+    let token = |minted: &(StatusCode, Value)| minted.1["token"].as_str().unwrap().to_owned();
+    let path = "/repos/demo/hello/git/commits";
+    let (status, refused) = json_call(&router, "POST", path, Some(&token(&reply)), &body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["message"], "Resource not accessible by integration");
+    assert_eq!(
+        json_call(&router, "POST", path, None, &body).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let unknown = json!({"message": "m", "tree": "0".repeat(40), "parents": [main]});
+    let (status, _) = json_call(
+        &router,
+        "POST",
+        path,
+        Some(&token(&write)),
+        &unknown.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, made) = json_call(&router, "POST", path, Some(&token(&write)), &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let sha = made["sha"].as_str().unwrap();
+    assert_ne!(sha, merge);
+    let read_back = read(&router, &format!("/repos/demo/hello/git/commits/{sha}")).await;
+    assert_eq!(read_back, made);
+    let branch = read(&router, "/repos/demo/hello/branches/main").await;
+    assert_eq!(&branch["commit"]["sha"], main);
+    let created = read(&router, "/_stand/git-commits").await;
+    assert_eq!(
+        created["created"],
+        json!([{"repo": "demo/hello", "sha": sha, "tree": test["tree"]["sha"],
+                "parents": [main, head], "message": "m", "token": 2}])
+    );
+    let tokens =
+        axum::http::Request::get("/_stand/tokens").header(header::ACCEPT, "application/json");
+    let tokens: Value = serde_json::from_str(&call(&router, tokens, "").await.2).unwrap();
+    let first = &tokens["tokens"][0];
+    assert_eq!(first["permissions"], json!({"issues": "write"}));
+    assert_eq!(first["refused"][0]["covered"], false, "{tokens:#}");
+    assert_eq!(
+        tokens["tokens"][1]["writes"][0]["covered"], true,
+        "{tokens:#}"
+    );
+}

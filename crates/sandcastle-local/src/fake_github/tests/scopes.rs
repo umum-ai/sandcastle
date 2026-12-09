@@ -66,7 +66,7 @@ async fn a_mint_restricted_to_repositories_and_permissions_answers_its_scope() {
     for refused in [
         r#"{"repositories": ["nope"]}"#,
         r#"{"repositories": ["hello", "nope"]}"#,
-        r#"{"permissions": {"contents": "write"}}"#,
+        r#"{"permissions": {"contents": "admin"}}"#,
         r#"{"permissions": {"administration": "read"}}"#,
         r#"{"permissions": {"contents": "everything"}}"#,
     ] {

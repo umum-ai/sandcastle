@@ -14,6 +14,7 @@ use super::compare::compare;
 use super::contents::{blob, contents, tree, tree_root};
 use super::deliveries::delivery;
 use super::documents::client_document;
+use super::git::{create_commit, created, hold, push_files, read_commit};
 use super::issue_page::{issue_page, issue_post};
 use super::oauth::{Oauth, access_token, authorize_decision, authorize_page, demo_callback, user};
 use super::permissions::permission;
@@ -74,6 +75,7 @@ pub(super) fn all(
             "/app/installations/{id}/access_tokens",
             post(installation_token),
         )
+        .route("/repos/{owner}/{repo}/git/commits", post(create_commit))
         .route("/_stand/tokens", get(tokens_page))
         .route("/_stand/tokens/revoke-next", post(revoke::revoke_next))
         .route("/_stand/tokens/{id}/revoke", post(revoke::revoke))
@@ -131,6 +133,16 @@ fn repositories(repos: Arc<Repos>, comments: &Arc<Comments>) -> Router {
             post(reopen),
         )
         .route("/repos/{owner}/{repo}/tarball/{reference}", get(tarball))
+        .route("/repos/{owner}/{repo}/git/commits/{sha}", get(read_commit))
+        .route("/_stand/git-commits", get(created))
+        .route(
+            "/_stand/repos/{owner}/{repo}/pulls/{number}/test-merge",
+            post(hold),
+        )
+        .route(
+            "/_stand/repos/{owner}/{repo}/branches/{branch}/push",
+            post(push_files),
+        )
         .route("/repos/{owner}/{repo}/contents/{*path}", get(contents))
         .route("/{owner}/{repo}/blob/{reference}/{*path}", get(blob))
         .route("/{owner}/{repo}/compare/{*spec}", get(compare))
