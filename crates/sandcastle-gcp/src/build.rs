@@ -208,20 +208,38 @@ impl CloudBuild {
         Ok((status, answer.text().await?))
     }
 
-    /// Creates the build and polls it, every [`POLL`] on the clock, to its
-    /// end. `token` is the token secret's version holding its
-    /// `builder-access-token`, if it has one. An error leaves the build's
-    /// end unknown: a create whose answer was lost, a poll that failed.
-    async fn run(
+    /// Creates the build: its id, or `Ok(Err(_))` when Cloud Build refused
+    /// it with a client error, so no build exists. An error leaves it
+    /// unknown whether one exists: an answer lost, a server's error.
+    async fn create(
         &self,
         request: &BuildRequest,
         generation: u64,
         token: Option<&str>,
-    ) -> Result<Build> {
+    ) -> Result<Result<String>> {
         let body = self.create_body(request, generation, token);
-        let path = format!("{}/builds", self.parent);
-        let created: Operation = self.call(Method::POST, &path, Some(&body)).await?;
-        let path = format!("{path}/{}", created.metadata.build.id);
+        let url = format!(
+            "{}/v1/{}/builds",
+            self.base.trim_end_matches('/'),
+            self.parent
+        );
+        let (status, text) = self.send(Method::POST, &url, Some(&body)).await?;
+        let failed = || anyhow::anyhow!("POST {url}: {status}: {}", text.trim());
+        if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {
+            return Ok(Err(failed()));
+        }
+        if !status.is_success() {
+            return Err(failed());
+        }
+        let created: Operation =
+            serde_json::from_str(&text).with_context(|| format!("POST {url}: {text}"))?;
+        Ok(Ok(created.metadata.build.id))
+    }
+
+    /// Polls the build `id`, every [`POLL`] on the clock, to its end. An
+    /// error leaves its end unknown.
+    async fn poll(&self, id: &str) -> Result<Build> {
+        let path = format!("{}/builds/{id}", self.parent);
         loop {
             let build: Build = self.call(Method::GET, &path, None).await?;
             if !RUNNING.contains(&build.status.as_str()) {
@@ -280,6 +298,16 @@ impl CloudBuild {
     }
 }
 
+/// `e`, which leaves the end of the build of `attempt` unknown: the build
+/// may still be queued and need its context and token version, so its
+/// claim stays, and the `find` that sees it end removes them (the version
+/// else the next mint).
+fn unknown(attempt: &str, e: anyhow::Error) -> anyhow::Error {
+    e.context(Unread(format!(
+        "the end of the build of {attempt} is unknown"
+    )))
+}
+
 /// The digest of a successful build's one image.
 fn digest(build: &Build) -> Result<String> {
     let image = build.results.images.first();
@@ -299,22 +327,25 @@ impl Builder for CloudBuild {
         let key = context_key(&request.attempt);
         let generation = self.source.put(&key, &bytes, 0)?;
         let built = match self.mint(request).await {
-            Ok(token) => match self.run(request, generation, token.as_deref()).await {
-                Ok(build) => {
-                    if let Some(version) = token {
-                        // one left behind dies with the next mint ([`token`])
-                        let _ = self.destroy(&version).await;
-                    }
-                    self.ended(request, build).await
+            Ok(token) => {
+                let ended = match self.create(request, generation, token.as_deref()).await {
+                    Ok(Ok(id)) => match self.poll(&id).await {
+                        Ok(build) => Ok(build),
+                        Err(e) => return Err(unknown(&request.attempt, e)),
+                    },
+                    // refused: no build exists to need its inputs
+                    Ok(Err(refused)) => Err(refused),
+                    Err(e) => return Err(unknown(&request.attempt, e)),
+                };
+                if let Some(version) = token {
+                    // one left behind dies with the next mint ([`token`])
+                    let _ = self.destroy(&version).await;
                 }
-                // the build may still be queued and need its context and
-                // version: unknown, its claim stays, and the `find` that
-                // sees it end removes them (the version else the next mint)
-                Err(e) => {
-                    let at = format!("the end of the build of {}", request.attempt);
-                    return Err(e.context(Unread(format!("{at} is unknown"))));
+                match ended {
+                    Ok(build) => self.ended(request, build).await,
+                    Err(e) => Err(e),
                 }
-            },
+            }
             Err(e) => Err(e),
         };
         // a context left behind costs only storage: the build's end decides

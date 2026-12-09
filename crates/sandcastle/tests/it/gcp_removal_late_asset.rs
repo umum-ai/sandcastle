@@ -28,6 +28,13 @@ fn of_package(stand: &Stand) -> (Vec<String>, Vec<String>) {
     (versions.filter(ours).collect(), tags.filter(ours).collect())
 }
 
+/// The staged contexts and the token secret's enabled versions.
+fn kept(stand: &Stand) -> (usize, usize) {
+    let versions = stand.google.secrets.versions(PROJECT, TOKEN_SECRET);
+    let enabled = versions.iter().filter(|(s, _)| s == "ENABLED").count();
+    (stand.google.names(SOURCE).len(), enabled)
+}
+
 /// The approved create's asset build held on Cloud Build, its execution
 /// cancelled and the staging destroyed; a pass while the bundle is not
 /// published launches the remover, which keeps the claim; Cloud Build then
@@ -97,11 +104,6 @@ async fn gcp_removal_late_asset_whose_poll_failed_leaves_nothing() {
         .await
         .1;
     assert_eq!(failed.status, Status::Failed, "{failed:?}");
-    let enabled = |stand: &Stand| {
-        let versions = stand.google.secrets.versions(PROJECT, TOKEN_SECRET);
-        versions.iter().filter(|(s, _)| s == "ENABLED").count()
-    };
-    let kept = |stand: &Stand| (stand.google.names(SOURCE).len(), enabled(stand));
     assert_eq!(kept(&stand), (1, 1), "the queued build keeps its inputs");
     destroyed(&stand, &serve, NAME).await;
     let build = stand.google.build.builds()[0].clone();
@@ -125,4 +127,25 @@ async fn gcp_removal_late_asset_whose_poll_failed_leaves_nothing() {
     assert_eq!(of_package(&stand), (vec![], vec![]), "{said:#?}");
     assert_eq!(left(&stand), NONE, "{said:#?}");
     assert_eq!(kept(&stand), (0, 0), "{said:#?}");
+}
+
+/// The approved create's asset build, with `builder-access-token`, refused
+/// by Cloud Build (`403`): no build exists, so the execution fails `build`
+/// and removes at once the staged context and the version it minted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gcp_refused_build_keeps_no_context_or_token_version() {
+    let config = built_with(SITE, "site", "access", "access: builder-access-token");
+    let stand = Stand::new(&config).await;
+    stand.export_site();
+    let serve = stand.serve(Faults::default());
+    let waiting = create(&stand, &serve, NAME, json!({})).await;
+    stand.google.build.deny();
+    let failed = approve(&stand, &serve, &waiting.approval.unwrap().id)
+        .await
+        .1;
+    assert_eq!(failed.status, Status::Failed, "{failed:?}");
+    assert_eq!(stand.google.build.builds(), [] as [Value; 0]);
+    let versions = stand.google.secrets.versions(PROJECT, TOKEN_SECRET);
+    assert_eq!(versions.len(), 1, "one version was minted: {versions:?}");
+    assert_eq!(kept(&stand), (0, 0));
 }

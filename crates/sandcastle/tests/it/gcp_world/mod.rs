@@ -134,6 +134,25 @@ pub struct Serve {
     pub ops: Arc<Ops>,
     pub router: Router,
     pub process: Arc<Process>,
+    tasks: Arc<Mutex<BTreeMap<String, tokio::task::JoinHandle<()>>>>,
+}
+
+/// The test's end: every execution still running (a remover the last pass
+/// launched) is stopped while the doubles still answer. The runtime's end
+/// would otherwise wait forever for its Store call, blocking in place on a
+/// double that no longer runs.
+impl Drop for Serve {
+    fn drop(&mut self) {
+        let tasks = std::mem::take(&mut *self.tasks.lock().unwrap());
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                for task in tasks.into_values() {
+                    task.abort();
+                    let _ = task.await;
+                }
+            });
+        });
+    }
 }
 
 impl Stand {
@@ -272,6 +291,7 @@ impl Stand {
             ops,
             router,
             process,
+            tasks: self.tasks.clone(),
         }
     }
 

@@ -17,7 +17,10 @@
 //! else its last step), those before it `SUCCESS`, those after it none.
 //! A get answers `503 UNAVAILABLE` while the test makes the service so
 //! ([`Builds::unavailable`]), as Google answers any call it cannot serve
-//! for now; the build goes on meanwhile.
+//! for now; the build goes on meanwhile. A create answers
+//! `403 PERMISSION_DENIED` while the test denies it ([`Builds::deny`]), as
+//! Google answers a caller without `cloudbuild.builds.create`: no build is
+//! made.
 //!
 //! Not Google's documented behaviour but the test's: a build holding the
 //! asset publishing step (its `id` is `build::PUBLISH`, its last arg the
@@ -66,6 +69,8 @@ struct Inner {
     failing: BTreeSet<String>,
     /// How many gets from now on answer 503 ([`Builds::unavailable`]).
     unavailable: usize,
+    /// Whether creates answer 403 ([`Builds::deny`]).
+    denied: bool,
     /// What a stage exports, by its name: its files and its symbolic links
     /// (path, target).
     exports: BTreeMap<String, Export>,
@@ -232,6 +237,15 @@ impl Builds {
         self.state.lock().unwrap().unavailable = gets;
     }
 
+    /// Creates from now on answer `403 PERMISSION_DENIED`, making nothing.
+    ///
+    /// # Panics
+    ///
+    /// When the lock on the double's state is poisoned.
+    pub fn deny(&self) {
+        self.state.lock().unwrap().denied = true;
+    }
+
     /// Ends the build `id` with `status` (`SUCCESS`, `FAILURE`, …).
     ///
     /// # Panics
@@ -298,6 +312,9 @@ async fn create(
 ) -> Response {
     if !google.authorized(&headers) {
         return error(StatusCode::UNAUTHORIZED, "Invalid Credentials");
+    }
+    if google.build.state.lock().unwrap().denied {
+        return error(StatusCode::FORBIDDEN, "The caller does not have permission");
     }
     if build["serviceAccount"].is_string() && !logs_go_somewhere(&build) {
         return error(

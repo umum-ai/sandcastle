@@ -78,6 +78,8 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
         Runs::Die => stand.google.run.end(&ran.name, End::Failed),
         Runs::Converge if ran.args[0] == "remove" => {
             let (name, tasks) = (ran.name.clone(), stand.tasks.clone());
+            // held until the run is recorded: a cancel never misses it
+            let mut tasks = tasks.lock().unwrap();
             let task = tokio::spawn(async move {
                 let (settings, world) = (stand.execution_settings(), stand.execution_world());
                 let lines = sandcastle::gcp::remove(settings, &world, ran.name.clone());
@@ -88,10 +90,12 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
                     lines,
                 });
             });
-            tasks.lock().unwrap().insert(name, task);
+            tasks.insert(name, task);
         }
         Runs::Converge => {
             let (id, tasks) = (ran.name.clone(), stand.tasks.clone());
+            // held until the run is recorded: a cancel never misses it
+            let mut tasks = tasks.lock().unwrap();
             let task = tokio::spawn(async move {
                 let result = stand.container(&ran).await;
                 stand.google.run.end(&ran.name, ended(result.is_ok()));
@@ -100,7 +104,7 @@ pub fn execution(stand: &Weak<Stand>, ran: Ran) {
                     result,
                 });
             });
-            tasks.lock().unwrap().insert(id, task);
+            tasks.insert(id, task);
         }
     }
 }

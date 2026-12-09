@@ -84,7 +84,7 @@ the build.
   (`cloud.gcp.build_token_secret`, `secretVersionManager` on it alone) with
   `addVersion`, and the fetch step reads that version by its number, never
   `latest`. When the build ends (success or failure, as its poll reads it)
-  the execution destroys that version. An error that leaves the build's end
+  the execution destroys that version, and so when Cloud Build refuses the create with a client error (no build exists). An error that leaves the build's end
   unknown (a create whose answer was lost, a poll that failed) keeps it, as
   the build may still be queued and need it: the `find` that later sees the
   build ended (an execution that takes the claim over, or a pass) destroys

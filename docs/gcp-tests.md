@@ -24,7 +24,7 @@ token, its target, scope and lifetime; a token is `ya29.minted-<n>`); a
 build that ends sets each step's `status`, a failed one's failing step
 (the one the test fails by its `id`, else the last) `FAILURE`, and a
 build's get answers `503 UNAVAILABLE` as often as the test makes it
-(`Builds::unavailable`), the build going on meanwhile; scripted from the APIs' documentation, handing out
+(`Builds::unavailable`), the build going on meanwhile, and a create answers `403 PERMISSION_DENIED`, making nothing, while the test denies it (`Builds::deny`); scripted from the APIs' documentation, handing out
 nonsequential generations and lists in pages. `sandcastle`'s acceptance
 tests run `serve` and `converge` on them, with a double of `tofu` on the
 `gcs` backend whose native lock is the storage double's object. No test
