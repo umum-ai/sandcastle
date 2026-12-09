@@ -170,9 +170,12 @@ contents, with a token of its own: an installation token asking for
 config's roots) on the PR's own installation, so a config whose roots
 span installations still gets one for the PR's. Only `serve` and
 `sandcastle reconcile` mint it, in their pass, and never keep it apart
-from their own client's tokens; an execution never holds it: its token is
-a read-only one limited to the config's repositories, and its client
-cannot mint ([the App](app.md#the-apps-credentials)).
+from their own client's tokens; an execution never holds it. On the
+local adapter `converge` holds the App's key for its reads alone: no
+step of an execution mints the write token or creates a commit. On Google
+Cloud it holds no key, only a read-only token limited to the config's
+repositories, and its client refuses to mint or create a commit ([the
+App](app.md#the-apps-credentials)).
 
 ## The merge commit
 
@@ -202,12 +205,16 @@ branch's commit:
   branch stays where it was and the commit is on no branch.
 
 A push delivered while the merge commit is pending voids the id. Its
-reads of GitHub done, the pass reads the PR's record and the PR's head
-and base branch again just before it creates the commit, and makes
-nothing if either changed. A push landing between that read and the
-create still finds the pass's write of the record conditional on the
-generation it read, so a commit made meanwhile under the old id is never
-recorded; it stays on no branch, where it changes nothing.
+reads of GitHub done and the write token in hand (held, or minted then),
+the pass reads the PR's head and base branch again, then the PR's record,
+and makes nothing if either changed; nothing is awaited between that read
+of the record and the create, which is sent with that token alone. A
+token GitHub refuses is dropped and the create is not sent again: a later
+pass takes the approval up through the same reads. A push landing while
+the create is on its way still finds the pass's write of the record
+conditional on the generation it read, so a commit made meanwhile under
+the old id is never recorded; it stays on no branch, where it changes
+nothing.
 
 ## The reply on the PR
 

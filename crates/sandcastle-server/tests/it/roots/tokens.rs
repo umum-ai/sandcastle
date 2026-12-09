@@ -19,7 +19,7 @@ use std::sync::Mutex;
 const APPROVER: usize = 2;
 
 /// The fake's record of the tokens it minted (`/_stand/tokens`).
-async fn minted(w: &RootsWorld) -> Vec<Value> {
+pub(super) async fn minted(w: &RootsWorld) -> Vec<Value> {
     let request = Request::get("/_stand/tokens")
         .header("accept", "application/json")
         .body(Body::empty())

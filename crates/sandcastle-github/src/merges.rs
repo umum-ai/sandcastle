@@ -63,34 +63,54 @@ impl HttpGitHub {
         }))
     }
 
-    /// Creates `commit` in `repo` with the write token limited to those of
-    /// `writable` on `repo`'s installation: its SHA. The errors name the
-    /// URL and the status, never the token.
+    /// The write token for `repo`, limited to those of `writable` on
+    /// `repo`'s installation: held while it lives, else minted.
+    pub(crate) async fn mint_write(
+        &self,
+        repo: &str,
+        writable: &[String],
+    ) -> anyhow::Result<String> {
+        let Some(installations) = &self.installations else {
+            bail!("only a client acting as the GitHub App mints the write token");
+        };
+        let grant = Grant::Write(writable);
+        installations
+            .token(&self.client, &self.base, repo, grant)
+            .await
+    }
+
+    /// Creates `commit` in `repo` with `token` alone: its SHA. A token
+    /// GitHub refuses (401) is dropped, so the next pass mints anew; the
+    /// commit is not sent again here. The errors name the URL and the
+    /// status, never the token.
     pub(crate) async fn post_commit(
         &self,
         repo: &str,
         commit: &NewCommit<'_>,
-        writable: &[String],
+        token: &str,
     ) -> anyhow::Result<String> {
-        if self.installations.is_none() {
+        let Some(installations) = &self.installations else {
             bail!("only a client acting as the GitHub App creates a commit");
-        }
+        };
         let url = self.repo_url(repo, &["git", "commits"])?;
         let body =
             json!({"message": commit.message, "tree": commit.tree, "parents": commit.parents});
         let response = self
-            .send(repo, Grant::Write(writable), || {
-                self.client
-                    .post(url.clone())
-                    .header("accept", "application/vnd.github+json")
-                    .header("x-github-api-version", API_VERSION)
-                    .header("user-agent", "sandcastle")
-                    .header("content-type", "application/json")
-                    .body(body.to_string())
-            })
+            .client
+            .post(url.clone())
+            .header("accept", "application/vnd.github+json")
+            .header("x-github-api-version", API_VERSION)
+            .header("user-agent", "sandcastle")
+            .header("content-type", "application/json")
+            .bearer_auth(token)
+            .body(body.to_string())
+            .send()
             .await
             .with_context(|| format!("POST {url}"))?;
         let status = response.status();
+        if status == StatusCode::UNAUTHORIZED {
+            installations.forget(token);
+        }
         if status != StatusCode::CREATED {
             bail!("POST {url}: {status}");
         }

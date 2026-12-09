@@ -10,10 +10,10 @@
 //! computed yet, or a test merge whose parents are not the approved base
 //! commit and head (GitHub lags behind a move), is waited for: a later pass
 //! takes the PR up again, and the pass goes on meanwhile. An unmergeable PR
-//! is recorded so. Else, the PR's record and its live head and base read
-//! again unchanged after those reads, Sandcastle creates its own commit of the test
-//! merge's tree with those two parents and records its SHA: no branch
-//! moves.
+//! is recorded so. Else, the write token in hand and the PR's live head
+//! and base, then its record, read again unchanged after those reads,
+//! Sandcastle creates its own commit of the test merge's tree with those
+//! two parents and that token, and records its SHA: no branch moves.
 
 use crate::{
     basis::Basis,
@@ -124,14 +124,19 @@ impl Ops {
             // a test merge of an older base or head: GitHub lags behind
             return Ok(Done::Nothing);
         };
+        // the write token first: its mint takes time too
+        let what = format!("the write token of {shown}");
+        let token = self.bounded(&what, self.github.write_token(&basis.repo, writable));
+        let token = token.await.map_err(|e| unavailable(format!("{e:#}")))?;
         // the reads above took time: a push delivered or made meanwhile
-        // voids the id, so the record and the live PR are read again just
-        // before the create (what lands between the two, the conditional
-        // write below still keeps off the record)
-        let now = read(&*self.store, basis)?.map(|(g, _)| g);
+        // voids the id, so the live PR, then the record, are read again;
+        // nothing is awaited between the record's read and the create (what
+        // lands during the create, the conditional write below still keeps
+        // off the record)
         let snapshot = self.snapshot(basis).await?;
         let same = snapshot
             .is_some_and(|(r, sha)| r.head == pr.head && r.base == pr.base && sha == parents[0]);
+        let now = read(&*self.store, basis)?.map(|(g, _)| g);
         if now != Some(generation) || !same {
             return Ok(Done::Nothing);
         }
@@ -145,10 +150,7 @@ impl Ops {
             parents: &parents,
         };
         let what = format!("the merge commit of {shown}");
-        let made = self.bounded(
-            &what,
-            self.github.create_commit(&basis.repo, &new, writable),
-        );
+        let made = self.bounded(&what, self.github.create_commit(&basis.repo, &new, &token));
         let made = made.await.map_err(|e| unavailable(format!("{e:#}")))?;
         approved.merge = Some(made.clone());
         let line = format!("{shown}: made the merge commit {made} under approval {id}");

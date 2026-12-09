@@ -165,17 +165,22 @@ pub trait GitHub: Send + Sync {
     async fn git_commit(&self, _repo: &str, _sha: &str) -> Result<Option<GitCommit>> {
         anyhow::bail!("this GitHub reads no commit of the Git database")
     }
+    /// The write token for `repo`: an installation token of `repo`'s
+    /// installation with `contents: write` alone, limited to those of
+    /// `writable` (`owner/name`) on that installation, held while it lives.
+    /// Only a client acting as the App mints one: an execution's never does.
+    async fn write_token(&self, _repo: &str, _writable: &[String]) -> Result<String> {
+        anyhow::bail!("this GitHub mints no write token")
+    }
     /// Creates `commit` in `repo` (GitHub's `POST /repos/{repo}/git/commits`),
-    /// which moves no ref: its SHA. It is sent with the write token: an
-    /// installation token of `repo`'s installation with `contents: write`
-    /// alone, limited to those of `writable` (`owner/name`) on that
-    /// installation. Only a client acting as the App mints one: an
-    /// execution's never does.
+    /// which moves no ref: its SHA. It is sent with `token` (a
+    /// [`Self::write_token`]) and no other: a token GitHub refuses is
+    /// dropped and the call fails, never sent again with a new one.
     async fn create_commit(
         &self,
         _repo: &str,
         _commit: &NewCommit<'_>,
-        _writable: &[String],
+        _token: &str,
     ) -> Result<String> {
         anyhow::bail!("this GitHub creates no commit")
     }

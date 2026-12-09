@@ -293,13 +293,17 @@ impl GitHub for HttpGitHub {
         self.read_git_commit(repo, sha).await
     }
 
+    async fn write_token(&self, repo: &str, writable: &[String]) -> anyhow::Result<String> {
+        self.mint_write(repo, writable).await
+    }
+
     async fn create_commit(
         &self,
         repo: &str,
         commit: &NewCommit<'_>,
-        writable: &[String],
+        token: &str,
     ) -> anyhow::Result<String> {
-        self.post_commit(repo, commit, writable).await
+        self.post_commit(repo, commit, token).await
     }
 
     fn covers(&self, repos: &[String]) -> bool {
