@@ -111,6 +111,7 @@ fn stand_shared_state_local() {
 /// is left). Neither touches the owner's bucket, listed among the project's.
 #[test]
 fn stand_shared_state_gcp() {
+    foreign_bucket_refused();
     let shims = Shims::new("ya29.t");
     shims.answer("apis", &APIS.replace("storage.googleapis.com\n", ""));
     shims.answer("buckets", &format!("{OWNERS}\t\n"));
@@ -176,6 +177,41 @@ fn stand_shared_state_gcp() {
     assert!(gcloud.contains(&removed), "{gcloud}");
     let calls = gcloud.lines().filter(|l| l.contains("storage rm ")).count();
     assert_eq!(calls, 1, "{gcloud}");
+    untouched(&shims);
+}
+
+/// With Cloud Storage off at the first inventory, a bucket of the shared
+/// state's name labelled with another key, seen once the start enabled it:
+/// refused, nothing copied to it, its object as it was.
+fn foreign_bucket_refused() {
+    let shims = Shims::new("ya29.t");
+    shims.answer("apis", &APIS.replace("storage.googleapis.com\n", ""));
+    shims.answer("buckets", &format!("{OWNERS}\t\n{SHARED_BUCKET}\tother\n"));
+    let object = shims
+        .dir
+        .path()
+        .join("objects")
+        .join(SHARED_BUCKET)
+        .join("shared");
+    std::fs::create_dir_all(&object).unwrap();
+    let object = object.join("default.tfstate");
+    std::fs::write(&object, "theirs").unwrap();
+    let (code, _, err) = gcp_up(&shims, A);
+    assert_ne!(code, 0, "{err}");
+    assert!(
+        err.contains(&format!(
+            "the bucket {SHARED_BUCKET} of fixmate-r0 is not {A}'s"
+        )),
+        "{err}"
+    );
+    let gcloud = shims.log("gcloud");
+    assert!(
+        !gcloud
+            .lines()
+            .any(|l| l.starts_with("storage cp ") || l.starts_with("storage buckets create ")),
+        "{gcloud}"
+    );
+    assert_eq!(read(&object), "theirs");
     untouched(&shims);
 }
 

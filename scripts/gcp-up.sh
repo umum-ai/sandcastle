@@ -198,12 +198,18 @@ gcloud secrets versions add "$GCP_ENV_SECRET" "${P[@]}" --data-file="$S/demo-sec
 # The stand's shared state (gcp.sh: gcp_shared_source), which the
 # bootstrap grants serve and the deployer read on (read_state), so it
 # exists before it applies: a bucket of its own, labelled with the key from
-# its creation as the fake GitHub's state's is, and its object written anew.
+# its creation as the fake GitHub's state's is, and its object written anew,
+# only in a bucket of this key's (step 1 saw none of another while Cloud
+# Storage was off).
 shared_bucket="$(gcp_shared_bucket "$number")"
 shared="$(gcp_shared_source "$number")"
-gcloud storage buckets describe "gs://$shared_bucket" "${P[@]}" >/dev/null 2>&1 ||
+if ! owner="$(gcloud storage buckets describe "gs://$shared_bucket" "${P[@]}" --format="value(labels.$KEY)" 2>/dev/null)"; then
   gcloud storage buckets create "gs://$shared_bucket" "${P[@]}" --location="$GCP_REGION" --uniform-bucket-level-access \
     --public-access-prevention --soft-delete-duration=0 --labels="$KEY=$EPIC_ID" >&2 || die "could not create the bucket $shared_bucket"
+  owner="$EPIC_ID"
+fi
+[[ "$owner" == "$EPIC_ID" ]] ||
+  die "the bucket $shared_bucket of $GCP_PROJECT is not $EPIC_ID's (its $KEY label: ${owner:-none}); nothing written to it"
 shared_state_json >"$S/shared-state" && gcloud storage cp "$S/shared-state" "$shared/default.tfstate" "${P[@]}" >&2 ||
   die "could not write the shared state $shared"
 cat >"$GCP_DIR/stand.tfvars.json" <<JSON

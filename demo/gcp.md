@@ -118,7 +118,8 @@ which the builder reads; before the module's first step, writes the
 stand's shared state, the one the config's `read_state` lists, in a bucket
 of its own, `<prefix>-shared-state-<number>` (labelled
 `sandcastle-stand=<key>` from its creation, as the fake GitHub's state's
-bucket), as the `gcs` backend's object `shared/default.tfstate`: a state
+bucket; an existing bucket of that name labelled otherwise stops the start,
+nothing written to it), as the `gcs` backend's object `shared/default.tfstate`: a state
 of format version 4 whose one output, `greeting`, is `hello from the
 shared state of <key>`; the source `gs://<prefix>-shared-state-<number>/shared`
 is the module's variable `read_state` (`cloud.gcp.read_state` of the
