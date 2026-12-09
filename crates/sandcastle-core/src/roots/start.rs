@@ -1,0 +1,254 @@
+//! The runs of approved PRs' roots, claimed and started by a pass of
+//! `serve` or `sandcastle reconcile`.
+//!
+//! Once a PR's current approval has its merge commit, a pass claims the
+//! root run of its first plan set (every selected root with no selected
+//! upstream root); once a selected root's upstream roots are all applied,
+//! the root run of a set of its own; and the apply run of each set an
+//! approver applied. Each claim is a write of the run's record conditional
+//! on the generation read, so a second pass, concurrent or later, claims
+//! none and starts none. Before it claims an apply run or the plan of a
+//! dependent root, and on each pass while the PR's sets wait for their
+//! apply, the pass reads the PR's live head, base branch and base commit:
+//! a head other than the recorded one starts nothing (its delivery voids
+//! the id); a moved base takes the selection again on the new base, the old
+//! id and its sets void. Each run gets the token of a root run: it reads
+//! the contents of the PR's repository alone. A run that dies is never
+//! started again.
+
+use crate::{
+    basis::Basis,
+    config::Root,
+    ops::{OpError, Ops},
+};
+
+use super::{
+    ApplyState, ROOT_PRS, RootPr,
+    apply::{ApplyRecord, apply_put, apply_read},
+    event::unavailable,
+    read,
+    run::{RunRecord, run_put, run_read, set_id, upstream_applied},
+};
+
+/// The plan sets of `pr`'s approval on `merge`, each with its roots: the
+/// first, of every selected root with no selected upstream root, then one
+/// for each other selected root, and whether its upstream roots are all
+/// applied.
+pub(super) fn sets_of(pr: &RootPr, approval: &str, merge: &str) -> Vec<(String, Vec<Root>, bool)> {
+    let followed = |root: &Root| root.depends_on.iter().any(|u| pr.roots.contains(u));
+    let first: Vec<Root> = pr
+        .defined
+        .iter()
+        .filter(|r| !followed(r))
+        .cloned()
+        .collect();
+    let names: Vec<String> = first.iter().map(|r| r.name.clone()).collect();
+    let mut sets = vec![(set_id(approval, merge, &names), first, true)];
+    for root in pr.defined.iter().filter(|r| followed(r)) {
+        let id = set_id(approval, merge, std::slice::from_ref(&root.name));
+        sets.push((id, vec![root.clone()], upstream_applied(pr, root)));
+    }
+    sets
+}
+
+/// Whether every selected root of `pr` is applied.
+fn all_applied(pr: &RootPr) -> bool {
+    let sets = pr.approved.iter().flat_map(|a| &a.sets);
+    let applied: Vec<&str> = (sets.filter_map(|s| s.apply.as_ref()))
+        .flat_map(|v| &v.roots)
+        .filter(|r| r.state == ApplyState::Applied)
+        .map(|r| r.root.as_str())
+        .collect();
+    pr.roots.iter().all(|r| applied.contains(&r.as_str()))
+}
+
+impl Ops {
+    /// Publishes what each PR's runs saved and recorded
+    /// ([`super::publish`]), then claims and starts the runs due: one line
+    /// per thing done. A PR that fails is told on stderr and left to a
+    /// later pass.
+    ///
+    /// # Errors
+    ///
+    /// When the Store fails to list the PRs' records.
+    pub(crate) async fn root_runs(&self, done: &mut Vec<String>) -> Result<(), OpError> {
+        for key in self.store.list(ROOT_PRS)? {
+            let basis = (self.store.get(&key).ok().flatten())
+                .and_then(|r| serde_json::from_slice::<RootPr>(&r.value).ok())
+                .and_then(|pr| Basis::parse(&pr.basis).ok());
+            let Some(basis) = basis else { continue };
+            let steps = [
+                self.publish_plans(&basis).await,
+                self.publish_applies(&basis).await,
+                self.start_runs(&basis).await,
+            ];
+            for step in steps {
+                match step {
+                    Ok(lines) => done.extend(lines),
+                    Err(e) => eprintln!("the roots of {}#{}: {e}", basis.repo, basis.number),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Claims and starts the runs of `basis`'s current approval that are
+    /// due ([`super::start`]).
+    async fn start_runs(&self, basis: &Basis) -> Result<Vec<String>, OpError> {
+        let Some((generation, pr)) = read(&*self.store, basis)? else {
+            return Ok(Vec::new());
+        };
+        let approved = pr.approved.as_ref();
+        let current = approved.filter(|a| pr.approval.as_deref() == Some(a.id.as_str()));
+        let Some((approval, merge)) = current.and_then(|a| Some((a.id.clone(), a.merge.clone()?)))
+        else {
+            return Ok(Vec::new());
+        };
+        let mut plans = Vec::new();
+        let mut live = false;
+        for (i, (id, roots, ready)) in sets_of(&pr, &approval, &merge).into_iter().enumerate() {
+            if ready && run_read(&*self.store, &id)?.is_none() {
+                live |= i > 0;
+                plans.push((id, roots));
+            }
+        }
+        let mut applies = Vec::new();
+        for set in approved.iter().flat_map(|a| &a.sets) {
+            if let Some((g, apply)) = apply_read(&*self.store, &set.id)?
+                && apply.launcher.is_none()
+                && apply.approval == approval
+            {
+                applies.push((g, apply));
+            }
+        }
+        // while its sets wait for their apply, a moved base is found
+        let watch = approved.is_some_and(|a| !a.sets.is_empty()) && !all_applied(&pr);
+        live |= watch || !applies.is_empty();
+        if plans.is_empty() && applies.is_empty() && !watch {
+            return Ok(Vec::new());
+        }
+        if live && let Some(lines) = self.moved(basis, &pr, generation).await? {
+            return Ok(lines);
+        }
+        if plans.is_empty() && applies.is_empty() {
+            return Ok(Vec::new());
+        }
+        // the token first, so that a claim always has one to give
+        let what = format!("the read token of the root runs of {}", pr.basis);
+        let token = self.bounded(&what, self.github.run_token(&basis.repo));
+        let token = token.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        let mut done = Vec::new();
+        for (id, roots) in plans {
+            done.extend(
+                self.start_plan(&pr, &approval, &merge, id, roots, &token)
+                    .await?,
+            );
+        }
+        for (g, apply) in applies {
+            done.extend(self.start_apply(apply, g, &token).await?);
+        }
+        Ok(done)
+    }
+
+    /// The PR's live revision against its record at `generation`: `None`
+    /// when it is the recorded one and the record was not written since;
+    /// else what was done (nothing: a head pushed, the record written; a
+    /// moved base's selection taken again).
+    async fn moved(
+        &self,
+        basis: &Basis,
+        pr: &RootPr,
+        generation: u64,
+    ) -> Result<Option<Vec<String>>, OpError> {
+        let Some((revision, base_sha)) = self.snapshot(basis).await? else {
+            return Ok(Some(Vec::new()));
+        };
+        if revision.head != pr.head {
+            // a push whose delivery has not come: it voids the id
+            return Ok(Some(Vec::new()));
+        }
+        if revision.base != pr.base || base_sha != pr.base_sha {
+            let Some(config) = self.current()? else {
+                return Ok(Some(Vec::new()));
+            };
+            self.select(&config, basis, &pr.head, true).await?;
+            let id = pr.approval.as_deref().unwrap_or_default();
+            return Ok(Some(vec![format!(
+                "{}: its base {} moved to {base_sha}: approval {id} and its plan sets are void, its roots \
+                 are selected again",
+                pr.basis, revision.base
+            )]));
+        }
+        let now = read(&*self.store, basis)?.map(|(g, _)| g);
+        Ok((now != Some(generation)).then(Vec::new))
+    }
+
+    /// Claims the root run of the plan set `id` of `roots` and starts it.
+    async fn start_plan(
+        &self,
+        pr: &RootPr,
+        approval: &str,
+        merge: &str,
+        id: String,
+        roots: Vec<Root>,
+        token: &str,
+    ) -> Result<Option<String>, OpError> {
+        let run = RunRecord {
+            id,
+            basis: pr.basis.clone(),
+            approval: approval.into(),
+            head: pr.head.clone(),
+            base: pr.base.clone(),
+            base_sha: pr.base_sha.clone(),
+            merge: merge.into(),
+            plan: roots,
+            launcher: self.me.clone(),
+            key: crate::receipts::new_request_id()?,
+            execution: None,
+            set: None,
+        };
+        if !run_put(&*self.store, &run, 0)? {
+            return Ok(None);
+        }
+        let start = self.executor.start_root(&run.id, &run.key, token);
+        let started = start.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        let names: Vec<&str> = run.plan.iter().map(|r| r.name.as_str()).collect();
+        Ok(Some(format!(
+            "{}: started the root run {started} of the plan set {} ({}) on the merge commit {merge}",
+            run.basis,
+            run.id,
+            names.join(", ")
+        )))
+    }
+
+    /// Claims the apply run of the admitted `apply`, read at `generation`,
+    /// starts it and records the execution started.
+    async fn start_apply(
+        &self,
+        mut apply: ApplyRecord,
+        generation: u64,
+        token: &str,
+    ) -> Result<Option<String>, OpError> {
+        let key = crate::receipts::new_request_id()?;
+        (apply.launcher, apply.key) = (Some(self.me.clone()), Some(key.clone()));
+        if !apply_put(&*self.store, &apply, generation)? {
+            return Ok(None);
+        }
+        let start = self.executor.start_apply(&apply.set, &key, token);
+        let started = start.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        // the run may write its lease meanwhile: read again
+        for _ in 0..3 {
+            let Some((g, mut now)) = apply_read(&*self.store, &apply.set)? else {
+                break;
+            };
+            now.started = Some(started.clone());
+            if apply_put(&*self.store, &now, g)? {
+                break;
+            }
+        }
+        Ok(Some(format!(
+            "{}: started the apply run {started} of the plan set {}",
+            apply.basis, apply.set
+        )))
+    }
+}

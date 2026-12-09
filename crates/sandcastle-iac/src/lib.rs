@@ -276,6 +276,10 @@ impl IacRunner for Tofu {
         self.plan_root(request).await
     }
 
+    async fn apply_plan(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
+        self.apply_root(request).await
+    }
+
     async fn destroy(&self, request: &ApplyRequest) -> anyhow::Result<String> {
         self.run(request, &["destroy", "-auto-approve"], &[])
             .await

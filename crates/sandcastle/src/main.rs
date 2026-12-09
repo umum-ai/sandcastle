@@ -121,13 +121,26 @@ enum Command {
         #[arg(long)]
         launch: String,
     },
-    /// Run the root run of a PR's approval (started by a pass): plan its
-    /// roots on its merge commit with the token of `SANDCASTLE_GITHUB_TOKEN`
+    /// Run the root run of a plan set (started by a pass): plan its roots
+    /// on its merge commit with the token of `SANDCASTLE_GITHUB_TOKEN`
     /// alone, save the plan set, and exit.
     RootRun {
         #[arg(long)]
         settings: PathBuf,
-        /// The approval id.
+        /// The plan set's id.
+        #[arg(long)]
+        run: String,
+        /// The key it was launched with, as `converge`'s.
+        #[arg(long)]
+        launch: String,
+    },
+    /// Run the apply run of a plan set an approver applied (started by a
+    /// pass): apply its saved plans on its merge commit with the token of
+    /// `SANDCASTLE_GITHUB_TOKEN` alone, and exit.
+    RootApply {
+        #[arg(long)]
+        settings: PathBuf,
+        /// The plan set's id.
         #[arg(long)]
         run: String,
         /// The key it was launched with, as `converge`'s.
@@ -195,6 +208,11 @@ async fn main() -> anyhow::Result<()> {
             run,
             launch,
         } => return sandcastle::local::root_run::run(&settings, &run, launch).await,
+        Command::RootApply {
+            settings,
+            run,
+            launch,
+        } => return sandcastle::local::root_run::apply(&settings, &run, launch).await,
         Command::FakeGithub(args) => {
             let listen = args.listen;
             (fake_github(*args)?, listen)

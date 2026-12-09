@@ -1,5 +1,5 @@
-//! A root run: the execution that plans an approval's roots on its merge
-//! commit (PRD §14).
+//! A root run: the execution that plans the roots of one plan set of an
+//! approval on its merge commit (PRD §14).
 //!
 //! It takes its lease in its record ([`super::run`]) only when the record
 //! names its launch key and no execution holds it yet. It reads GitHub with
@@ -8,7 +8,9 @@
 //! its record in that root's directory with the config's binary and the
 //! backend the root's code declares ([`crate::providers::IacRunner::plan`]).
 //! Each plan's output is kept behind a link to full output, its plan file
-//! in the Store; the set is saved under its id (`plan-sets/<id>`) and named
+//! and the dependency lock file `init` wrote in the Store; the set is saved
+//! under its id (`plan-sets/<id>`), with the exact identity of the binary
+//! that made it, and named
 //! on the run's record. A pass, which reads the PR's live head, publishes
 //! it ([`super::publish`]): the run itself writes nothing of the PR.
 
@@ -17,16 +19,19 @@ use std::{path::PathBuf, sync::Arc};
 use crate::{
     basis::Basis,
     binaries::Binaries,
+    bundles::IacBinary,
     closure::{Checkout, Fetch},
     config::{Config, Settings},
-    control, logs,
+    control,
+    faults::Faults,
+    logs,
     process::ToolFailed,
     providers::{GitHub, IacRunner, PlanRequest},
     store::{Store, StoreError},
 };
 
 use super::{
-    PLAN_SETS, PLANS, PlanSet, RootPlan, RunRecord,
+    LOCKS, PLAN_SETS, PLANS, PlanSet, RootPlan, RunRecord,
     run::{run_put, run_read},
 };
 
@@ -40,28 +45,29 @@ pub struct RootRun {
     pub iac: Arc<dyn IacRunner>,
     /// The `IaC` binaries: shipped, kept and downloaded.
     pub binaries: Arc<Binaries>,
-    /// The run's own scratch space: the checkout, the plans and the tool's
-    /// data, `<work>/roots-<approval>/`.
+    /// The runs' scratch space: each run's checkout, plans and tool's data
+    /// under a directory of its own, `<work>/roots-<set>/` for a plan,
+    /// `<work>/roots-apply-<set>/` for an apply.
     pub work: PathBuf,
     /// This execution's id, as the Executor that launched it returned it.
     pub execution: String,
     /// The key it was launched with: it takes the lease only while the
     /// record names that key.
     pub launch: String,
+    /// The fault-injection points a test arms.
+    pub faults: Faults,
 }
 
 impl RootRun {
-    /// Runs the root run of the approval `approval`: the id of the plan set
-    /// it saved; `None` when the lease is not this start's.
+    /// Runs the root run of the plan set `id`: the id of the plan set it
+    /// saved; `None` when the lease is not this start's.
     ///
     /// # Errors
     ///
     /// When the Store fails.
-    pub async fn run(&self, approval: &str) -> Result<Option<String>, StoreError> {
-        let Some((generation, mut run)) = run_read(&*self.store, approval)? else {
-            return Err(StoreError::Io(format!(
-                "no root run of approval {approval}"
-            )));
+    pub async fn run(&self, id: &str) -> Result<Option<String>, StoreError> {
+        let Some((generation, mut run)) = run_read(&*self.store, id)? else {
+            return Err(StoreError::Io(format!("no root run of the plan set {id}")));
         };
         if run.key != self.launch || run.execution.is_some() {
             return Ok(None);
@@ -80,7 +86,7 @@ impl RootRun {
         // the lease released: the run ended with its set, which a pass
         // publishes ([`super::publish`])
         run.set = Some(set.id.clone());
-        if let Some((generation, _)) = run_read(&*self.store, approval)? {
+        if let Some((generation, _)) = run_read(&*self.store, id)? {
             run_put(&*self.store, &run, generation)?;
         }
         Ok(Some(set.id))
@@ -89,7 +95,7 @@ impl RootRun {
     /// Plans each root of `run` on its merge commit: the plan set. A
     /// checkout or a binary that fails fails every root with that error.
     async fn plans(&self, run: &RunRecord) -> Result<PlanSet, StoreError> {
-        let id = set_id(&run.approval, &run.merge);
+        let id = run.id.clone();
         let ready = self.ready(run).await;
         let mut roots = Vec::new();
         for (i, root) in run.plan.iter().enumerate() {
@@ -97,17 +103,18 @@ impl RootRun {
                 Ok((checkout, binary, iac)) => {
                     let request = PlanRequest {
                         binary: binary.clone(),
-                        iac: iac.clone(),
+                        iac: iac.binary.clone(),
                         tree: checkout.clone(),
                         dir: checkout.join(&root.path),
                         out: self.dir(run).join("plans").join(&root.name),
+                        lock: self.dir(run).join("locks").join(&root.name),
                         work: self.dir(run).join("roots").join(&root.name),
                     };
                     self.plan(&id, &root.name, &request).await?
                 }
                 Err(e) => (false, e.clone()),
             };
-            let name = format!("roots-{}", run.approval);
+            let name = format!("roots-{id}");
             let mut link = logs::keep(&*self.store, &name, i as u64 + 1, &output)?;
             logs::under(&self.settings.public_url, &mut link);
             roots.push(RootPlan {
@@ -123,7 +130,8 @@ impl RootRun {
             approval: run.approval.clone(),
             merge: run.merge.clone(),
             roots,
-            waiting: run.waiting.clone(),
+            binary: ready.ok().map(|(_, _, iac)| iac),
+            apply: None,
         })
     }
 
@@ -140,10 +148,10 @@ impl RootRun {
                     .map_err(|e| format!("reading the plan file of {root}: {e}"));
                 match file {
                     Ok(bytes) => {
-                        let key = format!("{PLANS}{set}/{root}");
-                        match self.store.put(&key, &bytes, 0) {
-                            Ok(_) | Err(StoreError::Conflict(_)) => {}
-                            Err(e) => return Err(e),
+                        keep(&*self.store, &format!("{PLANS}{set}/{root}"), &bytes)?;
+                        // `init` writes none when the root needs no provider
+                        if let Ok(lock) = std::fs::read(&request.lock) {
+                            keep(&*self.store, &format!("{LOCKS}{set}/{root}"), &lock)?;
                         }
                         Ok((true, logged.output))
                     }
@@ -159,8 +167,8 @@ impl RootRun {
     }
 
     /// The checkout of the merge commit and the config's binary (its path
-    /// and which it is), or why there is none.
-    async fn ready(&self, run: &RunRecord) -> Result<(PathBuf, String, String), String> {
+    /// and exactly which it is), or why there is none.
+    async fn ready(&self, run: &RunRecord) -> Result<(PathBuf, String, IacBinary), String> {
         let config = control::current(&*self.store)
             .map_err(|e| format!("reading the config in effect: {e}"))?
             .ok_or("no config is in effect")?;
@@ -178,18 +186,19 @@ impl RootRun {
         let checkout = checkout
             .ok_or_else(|| format!("the merge commit {} is no commit of {repo}", run.merge))?;
         let binary = resolved.path.display().to_string();
-        Ok((checkout, binary, resolved.iac.binary))
+        Ok((checkout, binary, resolved.iac))
     }
 
     fn dir(&self, run: &RunRecord) -> PathBuf {
-        self.work.join(format!("roots-{}", run.approval))
+        self.work.join(format!("roots-{}", run.id))
     }
 }
 
-/// The id of the plan set of `approval` on `merge`: the first 16 hex of
-/// SHA-256 over the two.
-#[must_use]
-pub fn set_id(approval: &str, merge: &str) -> String {
-    let text = format!("plan-set\n{approval}\n{merge}\n");
-    super::hex16(&text)
+/// Writes `bytes` under `key` only when absent: a run of the same set
+/// writes the same.
+pub(super) fn keep(store: &dyn Store, key: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    match store.put(key, bytes, 0) {
+        Ok(_) | Err(StoreError::Conflict(_)) => Ok(()),
+        Err(e) => Err(e),
+    }
 }

@@ -6,7 +6,9 @@ use std::fmt::Write as _;
 
 use crate::{ops::OpError, providers::PULL_FILES_LIMIT, replies::yaml};
 
-use super::{PlanSet, RootPr};
+use super::RootPr;
+
+mod sets;
 
 /// The reply's body for the PR's record: the roots in `depends_on` order
 /// waiting for approval under the id, the void ids; a fork's refusal; or,
@@ -17,11 +19,7 @@ use super::{PlanSet, RootPr};
 #[must_use]
 pub fn body(pr: &RootPr, repo: &str) -> String {
     let full = render(pr, repo, usize::MAX);
-    let plans = pr
-        .approved
-        .as_ref()
-        .and_then(|a| a.plan.as_ref())
-        .map_or(0, |set| set.roots.len());
+    let plans = sets::excerpts(pr);
     if full.len() <= COMMENT_LIMIT || plans == 0 {
         return full;
     }
@@ -81,6 +79,18 @@ fn render(pr: &RootPr, repo: &str, cap: usize) -> String {
             void.join(", ")
         );
     }
+    if !pr.void_sets.is_empty() {
+        let void: Vec<String> = pr
+            .void_sets
+            .iter()
+            .map(|id| format!("~~`{id}`~~"))
+            .collect();
+        let _ = writeln!(
+            text,
+            "\nVoid plan sets, made so by a push or a moved base: {}.",
+            void.join(", ")
+        );
+    }
     text
 }
 
@@ -115,90 +125,30 @@ fn approval_text(text: &mut String, pr: &RootPr, cap: usize) {
                      {base}; the base branch is not moved.",
                     a.by, pr.head
                 );
-                match &a.plan {
-                    None => writeln!(
+                if a.sets.is_empty() {
+                    writeln!(
                         text,
                         "\nThe roots wait for their plan: a root run plans them on the merge commit."
-                    ),
-                    Some(set) => {
-                        plan_text(text, set, cap);
-                        Ok(())
-                    }
+                    )
+                } else {
+                    sets::text(text, pr, a, cap);
+                    Ok(())
                 }
             }
         },
     };
 }
 
-/// The plan set: each root planned, its status, the end of its output
-/// (at most `cap` bytes of it) and the link to the whole; each root waiting
-/// for the apply of its upstream roots; and whether the set has anything to
-/// apply.
-fn plan_text(text: &mut String, set: &PlanSet, cap: usize) {
-    let _ = writeln!(
-        text,
-        "\nPlan set `{}` on the merge commit `{}`:\n",
-        set.id, set.merge
-    );
-    for root in &set.roots {
-        let status = if root.ok {
-            "planned"
-        } else {
-            "**plan failed**"
-        };
-        // a paragraph, then a fenced block at the top level: in a list item
-        // an unindented line of the excerpt would end the item and leave the
-        // fence open over the next roots
-        let excerpt = shorten(&root.excerpt, cap);
-        let fence = fence(&excerpt);
-        let _ = writeln!(
-            text,
-            "`{}` (`{}`): {status}; [full output]({})\n\n{fence}text\n{}\n{fence}\n",
-            root.root,
-            root.path,
-            root.link,
-            excerpt.trim_end_matches('\n')
-        );
-    }
-    for waiting in &set.waiting {
-        let upstream: Vec<String> = waiting.upstream.iter().map(|u| format!("`{u}`")).collect();
-        let _ = writeln!(
-            text,
-            "`{}`: waits for the apply of {}; it is planned once they are applied.\n",
-            waiting.root,
-            upstream.join(", ")
-        );
-    }
-    let failed: Vec<String> = (set.roots.iter())
-        .filter(|r| !r.ok)
-        .map(|r| format!("`{}`", r.root))
-        .collect();
-    let _ = if failed.is_empty() {
-        writeln!(
-            text,
-            "\nThe plans are saved under the plan set `{}`.",
-            set.id
-        )
-    } else {
-        writeln!(
-            text,
-            "\nNothing to apply: the plan of {} failed, so the plan set `{}` applies nothing.",
-            failed.join(", "),
-            set.id
-        )
-    };
-}
-
 /// A fence of backticks longer than any run of them in `text`, so that no
 /// line of it closes the block (the fenced code blocks of the Markdown spec).
-fn fence(text: &str) -> String {
+pub(super) fn fence(text: &str) -> String {
     let longest = (text.split(|c| c != '`')).map(str::len).max().unwrap_or(0);
     "`".repeat(longest.max(2) + 1)
 }
 
 /// The last `cap` bytes of `excerpt` (at a character's boundary), marked
 /// when cut.
-fn shorten(excerpt: &str, cap: usize) -> String {
+pub(super) fn shorten(excerpt: &str, cap: usize) -> String {
     const CUT: &str = "[…]\n";
     if excerpt.len() <= cap {
         return excerpt.to_owned();
@@ -211,7 +161,7 @@ fn shorten(excerpt: &str, cap: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::roots::{RootApproval, RootPlan};
+    use crate::roots::{PlanSet, RootApproval, RootPlan};
 
     fn plan(root: &str, excerpt: &str) -> RootPlan {
         RootPlan {
@@ -256,7 +206,8 @@ mod tests {
                     "```\nnot a fence's end ````\n``` \nPlan: 2 to add.\n",
                 ),
             ],
-            waiting: Vec::new(),
+            binary: None,
+            apply: None,
         };
         let pr = RootPr {
             basis: "o/r#1".into(),
@@ -277,8 +228,9 @@ mod tests {
                 at: String::new(),
                 merge: Some("m".into()),
                 unmergeable: false,
-                plan: Some(set.clone()),
+                sets: vec![set.clone()],
             }),
+            void_sets: Vec::new(),
         };
         let body = body(&pr, "o/r");
         let (outside, inside) = blocks(&body);

@@ -21,6 +21,7 @@ fn root(data: &Path) -> PlanRequest {
         binary: "/opt/tofu-a".into(),
         iac: "tofu".into(),
         out: data.join("run/plan.out"),
+        lock: data.join("run/plan.lock"),
         work: data.join("run/work"),
         tree,
         dir,
@@ -166,4 +167,83 @@ async fn a_failing_root_plan_carries_both_outputs() {
             .output
             .contains("Error: container exited immediately")
     );
+}
+
+#[tokio::test]
+async fn root_apply_applies_the_saved_plan_with_its_lock_file() {
+    let data = tempfile::tempdir().unwrap();
+    let request = root(data.path());
+    let launcher = Arc::new(Watched {
+        inner: Recorder::default(),
+        tree: request.tree.clone(),
+        seen: Mutex::default(),
+    });
+    let tofu = Tofu {
+        launcher: launcher.clone(),
+        ..tofu(Arc::default(), data.path())
+    };
+    // the plan keeps the lock file its init wrote beside the plan
+    tofu.plan(&request).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&request.lock).unwrap(),
+        "# the providers' locks\n"
+    );
+    // its apply, in a fresh copy: the saved lock file in place, as it is
+    std::fs::write(&request.lock, "# the plan's providers\n").unwrap();
+    std::fs::write(&request.out, "the saved plan").unwrap();
+    let checked_out = files(&request.tree);
+    launcher.inner.0.lock().unwrap().clear();
+    let logged = tofu.apply_plan(&request).await.unwrap();
+    assert_eq!(logged.output, "tofu init ran\ntofu apply ran\n");
+    let copy = request.work.join("tree/roots/a");
+    let chdir = format!("-chdir={}", copy.display());
+    let cmds = launcher.inner.0.lock().unwrap().clone();
+    let args: Vec<_> = cmds.iter().map(|c| c.args.clone()).collect();
+    assert_eq!(
+        args,
+        [
+            vec![
+                chdir.clone(),
+                "init".into(),
+                "-input=false".into(),
+                "-no-color".into(),
+                "-lockfile=readonly".into()
+            ],
+            vec![
+                chdir,
+                "apply".into(),
+                "-input=false".into(),
+                "-no-color".into(),
+                request.out.display().to_string()
+            ],
+        ]
+    );
+    for arg in args.iter().flatten() {
+        for banned in [
+            "-backend-config",
+            "-state=",
+            "-lock=false",
+            "force-unlock",
+            "-out=",
+            "-auto-approve",
+        ] {
+            assert!(!arg.contains(banned), "{arg}");
+        }
+    }
+    assert!(!args.iter().any(|a| a[1] == "plan"), "{args:?}");
+    for cmd in &cmds {
+        assert!(!cmd.env.keys().any(|k| k.starts_with("TF_VAR_")));
+    }
+    assert_eq!(
+        std::fs::read_to_string(copy.join(".terraform.lock.hcl")).unwrap(),
+        "# the plan's providers\n"
+    );
+    // no override file next to the root's code, and the checkout untouched
+    let mut copied: Vec<String> = std::fs::read_dir(&copy)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    copied.sort();
+    assert_eq!(copied, [".terraform.lock.hcl", "main.tf"]);
+    assert_eq!(files(&request.tree), checked_out);
 }

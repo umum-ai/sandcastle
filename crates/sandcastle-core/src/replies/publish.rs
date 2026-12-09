@@ -73,7 +73,7 @@ impl Ops {
             // computed again from the PR's record, its latest selection
             let basis = reply.issue()?;
             if let Some((_, pr)) = crate::roots::read(store, &basis)? {
-                if pr.approved.as_ref().is_some_and(|a| a.plan.is_some()) {
+                if pr.approved.as_ref().is_some_and(|a| !a.sets.is_empty()) {
                     planned = Some((basis.clone(), pr.head.clone()));
                 }
                 let body = crate::roots::body(&pr, &basis.repo);
@@ -225,6 +225,7 @@ impl Ops {
             Privileged::Approve { id } => yaml(self.approve_on(actor, &id, on).await),
             Privileged::ApproveConfig { id } => yaml(self.approve_config(actor, &id).await),
             Privileged::Unlock { name, lock } => yaml(self.unlock(actor, &name, &lock).await),
+            Privileged::Apply { id } => yaml(self.apply_set(actor, &id, on)),
         }
     }
 

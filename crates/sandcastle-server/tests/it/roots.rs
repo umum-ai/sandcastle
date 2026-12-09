@@ -19,8 +19,13 @@ use sandcastle_core::{
 };
 use serde_json::{Value, json};
 
+mod apply;
+mod apply_faults;
+mod apply_void;
+mod applying;
 mod approvals;
 mod config;
+mod dependents;
 mod fake;
 mod merges;
 mod moves;

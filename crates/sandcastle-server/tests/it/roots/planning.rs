@@ -49,6 +49,12 @@ pub fn starts(w: &RootsWorld) -> Vec<RootStart> {
     w.h.executor.roots.lock().unwrap().clone()
 }
 
+/// The approval the run of `start` plans.
+pub fn approval_of(w: &RootsWorld, start: &RootStart) -> String {
+    let run = sandcastle_core::roots::run_read(&*w.h.store, &start.run);
+    run.unwrap().expect("its record").1.approval
+}
+
 /// The one root run started.
 pub fn started(w: &RootsWorld) -> RootStart {
     let all = starts(w);
@@ -82,7 +88,7 @@ pub async fn published(w: &RootsWorld, n: u64) -> String {
 
 /// PR `n`'s plan set, as its record holds it.
 pub fn plan_set(w: &RootsWorld, n: u64) -> Option<PlanSet> {
-    w.record(n).approved.and_then(|a| a.plan)
+    w.record(n).approved.and_then(|a| a.sets.into_iter().next())
 }
 
 /// The full output behind `link`, read from `serve` as a browser does.

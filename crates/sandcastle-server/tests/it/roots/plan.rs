@@ -13,7 +13,8 @@ use crate::common::{
 use super::*;
 
 use planning::{
-    NET_APP, NET_DNS, approve, approved, opened, plan_set, published, run, started, starts,
+    NET_APP, NET_DNS, approval_of, approve, approved, opened, plan_set, published, run, started,
+    starts,
 };
 use sandcastle_core::{providers::Executor as _, store::Store as _};
 use tokens::minted;
@@ -225,7 +226,7 @@ async fn approval_plans_the_roots_it_selected() {
     sandcastle_core::control::make_current(&*w.h.store, &again).unwrap();
     w.pass().await;
     let start = started(&w);
-    assert_eq!(start.run, id);
+    assert_eq!(approval_of(&w, &start), id);
     let plans = FakePlans::new();
     assert!(run(&w, &start, &plans).await.is_some());
     assert_eq!(
@@ -365,18 +366,23 @@ async fn push_after_plan_asks_for_a_new_approval() {
         )),
         "{body}"
     );
-    assert!(!body.contains("Plan set") && !body.contains(&set), "{body}");
+    // the old set shown void, struck through
+    assert!(
+        !body.contains("Plan set") && body.contains(&format!("~~`{set}`~~")),
+        "{body}"
+    );
 
     // a run of the old approval that saves its plans after a push whose
     // delivery has not come yet: a pass publishes nothing of it
     let id = approve(&mut w, n).await;
     w.pass().await;
     let second = starts(&w).last().unwrap().clone();
-    assert_eq!(second.run, id);
+    assert_eq!(approval_of(&w, &second), id);
     let release = plans.hold();
     let running = {
         let run = w.f.root_run(&w.h, &second, PLATFORM, &plans);
-        tokio::spawn(async move { run.run(&id).await.unwrap() })
+        let set = second.run.clone();
+        tokio::spawn(async move { run.run(&set).await.unwrap() })
     };
     plans.held.notified().await;
     let unseen = w

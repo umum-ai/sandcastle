@@ -109,6 +109,13 @@ pub enum Command {
         instance: Instance,
         id: String,
     },
+    /// Apply a pull request's plan set (approvers only), by its id as the
+    /// PR's roots reply shows it: exactly its saved plans.
+    Apply {
+        #[command(flatten)]
+        instance: Instance,
+        id: String,
+    },
     /// Release the lock on a staging's `IaC` state that its seq waits on
     /// (approvers only), by its id as the result block's `attention.lock.id`
     /// shows it: the same seq goes on.
@@ -217,6 +224,10 @@ impl Command {
             }
             Self::Approve { instance, id } => {
                 rest(cx, &instance, Call::new(Method::POST, &["approvals", &id])).await?
+            }
+            Self::Apply { instance, id } => {
+                let path = ["plan-sets", id.as_str(), "apply"];
+                rest(cx, &instance, Call::new(Method::POST, &path)).await?
             }
             Self::Unlock {
                 instance,

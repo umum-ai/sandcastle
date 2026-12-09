@@ -46,7 +46,7 @@ fn refused(code: &str, message: String) -> OpError {
 ///
 /// shortcut: reads every PR's record; index the ids once an instance keeps
 /// many thousands of PRs.
-fn holder(store: &dyn Store, id: &str) -> Result<Option<Basis>, StoreError> {
+pub(super) fn holder(store: &dyn Store, id: &str) -> Result<Option<Basis>, StoreError> {
     for key in store.list(ROOT_PRS)? {
         let Some(record) = store.get(&key)? else {
             continue;
@@ -137,7 +137,7 @@ impl Ops {
                 at: rfc3339(self.clock.now()),
                 merge: None,
                 unmergeable: false,
-                plan: None,
+                sets: Vec::new(),
             });
             if put(&*self.store, &basis, &pr, generation)? {
                 self.roots_reply(&basis, &pr).await?;

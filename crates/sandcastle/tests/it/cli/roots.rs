@@ -166,3 +166,96 @@ async fn roots_approve_with_cli_makes_merge_commit() {
     }
     assert!(body.contains("The roots wait for their plan"), "{body}");
 }
+
+/// `apply <plan-set id>` with the CLI, the id read from the PR's reply:
+/// refused `not_approver` to demo-agent (a non-zero exit), as REST refuses
+/// it; the approver's prints the set, the PR and its roots, and a pass
+/// starts the apply run, which applies exactly the set's saved plans.
+#[tokio::test]
+async fn roots_apply_with_cli() {
+    use common::{
+        root_plans::FakePlans,
+        roots_world::{Branch, PLATFORM, RootsWorld},
+    };
+    use sandcastle_core::store::Store as _;
+
+    let branch = Branch {
+        name: "change-network-dns",
+        base: "main",
+        files: &[
+            ("roots/network/main.tf", "# network, changed\n"),
+            ("roots/dns/main.tf", "# dns, changed\n"),
+        ],
+    };
+    let mut w = RootsWorld::new(&[branch], false).await;
+    let n = w.open("change-network-dns").await;
+    let id = w.id(n);
+    w.comment(2, PLATFORM, n, &format!("sandcastle approve {id}"))
+        .await;
+    w.pass().await;
+    let plans = FakePlans::new();
+    let start = w.h.executor.roots.lock().unwrap()[0].clone();
+    let run = w.f.root_run(&w.h, &start, PLATFORM, &plans);
+    run.run(&start.run).await.unwrap().expect("its plan set");
+    w.pass().await;
+    let body = w.reply(n).await;
+    let offer = "an approver applies them with `sandcastle apply ";
+    let (_, rest) = body.split_once(offer).expect(&body);
+    let set = rest.split('`').next().unwrap().to_owned();
+
+    let dir = tempfile::tempdir().unwrap();
+    let as_user = |user: usize| {
+        BTreeMap::from([
+            ("SANDCASTLE_URL".to_owned(), w.url.clone()),
+            (TOKEN_DIR.to_owned(), dir.path().display().to_string()),
+            ("SANDCASTLE_TOKEN".to_owned(), w.token(user)),
+        ])
+    };
+    let request = axum::http::Request::post(format!("/v1/plan-sets/{set}/apply"))
+        .header("authorization", format!("Bearer {}", w.token(0)))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (status, refused) = common::send(w.f.router.clone(), request).await;
+    let refused = (status, serde_json::from_str::<Value>(&refused).unwrap());
+    assert_eq!(refused.0, 403, "{refused:?}");
+    let out = cli(&w.h, as_user(0), "", &["apply", &set]).await;
+    assert_ne!(out.code, 0, "{out:?}");
+    out.refused(&refused);
+    w.pass().await;
+    assert!(w.h.executor.applies.lock().unwrap().is_empty());
+
+    let applied = cli(&w.h, as_user(2), "", &["apply", &set]).await.yaml();
+    assert_eq!(
+        applied,
+        json!({
+            "id": set, "basis": format!("{PLATFORM}#{n}"), "roots": ["dns", "network"],
+            "by": "demo-approver",
+        })
+    );
+    w.pass().await;
+    let start = w.h.executor.applies.lock().unwrap()[0].clone();
+    let run = w.f.root_run(&w.h, &start, PLATFORM, &plans);
+    assert!(run.apply(&start.run).await.unwrap());
+    assert_eq!(plans.planned().len(), 2);
+    let done = plans.applies();
+    assert_eq!(done.len(), 2);
+    for one in done {
+        let root = one
+            .request
+            .dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let saved = w.h.store.get(&format!("plans/{set}/{root}")).unwrap();
+        assert_eq!(one.plan, saved.unwrap().value, "{root}");
+    }
+    w.pass().await;
+    let body = w.reply(n).await;
+    for root in ["dns", "network"] {
+        assert!(
+            body.contains(&format!("`{root}` (`roots/{root}`): applied")),
+            "{body}"
+        );
+    }
+}

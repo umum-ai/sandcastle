@@ -26,7 +26,12 @@
 //! then makes the PR's merge commit ([`merge`]): GitHub's test merge's tree,
 //! taken only when its parents are the approved base commit and head, in a
 //! commit of Sandcastle's own with those parents, created with the write
-//! token; no branch moves. Nothing is planned yet. A PR that never selected a root has no reply.
+//! token; no branch moves. A root run then plans the roots with no selected
+//! upstream root on it as a plan set ([`plan`]); an approver applies a set
+//! by its id ([`apply`]), which a pass starts as an apply run
+//! ([`applying`]); once a root's upstream roots are applied, a pass plans it
+//! in a set of its own ([`start`]). A PR that never selected a root has no
+//! reply.
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +42,8 @@ use crate::{
     store::{Store, StoreError},
 };
 
+mod apply;
+mod applying;
 mod approve;
 mod event;
 mod merge;
@@ -44,11 +51,15 @@ mod plan;
 mod publish;
 mod reply;
 mod run;
+mod start;
 
+pub use apply::{
+    ApplyRecord, ApplyState, ApplyView, PlanSetApplied, ROOT_APPLIES, RootApply, apply_read,
+};
 pub use approve::RootsApproved;
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
-pub use run::{PLAN_SETS, PLANS, PlanSet, ROOT_RUNS, RootPlan, RunRecord, Waiting, run_read};
+pub use run::{LOCKS, PLAN_SETS, PLANS, PlanSet, ROOT_RUNS, RootPlan, RunRecord, run_read, set_id};
 
 pub const ROOT_PRS: &str = "root-prs/";
 
@@ -104,6 +115,8 @@ pub struct RootPr {
     /// The approval of [`RootPr::approval`], once an approver gave it; a new
     /// selection (a push, a moved base) has none.
     pub approved: Option<RootApproval>,
+    /// The plan sets a new selection made void, oldest first.
+    pub void_sets: Vec<String>,
 }
 
 /// An approver's approval of a PR's current approval id, and what came of
@@ -120,9 +133,13 @@ pub struct RootApproval {
     /// GitHub reported the head cannot be merged onto the base: nothing is
     /// made.
     pub unmergeable: bool,
-    /// The plan set its root run saved on the merge commit, published while
-    /// this approval and merge commit were the PR's current ones.
-    pub plan: Option<PlanSet>,
+    /// The plan sets its root runs saved on the merge commit, in the order
+    /// published, each published while this approval, its head and merge
+    /// commit were the PR's current ones, with its apply as a pass last
+    /// published it: the first holds every selected root with no selected
+    /// upstream root, each later one a root whose upstream roots were all
+    /// applied.
+    pub sets: Vec<PlanSet>,
 }
 
 /// The approval id of `basis` at `head` onto the base commit `base_sha`.

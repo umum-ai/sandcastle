@@ -14,7 +14,8 @@ mod tofu;
 /// `init` and the verb print a line each, and the verb in `fail` fails
 /// with a long output on both streams; the third field replaces the
 /// fixture. As the tool does, `init` writes the dependency lock file in the
-/// working directory (`-chdir`), and `plan` fails without it there.
+/// working directory (`-chdir`), unless `-lockfile=readonly`, and `plan`
+/// fails without it there.
 #[derive(Default)]
 struct Recorder(Mutex<Vec<Cmd>>, Option<&'static str>, Option<&'static str>);
 
@@ -28,7 +29,10 @@ impl Launcher for Recorder {
         let lock = (chdir.map(Path::new).filter(|dir| dir.is_dir()))
             .map(|dir| dir.join(".terraform.lock.hcl"));
         match (verb, &lock) {
-            ("init", Some(lock)) => std::fs::write(lock, "# the providers' locks\n")?,
+            // `-lockfile=readonly` changes no lock file
+            ("init", Some(lock)) if !cmd.args.iter().any(|a| a == "-lockfile=readonly") => {
+                std::fs::write(lock, "# the providers' locks\n")?;
+            }
             ("plan", Some(lock)) if !lock.exists() => {
                 return Ok(Output {
                     code: Some(1),

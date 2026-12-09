@@ -63,12 +63,18 @@ pub trait Executor: Send + Sync {
     /// execution it launched, alive or dead, also one its launcher died
     /// before recording; else whether the launch began.
     async fn launched(&self, key: &str) -> Result<Launch>;
-    /// Launches the root run of the approval `run` with the launch key
+    /// Launches the root run of the plan set `run` with the launch key
     /// `key` (PRD §14): an execution given `token`, which reads the
     /// contents of the PR's repository alone, and none of Sandcastle's own
     /// secrets; returns its id once it is launched.
     async fn start_root(&self, _run: &str, _key: &str, _token: &str) -> Result<String> {
         anyhow::bail!("this executor runs no root")
+    }
+    /// Launches the apply run of the plan set `set` with the launch key
+    /// `key` (PRD §14), given `token` as [`Executor::start_root`] gives it;
+    /// returns its id once it is launched.
+    async fn start_apply(&self, _set: &str, _key: &str, _token: &str) -> Result<String> {
+        anyhow::bail!("this executor applies no root")
     }
 }
 
@@ -355,6 +361,16 @@ pub trait IacRunner: Send + Sync {
     async fn plan(&self, _request: &PlanRequest) -> Result<Logged<()>> {
         anyhow::bail!("this runner plans no root")
     }
+    /// Applies the saved plan `request.out` of a long-lived root: `init`
+    /// with the dependency lock file `request.lock` in place (the provider
+    /// selections of planning), then `apply` of that plan, and no plan of
+    /// its own, in the root's directory of a fresh copy of the checkout,
+    /// with the backend its own code declares, nothing overriding it;
+    /// returns the run's output (a failure a [`crate::process::ToolFailed`]
+    /// carrying it).
+    async fn apply_plan(&self, _request: &PlanRequest) -> Result<Logged<()>> {
+        anyhow::bail!("this runner applies no root")
+    }
 }
 
 /// The plan of one long-lived root on a checkout of its merge commit.
@@ -370,8 +386,13 @@ pub struct PlanRequest {
     pub tree: PathBuf,
     /// The root's directory, inside `tree`.
     pub dir: PathBuf,
-    /// Where the plan is saved, outside `dir`.
+    /// Where the plan is saved (by a plan) or read (by an apply), outside
+    /// `dir`.
     pub out: PathBuf,
+    /// The dependency lock file of the plan, outside `dir`: a plan copies
+    /// there the one `init` wrote (when it wrote one), an apply puts it in
+    /// place before its `init` (when there is one).
+    pub lock: PathBuf,
     /// The run's own scratch directory, outside the checkout: the tool's
     /// data directory and its plugins go there.
     pub work: PathBuf,

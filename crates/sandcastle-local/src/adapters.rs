@@ -61,8 +61,8 @@ impl LocalExecutor {
         ])
     }
 
-    /// The command of the root run of the approval `run`: `sandcastle
-    /// root-run`, given `token` in its environment (the variable
+    /// The command of the root run of the plan set `run`: `sandcastle
+    /// root-run` (its apply run: `root-apply`, the same arguments), given `token` in its environment (the variable
     /// [`RUN_TOKEN`]) and none of `serve`'s variables of Sandcastle's own
     /// (`SANDCASTLE_*`: tokens and the like). Sandcastle's own secrets live
     /// in the secret area, which the run never reads.
@@ -128,6 +128,13 @@ impl Executor for LocalExecutor {
         let log = self.logs.join(format!("roots-{run}.log"));
         self.launch(key, &self.root_command(run, key, token), &log)
             .await
+    }
+
+    async fn start_apply(&self, set: &str, key: &str, token: &str) -> anyhow::Result<String> {
+        let log = self.logs.join(format!("roots-apply-{set}.log"));
+        let mut cmd = self.root_command(set, key, token);
+        cmd.args[0] = "root-apply".into();
+        self.launch(key, &cmd, &log).await
     }
 
     async fn alive(&self, id: &str) -> anyhow::Result<bool> {

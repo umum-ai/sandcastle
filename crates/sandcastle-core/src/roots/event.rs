@@ -137,6 +137,14 @@ impl Ops {
         // a head that selects nothing is recorded too, with no reply, so
         // that an older head's delivery read before it loses its write
         let replied = !roots.is_empty() || old.as_ref().is_some_and(|pr| pr.replied);
+        // a new selection voids the old id, and the sets of its approval
+        let void_sets = old.as_ref().map(|pr| {
+            let sets = pr
+                .approved
+                .iter()
+                .flat_map(|a| a.sets.iter().map(|s| s.id.clone()));
+            pr.void_sets.iter().cloned().chain(sets).collect()
+        });
         let void = old.map(|pr| pr.void.into_iter().chain(pr.approval).collect());
         let pr = RootPr {
             basis: shown,
@@ -152,6 +160,7 @@ impl Ops {
             void: void.unwrap_or_default(),
             replied,
             approved: None,
+            void_sets: void_sets.unwrap_or_default(),
         };
         fault!(self.faults, "before-root-pr-record");
         if !put(&*self.store, basis, &pr, generation)? {

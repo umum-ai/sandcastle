@@ -50,9 +50,11 @@ pub struct FakeExecutor {
     pub alive_held: Notify,
     /// Ids whose next liveness check cannot tell (fails), once each.
     pub alive_fails: Mutex<BTreeSet<String>>,
-    /// Each root run started: its approval, launch key and token, and the
+    /// Each root run started: its plan set, launch key and token, and the
     /// id it was given (`root-<n>`).
     pub roots: Mutex<Vec<RootStart>>,
+    /// Each apply run started, as [`FakeExecutor::roots`] (`apply-<n>`).
+    pub applies: Mutex<Vec<RootStart>>,
 }
 
 impl FakeExecutor {
@@ -162,6 +164,22 @@ impl Executor for FakeExecutor {
         });
         drop(roots);
         self.alive.lock().unwrap().insert(id.clone());
+        Ok(id)
+    }
+
+    async fn start_apply(&self, set: &str, key: &str, token: &str) -> anyhow::Result<String> {
+        let mut applies = self.applies.lock().unwrap();
+        let id = format!("apply-{}", applies.len() + 1);
+        applies.push(RootStart {
+            run: set.into(),
+            key: key.into(),
+            token: token.into(),
+            id: id.clone(),
+        });
+        drop(applies);
+        self.alive.lock().unwrap().insert(id.clone());
+        self.spawned.lock().unwrap().insert(key.into(), id.clone());
+        self.keys.lock().unwrap().insert(key.into(), id.clone());
         Ok(id)
     }
 

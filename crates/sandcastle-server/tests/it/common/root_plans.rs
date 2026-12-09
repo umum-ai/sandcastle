@@ -1,8 +1,8 @@
 //! The root runs of the roots tests: the `IaC` runner's double for the
-//! plans of roots (each plan recorded with the tree it was given, its
-//! output and failure set by the test, a plan held until the test releases
-//! it), and a root run put together as `sandcastle root-run` puts it, on
-//! the token its start was given alone.
+//! plans of roots and the applies of their saved plans (each recorded with
+//! what it was given, its output and failure set by the test, one held
+//! until the test releases it), and a root run put together as `sandcastle
+//! root-run` puts it, on the token its start was given alone.
 
 use std::{
     collections::BTreeMap,
@@ -38,15 +38,31 @@ pub struct Planned {
     pub files: BTreeMap<String, String>,
 }
 
-/// Plans a root by writing its plan file: its output names the directory,
-/// or is the text set for a directory ending in that path; a directory
-/// ending in a path of `fails` fails. The next plan is held while `hold` is
-/// armed: it tells `held`, then waits for the test's release.
+/// One apply the runner was asked for: the request, the plan file and the
+/// lock file it read (none when it had none), as the files were then.
+#[derive(Debug, Clone)]
+pub struct Applied {
+    pub request: PlanRequest,
+    pub plan: Vec<u8>,
+    pub lock: Option<String>,
+}
+
+/// Plans a root by writing its plan file, unique to each plan, and the
+/// dependency lock file of the provider versions available then
+/// (`providers`), as `init` writes one: its output names the directory, or
+/// is the text set for a directory ending in that path; a directory ending
+/// in a path of `fails` fails. Applies a saved plan by reading the files
+/// it is given: a directory ending in a path of `apply_fails` fails. The
+/// next plan or apply is held while `hold` is armed: it tells `held`, then
+/// waits for the test's release (a release dropped: it never ends).
 #[derive(Default)]
 pub struct FakePlans {
     pub plans: Mutex<Vec<Planned>>,
+    pub applied: Mutex<Vec<Applied>>,
     pub outputs: Mutex<Vec<(String, String)>>,
     pub fails: Mutex<Vec<String>>,
+    pub apply_fails: Mutex<Vec<String>>,
+    pub providers: Mutex<String>,
     pub hold: Mutex<Option<oneshot::Receiver<()>>>,
     pub held: Notify,
 }
@@ -66,6 +82,22 @@ impl FakePlans {
     /// The plans asked, in order.
     pub fn planned(&self) -> Vec<Planned> {
         self.plans.lock().unwrap().clone()
+    }
+
+    /// The applies asked, in order.
+    pub fn applies(&self) -> Vec<Applied> {
+        self.applied.lock().unwrap().clone()
+    }
+
+    /// Waits for the release of a held plan or apply.
+    async fn held(&self) {
+        let held = self.hold.lock().unwrap().take();
+        if let Some(wait) = held {
+            self.held.notify_one();
+            if wait.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 
     /// The directories planned, relative to their checkout: each ends in
@@ -106,12 +138,12 @@ impl IacRunner for FakePlans {
             request: request.clone(),
             files: files(&request.dir),
         };
-        self.plans.lock().unwrap().push(planned);
-        let held = self.hold.lock().unwrap().take();
-        if let Some(wait) = held {
-            self.held.notify_one();
-            let _ = wait.await;
-        }
+        let n = {
+            let mut plans = self.plans.lock().unwrap();
+            plans.push(planned);
+            plans.len()
+        };
+        self.held().await;
         let ends = |path: &String| request.dir.ends_with(path);
         let set = self.outputs.lock().unwrap().clone();
         let output = set.into_iter().find(|(p, _)| ends(p)).map_or_else(
@@ -127,7 +159,33 @@ impl IacRunner for FakePlans {
             return Err(tool_failed(&format!("{} plan failed", request.iac), output));
         }
         std::fs::create_dir_all(request.out.parent().unwrap())?;
-        std::fs::write(&request.out, format!("plan of {}", request.dir.display()))?;
+        std::fs::write(
+            &request.out,
+            format!("plan {n} of {}", request.dir.display()),
+        )?;
+        std::fs::create_dir_all(request.lock.parent().unwrap())?;
+        let providers = format!("providers {}\n", self.providers.lock().unwrap());
+        std::fs::write(&request.lock, providers)?;
+        Ok(Logged { value: (), output })
+    }
+
+    async fn apply_plan(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
+        let applied = Applied {
+            request: request.clone(),
+            plan: std::fs::read(&request.out)?,
+            lock: std::fs::read_to_string(&request.lock).ok(),
+        };
+        let plan = String::from_utf8_lossy(&applied.plan).into_owned();
+        self.applied.lock().unwrap().push(applied);
+        self.held().await;
+        let output = format!("Apply of {}: {plan}: applied.\n", request.dir.display());
+        let ends = |path: &String| request.dir.ends_with(path);
+        if self.apply_fails.lock().unwrap().iter().any(ends) {
+            return Err(tool_failed(
+                &format!("{} apply failed", request.iac),
+                output,
+            ));
+        }
         Ok(Logged { value: (), output })
     }
 
@@ -183,6 +241,7 @@ impl OnFake {
             work: h.work(),
             execution: start.id.clone(),
             launch: start.key.clone(),
+            faults: h.faults.clone(),
         }
     }
 }

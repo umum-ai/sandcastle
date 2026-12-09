@@ -62,7 +62,7 @@ async fn stand_plans_the_roots_example_after_approval() {
     let saved = e
         .record(2)
         .approved
-        .and_then(|a| a.plan)
+        .and_then(|a| a.sets.into_iter().next())
         .expect("the plan set");
     assert_eq!(saved.id, set);
     let [network] = saved.roots.as_slice() else {

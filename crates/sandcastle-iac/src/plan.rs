@@ -1,5 +1,6 @@
-//! The plan of a long-lived root: its own directory, the backend its own
-//! code declares, nothing overriding it and nothing written into it.
+//! The plan of a long-lived root, and the apply of its saved plan: its own
+//! directory, the backend its own code declares, nothing overriding it and
+//! nothing written into the checkout.
 
 use std::path::Path;
 
@@ -24,41 +25,61 @@ impl Tofu {
     /// modules resolve as in the checkout; the backend is the root's own
     /// code, copied as it is.
     pub(crate) async fn plan_root(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
-        let relative = request.dir.strip_prefix(&request.tree)?;
-        let copy = request.work.join("tree");
-        if copy.exists() {
-            std::fs::remove_dir_all(&copy)?;
+        let dir = fresh_copy(request)?;
+        let logged = self.init_and_plan(request, &dir).await?;
+        // the provider selections of this plan, for its apply
+        match std::fs::read(dir.join(LOCK_FILE)) {
+            Ok(lock) => {
+                if let Some(parent) = request.lock.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&request.lock, lock)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
         }
-        copy_tree(&request.tree, &copy)?;
-        self.init_and_plan(request, &copy.join(relative)).await
+        Ok(logged)
+    }
+
+    /// The apply of the saved plan `request.out`, in the root's directory
+    /// of a fresh copy of the checkout under `work`: the plan's dependency
+    /// lock file `request.lock` (when there is one) put in place, then
+    /// `init -lockfile=readonly`, which installs exactly the providers it
+    /// selects and changes nothing of it, then `apply` of the plan file,
+    /// which makes no plan of its own. As the plan, it gives no backend
+    /// configuration, state path, lock flag or variable. Returns the output
+    /// of both.
+    pub(crate) async fn apply_root(&self, request: &PlanRequest) -> anyhow::Result<Logged<()>> {
+        let dir = fresh_copy(request)?;
+        if request.lock.exists() {
+            std::fs::copy(&request.lock, dir.join(LOCK_FILE))?;
+        }
+        let iac = &request.iac;
+        let (cmd, mut output) = self
+            .init(
+                request,
+                &dir,
+                &["init", "-input=false", "-no-color", "-lockfile=readonly"],
+            )
+            .await?;
+        let plan = request.out.display().to_string();
+        let apply = cmd(&["apply", "-input=false", "-no-color", &plan]);
+        let apply = self.launcher.run(&apply).await?;
+        output.push_str(&apply.combined());
+        if !apply.success() {
+            return Err(failed(iac, "apply", output));
+        }
+        Ok(Logged { value: (), output })
     }
 
     async fn init_and_plan(&self, request: &PlanRequest, dir: &Path) -> anyhow::Result<Logged<()>> {
         let iac = &request.iac;
-        let data = request.work.join("data");
-        std::fs::create_dir_all(&data)?;
-        let cache = self.cache_of(iac, &request.work);
-        std::fs::create_dir_all(&cache)?;
         if let Some(parent) = request.out.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let cmd = |args: &[&str]| {
-            let mut cmd = Cmd::new(&request.binary)
-                .args([format!("-chdir={}", dir.display())])
-                .args(args.iter().copied());
-            cmd.env.insert("TF_IN_AUTOMATION".into(), "1".into());
-            cmd.env.insert("TF_PLUGIN_CACHE_DIR".into(), path(&cache));
-            cmd.env.insert("TF_DATA_DIR".into(), path(&data));
-            cmd
-        };
-        let init = self
-            .launcher
-            .run(&cmd(&["init", "-input=false", "-no-color"]))
+        let (cmd, mut output) = self
+            .init(request, dir, &["init", "-input=false", "-no-color"])
             .await?;
-        let mut output = init.combined();
-        if !init.success() {
-            return Err(failed(iac, "init", output));
-        }
         let out = format!("-out={}", request.out.display());
         let plan = cmd(&["plan", "-input=false", "-no-color", &out]);
         let plan = self.launcher.run(&plan).await?;
@@ -68,6 +89,51 @@ impl Tofu {
         }
         Ok(Logged { value: (), output })
     }
+
+    /// Runs `init` (`args`) in `dir`: the maker of the commands that follow
+    /// it there, and its output.
+    async fn init<'a>(
+        &self,
+        request: &'a PlanRequest,
+        dir: &'a Path,
+        args: &[&str],
+    ) -> anyhow::Result<(impl Fn(&[&str]) -> Cmd + 'a, String)> {
+        let iac = &request.iac;
+        let data = request.work.join("data");
+        std::fs::create_dir_all(&data)?;
+        let cache = self.cache_of(iac, &request.work);
+        std::fs::create_dir_all(&cache)?;
+        let cmd = move |args: &[&str]| {
+            let mut cmd = Cmd::new(&request.binary)
+                .args([format!("-chdir={}", dir.display())])
+                .args(args.iter().copied());
+            cmd.env.insert("TF_IN_AUTOMATION".into(), "1".into());
+            cmd.env.insert("TF_PLUGIN_CACHE_DIR".into(), path(&cache));
+            cmd.env.insert("TF_DATA_DIR".into(), path(&data));
+            cmd
+        };
+        let init = self.launcher.run(&cmd(args)).await?;
+        let output = init.combined();
+        if !init.success() {
+            return Err(failed(iac, "init", output));
+        }
+        Ok((cmd, output))
+    }
+}
+
+/// The dependency lock file `init` writes in its working directory
+/// (`tofu` and `terraform` alike), and reads there.
+const LOCK_FILE: &str = ".terraform.lock.hcl";
+
+/// A fresh copy of the checkout under `work`: the root's directory in it.
+fn fresh_copy(request: &PlanRequest) -> anyhow::Result<std::path::PathBuf> {
+    let relative = request.dir.strip_prefix(&request.tree)?;
+    let copy = request.work.join("tree");
+    if copy.exists() {
+        std::fs::remove_dir_all(&copy)?;
+    }
+    copy_tree(&request.tree, &copy)?;
+    Ok(copy.join(relative))
 }
 
 /// Copies the tree `from` to `to`, its symbolic links as links.

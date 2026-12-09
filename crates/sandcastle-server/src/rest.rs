@@ -13,6 +13,8 @@
 //! - `GET /v1/stagings/{name}/logs?seq=N` → events log
 //! - `POST /v1/approvals/{id}` → what was approved and restarted (approvers
 //!   only; never over MCP)
+//! - `POST /v1/plan-sets/{id}/apply` → the plan set applied, its PR and its
+//!   roots (approvers only; never over MCP)
 //! - `POST /v1/stagings/{name}/unlock/{lock}` → the staging, the seq that
 //!   goes on and the lock released (approvers only; never over MCP)
 //! - `GET /v1/config` → `{"current": {id, commit} | null, "pending": {id,
@@ -61,14 +63,16 @@ pub fn status(code: &str) -> StatusCode {
         "unauthorized" => StatusCode::UNAUTHORIZED,
         "not_approver" => StatusCode::FORBIDDEN,
         "roots_unsupported" => StatusCode::NOT_IMPLEMENTED,
-        "not_found" | "unknown_route" | "unknown_approval" | "unknown_config" => {
-            StatusCode::NOT_FOUND
-        }
+        "not_found" | "unknown_route" | "unknown_approval" | "unknown_config"
+        | "unknown_plan_set" => StatusCode::NOT_FOUND,
         "method_not_allowed" => StatusCode::METHOD_NOT_ALLOWED,
         "staging_limit"
         | "admission_in_progress"
         | "stale_config"
         | "void_approval"
+        | "void_plan_set"
+        | "nothing_to_apply"
+        | "plan_set_applied"
         | "wrong_basis"
         | "already_current"
         | "no_config"
@@ -137,6 +141,7 @@ pub fn router(ops: Arc<Ops>, auth: auth::Auth) -> Router {
         .route("/config", get(configs))
         .route("/config/{id}", axum::routing::post(approve_config))
         .route("/approvals/{id}", axum::routing::post(approve))
+        .route("/plan-sets/{id}/apply", axum::routing::post(apply))
         .route(
             "/stagings/{name}/unlock/{lock}",
             axum::routing::post(unlock),
@@ -374,6 +379,20 @@ async fn approve(
     };
     let Path(id) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
     Ok(Json(rest.ops.approve(&actor, &id).await?))
+}
+
+/// Applies a PR's plan set as the account of the request (approvers only):
+/// the set, its PR and its roots.
+async fn apply(
+    State(rest): State<Rest>,
+    account: Option<Extension<Account>>,
+    path: Result<Path<String>, PathRejection>,
+) -> Answer<sandcastle_core::roots::PlanSetApplied> {
+    let Some(Extension(Account(actor))) = account else {
+        return Err(refusal("internal", "the request has no account"));
+    };
+    let Path(id) = path.map_err(|e| refusal("invalid_path", e.body_text()))?;
+    Ok(Json(rest.ops.apply_set(&actor, &id, None)?))
 }
 
 /// Releases the lock a staging waits on as the account of the request; its

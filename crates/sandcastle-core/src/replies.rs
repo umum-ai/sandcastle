@@ -138,9 +138,20 @@ impl Reply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum Privileged {
-    Approve { id: String },
-    ApproveConfig { id: String },
-    Unlock { name: String, lock: String },
+    Approve {
+        id: String,
+    },
+    ApproveConfig {
+        id: String,
+    },
+    Unlock {
+        name: String,
+        lock: String,
+    },
+    /// An apply of a PR's plan set ([`crate::ops::Ops::apply_set`]).
+    Apply {
+        id: String,
+    },
 }
 
 /// The answer of a privileged command whose record was written and whose

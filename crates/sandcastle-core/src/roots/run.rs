@@ -1,36 +1,35 @@
-//! The root runs of approved PRs, claimed and launched by a pass of `serve`
-//! or `sandcastle reconcile`.
+//! The records of root runs and their plan sets.
 //!
-//! Once a PR's current approval has its merge commit and no plan set, a
-//! pass claims its one root run: `root-runs/<approval id>`, written only
-//! when absent, so a second pass, concurrent or later, claims none and
-//! starts none. The record holds what the run plans (the selected roots,
-//! as the approval selected them, none of whose upstream roots in the
-//! selection waits for its apply), the roots that wait, the launch key and,
-//! once the run took it, its lease. The pass mints the run's token (it
-//! reads the contents of the PR's repository alone, on that repository's
-//! installation) and gives it to the `Executor`'s start of the run. A root
-//! run that dies is not replaced.
+//! Each plan set has its own root run: `root-runs/<set id>`, written only
+//! when absent by the pass that claims it ([`super::start`]), so a second
+//! pass, concurrent or later, claims none and starts none, and two sets
+//! ready at once each get theirs. The record holds what the run plans (the
+//! roots of its set, as the approval selected them), the launch key and,
+//! once the run took it, its lease. A root run that dies is not replaced.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    basis::Basis,
+    bundles::IacBinary,
     config::Root,
-    ops::{OpError, Ops},
     store::{Store, StoreError},
 };
 
-use super::{ROOT_PRS, RootPr, event::unavailable, read};
+use super::{RootPr, apply::ApplyView};
 
 pub const ROOT_RUNS: &str = "root-runs/";
 pub const PLAN_SETS: &str = "plan-sets/";
 /// The saved plan files: `plans/<plan-set id>/<root>`.
 pub const PLANS: &str = "plans/";
+/// The dependency lock files `init` wrote with them: `locks/<plan-set
+/// id>/<root>`, absent when it wrote none.
+pub const LOCKS: &str = "locks/";
 
-/// The record of an approval's one root run: its journal and its lease.
+/// The record of a plan set's one root run: its journal and its lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRecord {
+    /// The id of the plan set it saves ([`set_id`]).
+    pub id: String,
     /// `owner/repo#N` of the PR.
     pub basis: String,
     pub approval: String,
@@ -42,8 +41,6 @@ pub struct RunRecord {
     /// The roots it plans, as the approval selected them, in `depends_on`
     /// order.
     pub plan: Vec<Root>,
-    /// The roots selected that wait for an upstream root's apply.
-    pub waiting: Vec<Waiting>,
     /// The process that claimed it and the key of its one start.
     pub launcher: String,
     pub key: String,
@@ -53,23 +50,29 @@ pub struct RunRecord {
     pub set: Option<String>,
 }
 
-/// A selected root waiting for the apply of its upstream roots in the
-/// selection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Waiting {
-    pub root: String,
-    pub upstream: Vec<String>,
-}
-
 /// The plans a root run saved on a merge commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanSet {
-    /// The first 16 hex of SHA-256 over the approval and the merge commit.
+    /// [`set_id`] of the approval, the merge commit and its roots.
     pub id: String,
     pub approval: String,
     pub merge: String,
     pub roots: Vec<RootPlan>,
-    pub waiting: Vec<Waiting>,
+    /// Exactly the `IaC` binary the plans were made with, as
+    /// [`crate::binaries::Binaries::exact`] finds it again for their apply;
+    /// none when the run had no binary (every plan failed).
+    pub binary: Option<IacBinary>,
+    /// Its apply, as a pass last published it on the PR's record; none in
+    /// the set the run saved, and until an approver applies it.
+    pub apply: Option<ApplyView>,
+}
+
+impl PlanSet {
+    /// Whether every plan of the set was made: else it has nothing to apply.
+    #[must_use]
+    pub fn applicable(&self) -> bool {
+        self.roots.iter().all(|r| r.ok)
+    }
 }
 
 /// One root's plan in a set.
@@ -85,7 +88,7 @@ pub struct RootPlan {
     pub link: String,
 }
 
-/// The root run of the approval `id` and its generation, if claimed.
+/// The root run of the plan set `id` and its generation, if claimed.
 ///
 /// # Errors
 ///
@@ -106,7 +109,7 @@ pub(super) fn run_put(
     run: &RunRecord,
     generation: u64,
 ) -> Result<bool, StoreError> {
-    let key = format!("{ROOT_RUNS}{}", run.approval);
+    let key = format!("{ROOT_RUNS}{}", run.id);
     let value = serde_json::to_vec(run).expect("a record serializes");
     match store.put(&key, &value, generation) {
         Ok(_) => Ok(true),
@@ -115,101 +118,64 @@ pub(super) fn run_put(
     }
 }
 
-/// The roots of `pr`'s selection a run plans now, and those that wait: a
-/// root waits while one of its upstream roots is selected too, for nothing
-/// selected is applied yet.
-#[must_use]
-pub fn split(pr: &RootPr) -> (Vec<Root>, Vec<Waiting>) {
-    let mut plan = Vec::new();
-    let mut waiting = Vec::new();
-    for root in &pr.defined {
-        let upstream: Vec<String> = (root.depends_on.iter())
-            .filter(|u| pr.roots.contains(u))
-            .cloned()
-            .collect();
-        if upstream.is_empty() {
-            plan.push(root.clone());
-        } else {
-            waiting.push(Waiting {
-                root: root.name.clone(),
-                upstream,
-            });
-        }
-    }
-    (plan, waiting)
+/// The plan set saved under `id`, if any.
+///
+/// # Errors
+///
+/// When the Store fails or the record does not parse.
+pub(super) fn saved_set(store: &dyn Store, id: &str) -> Result<Option<PlanSet>, StoreError> {
+    let key = format!("{PLAN_SETS}{id}");
+    let Some(record) = store.get(&key)? else {
+        return Ok(None);
+    };
+    let set =
+        serde_json::from_slice(&record.value).map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
+    Ok(Some(set))
 }
 
-impl Ops {
-    /// Claims and starts the root run of each approval whose merge commit
-    /// is made and that has none ([`super::run`]), and publishes the plan
-    /// set of each that ended ([`super::publish`]): one line per thing done. A PR
-    /// that fails is told on stderr and left to a later pass.
-    ///
-    /// # Errors
-    ///
-    /// When the Store fails to list the PRs' records.
-    pub(crate) async fn root_runs(&self, done: &mut Vec<String>) -> Result<(), OpError> {
-        for key in self.store.list(ROOT_PRS)? {
-            let basis = (self.store.get(&key).ok().flatten())
-                .and_then(|r| serde_json::from_slice::<RootPr>(&r.value).ok())
-                .and_then(|pr| Basis::parse(&pr.basis).ok());
-            let Some(basis) = basis else { continue };
-            for step in [self.root_run(&basis).await, self.publish_plan(&basis).await] {
-                match step {
-                    Ok(Some(line)) => done.push(line),
-                    Ok(None) => {}
-                    Err(e) => eprintln!("the root run of {}#{}: {e}", basis.repo, basis.number),
-                }
-            }
-        }
-        Ok(())
-    }
+/// The id of the plan set of `roots` under `approval` on `merge`: the first
+/// 16 hex of SHA-256 over the three, so each set of an approval has its
+/// own.
+#[must_use]
+pub fn set_id(approval: &str, merge: &str, roots: &[String]) -> String {
+    let text = format!("plan-set\n{approval}\n{merge}\n{}\n", roots.join(","));
+    super::hex16(&text)
+}
 
-    async fn root_run(&self, basis: &Basis) -> Result<Option<String>, OpError> {
-        let Some((_, pr)) = read(&*self.store, basis)? else {
-            return Ok(None);
-        };
-        let Some(approved) = pr.approved.as_ref() else {
-            return Ok(None);
-        };
-        let current = pr.approval.as_deref() == Some(approved.id.as_str());
-        let Some(merge) = approved
-            .merge
-            .clone()
-            .filter(|_| current && approved.plan.is_none())
-        else {
-            return Ok(None);
-        };
-        if run_read(&*self.store, &approved.id)?.is_some() {
-            return Ok(None);
-        }
-        // the token first, so that a claim always has one to give
-        let what = format!("the read token of the root run of {}", pr.basis);
-        let token = self.bounded(&what, self.github.run_token(&basis.repo));
-        let token = token.await.map_err(|e| unavailable(format!("{e:#}")))?;
-        let (plan, waiting) = split(&pr);
-        let run = RunRecord {
-            basis: pr.basis.clone(),
-            approval: approved.id.clone(),
-            head: pr.head.clone(),
-            base: pr.base.clone(),
-            base_sha: pr.base_sha.clone(),
-            merge,
-            plan,
-            waiting,
-            launcher: self.me.clone(),
-            key: crate::receipts::new_request_id()?,
-            execution: None,
-            set: None,
-        };
-        if !run_put(&*self.store, &run, 0)? {
-            return Ok(None);
-        }
-        let start = self.executor.start_root(&run.approval, &run.key, &token);
-        let id = start.await.map_err(|e| unavailable(format!("{e:#}")))?;
-        Ok(Some(format!(
-            "{}: started the root run {id} of approval {} on the merge commit {}",
-            run.basis, run.approval, run.merge
-        )))
-    }
+/// Whether every upstream root of `root` in `pr`'s selection is applied, by
+/// the sets on its record: so for a root with none, which the first set
+/// holds.
+#[must_use]
+pub(super) fn upstream_applied(pr: &RootPr, root: &Root) -> bool {
+    let applied = |name: &String| {
+        let sets = pr.approved.iter().flat_map(|a| &a.sets);
+        let views = sets.filter_map(|s| s.apply.as_ref());
+        views
+            .flat_map(|v| &v.roots)
+            .any(|r| &r.root == name && r.state == super::ApplyState::Applied)
+    };
+    (root.depends_on.iter())
+        .filter(|u| pr.roots.contains(u))
+        .all(applied)
+}
+
+/// The selected roots of `pr` that wait for an upstream root's apply, each
+/// with the upstream roots it waits for, those in no set of its record.
+#[must_use]
+pub(super) fn waiting(pr: &RootPr) -> Vec<(String, Vec<String>)> {
+    let sets: Vec<&PlanSet> = pr.approved.iter().flat_map(|a| &a.sets).collect();
+    (pr.defined.iter())
+        .filter(|root| {
+            !sets
+                .iter()
+                .any(|s| s.roots.iter().any(|r| r.root == root.name))
+        })
+        .filter_map(|root| {
+            let upstream: Vec<String> = (root.depends_on.iter())
+                .filter(|u| pr.roots.contains(u))
+                .cloned()
+                .collect();
+            (!upstream.is_empty()).then(|| (root.name.clone(), upstream))
+        })
+        .collect()
 }

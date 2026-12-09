@@ -119,7 +119,7 @@ async fn take(ops: &Ops, event: &IssueComment) -> Result<bool, OpError> {
     // an approver needs no `allow` for an approver's command, as over REST
     let approvers = matches!(
         words.first(),
-        Some(&("approve" | "approve-config" | "unlock"))
+        Some(&("approve" | "approve-config" | "unlock" | "apply"))
     );
     let ignored = event.action != "created"
         || event.sender.login != *author
@@ -186,8 +186,8 @@ enum Asked {
 fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, pull: bool) -> Asked {
     const COMMANDS: &str = "commands by comment are `sandcastle create [name] [svc=ref …]`, \
          `sandcastle destroy [name]`, `sandcastle status [name]`, `sandcastle list`, \
-         and for approvers `sandcastle approve <id>`, `sandcastle approve-config <id>` and \
-         `sandcastle unlock <name> <lock-id>`";
+         and for approvers `sandcastle approve <id>`, `sandcastle approve-config <id>`, \
+         `sandcastle unlock <name> <lock-id>` and `sandcastle apply <plan-set-id>`";
     let this = if pull {
         "This pull request"
     } else {
@@ -264,11 +264,12 @@ fn answer(ops: &Ops, words: &[&str], repo: &str, number: u64, pull: bool) -> Ask
         }
         ["approve", id] => Asked::Run(Privileged::Approve { id: (*id).into() }),
         ["approve-config", id] => Asked::Run(Privileged::ApproveConfig { id: (*id).into() }),
+        ["apply", id] => Asked::Run(Privileged::Apply { id: (*id).into() }),
         ["unlock", name, lock] => Asked::Run(Privileged::Unlock {
             name: (*name).into(),
             lock: (*lock).into(),
         }),
-        [verb @ ("approve" | "approve-config"), ..] => Asked::Answer(format!(
+        [verb @ ("approve" | "approve-config" | "apply"), ..] => Asked::Answer(format!(
             "`sandcastle {verb}` takes one id, not {}: `sandcastle {verb} <id>`.",
             words.len() - 1
         )),
