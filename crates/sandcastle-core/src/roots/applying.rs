@@ -27,8 +27,9 @@ use crate::{
 };
 
 use super::{
-    ApplyState, LOCKS, PLANS, RootRun,
+    ApplyState, RootRun,
     apply::{ApplyRecord, apply_put, apply_read},
+    lock_key, plan_key,
     run::{RunRecord, run_read, saved_set},
 };
 
@@ -79,7 +80,8 @@ impl RootRun {
                         lock: dir.join("locks").join(&root.name),
                         work: dir.join("roots").join(&root.name),
                     };
-                    self.apply_root(set, &root.name, &request).await?
+                    self.apply_root(set, saved.attempt, &root.name, &request)
+                        .await?
                 }
                 Err(e) => Err(e.clone()),
             };
@@ -103,16 +105,18 @@ impl RootRun {
     async fn apply_root(
         &self,
         set: &str,
+        attempt: u64,
         root: &str,
         request: &PlanRequest,
     ) -> Result<Result<String, String>, StoreError> {
-        let plan = self.store.get(&format!("{PLANS}{set}/{root}"))?;
+        // exactly the files of the attempt that saved the set
+        let plan = self.store.get(&plan_key(set, attempt, root))?;
         let Some(plan) = plan else {
             return Ok(Err(format!(
                 "no plan of {root} is saved in the plan set {set}\n"
             )));
         };
-        let lock = self.store.get(&format!("{LOCKS}{set}/{root}"))?;
+        let lock = self.store.get(&lock_key(set, attempt, root))?;
         let written = write(&request.out, &plan.value)
             .and_then(|()| lock.map_or(Ok(()), |lock| write(&request.lock, &lock.value)));
         if let Err(e) = written {

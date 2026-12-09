@@ -175,7 +175,9 @@ Refused, changing nothing (the code of each in REST's table):
 
 Otherwise the approval is recorded on the PR's record (conditionally on
 the generation read; an approval already recorded answers the same again,
-nothing new), the PR's roots reply is edited to show it, and `serve`'s
+nothing new, except that a root run of that approval that gave up after
+its three starts is started afresh: [root
+runs](root-runs.md#a-dead-root-run)), the PR's roots reply is edited to show it, and `serve`'s
 background loop, waiting, runs a pass at once, which makes the merge
 commit and starts the first root run ([root runs](root-runs.md#the-root-run)). The answer
 names the id, the PR, the head, the base branch and its commit, the roots and the

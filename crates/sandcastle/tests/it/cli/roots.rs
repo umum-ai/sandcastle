@@ -249,7 +249,10 @@ async fn roots_apply_with_cli() {
             .unwrap()
             .to_string_lossy()
             .into_owned();
-        let saved = w.h.store.get(&format!("plans/{set}/{root}")).unwrap();
+        let saved =
+            w.h.store
+                .get(&sandcastle_core::roots::plan_key(&set, 1, &root))
+                .unwrap();
         assert_eq!(one.plan, saved.unwrap().value, "{root}");
     }
     w.pass().await;

@@ -79,10 +79,11 @@ pass, concurrent or later, claims none and starts none (the pass that made
 the merge commit usually claims the first at once). The record is the run's
 journal and lease: the PR, the approval, the head, the base and its commit,
 the merge commit, the roots it plans, the claimer's process and the launch
-key of its one start, then the execution that took it, then the plan set it
-saved, and how many admissions had taken each of its roots then (`taken`,
-[root locks](root-locks.md#the-holds)). A root run that dies is not
-replaced: its record stays claimed (a later milestone plans again).
+key of its last start, the execution that start returned, then the
+execution that took it, then the plan set it saved, how many admissions had
+taken each of its roots then (`taken`, [root
+locks](root-locks.md#the-holds)), its starts and its attempt ([a dead root
+run](#a-dead-root-run)).
 
 A plan set is the plans of some of the selected roots on the one merge
 commit, and has its own id: the first 16 hex of SHA-256 over `plan-set`, the
@@ -116,7 +117,7 @@ reads the config in effect for its binary (as a staging's apply resolves
 it: the shipped `tofu`, a kept or a downloaded binary), checks the merge
 commit out with its token as a run checks out any commit (GitHub resolves
 the SHA to itself, then its tarball is unpacked under
-`<data>/work/roots-<set id>/checkout`), and plans each root
+`<data>/work/roots-<set id>-<attempt>/checkout`), and plans each root
 ([`IacRunner::plan`](architecture.md)) in that root's directory of a fresh
 copy of the checkout under the root's own work directory, the checkout
 itself never written to: `init`, then `plan -out=<file>` with the backend
@@ -139,9 +140,13 @@ that fails fails every root of the run with that error.
 
 Each root's output is kept behind a link to full output
 (`/logs/roots-<set id>/<n>/<id>`, `n` its place in the run), its saved
-plan under `plans/<set id>/<root>` in the Store and the dependency lock
-file `init` wrote for it beside it, under `locks/<set id>/<root>` (none
-when `init` wrote none). The set, `plan-sets/<id>`, holds the approval, the
+plan under `plans/<set id>/<attempt>/<root>` in the Store and the
+dependency lock file `init` wrote for it beside it, under `locks/<set
+id>/<attempt>/<root>` (none when `init` wrote none). The set, `plan-sets/<id>`,
+written only when absent (the run's commit point: the test fault points
+`before-plan-set-save` and `after-plan-set-save` stop a run on either side
+of it), holds the attempt that saved it, whose files its apply reads and no
+other attempt's, the approval, the
 merge commit, each root planned (its directory, whether its plan was made,
 the end of its output and its link) and the exact identity of the binary
 that made the plans (the binary, its version and checksum, as
@@ -165,6 +170,29 @@ written by a later pass only while the PR's head is still the record's, so
 a push between the two passes, its delivery not come yet, shows no plan
 of the old head. What a pass publishes of an apply (below) is put on the
 PR's record by the same rule.
+
+## A dead root run
+
+A pass finds a root run dead as it finds an apply run dead
+([root applies](root-applies.md)): the execution that took its lease, or
+the one its start returned, is not alive; with neither recorded, its
+claimer is dead and its key launched nothing alive (`roots/recovery.rs`).
+A run dead before it saved its set is started again by that pass, with no
+human action: its record rewritten conditionally on the generation read,
+under a new launch key, its starts counted up and its attempt numbered
+anew, so a start found dead late takes no lease, and each attempt writes
+its plans, lock files and work directory under its own number. A run dead
+after it saved its set is published as any ([the plan set](#the-plan-set)),
+with no other start.
+
+A run gets three starts in all. Dead before its set on the third, its
+record reads `failed` with that cause, no pass starts it again, and its
+roots read `failed` with the cause in the reply and in the roots' status
+(`cause`, [roots](roots.md#the-roots-status)). An approver's approval of the
+PR's current id again then starts it afresh (its starts counted from
+none: [roots](roots.md#approval)), as does a push, whose new id plans in
+runs of its own. A dead apply run is never started again: its roots read
+`apply interrupted` and stay held ([root locks](root-locks.md#unlock)).
 
 ## Dependent sets
 

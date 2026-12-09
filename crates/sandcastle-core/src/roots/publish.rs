@@ -46,8 +46,9 @@ impl Ops {
         let open = open(&*self.store, &pr)?;
         if let Some((id, ..)) = due(&pr, &approval, &merge, &locks, stale, open)
             && !held.contains(&id)
+            // the saved set, also of a run that died right after it saved
+            // it, before it ended its record
             && let Some((_, run)) = run_read(&*self.store, &id)?
-            && run.set.is_some()
             && run.head == pr.head
             && run.merge == merge
         {

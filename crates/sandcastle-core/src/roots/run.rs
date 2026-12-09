@@ -5,7 +5,11 @@
 //! pass, concurrent or later, claims none and starts none, and two sets
 //! ready at once each get theirs. The record holds what the run plans (the
 //! roots of its set, as the approval selected them), the launch key and,
-//! once the run took it, its lease. A root run that dies is not replaced.
+//! once the run took it, its lease. A root run that dies before its set is
+//! saved is started again by a later pass under a new key, at most
+//! [`STARTS`] starts in all ([`super::recovery`]); each start is an attempt
+//! of its own, whose plans and lock files are kept under its number, and
+//! the set saved names the attempt that saved it.
 
 use serde::{Deserialize, Serialize};
 
@@ -19,11 +23,26 @@ use super::{RootPr, apply::ApplyView};
 
 pub const ROOT_RUNS: &str = "root-runs/";
 pub const PLAN_SETS: &str = "plan-sets/";
-/// The saved plan files: `plans/<plan-set id>/<root>`.
+/// The saved plan files: `plans/<plan-set id>/<attempt>/<root>`.
 pub const PLANS: &str = "plans/";
 /// The dependency lock files `init` wrote with them: `locks/<plan-set
-/// id>/<root>`, absent when it wrote none.
+/// id>/<attempt>/<root>`, absent when it wrote none.
 pub const LOCKS: &str = "locks/";
+
+/// How many starts a root run gets before its roots read failed.
+pub const STARTS: u64 = 3;
+
+/// The key of `root`'s plan file of the attempt `attempt` of the set `set`.
+#[must_use]
+pub fn plan_key(set: &str, attempt: u64, root: &str) -> String {
+    format!("{PLANS}{set}/{attempt}/{root}")
+}
+
+/// The key of `root`'s dependency lock file of that attempt.
+#[must_use]
+pub fn lock_key(set: &str, attempt: u64, root: &str) -> String {
+    format!("{LOCKS}{set}/{attempt}/{root}")
+}
 
 /// The record of a plan set's one root run: its journal and its lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,13 +64,27 @@ pub struct RunRecord {
     /// it was claimed ([`super::lock::RootLock::taken`]): a set whose root
     /// another admission took since is stale, never applied.
     pub taken: Vec<u64>,
-    /// The process that claimed it and the key of its one start.
+    /// The process that claimed its last start and that start's key.
     pub launcher: String,
     pub key: String,
     /// The execution holding its lease, once taken.
     pub execution: Option<String>,
     /// The plan set saved: the run ended, its lease released.
     pub set: Option<String>,
+    /// The execution its last start returned, once recorded.
+    #[serde(default)]
+    pub started: Option<String>,
+    /// Its starts since it was claimed or started afresh (at most
+    /// [`STARTS`]), and the number of its last start among all its starts
+    /// ever, from 1: the attempt whose plans and lock files it writes.
+    #[serde(default)]
+    pub starts: u64,
+    #[serde(default)]
+    pub attempt: u64,
+    /// Why its roots read failed: it died before it saved its set on each
+    /// of its starts. An approval of the current id again starts it afresh.
+    #[serde(default)]
+    pub failed: Option<String>,
 }
 
 /// The plans a root run saved on a merge commit.
@@ -69,6 +102,10 @@ pub struct PlanSet {
     /// Its apply, as a pass last published it on the PR's record; none in
     /// the set the run saved, and until an approver applies it.
     pub apply: Option<ApplyView>,
+    /// The attempt of its root run that saved it: its plans and lock files
+    /// are that attempt's ([`plan_key`]).
+    #[serde(default)]
+    pub attempt: u64,
 }
 
 impl PlanSet {

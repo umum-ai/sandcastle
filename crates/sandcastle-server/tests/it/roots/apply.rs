@@ -59,7 +59,7 @@ async fn apply_by_comment_applies_saved_plans() {
     let (n, set) = planned(&mut w, NET_DNS.name, &plans).await;
     // the planning work directory gone, the config's binary and the
     // providers available changed since
-    std::fs::remove_dir_all(w.h.work().join(format!("roots-{set}"))).unwrap();
+    std::fs::remove_dir_all(w.h.work().join(format!("roots-{set}-1"))).unwrap();
     reconfigure_to_b(&w);
     *plans.providers.lock().unwrap() = "2.0".into();
 
@@ -83,7 +83,7 @@ async fn apply_by_comment_applies_saved_plans() {
             .unwrap();
         let saved =
             w.h.store
-                .get(&format!("plans/{set}/{root}"))
+                .get(&sandcastle_core::roots::plan_key(&set, 1, root))
                 .unwrap()
                 .unwrap();
         assert_eq!(done.plan, saved.value, "{root}");
@@ -134,7 +134,7 @@ async fn apply_over_rest_applies_saved_plans() {
             .into_owned();
         let saved =
             w.h.store
-                .get(&format!("plans/{set}/{root}"))
+                .get(&sandcastle_core::roots::plan_key(&set, 1, &root))
                 .unwrap()
                 .unwrap();
         assert_eq!(done.plan, saved.value);

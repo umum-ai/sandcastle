@@ -14,8 +14,9 @@
 //! a head other than the recorded one starts nothing (its delivery voids
 //! the id); a moved base takes the selection again on the new base, the old
 //! id and its sets void. Each run gets the token of a root run: it reads
-//! the contents of the PR's repository alone. A run that dies is never
-//! started again.
+//! the contents of the PR's repository alone. A root run that dies before
+//! it saved its set is started again ([`super::recovery`]); an apply run
+//! that dies never is.
 
 use crate::{
     basis::Basis,
@@ -32,6 +33,7 @@ use super::{
     event::unavailable,
     lock::{RootLocks, locks_read, reopened, waits},
     read,
+    recovery::Recovery,
     run::{RunRecord, run_put, run_read, set_id, upstream_applied},
 };
 
@@ -176,12 +178,26 @@ impl Ops {
         let (_, locks) = locks_read(&*self.store, &basis.repo)?;
         let stale = stale(&*self.store, &pr, &locks)?;
         let open = open(&*self.store, &pr)?;
-        let mut plans = Vec::new();
+        let (mut plans, mut done) = (Vec::new(), Vec::new());
         if let Some((id, roots, taken, dependent)) =
             due(&pr, &approval, &merge, &locks, stale, open)
-            && run_read(&*self.store, &id)?.is_none()
         {
-            plans.push((id, roots, taken, dependent));
+            // a run claimed already is started again only when dead
+            let claimed = match run_read(&*self.store, &id)? {
+                None => Some(None),
+                Some((g, run)) => match self.recover_plan(g, run).await? {
+                    Recovery::Restart(g, run) => Some(Some((g, *run))),
+                    Recovery::Failed(line) => {
+                        done.push(line);
+                        self.roots_reply(basis, &pr).await?;
+                        None
+                    }
+                    Recovery::Nothing => None,
+                },
+            };
+            if let Some(claimed) = claimed {
+                plans.push((id, roots, taken, dependent, claimed));
+            }
         }
         let mut applies = Vec::new();
         for set in approved.iter().flat_map(|a| &a.sets) {
@@ -197,19 +213,18 @@ impl Ops {
         let watch = approved.is_some_and(|a| !a.sets.is_empty()) || !waits(&pr, &locks).is_empty();
         if plans.is_empty() && applies.is_empty() {
             if watch && let Some(lines) = self.moved(basis, &pr, generation).await? {
-                return Ok(lines);
+                done.extend(lines);
             }
-            return Ok(Vec::new());
+            return Ok(done);
         }
         // the token first, so that a claim always has one to give
         let what = format!("the read token of the root runs of {}", pr.basis);
         let token = self.bounded(&what, self.github.run_token(&basis.repo));
         let token = token.await.map_err(|e| unavailable(format!("{e:#}")))?;
-        let mut done = Vec::new();
         let mut checked = false;
         // the live revision read again right before each start it guards,
         // after every wait (the token, the start before it)
-        for (id, roots, taken, live) in plans {
+        for (id, roots, taken, live, claimed) in plans {
             if live {
                 if let Some(lines) = self.moved(basis, &pr, generation).await? {
                     done.extend(lines);
@@ -218,8 +233,14 @@ impl Ops {
                 checked = true;
             }
             done.extend(
-                self.start_plan(&pr, &approval, &merge, (id, roots, taken), &token)
-                    .await?,
+                self.start_plan(
+                    &pr,
+                    (&approval, &merge),
+                    (id, roots, taken),
+                    claimed,
+                    &token,
+                )
+                .await?,
             );
         }
         for (g, apply) in applies {
@@ -283,41 +304,72 @@ impl Ops {
         Ok((now != Some(generation)).then(Vec::new))
     }
 
-    /// Claims the root run of the plan set `id` of `roots` and starts it.
+    /// Claims the root run of the plan set `id` of `roots` and starts it:
+    /// a new claim, or (`claimed`, its record read at a generation) a dead
+    /// run's next start, an attempt of its own under a new key.
     async fn start_plan(
         &self,
         pr: &RootPr,
-        approval: &str,
-        merge: &str,
+        (approval, merge): (&str, &str),
         (id, roots, counts): (String, Vec<Root>, Vec<u64>),
+        claimed: Option<(u64, RunRecord)>,
         token: &str,
     ) -> Result<Option<String>, OpError> {
-        let run = RunRecord {
-            id,
-            basis: pr.basis.clone(),
-            approval: approval.into(),
-            head: pr.head.clone(),
-            base: pr.base.clone(),
-            base_sha: pr.base_sha.clone(),
-            merge: merge.into(),
-            plan: roots,
-            taken: counts,
-            launcher: self.me.clone(),
-            key: crate::receipts::new_request_id()?,
-            execution: None,
-            set: None,
+        let key = crate::receipts::new_request_id()?;
+        let (generation, run) = match claimed {
+            Some((generation, mut run)) => {
+                (run.launcher, run.key) = (self.me.clone(), key);
+                (run.execution, run.started) = (None, None);
+                (run.starts, run.attempt) = (run.starts + 1, run.attempt + 1);
+                (generation, run)
+            }
+            None => (
+                0,
+                RunRecord {
+                    id,
+                    basis: pr.basis.clone(),
+                    approval: approval.into(),
+                    head: pr.head.clone(),
+                    base: pr.base.clone(),
+                    base_sha: pr.base_sha.clone(),
+                    merge: merge.into(),
+                    plan: roots,
+                    taken: counts,
+                    launcher: self.me.clone(),
+                    key,
+                    execution: None,
+                    set: None,
+                    started: None,
+                    starts: 1,
+                    attempt: 1,
+                    failed: None,
+                },
+            ),
         };
-        if !run_put(&*self.store, &run, 0)? {
+        if !run_put(&*self.store, &run, generation)? {
             return Ok(None);
         }
         let start = self.executor.start_root(&run.id, &run.key, token);
         let started = start.await.map_err(|e| unavailable(format!("{e:#}")))?;
+        // the run may take its lease meanwhile: read again
+        while let Some((g, mut now)) = run_read(&*self.store, &run.id)? {
+            if now.key != run.key {
+                break;
+            }
+            now.started = Some(started.clone());
+            if run_put(&*self.store, &now, g)? {
+                break;
+            }
+        }
         let names: Vec<&str> = run.plan.iter().map(|r| r.name.as_str()).collect();
         Ok(Some(format!(
-            "{}: started the root run {started} of the plan set {} ({}) on the merge commit {merge}",
+            "{}: started the root run {started} of the plan set {} ({}, start {} of {}) on the merge \
+             commit {merge}",
             run.basis,
             run.id,
-            names.join(", ")
+            names.join(", "),
+            run.starts,
+            super::run::STARTS
         )))
     }
 

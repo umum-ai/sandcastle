@@ -38,6 +38,7 @@ mod overlaps;
 mod plan;
 mod planning;
 mod pushes;
+mod recovery;
 mod refusals;
 mod stale;
 mod status;

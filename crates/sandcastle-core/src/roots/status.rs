@@ -61,6 +61,9 @@ pub struct RootState {
     /// of it, or of a root it follows; and its page.
     pub waits_for: Option<String>,
     pub waits_for_url: Option<String>,
+    /// Why it is `failed` when no plan of it was saved: its root run died
+    /// on each of its starts.
+    pub cause: Option<String>,
     /// The plan set it is of, and the merge commit that set was planned
     /// on (for `applied_unmerged`, the void set it was applied from).
     pub set: Option<String>,
@@ -114,6 +117,7 @@ impl Ops {
         let sets: &[PlanSet] = current.map_or(&[], |a| &a.sets);
         let last = sets.len().saturating_sub(1);
         let waiting = waits(&pr, &locks);
+        let failed = super::recovery::failed_run(&*self.store, &pr)?.map(|(_, r)| r);
         let mut shown_sets: Vec<SetState> = (sets.iter().enumerate())
             .map(|(i, s)| SetState {
                 id: s.id.clone(),
@@ -136,6 +140,12 @@ impl Ops {
                     state.waits_for_url = state.waits_for.as_deref().map(|p| self.pull_url(p));
                     if state.waits_for.is_some() && !matches!(state.state, "applied" | "applying") {
                         state.state = "waiting_for_holder";
+                    }
+                    if let Some(run) = failed
+                        .as_ref()
+                        .filter(|f| f.plan.iter().any(|p| p.name == *r))
+                    {
+                        (state.state, state.cause) = ("failed", run.failed.clone());
                     }
                     state
                 })
@@ -193,6 +203,7 @@ fn root_state(pr: &RootPr, name: &str, sets: &[PlanSet]) -> RootState {
         holder_url: None,
         waits_for: None,
         waits_for_url: None,
+        cause: None,
     };
     if let Some(set) = sets
         .iter()

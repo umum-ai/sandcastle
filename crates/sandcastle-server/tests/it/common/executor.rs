@@ -170,6 +170,8 @@ impl Executor for FakeExecutor {
             id
         };
         self.alive.lock().unwrap().insert(id.clone());
+        self.spawned.lock().unwrap().insert(key.into(), id.clone());
+        self.keys.lock().unwrap().insert(key.into(), id.clone());
         let held = self.root_hold.lock().unwrap().take();
         if let Some(wait) = held {
             self.root_held.notify_one();

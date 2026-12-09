@@ -129,6 +129,11 @@ impl Ops {
                 by: by.into(),
             };
             if let Some(approved) = &pr.approved {
+                // the same answer; a root run that gave up starts afresh
+                if super::recovery::afresh(&*self.store, &pr)? {
+                    self.roots_reply(&basis, &pr).await?;
+                    self.merge_due.notify_one();
+                }
                 return Ok(Some(answer(&pr, &approved.by)));
             }
             pr.approved = Some(RootApproval {

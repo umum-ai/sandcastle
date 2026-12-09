@@ -52,6 +52,7 @@ mod lock;
 mod merge;
 mod plan;
 mod publish;
+mod recovery;
 mod reply;
 mod run;
 mod start;
@@ -67,7 +68,10 @@ pub use approve::RootsApproved;
 pub use lock::{Hold, ROOT_LOCKS, RootLock, RootLocks, RootUnlocked, locks_read, reopened, waits};
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
-pub use run::{LOCKS, PLAN_SETS, PLANS, PlanSet, ROOT_RUNS, RootPlan, RunRecord, run_read, set_id};
+pub use run::{
+    LOCKS, PLAN_SETS, PLANS, PlanSet, ROOT_RUNS, RootPlan, RunRecord, STARTS, lock_key, plan_key,
+    run_read, set_id,
+};
 pub use status::{GitHubView, RootState, RootsStatus, SetState};
 
 pub const ROOT_PRS: &str = "root-prs/";
@@ -299,7 +303,21 @@ pub(crate) fn owe_reply(
 /// When the Store fails.
 pub fn reply_body(store: &dyn Store, pr: &RootPr, repo: &str) -> Result<String, StoreError> {
     let (_, locks) = locks_read(store, repo)?;
-    Ok(body(pr, repo, &locks))
+    let mut body = body(pr, repo, &locks);
+    if let Some((_, run)) = recovery::failed_run(store, pr)? {
+        let roots: Vec<String> = run.plan.iter().map(|r| format!("`{}`", r.name)).collect();
+        let id = pr.approval.as_deref().unwrap_or_default();
+        let _ = std::fmt::Write::write_fmt(
+            &mut body,
+            format_args!(
+                "\n{}: **plan failed**: {}. An approver's `sandcastle approve {id}` again, or a push, \
+                 starts it afresh.\n",
+                roots.join(", "),
+                run.failed.unwrap_or_default()
+            ),
+        );
+    }
+    Ok(body)
 }
 
 /// A PR's roots reply, not posted yet. Its actor is none: no one command

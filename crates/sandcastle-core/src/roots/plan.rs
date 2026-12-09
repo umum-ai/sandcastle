@@ -23,7 +23,7 @@ use crate::{
     closure::{Checkout, Fetch},
     config::{Config, Settings},
     control,
-    faults::Faults,
+    faults::{Faults, fault},
     logs,
     process::ToolFailed,
     providers::{GitHub, IacRunner, PlanRequest},
@@ -31,8 +31,8 @@ use crate::{
 };
 
 use super::{
-    LOCKS, PLAN_SETS, PLANS, PlanSet, RootPlan, RunRecord,
-    run::{run_put, run_read},
+    PLAN_SETS, PlanSet, RootPlan, RunRecord,
+    run::{lock_key, plan_key, run_put, run_read},
 };
 
 /// A root run, as `sandcastle root-run` puts it together.
@@ -79,10 +79,13 @@ impl RootRun {
         let set = self.plans(&run).await?;
         let key = format!("{PLAN_SETS}{}", set.id);
         let value = serde_json::to_vec(&set).map_err(|e| StoreError::Io(format!("{key}: {e}")))?;
+        fault!(self.faults, "before-plan-set-save");
+        // its commit point: an attempt that saved it first holds the set
         match self.store.put(&key, &value, 0) {
             Ok(_) | Err(StoreError::Conflict(_)) => {}
             Err(e) => return Err(e),
         }
+        fault!(self.faults, "after-plan-set-save");
         // the lease released: the run ended with its set, which a pass
         // publishes ([`super::publish`])
         run.set = Some(set.id.clone());
@@ -110,7 +113,7 @@ impl RootRun {
                         lock: self.dir(run).join("locks").join(&root.name),
                         work: self.dir(run).join("roots").join(&root.name),
                     };
-                    self.plan(&id, &root.name, &request).await?
+                    self.plan(&id, run.attempt, &root.name, &request).await?
                 }
                 Err(e) => (false, e.clone()),
             };
@@ -132,6 +135,7 @@ impl RootRun {
             roots,
             binary: ready.ok().map(|(_, _, iac)| iac),
             apply: None,
+            attempt: run.attempt,
         })
     }
 
@@ -139,6 +143,7 @@ impl RootRun {
     async fn plan(
         &self,
         set: &str,
+        attempt: u64,
         root: &str,
         request: &PlanRequest,
     ) -> Result<(bool, String), StoreError> {
@@ -148,10 +153,10 @@ impl RootRun {
                     .map_err(|e| format!("reading the plan file of {root}: {e}"));
                 match file {
                     Ok(bytes) => {
-                        keep(&*self.store, &format!("{PLANS}{set}/{root}"), &bytes)?;
+                        keep(&*self.store, &plan_key(set, attempt, root), &bytes)?;
                         // `init` writes none when the root needs no provider
                         if let Ok(lock) = std::fs::read(&request.lock) {
-                            keep(&*self.store, &format!("{LOCKS}{set}/{root}"), &lock)?;
+                            keep(&*self.store, &lock_key(set, attempt, root), &lock)?;
                         }
                         Ok((true, logged.output))
                     }
@@ -189,8 +194,9 @@ impl RootRun {
         Ok((checkout, binary, resolved.iac))
     }
 
+    /// The attempt's own directory: a dead attempt's files are never read.
     fn dir(&self, run: &RunRecord) -> PathBuf {
-        self.work.join(format!("roots-{}", run.id))
+        self.work.join(format!("roots-{}-{}", run.id, run.attempt))
     }
 }
 

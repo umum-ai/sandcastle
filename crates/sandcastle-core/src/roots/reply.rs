@@ -297,6 +297,7 @@ mod tests {
             ],
             binary: None,
             apply: None,
+            attempt: 1,
         };
         let pr = fixture(&set, false);
         let body = body(&pr, "o/r", &RootLocks::default());
@@ -328,6 +329,7 @@ mod tests {
             roots: vec![plan("dns", "# the base branch is not moved\n")],
             binary: None,
             apply: None,
+            attempt: 1,
         };
         let body = body(&fixture(&set, true), "o/r", &RootLocks::default());
         let (outside, _) = blocks(&body);

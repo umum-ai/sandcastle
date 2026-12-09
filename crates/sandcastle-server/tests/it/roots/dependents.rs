@@ -83,7 +83,7 @@ async fn dependent_roots_ready_together_planned_in_one_set() {
     for (set, root) in sets {
         let saved =
             w.h.store
-                .get(&format!("plans/{set}/{root}"))
+                .get(&sandcastle_core::roots::plan_key(set, 1, root))
                 .unwrap()
                 .unwrap();
         let one = done
