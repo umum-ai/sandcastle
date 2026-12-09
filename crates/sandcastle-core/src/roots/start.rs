@@ -27,7 +27,7 @@ use crate::{
 
 use super::{
     PlanSet, ROOT_PRS, RootPr,
-    admission::admission_of,
+    admission::{admission_of, interrupted},
     advance::due as every_root_applied,
     apply::{ApplyRecord, apply_put, apply_read},
     event::unavailable,
@@ -36,6 +36,10 @@ use super::{
     recovery::Recovery,
     run::{RunRecord, run_put, run_read, set_id, upstream_applied},
 };
+
+/// A plan set due: its id, its roots, how many admissions had taken each,
+/// and whether sets came before it.
+pub(super) type Due = (String, Vec<Root>, Vec<u64>, bool);
 
 /// The plan set of `pr`'s approval on `merge` due now: its id, its roots,
 /// how many admissions had taken each ([`RootLocks::taken`]), and whether
@@ -49,15 +53,17 @@ use super::{
 /// the last, `open` (no apply of it admitted) and a root it does not hold
 /// is ready now (a hold ended, or an unlock released a root of the PR's
 /// interrupted apply to be planned again, [`reopened`]): its roots are
-/// planned again, with those.
+/// planned again, with those. A root whose apply was interrupted is never
+/// due before its own unlock, under whatever approval ([`interrupted`]).
 pub(super) fn due(
+    store: &dyn Store,
     pr: &RootPr,
     approval: &str,
     merge: &str,
     locks: &RootLocks,
-    stale: bool,
-    open: bool,
-) -> Option<(String, Vec<Root>, Vec<u64>, bool)> {
+) -> Result<Option<Due>, StoreError> {
+    let (stale, open) = (stale(store, pr, locks)?, open(store, pr)?);
+    let interrupted = interrupted(store, &pr.basis, locks)?;
     let sets: Vec<&PlanSet> = pr.approved.iter().flat_map(|a| &a.sets).collect();
     let last = sets.len().saturating_sub(1);
     let reopened = reopened(pr, locks);
@@ -73,7 +79,10 @@ pub(super) fn due(
         .copied()
         .collect();
     let ready = |r: &Root| {
-        upstream_applied(pr, r) && !waiting.contains_key(&r.name) && !planned_by(&earlier, r)
+        upstream_applied(pr, r)
+            && !waiting.contains_key(&r.name)
+            && !interrupted.contains_key(&r.name)
+            && !planned_by(&earlier, r)
     };
     let mut standing = earlier.clone();
     if let Some(s) = sets.last()
@@ -87,24 +96,24 @@ pub(super) fn due(
         s.applicable() && (s.apply.is_none() || view.clone().any(|r| r.state.unsettled()))
     };
     if standing.iter().any(unsettled) {
-        return None;
+        return Ok(None);
     }
     let roots: Vec<Root> = (pr.defined.iter())
         .filter(|r| ready(r) && !planned_by(&standing, r))
         .cloned()
         .collect();
     if roots.is_empty() {
-        return None;
+        return Ok(None);
     }
     let names: Vec<String> = roots.iter().map(|r| r.name.clone()).collect();
     let taken: Vec<u64> = names.iter().map(|n| locks.taken(n)).collect();
     let id = set_id(approval, merge, &names, &taken);
-    Some((id, roots, taken, !sets.is_empty()))
+    Ok(Some((id, roots, taken, !sets.is_empty())))
 }
 
 /// Whether the last plan set of `pr`'s approval is open: no apply of it
 /// admitted (none published, and no admission recorded).
-pub(super) fn open(store: &dyn Store, pr: &RootPr) -> Result<bool, StoreError> {
+fn open(store: &dyn Store, pr: &RootPr) -> Result<bool, StoreError> {
     let Some(last) = pr.approved.iter().find_map(|a| a.sets.last()) else {
         return Ok(false);
     };
@@ -113,7 +122,7 @@ pub(super) fn open(store: &dyn Store, pr: &RootPr) -> Result<bool, StoreError> {
 
 /// Whether the last plan set of `pr`'s approval is stale: not admitted,
 /// and a root of it taken by another admission since it was planned.
-pub(super) fn stale(store: &dyn Store, pr: &RootPr, locks: &RootLocks) -> Result<bool, StoreError> {
+fn stale(store: &dyn Store, pr: &RootPr, locks: &RootLocks) -> Result<bool, StoreError> {
     let Some(last) = pr.approved.iter().find_map(|a| a.sets.last()) else {
         return Ok(false);
     };
@@ -146,6 +155,7 @@ impl Ops {
                 self.release_merged(&basis),
                 self.publish_plans(&basis).await,
                 self.publish_applies(&basis).await,
+                self.end_void_applies(&basis).await,
                 self.advance_base(&basis).await,
                 self.hold_waits(&basis).await,
                 self.start_runs(&basis).await,
@@ -176,11 +186,9 @@ impl Ops {
         };
         // the plan due, a dependent wave's guarded by the live revision
         let (_, locks) = locks_read(&*self.store, &basis.repo)?;
-        let stale = stale(&*self.store, &pr, &locks)?;
-        let open = open(&*self.store, &pr)?;
         let (mut plans, mut done) = (Vec::new(), Vec::new());
         if let Some((id, roots, taken, dependent)) =
-            due(&pr, &approval, &merge, &locks, stale, open)
+            due(&*self.store, &pr, &approval, &merge, &locks)?
         {
             // a run claimed already is started again only when dead
             let claimed = match run_read(&*self.store, &id)? {

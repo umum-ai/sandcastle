@@ -65,7 +65,9 @@ pub use apply::{
     apply_read,
 };
 pub use approve::RootsApproved;
-pub use lock::{Hold, ROOT_LOCKS, RootLock, RootLocks, RootUnlocked, locks_read, reopened, waits};
+pub use lock::{
+    Hold, ROOT_LOCKS, RootLock, RootLocks, RootUnlocked, UnlockAnswer, locks_read, reopened, waits,
+};
 pub use plan::RootRun;
 pub use reply::{COMMENT_LIMIT, body};
 pub use run::{
@@ -304,6 +306,19 @@ pub(crate) fn owe_reply(
 pub fn reply_body(store: &dyn Store, pr: &RootPr, repo: &str) -> Result<String, StoreError> {
     let (_, locks) = locks_read(store, repo)?;
     let mut body = body(pr, repo, &locks);
+    for (root, set) in admission::interrupted(store, &pr.basis, &locks)? {
+        // a set of the current approval shows its own
+        let shown = (pr.approved.iter().flat_map(|a| &a.sets)).any(|s| s.id == set);
+        if !shown && pr.roots.contains(&root) {
+            let _ = std::fmt::Write::write_fmt(
+                &mut body,
+                format_args!(
+                    "\n`{root}`: **apply interrupted** (plan set `{set}`): it is not planned again, and \
+                     keeps this pull request from merging, until an approver unlocks it.\n"
+                ),
+            );
+        }
+    }
     if let Some((_, run)) = recovery::failed_run(store, pr)? {
         let roots: Vec<String> = run.plan.iter().map(|r| format!("`{}`", r.name)).collect();
         let id = pr.approval.as_deref().unwrap_or_default();

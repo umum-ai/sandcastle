@@ -2,6 +2,8 @@
 //! its set, taken in one write ([`super::lock`]); and the admission's
 //! record, made from those holds when the admitter stopped after them.
 
+use std::collections::BTreeMap;
+
 use crate::{
     basis::Basis,
     faults::fault,
@@ -13,7 +15,7 @@ use super::{
     apply::{
         ApplyRecord, ApplyState, PlanSetApplied, RootApply, apply_put, apply_read, lost, refused,
     },
-    lock::{Hold, locks_put, locks_read},
+    lock::{Hold, RootLocks, locks_put, locks_read},
     run::{run_read, saved_set},
 };
 
@@ -164,4 +166,31 @@ pub(super) fn admission_of(
     };
     apply_put(store, &admission, 0)?;
     apply_read(store, set)
+}
+
+/// The roots the PR `pr` (`owner/repo#N`) holds whose apply, the one that
+/// took the hold, was interrupted, each with that apply's plan set: none is
+/// planned again, whatever its approval is now, until an approver unlocks
+/// it.
+///
+/// # Errors
+///
+/// When the Store fails or a record does not parse.
+pub(super) fn interrupted(
+    store: &dyn Store,
+    pr: &str,
+    locks: &RootLocks,
+) -> Result<BTreeMap<String, String>, StoreError> {
+    let mut found = BTreeMap::new();
+    for (root, lock) in &locks.roots {
+        let Some(hold) = lock.hold.as_ref().filter(|h| h.pr == pr) else {
+            continue;
+        };
+        if let Some((_, apply)) = admission_of(store, &hold.set)?
+            && (apply.roots.iter()).any(|r| r.root == *root && r.state == ApplyState::Interrupted)
+        {
+            found.insert(root.clone(), hold.set.clone());
+        }
+    }
+    Ok(found)
 }

@@ -12,6 +12,7 @@ use crate::{
 
 use super::{
     ApplyState, PlanSet, RootPr,
+    admission::interrupted,
     lock::{locks_read, waits},
     read,
     run::upstream_applied,
@@ -117,6 +118,7 @@ impl Ops {
         let sets: &[PlanSet] = current.map_or(&[], |a| &a.sets);
         let last = sets.len().saturating_sub(1);
         let waiting = waits(&pr, &locks);
+        let interrupted = interrupted(&*self.store, &pr.basis, &locks)?;
         let failed = super::recovery::failed_run(&*self.store, &pr)?.map(|(_, r)| r);
         let mut shown_sets: Vec<SetState> = (sets.iter().enumerate())
             .map(|(i, s)| SetState {
@@ -146,6 +148,10 @@ impl Ops {
                         .filter(|f| f.plan.iter().any(|p| p.name == *r))
                     {
                         (state.state, state.cause) = ("failed", run.failed.clone());
+                    }
+                    if let Some(set) = interrupted.get(r).filter(|_| state.state != "applied") {
+                        state.state = "apply_interrupted";
+                        state.set = Some(set.clone());
                     }
                     state
                 })

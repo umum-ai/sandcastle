@@ -144,15 +144,44 @@ async fn a_replayed_unlock_answers_the_same() {
     let answer = comment_unlock(&mut w, APPROVER, two_again, "network").await;
     assert!(answer.contains("replanned"), "{answer}");
     let (_, locks) = sandcastle_core::roots::locks_read(&*w.h.store, PLATFORM).unwrap();
-    let (request, first) = locks.unlocks.into_iter().next().unwrap();
+    let (key, first) = locks.unlocks.into_iter().next().unwrap();
+    let (_, request) = key.split_once(' ').unwrap();
     let (one, set) = plan_pr(&mut w, NET_DNS.name, &plans).await;
     hold(&mut w, one, &set).await;
     let on = basis(two_again);
     let again =
         w.f.ops
-            .unlock_root("demo-approver", PLATFORM, "network", Some(&on), &request);
-    assert_eq!(again.await.unwrap(), first);
+            .unlock_root("demo-approver", PLATFORM, "network", Some(&on), request);
+    assert_eq!(again.await, first.given());
     assert_eq!(holder(&w, "network"), Some(pr(one)));
+
+    // a refusal replayed is refused again, though another PR's settled hold
+    // could be released now
+    let mut w = RootsWorld::new(&[NET], false).await;
+    let refused = rest_unlock(&w, APPROVER, "network", Some("early")).await;
+    assert_eq!(
+        (refused.0, &refused.1["code"]),
+        (409, &json!("root_not_held"))
+    );
+    let (n, set) = plan_pr(&mut w, NET.name, &plans).await;
+    hold(&mut w, n, &set).await;
+    let applying = rest_unlock(&w, APPROVER, "network", Some("soon")).await;
+    assert_eq!(
+        (applying.0, &applying.1["code"]),
+        (409, &json!("root_applying"))
+    );
+    assert!(run_apply(&w, &apply_start(&w, &set), &plans).await);
+    close(&w, n).await;
+    passes(&w, 2).await;
+    for (key, first) in [("early", &refused), ("soon", &applying)] {
+        assert_eq!(
+            &rest_unlock(&w, APPROVER, "network", Some(key)).await,
+            first
+        );
+        assert_eq!(holder(&w, "network"), Some(pr(n)));
+    }
+    let (code, released) = rest_unlock(&w, APPROVER, "network", Some("late")).await;
+    assert_eq!(code, 200, "{released}");
 }
 
 #[tokio::test]
@@ -322,6 +351,69 @@ async fn an_interrupted_apply_is_planned_again_and_merges() {
     passes(&w, 3).await;
     assert!(w.record(n).approved.unwrap().merged);
     assert_eq!(plans.applies().len(), 2, "each root applied once");
+}
+
+#[tokio::test]
+async fn an_interrupted_root_waits_for_its_unlock_over_a_moved_base() {
+    let mut w = RootsWorld::new(&[NET_DNS], false).await;
+    let plans = FakePlans::new();
+    let (n, first) = plan_pr(&mut w, NET_DNS.name, &plans).await;
+    interrupt(&mut w, n, &first).await;
+    w.push("main", &[("README.md", "someone else's commit\n")])
+        .await;
+    passes(&w, 2).await;
+    let main = w.main().await;
+    let (code, _) = rest_unlock(&w, APPROVER, "network", None).await;
+    assert_eq!(code, 200);
+    passes(&w, 2).await;
+    // the approval carried by the unlock plans the root unlocked alone
+    assert_eq!(last_plan(&w), ["network"]);
+    let second = plan_next(&w, n, &plans).await;
+    let (code, _) = rest_apply(&w, APPROVER, &second).await;
+    assert_eq!(code, 200);
+    w.pass().await;
+    assert!(run_apply(&w, &apply_start(&w, &second), &plans).await);
+    passes(&w, 3).await;
+    let body = published(&w, n).await;
+    assert!(body.contains("`dns`: **apply interrupted**"), "{body}");
+    let (_, status) = status::status(&w, AGENT, n).await;
+    assert_eq!(status["roots"][0]["state"], json!("apply_interrupted"));
+    assert_eq!(w.main().await, main);
+    let (code, _) = rest_unlock(&w, APPROVER, "dns", None).await;
+    assert_eq!(code, 200);
+    passes(&w, 2).await;
+    assert_eq!(last_plan(&w), ["dns"]);
+    let last = plan_next(&w, n, &plans).await;
+    let (code, _) = rest_apply(&w, APPROVER, &last).await;
+    assert_eq!(code, 200);
+    w.pass().await;
+    assert!(run_apply(&w, &apply_start(&w, &last), &plans).await);
+    passes(&w, 3).await;
+    assert!(w.record(n).approved.unwrap().merged);
+    assert_ne!(w.main().await, main);
+}
+
+#[tokio::test]
+async fn an_apply_voided_before_its_start_is_unlocked() {
+    let mut w = RootsWorld::new(&[NET], false).await;
+    let plans = FakePlans::new();
+    let (n, set) = plan_pr(&mut w, NET.name, &plans).await;
+    let (code, _) = rest_apply(&w, APPROVER, &set).await;
+    assert_eq!(code, 200);
+    // the base moves before a pass starts the run: it never starts
+    w.push("main", &[("README.md", "someone else's commit\n")])
+        .await;
+    passes(&w, 3).await;
+    assert!(applies(&w).is_empty());
+    assert_eq!(holder(&w, "network"), Some(pr(n)));
+    let (code, released) = rest_unlock(&w, APPROVER, "network", None).await;
+    assert_eq!(
+        (code, &released["replanned"]),
+        (200, &json!(true)),
+        "{released}"
+    );
+    passes(&w, 2).await;
+    assert_eq!(last_plan(&w), ["network"]);
 }
 
 #[tokio::test]

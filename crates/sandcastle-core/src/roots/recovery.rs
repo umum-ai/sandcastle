@@ -18,7 +18,7 @@ use super::{
     event::unavailable,
     lock::locks_read,
     run::{RunRecord, STARTS, run_put, run_read, saved_set},
-    start::{due, open, stale},
+    start::due,
 };
 
 /// What a pass does of a root run claimed already.
@@ -115,8 +115,7 @@ pub(super) fn failed_run(
         .split_once('#')
         .map_or(pr.basis.as_str(), |(r, _)| r);
     let (_, locks) = locks_read(store, repo)?;
-    let (stale, open) = (stale(store, pr, &locks)?, open(store, pr)?);
-    let Some((id, ..)) = due(pr, &a.id, merge, &locks, stale, open) else {
+    let Some((id, ..)) = due(store, pr, &a.id, merge, &locks)? else {
         return Ok(None);
     };
     Ok(run_read(store, &id)?.filter(|(_, r)| r.failed.is_some()))

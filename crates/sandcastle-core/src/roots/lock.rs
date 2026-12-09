@@ -14,7 +14,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::store::{Store, StoreError};
+use crate::{
+    ops::OpError,
+    store::{Store, StoreError},
+};
 
 use super::{ApplyState, RootPr};
 
@@ -25,10 +28,40 @@ pub const ROOT_LOCKS: &str = "root-locks/";
 pub struct RootLocks {
     pub roots: BTreeMap<String, RootLock>,
     /// The answer of each approver's `unlock` of a root here, by its
-    /// command (`<surface>-<request id>`): written with the release, so the
-    /// command replayed answers it again and changes nothing.
+    /// approver and command ([`RootLocks::answer`]): a release is written
+    /// with it, a refusal before it is answered, so the command replayed
+    /// answers it again and changes nothing.
     #[serde(default)]
-    pub unlocks: BTreeMap<String, RootUnlocked>,
+    pub unlocks: BTreeMap<String, UnlockAnswer>,
+}
+
+/// The first answer of an `unlock` of a root.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnlockAnswer {
+    Released(RootUnlocked),
+    /// Refused as the holds then stood (`root_not_held`, `root_applying`).
+    Refused {
+        code: String,
+        message: String,
+    },
+}
+
+impl UnlockAnswer {
+    /// The answer as the command gives it.
+    ///
+    /// # Errors
+    ///
+    /// The refusal recorded.
+    pub fn given(&self) -> Result<RootUnlocked, OpError> {
+        match self {
+            Self::Released(unlocked) => Ok(unlocked.clone()),
+            Self::Refused { code, message } => Err(OpError {
+                code: code.clone(),
+                message: message.clone(),
+            }),
+        }
+    }
 }
 
 /// One root's lock.
@@ -84,6 +117,13 @@ pub struct Hold {
 }
 
 impl RootLocks {
+    /// The first answer of the `unlock` `request` (`<surface>-<request
+    /// id>`) of the approver `by`, if it was answered.
+    #[must_use]
+    pub fn answer(&self, by: &str, request: &str) -> Option<&UnlockAnswer> {
+        self.unlocks.get(&unlock_key(by, request))
+    }
+
     /// The hold of `root`, if any.
     #[must_use]
     pub fn hold(&self, root: &str) -> Option<&Hold> {
@@ -101,6 +141,12 @@ impl RootLocks {
     pub fn taken(&self, root: &str) -> u64 {
         self.roots.get(root).map_or(0, |l| l.taken)
     }
+}
+
+/// The key of an `unlock` among [`RootLocks::unlocks`]: a login holds no
+/// space.
+pub(super) fn unlock_key(by: &str, request: &str) -> String {
+    format!("{by} {request}")
 }
 
 fn key(repo: &str) -> String {

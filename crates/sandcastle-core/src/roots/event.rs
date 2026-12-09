@@ -12,7 +12,9 @@ use crate::{
 };
 
 use super::{
-    ApplyState, RootPr, Unmerged, approval_id,
+    ApplyState, RootPr, Unmerged,
+    admission::interrupted,
+    approval_id,
     lock::{RootLocks, locks_read, waits},
     owe_reply, put, read, reply_id,
 };
@@ -186,13 +188,17 @@ impl Ops {
         let unmerged = old.as_ref().map(carried).unwrap_or_default();
         let mut names: std::collections::BTreeSet<String> =
             unmerged.iter().map(|u| u.root.clone()).collect();
+        // and so are those it holds whose apply was interrupted, which keep
+        // it from merging until their unlock
+        let (_, locks) = locks_read(&*self.store, &basis.repo)?;
+        let shown = format!("{}#{}", basis.repo, basis.number);
+        names.extend(interrupted(&*self.store, &shown, &locks)?.into_keys());
         names.extend(config.roots.select(&basis.repo, &paths, cut));
         let roots = config.roots.ordered(&names);
         let defined = (roots.iter())
             .filter_map(|name| config.roots.all().iter().find(|r| &r.name == name))
             .cloned()
             .collect();
-        let shown = format!("{}#{}", basis.repo, basis.number);
         // a number of its own, so that a head the PR returns to gets an id
         // none of its void ones is
         let selection = old.as_ref().map_or(1, |pr| pr.selection + 1);
@@ -209,7 +215,6 @@ impl Ops {
                 .flat_map(|a| a.sets.iter().map(|s| s.id.clone()));
             pr.void_sets.iter().cloned().chain(sets).collect()
         });
-        let (_, locks) = locks_read(&*self.store, &basis.repo)?;
         let carry = old.as_ref().and_then(|old| carry_of(old, &locks));
         let void = old.map(|pr| pr.void.into_iter().chain(pr.approval).collect());
         let pr = RootPr {

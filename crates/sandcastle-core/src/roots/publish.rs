@@ -22,11 +22,12 @@ use crate::{
 
 use super::{
     ApplyState, RootPr,
+    admission::admission_of,
     apply::{ApplyRecord, apply_put, apply_read},
     lock::locks_read,
     put, read,
     run::{run_read, saved_set},
-    start::{due, open, stale},
+    start::due,
 };
 
 impl Ops {
@@ -42,9 +43,7 @@ impl Ops {
         };
         let mut new = Vec::new();
         let (_, locks) = locks_read(&*self.store, &basis.repo)?;
-        let stale = stale(&*self.store, &pr, &locks)?;
-        let open = open(&*self.store, &pr)?;
-        if let Some((id, ..)) = due(&pr, &approval, &merge, &locks, stale, open)
+        if let Some((id, ..)) = due(&*self.store, &pr, &approval, &merge, &locks)?
             && !held.contains(&id)
             // the saved set, also of a run that died right after it saved
             // it, before it ended its record
@@ -62,6 +61,39 @@ impl Ops {
             .collect();
         pr.approved.as_mut().expect("current").sets.extend(new);
         self.write(basis, &pr, generation, lines).await
+    }
+
+    /// Ends each apply of a set that holds a root of `basis` but is of no
+    /// current approval of it (a push or a moved base voided it): one whose
+    /// run is dead, or never started (no pass starts it any more). Its
+    /// roots without an outcome read `interrupted` and stay held until an
+    /// approver unlocks them: a line each.
+    pub(super) async fn end_void_applies(&self, basis: &Basis) -> Result<Vec<String>, OpError> {
+        let mut done = Vec::new();
+        let Some((_, pr)) = read(&*self.store, basis)? else {
+            return Ok(done);
+        };
+        let (_, locks) = locks_read(&*self.store, &basis.repo)?;
+        let sets: std::collections::BTreeSet<&str> = (locks.roots.values())
+            .filter_map(|l| l.hold.as_ref().filter(|h| h.pr == pr.basis))
+            .map(|h| h.set.as_str())
+            .collect();
+        for set in sets {
+            if let Some((g, apply)) = admission_of(&*self.store, set)?
+                && !apply.ended
+                && pr.approval.as_ref() != Some(&apply.approval)
+            {
+                done.extend(if apply.launcher.is_some() {
+                    self.interrupted(apply, g).await?
+                } else {
+                    self.end_interrupted(apply, g)?
+                });
+            }
+        }
+        if !done.is_empty() {
+            self.roots_reply(basis, &pr).await?;
+        }
+        Ok(done)
     }
 
     /// Ends each apply run of `basis`'s sets that the `Executor` reports
@@ -113,7 +145,7 @@ impl Ops {
     /// way (its launcher alive, its execution not recorded yet) is left.
     async fn interrupted(
         &self,
-        mut apply: ApplyRecord,
+        apply: ApplyRecord,
         generation: u64,
     ) -> Result<Option<String>, OpError> {
         let mut id = apply.started.clone();
@@ -134,6 +166,16 @@ impl Ops {
         {
             return Ok(None);
         }
+        self.end_interrupted(apply, generation)
+    }
+
+    /// Ends `apply`, read at `generation`: each root without an outcome
+    /// reads `interrupted`.
+    fn end_interrupted(
+        &self,
+        mut apply: ApplyRecord,
+        generation: u64,
+    ) -> Result<Option<String>, OpError> {
         for root in &mut apply.roots {
             if matches!(root.state, ApplyState::Pending | ApplyState::Applying) {
                 root.state = ApplyState::Interrupted;
@@ -144,7 +186,7 @@ impl Ops {
             return Ok(None);
         }
         Ok(Some(format!(
-            "{}: the apply run of the plan set {} is dead: its roots without an outcome wait for an approver",
+            "{}: the apply run of the plan set {} ended with no outcome for some of its roots: they wait for an approver",
             apply.basis, apply.set
         )))
     }

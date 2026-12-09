@@ -111,10 +111,13 @@ of that repository ([github](github.md#approvals-and-unlock-by-comment)),
 conditional on the generation read: the hold removed, `taken` counted up
 (so no set planned before it ever gets the id of a set planned after), the
 release recorded on the root (`released`) and its answer under the command
-(`unlocks`, by `<surface>-<request id>`, a comment's `comment-<id>`). The
+(`unlocks`, by the approver and `<surface>-<request id>`, a comment's
+`comment-<id>`). A refusal that depends on the holds (`root_not_held`,
+`root_applying`) is recorded there too before it is answered. The
 same command again (a comment taken again, a REST or CLI request retried
-with its key) answers that first answer and changes nothing, even after
-another PR took the root since.
+with its key) answers that first answer, a refusal too, and changes
+nothing, even after another PR took the root since: an unlock refused is
+tried again by a new command (a new comment, another key).
 
 Refused, changing nothing: `not_approver` from anyone but an approver (as
 an approval is); `root_not_held` for a root no PR holds; `root_applying`
@@ -150,6 +153,10 @@ authority:
   planned as after any approval.
 
 A root left `apply interrupted` without its unlock keeps the PR from
-merging, and the reply says so. A PR waiting for the released root is
+merging, and the reply says so; so it stays when a moved base or a push
+selects the PR's roots again: the root stays selected, and no approval
+plans it before its own unlock. An apply admitted whose approval was voided
+before its run started never starts, and a pass ends it as interrupted (as
+it ends a dead run of a void set), so that its roots can be unlocked. A PR waiting for the released root is
 planned once the hold ends ([above](#a-pr-waiting-for-a-hold)): a set of
 its not applied yet is planned again with it.

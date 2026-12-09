@@ -71,8 +71,9 @@ impl Ops {
                 }
                 Privileged::UnlockRoot { repo, .. } => {
                     let (_, locks) = crate::roots::locks_read(store, repo)?;
-                    let first = locks.unlocks.get(&request).filter(|u| u.by == reply.actor);
-                    first.map(|u| yaml(Ok(u.clone())))
+                    locks
+                        .answer(&reply.actor, &request)
+                        .map(|a| yaml(a.given()))
                 }
                 _ => None,
             };

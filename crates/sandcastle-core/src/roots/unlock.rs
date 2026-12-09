@@ -3,7 +3,8 @@
 //! /v1/root-locks/{owner}/{repo}/{root}/unlock`, `sandcastle unlock-root`;
 //! never over MCP): the release of the root's hold ([`super::lock`]), in one
 //! write of the repository's holds that also records its answer under its
-//! command, so the command replayed answers it again and changes nothing.
+//! command, a refusal's too, so the command replayed answers it again and
+//! changes nothing.
 //!
 //! When the PR that held it is open and its apply of the root was
 //! interrupted, or it reads `applied_unmerged`, the release marks the root
@@ -21,7 +22,7 @@ use super::{
     ApplyState,
     admission::admission_of,
     apply::refused,
-    lock::{RootUnlocked, locks_put, locks_read},
+    lock::{RootUnlocked, UnlockAnswer, locks_put, locks_read, unlock_key},
     read,
 };
 
@@ -54,8 +55,8 @@ impl Ops {
         }
         loop {
             let (generation, mut locks) = locks_read(&*self.store, repo)?;
-            if let Some(first) = locks.unlocks.get(request).filter(|u| u.by == actor) {
-                return Ok(first.clone());
+            if let Some(first) = locks.answer(actor, request) {
+                return first.given();
             }
             if let Some(on) = on.filter(|on| on.repo != repo) {
                 return Err(refused(
@@ -66,30 +67,47 @@ impl Ops {
                     ),
                 ));
             }
-            let Some(hold) = locks.hold(root).cloned() else {
-                return Err(refused(
+            let refusal = |code: &str, message: String| UnlockAnswer::Refused {
+                code: code.into(),
+                message,
+            };
+            let hold = locks.hold(root).cloned();
+            let apply = match &hold {
+                Some(hold) => admission_of(&*self.store, &hold.set)?.map(|(_, a)| a),
+                None => None,
+            };
+            let unsettled = (apply.as_ref())
+                .is_some_and(|a| !a.ended && a.roots.iter().any(|r| r.state.unsettled()));
+            let refused = match &hold {
+                None => Some(refusal(
                     "root_not_held",
                     format!(
                         "no pull request holds the root `{root}` of {repo}: nothing is released"
                     ),
-                ));
-            };
-            let apply = admission_of(&*self.store, &hold.set)?.map(|(_, a)| a);
-            let state =
-                |a: &super::ApplyRecord| (a.roots.iter().find(|r| r.root == root)).map(|r| r.state);
-            if let Some(apply) = &apply
-                && !apply.ended
-                && apply.roots.iter().any(|r| r.state.unsettled())
-            {
-                return Err(refused(
+                )),
+                Some(hold) if unsettled => Some(refusal(
                     "root_applying",
                     format!(
                         "the apply of the plan set {} by {}, holding `{root}`, has no outcome yet: unlock it \
                          once its apply ends",
                         hold.set, hold.pr
                     ),
-                ));
+                )),
+                Some(_) => None,
+            };
+            if let Some(refused) = refused {
+                // recorded too: the command replayed is refused again,
+                // whatever the holds are then
+                let answer = refused.given();
+                locks.unlocks.insert(unlock_key(actor, request), refused);
+                if locks_put(&*self.store, repo, &locks, generation)? {
+                    return answer;
+                }
+                continue;
             }
+            let hold = hold.expect("held, or refused above");
+            let state =
+                |a: &super::ApplyRecord| (a.roots.iter().find(|r| r.root == root)).map(|r| r.state);
             let pr = Basis::parse(&hold.pr)
                 .ok()
                 .and_then(|b| read(&*self.store, &b).ok().flatten())
@@ -112,7 +130,8 @@ impl Ops {
             lock.hold = None;
             lock.taken += 1;
             lock.released = Some(unlocked.clone());
-            locks.unlocks.insert(request.into(), unlocked.clone());
+            let answer = UnlockAnswer::Released(unlocked.clone());
+            locks.unlocks.insert(unlock_key(actor, request), answer);
             if locks_put(&*self.store, repo, &locks, generation)? {
                 if let Ok(basis) = Basis::parse(&hold.pr)
                     && let Some((_, pr)) = read(&*self.store, &basis)?
